@@ -67,7 +67,7 @@
     },
     {
       "name": "get_context",
-      "description": "Retrieve the entities in a Malloy package most relevant to a plain-English question.\n\n## Contract rules\n- Use returned names verbatim; never invent one.\n- One target per concept, not a list in one search_text. A source returns only its matched fields.\n- No search_targets lists environments, packages, sources or fields. A search needs one package in scopes.\n- Read warnings and any error/stale field before trusting a number or calling data absent.\n- A source's joins are all listed: empty means none. In an answer, never write a join; tell the user.\n- Read a source's doc first: it holds grain and population rules.\n- accessFilter/authorize mean gated; a deny-all source never appears here.\n- Empty sources: nothing answered; see unresolved_targets.\n\n## Parameters\nsearch_targets: {target_type, search_text}; target_type is source|dimension|measure|view|join|dimensional_value, no search_text enumerates it. dimensional_value: search_text is one value as typed, beside its dimension target; stored strings return in entities[].values (a gated source needs givens). Once its field is known, scope to it (source, entity_name). scopes: {environment, package} + optional model_path, source, entity_name. offset pages sources; entity_offset pages one scoped source's fields. include_code or a pinned entity_name returns code.\n\n## Response\nsources[], best first; a source repeats once per model_path resolving it, query any. source_info: resource_id's fields -> execute_query's environmentName/packageName/modelPath/sourceName; docs (… = truncated), one_line_summary, complete joins, givens, accessFilter/authorize, filter_params. entities[] nest under it: name, entity_type, description, data_type, classifications, relationship (fan-out), join_path, aliases, relevance, entity_id, values[] {value, relevance}, matched_targets[].match_reason.\nranking, returned of total_available sources, next_offset / next_entity_offset: more sources / more of that source's fields (35,000 chars each), warnings[], clusters, unresolved_targets. retrieval \"indexing\": still building, retry soon. Errors carry retrieval_reason (\"llm-stage-failed\" names retrieval_stage).",
+      "description": "Find the Malloy entities that answer a plain-English question.\n\n## Contract rules\n- Use returned names verbatim; never invent one.\n- One field or concept per target: a list in one search_text is searched as one phrase and finds few.\n- A value the user named goes in example_values on its field's dimension target; a dimensional_value target only when the field is unknown.\n- At most one source target per call.\n- No search_targets lists environments, packages, sources or fields, alphabetically. A search needs one package in scopes; with none, it searches the only one, or lists them and searches nothing.\n- Read warnings and any error/stale field before trusting a number or calling data absent.\n- Joins are all listed: empty means none. Never write a join in an answer: tell the user.\n- Read a source's doc first: it has grain and population rules.\n- accessFilter/authorize mean gated; a deny-all source never appears.\n- Empty sources: nothing answered; see unresolved_targets.\n\n## Parameters\nsearch_targets: {target_type, search_text, example_values}; target_type: source|dimension|measure|view|join|dimensional_value; no search_text enumerates it. dimensional_value: one value as typed; stored strings return in entities[].values (gated: needs givens). scopes: {environment, package} + optional model_path, source, entity_name. user_prompt: the question, for ranking. offset pages sources, entity_offset a scoped source's fields. include_code or entity_name returns code.\n\n## Response\nsources[], best first; a source repeats per model_path. source_info: resource_id -> execute_query's environmentName/packageName/modelPath/sourceName; docs (… = cut), one_line_summary, complete joins, givens, accessFilter/authorize, filter_params. entities[], only the matched ones: name, entity_type, description, data_type, classifications, relationship (fan-out), join_path, aliases, entity_id, values[], matched_targets[]. No score: the order is the ranking.\nranking, returned of total_available, next_offset / next_entity_offset (35,000-char pages), warnings[], clusters, unresolved_targets. retrieval \"indexing\": retry soon. Errors carry retrieval_reason.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -88,7 +88,7 @@
                         "dimensional_value",
                         "join"
                       ],
-                      "description": "What to look for. `dimension`/`measure`/`view` match fields and the response groups them by source; `source` matches or lists sources; `join` matches a declared relationship; `dimensional_value` matches one literal value against the values stored in `#(index)` dimensions."
+                      "description": "What to look for. `dimension`/`measure`/`view` match fields and the response groups them by source; `source` matches or lists sources by what they hold (at most one `source` target per call); `join` matches a declared relationship; `dimensional_value` matches one literal value against the values stored in `#(index)` dimensions."
                     },
                     "search_text": {
                       "anyOf": [
@@ -100,7 +100,23 @@
                           "type": "null"
                         }
                       ],
-                      "description": "Plain-English description of what you need, e.g. \"the total revenue\". For a `dimensional_value` target, one value exactly as the user typed it, e.g. \"Denvr\": it is matched by spelling, typos included, and with an embedding provider by meaning, and the stored string (\"Denver\") returns in `entities[].values` on the dimension that holds it. Send each value as its own target beside the `dimension` target for its field (\"the city of the store\"), and keep it out of that target's text. Once you know the field, scope the value search to it with `scopes[].source` and `entity_name`: an unscoped value search is allowed but slower, and can return look-alike values from other fields. Omit or null to enumerate this type instead of ranking it."
+                      "description": "Plain-English description of ONE field or concept, e.g. \"the total revenue\". A text that lists several (\"revenue, orders and margin\") is searched as one phrase and finds few of them: send one target each. Keep a value the user named out of a `dimension` target's text: put it in that target's `example_values`. For a `dimensional_value` target, one value exactly as the user typed it, e.g. \"Denvr\": it is matched by spelling, typos included, and with an embedding provider by meaning, and the stored string (\"Denver\") returns in `entities[].values` on the dimension that holds it. Use one only while the field is unknown; once you know it, scope the value search to it with `scopes[].source` and `entity_name`: an unscoped value search is allowed but slower, and can return look-alike values from other fields. Omit or null to enumerate this type instead of ranking it."
+                    },
+                    "example_values": {
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 200
+                          },
+                          "maxItems": 5
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "For a `dimension` target only: up to 5 values the user named that the field should hold, as typed, e.g. [\"beer\"] beside \"the category of the drink\". Each is matched against stored values by spelling (and by meaning with an embedding provider), so a dimension that holds one ranks higher, and the stored strings an example matched come back in that dimension's `values`, each with the example as its `search_text`. Only `#(index)` dimensions are searched; a warning names a picked dimension whose values were not checked. Needs `search_text` describing the field; a blank example, or example_values on another target type, is refused."
                     }
                   },
                   "required": [
@@ -114,7 +130,7 @@
                 "type": "null"
               }
             ],
-            "description": "What to find. One target per concept; several targets of different types answer one question in one call. Omit to list instead: a source in `scopes` lists its fields, a package its sources; with no `scopes`, `environment` lists that environment's packages, and nothing at all lists the environments."
+            "description": "What to find. One target per field or concept; several targets of different types answer one question in one call, with at most one `source` target. The response is in ranked order and carries no score. Omit to list instead: a source in `scopes` lists its fields (its own, then its record members, then those reached through joins), a package its sources; with no `scopes`, `environment` lists that environment's packages, and nothing at all lists the environments. Every listing is alphabetical, ignoring case."
           },
           "scopes": {
             "anyOf": [
@@ -167,20 +183,20 @@
                   "additionalProperties": false
                 },
                 "minItems": 1,
-                "maxItems": 1
+                "maxItems": 20
               },
               {
                 "type": "null"
               }
             ],
-            "description": "Exactly one when given: the environment and package to search or list, optionally narrowed to a model, source, or entity. Omit it to find those names: the response lists environments, or `environment`'s packages. A search needs it, unless only one package is served."
+            "description": "One entry when given: the environment and package to search or list, optionally narrowed to a model, source, or entity. Omit it to find those names: the response lists environments, or `environment`'s packages. A search covers one package and needs it unless only one is served: a search without it when several are, or with entries naming several packages, searches nothing and returns those packages, with a warning that starts \"Search requires a package scope.\""
           },
           "environment": {
             "type": [
               "string",
               "null"
             ],
-            "description": "With no `scopes`: list this environment's packages. A level with one choice is entered, so an environment with one package returns that package's sources (or searches it). Must match `scopes[0].environment` when both are given."
+            "description": "With no `scopes`: list this environment's packages. A level with one choice is entered, so an environment with one package returns that package's sources (or searches it); a search in an environment with several returns its packages instead, searching nothing. Must match `scopes[0].environment` when both are given."
           },
           "filter_params": {
             "anyOf": [
@@ -223,7 +239,7 @@
               "string",
               "null"
             ],
-            "description": "The user's question that led to this call, verbatim on the first turn. Used for observability; does not affect matching."
+            "description": "The user's question that led to this call, verbatim on the first turn. The final ranking step reads it to choose fields the targets imply (the date for a period it names, a field it filters by) and to put the sources in order; it does not change what search finds."
           },
           "include_code": {
             "type": [
@@ -279,7 +295,7 @@
     },
     {
       "name": "list_packages",
-      "description": "List what this Publisher serves: every environment, and the packages in each.\n\nCall this when you do not already know an environment and package name, or to see a package that failed to load. get_context with no arguments lists the same names; never guess them.\n\nEach package reports `name`, its `description` where it has one, and two health facts that are otherwise invisible:\n- `error` with no `stale`: the package FAILED to load. It is not queryable, and it would otherwise simply be missing, which reads as \"does not exist\".\n- `error` with `stale: true`: the package IS serving and answering, but its most recent reload failed to compile, so its names and any numbers you get from it come from the model compiled BEFORE that save. Fix the model and call reload_package.\n\nAn environment carries `error` on the same terms: its packages could not be listed at all (an unreachable store, expired credentials), so its `packages` is empty because the listing FAILED, not because the environment is empty. Without that field the two are the same payload. Report the error rather than telling the user there is nothing there.\n\nTakes no arguments.",
+      "description": "List what this Publisher serves: every environment, and the packages in each, alphabetically.\n\nCall this when you do not already know an environment and package name, or to see a package that failed to load. get_context with no arguments lists the same names; never guess them.\n\nEach package reports `name`, its `description` where it has one, and two health facts that are otherwise invisible:\n- `error` with no `stale`: the package FAILED to load. It is not queryable, and it would otherwise simply be missing, which reads as \"does not exist\".\n- `error` with `stale: true`: the package IS serving and answering, but its most recent reload failed to compile, so its names and any numbers you get from it come from the model compiled BEFORE that save. Fix the model and call reload_package.\n\nAn environment carries `error` on the same terms: its packages could not be listed at all (an unreachable store, expired credentials), so its `packages` is empty because the listing FAILED, not because the environment is empty. Without that field the two are the same payload. Report the error rather than telling the user there is nothing there.\n\nTakes no arguments.",
       "inputSchema": {
         "type": "object",
         "properties": {},

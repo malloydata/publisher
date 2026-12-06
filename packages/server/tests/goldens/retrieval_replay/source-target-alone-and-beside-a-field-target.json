@@ -1,0 +1,939 @@
+{
+  "case": "source-target-alone-and-beside-a-field-target",
+  "about": "A source target alone, then beside a measure target: a source target is asked in no pick call (alone, the request makes only the ordering call), its results are the cards its search found, each carrying the target in its own matched_targets, and beside a field target it counts in box 4's keep like any target.",
+  "steps": [
+    {
+      "request": {
+        "search_targets": [
+          {
+            "target_type": "source",
+            "search_text": "customer accounts"
+          }
+        ],
+        "scopes": [
+          {
+            "environment": "replay",
+            "package": "replay-clusters"
+          }
+        ]
+      },
+      "response": {
+        "is_error": false,
+        "payload": {
+          "sources": [
+            {
+              "source_info": {
+                "resource_id": {
+                  "environment": "replay",
+                  "package": "replay-clusters",
+                  "model_path": "clusters.malloy",
+                  "source": "customers"
+                },
+                "one_line_summary": "One row per customer account.",
+                "docs": "One row per customer account.",
+                "joins": [
+                  {
+                    "name": "city_row",
+                    "relationship": "one",
+                    "doc": "The city the customer is billed in."
+                  }
+                ]
+              },
+              "matched_targets": [
+                {
+                  "search_text": "customer accounts"
+                }
+              ]
+            },
+            {
+              "source_info": {
+                "resource_id": {
+                  "environment": "replay",
+                  "package": "replay-clusters",
+                  "model_path": "clusters.malloy",
+                  "source": "campaigns"
+                },
+                "one_line_summary": "One row per marketing campaign.",
+                "docs": "One row per marketing campaign.",
+                "joins": []
+              },
+              "matched_targets": [
+                {
+                  "search_text": "customer accounts"
+                }
+              ]
+            },
+            {
+              "source_info": {
+                "resource_id": {
+                  "environment": "replay",
+                  "package": "replay-clusters",
+                  "model_path": "clusters.malloy",
+                  "source": "cities"
+                },
+                "one_line_summary": "One row per city.",
+                "docs": "One row per city.",
+                "joins": [
+                  {
+                    "name": "state_row",
+                    "relationship": "one",
+                    "doc": "The state the city is in."
+                  }
+                ]
+              },
+              "matched_targets": [
+                {
+                  "search_text": "customer accounts"
+                }
+              ]
+            },
+            {
+              "source_info": {
+                "resource_id": {
+                  "environment": "replay",
+                  "package": "replay-clusters",
+                  "model_path": "clusters.malloy",
+                  "source": "orders"
+                },
+                "one_line_summary": "Every order, every channel: the source analysts query.",
+                "docs": "Every order, every channel: the source analysts query.",
+                "joins": [
+                  {
+                    "name": "customer",
+                    "relationship": "one",
+                    "doc": "The customer who placed the order."
+                  }
+                ]
+              },
+              "matched_targets": [
+                {
+                  "search_text": "customer accounts"
+                }
+              ]
+            },
+            {
+              "source_info": {
+                "resource_id": {
+                  "environment": "replay",
+                  "package": "replay-clusters",
+                  "model_path": "clusters.malloy",
+                  "source": "states"
+                },
+                "one_line_summary": "One row per US state.",
+                "docs": "One row per US state.",
+                "joins": []
+              },
+              "matched_targets": [
+                {
+                  "search_text": "customer accounts"
+                }
+              ]
+            },
+            {
+              "source_info": {
+                "resource_id": {
+                  "environment": "replay",
+                  "package": "replay-clusters",
+                  "model_path": "clusters.malloy",
+                  "source": "store_orders"
+                },
+                "one_line_summary": "Store orders only: the rows of orders whose channel is store, with the same fields.",
+                "docs": "Store orders only: the rows of orders whose channel is store, with the same fields.",
+                "joins": [
+                  {
+                    "name": "customer",
+                    "relationship": "one",
+                    "doc": "The customer who placed the order."
+                  }
+                ]
+              },
+              "matched_targets": [
+                {
+                  "search_text": "customer accounts"
+                }
+              ]
+            },
+            {
+              "source_info": {
+                "resource_id": {
+                  "environment": "replay",
+                  "package": "replay-clusters",
+                  "model_path": "clusters.malloy",
+                  "source": "web_orders"
+                },
+                "one_line_summary": "Web orders only: the rows of orders whose channel is web, with the same fields.",
+                "docs": "Web orders only: the rows of orders whose channel is web, with the same fields.",
+                "joins": [
+                  {
+                    "name": "customer",
+                    "relationship": "one",
+                    "doc": "The customer who placed the order."
+                  }
+                ]
+              },
+              "matched_targets": [
+                {
+                  "search_text": "customer accounts"
+                }
+              ]
+            }
+          ],
+          "ranking": "relevance",
+          "total_available": 7,
+          "returned": 7,
+          "retrieval": "semantic",
+          "engine": "fcj",
+          "clusters": [
+            {
+              "query_from": {
+                "source": "customers",
+                "model_path": "clusters.malloy"
+              },
+              "sources": [
+                {
+                  "source": "customers",
+                  "joins": []
+                }
+              ],
+              "covers": [
+                0
+              ],
+              "picks": {
+                "0": [
+                  "source:customers:customers"
+                ]
+              }
+            },
+            {
+              "query_from": {
+                "source": "campaigns",
+                "model_path": "clusters.malloy"
+              },
+              "sources": [
+                {
+                  "source": "campaigns",
+                  "joins": []
+                }
+              ],
+              "covers": [
+                0
+              ],
+              "picks": {
+                "0": [
+                  "source:campaigns:campaigns"
+                ]
+              }
+            },
+            {
+              "query_from": {
+                "source": "cities",
+                "model_path": "clusters.malloy"
+              },
+              "sources": [
+                {
+                  "source": "cities",
+                  "joins": []
+                }
+              ],
+              "covers": [
+                0
+              ],
+              "picks": {
+                "0": [
+                  "source:cities:cities"
+                ]
+              }
+            },
+            {
+              "query_from": {
+                "source": "orders",
+                "model_path": "clusters.malloy"
+              },
+              "sources": [
+                {
+                  "source": "orders",
+                  "joins": []
+                }
+              ],
+              "covers": [
+                0
+              ],
+              "picks": {
+                "0": [
+                  "source:orders:orders"
+                ]
+              }
+            },
+            {
+              "query_from": {
+                "source": "states",
+                "model_path": "clusters.malloy"
+              },
+              "sources": [
+                {
+                  "source": "states",
+                  "joins": []
+                }
+              ],
+              "covers": [
+                0
+              ],
+              "picks": {
+                "0": [
+                  "source:states:states"
+                ]
+              }
+            },
+            {
+              "query_from": {
+                "source": "store_orders",
+                "model_path": "clusters.malloy"
+              },
+              "sources": [
+                {
+                  "source": "store_orders",
+                  "joins": []
+                }
+              ],
+              "covers": [
+                0
+              ],
+              "picks": {
+                "0": [
+                  "source:store_orders:store_orders"
+                ]
+              }
+            },
+            {
+              "query_from": {
+                "source": "web_orders",
+                "model_path": "clusters.malloy"
+              },
+              "sources": [
+                {
+                  "source": "web_orders",
+                  "joins": []
+                }
+              ],
+              "covers": [
+                0
+              ],
+              "picks": {
+                "0": [
+                  "source:web_orders:web_orders"
+                ]
+              }
+            }
+          ],
+          "coverage": [
+            {
+              "target_index": 0,
+              "search_text": "customer accounts",
+              "clusters": [
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true
+              ]
+            }
+          ],
+          "unresolved_targets": []
+        }
+      },
+      "traffic": {
+        "embedding_calls": 1,
+        "embedded_texts": [
+          "customer accounts"
+        ],
+        "judge_calls": 1,
+        "judge": [
+          {
+            "call": "order",
+            "system_sha256": "9f40894afb1ad7f2fe5efb8eaa1854a21d6f03ac890ad3069e37e040ac666185",
+            "prompt_sha256": "7dcdabc487b97fefcb79f5addc49599e75672004269066b57135acc0c855cb7c",
+            "reply": {
+              "sources": [
+                1,
+                6,
+                7,
+                2,
+                5,
+                3,
+                4
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "search_targets": [
+          {
+            "target_type": "source",
+            "search_text": "customer accounts"
+          },
+          {
+            "target_type": "measure",
+            "search_text": "order total"
+          }
+        ],
+        "scopes": [
+          {
+            "environment": "replay",
+            "package": "replay-clusters"
+          }
+        ]
+      },
+      "response": {
+        "is_error": false,
+        "payload": {
+          "sources": [
+            {
+              "source_info": {
+                "resource_id": {
+                  "environment": "replay",
+                  "package": "replay-clusters",
+                  "model_path": "clusters.malloy",
+                  "source": "orders"
+                },
+                "one_line_summary": "Every order, every channel: the source analysts query.",
+                "docs": "Every order, every channel: the source analysts query.",
+                "joins": [
+                  {
+                    "name": "customer",
+                    "relationship": "one",
+                    "doc": "The customer who placed the order."
+                  }
+                ]
+              },
+              "matched_targets": [
+                {
+                  "search_text": "customer accounts"
+                }
+              ],
+              "entities": [
+                {
+                  "name": "avg_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:orders:avg_order_total",
+                  "description": "Average order total per order.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "discounted_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:orders:discounted_order_total",
+                  "description": "Order total of orders with a discount.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "max_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:orders:max_order_total",
+                  "description": "Largest order total.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "min_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:orders:min_order_total",
+                  "description": "Smallest order total.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "net_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:orders:net_order_total",
+                  "description": "Order total after discounts.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "order_discount_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:orders:order_discount_total",
+                  "description": "Discounts given on orders.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "store_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:orders:store_order_total",
+                  "description": "Order total of store orders only.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                },
+                {
+                  "name": "web_order_total",
+                  "entity_type": "measure",
+                  "entity_id": "measure:orders:web_order_total",
+                  "description": "Order total of web orders only.",
+                  "data_type": "number",
+                  "matched_targets": [
+                    {
+                      "search_text": "order total"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "source_info": {
+                "resource_id": {
+                  "environment": "replay",
+                  "package": "replay-clusters",
+                  "model_path": "clusters.malloy",
+                  "source": "store_orders"
+                },
+                "one_line_summary": "Store orders only: the rows of orders whose channel is store, with the same fields.",
+                "docs": "Store orders only: the rows of orders whose channel is store, with the same fields.",
+                "joins": [
+                  {
+                    "name": "customer",
+                    "relationship": "one",
+                    "doc": "The customer who placed the order."
+                  }
+                ]
+              },
+              "matched_targets": [
+                {
+                  "search_text": "customer accounts"
+                }
+              ]
+            },
+            {
+              "source_info": {
+                "resource_id": {
+                  "environment": "replay",
+                  "package": "replay-clusters",
+                  "model_path": "clusters.malloy",
+                  "source": "web_orders"
+                },
+                "one_line_summary": "Web orders only: the rows of orders whose channel is web, with the same fields.",
+                "docs": "Web orders only: the rows of orders whose channel is web, with the same fields.",
+                "joins": [
+                  {
+                    "name": "customer",
+                    "relationship": "one",
+                    "doc": "The customer who placed the order."
+                  }
+                ]
+              },
+              "matched_targets": [
+                {
+                  "search_text": "customer accounts"
+                }
+              ]
+            },
+            {
+              "source_info": {
+                "resource_id": {
+                  "environment": "replay",
+                  "package": "replay-clusters",
+                  "model_path": "clusters.malloy",
+                  "source": "customers"
+                },
+                "one_line_summary": "One row per customer account.",
+                "docs": "One row per customer account.",
+                "joins": [
+                  {
+                    "name": "city_row",
+                    "relationship": "one",
+                    "doc": "The city the customer is billed in."
+                  }
+                ]
+              },
+              "matched_targets": [
+                {
+                  "search_text": "customer accounts"
+                }
+              ]
+            },
+            {
+              "source_info": {
+                "resource_id": {
+                  "environment": "replay",
+                  "package": "replay-clusters",
+                  "model_path": "clusters.malloy",
+                  "source": "campaigns"
+                },
+                "one_line_summary": "One row per marketing campaign.",
+                "docs": "One row per marketing campaign.",
+                "joins": []
+              },
+              "matched_targets": [
+                {
+                  "search_text": "customer accounts"
+                }
+              ]
+            },
+            {
+              "source_info": {
+                "resource_id": {
+                  "environment": "replay",
+                  "package": "replay-clusters",
+                  "model_path": "clusters.malloy",
+                  "source": "cities"
+                },
+                "one_line_summary": "One row per city.",
+                "docs": "One row per city.",
+                "joins": [
+                  {
+                    "name": "state_row",
+                    "relationship": "one",
+                    "doc": "The state the city is in."
+                  }
+                ]
+              },
+              "matched_targets": [
+                {
+                  "search_text": "customer accounts"
+                }
+              ]
+            },
+            {
+              "source_info": {
+                "resource_id": {
+                  "environment": "replay",
+                  "package": "replay-clusters",
+                  "model_path": "clusters.malloy",
+                  "source": "states"
+                },
+                "one_line_summary": "One row per US state.",
+                "docs": "One row per US state.",
+                "joins": []
+              },
+              "matched_targets": [
+                {
+                  "search_text": "customer accounts"
+                }
+              ]
+            }
+          ],
+          "ranking": "relevance",
+          "total_available": 7,
+          "returned": 7,
+          "retrieval": "semantic",
+          "engine": "fcj",
+          "clusters": [
+            {
+              "query_from": {
+                "source": "orders",
+                "model_path": "clusters.malloy"
+              },
+              "sources": [
+                {
+                  "source": "orders",
+                  "joins": []
+                }
+              ],
+              "covers": [
+                0,
+                1
+              ],
+              "picks": {
+                "0": [
+                  "source:orders:orders"
+                ],
+                "1": [
+                  "measure:orders:avg_order_total",
+                  "measure:orders:discounted_order_total",
+                  "measure:orders:max_order_total",
+                  "measure:orders:min_order_total",
+                  "measure:orders:net_order_total",
+                  "measure:orders:order_discount_total",
+                  "measure:orders:store_order_total",
+                  "measure:orders:web_order_total"
+                ]
+              }
+            },
+            {
+              "query_from": {
+                "source": "store_orders",
+                "model_path": "clusters.malloy"
+              },
+              "sources": [
+                {
+                  "source": "store_orders",
+                  "joins": []
+                }
+              ],
+              "covers": [
+                0
+              ],
+              "picks": {
+                "0": [
+                  "source:store_orders:store_orders"
+                ]
+              }
+            },
+            {
+              "query_from": {
+                "source": "web_orders",
+                "model_path": "clusters.malloy"
+              },
+              "sources": [
+                {
+                  "source": "web_orders",
+                  "joins": []
+                }
+              ],
+              "covers": [
+                0
+              ],
+              "picks": {
+                "0": [
+                  "source:web_orders:web_orders"
+                ]
+              }
+            },
+            {
+              "query_from": {
+                "source": "customers",
+                "model_path": "clusters.malloy"
+              },
+              "sources": [
+                {
+                  "source": "customers",
+                  "joins": []
+                }
+              ],
+              "covers": [
+                0
+              ],
+              "picks": {
+                "0": [
+                  "source:customers:customers"
+                ]
+              }
+            },
+            {
+              "query_from": {
+                "source": "campaigns",
+                "model_path": "clusters.malloy"
+              },
+              "sources": [
+                {
+                  "source": "campaigns",
+                  "joins": []
+                }
+              ],
+              "covers": [
+                0
+              ],
+              "picks": {
+                "0": [
+                  "source:campaigns:campaigns"
+                ]
+              }
+            },
+            {
+              "query_from": {
+                "source": "cities",
+                "model_path": "clusters.malloy"
+              },
+              "sources": [
+                {
+                  "source": "cities",
+                  "joins": []
+                }
+              ],
+              "covers": [
+                0
+              ],
+              "picks": {
+                "0": [
+                  "source:cities:cities"
+                ]
+              }
+            },
+            {
+              "query_from": {
+                "source": "states",
+                "model_path": "clusters.malloy"
+              },
+              "sources": [
+                {
+                  "source": "states",
+                  "joins": []
+                }
+              ],
+              "covers": [
+                0
+              ],
+              "picks": {
+                "0": [
+                  "source:states:states"
+                ]
+              }
+            }
+          ],
+          "coverage": [
+            {
+              "target_index": 0,
+              "search_text": "customer accounts",
+              "clusters": [
+                true,
+                true,
+                true,
+                true,
+                true,
+                true,
+                true
+              ]
+            },
+            {
+              "target_index": 1,
+              "search_text": "order total",
+              "clusters": [
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+                false
+              ]
+            }
+          ],
+          "unresolved_targets": []
+        }
+      },
+      "traffic": {
+        "embedding_calls": 1,
+        "embedded_texts": [
+          "customer accounts",
+          "order total"
+        ],
+        "judge_calls": 4,
+        "judge": [
+          {
+            "call": "pick",
+            "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+            "prompt_sha256": "1ff8511e58bab6624671fe5ff60f2b7d503b64b30b16d25654333b545e8dd997",
+            "reply": {
+              "picks": [
+                {
+                  "target": 1,
+                  "candidates": [
+                    6,
+                    1,
+                    8,
+                    2,
+                    4,
+                    9,
+                    11,
+                    12,
+                    10,
+                    3,
+                    5,
+                    7
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "call": "order",
+            "system_sha256": "9f40894afb1ad7f2fe5efb8eaa1854a21d6f03ac890ad3069e37e040ac666185",
+            "prompt_sha256": "2451400206f8a56b34eaa611895599c48acb10b7b41f3df3dad53709a9646fa4",
+            "reply": {
+              "sources": [
+                1,
+                3,
+                4,
+                2,
+                6,
+                7,
+                5
+              ]
+            }
+          },
+          {
+            "call": "pick",
+            "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+            "prompt_sha256": "ab937cf8be50ad526ac6790d5c663668cff38c12810fb28163495cf698909da9",
+            "reply": {
+              "picks": [
+                {
+                  "target": 1,
+                  "candidates": [
+                    5,
+                    1,
+                    8,
+                    3,
+                    6,
+                    9,
+                    2,
+                    4,
+                    7
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "call": "pick",
+            "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+            "prompt_sha256": "efe54b4a3f9518a1353cc6c3065bb1d0e65e92dc811e0999fae2b3d55037f8da",
+            "reply": {
+              "picks": [
+                {
+                  "target": 1,
+                  "candidates": [
+                    5,
+                    1,
+                    8,
+                    2,
+                    3,
+                    9,
+                    4,
+                    6,
+                    7
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -29,6 +29,31 @@ export const REQUEST_RETRY: RetryPolicy = {
 };
 
 /**
+ * A gate that lets at most `concurrency` calls run through it at once; the
+ * rest wait, and start in the order they arrived. Calls of different kinds
+ * that share one limit go through one gate.
+ */
+export function concurrencyGate(
+   concurrency: number,
+): <R>(fn: () => Promise<R>) => Promise<R> {
+   const limit = Math.max(1, concurrency);
+   let running = 0;
+   const waiting: Array<() => void> = [];
+   return async <R>(fn: () => Promise<R>): Promise<R> => {
+      if (running < limit) running++;
+      // A finished call hands its slot straight to the next waiter.
+      else await new Promise<void>((start) => waiting.push(start));
+      try {
+         return await fn();
+      } finally {
+         const next = waiting.shift();
+         if (next) next();
+         else running--;
+      }
+   };
+}
+
+/**
  * Run `fn` over `items` with at most `concurrency` calls in flight, results in
  * item order. The first failure stops new calls from starting, waits for the
  * ones already running, and is thrown. `shouldStop`, checked before each
