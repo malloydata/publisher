@@ -47,9 +47,6 @@ const packages = planPackages({}, { keepIncrementalUnbuildable: true });
 
 const compiled = async (files: ModelFiles) => (await packages.plan(files)).c;
 
-/** As the load plans: an incremental source a dialect cannot refresh is refused. */
-const asLoaded = planPackages();
-
 describe("the generated companion, compiled into the build plan", () => {
    it(
       "plans orders__mat: dimensions stored under their own names, a private one with its modifier (P3), measures, views and joins left out",
@@ -113,12 +110,12 @@ source: orders is orders_raw extend {
    );
 
    it(
-      "leaves out its own computed dimension named like a column but for case, and fails the publish for a base's where the table cannot hold both",
+      "leaves out its own computed dimension named like a column but for case, and refuses a source that inherits one where the table cannot hold both",
       async () => {
          // A DuckDB or BigQuery table cannot hold both `REGION` and `region`;
          // the served copy computes an own dimension left out at read, but
-         // holds no base's definition to compute, so an inherited one fails
-         // the publish with how to rename it.
+         // holds no base's definition to compute, so a source that inherits
+         // one is refused alone, answered live, with how to rename it.
          const c = await compiled(`##! experimental { access_modifiers }
 ${BASE}
 source: named is orders_raw extend { dimension: AMOUNT is amount * 1 }
@@ -128,6 +125,12 @@ source: own is orders_raw extend {
   dimension: REGION is region
   dimension: shout is upper(region)
   dimension: SHOUT is lower(region)
+}
+
+#(materialize)
+source: own_keyed_alias is orders_raw extend {
+  dimension: ID is id
+  primary_key: ID
 }
 
 #(materialize)
@@ -168,34 +171,43 @@ source: own_private_in_duckdb is shouting include { public: *; private: region }
             generatedPlans(c)
                .find((p) => p.sourceName === name)
                ?.columns.map((col) => col.column);
+         // `REGION is region` is only the column under another case, so a
+         // DuckDB table keeps it (as `REGION_1`, reading the same values);
+         // `SHOUT is lower(region)` is not, so it is left out and computed
+         // at read.
          expect(columnsOf("own")).toEqual([
             "id",
             "region",
             "amount",
             "order_date",
+            "REGION",
             "shout",
          ]);
+         // A key named by such an alias still finds its column.
+         expect(columnsOf("own_keyed_alias")).toContain("ID");
          // A DuckDB table renames the second column, so reading one name
-         // reads the other's value. Recorded on the plan, and settled once
-         // every stage has spoken.
-         const clashOf = (name: string) =>
-            generatedPlans(c).find((p) => p.sourceName === name)?.caseFoldClash;
-         expect(clashOf("inherited_in_duckdb")).toBeDefined();
-         // Settled as the load settles it, once every stage has refused what
-         // it refuses.
-         const settled = derivePackagePlan(c as never, null).annotationFindings;
-         const findings = settled.filter(
-            (f) => f.code === "materialize-invalid",
+         // reads the other's value: the source is refused, never built, and
+         // the rest of the package still plans. A column the source makes
+         // private itself is lifted by its build copy and stored, so it still
+         // clashes (own_private_in_duckdb).
+         const refused = (c.annotationFindings ?? []).filter(
+            (f) => f.code === "materialize-not-built",
          );
-
-         expect(findings.map((f) => f.subject).sort()).toEqual([
+         expect(refused.map((f) => f.subject).sort()).toEqual([
             "inherited_in_duckdb",
             "own_private_in_duckdb",
             "unlike_twins_in_duckdb",
          ]);
-         // A column the source makes private itself is lifted by its build
-         // copy and stored, so it still clashes.
-         expect(clashOf("own_private_in_duckdb")).toBeDefined();
+         for (const f of refused) {
+            expect(f.refused?.reason).toBe("column_name_case_collision");
+            expect(columnsOf(f.subject ?? "")).toBeUndefined();
+         }
+         // Nothing fails the load.
+         expect(
+            derivePackagePlan(c as never, null).annotationFindings.filter(
+               (f) => f.code === "materialize-invalid",
+            ),
+         ).toEqual([]);
          // Either side being the other under another case is harmless: both
          // names read the same values.
          expect(columnsOf("twins_in_duckdb")).toEqual([
@@ -210,7 +222,7 @@ source: own_private_in_duckdb is shouting include { public: *; private: region }
          // select it), so it clashes with nothing and the source plans.
          expect(columnsOf("hidden_in_duckdb")).toBeDefined();
          // The other name is a dimension, so `rename:` is no advice.
-         const unlike = findings.find(
+         const unlike = refused.find(
             (f) => f.subject === "unlike_twins_in_duckdb",
          );
          expect(unlike?.message).toContain('would also hold dimension "loud"');
@@ -226,40 +238,10 @@ source: own_private_in_duckdb is shouting include { public: *; private: region }
             "AMOUNT",
          ]);
          expect(
-            findings.find((f) => f.subject === "inherited_in_duckdb")?.message,
+            refused.find((f) => f.subject === "inherited_in_duckdb")?.message,
          ).toContain(
-            '#(materialize) on source "inherited_in_duckdb" is invalid: it inherits dimension "AMOUNT" from a source it extends, and its stored table would also hold column "amount", a name a duckdb table treats as the same, so it cannot be built. Rename the dimension where it is declared (for example "AMOUNT_value"), or, if it only renames the column, replace it there with `rename: AMOUNT is amount`.',
+            'it inherits dimension "AMOUNT" from a source it extends, and its stored table would also hold column "amount", a name a duckdb table treats as the same, so it cannot be built. Rename the dimension where it is declared (for example "AMOUNT_value"), or, if it only renames the column, replace it there with `rename: AMOUNT is amount`.',
          );
-      },
-      { timeout: 30000 },
-   );
-
-   it(
-      "answers live, rather than failing the publish, a clashing source a later stage refuses",
-      async () => {
-         // An inlined column that clashes with one of the source's own
-         // refuses the source, so it is answered live: it is never built,
-         // so its case clash must not fail the publish. (It is refused
-         // before its plan is recorded, so this does not reach
-         // caseFoldClashFindings' refused-source guard.)
-         const { c } = await asLoaded.plan(`${JOINED}
-source: named is orders_raw extend { dimension: AMOUNT is amount * 1 }
-
-#(materialize) inline=["regions"]
-source: refused_in_duckdb is named extend {
-  primary_key: id
-  join_one: regions with region
-  dimension: regions__label is upper(region)
-}
-`);
-         expect(
-            (c.annotationFindings ?? []).map((f) => [f.code, f.subject]),
-         ).toEqual([["materialize-not-built", "refused_in_duckdb"]]);
-         expect(
-            derivePackagePlan(c as never, null).annotationFindings.filter(
-               (f) => f.code === "materialize-invalid",
-            ),
-         ).toEqual([]);
       },
       { timeout: 30000 },
    );

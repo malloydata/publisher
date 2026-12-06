@@ -346,6 +346,43 @@ describe("BigQuery", () => {
       });
    });
 
+   it("does not fall back to tables.get when the catalog read failed for a passing reason", async () => {
+      const reset = Object.assign(new Error("socket hang up"), {
+         code: "ECONNRESET",
+      });
+      let gets = 0;
+      const bigQuery = {
+         dataset: () => ({
+            table: () => ({
+               async getMetadata() {
+                  gets++;
+                  return [
+                     {
+                        type: "TABLE",
+                        schema: { fields: [{ name: "email", type: "STRING" }] },
+                     },
+                  ];
+               },
+            }),
+         }),
+      };
+      const { connection } = stubConnection("standardsql", [[/./, reset]], {
+         bigQuery,
+      });
+      const metadata = await readColumnCollations({
+         connection,
+         tablePath: "proj.sales.orders",
+         now: NOW,
+      });
+      // Its kind still reads, so a proxy reads the failure as one to ask
+      // again (`host_read_failed`), not as an answer that proves nothing.
+      expect(gets).toBe(1);
+      expect(metadata.relationKind).toBe("table");
+      expect(metadata.collationRead).toBeUndefined();
+      expect(metadata.collationUnsupported).toBe(
+         "The catalog's column read failed",
+      );
+   });
    it("says what the relation is, and reports a view's columns typed with no collation", async () => {
       const kindOf = (type: string) => ({
          dataset: () => ({

@@ -29,6 +29,7 @@ import {
    type SourceDefLike,
    type FieldLike,
 } from "./build_file_generator";
+import { bareFieldPath } from "../reads/gate_reads";
 import {
    readNotes,
    placementOf,
@@ -466,6 +467,7 @@ export function materializeColumns(
    const writesOwn = ownDeclarationWrites(def);
    // Computed dimensions the served copy can compute at read if left out.
    const leavable = new Set<string>();
+   const fieldOf = new Map<string, FieldLike>();
    for (const raw of def.fields ?? []) {
       const field = raw as FieldLike;
       const nested = storableNested(field);
@@ -498,6 +500,7 @@ export function materializeColumns(
          }
       }
       if (computed && writesOwn(field)) leavable.add(dimension);
+      fieldOf.set(dimension, field);
       out.push({
          dimension,
          column: dimension,
@@ -508,9 +511,27 @@ export function materializeColumns(
          ...(access ? { access } : {}),
       });
    }
-   return options.foldsCase
-      ? withoutCaseFoldedDuplicates(out, (c) => leavable.has(c.dimension))
-      : out;
+   if (!options.foldsCase) return out;
+   // A table that renames the second name (DuckDB) keeps both columns, and
+   // reading either reads the right values when one is only the other under
+   // another case (`order_id is ORDER_ID`): stored as before, as an
+   // inherited pair is ({@link caseFoldedInheritedDecline}), so a key or
+   // watermark naming it still finds its column.
+   if (capabilitiesOf(def.dialect).renamesCaseFoldedColumn) {
+      for (const d of [...leavable]) {
+         const field = fieldOf.get(d);
+         const twin = out.find(
+            (c) =>
+               c.dimension !== d &&
+               c.column.toLowerCase() === d.toLowerCase() &&
+               field !== undefined &&
+               (isBareReferenceTo(field, c.column) ||
+                  isBareReferenceTo(fieldOf.get(c.dimension) ?? {}, d)),
+         );
+         if (twin) leavable.delete(d);
+      }
+   }
+   return withoutCaseFoldedDuplicates(out, (c) => leavable.has(c.dimension));
 }
 
 /**
@@ -551,13 +572,14 @@ function withoutCaseFoldedDuplicates(
 }
 
 /**
- * A publish failure for a source that inherits a computed dimension named
- * like one of its stored columns but for case (`scientific_name is
- * SCIENTIFIC_NAME` declared in a source it extends), where its table cannot
- * hold both names. The source's own such dimension is left out and computed
- * at read ({@link withoutCaseFoldedDuplicates}), but an inherited one is
- * not in the served copy's text, so the build would fail: the publish fails
- * first, saying how to rename it.
+ * The refusal of a source that inherits a computed dimension named like one
+ * of its stored columns but for case (`scientific_name is SCIENTIFIC_NAME`
+ * declared in a source it extends), where its table cannot hold both names.
+ * The source's own such dimension is left out and computed at read
+ * ({@link withoutCaseFoldedDuplicates}), but an inherited one is not in the
+ * served copy's text, so the build would fail, or on DuckDB read the other
+ * column's values. The source is answered live instead, and its warning
+ * says how to rename the dimension; the rest of the package is unaffected.
  */
 function caseFoldedInheritedDecline(
    def: PlannedDef,
@@ -625,7 +647,7 @@ function caseFoldedInheritedDecline(
             `a name ${where} treats as the same, so it cannot be built. ` +
             `Rename the dimension where it is declared (for example ` +
             `"${c.dimension}_value")${rename}`,
-         { malformed: MATERIALIZE_INVALID_CODE },
+         { refused: "column_name_case_collision" },
       );
    }
    return undefined;
@@ -633,13 +655,7 @@ function caseFoldedInheritedDecline(
 
 /** Whether `field` is `column` itself under another name (`x is COLUMN`). */
 function isBareReferenceTo(field: FieldLike, column: string): boolean {
-   const e = (field as { e?: { node?: unknown; path?: unknown } }).e;
-   return (
-      e?.node === "field" &&
-      Array.isArray(e.path) &&
-      e.path.length === 1 &&
-      e.path[0] === column
-   );
+   return bareFieldPath(field.e)?.join(".") === column;
 }
 
 /**
@@ -1868,11 +1884,11 @@ function planSource(
    });
    if (layout instanceof Declined) return declined(layout);
    if (free) return free;
-   // Recorded, not returned: a source a later stage refuses is answered
-   // live, so the clash fails the publish only once the plan is settled.
+   // Last, so an invalid declaration still fails the load first.
    const folded = foldsCase
       ? caseFoldedInheritedDecline(def, columns, ctx.map)
       : undefined;
+   if (folded) return folded;
    const { pair, pairBlocks, pairFullRefresh } = layout;
    const build = buildSourceName(name);
    const uniquenessChecks = [
@@ -1909,7 +1925,6 @@ function planSource(
       buildSourceName: build,
       columns,
       persist,
-      ...(folded ? { caseFoldClash: folded.reason } : {}),
       ...(window.terms.length + readTime.terms.length > 0
          ? { readTimeTerms: [...window.terms, ...readTime.terms] }
          : {}),

@@ -13266,9 +13266,17 @@ components:
               address_unresolved,
               extract_finding,
               extract_reader_stored,
+              column_name_case_collision,
             ]
           description: >-
             The bounded refusal reason; `message` says the specifics.
+
+
+            `column_name_case_collision`: a `#(materialize)` source that
+            inherits a dimension named like one of its stored columns but for
+            case (`scientific_name is SCIENTIFIC_NAME` declared in a source it
+            extends), on a dialect whose table cannot hold both names. It is
+            answered live; `message` names the dimension and how to rename it.
 
 
             `extract_finding`: an extract (`#(extract) into=`) refused by a load

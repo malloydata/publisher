@@ -4936,7 +4936,10 @@ components:
           description: The column's name.
         type:
           type: string
-          description: The warehouse's own type name (for example Postgres's `timestamp with time zone`), not a Malloy type.
+          description: The warehouse's own type name (for example Postgres's `timestamp with time zone`), not a Malloy type,
+            except on a table's own read (`Table.columns`), where it is the type Malloy's schema read gives the column
+            (`string`, `number`, `record`, `array`, `sql native` for a type Malloy does not know), and `nativeType`, with
+            `include=collations`, holds the warehouse's name.
         nativeType:
           type: string
           description: With `include=collations`, the type as the warehouse's catalog names it.

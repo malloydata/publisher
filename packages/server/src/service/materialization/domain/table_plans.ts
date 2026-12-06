@@ -372,15 +372,6 @@ export interface MaterializeGivenDeclaration {
 export interface MaterializePlan {
    /** The author's source name in this model. */
    sourceName: string;
-   /**
-    * Why the source cannot be built: it inherits a dimension named like
-    * another stored column but for case, which its table cannot hold
-    * (`caseFoldedInheritedDecline`). Settled once every later stage has had
-    * its say: a source still planned then fails the publish
-    * (`caseFoldClashFindings`); one refused for another reason is answered
-    * live, as before.
-    */
-   caseFoldClash?: string;
    /** The source's identity (the keying rule): its `sourceID`. */
    sourceID: string;
    /** The generated build source's name. */

@@ -372,7 +372,14 @@ async function collationsOf(
       "unread" in read
          ? read.unread !== "not_found" && read.unread !== "unparseable"
          : !collations;
-   if (bigquery && catalogFailed && tableGet) {
+   // A catalog read that failed for a passing reason (a throttle, a
+   // timeout) is not answered from `tables.get`: that answer proves nothing
+   // to a proxy until a reload, where a failed read is asked again on its
+   // next save.
+   const transient =
+      "unread" in read &&
+      (read.transient === true || read.unread === "timed_out");
+   if (bigquery && catalogFailed && tableGet && !transient) {
       // An account scoped to a dataset with data access only is refused its
       // INFORMATION_SCHEMA, and may still read the table's own metadata.
       const viaTableGet = bigqueryTableGetCollations(dialect, tableGet, asOf);

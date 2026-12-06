@@ -95,8 +95,10 @@ export async function bigqueryTableGet(
  * snapshot or a clone, the types whose columns carry their own collation
  * and whose row counts are their own; `foreign_table` for an external
  * table; `relation` for a type this list does not name; undefined when the
- * answer has no `type`. The one mapping: a table read with
- * `include=collations` and the stats route both name a relation by it.
+ * answer has no `type`. The one mapping of `tables.get`'s `type`: a table
+ * read with `include=collations` and the stats route both name a relation
+ * by it. `__TABLES__` and `INFORMATION_SCHEMA.TABLES` are other catalogs,
+ * with maps of their own.
  */
 export function bigqueryRelationKind(
    type: string | undefined,
