@@ -141,6 +141,19 @@ export function storedUpstreamsOf(
             return readsName(modelPath, s.source) && calls(s.source, s.view);
       }
    };
+   // A refined call of a stored view (`v -> by_id + { … }`): the view leg
+   // answers only the view as written, so no stored table answers it.
+   const refinedViews: string[] = [];
+   const noteRefined = (s: Stored) => {
+      if (
+         s.origin === "view" &&
+         heads.some(
+            (c) => c.refined && c.head === s.source && c.view === s.view,
+         )
+      ) {
+         refinedViews.push(labelOf(s));
+      }
+   };
    const upstreams: StoredUpstreamPlan[] = [];
    const rollupBases = new Set<string>();
    // A stored table whose author names the plan does not record, that a
@@ -176,6 +189,7 @@ export function storedUpstreamsOf(
       if (stored.origin === "rollup") {
          rollupBases.add(keyOf(source.modelPath ?? "", stored.base));
       }
+      noteRefined(stored);
       upstreams.push({
          sourceEntityId: source.sourceEntityId,
          sourceID: source.sourceID,
@@ -247,6 +261,19 @@ export function storedUpstreamsOf(
             code: EXTRACT_UPSTREAM_REFUSED,
             message: `${p.target} calls the stored view ${label} through ${through}, and a persisted view's table answers only a call on its declaring source: call the view on ${declaring}. An extract is built over the stored table its query reads, never from the origin's raw rows, so it is not built`,
             why: `no stored table answers ${through}'s call of ${label}`,
+            fix: [],
+         },
+      };
+   }
+   refinedViews.sort();
+   if (refinedViews.length > 0) {
+      const label = refinedViews[0];
+      return {
+         upstreams,
+         refused: {
+            code: EXTRACT_UPSTREAM_REFUSED,
+            message: `${p.target} refines the stored view ${label} (\`+ { … }\`), and a persisted view's table answers only the view as written: call the view without a refinement, or refine the result in a later stage (\`-> { … }\`). An extract is built over the stored table its query reads, never from the origin's raw rows, so it is not built`,
+            why: `no stored table answers a refined call of ${label}`,
             fix: [],
          },
       };
@@ -381,6 +408,8 @@ function viewSourceOf(s: Stored): string {
 
 const IDENTIFIER = "(`(?:[^`]|``)*`|[A-Za-z_][A-Za-z0-9_]*)";
 const HEAD = new RegExp(`^\\s*${IDENTIFIER}\\s*(?:->\\s*${IDENTIFIER})?`);
+/** A `+ { … }` refinement right after a view call. */
+const REFINED = /^\s*\+\s*\{/;
 const DEFINED = new RegExp(
    `^\\s*(?:(?:source|query)\\s*:\\s*)?${IDENTIFIER}\\s+is\\s+`,
 );
@@ -391,21 +420,27 @@ function unquoted(name: string): string {
 
 /**
  * The calls an extract's query makes at its head: `<head>` or
- * `<head> -> <view>`, then the same of the definition its head names when
+ * `<head> -> <view>` (and whether a `+ { … }` refines the view), then the same of the definition its head names when
  * that is one it reads (a query, or a query-shaped source), in turn.
  */
 function headCallsOf(
    expression: string,
    reads: readonly { name: string; text: string }[],
-): { head: string; view: string }[] {
-   const out: { head: string; view: string }[] = [];
+): { head: string; view: string; refined: boolean }[] {
+   const out: { head: string; view: string; refined: boolean }[] = [];
    const seen = new Set<string>();
    let text: string | undefined = expression;
    while (text !== undefined) {
       const m = HEAD.exec(text);
       if (!m) break;
       const head = unquoted(m[1]);
-      if (m[2]) out.push({ head, view: unquoted(m[2]) });
+      if (m[2]) {
+         out.push({
+            head,
+            view: unquoted(m[2]),
+            refined: REFINED.test(text.slice(m[0].length)),
+         });
+      }
       if (seen.has(head)) break;
       seen.add(head);
       const def = reads.find((r) => r.name === head)?.text;

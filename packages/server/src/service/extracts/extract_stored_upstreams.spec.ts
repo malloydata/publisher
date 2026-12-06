@@ -247,6 +247,40 @@ describe("an extract's stored upstreams", () => {
          expect(found.refused?.message).toContain("call the view on v");
       });
 
+      it("refuses, at plan time, a refined call, and reads a later stage", () => {
+         const found = storedUpstreamsOf(
+            extract([v], "v -> by__id + { limit: 3 }"),
+            p,
+            names,
+         );
+         expect(found.refused?.code).toBe(EXTRACT_UPSTREAM_REFUSED);
+         expect(found.refused?.message).toContain(
+            "refines the stored view v.by__id",
+         );
+         // A query that goes on from the view is the view leg's to answer.
+         const staged = storedUpstreamsOf(
+            extract([v], "v -> by__id -> { select: id }"),
+            p,
+            names,
+         );
+         expect(staged.refused).toBeUndefined();
+         expect(staged.upstreams.map((u) => u.label)).toEqual(["v.by__id"]);
+      });
+
+      it("refuses a refined call through a query it reads", () => {
+         const found = storedUpstreamsOf(
+            extract(
+               [v, { name: "q", text: "q is v -> by__id + { limit: 3 }" }],
+               "q -> { select: * }",
+            ),
+            p,
+            names,
+         );
+         expect(found.refused?.message).toContain(
+            "refines the stored view v.by__id",
+         );
+      });
+
       it("refuses, at plan time, a call through an import alias", () => {
          // `import { vv is v }`: the extract reads `v`, called as `vv`.
          const found = storedUpstreamsOf(

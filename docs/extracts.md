@@ -217,6 +217,11 @@ through its leg, as a query would be answered. The extract is built from that an
 - When the build plan refused the stored table it reads (for a rollup base, every rollup of it),
   the extract alone is refused, `extract-upstream-refused`: its readers fail 409 `EXTRACT_REFUSED`
   naming that upstream, and the package still loads.
+- A persisted view's table answers only a call of the view as written, on its declaring source, or
+  a query that goes on from it (`v -> by_id -> { … }`). A call through an extension or an import
+  alias, or a refined call (`v -> by_id + { … }`), is refused at plan time the same way
+  (`extract-upstream-refused`, naming the view and the call to write instead), never built on
+  each run to fail.
 - When the run holds no table for it (a host that names the extract without its upstream's
   table), when no leg answers its query (a regroup finer than a rollup's grain, a view not called
   exactly), when the answer leaves one of its stored tables unread or changes its columns, or when
