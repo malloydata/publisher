@@ -85,8 +85,8 @@ directory, code imports only `index.ts` and `domain/`. That includes
 `service/extracts`, which holds the extract scan, plan, bind and re-root,
 with one exception R10 names: `service/extracts` also imports the
 declaration reader, `plan/declaration.ts` (the extract scan and the
-`storage=` rewrite read a declaration with it, `readRoute`, `declares`,
-`storageOf` and `placedNameOf`). Through `index.ts` it would be an import
+`storage=` rewrite read a declaration with it, and R10 admits only these
+names: `readRoute`, `declares`, `storageOf` and `placedNameOf`). Through `index.ts` it would be an import
 cycle: `index.ts` loads modules that load `service/extracts`, which would
 then read `index.ts` before it has initialized. In the other direction,
 this module reaches `service/extracts` only through an allowlisted set of

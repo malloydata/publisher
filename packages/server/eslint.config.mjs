@@ -188,6 +188,15 @@ const MZ_SERVE = /^service\/materialization\/serve(\/|$)/;
 const MZ_READS = /^service\/materialization\/reads(\/|$)/;
 const MZ_ENTRY = "service/materialization";
 const MZ_DECLARATION = "service/materialization/plan/declaration";
+// The names of the declaration reader service/extracts may import (R10's
+// exception): the extract scan and the storage= rewrite read a declaration
+// with them.
+const EXTRACTS_DECLARATION_NAMES = new Set([
+   "readRoute",
+   "declares",
+   "storageOf",
+   "placedNameOf",
+]);
 const EXTRACTS = /^service\/extracts(\/|$)/;
 // The extract modules materialization reads: the described column types and
 // the staged origin rows a build loads, DuckDB's type grammar, the address
@@ -328,14 +337,19 @@ const IMPORT_DIRECTION_RULES = [
    {
       id: "R10",
       from: (f) => !MZ.test(f),
-      to: (m, f) =>
+      to: (m, f, names) =>
          MZ.test(m) &&
          !MZ_DOMAIN.test(m) &&
          m !== MZ_ENTRY &&
-         !(EXTRACTS.test(f) && m === MZ_DECLARATION),
+         !(
+            EXTRACTS.test(f) &&
+            m === MZ_DECLARATION &&
+            names !== undefined &&
+            names.every((n) => EXTRACTS_DECLARATION_NAMES.has(n))
+         ),
       allowTypeImports: false,
       message:
-         "outside materialization/, import only materialization/index.ts and materialization/domain/ (and, from service/extracts, the annotation reader plan/declaration.ts)",
+         "outside materialization/, import only materialization/index.ts and materialization/domain/ (and, from service/extracts, readRoute, declares, storageOf and placedNameOf from the declaration reader plan/declaration.ts)",
    },
    {
       id: "R12",
@@ -399,7 +413,10 @@ const importDirectionRule = {
       if (from.startsWith("..") || path.isAbsolute(from)) return {};
       const rules = IMPORT_DIRECTION_RULES.filter((r) => r.from(from));
       if (rules.length === 0) return {};
-      const check = (node, specifier, typeOnly) => {
+      // `names`: the names an import statement imports by name; undefined
+      // for any other form (a namespace or default import, a re-export, a
+      // dynamic import), which no name-limited exception admits.
+      const check = (node, specifier, typeOnly, names) => {
          if (typeof specifier !== "string" || !specifier.startsWith("."))
             return;
          const target = path.posix
@@ -407,7 +424,7 @@ const importDirectionRule = {
             .replace(/\.(ts|js|mjs|cjs)$/, "")
             .replace(/\/index$/, "");
          for (const r of rules) {
-            if (!r.to(target, from)) continue;
+            if (!r.to(target, from, names)) continue;
             if (typeOnly && r.allowTypeImports) continue;
             const key = `${from} -> ${target}`;
             if (Object.hasOwn(allow, key)) continue;
@@ -423,10 +440,20 @@ const importDirectionRule = {
             node.specifiers.every((s) => s[kindKey] === "type"));
       return {
          ImportDeclaration(node) {
+            const named = node.specifiers.every(
+               (s) => s.type === "ImportSpecifier",
+            );
             check(
                node,
                node.source.value,
                allTypeSpecifiers(node, "importKind"),
+               named
+                  ? node.specifiers.map((s) =>
+                       s.imported.type === "Identifier"
+                          ? s.imported.name
+                          : s.imported.value,
+                    )
+                  : undefined,
             );
          },
          ExportNamedDeclaration(node) {

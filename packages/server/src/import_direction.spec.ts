@@ -433,9 +433,25 @@ describe("import-direction rule: fixtures", () => {
       expect(
          lint(
             "service/extracts/x.ts",
-            `import { readRoute } from "../materialization/plan/declaration";`,
+            `import { readRoute, declares, storageOf, placedNameOf } from "../materialization/plan/declaration";`,
          ),
       ).toEqual([]);
+      // Only those four names: any other, or a namespace or default import,
+      // or a re-export, is refused.
+      for (const code of [
+         `import { readRoute, tableOwnerOf } from "../materialization/plan/declaration";`,
+         `import * as d from "../materialization/plan/declaration";`,
+         `import d from "../materialization/plan/declaration";`,
+         `export { readRoute } from "../materialization/plan/declaration";`,
+      ]) {
+         expect({
+            code,
+            ids: ruleIds(lint("service/extracts/x.ts", code)),
+         }).toEqual({
+            code,
+            ids: ["R10"],
+         });
+      }
       expect(
          ruleIds(
             lint(
