@@ -454,6 +454,21 @@ describe("import-direction rule: fixtures", () => {
       ).toEqual(["R10"]);
    });
 
+   it("R10's one exception is written down with its reason", () => {
+      const readme = fs
+         .readFileSync(
+            path.join(__dirname, "service/materialization/README.md"),
+            "utf8",
+         )
+         .replace(/\s+/g, " ");
+      expect(readme).toContain(
+         "with one exception R10 names: `service/extracts` also imports the declaration reader, `plan/declaration.ts`",
+      );
+      expect(readme).toContain(
+         "Through `index.ts` it would be an import cycle",
+      );
+   });
+
    it("R12: materialization imports only the listed extract modules", () => {
       expect(
          ruleIds(

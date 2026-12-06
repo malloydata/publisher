@@ -156,9 +156,12 @@ const EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET = {
 //       service/package_retrieval_settings.ts, which retrieval imports.
 //   R5-R11  materialization's layers (service/materialization/README.md).
 //   R12 service/extracts and materialization: extracts enter materialization
-//       as everyone else does (R10), and read the one annotation reader
-//       (plan/declaration.ts) besides; materialization imports only the
-//       extract modules a build or a served copy reads (MZ_MAY_IMPORT_EXTRACTS).
+//       as everyone else does (R10), and read the declaration reader
+//       (plan/declaration.ts) besides, R10's one exception: through index.ts
+//       it is an import cycle (index.ts loads modules that load
+//       service/extracts, which would read index.ts before it initializes).
+//       Materialization imports only the extract modules a build or a served
+//       copy reads (MZ_MAY_IMPORT_EXTRACTS).
 //
 // A local rule rather than `no-restricted-imports`: the core rule matches the
 // specifier text, so `../mcp/x` and `../../mcp/x` need a pattern per directory
