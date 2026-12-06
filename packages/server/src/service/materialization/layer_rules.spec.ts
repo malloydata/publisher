@@ -557,6 +557,51 @@ function codeLines(file: string): string[] {
    return chars.join("").split("\n");
 }
 
+/**
+ * The annotation reads in one file's `code`: each tag parse, and each
+ * regular expression literal that asks whether a note is on a
+ * materialization route, any spelling of `#@` (`/^#@\s*persist\b/`,
+ * `/#@ persist/`, `/#@[ \t]/`) or a bracketed route (`/#\(extract\)/`),
+ * rather than asking declaresRoute or sigilLineOpens.
+ */
+function annotationReads(code: string, file: string): number {
+   const sf = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true);
+   let n = 0;
+   const visit = (node: ts.Node): void => {
+      if (
+         node.kind === ts.SyntaxKind.RegularExpressionLiteral &&
+         /#@|\\\((?:extract|materialize|rollup|preaggregate)\\\)/.test(
+            node.getText(sf),
+         )
+      ) {
+         n++;
+      }
+      const callee = ts.isCallExpression(node) ? node.expression : undefined;
+      const name =
+         callee && ts.isIdentifier(callee)
+            ? callee.text
+            : callee && ts.isPropertyAccessExpression(callee)
+              ? callee.name.text
+              : undefined;
+      if (name !== undefined && TAG_PARSES.has(name)) {
+         n++;
+      }
+      ts.forEachChild(node, visit);
+   };
+   visit(sf);
+   return n;
+}
+
+/** The tag parsers only the declaration reader calls. */
+const TAG_PARSES = new Set([
+   "parseRouteTag",
+   "routeHasKey",
+   "parseMotly",
+   "motlyTag",
+   "tagText",
+   "tagNumeric",
+]);
+
 /** How many times `pattern` matches in `lines`. */
 function matchesIn(lines: string[], pattern: RegExp): number {
    let n = 0;
@@ -714,17 +759,34 @@ describe("the ratchets", () => {
       const files = [...mzFiles(), ...extractsFiles()].filter(
          (f) => srcRel(f) !== "service/materialization/plan/declaration.ts",
       );
-      expectCounts(
-         "annotation reads",
-         countMatches(
-            files,
-            // A tag parse, or a regular expression that asks whether a note
-            // is on a materialization route (`/^#@\s*persist\b/`,
-            // `/#\(extract\)/`) rather than asking declaresRoute.
-            /\b(parseRouteTag|routeHasKey|parseMotly|motlyTag|tagText|tagNumeric)\(|#@(?:\\(?!`)|\/)|\\\((?:extract|materialize|rollup|preaggregate)\\\)/,
-         ),
-         lists.RATCHET_ANNOTATION_READS,
-      );
+      const actual: Record<string, number> = {};
+      for (const file of files) {
+         const n = annotationReads(fs.readFileSync(file, "utf8"), file);
+         if (n > 0) actual[srcRel(file)] = n;
+      }
+      expectCounts("annotation reads", actual, lists.RATCHET_ANNOTATION_READS);
+   });
+
+   it("counts a route regex however its sigil is written", () => {
+      const reads = (code: string) => annotationReads(code, "fixture.ts");
+      for (const code of [
+         "const A = /^#@\\s*persist\\b/;",
+         "const A = /^#@ persist\\b/;",
+         "const A = /^#@[ \\t]*persist/;",
+         "const A = /^#@persist/;",
+         "const A = /#\\(extract\\)/;",
+         "const A = tagText(note);",
+         "const A = tag.tagText(note);",
+      ]) {
+         expect({ code, reads: reads(code) }).toEqual({ code, reads: 1 });
+      }
+      for (const code of [
+         // A message, a comment and a regex over something else.
+         'const M = "write #@ persist on the source";',
+         "// a #@ persist line\nconst A = /^\\s*x/;",
+      ]) {
+         expect({ code, reads: reads(code) }).toEqual({ code, reads: 0 });
+      }
    });
 
    it("Malloy runtimes are made only by the Compiler port", () => {

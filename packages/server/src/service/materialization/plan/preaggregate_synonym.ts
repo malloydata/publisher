@@ -22,14 +22,11 @@
  * Pure: it reads notes and writes annotation text through the emitters.
  */
 
-import { sigilLineOpens } from "../../annotation_reader";
+import { sigilLineNames, sigilLineOpens } from "../../annotation_reader";
 import { annotationValue } from "../../malloy_text";
 import { hasEnvReference } from "../../motly";
 import type { AnnotationNote } from "../../annotations";
 import { readNotes, type RouteTag } from "./declaration";
-
-/** `preaggregate` as a word among a `#@` line's keys, read past its `#@`. */
-const PREAGGREGATE_WORD = /^[^\n]*[\s{]preaggregate\b/;
 
 /** The keys a line's value is carried for, as `#(rollup)` reads each. */
 const PLACEMENT_KEYS = ["name", "namespace", "storage"] as const;
@@ -89,12 +86,7 @@ function declaresPreaggregate(note: AnnotationNote): boolean {
    }
    // Cheap, before the parse: the word after a space or a `{` on its first
    // line (or opening its second), past the `#@`.
-   if (
-      !sigilLineOpens(note.text, "@") ||
-      !PREAGGREGATE_WORD.test(note.text.trimStart().slice("#@".length))
-   ) {
-      return false;
-   }
+   if (!sigilLineNames(note.text, "@", "preaggregate")) return false;
    try {
       const parsed = readNotes([note], "@");
       return (

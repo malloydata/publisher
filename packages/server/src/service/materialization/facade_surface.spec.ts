@@ -148,27 +148,54 @@ describe("the package facade's public surface", () => {
 });
 
 /**
- * Every name `index.ts` re-exports, `module:name`, sorted; `module:*` for
- * an `export type *`.
+ * Every name a module's entry (`code`) exports, sorted: `module:name` for a
+ * re-export, `module:*` for an `export *` (`module:* as ns` for a named
+ * namespace), and `./index:name` for a declaration exported in place
+ * (`export const`, `export function`, a class, type, interface or enum)
+ * or a default export.
  */
-function entryExportsOf(file: string): string[] {
+function entryExportsOf(code: string): string[] {
    const sf = ts.createSourceFile(
-      file,
-      fs.readFileSync(file, "utf8"),
+      "index.ts",
+      code,
       ts.ScriptTarget.Latest,
       true,
    );
    const names: string[] = [];
    for (const statement of sf.statements) {
-      if (!ts.isExportDeclaration(statement)) continue;
-      const from = (statement.moduleSpecifier as ts.StringLiteral).text;
-      const clause = statement.exportClause;
-      if (!clause) {
-         names.push(`${from}:*`);
-      } else if (ts.isNamedExports(clause)) {
-         for (const e of clause.elements) {
-            names.push(`${from}:${e.name.text}`);
+      if (ts.isExportDeclaration(statement)) {
+         const from = statement.moduleSpecifier
+            ? (statement.moduleSpecifier as ts.StringLiteral).text
+            : "./index";
+         const clause = statement.exportClause;
+         if (!clause) {
+            names.push(`${from}:*`);
+         } else if (ts.isNamespaceExport(clause)) {
+            names.push(`${from}:* as ${clause.name.text}`);
+         } else {
+            for (const e of clause.elements) {
+               names.push(`${from}:${e.name.text}`);
+            }
          }
+         continue;
+      }
+      if (ts.isExportAssignment(statement)) {
+         names.push("./index:default");
+         continue;
+      }
+      const exported = ts.canHaveModifiers(statement)
+         ? ts
+              .getModifiers(statement)
+              ?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+         : false;
+      if (!exported) continue;
+      if (ts.isVariableStatement(statement)) {
+         for (const d of statement.declarationList.declarations) {
+            names.push(`./index:${d.name.getText(sf)}`);
+         }
+      } else {
+         const name = (statement as ts.DeclarationStatement).name;
+         names.push(`./index:${name ? name.getText(sf) : "default"}`);
       }
    }
    return names.sort();
@@ -227,8 +254,49 @@ const ENTRY_EXPORTS = [
 
 describe("the module's public entry", () => {
    it("re-exports exactly the listed names", () => {
-      expect(entryExportsOf(path.join(__dirname, "index.ts"))).toEqual(
-         [...ENTRY_EXPORTS].sort(),
+      expect(
+         entryExportsOf(
+            fs.readFileSync(path.join(__dirname, "index.ts"), "utf8"),
+         ),
+      ).toEqual([...ENTRY_EXPORTS].sort());
+   });
+
+   it("lists every way a name can leave the entry", () => {
+      expect(
+         entryExportsOf(
+            [
+               'export { a, b as c } from "./m";',
+               'export type { T } from "./t";',
+               'export * from "./all";',
+               'export * as ns from "./n";',
+               "export const k = 1, j = 2;",
+               "export function f() {}",
+               "export class C {}",
+               "export interface I {}",
+               "export type U = string;",
+               "export enum E { A }",
+               "const local = 1;",
+               "export { local };",
+               "export default local;",
+            ].join("\n"),
+         ),
+      ).toEqual(
+         [
+            "./m:a",
+            "./m:c",
+            "./t:T",
+            "./all:*",
+            "./n:* as ns",
+            "./index:k",
+            "./index:j",
+            "./index:f",
+            "./index:C",
+            "./index:I",
+            "./index:U",
+            "./index:E",
+            "./index:local",
+            "./index:default",
+         ].sort(),
       );
    });
 });

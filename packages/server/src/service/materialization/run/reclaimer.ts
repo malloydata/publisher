@@ -18,7 +18,7 @@
 import { errorCodeOf } from "../../../error_code";
 import {
    dropVerdict,
-   expirableSnapshots,
+   droppedGenerationSnapshots,
    generationKept,
    isExtractGeneration,
    isTransientGuard,
@@ -253,7 +253,7 @@ async function expireDroppedGenerations(
    dropped: readonly ManifestEntry[],
    others: readonly Materialization[],
 ): Promise<void> {
-   const { byDestination, keep } = expirableSnapshots(
+   const { byDestination, keep } = droppedGenerationSnapshots(
       dropped,
       others.map((m) => Object.values(m.manifest?.entries ?? {})),
    );

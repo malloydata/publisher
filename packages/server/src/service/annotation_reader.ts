@@ -93,6 +93,23 @@ export function sigilLineOpens(
 }
 
 /**
+ * Whether `text` is a line written with `#` and the sigil `sigil` that names
+ * `word` as a word among its keys, anywhere after the sigil (`#@ name="t"
+ * preaggregate`, `#@ {preaggregate}`), not only first ({@link
+ * sigilLineOpens}). Read from the text, so it holds for a line the tag
+ * parser refuses.
+ */
+export function sigilLineNames(
+   text: string,
+   sigil: string,
+   word: string,
+): boolean {
+   if (!sigilLineOpens(text, sigil)) return false;
+   const rest = text.trimStart().slice(`#${sigil}`.length);
+   return new RegExp(`^[^\\n]*[\\s{]${word}\\b`).test(rest);
+}
+
+/**
  * Whether `payload` opens with `key`, after any whitespace: a word that ends
  * where a name does. `-name` asks for `-` then the name, `- name` lets
  * whitespace come between them.

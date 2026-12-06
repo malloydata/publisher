@@ -23,7 +23,7 @@
  *   is a run-store claim or an ownership mark. It is given back only with
  *   its version, and then by {@link dropVerdict} as any table is, its
  *   snapshot expired with it unless another run names that snapshot
- *   ({@link expirableSnapshots}).
+ *   ({@link droppedGenerationSnapshots}).
  *
  * Pure: the reclaimer gathers the facts (the run store, the serving line)
  * and acts on the verdict (the drop, the record of what it kept).
@@ -160,7 +160,7 @@ export function generationKept(facts: { versionReclaimed: boolean }): boolean {
  * destination, less each one a run's entries in `others` still name: a drop
  * alone frees no files, and a snapshot another run names stays readable.
  */
-export function expirableSnapshots(
+export function droppedGenerationSnapshots(
    dropped: readonly ManifestEntry[],
    others: readonly (readonly ManifestEntry[])[],
 ): { byDestination: Map<string, number[]>; keep: Set<number> } {

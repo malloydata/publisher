@@ -4,7 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import {
    dropVerdict,
-   expirableSnapshots,
+   droppedGenerationSnapshots,
    generationKept,
    isExtractGeneration,
    isTransientGuard,
@@ -174,7 +174,7 @@ describe("an extract's generations", () => {
    });
 
    it("expires the dropped generations' snapshots by destination, but those another run names", () => {
-      const { byDestination, keep } = expirableSnapshots(
+      const { byDestination, keep } = droppedGenerationSnapshots(
          [
             generation("a__x0000000000000001", 4),
             generation("b__x0000000000000002", 5, "other"),
