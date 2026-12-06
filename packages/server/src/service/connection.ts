@@ -121,6 +121,7 @@ import {
    proxyRemoteTypeOf,
    recordConnectionType,
 } from "./connection_type";
+import { POSTGRES } from "./dialects/postgres";
 import { PUBLISHER, refusedProxyCredentials } from "./dialects/publisher";
 import {
    managedCatalogMessage,
@@ -1288,7 +1289,7 @@ export function proxiedPostgresDigest(
    const name = metadata.apiConnection.name!;
    const pg = metadata.apiConnection.postgresConnection ?? {};
    return makeDigest(
-      "postgres",
+      POSTGRES.type,
       pg.host,
       pg.port === undefined ? undefined : String(pg.port),
       pg.userName,
