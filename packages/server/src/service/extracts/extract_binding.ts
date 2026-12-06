@@ -186,7 +186,7 @@ import {
    LOAD_DESCRIBE_CONCURRENCY,
    WHAT_IF_DESCRIBE_TIMEOUT_MS,
 } from "./describe_timeout";
-import { viewReadsOf } from "./extract_view_reads";
+import { viewReadsOf } from "../governance/ir/extract_view_reads";
 import { readPreparedQuery } from "../governance/ir/prepared_query";
 import { modelDefOf } from "../governance/ir/compiled_model";
 import { readQueryFieldReads } from "../classification";
@@ -4793,7 +4793,7 @@ export class ExtractBinder {
    /** The extract query compiled on its own, from its declaration's text. */
    /**
     * The views an extract's compiled query reaches, by declaring source and
-    * file (extract_view_reads.ts); none when its model cannot be read here.
+    * file (governance/ir/extract_view_reads.ts); none when its model cannot be read here.
     */
    private async viewReadsOf(
       d: ExtractDeclaration,

@@ -112,7 +112,7 @@ export interface PlannedExtract {
    /**
     * The views its compiled query reaches, each by its declaring source and
     * file, and whether as a call at its head or any other way
-    * (extract_view_reads.ts): what decides whether a stored view's table can
+    * (governance/ir/extract_view_reads.ts): what decides whether a stored view's table can
     * answer it. Absent when its model could not be read. Never on the wire.
     */
    viewReads?: {

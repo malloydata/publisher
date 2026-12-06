@@ -165,7 +165,7 @@ describe("the plan lifecycle's extract plan", () => {
                { name: "s2", modelPath: "m.malloy", text: joinText },
             ],
             // The compiled query reaches the view, but not as a call at its
-            // head (extract_view_reads.ts).
+            // head (governance/ir/extract_view_reads.ts).
             viewReads: [
                {
                   modelPath: "m.malloy",
