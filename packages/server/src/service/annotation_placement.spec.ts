@@ -229,6 +229,41 @@ source: qs is raw extend {
       ).toEqual([[ANNOTATION_NEAR_MISS_CODE, "s.j.jd"]]);
    });
 
+   it("places #(column) on a field, and fails it on a source or the model as column-invalid", async () => {
+      expect(
+         await failures(`##(column) compare="exact"
+#(column) compare="exact"
+source: s is raw extend {
+  #(column) compare="exact"
+  dimension: d is a
+}
+`),
+      ).toEqual([
+         ["column-invalid", undefined],
+         ["column-invalid", "s"],
+      ]);
+      const [finding] = misplacedRouteFindings([
+         { text: '#(column) compare="exact"', placement: "source" },
+      ]);
+      expect(finding?.message).toBe(
+         "`#(column)` is misplaced: it is on a source, where nothing reads it, and it attaches to a dimension, a measure, a view or a join",
+      );
+   });
+
+   it("checks no output field of a query or view for placement or parse", async () => {
+      // `#(doc)` and the like on an output are the renderer's and the docs';
+      // only `#(column)` is read there.
+      expect(
+         await failures(`query: q is raw -> {
+  #(doc) the count
+  #(secure)
+  #(dbmeta) description="unclosed
+  group_by: a
+}
+`),
+      ).toEqual([]);
+   });
+
    it("leaves a placement a route's own reader refuses to that reader", async () => {
       // The rollup planner refuses a rollup on a dimension (rollup-not-a-measure),
       // and the gate check a gate on a field; neither gets a second finding here.
@@ -284,6 +319,7 @@ describe("a tag that does not parse on an owned route", () => {
       expect(scan('#(materialize) name="t')).toEqual([]);
       expect(scan('#@ persist name="t')).toEqual([]);
       expect(scan('#(extract) into="t')).toEqual([]);
+      expect(scan('#(column) compare="exact')).toEqual([]);
       expect(scan('#(dbmeta) description=@env.X "')).toEqual([]);
       expect(scan('# label="x')).toEqual([]);
    });
