@@ -9,6 +9,7 @@ import {
    exactCallDecline,
    readStoredVariant,
    refinedCallDecline,
+   runTargetName,
 } from "./view_variants";
 
 const SOURCE_ID = "flights@file:///p/flights.malloy";
@@ -33,6 +34,52 @@ describe("refinedCallDecline", () => {
       const decline = refinedCallDecline(call({ refined: true }));
       expect(decline?.code).toBe("view_shape_mismatch");
       expect(decline?.callerDetail).toContain("refines `by_carrier`");
+   });
+});
+
+describe("runTargetName", () => {
+   const model = { contents: { flights: { sourceID: SOURCE_ID } } };
+
+   it("reads a bare name as written", () => {
+      expect(runTargetName("flights", model, "flights")).toBe("flights");
+   });
+
+   it("reads a source imported from its declaring file under its declared name", () => {
+      // Malloy inlines an imported run target, with its own sourceID.
+      expect(
+         runTargetName(
+            { as: "flights", name: "sql://x", sourceID: SOURCE_ID },
+            model,
+            "flights",
+         ),
+      ).toBe("flights");
+   });
+
+   it("names no inline extension, which carries no sourceID", () => {
+      expect(
+         runTargetName({ as: "flights", name: "sql://x" }, model, "flights"),
+      ).toBeUndefined();
+   });
+
+   it("names no import alias, nor a struct the model's name does not hold", () => {
+      expect(
+         runTargetName(
+            { as: "ff", name: "sql://x", sourceID: SOURCE_ID },
+            { contents: { ff: { sourceID: SOURCE_ID } } },
+            "flights",
+         ),
+      ).toBeUndefined();
+      expect(
+         runTargetName(
+            {
+               as: "flights",
+               name: "sql://x",
+               sourceID: "flights@file:///p/other.malloy",
+            },
+            model,
+            "flights",
+         ),
+      ).toBeUndefined();
    });
 });
 

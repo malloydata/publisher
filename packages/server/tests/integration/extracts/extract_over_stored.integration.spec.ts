@@ -48,7 +48,10 @@ const ENV = "e";
 const H = "##! experimental.persistence\n";
 
 /** Each package, and the reader of its extract when it builds one. */
-const PKGS: Record<string, { text: string; reader?: string }> = {
+const PKGS: Record<
+   string,
+   { text: string; reader?: string; files?: Record<string, string> }
+> = {
    over_mat: {
       reader: "e_mat",
       text: `${H}#(materialize)
@@ -210,6 +213,37 @@ query: e_coll_extract is a -> b__c
 source: e_coll is credible.table('e_coll') extend { measure: n is count() }
 `,
    },
+   // Two files whose persisted views' build sources share a name
+   // (`a__b -> c` in f1, `a -> b__c` in f2): each extract reads its own
+   // file's stored table.
+   coll_files: {
+      files: {
+         "f1.malloy": `${H}source: a__b is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: c is { where: id = 1; group_by: id; aggregate: total }
+}
+`,
+         "f2.malloy": `${H}source: a is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: b__c is { where: id = 2; group_by: id; aggregate: total }
+}
+`,
+      },
+      text: `${H}import "f1.malloy"
+import "f2.malloy"
+
+#(extract) into="credible.e_cf1" freshness.window="1h"
+query: e_cf1_extract is a__b -> c
+
+#(extract) into="credible.e_cf2" freshness.window="1h"
+query: e_cf2_extract is a -> b__c
+
+source: e_cf1 is credible.table('e_cf1') extend { measure: n is count() }
+source: e_cf2 is credible.table('e_cf2') extend { measure: n is count() }
+`,
+   },
    // A stored view called through an extension: no stored table answers it.
    via_extend: {
       text: `${H}source: v is pg.table('public.orders') extend {
@@ -363,10 +397,13 @@ describe.skipIf(!url)("an extract over a stored source", () => {
       await w.run("CREATE SCHEMA credible.extracts");
       w.closeSync();
       instance.closeSync();
-      for (const [name, { text }] of Object.entries(PKGS)) {
+      for (const [name, { text, files }] of Object.entries(PKGS)) {
          const dir = tempDir(`xos-${name}-`);
          cleanups.push(dir.cleanup);
          fs.writeFileSync(path.join(dir.dir, `${name}.malloy`), text);
+         for (const [file, body] of Object.entries(files ?? {})) {
+            fs.writeFileSync(path.join(dir.dir, file), body);
+         }
          fs.writeFileSync(
             path.join(dir.dir, "publisher.json"),
             JSON.stringify({ name, version: "0.0.1" }),
@@ -597,6 +634,49 @@ describe.skipIf(!url)("an extract over a stored source", () => {
                ids: [101, 102, 109],
             },
          ]);
+      }
+   });
+
+   it("builds each of two files' same-named view tables into its own extract", async () => {
+      const p = await plan("coll_files");
+      const nodes = p.graphs.flatMap((g) => g.nodes.flat());
+      const extracts = Object.entries(p.sources).filter(([, s]) => s.extract);
+      expect(extracts.length).toBe(2);
+      const deps = extracts.map(
+         ([id]) => nodes.find((n) => n.sourceID === id)?.dependsOn ?? [],
+      );
+      for (const d of deps) expect(d.length).toBe(1);
+      expect(deps[0][0]).not.toBe(deps[1][0]);
+      const built = await run("coll_files");
+      expect([built.status, built.manifest?.failures ?? {}]).toEqual([
+         "MANIFEST_FILE_READY",
+         {},
+      ]);
+      const entries = Object.values(built.manifest!.entries!);
+      const read = entries
+         .filter((e) => e.extract)
+         .map((e) => e.extract!.upstreams!.map((u) => u.sourceEntityId));
+      expect(read.length).toBe(2);
+      expect(read[0]).toHaveLength(1);
+      expect(read[1]).toHaveLength(1);
+      expect(read[0][0]).not.toBe(read[1][0]);
+      for (const [reader, id] of [
+         ["e_cf1", 1],
+         ["e_cf2", 2],
+      ] as const) {
+         let ids: number[] = [];
+         await pollUntil(async () => {
+            const answer = await query(
+               "coll_files",
+               `run: ${reader} -> { group_by: id; order_by: id }`,
+            );
+            ids =
+               answer.status === 200
+                  ? (answer.rows as { id: number }[]).map((r) => Number(r.id))
+                  : [];
+            return ids.length > 0;
+         }, 60_000).catch(() => undefined);
+         expect([reader, ids]).toEqual([reader, [id]]);
       }
    });
 
