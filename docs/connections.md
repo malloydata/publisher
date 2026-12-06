@@ -294,6 +294,36 @@ omit the field to leave them untouched. In the config file, or in rows restored 
 unusable entry is instead dropped with a warning: nothing can be asked to fix it
 there, and one bad entry must not take an environment offline.
 
+### A managed connection writes with its destination's credentials
+
+A stored source (`#(materialize)`, `#@ persist`, a rollup) on a `managed` DuckLake
+connection is built inside that connection's catalog, where the connection reads it:
+a bare `name=` in the catalog's `main`, a qualified one in `main` or a
+`readableSchemas` schema. The connection's serve attach is read-only, so its build,
+the ownership mark that follows it and a drop of its tables run on a session of
+their own that holds the catalog read-write. That session attaches with the
+**catalog and storage credentials of the storage destination over the same
+catalog** (matched as an extract's destination is: the catalog database's host,
+port and `databaseName`, the `metadataSchema`, and the data path when both state
+one). So a host can give the connection a catalog role that only reads, for
+serving, and keep the writing role on the destination.
+
+- Only the credentials are the destination's: its `postgresConnection` and its
+  `storage` keys. Where the table lands is decided by the connection, never by the
+  destination's `destinationSchema`, and the connection's own data path is kept
+  when it states one.
+- With **no** destination over the catalog, the connection's own credentials are
+  used, as in 0.19.0. A read-only role then fails the build (`permission denied
+  for table ducklake_snapshot`), and the source answers live.
+- With **more than one** destination over the catalog, Publisher picks the one that
+  also states the connection's data path when exactly one does; it never picks by
+  name. Otherwise that source alone is refused at build time: its
+  `SourceFailure` carries `refused: true` and `refusalReason:
+  managed_build_destination_ambiguous`, its message names the destinations, the
+  rest of the run builds, and the source answers live. A drop or ownership mark of
+  that connection's tables is refused the same way (HTTP 422,
+  `MATERIALIZATION_REFUSED`).
+
 A `storage=` declaration whose destination has no managed DuckLake connection over
 its catalog fails the package's load (`extract-destination-unconfigured`). Nothing
 falls back to a connection of that name: that would materialize a tenant's data
