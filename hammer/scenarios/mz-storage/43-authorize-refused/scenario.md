@@ -16,9 +16,8 @@ query time against the caller's givens. This source's gate is the bare sentinel
 (`sentinel_in_access_filter`: "write `#(authorize) true`"), so the package never
 loads and no build runs: the build is refused, citing the gate.
 
-(A `storage=` source whose own gate is a proven row filter or lock is no longer
-refused: it is built and served with the gate re-applied at read, as a database
-one is (G3). What stays refused on this tier is a gate the source inherits as a
+(A source whose own gate is a proven row filter or lock is not refused: it is
+built and served with the gate re-applied at read (G3). What stays refused on this tier is a gate the source inherits as a
 row filter, one reached through a join, and one whose build would substitute a
 given — see the eligibility unit tests and
 `g3_gates.component.spec.ts`.)
@@ -40,7 +39,7 @@ given — see the eligibility unit tests and
 source: orders is orders_pg.table('public.az_orders')
 
 #(access_filter) true
-#@ persist name="az_daily" storage=lake
+#@ persist name="az_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -49,6 +48,6 @@ source: daily is orders -> {
 
 ## Build refused
 
-Materializing a `#(access_filter)`-gated source into storage is refused for safety.
+Materializing a `#(access_filter)`-gated source is refused for safety.
 
 cites: authorize

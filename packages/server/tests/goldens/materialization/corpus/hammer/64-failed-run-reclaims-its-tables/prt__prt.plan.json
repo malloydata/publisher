@@ -64,8 +64,7 @@
     "sources": {
       "a@<hammer>/prt/prt.malloy": {
         "annotationFields": {
-          "name": "prt_a",
-          "storage": "lake"
+          "name": "prt_a"
         },
         "columns": [
           {
@@ -98,8 +97,7 @@
       },
       "b@<hammer>/prt/prt.malloy": {
         "annotationFields": {
-          "name": "prt_b",
-          "storage": "lake"
+          "name": "prt_b"
         },
         "columns": [
           {

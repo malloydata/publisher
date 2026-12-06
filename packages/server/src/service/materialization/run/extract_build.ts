@@ -11,7 +11,7 @@
  * - **Full** (`<address>__g<N>`): the extract query's rows, written once
  *   (`CREATE TABLE`, never replaced) in one transaction that claims the
  *   generation (extract_catalog.ts). An origin that is a passthrough
- *   warehouse is read through the `storage=` engine's passthrough
+ *   warehouse is read through the build session's passthrough
  *   (`buildSourceIntoStorage`), with its exact read (extract_origin_read.ts).
  *   A chained extract (its origin is DuckLake: it reads the package's own
  *   extracts) is computed in the destination's session, from the upstream
@@ -27,8 +27,10 @@
  * Effects: destination and warehouse SQL through build-scoped sessions.
  */
 
+import type { Connection } from "@malloydata/malloy";
 import { randomUUID } from "node:crypto";
 import { logger } from "../../../logger";
+import { connectionTypeOf } from "../../connection_type";
 import { renameIdentifiers } from "../../extracts/extract_binding";
 import { boundCatalogReads } from "../../managed_catalog_scope";
 import { quoteIdentifier } from "../../quoting";
@@ -65,12 +67,23 @@ import {
 } from "./extract_catalog";
 import { commitDelta, type GenerationWritten } from "./extract_delta";
 import {
+   addedColumns,
    ORIGIN_BUILDS,
    originReadFor,
    plainRead,
    refuseOnFindings,
+   DESCRIBED_PASSTHROUGHS,
+   refuseReservedOutputs,
+   STAGED_ORIGINS,
    type ExtractOriginReads,
 } from "./extract_origin_read";
+import {
+   buildStagedGeneration,
+   describedColumns,
+} from "./extract_staged_build";
+import type { OriginDescribe } from "../host";
+import type { OriginRowStream } from "../../extracts/staged_origin_read";
+import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import {
    buildSourceIntoStorage,
    createTableAndDescribe,
@@ -92,6 +105,17 @@ export interface ExtractBuildContext {
     */
    managedSchemas(connection: string): Promise<ReadonlySet<string>>;
    /**
+    * The Malloy connection `name` the package's queries run on: an origin
+    * with no passthrough is read through it (extract_staged_build.ts).
+    * Absent: none is.
+    */
+   originConnection?(name: string): Promise<Connection>;
+   /**
+    * How an origin with no passthrough describes the query at build
+    * (extract_staged_build.ts). Absent: no such origin is built.
+    */
+   describeOrigin?: OriginDescribe;
+   /**
     * A generation of upstream `target` (lower case) the run neither wrote
     * nor was given: a standalone run's newest of it. Absent: none.
     */
@@ -102,6 +126,8 @@ export interface ExtractBuildContext {
    deps?: BuildSessionDeps;
    /** Test seam for the origins' exact reads. */
    originReads?: ExtractOriginReads;
+   /** Test seam for the staged origins' row streamers. */
+   originStreams?: ReadonlyMap<string, OriginRowStream>;
    /**
     * A standalone run: an incremental build that cannot extend its base
     * ({@link ExtractReseedError}) is built in full, in the same run, rather
@@ -267,6 +293,38 @@ function upstreamsOf(
    });
 }
 
+/**
+ * Connection `name`'s configuration, or undefined when the environment does
+ * not configure it (a package's DuckDB sandbox).
+ */
+function configuredConnection(
+   context: ExtractBuildContext,
+   name: string,
+): ReturnType<BuildEnvironment["getApiConnection"]> | undefined {
+   try {
+      return context.environment.getApiConnection(name);
+   } catch {
+      return undefined;
+   }
+}
+
+/** The query's columns as its passthrough origin describes them now. */
+async function describedAtBuild(
+   order: ExtractBuildOrder,
+   context: ExtractBuildContext,
+): Promise<ExtractDescribedColumn[]> {
+   const { planned } = order;
+   const connection = await context.originConnection?.(
+      planned.originConnection,
+   );
+   if (!connection || !context.describeOrigin) {
+      throw new ExtractBuildRefusedError(
+         `its origin ${planned.originConnection} is described at build, which this run cannot`,
+      );
+   }
+   return describedColumns(order, connection, context.describeOrigin);
+}
+
 /** A generation read from the extract query's origin. */
 async function buildFromOrigin(
    order: ExtractBuildOrder,
@@ -275,25 +333,68 @@ async function buildFromOrigin(
    context: ExtractBuildContext,
 ): Promise<GenerationWritten> {
    const { planned } = order;
-   const origin = context.environment.getApiConnection(
-      planned.originConnection,
-   );
-   const type = origin.type ?? "";
+   // A passthrough warehouse is read by its configuration alone; only
+   // another origin is looked up as a Malloy connection.
+   const config = configuredConnection(context, planned.originConnection);
+   const type = config?.type ?? "";
    if (!ORIGIN_BUILDS.has(type)) {
-      throw new ExtractBuildRefusedError(
-         `its origin ${planned.originConnection} is a ${origin.type ?? "unknown"} connection, which no extract build reads (Postgres, BigQuery and Snowflake do)`,
+      const connection = await context.originConnection?.(
+         planned.originConnection,
+      );
+      const staged = connectionTypeOf(connection);
+      if (!connection || !staged || !STAGED_ORIGINS.has(staged)) {
+         throw new ExtractBuildRefusedError(
+            `its origin ${planned.originConnection} is a ${staged ?? (type || "unknown")} connection, which no extract build reads`,
+         );
+      }
+      if (!context.describeOrigin) {
+         throw new ExtractBuildRefusedError(
+            `its origin ${planned.originConnection} is described at build, which this run cannot`,
+         );
+      }
+      return buildStagedGeneration(
+         order,
+         site,
+         { connection, ...(config ? { config } : {}) },
+         staged,
+         nonce,
+         context.describeOrigin,
+         {
+            ...(context.signal ? { signal: context.signal } : {}),
+            ...(context.originReads
+               ? { originReads: context.originReads }
+               : {}),
+            ...(context.originStreams
+               ? { originStreams: context.originStreams }
+               : {}),
+         },
       );
    }
-   const read = originReadFor(type, planned, context.originReads);
+   const origin = config!;
+   refuseReservedOutputs(planned.columns.map((c) => c.name));
+   const read = originReadFor(
+      type,
+      planned,
+      context.originReads,
+      DESCRIBED_PASSTHROUGHS.has(type)
+         ? await describedAtBuild(order, context)
+         : undefined,
+   );
+   // The passthrough's rows, as the read stores them.
+   const passthrough = context.deps?.read ?? issuePassthroughRead;
+   const readThrough: typeof issuePassthroughRead = async (...args) => {
+      const r = await passthrough(...args);
+      return read.select ? { ...r, selectSQL: read.select(r.selectSQL) } : r;
+   };
    const common = {
       destinationName: site.destinationName,
       destinationConnection: site.destinationConnection,
       sourceConnection: origin,
-      buildSQL: read.sql,
+      buildSQL: read.wrap(planned.sql),
       physicalTableName: order.table,
       environmentPath: site.environmentPath,
       ...(context.signal ? { signal: context.signal } : {}),
-      ...(context.deps ? { deps: context.deps } : {}),
+      deps: { ...context.deps, read: readThrough },
    };
    if (order.mode === "incremental") {
       let applied: GenerationWritten | undefined;
@@ -305,9 +406,10 @@ async function buildFromOrigin(
                   order,
                   site,
                   session,
+                  planned.sql,
                   read,
                   (deltaSQL) =>
-                     (context.deps?.read ?? issuePassthroughRead)(
+                     readThrough(
                         session,
                         sourceType,
                         handle,
@@ -341,9 +443,9 @@ async function buildFromOrigin(
                order.table,
             );
             await refuseOnFindings(session, target, read);
-            for (const check of read.checks) {
+            for (const added of addedColumns(read)) {
                await session.runSQL(
-                  `ALTER TABLE ${target} DROP COLUMN ${quoteIdentifier(check, STORAGE_DIALECT)}`,
+                  `ALTER TABLE ${target} DROP COLUMN ${quoteIdentifier(added, STORAGE_DIALECT)}`,
                );
             }
             await claimGeneration(
@@ -352,6 +454,7 @@ async function buildFromOrigin(
                planned.address,
                order.generation,
                nonce,
+               planned.decision,
             );
             claimed = true;
          },
@@ -363,7 +466,7 @@ async function buildFromOrigin(
       await settleCommit(error, order, site, nonce, { claimed, committed });
       return undefined;
    });
-   const checks = new Set(read.checks);
+   const checks = new Set(addedColumns(read));
    const snapshot = await withDestinationSession(
       site,
       { purpose: "extract_check", readOnly: true, signal: context.signal },
@@ -449,7 +552,8 @@ async function buildChained(
                order,
                site,
                session,
-               plainRead(sql),
+               sql,
+               plainRead(),
                async (d) => d,
                nonce,
             );
@@ -464,6 +568,7 @@ async function buildChained(
                   planned.address,
                   order.generation,
                   nonce,
+                  planned.decision,
                ),
          });
          const [counted] = await rowsOf(

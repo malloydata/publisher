@@ -13,10 +13,6 @@
  * `new Worker(...)` does not load the whole server module graph.
  */
 import {
-   chainBuildStringReads,
-   planChainBuildText,
-} from "../service/materialization/serve/served_copy_serve";
-import {
    type CacheManager,
    contextOverlay,
    type BuildManifestEntry,
@@ -105,8 +101,14 @@ import {
    ImportOutsidePackageError,
    importOutsidePackageProblem,
    listPackageTree,
+   packageRelativePath,
    readPackageURL,
 } from "../utils";
+import {
+   declaresExtract,
+   extractTextDigest,
+   unboundExtractMessage,
+} from "../service/extracts/extract_scan";
 import { RpcWaitAccountant } from "./rpc_wait_accountant";
 import { acceptBundledExperimentalDialects } from "../service/experimental_dialects";
 import { logger } from "../logger";
@@ -630,7 +632,12 @@ function serializeFetchOptions(options: FetchSchemaOptions): {
 function makeWorkerUrlReader(
    job: Pick<
       LoadPackageRequest,
-      "packagePath" | "requestId" | "overlay" | "replacement" | "rewrites"
+      | "packagePath"
+      | "requestId"
+      | "overlay"
+      | "replacement"
+      | "rewrites"
+      | "extractBound"
    >,
 ): {
    readURL: (url: URL) => Promise<string>;
@@ -638,17 +645,35 @@ function makeWorkerUrlReader(
    original?: (url: URL) => string | undefined;
 } {
    const rewrites = new Map<string, string>();
-   for (const file of job.rewrites ?? []) {
-      rewrites.set(path.resolve(job.packagePath, file.modelPath), file.source);
-   }
+   for (const file of job.rewrites ?? [])
+      rewrites.set(file.modelPath, file.source);
+   const bound = job.extractBound
+      ? new Map(job.extractBound.map((f) => [f.modelPath, f.sha256]))
+      : undefined;
    const originals = new Map<string, string>();
    const inner = makeUnrewrittenReader(job);
-   if (rewrites.size === 0) return inner;
+   if (rewrites.size === 0 && !bound) return inner;
    return {
       readURL: async (url: URL): Promise<string> => {
          const contents = await inner.readURL(url);
          if (url.protocol !== "file:") return contents;
-         const rewritten = rewrites.get(path.resolve(fileURLToPath(url)));
+         // However the compile named the file: as spelled, or through the
+         // package's realpath, which its reader also accepts.
+         const modelPath = packageRelativePath(
+            job.packagePath,
+            fileURLToPath(url),
+         );
+         if (modelPath === undefined) return contents;
+         // A declaration the load did not bind is never compiled, whatever
+         // way the compile reached its file.
+         if (
+            bound &&
+            declaresExtract(contents) &&
+            bound.get(modelPath) !== extractTextDigest(contents)
+         ) {
+            throw new Error(unboundExtractMessage(modelPath));
+         }
+         const rewritten = rewrites.get(modelPath);
          if (rewritten === undefined) return contents;
          originals.set(url.toString(), contents);
          return rewritten;
@@ -1468,13 +1493,7 @@ async function prepareForMainThread(
                   },
                   // A load has no bind, so it has no bound inputs: what an
                   // absent one means is the plan's (`BuildPlanPackage`).
-                  {
-                     planChainBuildText: planChainBuildText(
-                        job.packagePath,
-                        malloyConfig,
-                     ),
-                     planChainStringReads: chainBuildStringReads,
-                  },
+                  {},
                   {
                      crossFileCompanions: (load.crossFileCompanions ??=
                         newCrossFileCompanions()),

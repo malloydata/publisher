@@ -3,7 +3,6 @@
 
 import { BuildCancelledError } from "../domain/build_cancelled";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import { DuckDBInstance } from "@duckdb/node-api";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { spawn, spawnSync } from "node:child_process";
 import {
@@ -17,17 +16,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import {
-   BadRequestError,
-   MaterializationEligibilityError,
-} from "../../../errors";
+import { BadRequestError } from "../../../errors";
 import { storageDestinationRoot } from "../../connection_config";
 import { logger } from "../../../logger";
 import { installDuckDBInstanceSharing } from "../../duckdb_instance_sharing";
 import { lockDownDuckDBSession } from "../../duckdb_lockdown";
 import type { components } from "../../../api";
 import {
-   buildDownstreamIntoStorage,
    buildSourceIntoStorage,
    type BuildSessionDeps,
    CommitOutcomeUnknownError,
@@ -39,50 +34,11 @@ import {
    passthroughSourceType,
    removeStaleBuildDirs,
    wrapPassthrough,
-   oneFileModel,
-   assertSingleSelect,
 } from "./materialization_build_session";
 import { applyDeltaScript } from "./incremental_apply";
-import { sessionRunner } from "./incremental_storage";
 import { dropStorageTable, dropStorageTableSql } from "./storage_admin";
-import { identifier } from "../../malloy_text";
-import { declarableColumns } from "../stored_column_types";
-import { buildVirtualMap } from "../serve/bindings";
-import { type Binding } from "../domain/binding";
 
 type ApiConnection = components["schemas"]["Connection"];
-
-/**
- * A one-file model over stored parents, for the build session's own specs:
- * each parent declared as a virtual source of its stored table (its
- * declarable columns only), then the downstream as a persist source.
- */
-function buildChainedStorageBuildModel(params: {
-   upstreams: Binding[];
-   downstreamName: string;
-   downstreamDefText: string;
-   destinationName: string;
-   documentFlags?: string[];
-}): string {
-   const parents = params.upstreams.map((b) => {
-      const type = identifier(`${b.sourceName}__shape`);
-      const fields = declarableColumns(b.schema)
-         .declared.map((c) => `   ${identifier(c.name)}::${c.malloyType}`)
-         .join(",\n");
-      return (
-         `type: ${type} is {\n${fields}\n}\n` +
-         `source: ${identifier(b.sourceName)} is ${identifier(b.destinationName)}.virtual('${b.virtualHandle}')::${type}`
-      );
-   });
-   return [
-      ...(params.documentFlags ?? []),
-      "##! experimental { persistence virtual_source }",
-      ...parents,
-      `#@ persist storage="${params.destinationName}"`,
-      `source: ${params.downstreamDefText}`,
-      "",
-   ].join("\n");
-}
 
 describe("createIsolatedBuildSession (per-build instance isolation)", () => {
    // Multi-tenant safety regression guard. @malloydata/db-duckdb pools :memory:
@@ -389,474 +345,6 @@ describe("buildSourceIntoStorage hands the warehouse its SQL verbatim", () => {
    });
 });
 
-// Skipped on Windows: these tests seed the parent table via one DuckDBConnection
-// to a plain-DuckDB *file*, then buildDownstreamIntoStorage ATTACHes the SAME
-// file in the same process. On Windows, DuckDB keeps an exclusive/cached handle
-// on a file database even after close(), so the re-open fails ("file is already
-// open in this process") — a same-process file-reopen limitation of the dev-only
-// duckdb-file destination (production materializes into DuckLake, a Postgres
-// catalog, with no file reopen). POSIX releases the handle promptly. The
-// stack-on-parent rebind mechanism's cross-platform correctness is pinned in-memory (no file) by
-// the "runs the downstream over the parent's stored rows" test in
-// chained_storage_build.spec.ts.
-describe.skipIf(process.platform === "win32")(
-   "buildDownstreamIntoStorage (stack-on-parent, real DuckDB)",
-   () => {
-      const parent: Binding = {
-         kind: "persist",
-         tier: "storage",
-         sourceName: "daily_orders",
-         destinationName: "lake",
-         virtualHandle: "daily_h",
-         tablePath: "lake.daily_orders__mabc",
-         schema: [
-            { name: "order_date", type: "DATE" },
-            { name: "total", type: "DOUBLE" },
-         ],
-      };
-      const downstreamDefText =
-         "monthly_orders is daily_orders -> {\n" +
-         "  group_by: order_month is order_date.month\n" +
-         "  aggregate: monthly_total is total.sum()\n}";
-
-      /**
-       * Run `sql` against the plain-DuckDB "lake" file, at the path the build
-       * attaches: a destination's files live under the destinations root, not
-       * directly in the environment directory, so they cannot collide with a
-       * connection of the same name.
-       *
-       * Through node-api with both handles closed synchronously, not through
-       * db-duckdb: its `close()` only drops a refcount, so the instance lives on
-       * until GC finalizes its connection, and its shutdown checkpoint then
-       * writes its own stale catalog over whatever a later instance committed
-       * to the same file (a schema created after the seed vanished under CI load).
-       */
-      async function writeLake(dir: string, sql: string): Promise<void> {
-         const root = storageDestinationRoot(dir);
-         mkdirSync(root, { recursive: true });
-         const instance = await DuckDBInstance.create(
-            join(root, "lake.duckdb"),
-         );
-         const connection = await instance.connect();
-         try {
-            await connection.run(sql);
-         } finally {
-            connection.closeSync();
-            instance.closeSync();
-         }
-      }
-
-      /** Seed the lake with the parent's content-addressed table. */
-      function seedLake(dir: string): Promise<void> {
-         return writeLake(
-            dir,
-            'CREATE TABLE "daily_orders__mabc" AS ' +
-               "SELECT CAST('2026-01-01' AS DATE) AS order_date, 150.0 AS total " +
-               "UNION ALL SELECT CAST('2026-01-02' AS DATE), 225.0 " +
-               "UNION ALL SELECT CAST('2026-02-01' AS DATE), 99.0",
-         );
-      }
-
-      it("compiles the rebind model, runs the downstream over the parent, and captures the rolled-up schema", async () => {
-         // Drives the full build-session path against a real plain-DuckDB file
-         // destination: attach read-write → compile the transient rebind model →
-         // getSQL over the rebound parent → CTAS into the lake → DESCRIBE. A clean
-         // return proves the downstream's SQL compiled AND executed against the
-         // attached parent table, and the captured schema is exactly the roll-up's
-         // output columns (the parent's raw columns are gone — it aggregated them).
-         // Row VALUES are pinned in-memory in the serve-transform spec (a file
-         // reopened by a second DuckDB instance is not reliably visible under load;
-         // production serves via a transactional catalog, not a file reopen).
-         const dir = mkdtempSync(join(tmpdir(), "t3-build-"));
-         try {
-            await seedLake(dir);
-            const result = await buildDownstreamIntoStorage({
-               destinationName: "lake",
-               destinationConnection: {
-                  name: "lake",
-                  type: "duckdb",
-               } as ApiConnection,
-               model: oneFileModel(
-                  buildChainedStorageBuildModel({
-                     upstreams: [parent],
-                     downstreamName: "monthly_orders",
-                     downstreamDefText,
-                     destinationName: "lake",
-                  }),
-               ),
-               downstreamName: "monthly_orders",
-               virtualMap: buildVirtualMap([parent]),
-               physicalTableName: "monthly_orders__mdef456",
-               environmentPath: dir,
-            });
-
-            expect(result.storageDestinationName).toBe("lake");
-            expect(result.schema.map((c) => c.name).sort()).toEqual([
-               "monthly_total",
-               "order_month",
-            ]);
-            // It read the parent's stored rows, so no warehouse was charged and
-            // the entry reports the reuse.
-            expect(result.readCost).toBeNull();
-            expect(result.upstreamReuse).toBe("reused");
-         } finally {
-            rmSync(dir, { recursive: true, force: true });
-         }
-      });
-
-      it("throws (⇒ caller falls back) when the downstream references a source the rebind model does not provide", async () => {
-         const dir = mkdtempSync(join(tmpdir(), "t3-miss-"));
-         try {
-            await seedLake(dir);
-            await expect(
-               buildDownstreamIntoStorage({
-                  destinationName: "lake",
-                  destinationConnection: {
-                     name: "lake",
-                     type: "duckdb",
-                  } as ApiConnection,
-                  // The downstream reads `weekly_orders`, which is NOT rebound here —
-                  // the transient model can't compile, mirroring the mixed-engine /
-                  // uncarried-parent case that must fall back to recompute-from-raw.
-                  model: oneFileModel(
-                     buildChainedStorageBuildModel({
-                        upstreams: [parent],
-                        downstreamName: "monthly_orders",
-                        downstreamDefText:
-                           "monthly_orders is weekly_orders -> { group_by: x is 1 }",
-                        destinationName: "lake",
-                     }),
-                  ),
-                  downstreamName: "monthly_orders",
-                  virtualMap: buildVirtualMap([parent]),
-                  physicalTableName: "monthly_orders__mdef456",
-                  environmentPath: dir,
-               }),
-               // The shape failure the caller falls back on, by type.
-            ).rejects.toBeInstanceOf(MaterializationEligibilityError);
-         } finally {
-            rmSync(dir, { recursive: true, force: true });
-         }
-      });
-
-      it("refuses a downstream Malloy cannot plan over its parents, naming it, so the caller falls back", async () => {
-         const dir = mkdtempSync(join(tmpdir(), "t3-unplannable-"));
-         try {
-            await seedLake(dir);
-            const error = await buildDownstreamIntoStorage({
-               destinationName: "lake",
-               destinationConnection: {
-                  name: "lake",
-                  type: "duckdb",
-               } as ApiConnection,
-               model: oneFileModel(
-                  buildChainedStorageBuildModel({
-                     upstreams: [parent],
-                     downstreamName: "monthly_orders",
-                     downstreamDefText,
-                     destinationName: "lake",
-                  }),
-               ),
-               downstreamName: "monthly_orders",
-               // No table for the rebound parent, so its SQL cannot be written.
-               virtualMap: new Map(),
-               physicalTableName: "monthly_orders__mdef456",
-               environmentPath: dir,
-            }).catch((err: unknown) => err);
-            expect(error).toBeInstanceOf(MaterializationEligibilityError);
-            expect((error as Error).message).toContain(
-               "could not plan 'monthly_orders' over the rebound parents",
-            );
-         } finally {
-            rmSync(dir, { recursive: true, force: true });
-         }
-      });
-
-      it("refuses a downstream carrying author SQL as ineligible", async () => {
-         const dir = mkdtempSync(join(tmpdir(), "t3-sql-"));
-         try {
-            await seedLake(dir);
-            const error = await buildDownstreamIntoStorage({
-               destinationName: "lake",
-               destinationConnection: {
-                  name: "lake",
-                  type: "duckdb",
-               } as ApiConnection,
-               model: oneFileModel(
-                  buildChainedStorageBuildModel({
-                     upstreams: [parent],
-                     downstreamName: "monthly_orders",
-                     downstreamDefText:
-                        "monthly_orders is daily_orders extend {\n" +
-                        '  dimension: doubled is sql_number("${total} * 2")\n' +
-                        "} -> { group_by: doubled }",
-                     destinationName: "lake",
-                     documentFlags: ["##! experimental.sql_functions"],
-                  }),
-               ),
-               downstreamName: "monthly_orders",
-               virtualMap: buildVirtualMap([parent]),
-               physicalTableName: "monthly_orders__mdef456",
-               environmentPath: dir,
-            }).then(
-               () => undefined,
-               (e: unknown) => e,
-            );
-            expect(error).toBeInstanceOf(MaterializationEligibilityError);
-            // Refused by the author-SQL check, not by a compile failure.
-            expect(String(error)).toMatch(/carries SQL its author wrote/);
-         } finally {
-            rmSync(dir, { recursive: true, force: true });
-         }
-      });
-
-      it("refuses a destinationSchema the catalog does not have, and builds into one it has", async () => {
-         const dir = mkdtempSync(join(tmpdir(), "t3-schema-"));
-         try {
-            await seedLake(dir);
-            await expect(
-               buildDownstreamIntoStorage({
-                  destinationName: "lake",
-                  destinationConnection: {
-                     name: "lake",
-                     type: "duckdb",
-                     ducklakeConnection: { destinationSchema: "materialzed" },
-                  } as ApiConnection,
-                  model: oneFileModel(
-                     buildChainedStorageBuildModel({
-                        upstreams: [parent],
-                        downstreamName: "monthly_orders",
-                        downstreamDefText,
-                        destinationName: "lake",
-                     }),
-                  ),
-                  downstreamName: "monthly_orders",
-                  virtualMap: buildVirtualMap([parent]),
-                  physicalTableName: "monthly_orders__mdef456",
-                  environmentPath: dir,
-               }),
-            ).rejects.toThrow(
-               "Storage destination 'lake' declares destinationSchema 'materialzed', but its catalog has no schema by that name.",
-            );
-
-            await writeLake(dir, "CREATE SCHEMA Materialized");
-            const built = await buildDownstreamIntoStorage({
-               destinationName: "lake",
-               destinationConnection: {
-                  name: "lake",
-                  type: "duckdb",
-                  ducklakeConnection: { destinationSchema: "materialized" },
-               } as ApiConnection,
-               model: oneFileModel(
-                  buildChainedStorageBuildModel({
-                     upstreams: [parent],
-                     downstreamName: "monthly_orders",
-                     downstreamDefText,
-                     destinationName: "lake",
-                  }),
-               ),
-               downstreamName: "monthly_orders",
-               virtualMap: buildVirtualMap([parent]),
-               physicalTableName: "monthly_orders__mdef456",
-               environmentPath: dir,
-            });
-            expect(built.schema.length).toBe(2);
-         } finally {
-            rmSync(dir, { recursive: true, force: true });
-         }
-      });
-
-      // ms2data/service#6642: a chained build casts to the DOWNSTREAM's own
-      // declared types, as a recompute would. DuckDB answers `date + 1 day`
-      // with a timestamp, which Malloy declares a date.
-      it("stores the downstream's columns as the types the downstream declares", async () => {
-         const dir = mkdtempSync(join(tmpdir(), "t3-types-"));
-         try {
-            await seedLake(dir);
-            const result = await buildDownstreamIntoStorage({
-               destinationName: "lake",
-               destinationConnection: {
-                  name: "lake",
-                  type: "duckdb",
-               } as ApiConnection,
-               model: oneFileModel(
-                  buildChainedStorageBuildModel({
-                     upstreams: [parent],
-                     downstreamName: "next_days",
-                     downstreamDefText:
-                        "next_days is daily_orders -> {\n" +
-                        "  group_by: next_day is order_date + 1 day\n" +
-                        "  aggregate: t is total.sum()\n}",
-                     destinationName: "lake",
-                  }),
-               ),
-               downstreamName: "next_days",
-               virtualMap: buildVirtualMap([parent]),
-               physicalTableName: "next_days__m1",
-               environmentPath: dir,
-            });
-            expect(result.schema.find((c) => c.name === "next_day")?.type).toBe(
-               "DATE",
-            );
-         } finally {
-            rmSync(dir, { recursive: true, force: true });
-         }
-      });
-
-      it("raises an infrastructure failure as itself, not as a shape refusal the caller would fall back on", async () => {
-         // The model compiles, but the parent's stored table is not in the lake:
-         // the CTAS fails against the destination, and recomputing from raw would
-         // not help, so this must not be a MaterializationEligibilityError.
-         const dir = mkdtempSync(join(tmpdir(), "t3-infra-"));
-         try {
-            mkdirSync(storageDestinationRoot(dir), { recursive: true });
-            const error = await buildDownstreamIntoStorage({
-               destinationName: "lake",
-               destinationConnection: {
-                  name: "lake",
-                  type: "duckdb",
-               } as ApiConnection,
-               model: oneFileModel(
-                  buildChainedStorageBuildModel({
-                     upstreams: [parent],
-                     downstreamName: "monthly_orders",
-                     downstreamDefText,
-                     destinationName: "lake",
-                  }),
-               ),
-               downstreamName: "monthly_orders",
-               virtualMap: buildVirtualMap([parent]),
-               physicalTableName: "monthly_orders__mdef456",
-               environmentPath: dir,
-            }).then(
-               () => undefined,
-               (e: unknown) => e,
-            );
-            expect(error).toBeInstanceOf(Error);
-            expect(error).not.toBeInstanceOf(MaterializationEligibilityError);
-            expect(String(error)).toMatch(/daily_orders__mabc/);
-         } finally {
-            rmSync(dir, { recursive: true, force: true });
-         }
-      });
-
-      // The parents' `type:` follows the served copy's declaration rule: a
-      // list or struct is declared as Malloy's array or record type, and a
-      // column nothing declares faithfully (a MAP here) is left out. Before,
-      // every such column was declared `json`, which Malloy refuses in a
-      // `type:`, so no chained build over such a parent could lift.
-      describe("over a parent with list, struct and MAP columns", () => {
-         const exotic: Binding = {
-            ...parent,
-            sourceName: "tagged_orders",
-            virtualHandle: "tagged_h",
-            tablePath: "lake.tagged_orders__mabc",
-            schema: [
-               { name: "order_date", type: "DATE" },
-               { name: "total", type: "DOUBLE" },
-               { name: "tags", type: "INTEGER[]" },
-               { name: "who", type: "STRUCT(a INTEGER, b VARCHAR)" },
-               { name: "attrs", type: "MAP(VARCHAR, INTEGER)" },
-            ],
-         };
-
-         function seedExotic(dir: string): Promise<void> {
-            return writeLake(
-               dir,
-               'CREATE TABLE "tagged_orders__mabc" AS ' +
-                  "SELECT CAST('2026-01-01' AS DATE) AS order_date, 150.0 AS total, " +
-                  "[1, 2]::INTEGER[] AS tags, {'a': 1, 'b': 'x'} AS who, " +
-                  "MAP {'k': 1} AS attrs " +
-                  "UNION ALL SELECT CAST('2026-02-01' AS DATE), 99.0, " +
-                  "[3]::INTEGER[], {'a': 2, 'b': 'y'}, MAP {'k': 2}",
-            );
-         }
-
-         const build = (dir: string, name: string, defText: string) =>
-            buildDownstreamIntoStorage({
-               destinationName: "lake",
-               destinationConnection: {
-                  name: "lake",
-                  type: "duckdb",
-               } as ApiConnection,
-               model: oneFileModel(
-                  buildChainedStorageBuildModel({
-                     upstreams: [exotic],
-                     downstreamName: name,
-                     downstreamDefText: defText,
-                     destinationName: "lake",
-                  }),
-               ),
-               downstreamName: name,
-               virtualMap: buildVirtualMap([exotic]),
-               physicalTableName: `${name}__m1`,
-               environmentPath: dir,
-            });
-
-         it("lifts a downstream over the parent's scalar columns", async () => {
-            const dir = mkdtempSync(join(tmpdir(), "t3-exotic-"));
-            try {
-               await seedExotic(dir);
-               const result = await build(
-                  dir,
-                  "monthly_tagged",
-                  "monthly_tagged is tagged_orders -> {\n" +
-                     "  group_by: order_month is order_date.month\n" +
-                     "  aggregate: monthly_total is total.sum()\n}",
-               );
-               expect(result.upstreamReuse).toBe("reused");
-               expect(result.schema.map((c) => c.name).sort()).toEqual([
-                  "monthly_total",
-                  "order_month",
-               ]);
-            } finally {
-               rmSync(dir, { recursive: true, force: true });
-            }
-         });
-
-         it("lifts a downstream reading the list and struct columns", async () => {
-            const dir = mkdtempSync(join(tmpdir(), "t3-exotic-nested-"));
-            try {
-               await seedExotic(dir);
-               const result = await build(
-                  dir,
-                  "tag_totals",
-                  "tag_totals is tagged_orders -> {\n" +
-                     "  group_by: order_date, wa is who.a\n" +
-                     "  aggregate: tag_total is tags.each.sum()\n}",
-               );
-               expect(result.upstreamReuse).toBe("reused");
-               expect(result.schema.map((c) => c.name).sort()).toEqual([
-                  "order_date",
-                  "tag_total",
-                  "wa",
-               ]);
-            } finally {
-               rmSync(dir, { recursive: true, force: true });
-            }
-         });
-
-         it("refuses as ineligible a downstream reading the left-out column", async () => {
-            const dir = mkdtempSync(join(tmpdir(), "t3-exotic-map-"));
-            try {
-               await seedExotic(dir);
-               const error = await build(
-                  dir,
-                  "attr_rows",
-                  "attr_rows is tagged_orders -> { select: order_date, attrs }",
-               ).then(
-                  () => undefined,
-                  (e: unknown) => e,
-               );
-               expect(error).toBeInstanceOf(MaterializationEligibilityError);
-            } finally {
-               rmSync(dir, { recursive: true, force: true });
-            }
-         });
-      });
-   },
-);
-
 describe("createTableAndDescribe (schema read-back window)", () => {
    /** A session that CTASs fine and fails the read-back, recording every stmt. */
    const sessionThatFailsDescribe = (opts: { dropFails?: boolean } = {}) => {
@@ -1056,30 +544,6 @@ describe("buildSourceIntoStorage (happy path, real DuckDB file destination)", ()
          expect(result.schema).toEqual([
             { name: "is_open", type: "VARCHAR" },
             { name: "n", type: "INTEGER" },
-         ]);
-      } finally {
-         lake.cleanup();
-      }
-   });
-
-   // Under a query time zone a date is not cast at build: an instant's date in
-   // the build session's UTC can be the day before the zone's.
-   it("does not cast a date at build when the source has a query time zone", async () => {
-      const lake = fileLakeBuild(
-         "SELECT TIMESTAMPTZ '2024-03-04 15:00:00+00' AS d, 1 AS is_open",
-      );
-      try {
-         const result = await buildSourceIntoStorage({
-            ...lake.params,
-            declaredColumns: [
-               { name: "d", type: "date" },
-               { name: "is_open", type: "boolean" },
-            ],
-            castOptions: { queryTimezone: "Asia/Tokyo" },
-         });
-         expect(result.schema).toEqual([
-            { name: "d", type: "TIMESTAMP WITH TIME ZONE" },
-            { name: "is_open", type: "BOOLEAN" },
          ]);
       } finally {
          lake.cleanup();
@@ -1385,31 +849,6 @@ describe("removeStaleBuildDirs", () => {
    });
 });
 
-describe("a build that also reads another destination", () => {
-   // Its data path is in the session's allowlist, which DuckDB cannot make
-   // read-only: only one SELECT from the model reaches the session.
-   const other = "/tmp/other-destination/data";
-
-   it("refuses a COPY ... TO into the other destination's path, alone or after a SELECT", async () => {
-      for (const sql of [
-         `COPY (SELECT 1 AS x) TO '${other}/x.parquet'`,
-         `SELECT 1 AS x; COPY (SELECT 1 AS x) TO '${other}/x.parquet'`,
-         `SELECT 1 AS x -- hack: split on this\nCOPY (SELECT 1) TO '${other}/x.parquet'`,
-         `EXPORT DATABASE '${other}'`,
-      ]) {
-         await expect(assertSingleSelect(sql)).rejects.toThrow(
-            /runs one SELECT from its model/,
-         );
-      }
-   });
-
-   it("runs one SELECT", async () => {
-      await assertSingleSelect(
-         "WITH t AS (SELECT 1 AS x) SELECT x FROM t ORDER BY x",
-      );
-   });
-});
-
 describe("IsolatedSessionConnection", () => {
    const dirs: string[] = [];
    afterEach(() => {
@@ -1492,7 +931,7 @@ describe("IsolatedSessionConnection", () => {
             process.env.PUBLISHER_TEST_DUCKDB_THREADS ?? "2",
          );
          expect(await setting("secret_directory")).toContain(
-            "no-persistent-secrets",
+            "instance-secrets",
          );
       } finally {
          await dispose();
@@ -1599,7 +1038,7 @@ describe("IsolatedSessionConnection", () => {
       const { session, dispose } = await seededLake();
       try {
          await expect(
-            applyDeltaScript(sessionRunner(session), "duckdb", [
+            applyDeltaScript((sql) => session.runSQL(sql), "duckdb", [
                "CREATE TEMP TABLE stage AS SELECT CAST('x' AS INTEGER) AS id",
                "BEGIN TRANSACTION",
                "INSERT INTO lake.t SELECT id FROM stage",

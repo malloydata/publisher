@@ -60,8 +60,7 @@
     "sources": {
       "mixed@<hammer>/pn/pn.malloy": {
         "annotationFields": {
-          "name": "OrdersDaily",
-          "storage": "lake"
+          "name": "OrdersDaily"
         },
         "columns": [
           {

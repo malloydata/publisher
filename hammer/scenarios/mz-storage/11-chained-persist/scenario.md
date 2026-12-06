@@ -11,9 +11,9 @@ SPDX-License-Identifier: MIT
 # A downstream persist source is built by reading its upstream's table, not by recomputing it
 
 A downstream persist source (`rollup`) depends on an upstream persist source
-(`daily`), both `storage=lake`. The build must materialize `daily` first, then
+(`daily`), both persisted. The build must materialize `daily` first, then
 build `rollup` by reading `daily`'s materialized table (not recomputing from the
-warehouse). Both then serve from storage.
+warehouse). Both then serve from its table.
 
 ## Publisher
 
@@ -33,13 +33,13 @@ warehouse). Both then serve from storage.
 
 source: orders is orders_pg.table('public.ch_orders')
 
-#@ persist name="ch_daily" storage=lake
+#@ persist name="ch_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="ch_rollup" storage=lake
+#@ persist name="ch_rollup"
 source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
@@ -47,11 +47,11 @@ source: rollup is daily -> {
 
 ## Publish
 
-Both persist sources materialize into the lake; the downstream builds from the
+Both persist sources materialize in the warehouse; the downstream builds from the
 upstream's materialized table.
 
-expect binding: daily -> lake
-expect binding: rollup -> lake
+expect binding: daily -> orders_pg
+expect binding: rollup -> orders_pg
 
 ## Query daily
 

@@ -31,6 +31,7 @@ export type ExtractFindingCode = components["schemas"]["ExtractFindingCode"];
 /** The load-time finding codes that can come from the origin's state. */
 export const ORIGIN_STATE_CODES: ReadonlySet<ExtractFindingCode> = new Set([
    "extract-origin-unreachable",
+   "extract-origin-incompatible",
    "extract-type-unmapped",
    "extract-numeric-unconstrained",
    "extract-collation-unacknowledged",

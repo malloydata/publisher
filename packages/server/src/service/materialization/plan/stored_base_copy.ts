@@ -74,16 +74,10 @@ function storedMaterializeBase(
    if (!placed || !("placement" in placed)) {
       return "its #(materialize) cannot be placed";
    }
-   if (placed.placement.tier !== "database") {
-      return "its table is in a storage= destination";
-   }
    const plan = materialized.plans.find((p) => p.sourceID === baseSourceID);
    if (!plan) return "it is not planned in its model";
    if (!pairs && (plan.pair || plan.pairBlocks)) {
       return "its table is a pair table, one row per pair of an inlined join_many";
-   }
-   if (plan.persist.storage !== undefined) {
-      return "its table is in a storage= destination";
    }
    if ((plan.readTimeTerms ?? []).length > 0) {
       return "its source filters its table's rows again at read";

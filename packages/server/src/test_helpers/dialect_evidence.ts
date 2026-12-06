@@ -39,7 +39,6 @@ export const SAFE_VALUES: Readonly<Capabilities> = Object.freeze({
    incrementalTargetDml: false,
    merge: false,
    mergeGatedByServerVersion: false,
-   pairDelta: false,
    transactionalSwap: false,
    relationProbe: false,
    tableOwnership: false,
@@ -100,13 +99,13 @@ export const EVIDENCE: Readonly<
          unverified:
             "a session with no default_collation compares bytewise; no extract conformance probe yet",
       },
+      incrementalSourceRange: duck(
+         "incrementalSourceRange: a bounded range over every watermark type's literal",
+      ),
       incrementalTargetDml: duck(
          "incrementalTargetDml: a delete and insert apply in one transaction and roll back together",
       ),
       merge: duck("merge: MERGE INTO updates and inserts"),
-      pairDelta: duck(
-         "pairDelta: a parent's rows are replaced by key in one transaction",
-      ),
       transactionalSwap: duck(
          "transactionalSwap: the swap's drop and rename roll back together",
       ),
@@ -280,6 +279,10 @@ export const EVIDENCE: Readonly<
       castsToIntegerType: my("castsToIntegerType: CAST names no integer type"),
    },
    sqlserver: {
+      naiveWatermarkExact: {
+         unverified:
+            "a naive datetime2 literal compared with a datetime2 column, as written, whatever the server's zone, LANGUAGE, DATEFORMAT or the driver's useUTC: sqlserver_characterization.spec.ts, against SQL Server 2022; no SQL Server engine in CI",
+      },
       relationProbe: NO_SQLSERVER,
       tableOwnership: NO_SQLSERVER,
       castsToIntegerType: NO_SQLSERVER,

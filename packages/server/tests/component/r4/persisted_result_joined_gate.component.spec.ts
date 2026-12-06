@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A persisted view and a persisted query over a gate, on both tiers, through
- * the real package path (load, plan, build, bind, query): the two legs refuse
+ * A persisted view and a persisted query over a gate, through the real
+ * package path (load, plan, build, bind, query): the two legs refuse
  * the same shapes. A gate of the entry point, its own or one it inherits (an
  * `extend`, a `->` derivation), refuses both, named by the gate's kind. So
  * does a gate on a source the entry point only joins, whether the result
@@ -41,8 +41,8 @@ source: l_customers is customers_raw extend {}
 source: orders_l is orders_raw extend {
   join_one: lc is l_customers on customer_id = lc.id
   measure: n is count()
-  #@ persist name="lv_sto" storage="lake"
-  view: by_lc_sto is { group_by: lc.segment; aggregate: n; order_by: segment }
+  #@ persist name="lv_seg"
+  view: by_lc_seg is { group_by: lc.segment; aggregate: n; order_by: segment }
 }
 
 #@ persist name="lq_col"
@@ -54,8 +54,8 @@ source: orders_j is orders_raw extend {
   measure: n is count()
   #@ persist name="jv_col"
   view: by_c_col is { group_by: c.home_region; aggregate: n; order_by: home_region }
-  #@ persist name="jv_sto" storage="lake"
-  view: by_c_sto is { group_by: c.segment; aggregate: n; order_by: segment }
+  #@ persist name="jv_seg"
+  view: by_c_seg is { group_by: c.segment; aggregate: n; order_by: segment }
   #@ persist name="jv_lock"
   view: by_lc is { group_by: lc.segment, region; aggregate: n; order_by: segment, region }
   // Reads no joined field.
@@ -63,14 +63,14 @@ source: orders_j is orders_raw extend {
   view: by_region is { group_by: region; aggregate: n; order_by: region }
 }
 
-#@ persist name="jq_plain" storage="lake"
+#@ persist name="jq_plain"
 query: q_joined_plain is orders_j -> { group_by: status; aggregate: n; order_by: status }
 
 #@ persist name="jq_col"
 query: q_joined_col is orders_j -> { group_by: c.home_region, status; aggregate: n; order_by: home_region, status }
 
-#@ persist name="jq_sto" storage="lake"
-query: q_joined_sto is orders_j -> { group_by: c.segment, status; aggregate: n; order_by: segment, status }
+#@ persist name="jq_seg"
+query: q_joined_seg is orders_j -> { group_by: c.segment, status; aggregate: n; order_by: segment, status }
 
 #@ persist name="jq_lock"
 query: q_joined_lock is orders_j -> { group_by: lc.segment; aggregate: n; order_by: segment }
@@ -79,8 +79,8 @@ query: q_joined_lock is orders_j -> { group_by: lc.segment; aggregate: n; order_
 #@ persist name="oq_col"
 query: q_own_col is g_customers -> { group_by: home_region; aggregate: k is count(); order_by: home_region }
 
-#@ persist name="oq_sto" storage="lake"
-query: q_own_sto is g_customers -> { group_by: segment, home_region; aggregate: k is count(); order_by: segment, home_region }
+#@ persist name="oq_seg"
+query: q_own_seg is g_customers -> { group_by: segment, home_region; aggregate: k is count(); order_by: segment, home_region }
 
 #@ persist name="oq_lock"
 query: q_own_lock is l_customers -> { group_by: segment; aggregate: k is count(); order_by: segment }
@@ -92,7 +92,7 @@ source: g_der is g_customers -> { select: id, segment, home_region }
 #@ persist name="iq_ext"
 query: q_inherit_ext is g_ext -> { group_by: segment; aggregate: k; order_by: segment }
 
-#@ persist name="iq_der" storage="lake"
+#@ persist name="iq_der"
 query: q_inherit_der is g_der -> { group_by: segment; aggregate: k is count(); order_by: segment }
 
 source: g_ext_views is g_ext extend {
@@ -118,19 +118,19 @@ interface Case {
 
 const JOINED: Case[] = [
    { malloy: "run: orders_j -> by_c_col", servedBy: "live" },
-   { malloy: "run: orders_j -> by_c_sto", servedBy: "live" },
+   { malloy: "run: orders_j -> by_c_seg", servedBy: "live" },
    { malloy: "run: orders_j -> by_lc", servedBy: "live" },
    { malloy: "run: orders_j -> by_region", servedBy: "live" },
-   { malloy: "run: orders_l -> by_lc_sto", servedBy: "live" },
+   { malloy: "run: orders_l -> by_lc_seg", servedBy: "live" },
    { malloy: "run: q_joined_col", servedBy: "live" },
-   { malloy: "run: q_joined_sto", servedBy: "live" },
+   { malloy: "run: q_joined_seg", servedBy: "live" },
    { malloy: "run: q_joined_lock", servedBy: "live" },
    { malloy: "run: q_joined_plain", servedBy: "live" },
    { malloy: "run: q_lock_only", servedBy: "live" },
 ];
 const OWN_OR_INHERITED: Case[] = [
    { malloy: "run: q_own_col", servedBy: "live" },
-   { malloy: "run: q_own_sto", servedBy: "live" },
+   { malloy: "run: q_own_seg", servedBy: "live" },
    { malloy: "run: q_own_lock", servedBy: "live" },
    { malloy: "run: q_inherit_ext", servedBy: "live" },
    { malloy: "run: q_inherit_der", servedBy: "live" },
@@ -169,7 +169,7 @@ describe("a persisted view or query and the gates it reaches", () => {
       await freshLoadPool();
    });
 
-   it("builds no view or query over a gate it reaches, on either tier: the entry point's own, an inherited one, or a joined one", () => {
+   it("builds no view or query over a gate it reaches: the entry point's own, an inherited one, or a joined one", () => {
       expect(fixture.buildErrors).toEqual({});
       expect(fixture.built).toEqual([]);
       const refusals = Object.values(
@@ -185,22 +185,22 @@ describe("a persisted view or query and the gates it reaches", () => {
             // A joined gate, read or not: named by the kinds the walk finds
             // (orders_j joins a row filter and a lock).
             "orders_j__by_c_col__view:database:access_filter",
-            "orders_j__by_c_sto__view:storage:access_filter",
+            "orders_j__by_c_seg__view:database:access_filter",
             "orders_j__by_lc__view:database:access_filter",
             "orders_j__by_region__view:database:access_filter",
-            "orders_l__by_lc_sto__view:storage:authorize",
+            "orders_l__by_lc_seg__view:database:authorize",
             "q_joined_col__query:database:access_filter",
             "q_joined_lock__query:database:access_filter",
-            "q_joined_plain__query:storage:access_filter",
-            "q_joined_sto__query:storage:access_filter",
+            "q_joined_plain__query:database:access_filter",
+            "q_joined_seg__query:database:access_filter",
             "q_lock_only__query:database:authorize",
             // The entry point's own gate.
             "q_own_col__query:database:access_filter",
             "q_own_lock__query:database:authorize",
-            "q_own_sto__query:storage:access_filter",
+            "q_own_seg__query:database:access_filter",
             // An inherited gate, through an extend and through `->`.
             "g_ext_views__by_seg__view:database:access_filter",
-            "q_inherit_der__query:storage:access_filter",
+            "q_inherit_der__query:database:access_filter",
             "q_inherit_ext__query:database:access_filter",
          ].sort(),
       );

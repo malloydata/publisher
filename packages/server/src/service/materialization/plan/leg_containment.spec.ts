@@ -204,7 +204,7 @@ describe("runContainedLeg", () => {
             p.tables[`half@${M}`] = { kind: "persist" } as never;
             p.builds.push({ order: [] } as never);
             p.accessReads = ["t0", "t1"];
-            p.stringCapabilityReads["x"] = "y";
+            p.persistedViews["x"] = {} as never;
             throw new Error("leg failed");
          },
       );

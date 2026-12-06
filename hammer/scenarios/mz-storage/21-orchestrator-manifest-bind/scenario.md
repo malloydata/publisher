@@ -15,7 +15,7 @@ producer of what gets served: it stamps a build manifest and PATCHes the
 package's `manifestLocation`, and the publisher fetches + binds it. This scenario
 drives that path directly (the harness plays the orchestrator): it binds a full manifest, a
 present-but-empty manifest, and clears the binding, and shows each controls
-whether the query is served from storage or live.
+whether the query is served from its table or live.
 
 The signal is staleness: after publishing we mutate the source. A query served
 from the materialized snapshot stays stale (`150`); a query served live reflects
@@ -39,7 +39,7 @@ the mutation (`1150`).
 
 source: orders is orders_pg.table('public.orch_orders')
 
-#@ persist name="orch_daily" storage=lake
+#@ persist name="orch_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -51,7 +51,7 @@ source: daily is orders -> {
 The publisher's own post-build load binds the freshly built table (local-store
 rebind).
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Query rollup
 
@@ -86,7 +86,7 @@ Expect:
 ## Bind orch (empty)
 
 The orchestrator binds a present-but-EMPTY manifest — it vouches for nothing —
-so the storage binding is dropped and serving reverts to live.
+so the binding is dropped and serving reverts to live.
 
 ## Query rollup (again)
 
@@ -119,7 +119,7 @@ Expect:
 ## Bind orch (clear)
 
 Clearing `manifestLocation` (null) is an explicit "stop serving materialized" —
-the publisher drops BOTH the in-warehouse table substitution and the storage
+the publisher drops BOTH the in-warehouse table substitution and the stored-table
 serve bindings and reverts to live (it does NOT fall back to the local-store
 rebind; an operator
 that clears the manifest wants live). Distinct code path from

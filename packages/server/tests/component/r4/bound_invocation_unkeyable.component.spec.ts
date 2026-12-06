@@ -7,8 +7,7 @@
  * package path (load, plan, build, bind, query). Malloy cannot key its build,
  * and it used to be dropped from the plan with no warning (an `unkeyable`
  * omission, no refusal, no verdict). It is now refused by name,
- * `bound_invocation_unkeyable`, under `#(materialize)` and `#(rollup)` on
- * both tiers, with the mechanism's `*-not-built` warning naming what stores
+ * `bound_invocation_unkeyable`, under `#(materialize)` and `#(rollup)`, with the mechanism's `*-not-built` warning naming what stores
  * it instead, and a `refused` serve verdict; its queries answer live, as
  * before. The shapes that work are unchanged: a query source over the
  * invocation, and an extension of a call whose source reads no parameter.
@@ -19,7 +18,6 @@ import { installSettings } from "../../../src/test_helpers/settings_env";
 import { DATA_FILES, RAW_MODEL } from "./conformance/data";
 import {
    freshLoadPool,
-   LAKE,
    type LoadedFixture,
    loadFixture,
    type Outcome,
@@ -35,16 +33,8 @@ source: ignores_x(x::number) is orders_raw extend { dimension: k0 is 0 }
 #(materialize) name="bi_mc"
 source: mc is reads_x(x is 50) extend { dimension: kk is 1 }
 
-#(materialize) storage="${LAKE}"
-source: ms is reads_x(x is 50) extend { dimension: kk is 2 }
-
 source: rc is reads_x(x is 50) extend {
   #(rollup) grain=["status"]
-  measure: total is amount.sum()
-}
-
-source: rs is reads_x(x is 50) extend {
-  #(rollup) grain=["region"] storage="${LAKE}"
   measure: total is amount.sum()
 }
 
@@ -96,27 +86,15 @@ interface Case {
 
 const CASES: Case[] = [
    {
-      cell: "#(materialize), database",
+      cell: "#(materialize)",
       malloy:
          "run: mc -> { group_by: status; aggregate: c is count(); order_by: status }",
       servedBy: "live",
    },
    {
-      cell: "#(materialize) storage=",
-      malloy:
-         "run: ms -> { group_by: region; aggregate: c is count(); order_by: region }",
-      servedBy: "live",
-   },
-   {
-      cell: "#(rollup), database",
+      cell: "#(rollup)",
       malloy:
          "run: rc -> { group_by: status; aggregate: total; order_by: status }",
-      servedBy: "live",
-   },
-   {
-      cell: "#(rollup) storage=",
-      malloy:
-         "run: rs -> { group_by: region; aggregate: total; order_by: region }",
       servedBy: "live",
    },
    {
@@ -194,7 +172,7 @@ describe("an extension of a bound invocation that cannot be keyed", () => {
       await freshLoadPool();
    });
 
-   it("refuses it by name on every mechanism and tier, with a warning and a verdict, and drops nothing silently", () => {
+   it("refuses it by name on every mechanism, with a warning and a verdict, and drops nothing silently", () => {
       expect(fixture.buildErrors).toEqual({});
       const plan = fixture.pkg.getBuildPlan();
       expect(
@@ -204,14 +182,12 @@ describe("an extension of a bound invocation that cannot be keyed", () => {
       ).toEqual(
          [
             "mc:database:bound_invocation_unkeyable",
-            "ms:storage:bound_invocation_unkeyable",
             "e_two:database:upstream_table_unusable",
             "pv__by_status__view:database:bound_invocation_unkeyable",
             "pq__query:database:bound_invocation_unkeyable",
             "e_over_mid:database:bound_invocation_unkeyable",
             "r_mid.t:database:bound_invocation_unkeyable",
             "rc.total:database:bound_invocation_unkeyable",
-            "rs.total:storage:bound_invocation_unkeyable",
          ].sort(),
       );
       expect(
@@ -222,24 +198,17 @@ describe("an extension of a bound invocation that cannot be keyed", () => {
          .filter(
             (w) =>
                (w.message ?? "").includes("bound invocation") &&
-               ["mc", "ms", "rc", "rs"].includes(
-                  (w.subject ?? "").split(".")[0],
-               ),
+               ["mc", "rc"].includes((w.subject ?? "").split(".")[0]),
          )
          .map((w) => `${w.code}:${w.subject}`)
          .sort();
       expect(warned).toEqual(
-         [
-            "materialize-not-built:mc",
-            "materialize-not-built:ms",
-            "rollup-not-built:rc.total",
-            "rollup-not-built:rs.total",
-         ].sort(),
+         ["materialize-not-built:mc", "rollup-not-built:rc.total"].sort(),
       );
       for (const w of fixture.warnings.filter(
          (w) =>
             (w.message ?? "").includes("bound invocation") &&
-            ["mc", "ms", "rc", "rs"].includes((w.subject ?? "").split(".")[0]),
+            ["mc", "rc"].includes((w.subject ?? "").split(".")[0]),
       )) {
          expect(w.message).toContain(
             "Write it as a query source over the invocation",
@@ -249,18 +218,11 @@ describe("an extension of a bound invocation that cannot be keyed", () => {
       const verdicts = fixture.pkg
          .materialization()
          .serveVerdicts()
-         .filter((v) =>
-            ["mc", "ms", "rc", "rs"].includes(v.sourceName.split(".")[0]),
-         )
+         .filter((v) => ["mc", "rc"].includes(v.sourceName.split(".")[0]))
          .map((v) => `${v.sourceName}:${v.verdict}:${v.reason}`)
          .sort();
       expect(verdicts).toEqual(
-         [
-            "mc:live:refused",
-            "ms:live:refused",
-            "rc.total:live:refused",
-            "rs.total:live:refused",
-         ].sort(),
+         ["mc:live:refused", "rc.total:live:refused"].sort(),
       );
    });
 

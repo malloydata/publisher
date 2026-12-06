@@ -32,7 +32,7 @@ source: anchor is orders_pg.sql("SELECT 0 as n")
 
 source: base is orders_pg.sql("SELECT 1 as n")
 
-#@ persist name="summary" storage=lake
+#@ persist name="summary"
 source: summary is base -> { group_by: n }
 ```
 
@@ -43,19 +43,19 @@ source: summary is base -> { group_by: n }
 
 source: base is orders_pg.sql("SELECT 2 as n")
 
-#@ persist name="summary" storage=lake
+#@ persist name="summary"
 source: summary is base -> { group_by: n }
 ```
 
 ## Publish (version=1.0.0)
 
-expect binding: summary -> lake
+expect binding: summary -> orders_pg
 
 ## Publish
 
-expect binding: summary -> lake
+expect binding: summary -> orders_pg
 
-## Operator lake
+## Operator orders_pg
 
 One table per version, each named for it: the version's numbers, then `__p`
 and 8 hex of a hash over the environment, the package, the model, the source and
@@ -87,7 +87,7 @@ Expect:
 | - |
 | 1 |
 
-servedFrom: storage
+servedFrom: database
 
 ## Query latest
 
@@ -101,7 +101,7 @@ Expect:
 | - |
 | 2 |
 
-servedFrom: storage
+servedFrom: database
 
 ## Restart
 
@@ -115,7 +115,7 @@ Expect:
 | - |
 | 1 |
 
-servedFrom: storage
+servedFrom: database
 
 ## Query latest (again)
 
@@ -125,4 +125,4 @@ Expect:
 | - |
 | 2 |
 
-servedFrom: storage
+servedFrom: database

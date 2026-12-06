@@ -33,9 +33,11 @@ import { installSettings } from "../settings_env";
 import { freshLoadPool } from "./package_runner";
 
 /**
- * The settings a snapshot plans under: whether a `storage=` address folds in
- * its destination (`persist.addressIncludesDestination`, default the
- * deployment's), which changes the addresses of the tables planned.
+ * The settings profile a plan-diff passes to both sides. Only a base
+ * release reads it: `address-dest=` set `persist.addressIncludesDestination`
+ * there, which folded a `storage=` destination into the address. This
+ * release retired the setting (a stored table builds only in its own
+ * connection), so its own snapshot plans without it.
  */
 export interface SnapshotProfile {
    addressIncludesDestination?: boolean;
@@ -83,7 +85,7 @@ export interface SnapshotSource {
    gate?: unknown;
    /** The wire `queryMetadata`. */
    queryMetadata?: unknown;
-   /** `storage` for a `storage=` source, else `database`. */
+   /** `database`; a base release's snapshot says `storage` for a `storage=` source. */
    tier?: string;
    /** The string reads its build compares (a stacked build's). */
    stringReads?: unknown;
@@ -245,14 +247,11 @@ function publisherVersion(): string {
 /**
  * Plan the package at `packageDir`, staged as `<stage>/env/pkg` (the stage is
  * emptied first), and return its snapshot. Planned as the v1 cutover runner
- * plans: `storage=` on, materialization v2 on, the package sandbox standing
- * in for a warehouse the `storage=` gate admits.
+ * plans, the package sandbox standing in for a warehouse.
  */
 export async function planSnapshot(args: {
    packageDir: string;
    stage: string;
-   /** The settings profile to plan under (see {@link SnapshotProfile}). */
-   profile?: SnapshotProfile;
 }): Promise<PlanSnapshot> {
    const snapshot = await planStaged(args);
    // Every fact names the package as `<pkg>`, including one recorded with
@@ -265,7 +264,6 @@ export async function planSnapshot(args: {
 async function planStaged(args: {
    packageDir: string;
    stage: string;
-   profile?: SnapshotProfile;
 }): Promise<PlanSnapshot> {
    const envPath = path.join(args.stage, "env");
    const pkgDir = path.join(envPath, "pkg");
@@ -273,17 +271,7 @@ async function planStaged(args: {
    fs.mkdirSync(envPath, { recursive: true });
    fs.cpSync(args.packageDir, pkgDir, { recursive: true });
    const norm = normalizer(pkgDir);
-   const restoreSettings = installSettings({
-      env: {
-         ...(args.profile?.addressIncludesDestination !== undefined
-            ? {
-                 PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION: String(
-                    args.profile.addressIncludesDestination,
-                 ),
-              }
-            : {}),
-      },
-   }).restore;
+   const restoreSettings = installSettings({ env: {} }).restore;
    const restoreTypes = recordConnectionsAsForConformanceHarness({
       duckdb: "postgres",
    });
@@ -336,10 +324,8 @@ async function planStaged(args: {
          snapshot.planUnavailable = true;
          return snapshot;
       }
-      const { runPlan, packagePlan } = await compileRunPlan(pkg);
+      const { runPlan } = await compileRunPlan(pkg);
       const incremental = collectIncrementalDeclarations(runPlan.tables);
-      const gateKept = new Set(packagePlan.sourceEligibility?.gateKept ?? []);
-      const ungated = new Set(packagePlan.sourceEligibility?.ungated ?? []);
       const tableNames = autoRunTableNames(runPlan, pkgDir);
       const dependsOn = new Map<string, string[]>();
       for (const graph of wire.graphs ?? []) {
@@ -383,14 +369,8 @@ async function planStaged(args: {
                  }
                : {}),
             queryMetadata: s.queryMetadata ?? null,
-            tier: (s.annotationFields as { storage?: string } | undefined)
-               ?.storage
-               ? "storage"
-               : "database",
-            stringReads: table?.stringReads ?? null,
+            tier: "database",
             incremental: incremental[sourceID] ?? null,
-            gateKept: gateKept.has(sourceID),
-            ungated: ungated.has(sourceID),
             ...(table
                ? {
                     sqlSelect:

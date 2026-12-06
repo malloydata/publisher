@@ -95,7 +95,7 @@ import { mat__mat__base is mat } from 'm.malloy'
 import { wide__mat__base is wide } from 'm.malloy'
 import { wide__mat__unique__customers__source is customers_raw } from 'raw.malloy'
 
-#@ persist name="mat" storage="lake"
+#@ persist name="mat"
 source: mat__mat is mat__mat__base -> {
   select:
     id,
@@ -109,7 +109,7 @@ source: mat__mat is mat__mat__base -> {
     order
 }
 
-#@ persist name="wide" storage="lake"
+#@ persist name="wide"
 source: wide__mat is wide__mat__base -> {
   select:
     id,

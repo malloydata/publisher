@@ -83,13 +83,13 @@ FROM built.weekly as base
 
 source: orders is orders_pg.table('public.tim_orders')
 
-                                        
+                           
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="tim_daily" storage=lake
+#@ persist name="tim_daily"
 source: daily__persist is daily
 
 -- ==== <hammer>/tim/a.malloy (text 2 of 2)
@@ -97,7 +97,7 @@ source: daily__persist is daily
 
 source: orders is orders_pg.table('public.tim_orders')
 
-                                        
+                           
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -109,13 +109,13 @@ source: daily is orders -> {
 
 import "a.malloy"
 
-                                         
+                            
 source: weekly is daily -> {
   group_by: order_date
   aggregate: weekly_total is total_amount.sum()
 }
 
-#@ persist name="tim_weekly" storage=lake
+#@ persist name="tim_weekly"
 source: weekly__persist is weekly
 
 -- ==== <hammer>/tim/b.malloy (text 2 of 2)
@@ -123,7 +123,7 @@ source: weekly__persist is weekly
 
 import "a.malloy"
 
-                                         
+                            
 source: weekly is daily -> {
   group_by: order_date
   aggregate: weekly_total is total_amount.sum()
@@ -135,10 +135,10 @@ source: weekly is daily -> {
 
 import "b.malloy"
 
-                                          
+                             
 source: monthly is weekly -> {
   aggregate: grand_total is weekly_total.sum()
 }
 
-#@ persist name="tim_monthly" storage=lake
+#@ persist name="tim_monthly"
 source: monthly__persist is monthly

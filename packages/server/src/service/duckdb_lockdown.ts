@@ -32,7 +32,7 @@
  *   (allowlisted paths still pass), then `lock_configuration`.
  *
  * Every instance also opens with {@link openTimeLockdownOptions}: no host
- * persistent secret is read, and none can be written. The global S3 configuration is an httpfs option, so it cannot be
+ * persistent secret is read, and no instance reads another's. The global S3 configuration is an httpfs option, so it cannot be
  * set at open: every httpfs load Publisher makes turns it off and blanks the
  * env-seeded keys at once ({@link clearAmbientS3Settings}), and the sandboxed
  * and local tiers never load httpfs.
@@ -91,7 +91,7 @@ import {
 /**
  * DuckDB options every Publisher instance opens with (applied in
  * duckdb_instance_sharing.ts's `buildInstanceOptions` patch), so the host's
- * persistent secrets are never loaded and none can be written:
+ * persistent secrets are never loaded and no instance reads another's:
  *
  * - An instance Malloy confines (`restricted`: the sandboxed and local
  *   tiers) opens with persistent secrets off. DuckDB takes that setting only
@@ -100,15 +100,89 @@ import {
  * - Any other instance keeps them on, because DuckDB's postgres extension
  *   (DuckLake catalogs, attached Postgres) refuses to attach without the
  *   persistent store ("Unknown secret storage found: 'local_file'"), but its
- *   `secret_directory` is a private, empty directory no allowlist names: the
- *   host's stored secrets are never read, and once external access is off a
- *   persistent secret cannot be written.
+ *   `secret_directory` is a fresh, empty directory of its own
+ *   ({@link instanceSecretDirectory}) that no allowlist names. A connection's
+ *   setupSQL runs before the lock and may still write a persistent secret
+ *   there; no other instance, in this process or a later one, ever reads it,
+ *   and the directory is removed when the instance closes
+ *   ({@link removeInstanceSecretDirectory}); a process exit leaves it, and
+ *   nothing reads it again.
  */
 export function openTimeLockdownOptions(
    restricted: boolean,
 ): Record<string, string> {
    if (restricted) return { allow_persistent_secrets: "false" };
-   return { secret_directory: privateTempDirectory("no-persistent-secrets") };
+   return { secret_directory: instanceSecretDirectory() };
+}
+
+/** Where each unrestricted instance's own secret directory is created. */
+const INSTANCE_SECRETS = "instance-secrets";
+
+/** A new, empty, private directory for one instance's persistent secrets. */
+function instanceSecretDirectory(): string {
+   const parent = privateTempDirectory(INSTANCE_SECRETS);
+   return fs.mkdtempSync(path.join(parent, "s-"));
+}
+
+/**
+ * Remove a directory {@link openTimeLockdownOptions} created, with any secret
+ * written into it. Anything else is left alone.
+ */
+export function removeInstanceSecretDirectory(dir: string): void {
+   if (path.dirname(dir) !== privateTempDirectory(INSTANCE_SECRETS)) return;
+   try {
+      fs.rmSync(dir, { recursive: true, force: true });
+   } catch (error) {
+      logger.warn("Could not remove a DuckDB instance's secret directory", {
+         error: error instanceof Error ? error.message : String(error),
+      });
+   }
+}
+
+/**
+ * Delete the one secret directory every unrestricted instance shared before
+ * each had its own: a persistent secret a connection's setupSQL wrote may
+ * still be in it. Called once at startup, best effort: only that exact path,
+ * only a real directory this process's user owns, one log line when the
+ * directory exists, never a throw.
+ */
+export function removeRetiredSharedSecretDirectory(): void {
+   const dir = path.join(lockdownTempRoot(), "no-persistent-secrets");
+   try {
+      let stat: fs.Stats;
+      try {
+         stat = fs.lstatSync(dir);
+      } catch {
+         return; // Absent: nothing to do.
+      }
+      const uid = process.getuid?.();
+      if (uid === undefined) {
+         logger.warn(
+            "Left the retired shared DuckDB secret directory alone: cannot check ownership on Windows; delete it by hand",
+            { path: dir },
+         );
+         return;
+      }
+      if (!stat.isDirectory() || stat.uid !== uid) {
+         logger.warn(
+            "Left the retired shared DuckDB secret directory alone: it is not a directory this server's user owns",
+            { path: dir },
+         );
+         return;
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+      logger.info("Removed the retired shared DuckDB secret directory", {
+         path: dir,
+      });
+   } catch (error) {
+      logger.warn(
+         "Could not remove the retired shared DuckDB secret directory",
+         {
+            path: dir,
+            error: error instanceof Error ? error.message : String(error),
+         },
+      );
+   }
 }
 
 /** The prefix of a networked instance's private temp directory. */
@@ -739,9 +813,9 @@ async function lockDownOnce(
    if (typeof temp === "string" && temp !== "") {
       entries.add(asAllowEntry(temp));
    }
-   // Persistent secrets need nothing here: the instance opened with a private
-   // secret directory no allowlist names (openTimeLockdownOptions), and DuckDB
-   // refuses to change secret settings once a secret exists.
+   // Persistent secrets need nothing here: the instance opened with a secret
+   // directory of its own that no allowlist names (openTimeLockdownOptions),
+   // and DuckDB refuses to change secret settings once a secret exists.
    await step("extension auto-install and auto-load off", async () => {
       await connection.runSQL("SET autoinstall_known_extensions=false");
       await connection.runSQL("SET autoload_known_extensions=false");

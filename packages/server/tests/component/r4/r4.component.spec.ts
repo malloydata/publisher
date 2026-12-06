@@ -23,8 +23,7 @@ import {
 /**
  * The #7098 fixture, served after the v1 cutover: no serve shape exists, so
  * every stored answer is the served copy's (or a leg's). Every answer must
- * equal live. (Before the retirement it also ran through today's storage
- * serve shape, and with PUBLISHER_MATERIALIZE on beside it.)
+ * equal live.
  */
 for (const mode of ["cutover"] as const) {
    const servedCopy = true;
@@ -53,8 +52,8 @@ for (const mode of ["cutover"] as const) {
          if (servedCopy && viaServedCopy) {
             expect(run.servedVia).toBe("served_copy");
          }
-         if (query.expectLive) expect(run.servedFrom).not.toBe("storage");
-         else expect(run.servedFrom).toBe("storage");
+         if (query.expectLive) expect(run.servedFrom).not.toBe("database");
+         else expect(run.servedFrom).toBe("database");
          expect(rowDifference(run.live, run.served)).toBeUndefined();
          // After the cutover, also by the strict comparison
          // (`answer_difference.ts`: a string stays a string, an integer and a
@@ -73,7 +72,7 @@ for (const mode of ["cutover"] as const) {
                   "m.malloy": `##! experimental.persistence
 source: orders is duckdb.table('orders') extend { primary_key: id }
 
-#@ persist name="daily" storage="lake"
+#@ persist name="daily"
 source: daily is orders -> {
   group_by: order_date, region
   aggregate: total is amount.sum(), order_count is count()
@@ -151,13 +150,13 @@ source: daily_ext is daily extend {
        ) AS t(seg_id, flight_id, miles)`,
          ];
          const model = `##! experimental.persistence
-#@ persist name="segs" storage="lake"
+#@ persist name="segs"
 source: segs is duckdb.table('segments') -> { select: * } extend {
   primary_key: seg_id
   measure: seg_count is count()
 }
 
-#@ persist name="flight_rows" storage="lake"
+#@ persist name="flight_rows"
 source: flights is duckdb.table('flights') -> { select: * } extend {
   primary_key: id
   join_many: segs on segs.flight_id = id
@@ -187,9 +186,9 @@ source: flights is duckdb.table('flights') -> { select: * } extend {
          const miles = pick("carrier", "miles");
          const counts = pick("carrier", "seg_count");
 
-         it("serves the sum from storage, equal to live and to the truth", async () => {
+         it("serves the sum from its table, equal to live and to the truth", async () => {
             const run = await fixture.run(byCarrier);
-            expect(run.servedFrom).toBe("storage");
+            expect(run.servedFrom).toBe("database");
             expect(
                rowDifference(miles(run.live), miles(run.served)),
             ).toBeUndefined();
@@ -202,7 +201,7 @@ source: flights is duckdb.table('flights') -> { select: * } extend {
          // counts a childless flight as no segments, so live, the served copy
          // (which compiles the author's own join) and the serve shape all
          // answer the truth.
-         it("serves the right child count from storage", async () => {
+         it("serves the right child count from its table", async () => {
             const run = await fixture.run(byCarrier);
             expect(
                rowDifference(counts(run.truth ?? []), counts(run.served)),
@@ -225,11 +224,11 @@ source: flights is duckdb.table('flights') -> { select: * } extend {
       });
 
       // ms2data/service#6982, the phase 0 probe: two sources from different origin
-      // connections, both stored in one destination, joined. Malloy refuses the join
-      // as authored (malloydata/malloy#3032); over the destination it is a join on
-      // one connection. This checks the second half by hand, before phase 3 builds
+      // connections, both copied into one database, joined. Malloy refuses the join
+      // as authored (malloydata/malloy#3032); over the copies it is a join on one
+      // connection. This checks the second half by hand, before phase 3 builds
       // the served copy that does it.
-      describe("R4 probe: a join across origin connections, over their destination", () => {
+      describe("R4 probe: a join across origin connections, over their copies in one database", () => {
          const ROOT = "file:///r4probe/";
          const origin = (name: string): DuckDBConnection => freshDuckDB(name);
 
@@ -280,8 +279,8 @@ source: account_usage is accounts extend { join_many: u is usage on u.account_id
             await expect(q.getSQL()).rejects.toThrow(/connection/i);
          });
 
-         it("runs over the destination and matches a hand-computed answer", async () => {
-            // Both sides stored in the destination, as their builds would write them.
+         it("runs over the copies and matches a hand-computed answer", async () => {
+            // Both sides copied into one database.
             const lake = origin("lake");
             await lake.runSQL(`CREATE TABLE accounts_s AS ${accounts}`);
             await lake.runSQL(`CREATE TABLE usage_s AS ${usage}`);
@@ -444,7 +443,7 @@ source: account_usage is accounts extend { join_many: u is usage on u.account_id
          const model = `##! experimental { persistence sql_functions }
 source: ev is duckdb.table('ev')
 
-#@ persist name="typed" storage="lake"
+#@ persist name="typed"
 source: typed is ev -> {
   select:
     id, amt, ts, tz, d,
@@ -525,7 +524,10 @@ source: typed is ev -> {
             expectLive: true,
          };
 
-         describe("as built now, casting to the declared types", () => {
+         // The table holds what the warehouse returned: the serve side must not
+         // serve a column no declaration reads back as live answers it, and
+         // must still serve the rest.
+         describe("as the warehouse returned them", () => {
             let fixture: R4Fixture;
             beforeAll(async () => {
                fixture = await buildScenario({
@@ -534,94 +536,8 @@ source: typed is ev -> {
                });
             });
 
-            it("stores the castable columns as their declared types, and leaves the rest", () => {
-               const types = Object.fromEntries(
-                  fixture.bindings[0].schema.map((c) => [c.name, c.type]),
-               );
-               expect(types).toMatchObject({
-                  d_next: "DATE",
-                  month_start: "DATE",
-                  flag: "BOOLEAN",
-                  amt: "DECIMAL(18,3)",
-                  ts: "TIMESTAMP",
-                  tz: "TIMESTAMP WITH TIME ZONE",
-                  ts_utc: "TIMESTAMP WITH TIME ZONE",
-                  amount_text: "VARCHAR",
-               });
-            });
-
-            it("reports only the column no cast can make faithful", () => {
-               expect(fixture.typeMismatches()).toMatchObject([
-                  {
-                     sourceName: "typed",
-                     mismatches: [
-                        {
-                           column: "amount_text",
-                           storedType: "VARCHAR",
-                           declaredType: "number",
-                           handling: "live",
-                        },
-                     ],
-                  },
-               ]);
-            });
-
-            it("serves a decimal equal to live and to the truth", async () => {
-               const run = await expectServedMatchesLive(fixture, decimal);
-               expect(
-                  rowDifference(run.truth ?? [], run.served),
-               ).toBeUndefined();
-            });
-
             for (const query of [dateVsDate, dateInZone, truncatedDate, flag]) {
-               it(`serves ${query.name} from storage, equal to live`, async () => {
-                  await expectServedMatchesLive(fixture, query);
-               });
-            }
-
-            for (const query of timestamps) {
-               it(`serves ${query.name} from storage, equal to live`, async () => {
-                  await expectServedMatchesLive(fixture, query);
-               });
-            }
-
-            it("answers a query reading the text-typed number live", async () => {
-               await expectServedMatchesLive(fixture, numberAsText);
-            });
-         });
-
-         // A table an older build wrote, before the cast: the serve side must not
-         // serve its mistyped columns, and must still serve the rest.
-         describe("as an older build stored it, uncast", () => {
-            let fixture: R4Fixture;
-            beforeAll(async () => {
-               fixture = await buildScenario({
-                  files: { "m.malloy": model },
-                  seedSql,
-                  uncast: true,
-               });
-            });
-
-            it("reports each column whose stored type does not serve as declared", () => {
-               const [only] = fixture.typeMismatches();
-               expect(
-                  only.mismatches.map((m) => [
-                     m.column,
-                     m.storedType,
-                     m.handling,
-                  ]),
-               ).toEqual([
-                  ["d_next", "TIMESTAMP", "cast"],
-                  ["month_start", "TIMESTAMP", "cast"],
-                  ["flag", "INTEGER", "cast"],
-                  ["amount_text", "VARCHAR", "live"],
-               ]);
-            });
-
-            // Read through a cast to the declared type, so the old table still
-            // serves them, equal to live.
-            for (const query of [dateVsDate, dateInZone, truncatedDate, flag]) {
-               it(`serves ${query.name} from storage through a cast, equal to live`, async () => {
+               it(`serves ${query.name} from its table, equal to live`, async () => {
                   await expectServedMatchesLive(fixture, query);
                });
             }
@@ -653,11 +569,11 @@ source: typed is ev -> {
 source: ev is duckdb.table('ev')
 `;
          const other = `
-#@ persist name="other" storage="lake"
+#@ persist name="other"
 source: other is ev -> { select: id, amt } extend { measure: total is amt.sum() }
 `;
 
-         describe("a refinement over a column no cast makes faithful", () => {
+         describe("a refinement over a column no declaration reads back", () => {
             let fixture: R4Fixture;
             beforeAll(async () => {
                fixture = await buildScenario({
@@ -665,7 +581,7 @@ source: other is ev -> { select: id, amt } extend { measure: total is amt.sum() 
                      "m.malloy":
                         header +
                         `
-#@ persist name="typed2" storage="lake"
+#@ persist name="typed2"
 source: typed2 is ev -> {
   select: id, d, d_next is d + 1 month, amount_text is sql_number("CAST(\${amt} AS VARCHAR)")
 } extend {
@@ -676,7 +592,6 @@ source: typed2 is ev -> {
                         other,
                   },
                   seedSql,
-                  uncast: true,
                });
             });
 
@@ -689,7 +604,7 @@ source: typed2 is ev -> {
                });
             });
 
-            it("keeps serving every other source from storage, whole", async () => {
+            it("keeps serving every other source from its table, whole", async () => {
                await expectServedMatchesLive(fixture, {
                   name: "another stored source in the same model",
                   malloy: "run: other -> { group_by: id; aggregate: total }",
@@ -697,7 +612,7 @@ source: typed2 is ev -> {
             });
          });
 
-         describe("a refinement over a column a cast makes faithful", () => {
+         describe("a refinement over a date the warehouse returned as a timestamp", () => {
             let fixture: R4Fixture;
             beforeAll(async () => {
                fixture = await buildScenario({
@@ -705,7 +620,7 @@ source: typed2 is ev -> {
                      "m.malloy":
                         header +
                         `
-#@ persist name="typed3" storage="lake"
+#@ persist name="typed3"
 source: typed3 is ev -> { select: id, amt, d, d_next is d + 1 month } extend {
   dimension: next_month is d_next.month
 }
@@ -713,19 +628,18 @@ source: typed3 is ev -> { select: id, amt, d, d_next is d + 1 month } extend {
                         other,
                   },
                   seedSql,
-                  uncast: true,
                });
             });
 
-            it("serves the refinement from storage through the cast, equal to live", async () => {
+            it("serves the refinement from its table, equal to live", async () => {
                await expectServedMatchesLive(fixture, {
-                  name: "a dimension over a date an older build stored as a timestamp",
+                  name: "a dimension over a date the warehouse returned as a timestamp",
                   malloy:
                      "run: typed3 -> { where: d_next > d; group_by: next_month; aggregate: s is amt.sum() }",
                });
             });
 
-            it("serves the other source from storage too", async () => {
+            it("serves the other source from its table too", async () => {
                await expectServedMatchesLive(fixture, {
                   name: "another stored source in the same model",
                   malloy: "run: other -> { aggregate: total }",
@@ -741,7 +655,7 @@ source: typed3 is ev -> { select: id, amt, d, d_next is d + 1 month } extend {
                      "m.malloy":
                         header +
                         `
-#@ persist name="tok" storage="lake"
+#@ persist name="tok"
 source: tok is ev -> {
   timezone: 'Asia/Tokyo'
   select: id, amt, day_of is sql_date("\${tz}")
@@ -752,7 +666,7 @@ source: tok is ev -> {
                });
             });
 
-            it("is not cast to a date at build", () => {
+            it("is stored as the warehouse returned it, not as a date", () => {
                const types = Object.fromEntries(
                   fixture.bindings[0].schema.map((c) => [c.name, c.type]),
                );
@@ -768,7 +682,7 @@ source: tok is ev -> {
                });
             });
 
-            it("serves a query not reading it from storage", async () => {
+            it("serves a query not reading it from its table", async () => {
                await expectServedMatchesLive(fixture, {
                   name: "the rest of the source",
                   malloy: "run: tok -> { aggregate: s is amt.sum() }",
@@ -777,10 +691,10 @@ source: tok is ev -> {
          });
       });
 
-      // Sources built on a bound source, over a table an older build typed: a join
-      // into it, and a source extending it, see its columns through the read cast.
-      // A source extending it that names a column no cast makes faithful takes that
-      // one base off storage, and nothing else.
+      // Sources built on a bound source whose table holds the warehouse's types: a
+      // join into it, and a source extending it, are served from it. A source
+      // extending it that names a column no declaration reads back takes that one
+      // base live, and nothing else.
       describe("R4: sources built on a mistyped stored source", () => {
          const seedSql = [
             `CREATE TABLE ev AS SELECT * FROM (VALUES
@@ -792,18 +706,18 @@ source: tok is ev -> {
          const header = `##! experimental { persistence sql_functions }
 source: ev is duckdb.table('ev')
 
-#@ persist name="other" storage="lake"
+#@ persist name="other"
 source: other is ev -> { select: id, amt } extend { measure: total is amt.sum() }
 source: other_ext is other extend { dimension: big is amt > 10 }
 `;
          const typed = (extra: string) => `
-#@ persist name="typed" storage="lake"
+#@ persist name="typed"
 source: typed is ev -> {
   select: id, amt, d, d_next is d + 1 month, flag is sql_boolean("CASE WHEN \${id} > 1 THEN 1 ELSE 0 END")${extra}
 }
 `;
 
-         describe("a join into it, and a source extending it, over cast columns", () => {
+         describe("a join into it, and a source extending it, over columns the warehouse retyped", () => {
             let fixture: R4Fixture;
             beforeAll(async () => {
                fixture = await buildScenario({
@@ -816,45 +730,33 @@ source: other_join is other extend { join_one: typed on typed.id = id }
 `,
                   },
                   seedSql,
-                  uncast: true,
                });
-            });
-
-            it("reads the cast columns through it", () => {
-               expect(
-                  fixture
-                     .typeMismatches()[0]
-                     .mismatches.map((m) => [m.column, m.handling]),
-               ).toEqual([
-                  ["d_next", "cast"],
-                  ["flag", "cast"],
-               ]);
             });
 
             for (const query of [
                {
-                  name: "a source extending it, over a cast date",
+                  name: "a source extending it, over a date returned as a timestamp",
                   malloy:
                      "run: typed_date -> { where: d_next > d; group_by: nm; aggregate: n is count() }",
                },
                {
-                  name: "a join into it, grouped by a cast boolean",
+                  name: "a join into it, grouped by a boolean returned as an integer",
                   malloy:
                      "run: other_join -> { group_by: typed.flag; aggregate: total }",
                },
                {
-                  name: "a join into it, filtered on a cast date",
+                  name: "a join into it, filtered on a date returned as a timestamp",
                   malloy:
                      "run: other_join -> { where: typed.d_next > @2026-03-01; aggregate: total }",
                },
             ]) {
-               it(`serves ${query.name} from storage, equal to live`, async () => {
+               it(`serves ${query.name} from its table, equal to live`, async () => {
                   await expectServedMatchesLive(fixture, query);
                });
             }
          });
 
-         describe("a source extending it that names a column no cast makes faithful", () => {
+         describe("a source extending it that names a column no declaration reads back", () => {
             let fixture: R4Fixture;
             beforeAll(async () => {
                fixture = await buildScenario({
@@ -868,20 +770,19 @@ source: other_join is other extend { join_one: typed on typed.id = id }
 `,
                   },
                   seedSql,
-                  uncast: true,
                });
             });
 
             it("answers the base's queries live, even those not reading the column", async () => {
                await expectServedMatchesLive(fixture, {
-                  name: "the base, over a cast boolean",
+                  name: "the base, over a boolean returned as an integer",
                   malloy:
                      "run: typed -> { where: flag; aggregate: n is count() }",
                   expectLive: true,
                });
             });
 
-            it("keeps every other stored source, and sources extending them, on storage", async () => {
+            it("keeps every other stored source, and sources extending them, on their tables", async () => {
                await expectServedMatchesLive(fixture, {
                   name: "another stored source",
                   malloy: "run: other -> { aggregate: total }",

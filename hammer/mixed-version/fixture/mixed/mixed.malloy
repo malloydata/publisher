@@ -4,8 +4,7 @@
 // The mixed-version test's fixture (hammer/mixed-version/run.ts). This
 // checkout builds every table; the last release then serves them from the
 // manifest this checkout wrote. Every table lives where both servers read it:
-// the Postgres warehouse (the database tier) or the `lake` DuckLake
-// destination, whose catalog is on that Postgres.
+// the Postgres warehouse (the database tier).
 
 ##! experimental { persistence }
 
@@ -22,18 +21,6 @@ source: pg_daily is orders_pg.table('public.mv_orders') -> {
 #(materialize)
 source: pg_by_category is orders_pg.table('public.mv_orders') -> {
   group_by: category
-  aggregate: total_amount is amount.sum()
-}
-
-#@ persist name="mv_lake_daily" storage=lake
-source: lake_daily is orders_pg.table('public.mv_orders') -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-}
-
-#(materialize) storage="lake"
-source: lake_by_region is orders_pg.table('public.mv_orders') -> {
-  group_by: region
   aggregate: total_amount is amount.sum()
 }
 

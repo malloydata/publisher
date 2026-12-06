@@ -58,8 +58,6 @@ export interface IncrementalPolicySource {
    modelPath?: string;
    /** The source's Malloy dialect name (`postgres`, `standardsql`, …). */
    dialect?: string;
-   /** The source's `#@ persist storage=` destination, when it declares one. */
-   storageDestination?: string;
    /**
     * The source's content address, for {@link sharedAddressAdvisories}; absent
     * when the plan could not report it, which silences that check.
@@ -579,15 +577,11 @@ export function incrementalPolicyAdvisories(
       // `persist-unknown-key`, by the annotation reader; not again here.
 
       if (d.incremental && d.watermark !== undefined && !d.declaredMergeKey) {
-         // Per-engine cost: a warehouse prunes a range DELETE by partitioning; a
-         // `storage=` DuckLake table has no such knob and rewrites touched files.
-         const rangeDeleteCost = source.storageDestination
-            ? `(b) the range DELETE rewrites every stored file the range ` +
-              `touches, so a wide range costs more than its row count suggests — ` +
-              `a narrower refresh interval keeps each one small.`
-            : `(b) if the destination table is not partitioned or clustered on ` +
-              `"${d.watermark.name}", the range DELETE may re-read the whole ` +
-              `table on every run.`;
+         // A warehouse prunes a range DELETE by partitioning.
+         const rangeDeleteCost =
+            `(b) if the destination table is not partitioned or clustered on ` +
+            `"${d.watermark.name}", the range DELETE may re-read the whole ` +
+            `table on every run.`;
          warnings.push({
             ...at,
             code: INCREMENTAL_NO_MERGE_KEY_CODE,

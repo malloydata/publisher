@@ -224,10 +224,6 @@ export function setPackage(
       getMaterializationConfig: () => null,
       whenBuildPlanCurrent: async () => undefined,
       isBuildPlanUnavailable: () => false,
-      // No served copy, so a chained build recomputes its upstreams.
-      chainBuildText: () => ({
-         declined: "the test double has no served copy",
-      }),
       // Binds no key check, so there is none to forget.
       forgetKeyUniqueness: () => undefined,
       ...pkgOverrides,

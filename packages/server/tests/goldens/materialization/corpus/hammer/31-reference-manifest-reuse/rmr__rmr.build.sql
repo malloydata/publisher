@@ -46,21 +46,21 @@ FROM built.daily as base
 
 source: orders is orders_pg.table('public.rmr_orders')
 
-                                        
+                           
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-                                         
+                            
 source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="rmr_daily" storage=lake
+#@ persist name="rmr_daily"
 source: daily__persist is daily
 
-#@ persist name="rmr_rollup" storage=lake
+#@ persist name="rmr_rollup"
 source: rollup__persist is rollup
 
 -- ==== <hammer>/rmr/rmr.malloy (text 2 of 2)
@@ -69,16 +69,16 @@ source: rollup__persist is rollup
 
 source: orders is orders_pg.table('public.rmr_orders')
 
-#@ persist name="rmr_daily" storage=lake
+#@ persist name="rmr_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-                                         
+                            
 source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="rmr_rollup" storage=lake
+#@ persist name="rmr_rollup"
 source: rollup__persist is rollup

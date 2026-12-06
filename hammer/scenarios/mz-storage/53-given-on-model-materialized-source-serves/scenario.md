@@ -10,9 +10,9 @@ SPDX-License-Identifier: MIT
 
 # A model-level given must not break serving a given-free materialized source
 
-When a model declares a `given:` and *also* has a materialized (`storage=`) source
+When a model declares a `given:` and *also* has a materialized source
 that is itself given-free (hence eligible), a query on the materialized source that
-carries the model-level given must still serve from storage.
+carries the model-level given must still serve from its table.
 
 The trap: a model a query is served from that did not declare the author's
 `given:`s would fail Malloy's "unknown given" check for any given forwarded to it —
@@ -38,7 +38,7 @@ snapshot.
 
 `REGION` is a model-level given used by the live `scoped` source, so it is on the
 model surface. `daily` (the materialized source) does NOT reference it, so it stays
-eligible and materializes into the lake.
+eligible and materializes in the warehouse.
 
 ```malloy
 ##! experimental.persistence
@@ -52,7 +52,7 @@ source: scoped is orders extend {
   where: region ~ $REGION
 }
 
-#@ persist name="gx_daily" storage=lake
+#@ persist name="gx_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total is amount.sum()
@@ -61,11 +61,11 @@ source: daily is orders -> {
 
 ## Publish
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Query materialized source with the model-level given supplied
 
-`daily` is routed to its lake table. The given is on the model's surface but the
+`daily` is routed to its stored table. The given is on the model's surface but the
 materialized source does not reference it; the served copy declares it as the
 author's model does, so it is accepted rather than refused as an unknown name.
 

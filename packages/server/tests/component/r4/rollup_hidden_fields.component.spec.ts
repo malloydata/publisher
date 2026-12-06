@@ -3,8 +3,7 @@
 
 /**
  * R4 for a rollup's hidden fields (coverage row `b-hidden`), for `#(rollup)`
- * and `#@ preaggregate`, in the source's own database and in a `storage=`
- * destination:
+ * and `#@ preaggregate`, in the source's own database:
  *
  * - **A private dimension a source the base extends declares.** In the same
  *   file, the rollup's build copy lifts that source's statement, and each
@@ -25,7 +24,6 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
-   DESTINATION,
    disposeScenarios,
    rowDifference,
    type R4Fixture,
@@ -44,11 +42,11 @@ const TRUTH =
 
 type Mechanism = "v1" | "v2";
 
-function files(mechanism: Mechanism, storage: string): Record<string, string> {
+function files(mechanism: Mechanism): Record<string, string> {
    const pre = (grain: string[]) =>
       mechanism === "v1"
-         ? `#@ preaggregate grain="${grain.join(",")}"${storage}`
-         : `#(rollup) grain=[${grain.map((g) => `"${g}"`).join(", ")}]${storage}`;
+         ? `#@ preaggregate grain="${grain.join(",")}"`
+         : `#(rollup) grain=[${grain.map((g) => `"${g}"`).join(", ")}]`;
    return {
       "m.malloy": `##! experimental { access_modifiers }
 import "elsewhere.malloy"
@@ -119,119 +117,109 @@ const REACHES = [
 type Outcome = { rows: Row[]; by?: string } | { error: string };
 
 for (const mechanism of ["v2", "v1"] as const) {
-   for (const placement of ["database", "storage"] as const) {
-      describe(`R4: a rollup's hidden fields (b-hidden), ${mechanism}, ${placement}`, () => {
-         let restore: () => void;
-         let fixture: R4Fixture;
-         beforeAll(async () => {
-            restore = installSettings({
-               env: {},
-            }).restore;
-            fixture = await buildScenario({
-               files: files(
-                  mechanism,
-                  placement === "storage" ? ` storage="${DESTINATION}"` : "",
-               ),
-               seedSql,
-               preaggregate: true,
-            });
+   describe(`R4: a rollup's hidden fields (b-hidden), ${mechanism}`, () => {
+      let restore: () => void;
+      let fixture: R4Fixture;
+      beforeAll(async () => {
+         restore = installSettings({
+            env: {},
+         }).restore;
+         fixture = await buildScenario({
+            files: files(mechanism),
+            seedSql,
+            preaggregate: true,
          });
-         afterAll(async () => {
-            restore();
-            await disposeScenarios();
-         });
+      });
+      afterAll(async () => {
+         restore();
+         await disposeScenarios();
+      });
 
-         const outcome = async (
-            malloy: string,
-            served: boolean,
-         ): Promise<Outcome> => {
-            fixture.setBindings(served ? fixture.bindings : []);
-            try {
-               const r = await fixture.runAsIs(malloy);
-               return { rows: r.rows, by: r.path?.servedBy?.kind };
-            } catch (e) {
-               return { error: e instanceof Error ? e.message : String(e) };
-            }
-         };
-
-         for (const [source, measure, truthSql] of [
-            ["inherits_private", "total", TRUTH],
-            [
-               "inherits_twice",
-               "top",
-               "SELECT region, CAST(MAX(amount) AS DOUBLE) AS top FROM orders_raw GROUP BY 1",
-            ],
-         ] as const) {
-            it(`answers ${source} from a rollup over a private dimension of a source it extends, equal to live`, async () => {
-               const run = await fixture.run({
-                  name: source,
-                  malloy: `run: ${source} -> { group_by: region; aggregate: ${measure} }`,
-                  truthSql,
-               });
-               expect(run.servedBy?.kind).toBe("rollup");
-               expect(rowDifference(run.live, run.served)).toBeUndefined();
-               expect(
-                  rowDifference(run.truth ?? [], run.served),
-               ).toBeUndefined();
-            });
+      const outcome = async (
+         malloy: string,
+         served: boolean,
+      ): Promise<Outcome> => {
+         fixture.setBindings(served ? fixture.bindings : []);
+         try {
+            const r = await fixture.runAsIs(malloy);
+            return { rows: r.rows, by: r.path?.servedBy?.kind };
+         } catch (e) {
+            return { error: e instanceof Error ? e.message : String(e) };
          }
+      };
 
-         it("refuses a rollup over a private dimension declared in another file, and answers it live", async () => {
-            expect(
-               fixture.rollupRefusals.filter(
-                  (r) => r.sourceName === "inherits_foreign",
-               ),
-            ).toEqual([
-               { reason: "hidden_field", sourceName: "inherits_foreign" },
-            ]);
+      for (const [source, measure, truthSql] of [
+         ["inherits_private", "total", TRUTH],
+         [
+            "inherits_twice",
+            "top",
+            "SELECT region, CAST(MAX(amount) AS DOUBLE) AS top FROM orders_raw GROUP BY 1",
+         ],
+      ] as const) {
+         it(`answers ${source} from a rollup over a private dimension of a source it extends, equal to live`, async () => {
             const run = await fixture.run({
-               name: "foreign",
-               malloy:
-                  "run: inherits_foreign -> { group_by: region; aggregate: total }",
-               truthSql: TRUTH,
-               expectLive: true,
-            });
-            expect(run.servedBy?.kind).not.toBe("rollup");
-            expect(rowDifference(run.live, run.served)).toBeUndefined();
-         });
-
-         it("never builds a rollup of a hidden measure", () => {
-            // A #@ preaggregate line is #(rollup)'s synonym: refused alike.
-            expect(
-               fixture.rollupRefusals.filter(
-                  (r) => r.sourceName === "own_hidden",
-               ),
-            ).toEqual([
-               { reason: "hidden_field", sourceName: "own_hidden" },
-               { reason: "hidden_field", sourceName: "own_hidden" },
-            ]);
-         });
-
-         it("still answers a public measure from the rollup whose grain holds a private dimension", async () => {
-            const run = await fixture.run({
-               name: "public",
-               malloy:
-                  "run: own_hidden -> { group_by: region; aggregate: total }",
-               truthSql: TRUTH,
+               name: source,
+               malloy: `run: ${source} -> { group_by: region; aggregate: ${measure} }`,
+               truthSql,
             });
             expect(run.servedBy?.kind).toBe("rollup");
             expect(rowDifference(run.live, run.served)).toBeUndefined();
+            expect(rowDifference(run.truth ?? [], run.served)).toBeUndefined();
          });
+      }
 
-         for (const malloy of REACHES) {
-            it(`reads no more through a rollup than live: ${malloy}`, async () => {
-               const live = await outcome(malloy, false);
-               const served = await outcome(malloy, true);
-               if ("error" in live) {
-                  expect(served).toEqual({ error: live.error });
-                  return;
-               }
-               expect("rows" in served).toBe(true);
-               if ("rows" in served) {
-                  expect(rowDifference(live.rows, served.rows)).toBeUndefined();
-               }
-            });
-         }
+      it("refuses a rollup over a private dimension declared in another file, and answers it live", async () => {
+         expect(
+            fixture.rollupRefusals.filter(
+               (r) => r.sourceName === "inherits_foreign",
+            ),
+         ).toEqual([
+            { reason: "hidden_field", sourceName: "inherits_foreign" },
+         ]);
+         const run = await fixture.run({
+            name: "foreign",
+            malloy:
+               "run: inherits_foreign -> { group_by: region; aggregate: total }",
+            truthSql: TRUTH,
+            expectLive: true,
+         });
+         expect(run.servedBy?.kind).not.toBe("rollup");
+         expect(rowDifference(run.live, run.served)).toBeUndefined();
       });
-   }
+
+      it("never builds a rollup of a hidden measure", () => {
+         // A #@ preaggregate line is #(rollup)'s synonym: refused alike.
+         expect(
+            fixture.rollupRefusals.filter((r) => r.sourceName === "own_hidden"),
+         ).toEqual([
+            { reason: "hidden_field", sourceName: "own_hidden" },
+            { reason: "hidden_field", sourceName: "own_hidden" },
+         ]);
+      });
+
+      it("still answers a public measure from the rollup whose grain holds a private dimension", async () => {
+         const run = await fixture.run({
+            name: "public",
+            malloy: "run: own_hidden -> { group_by: region; aggregate: total }",
+            truthSql: TRUTH,
+         });
+         expect(run.servedBy?.kind).toBe("rollup");
+         expect(rowDifference(run.live, run.served)).toBeUndefined();
+      });
+
+      for (const malloy of REACHES) {
+         it(`reads no more through a rollup than live: ${malloy}`, async () => {
+            const live = await outcome(malloy, false);
+            const served = await outcome(malloy, true);
+            if ("error" in live) {
+               expect(served).toEqual({ error: live.error });
+               return;
+            }
+            expect("rows" in served).toBe(true);
+            if ("rows" in served) {
+               expect(rowDifference(live.rows, served.rows)).toBeUndefined();
+            }
+         });
+      }
+   });
 }

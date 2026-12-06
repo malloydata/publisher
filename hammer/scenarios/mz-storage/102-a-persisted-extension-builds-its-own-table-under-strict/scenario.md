@@ -35,7 +35,7 @@ succeed, not refuse itself as "missing `daily`".
 
 source: orders is orders_pg.table('public.pex_orders')
 
-#@ persist name="pex_daily" storage=lake
+#@ persist name="pex_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate:
@@ -52,7 +52,7 @@ source: daily_wide is daily extend {
 
 The shared address, strict, nothing by reference.
 
-- daily -> pex_daily__g1 @ lake
+- daily -> pex_daily__g1
 
 ## Bind pex
 
@@ -62,7 +62,7 @@ The shared address, strict, nothing by reference.
 run: daily_wide -> { select: order_date, total_amount, avg_order; order_by: order_date asc }
 ```
 
-servedFrom: storage
+servedFrom: database
 
 Expect:
 

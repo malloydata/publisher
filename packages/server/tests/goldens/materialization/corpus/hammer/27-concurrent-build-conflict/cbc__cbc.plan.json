@@ -48,8 +48,7 @@
     "sources": {
       "daily@<hammer>/cbc/cbc.malloy": {
         "annotationFields": {
-          "name": "cbc_daily",
-          "storage": "lake"
+          "name": "cbc_daily"
         },
         "columns": [
           {

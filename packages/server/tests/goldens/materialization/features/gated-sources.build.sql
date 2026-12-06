@@ -104,7 +104,7 @@ ORDER BY 2 desc NULLS LAST
 import { gated_mat__mat__base is gated_mat } from 'm.malloy'
 import { locked_mat__mat__base is locked_mat } from 'm.malloy'
 
-#@ persist name="gated_mat" storage="lake"
+#@ persist name="gated_mat"
 source: gated_mat__mat is gated_mat__mat__base -> {
   select:
     id,
@@ -118,7 +118,7 @@ source: gated_mat__mat is gated_mat__mat__base -> {
     order
 }
 
-#@ persist name="locked_mat" storage="lake"
+#@ persist name="locked_mat"
 source: locked_mat__mat is locked_mat__mat__base -> {
   select:
     id,

@@ -23,13 +23,17 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
+import { classifyToolError } from "../../mcp/handler_utils";
+import { isTransientDatabaseError } from "../../transient_database_errors";
 import { createModelRuntime } from "../model_runtime";
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../variant_copy";
 import {
    BadRequestError,
+   DuckLakeCatalogUnavailableError,
    ExtractUnavailableError,
    errorReason,
    internalErrorToHttpError,
+   UnconfiguredConnectionError,
 } from "../../errors";
 import {
    connectionConfigOf,
@@ -51,6 +55,7 @@ import {
    ExtractBinder,
    ExtractBoundConnection,
    ExtractRerootTextChangedError,
+   ExtractUnboundError,
    ExtractDeclarationError,
    extractBinderOf,
    type ExtractEnvironment,
@@ -124,7 +129,7 @@ function binderFor(name: string, dir: string): ExtractBinder {
       async (n) => {
          if (n === "credible") return managed;
          if (n === "pg") return origin;
-         throw new Error(`no connection ${n}`);
+         throw new UnconfiguredConnectionError(n ?? "");
       },
    );
 }
@@ -665,6 +670,44 @@ query: o_extract is pg.table('main.src_orders') -> { select: id }
       );
    });
 
+   it("fails the load as the lookup's own retryable refusal when the managed connection cannot be looked up now", async () => {
+      const binder = new ExtractBinder(
+         {
+            packageName: "catalogdown",
+            packagePath: writePackage("catalogdown", { "m.malloy": SALES }),
+         },
+         env,
+         async (n) => {
+            if (n === "credible") throw new DuckLakeCatalogUnavailableError(n);
+            return origin;
+         },
+      );
+      const error = await failureOf(binder.scan());
+      expect(error).toBeInstanceOf(DuckLakeCatalogUnavailableError);
+      expect(isTransientDatabaseError(error)).toBe(true);
+      expect(
+         internalErrorToHttpError(error as Error, { log: false }).status,
+      ).toBe(503);
+   });
+
+   it("fails the load as the lookup's refusal even when its message names no connection", async () => {
+      // A refusal quoting a driver's "No connection named" is still a refusal.
+      const refusal = new DuckLakeCatalogUnavailableError("credible");
+      refusal.message = `${refusal.message}: No connection named "credible"`;
+      const binder = new ExtractBinder(
+         {
+            packageName: "catalogquoted",
+            packagePath: writePackage("catalogquoted", { "m.malloy": SALES }),
+         },
+         env,
+         async (n) => {
+            if (n === "credible") throw refusal;
+            return origin;
+         },
+      );
+      expect(await failureOf(binder.scan())).toBe(refusal);
+   });
+
    it("fails, rather than waits, when an extract query reads its own target", async () => {
       const binder = binderFor(
          "selfread",
@@ -959,6 +1002,184 @@ query: down_extract is credible.table('up') -> { group_by: name; aggregate: n is
          expect.stringMatching(/^down__x/),
          expect.stringMatching(/^up__x/),
       ]);
+   });
+
+   it("chains an extract that reads an upstream's target by name, a view target included, to the upstream's copy, never its origin", async () => {
+      const binder = binderFor(
+         "byname",
+         writePackage("byname", {
+            "c.malloy": `#(extract) into="credible.up_q"
+query: up_q is pg.table('main.src_orders') -> { select: id, name }
+#(extract) into="credible.up_s"
+source: up_s is pg.table('main.src_orders') -> { select: id, name } extend {
+  measure: n is count()
+}
+source: up_s_more is up_s extend { dimension: k is id + 1 }
+source: viewed is pg.table('main.src_orders') extend {
+  #(extract) into="credible.up_v"
+  view: by_name is { group_by: name; aggregate: n is count() }
+}
+#(extract) into="credible.down_q"
+query: down_q is up_q -> { select: id }
+#(extract) into="credible.down_s"
+query: down_s is up_s_more -> { group_by: k; aggregate: n }
+#(extract) into="credible.down_v"
+query: down_v is viewed -> by_name -> { select: name }
+`,
+         }),
+      );
+      const planned = await binder.planExtracts();
+      const of = (target: string) => planned.find((p) => p.target === target)!;
+      const upQ = of("credible.up_q");
+      const upS = of("credible.up_s");
+      for (const [down, up] of [
+         [of("credible.down_q"), upQ],
+         [of("credible.down_s"), upS],
+         [of("credible.down_v"), of("credible.up_v")],
+      ] as const) {
+         expect(down.refusal).toBeUndefined();
+         expect(down.upstreams).toEqual([up.target]);
+         expect(down.originConnection).toBe("credible");
+         // Read from the upstream's copy by its address, never its origin.
+         expect(down.sql).toContain(up.address);
+         expect(down.sql).not.toContain("src_orders");
+      }
+   });
+
+   it("chains a view call only to the view target its file's scope names, never to another file's view of the same name", async () => {
+      const binder = binderFor(
+         "viewscope",
+         writePackage("viewscope", {
+            "a.malloy": `source: s is pg.table('main.src_orders') extend {
+  #(extract) into="credible.va"
+  view: v is { group_by: name }
+}
+#(extract) into="credible.da"
+query: da is s -> v -> { select: name }
+`,
+            // Does not import a.malloy: its own s and v, no extract's target.
+            "b.malloy": `source: s is pg.table('main.src_orders') extend {
+  where: id > 100
+  view: v is { group_by: name }
+}
+#(extract) into="credible.db"
+query: db is s -> v -> { select: name }
+`,
+         }),
+      );
+      const planned = await binder.planExtracts();
+      const of = (target: string) => planned.find((p) => p.target === target)!;
+      const va = of("credible.va");
+      expect(of("credible.da").upstreams).toEqual(["credible.va"]);
+      expect(of("credible.da").sql).toContain(va.address);
+      // b's own view, read from its origin, never a's copy.
+      expect(of("credible.db").upstreams).toEqual([]);
+      expect(of("credible.db").sql).not.toContain(va.address);
+      expect(of("credible.db").sql).toContain("src_orders");
+   });
+
+   it("re-roots a file whose extract calls a view target of the same file into text that compiles", async () => {
+      const text = `source: s is pg.table('main.src_orders') extend {
+  #(extract) into="credible.va"
+  view: v is { group_by: name }
+}
+#(extract) into="credible.dv"
+query: dv is s -> v -> { select: name }
+`;
+      const dir = writePackage("viewsame", { "a.malloy": text });
+      const binder = binderFor("viewsame", dir);
+      const scan = await binder.scan();
+      const [file] = await binder.rerootedFiles(scan);
+      // The extract's own query read from its copy, untouched by the view
+      // call's head rewrite, which would splice into the same text.
+      expect(file.source).toContain("query: dv is credible.table('dv') -> {");
+      expect(file.source).not.toMatch(/->\s*->/);
+      const runtime = new Runtime({
+         urlReader: { readURL: async () => file.source },
+         connections: binder.connectionsFor(scan),
+      });
+      await runtime.getModel(pathToFileURL(path.join(dir, "a.malloy")));
+      const planned = await binder.planExtracts();
+      expect(
+         planned.find((p) => p.target === "credible.dv")?.upstreams,
+      ).toEqual(["credible.va"]);
+   });
+
+   it("keeps a selective import's rename and what it names when a by-name chain reads through it", async () => {
+      const binder = binderFor(
+         "renamed",
+         writePackage("renamed", {
+            "base.malloy": `source: base is pg.table('main.src_orders')\n`,
+            "c.malloy": `import { b2 is base } from "base.malloy"
+source: shaped is b2 extend { dimension: k is id + 1 }
+#(extract) into="credible.up"
+source: up is shaped -> { select: id, name, k }
+#(extract) into="credible.down"
+query: down is up -> { select: id, k }
+`,
+         }),
+      );
+      const planned = await binder.planExtracts();
+      const of = (target: string) => planned.find((p) => p.target === target)!;
+      expect(of("credible.up").refusal).toBeUndefined();
+      expect(of("credible.down").refusal).toBeUndefined();
+      expect(of("credible.down").upstreams).toEqual(["credible.up"]);
+      expect(of("credible.down").sql).toContain(of("credible.up").address);
+   });
+
+   it("chains each file's view call to its own view target when two files declare one of the same name", async () => {
+      const file = (
+         target: string,
+         down: string,
+         filter: string,
+      ) => `source: s is pg.table('main.src_orders') extend {
+  ${filter}
+  #(extract) into="credible.${target}"
+  view: v is { group_by: name }
+}
+#(extract) into="credible.${down}"
+query: ${down} is s -> v -> { select: name }
+`;
+      const binder = binderFor(
+         "viewtwins",
+         writePackage("viewtwins", {
+            "a.malloy": file("va", "da", "where: id > 0"),
+            "b.malloy": file("vb", "db", "where: id > 1"),
+         }),
+      );
+      const planned = await binder.planExtracts();
+      const of = (target: string) => planned.find((p) => p.target === target)!;
+      expect(of("credible.da").upstreams).toEqual(["credible.va"]);
+      expect(of("credible.db").upstreams).toEqual(["credible.vb"]);
+      expect(of("credible.da").sql).toContain(of("credible.va").address);
+      expect(of("credible.db").sql).toContain(of("credible.vb").address);
+   });
+
+   it("refuses an extract that reads a table of the managed database that is no extract's target: DuckLake only as a chain", async () => {
+      const binder = binderFor(
+         "unchained",
+         writePackage("unchained", {
+            "c.malloy": `#(extract) into="credible.up"
+query: up_extract is pg.table('main.src_orders') -> { select: id, name }
+#(extract) into="credible.loose"
+query: loose_extract is credible.table('customers') -> { select: * }
+`,
+         }),
+      );
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const loose = [...bound.addresses].find((a) => a.startsWith("loose__"));
+      expect(loose).toBe("loose__xrefused");
+      const error = await failureOf(
+         bound.runSQL(`SELECT * FROM credible.extracts.${loose}`),
+      );
+      expect(errorReason(error)).toBe("EXTRACT_REFUSED");
+      expect((error as Error).message).toContain(
+         "(extract-origin-unsupported: loose_extract reads credible.table('customers'), a managed destination catalog, outside a chain: an extract reads a DuckLake catalog only as a chain, through <connection>.table() of another extract's target in its package)",
+      );
+      // The chained read of a target is unchanged.
+      expect([...bound.addresses].find((a) => a.startsWith("up__"))).toMatch(
+         /^up__x[0-9a-f]{16}$/,
+      );
    });
 
    it("re-roots a named query target with its outputs' notes and its final stage's ordering, keeping every line", async () => {
@@ -1712,12 +1933,141 @@ query: q_extract is src.table('${path}') -> { select: * }
       );
    });
 
+   it("splits a Snowflake path by its identifier rules: a quoted part may hold a dot or a slash", async () => {
+      // Three dots, two parts: the database is missing.
+      expect(await errorFor("snowflake", '"my.db".orders')).toContain(
+         `without naming its database and schema: an extract's table name hashes the dataset src reaches, never a default schema or search path, so name the table in full, as src.table('<database>."my.db".orders')`,
+      );
+      // Both bind: the only error is the stand-in connection holding no
+      // table, never a refusal (an unqualified table, a file read, a file
+      // outside the package).
+      for (const path of ['"my.db"."s.x".ORDERS', 'D.S."a/b.parquet"']) {
+         expect([path, await errorFor("snowflake", path)]).toEqual([
+            path,
+            "credible.q: its extract query q_extract does not compile on its own (no such table)",
+         ]);
+      }
+   });
+
+   it("refuses a Snowflake path that is not a well-formed name, never splitting it on its dots", async () => {
+      for (const path of [
+         "a.b.c-x",
+         "my-db.s.t",
+         "a..b.c",
+         "db..t",
+         "`a`.b.c",
+         "café.s.t",
+      ]) {
+         expect(await errorFor("snowflake", path)).toContain(
+            `extract-table-unqualified: q_extract reads ${path} on src, which is not a Snowflake table name: name it as database.schema.table, double-quoting any part that is not a bare name of letters, digits, _ and $, as src.table('"DATABASE"."SCHEMA"."TABLE"')`,
+         );
+      }
+   });
+
    it("refuses a file outside the package: an absolute local path, or one that escapes the root", async () => {
       for (const path of ["/data/orders.parquet", "../orders.csv", "~/x.csv"]) {
          expect(await errorFor("duckdb", path)).toContain(
             `extract-file-outside-package: q_extract reads the file ${path} on src, outside the package: an extract reads a file by a path inside the package or by a URL`,
          );
       }
+   });
+
+   it("refuses a file:// URL as an absolute path", async () => {
+      expect(
+         await errorFor("duckdb", "file://localhost/data/orders.parquet"),
+      ).toContain(
+         "extract-file-outside-package: q_extract reads the file file://localhost/data/orders.parquet on src, outside the package",
+      );
+   });
+
+   it("refuses a URL it cannot name in one form, each with the contract's wording", async () => {
+      expect(
+         await errorFor("duckdb", "https://h.test/o.parquet?X-Amz-Signature=s"),
+      ).toContain(
+         "extract-origin-unsupported: q_extract reads the URL https://h.test/o.parquet on src with a query string: an extract reads a URL without one, and src carries the credentials",
+      );
+      expect(await errorFor("duckdb", "https://h.test/o.parquet#v2")).toContain(
+         "reads the URL https://h.test/o.parquet on src with a query string",
+      );
+      expect(
+         await errorFor("duckdb", "abfss://container@acct.test/o.parquet"),
+      ).toContain(
+         "extract-origin-unsupported: q_extract reads abfss://acct.test/o.parquet on src by a URL with userinfo: an extract reads a URL of this scheme without one, and src carries the credentials",
+      );
+      for (const url of [
+         "s3://b/a/../o.parquet",
+         "s3://b/a%2Fo.parquet",
+         "https://h.test/a/../o.parquet",
+         "https://h.test/a%2Fo.parquet",
+      ]) {
+         expect(await errorFor("duckdb", url)).toContain(
+            "by a URL with a dot segment or a percent-escape: name the object by its key as written",
+         );
+      }
+      for (const url of ["https://h.test/a\tb.parquet", "s3://b/a b.parquet"]) {
+         expect(await errorFor("duckdb", url)).toContain(
+            "by a URL with whitespace or a control character: name the object by its key as written",
+         );
+      }
+      expect(await errorFor("duckdb", "https://[bad/o.parquet")).toContain(
+         "which does not parse as a URL: an extract reads a URL only in a form it can name",
+      );
+   });
+
+   it("names an http(s) URL without its userinfo: a rotated credential in it keeps the address", async () => {
+      const addressFor = async (tag: string, url: string) => {
+         // One package name: the address hashes it.
+         const binder = binderFor(
+            "url",
+            writePackage(`url_${tag}`, {
+               "q.malloy": `#(extract) into="credible.q"
+query: q_extract is pg.table('${url}') -> { select: * }
+`,
+            }),
+         );
+         return [
+            ...((await binder.lookup("credible")) as ExtractBoundConnection)
+               .addresses,
+         ][0];
+      };
+      const bare = await addressFor("bare", "https://h.test/o.parquet");
+      expect(bare).toMatch(/^q__x[0-9a-f]{16}$/);
+      expect(await addressFor("one", "https://u:one@h.test/o.parquet")).toBe(
+         bare,
+      );
+      expect(await addressFor("two", "https://u:two@H.TEST/o.parquet")).toBe(
+         bare,
+      );
+      expect(await addressFor("other", "https://h.test/p.parquet")).not.toBe(
+         bare,
+      );
+   });
+
+   it("refuses a package path that matches no file as an origin that cannot describe it", async () => {
+      const binder = binderFor(
+         "nofile",
+         writePackage("nofile", {
+            "q.malloy": `#(extract) into="credible.q"
+query: q_extract is pg.table('data/*.csv') -> { select: * }
+`,
+         }),
+      );
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const error = await failureOf(
+         bound.runSQL(
+            `SELECT * FROM credible.extracts.${[...bound.addresses][0]}`,
+         ),
+      );
+      expect(errorReason(error)).toBe("EXTRACT_REFUSED");
+      expect((error as Error).message).toContain(
+         "(extract-origin-unreachable: pg could not describe q_extract: data/*.csv matches no file)",
+      );
+   });
+
+   it("refuses an extract read from a DuckLake connection it does not extract into", async () => {
+      expect(await errorFor("ducklake", "main.orders")).toContain(
+         "extract-origin-unsupported: q_extract reads src, a DuckLake catalog, outside a chain: an extract reads a DuckLake catalog only as a chain, through <connection>.table() of another extract's target in its package",
+      );
    });
 
    it("names the other dialects' missing parts: SQL Server's database and schema, MySQL's database, Trino's catalog and schema", async () => {
@@ -1729,6 +2079,15 @@ query: q_extract is src.table('${path}') -> { select: * }
       );
       expect(await errorFor("trino", "s.orders")).toContain(
          "src.table('<catalog>.s.orders')",
+      );
+   });
+
+   it("reads a SQL Server path by its bracketed parts, and refuses a four-part name, which reads through a linked server", async () => {
+      expect(await errorFor("sqlserver", "[sales.db].orders")).toContain(
+         "without naming its database and schema",
+      );
+      expect(await errorFor("sqlserver", "linked.sales.dbo.orders")).toContain(
+         "extract-table-unqualified: q_extract reads linked.sales.dbo.orders on src through the linked server linked: an extract's table name hashes the dataset src reaches, which does not cover another server, so read the table through a connection to that server, as <connection>.table('sales.dbo.orders')",
       );
    });
 
@@ -1924,6 +2283,42 @@ query: q_extract is bq.table('p.sales.orders') -> { select: * }
          "extract-connection-identity-incomplete: q_extract reads bq, whose configuration does not say which dataset it reaches (defaultProjectId): an extract's table name hashes that, so set defaultProjectId on bq",
       );
    });
+
+   it("refuses an extract from a DuckDB connection with setupSQL, with no address from it", async () => {
+      const binder = new ExtractBinder(
+         {
+            packageName: "setup",
+            packagePath: writePackage("setup", {
+               "q.malloy": `#(extract) into="credible.q" freshness.window="1h"
+query: q_extract is duck.table('lake.main.orders') -> { select: * }
+`,
+            }),
+         },
+         env,
+         async (n) =>
+            n === "credible"
+               ? managed
+               : (recordConnectionType(answersNothing("duck"), "duckdb", {
+                    config: {
+                       name: "duck",
+                       type: "duckdb",
+                       duckdbConnection: {
+                          setupSQL: "ATTACH 's3://bucket/lake.duckdb' AS lake",
+                       },
+                    },
+                 }) as Connection),
+      );
+      const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+      const { errors } = await bound.fetchSchemaForTables({ t: "q" }, {});
+      expect(errors.t).toBe(
+         "credible.q: extract-connection-identity-incomplete: q_extract reads duck, whose setupSQL is not read for an extract's identity yet: an extract cannot read a DuckDB connection that has setupSQL, even setupSQL kept only as filler; read the data through the package's built-in duckdb connection, or attach it with attachedDatabases, or extract from another connection",
+      );
+      const [target] = await bound.boundTargets();
+      expect(target.refusal?.code).toBe(
+         "extract-connection-identity-incomplete",
+      );
+      expect(target.target.address).toBe("q__xrefused");
+   });
 });
 
 describe("a declaring file's text a compile on this thread reads", () => {
@@ -1946,7 +2341,7 @@ describe("a declaring file's text a compile on this thread reads", () => {
       );
       // Its own re-rooted text, read back (a variant's copy of it, through
       // the re-rooting reader), as it is, and with its #@ notes blanked.
-      const persisted = `##! experimental.persistence\n${text}#@ persist storage="credible"\nsource: kept_note is pg.table('main.src_orders') extend { dimension: tag is '#@ x'; dimension: y is 1 }\n`;
+      const persisted = `##! experimental.persistence\n${text}#@ persist name="kept"\nsource: kept_note is pg.table('main.src_orders') extend { dimension: tag is '#@ x'; dimension: y is 1 }\n`;
       const persistDir = writePackage("stale_note", { "s.malloy": persisted });
       const noted = binderFor("stale_note", persistDir);
       noted.register(new MalloyConfig({ connections: {} }));
@@ -1961,10 +2356,7 @@ describe("a declaring file's text a compile on this thread reads", () => {
       for (const changed of [
          blanked.replace("kept_note", "kept_nots"),
          blanked.replace("dimension: y is 1", "dimension: y is 2"),
-         once.replace(
-            '#@ persist storage="credible"',
-            '#@ persist storage="credibl2"',
-         ),
+         once.replace('#@ persist name="kept"', '#@ persist name="kep2"'),
       ]) {
          expect(changed).not.toBe(blanked);
          await expect(noted.rerootedText("s.malloy", changed)).rejects.toThrow(
@@ -2005,7 +2397,15 @@ describe("a declaring file's text a compile on this thread reads", () => {
             "new.malloy",
             `#(extract) into="credible.n"\nquery: n is pg.table('main.t') -> { select: id }\n`,
          ),
-      ).rejects.toThrow(ExtractRerootTextChangedError);
+      ).rejects.toThrow(new ExtractUnboundError("new.malloy").message);
+      expect(new ExtractUnboundError("new.malloy").message).toBe(
+         "new.malloy: [extract-invalid] declares an extract the package's load did not bind, so it is never compiled: import the file by its relative path in a plain quoted string, from a model or a notebook cell of the package",
+      );
+      expect(
+         internalErrorToHttpError(new ExtractUnboundError("new.malloy"), {
+            log: false,
+         }).status,
+      ).toBe(424);
       // A file with no extract compiles as written.
       const plain = "source: p is pg.table('main.t')\n";
       expect(await binder.rerootedText("plain.malloy", plain)).toBe(plain);
@@ -2015,9 +2415,20 @@ describe("a declaring file's text a compile on this thread reads", () => {
       const variant = await createModelRuntime(dir, "s.malloy", config, {
          overlay: new Map([[declaring, edited]]),
       });
-      await expect(
-         variant.runtime.loadModel(variant.modelURL).getModel(),
-      ).rejects.toThrow(/is not the text its extracts were bound from/);
+      const refused = await variant.runtime
+         .loadModel(variant.modelURL)
+         .getModel()
+         .catch((error: unknown) => error);
+      expect(refused).toBeInstanceOf(ExtractRerootTextChangedError);
+      // Answered as a model that does not compile here, saying why.
+      const message =
+         "s.malloy is not the text its extracts were bound from, so its extract targets cannot be answered from their copies here, and are never answered live: reload the package";
+      expect(
+         internalErrorToHttpError(refused as Error, { log: false }),
+      ).toEqual({ status: 424, json: { code: 424, message } });
+      expect(
+         classifyToolError("compile", "e/stale", refused).message,
+      ).toContain(message);
       // A variant's copy of it, holding the text the scan read, re-roots.
       const copyPath = `s.malloy${VIEW_AUTHOR_COPY_SUFFIX}`;
       const copy = await createModelRuntime(dir, copyPath, config, {
@@ -2032,6 +2443,87 @@ describe("a declaring file's text a compile on this thread reads", () => {
       expect(copy.rerootedTextFor(copy.modelURL)).toContain(
          "orders_extract is credible.table(",
       );
+   });
+});
+
+describe("a declaration in a file a model imports by another name", () => {
+   it("binds and re-roots it as it does a .malloy file's", async () => {
+      const dir = writePackage("imported_txt", {
+         "m.malloy": `import ".x/s.txt"\nsource: o is orders\n`,
+         ".x/s.txt": SALES,
+      });
+      const binder = binderFor("imported_txt", dir);
+      binder.register(new MalloyConfig({ connections: {} }));
+      expect(await binder.rerootedText(".x/s.txt", SALES)).toContain(
+         "orders_extract is credible.table(",
+      );
+   });
+});
+
+describe("the files a binder's served scan bound", () => {
+   it("are hashed once per scan", async () => {
+      const dir = writePackage("bound_once", { "s.malloy": SALES });
+      const binder = binderFor("bound_once", dir);
+      const first = await binder.boundFiles();
+      expect(first.map((f) => f.modelPath)).toEqual(["s.malloy"]);
+      expect(await binder.boundFiles()).toBe(first);
+      // A new scan served: its own files.
+      await binder.adopt(await binder.scan());
+      const next = await binder.boundFiles();
+      expect(next).not.toBe(first);
+      expect(next).toEqual(first);
+   });
+});
+
+describe("text a compile on this thread reads that only looks like an extract", () => {
+   const MODEL = "source: p is pg.table('main.t')\n";
+   const LOOKALIKES = [
+      `// #(extract) into="credible.x"\n${MODEL}`,
+      `-- see (extract) below\n${MODEL}`,
+      `#(extract-later)\n${MODEL}`,
+      `#(extract into=x)\n${MODEL}`,
+      `#(extractor) into="credible.x"\n${MODEL}`,
+      `source: q is pg.sql("select '#(extract) x' as a")\n${MODEL}`,
+      `#|(docs)\n  #(extract) into="credible.x"\n|#\n${MODEL}`,
+   ];
+
+   it("compiles as written in a package that declares none, as read and as edited since", async () => {
+      const files = Object.fromEntries(
+         LOOKALIKES.map((text, i) => [`m${i}.malloy`, text]),
+      );
+      const binder = binderFor("lookalike", writePackage("lookalike", files));
+      binder.register(new MalloyConfig({ connections: {} }));
+      for (const [modelPath, text] of Object.entries(files)) {
+         expect(await binder.rerootedText(modelPath, text)).toBe(text);
+         const edited = `${text}source: extra is p extend {}\n`;
+         expect(await binder.rerootedText(modelPath, edited)).toBe(edited);
+      }
+   });
+
+   it("compiles a lookalike file as written beside a declaring one, and refuses a real note the scan did not read, in every spelling", async () => {
+      const dir = writePackage("lookalike_beside", {
+         "s.malloy": SALES,
+         "c.malloy": LOOKALIKES[0],
+      });
+      const binder = binderFor("lookalike_beside", dir);
+      binder.register(new MalloyConfig({ connections: {} }));
+      const edited = `${LOOKALIKES[0]}source: extra is p extend {}\n`;
+      expect(await binder.rerootedText("c.malloy", edited)).toBe(edited);
+      for (const spelling of [
+         `#(extract) into="credible.n"`,
+         `#[extract] into="credible.n"`,
+         `#<extract> into="credible.n"`,
+         `#{extract} into="credible.n"`,
+         `##(extract) into="credible.n"`,
+         `#|(extract)\n  into="credible.n"\n|#`,
+      ]) {
+         await expect(
+            binder.rerootedText(
+               "c.malloy",
+               `${spelling}\nquery: n is pg.table('main.t') -> { select: id }\n`,
+            ),
+         ).rejects.toThrow(ExtractRerootTextChangedError);
+      }
    });
 });
 

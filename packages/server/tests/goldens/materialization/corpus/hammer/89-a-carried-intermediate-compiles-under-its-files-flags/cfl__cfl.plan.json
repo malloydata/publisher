@@ -64,8 +64,7 @@
     "sources": {
       "daily@<hammer>/cfl/cfl.malloy": {
         "annotationFields": {
-          "name": "cfl_daily",
-          "storage": "lake"
+          "name": "cfl_daily"
         },
         "columns": [
           {
@@ -102,8 +101,7 @@
       },
       "rollup@<hammer>/cfl/cfl.malloy": {
         "annotationFields": {
-          "name": "cfl_rollup",
-          "storage": "lake"
+          "name": "cfl_rollup"
         },
         "columns": [
           {

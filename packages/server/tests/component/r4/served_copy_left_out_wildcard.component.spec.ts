@@ -3,8 +3,8 @@
 
 /**
  * A v1 re-root leaves a stored column out of its `type:` when no type reads
- * it back (an undeclarable column such as an INTERVAL or a BLOB, a nest a
- * destination did not store, a big integer no native cast reads exactly), so
+ * it back (an undeclarable column such as an INTERVAL or a BLOB, a big
+ * integer no native cast reads exactly), so
  * a query naming it fails to compile on the served copy and answers live.
  * A wildcard names it without naming it: `select: *` expands over the served
  * copy's fields, which lack it, so the served answer would silently drop a
@@ -21,7 +21,7 @@ import {
 import { rowDifference } from "./harness";
 
 const MODEL = `##! experimental.persistence
-#@ persist name="odd_columns" storage="lake"
+#@ persist name="odd_columns"
 source: odd is duckdb.sql("""
   SELECT 1 AS id, INTERVAL 3 DAY AS iv, 'x'::BLOB AS bl, 'a' AS tag
   UNION ALL SELECT 2, INTERVAL 1 DAY, 'y'::BLOB, 'b'

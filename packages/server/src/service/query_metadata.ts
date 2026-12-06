@@ -570,9 +570,6 @@ export function buildQueryMetadataInput(args: {
       };
       /** Throws for a name that is not a configured storage destination. */
       getStorageDestination?(destinationName: string): UsageCatalogSource;
-      storageDestinationOfServedAlias?(
-         connectionName: string,
-      ): string | undefined;
    };
    pkg: { getDeclaredQueryMetadata(): QueryMetadata | null };
    request?: QueryMetadata;
@@ -614,33 +611,20 @@ export interface MeteringEnvironment {
    };
    /** Throws for a name that is not a configured storage destination. */
    getStorageDestination?(destinationName: string): UsageCatalogSource;
-   /**
-    * The storage destination a served copy reads under `connectionName`, its
-    * internal alias (`served_copy_config.ts`); undefined for any other name.
-    */
-   storageDestinationOfServedAlias?(connectionName: string): string | undefined;
 }
 
 /**
  * Where each statement is metered, by the connection name it ran on: a
- * connection marked `managed`, or a storage destination a stored answer is
- * read from. Every route that runs a model's statements passes this in its
+ * connection marked `managed`, or a storage destination. Every route that runs a model's statements passes this in its
  * {@link ModelQueryMetadataInput}; a route that leaves it out meters nothing.
  *
  * A statement carries one connection name, so it resolves to one source and
  * is recorded at most once:
  *
- *  - A served-copy alias is the destination it stands for: a read served
- *    from storage (the served copy, a stored rollup, a persisted view or
- *    query). The record names the destination by its configured name, never
- *    the alias, with the catalog in the destination's own config, which is
- *    the config its attach was built from (`Environment` rebuilds the
- *    attached destinations from the same list it looks one up in). The
- *    connection namespace is never consulted, so a managed connection that
- *    shares the destination's name (the hosted shape) is not recorded too.
  *  - A name that is a connection is decided by that connection alone: it is
  *    metered only when `managed`, with its own catalog.
- *  - Any other name is looked up as a destination.
+ *  - Any other name is looked up as a destination, with the catalog in the
+ *    destination's own config.
  */
 export function meteringReaders(
    environment: MeteringEnvironment,
@@ -660,9 +644,6 @@ export function meteringReaders(
    };
    return {
       meteredSource: (connectionName) => {
-         const served =
-            environment.storageDestinationOfServedAlias?.(connectionName);
-         if (served !== undefined) return destination(served);
          let connection:
             | (UsageCatalogSource & { managed?: boolean })
             | undefined;

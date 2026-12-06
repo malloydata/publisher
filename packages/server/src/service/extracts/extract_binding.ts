@@ -54,6 +54,7 @@ import {
    PersistSource,
    Runtime,
    type Connection,
+   type QueryMaterializer,
    type FetchSchemaOptions,
    type FieldDef,
    type LookupConnection,
@@ -73,7 +74,8 @@ import { createHash } from "crypto";
 import { constants as fsConstants, promises as fsp } from "fs";
 import type { FileHandle } from "fs/promises";
 import * as nodePath from "path";
-import { pathToFileURL } from "url";
+import { fileURLToPath, pathToFileURL } from "url";
+import { URL_SCHEME, urlIdentity, urlRefusal } from "./extract_url_identity";
 import { logger } from "../../logger";
 import {
    confinedPackagePath,
@@ -83,10 +85,14 @@ import {
 import type { components } from "../../api";
 import {
    BadRequestError,
+   ConnectionNotFoundError,
    ExtractSqlRefusedError,
    ExtractUnavailableError,
    type ExtractTargetForm,
    type ExtractUnavailableReason,
+   isLoadRefusal,
+   ModelCompilationError,
+   UnconfiguredConnectionError,
 } from "../../errors";
 import {
    connectionConfigOf,
@@ -124,12 +130,36 @@ import {
    type ExtractColumnPredictor,
    type ExtractNotice,
 } from "./extract_columns";
-import { extractRerooterOf, registerExtractRerooter } from "./extract_rerooter";
-import { connectionIdentityOf } from "./extract_connection_identity";
+import {
+   extractRerooterOf,
+   registerExtractRerooter,
+   type ExtractRerooter,
+} from "./extract_rerooter";
+import {
+   bigQueryDataProject,
+   connectionIdentityOf,
+} from "./extract_connection_identity";
+import {
+   extractColumnShapes,
+   extractNestedOutputs,
+} from "../governance/ir/extract_query_shape";
+import {
+   annotationTexts,
+   inferFromDescribe,
+   type GeneratedDescription,
+   sourceRootOf,
+   type SourceRoot,
+   storageRewrittenWarning,
+   type StorageRewriteContext,
+} from "./storage_rewrite";
 import { identifier } from "../malloy_text";
 import { SNAPSHOT_AUTHOR } from "../materialization/domain/extract_snapshots";
 import { duckdbString } from "../materialization/domain/duckdb_sql";
-import { originStateVerdict } from "./extract_origin_state";
+import {
+   ORIGIN_STATE_CODES,
+   originStateVerdict,
+   type ExtractFindingCode,
+} from "./extract_origin_state";
 import type { ViewTarget } from "./extract_reroot_query";
 import type { ExtractQueryTarget } from "./extract_query_checks";
 import {
@@ -137,12 +167,20 @@ import {
    type ExtractQueryShape,
 } from "./extract_target_shape";
 import { extractPhysicalName } from "./extract_name";
+import { snowflakeNameParts } from "./snowflake_table_path";
+import { sqlserverTableParts } from "./sqlserver_table_path";
+import { isTransientDatabaseError } from "../../transient_database_errors";
+import { readPreparedQuery } from "../governance/ir/prepared_query";
+import { readQueryFieldReads } from "../classification";
 import {
    EXTRACT_DECLARATIONS_HEADER,
+   boundExtractFiles,
+   declaresExtract,
    extractRawSqlMessage,
    extractTargetTableOf,
    persistNoteSpans,
    formatExtractFindings,
+   unboundExtractMessage,
    rerootMarker,
    scanExtracts,
    type ExtractDeclaration,
@@ -157,6 +195,38 @@ export interface ExtractEnvironment {
    environmentName: string;
    /** The storage destinations, with their configs. */
    destinations(): readonly ApiConnection[];
+   /**
+    * The environment's connections, with their configs: a retired
+    * `storage=` declaration extracts into the managed DuckLake connection
+    * over its destination's catalog. Absent, none is.
+    */
+   connections?(): readonly ApiConnection[];
+   /**
+    * Describe a generated extract's query at its origin
+    * (describe_extract.ts), which its rewrite infers from. Absent, it infers
+    * nothing.
+    */
+   /**
+    * The extract entries of the manifest this load will bind, read before
+    * it compiles (a version's manifest, or the manifest a reload's package
+    * has bound). Until the package's own bound entries are set, a generated
+    * extract's origin-state finding is weighed against them, so a restart
+    * keeps serving a generation bound at its address as a running server
+    * does.
+    */
+   entriesAtLoad?: Promise<readonly ExtractManifestEntry[]>;
+   describe?(
+      origin: Connection,
+      query: { sql: string; columns: ReturnType<typeof extractColumnShapes> },
+      options: {
+         file?: string;
+         target?:
+            | { queryName: string }
+            | { sourceName: string; viewName: string }
+            | { sourceName: string };
+         exactCompare?: readonly string[];
+      },
+   ): Promise<GeneratedDescription>;
    /** The current generation of destination connections. */
    destinationConfig(): MalloyConfig;
    /** The environment's root, which an identity names local paths relative to. */
@@ -176,6 +246,26 @@ export interface ExtractEnvironment {
       schema: string,
       table: string,
    ): Promise<number[] | undefined>;
+   /**
+    * What source `struct`'s gates and `where:` terms read, and every field
+    * those are computed from (materialization's `gateReadsOfSource`), or
+    * undefined when that cannot be read. Given, not imported, as
+    * {@link snapshotsChanging} is. Absent, a generated extract's gates are
+    * unreadable, which refuses every column it would infer exact.
+    */
+   gateReads?(
+      struct: unknown,
+      modelDef: unknown,
+   ): { names: ReadonlySet<string>; unresolved?: boolean } | undefined;
+   /**
+    * What compiled query `runnable`'s own filters read, and every field
+    * those are computed from (materialization's `queryFilterReadsOfQuery`),
+    * or undefined when that cannot be read. Absent, a named query that reads
+    * a generated extract's target makes its gates unreadable.
+    */
+   queryFilterReads?(
+      runnable: QueryMaterializer,
+   ): Promise<{ names: ReadonlySet<string>; unresolved?: boolean } | undefined>;
 }
 
 /** The package a binder binds. */
@@ -580,23 +670,34 @@ function unqualifiedRead(
    path: string | undefined,
    type: string | undefined,
    packageRoot: string,
-): ExtractRefusal | { file: string } | undefined {
-   // A file read by URL is named by its URL, which the address hashes with
-   // the query's text; the ETag a build reads is its provenance, never its
-   // name, so a load needs no network request.
-   if (path !== undefined && /^[a-z][a-z0-9+.-]*:\/\//i.test(path)) {
-      return undefined;
-   }
+): ExtractRefusal | { file: string } | { url: string } | undefined {
+   // A Snowflake table is never a file or a URL, and its parts are split by
+   // its identifier rules: `"my.db".orders` names two parts, not three, and
+   // a quoted part may hold a `/`.
+   const snowflake = type === "snowflake";
    const outside = (): ExtractRefusal => ({
       code: "extract-file-outside-package",
       message: `${queryName} reads the file ${path} on ${connection}, outside the package: an extract reads a file by a path inside the package or by a URL`,
    });
+   // A `file://` URL is an absolute path; any other URL names its file by
+   // itself (extract_url_identity.ts).
+   if (!snowflake && path !== undefined && /^file:\/\//i.test(path)) {
+      return outside();
+   }
+   if (!snowflake && path !== undefined && URL_SCHEME.test(path)) {
+      return { url: path };
+   }
    // An absolute local path is the server's, never the package's: the same
    // path can hold other data on another server, or tomorrow.
-   if (path !== undefined && /^(?:\/|~|[A-Za-z]:[\\/])/.test(path)) {
+   if (
+      !snowflake &&
+      path !== undefined &&
+      /^(?:\/|~|[A-Za-z]:[\\/])/.test(path)
+   ) {
       return outside();
    }
    if (
+      !snowflake &&
       path !== undefined &&
       (/[/\\*?]/.test(path) ||
          /\.(?:csv|tsv|parquet|json|jsonl|ndjson|xlsx|txt|gz|zst)$/i.test(path))
@@ -611,7 +712,31 @@ function unqualifiedRead(
       return { file: relative.replace(/\\/g, "/") };
    }
    const { parts, part, prefixes } = partsRequired(type);
-   const named = path?.split(".") ?? [];
+   // A Snowflake path that is not a well-formed name names no table: it is
+   // refused as such (an empty part, a character a bare name cannot hold),
+   // never split on its dots.
+   const named =
+      path === undefined
+         ? []
+         : snowflake
+           ? snowflakeNameParts(path)
+           : type === "sqlserver"
+             ? (sqlserverTableParts(path) ?? [])
+             : path.split(".");
+   if (named === undefined) {
+      return {
+         code: "extract-table-unqualified",
+         message: `${queryName} reads ${path} on ${connection}, which is not a Snowflake table name: name it as database.schema.table, double-quoting any part that is not a bare name of letters, digits, _ and $, as ${connection}.table('"DATABASE"."SCHEMA"."TABLE"')`,
+      };
+   }
+   // A four-part SQL Server name reads through a linked server, another
+   // server the connection's identity does not cover.
+   if (type === "sqlserver" && named.length > parts) {
+      return {
+         code: "extract-table-unqualified",
+         message: `${queryName} reads ${path} on ${connection} through the linked server ${named[0]}: an extract's table name hashes the dataset ${connection} reaches, which does not cover another server, so read the table through a connection to that server, as <connection>.table('${named.slice(1).join(".")}')`,
+      };
+   }
    if (path !== undefined && named.length >= parts) return undefined;
    const shown = path ?? "<table>";
    const qualified = [
@@ -621,6 +746,28 @@ function unqualifiedRead(
    return {
       code: "extract-table-unqualified",
       message: `${queryName} reads ${shown} on ${connection} without naming its ${part}: an extract's table name hashes the dataset ${connection} reaches, never a default schema or search path, so name the table in full, as ${connection}.table('${qualified}')`,
+   };
+}
+
+/** The `why` of `extract-origin-unsupported` for a DuckLake read outside a chain. */
+const DUCKLAKE_UNCHAINED =
+   "a DuckLake table that is not another extract's target has no generation a build reads it at, so its copy could change with no change to its table name";
+
+/** `d` with each URL `urls` maps written in its normalized form. */
+function withUrlsNormalized(
+   d: ExtractDeclaration,
+   urls: ReadonlyMap<string, string>,
+): ExtractDeclaration {
+   if (urls.size === 0) return d;
+   const normalized = (text: string) => {
+      let out = text;
+      for (const [raw, url] of urls) out = out.split(raw).join(url);
+      return out;
+   };
+   return {
+      ...d,
+      queryText: normalized(d.queryText),
+      ancestors: d.ancestors.map((a) => ({ ...a, text: normalized(a.text) })),
    };
 }
 
@@ -703,19 +850,20 @@ function hashOf(
  * named. Each file is opened once (never blocking, so a FIFO is not waited
  * on) and judged by the descriptor's own fstat: a regular file whose real
  * path is inside the package, or refused (a link out of it, a FIFO, a
- * device). The files one pattern matches may number at most
+ * device). A pattern that matches no file is `missing`. The files one pattern matches may number at most
  * {@link PACKAGE_FILE_COUNT_CAP} and total at most
  * {@link PACKAGE_FILE_HASH_CAP} bytes.
  */
 async function packageFilesIdentity(
    root: string,
    relative: string,
-): Promise<{ identity: string } | { refused: string }> {
+): Promise<{ identity: string } | { refused: string } | { missing: true }> {
    const pattern = globRe(relative);
    const files = (await listPackageTree(root))
       .map((f) => nodePath.relative(root, f).replace(/\\/g, "/"))
       .filter((f) => pattern.test(f))
       .sort();
+   if (files.length === 0) return { missing: true };
    if (files.length > PACKAGE_FILE_COUNT_CAP) {
       return {
          refused: `${relative} matches ${files.length} files, more than the ${PACKAGE_FILE_COUNT_CAP} an extract names by their content at load`,
@@ -1197,6 +1345,25 @@ export class ExtractBoundConnection implements Connection {
    /** The destination this binding's extracts are built in, when one is configured. */
    get destination(): ExtractDestination | undefined {
       return this.args.destination;
+   }
+
+   /**
+    * Each target's verdict at load, before anything is described: why it
+    * has no address, when it has none, and whether the manifest bound at
+    * (re)load binds a generation at the address it has.
+    */
+   loadVerdicts(entries: readonly ExtractManifestEntry[]): {
+      declaration: ExtractDeclaration;
+      refusal?: ExtractRefusal;
+      generationBound: boolean;
+   }[] {
+      return [...this.args.targets.values()].map((t) => ({
+         declaration: t.declaration,
+         ...(t.unaddressable ? { refusal: t.unaddressable } : {}),
+         generationBound:
+            !!this.args.destination &&
+            "table" in generationOf(entries, t, this.args.destination.name),
+      }));
    }
 
    /**
@@ -1881,6 +2048,29 @@ export class ExtractBoundConnection implements Connection {
             });
             continue;
          }
+         // A generated extract held while its origin's state stops a load
+         // from deciding it again: only while its text, notes included, is
+         // what its generation was decided from. A generation that records
+         // no decision never matches.
+         const generated = target.declaration.generatedFrom;
+         // Nor while a notebook imports models: its cells' gates are not
+         // read, so the hold could not be decided again.
+         if (
+            outlasted &&
+            generated &&
+            (target.declaration.gateReadersUnreadable ||
+               tags.get(named!.snapshot)?.decision !==
+                  target.declaration.decisionDigest)
+         ) {
+            states.set(target.address, {
+               state: "refused",
+               refusal: {
+                  code: outlasted.code,
+                  message: `${target.declaration.queryName}'s text, its notes included, changed since its bound generation was decided, and ${outlasted.message}: it is refused until it can be decided again`,
+               },
+            });
+            continue;
+         }
          this.args.outlasted(target.declaration, outlasted);
          if (holds(named, target.address)) {
             this.lastServed.set(target.address, named!);
@@ -2137,12 +2327,17 @@ export class ExtractBoundConnection implements Connection {
    private async snapshotTags(
       snapshots: readonly number[],
       destination: Connection,
-   ): Promise<Map<number, { address: string; generation: number }>> {
+   ): Promise<
+      Map<number, { address: string; generation: number; decision?: string }>
+   > {
       const d = this.args.destination!;
       const ids = [...new Set(snapshots)].filter((s) =>
          Number.isSafeInteger(s),
       );
-      const tags = new Map<number, { address: string; generation: number }>();
+      const tags = new Map<
+         number,
+         { address: string; generation: number; decision?: string }
+      >();
       if (ids.length === 0) return tags;
       const rows = (
          await this.internalSQL(
@@ -2157,6 +2352,7 @@ export class ExtractBoundConnection implements Connection {
                   publisherExtract?: {
                      address?: unknown;
                      generation?: unknown;
+                     decision?: unknown;
                   };
                }
             ).publisherExtract;
@@ -2167,6 +2363,9 @@ export class ExtractBoundConnection implements Connection {
                tags.set(Number(row.snapshot_id), {
                   address: tag.address,
                   generation: tag.generation,
+                  ...(typeof tag.decision === "string"
+                     ? { decision: tag.decision }
+                     : {}),
                });
             }
          } catch {
@@ -2343,22 +2542,230 @@ function sameButBlankedNotes(text: string, rerooted: string): boolean {
    return text.slice(at) === rerooted.slice(at);
 }
 
-/** Text that declares an extract, in any spelling of the tag. */
-const DECLARES_EXTRACT = /#[([{<|]\s*\(?\s*extract\b/;
-
 /**
  * A compile asked for package file `modelPath`'s text re-rooted, but the
  * text is not what the package's extract scan read (an edit not yet
  * reloaded, a variant's rewrite of it): its extract targets cannot be
- * re-rooted, and it is never compiled live.
+ * re-rooted, and it is never compiled live. Answered as a model that does
+ * not compile in the package's current state: 424.
  */
-export class ExtractRerootTextChangedError extends Error {
+export class ExtractRerootTextChangedError extends ModelCompilationError {
    constructor(readonly modelPath: string) {
-      super(
-         `${modelPath} is not the text its extracts were bound from, so its extract targets cannot be answered from their copies here, and are never answered live`,
-      );
+      super({
+         message: `${modelPath} is not the text its extracts were bound from, so its extract targets cannot be answered from their copies here, and are never answered live: reload the package`,
+      });
       this.name = "ExtractRerootTextChangedError";
    }
+}
+
+/**
+ * Generated extract `d` with what it inferred from its origin: the
+ * inferred columns declared exact, each cast a final stage of the query it
+ * compiles and builds (never of the text its address hashes, so a describe
+ * that fails at a restart keeps the address of its bound generation; the
+ * built table's column types carry the cast), and the BigQuery projects it
+ * reads in.
+ */
+function withInference(
+   d: ExtractDeclaration,
+   inferred: {
+      exact: string[];
+      casts: { column: string; type: string }[];
+      orderings: string[];
+      refusals: { code: string; message: string; why?: string }[];
+   },
+   projects: { connection: string; table: string; project: string }[],
+   /** Its query's output columns, in order. */
+   columns: readonly string[],
+): ExtractDeclaration {
+   let { compileText } = d;
+   const { queryText } = d;
+   if (inferred.casts.length > 0) {
+      const at = queryText.indexOf(" is ");
+      const cast = new Map(inferred.casts.map((c) => [c.column, c.type]));
+      // malloy-text: every output by quoted name, each inferred cast a quoted SQL type
+      const select = columns
+         .map((c) =>
+            cast.has(c)
+               ? `${identifier(c)} is ${identifier(c)}::${JSON.stringify(cast.get(c))}`
+               : identifier(c),
+         )
+         .join(", ");
+      // malloy-text: the author's own definition, re-emitted token for token, and a stage of quoted names
+      const recast = `${queryText.slice(0, at)} is (${queryText.slice(at + 4)}) -> { select: ${select} }`;
+      const last = compileText.lastIndexOf("\nquery: ") + 1;
+      // malloy-text: the extract's own model, its last definition replaced by the recast one
+      compileText = `${compileText.slice(0, last)}query: ${recast}`;
+   }
+   return {
+      ...d,
+      compileText,
+      exactCompare: [...new Set([...d.exactCompare, ...inferred.exact])],
+      rewrite: {
+         exact: inferred.exact,
+         casts: inferred.casts,
+         orderings: inferred.orderings,
+         projects,
+         ...(inferred.refusals.length > 0
+            ? { originFinding: inferred.refusals[0] }
+            : {}),
+      },
+   };
+}
+
+/**
+ * A compile read package file `modelPath`, which holds an extract note the
+ * package's load did not bind (its scan never read the file): it is never
+ * compiled. Answered as a model that does not compile, as
+ * {@link ExtractRerootTextChangedError} is.
+ */
+export class ExtractUnboundError extends ModelCompilationError {
+   constructor(readonly modelPath: string) {
+      super({ message: unboundExtractMessage(modelPath) });
+      this.name = "ExtractUnboundError";
+   }
+}
+
+/**
+ * Whether a connection lookup failed because no connection has that name.
+ * A refusal or a transient failure never is, whatever its message quotes.
+ */
+function isUnknownConnection(error: unknown): boolean {
+   if (isLoadRefusal(error) || isTransientDatabaseError(error)) return false;
+   return (
+      error instanceof UnconfiguredConnectionError ||
+      error instanceof ConnectionNotFoundError ||
+      (error instanceof Error && /No connection named/.test(error.message))
+   );
+}
+
+/**
+ * The managed DuckLake connection a generated extract's query reads as its
+ * origin, if any: a connection configured `managed` that the package does not
+ * extract into, or one it does that the query reads outside a chain (a
+ * `.table()` naming none of its extracts' targets). A chained extract reads
+ * an upstream's copy there, and is not refused. A `storage=` on such a source
+ * has no extract form: the source builds in that connection itself.
+ */
+function managedOriginOf(
+   d: ExtractDeclaration,
+   scan: ExtractScan,
+   managed: ReadonlySet<string>,
+): string | undefined {
+   const bound = new Set(scan.declarations.map((x) => x.connection));
+   return d.readsConnections.find(
+      (connection) =>
+         managed.has(connection) &&
+         (!bound.has(connection) || d.unchainedRead?.connection === connection),
+   );
+}
+
+/** A compile error's problem lines, its header and file lines dropped, one space apart. */
+function compileErrorsOf(error: unknown): string {
+   return (error instanceof Error ? error.message : String(error))
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => /^line \d+:/.test(l))
+      .join(" ");
+}
+
+/** An error's first line that says something: a compile's header and file lines dropped. */
+function firstLineOf(error: unknown): string {
+   return (
+      (error instanceof Error ? error.message : String(error))
+         .split("\n")
+         .map((l) => l.trim())
+         .find((l) => l && !/^(Error\(s\) compiling|FILE:)/.test(l)) ?? ""
+   );
+}
+
+/**
+ * Whether `error` says an origin could not be reached (a refused or lost
+ * connection, a timeout), as against an origin that answered.
+ */
+function unreachableError(error: unknown): boolean {
+   // The transient module's verdict, from a driver's code first and its
+   // message after, on the error and on each line a compile reports it in:
+   // a refused login, an unknown database or host, and a statement's own
+   // timeout are permanent, never unreachable.
+   if (isTransientDatabaseError(error)) return true;
+   // An AggregateError (node-pg's connect to every address of a name) keeps
+   // each attempt's code in `errors`.
+   const errors = (error as { errors?: unknown } | null)?.errors;
+   if (Array.isArray(errors) && errors.some((e) => unreachableError(e))) {
+      return true;
+   }
+   const message = error instanceof Error ? error.message : String(error);
+   const lines = message
+      .split("\n")
+      .map((l) => l.trim().replace(/^line \d+: /, ""))
+      .filter((l) => l !== "");
+   return lines.some(
+      (l) =>
+         isTransientDatabaseError(l) ||
+         // A schema read whose driver said nothing (an AggregateError's
+         // empty message, its codes dropped on the way): never taken for
+         // the origin's answer. Refused alone, which fails closed.
+         /^Error fetching schema for [^:]*:\s*$/.test(l),
+   );
+}
+
+/** The origin reads a file's compile could not make: unreachable, or answered without what it reads. */
+interface OriginReads {
+   unreachable: string[];
+   incompatible: string[];
+}
+
+/**
+ * `connection`, its schema reads recording into `reads` each that throws or
+ * fails: an origin that could not be reached, or one that answered without
+ * what the file reads (a table it no longer holds). Either is the origin's
+ * state, which a bound generation outlasts.
+ */
+function readsRecorded(
+   connection: Connection,
+   name: string,
+   reads: OriginReads,
+): Connection {
+   const record = (error: unknown) =>
+      (unreachableError(error) ? reads.unreachable : reads.incompatible).push(
+         `${name}: ${firstLineOf(error)}`,
+      );
+   const failed = (result: unknown) => {
+      for (const message of Object.values(
+         ((result ?? {}) as { errors?: Record<string, unknown> }).errors ?? {},
+      )) {
+         record(message);
+      }
+      const error = (result as { error?: unknown } | undefined)?.error;
+      if (error !== undefined) record(error);
+      return result;
+   };
+   return new Proxy(connection, {
+      get(target, prop) {
+         const value = Reflect.get(target, prop, target) as unknown;
+         if (typeof value !== "function") return value;
+         if (
+            prop === "fetchSchemaForTables" ||
+            prop === "fetchSchemaForSQLStruct"
+         ) {
+            return async (...args: unknown[]) => {
+               try {
+                  return failed(
+                     await (value as (...a: unknown[]) => unknown).apply(
+                        target,
+                        args,
+                     ),
+                  );
+               } catch (error) {
+                  record(error);
+                  throw error;
+               }
+            };
+         }
+         return (value as (...a: unknown[]) => unknown).bind(target);
+      },
+   });
 }
 
 /** The extract binder of package config `config`, when its package has one. */
@@ -2406,7 +2813,17 @@ export class ExtractBinder {
     * The bound manifest entries that name an extract's generation: set by
     * the package once it loads, read per statement.
     */
-   private manifestEntries: () => readonly ExtractManifestEntry[] = () => [];
+   private manifestEntries: () => readonly ExtractManifestEntry[] = () =>
+      this.entriesAtLoad;
+
+   /**
+    * The entries of the manifest this load will bind
+    * (`ExtractEnvironment.entriesAtLoad`), read by the first scan: what a
+    * statement and a generated extract's load verdict read until the
+    * package sets its own bound entries, so a restart reads a bound
+    * generation, never its origin.
+    */
+   private entriesAtLoad: readonly ExtractManifestEntry[] = [];
 
    /**
     * The package files `relative` names, by content: read at each compile,
@@ -2415,7 +2832,7 @@ export class ExtractBinder {
     */
    private packageFiles(
       relative: string,
-   ): Promise<{ identity: string } | { refused: string }> {
+   ): ReturnType<typeof packageFilesIdentity> {
       return packageFilesIdentity(
          nodePath.resolve(this.pkg.packagePath),
          relative,
@@ -2480,6 +2897,28 @@ export class ExtractBinder {
             message: `${d.modelPath}:${d.at.line + 1}: ${(originStateVerdict(finding, true) as { warning: string }).warning}`,
          });
       }
+      // Each retired storage= declaration, and what its extract inferred.
+      for (const r of this.adopted?.storageRewritten ?? []) {
+         const d = this.adopted?.declarations.find(
+            (x) => x.modelPath === r.modelPath && x.at.line === r.line,
+         );
+         out.push({
+            code: "storage-rewritten",
+            modelPath: r.modelPath,
+            subject: r.subject,
+            message: storageRewrittenWarning(r, {
+               exact: d?.rewrite?.exact ?? [],
+               casts: d?.rewrite?.casts ?? [],
+               orderings: d?.rewrite?.orderings ?? [],
+               projects: (d?.rewrite?.projects ?? []).map((p) => ({
+                  table: p.table,
+                  project: p.project,
+               })),
+               annotationsDropped: d?.rewrite?.annotationsDropped ?? [],
+            }),
+         });
+      }
+      out.push(...(this.adopted?.storageWarnings ?? []));
       for (const [key, { declaration: d, notices }] of this.noticed) {
          if (!served.has(key)) continue;
          for (const n of notices) {
@@ -2773,10 +3212,11 @@ export class ExtractBinder {
     * `text` (package file `modelPath`, as a compile on this thread reads it)
     * with its extract targets re-rooted, as the load pool compiles it: under
     * a what-if's scan when one is running, else the served one. Fails
-    * closed: text of a file the scan re-roots, or text declaring
-    * `#(extract)`, that is not the text the scan read throws
-    * {@link ExtractRerootTextChangedError} rather than compile live. Other
-    * text is returned as it is.
+    * closed rather than compile live: text holding an extract note
+    * ({@link declaresExtract}) in a file the scan never read throws
+    * {@link ExtractUnboundError}; text of a file the scan re-roots, or one
+    * holding a note, that is not the text the scan read throws
+    * {@link ExtractRerootTextChangedError}. Other text is returned as it is.
     */
    async rerootedText(modelPath: string, text: string): Promise<string> {
       const scoped = whatIf.getStore();
@@ -2787,11 +3227,27 @@ export class ExtractBinder {
       if (scan && scan.texts?.get(modelPath) === text) {
          return this.rerootedOnce(scan, modelPath, text);
       }
-      if (!rewrites?.length && !DECLARES_EXTRACT.test(text)) return text;
+      // A file whose storage= declarations the scan rewrote: its text on
+      // disk compiles as the rewritten text the scan read.
+      const scannedFrom = scan?.originals?.get(modelPath);
+      if (scan && scannedFrom !== undefined && scannedFrom === text) {
+         return this.rerootedOnce(scan, modelPath, scan.texts!.get(modelPath)!);
+      }
+      if (
+         !rewrites?.length &&
+         scannedFrom === undefined &&
+         !declaresExtract(text)
+      ) {
+         return text;
+      }
       // Already this file's re-rooted text, as this thread compiled it,
       // with source-level #@ notes blanked (a variant's copy of it, or its
       // blanked overlay, read back through the re-rooting reader): as it is.
       const scanned = scan?.texts?.get(modelPath);
+      // A file the scan never read: a declaration it missed, not an edit.
+      if (scanned === undefined && !rewrites?.length) {
+         throw new ExtractUnboundError(modelPath);
+      }
       if (scan && scanned !== undefined) {
          const rerooted = await this.rerootedOnce(scan, modelPath, scanned);
          if (sameButBlankedNotes(text, rerooted)) return text;
@@ -2819,12 +3275,18 @@ export class ExtractBinder {
       let found = byPath.get(modelPath);
       if (!found) {
          const rewrites = scan.rewrites?.get(modelPath);
-         found = rewrites?.length
-            ? this.rerootedFiles({
-                 ...scan,
-                 rewrites: new Map([[modelPath, rewrites]]),
-              }).then((files) => files[0]?.source ?? text)
-            : Promise.resolve(text);
+         found =
+            rewrites?.length || scan.originals?.has(modelPath)
+               ? this.rerootedFiles({
+                    ...scan,
+                    rewrites: new Map([[modelPath, rewrites ?? []]]),
+                    originals: new Map(
+                       [...(scan.originals ?? [])].filter(
+                          ([p]) => p === modelPath,
+                       ),
+                    ),
+                 }).then((files) => files[0]?.source ?? text)
+               : Promise.resolve(text);
          byPath.set(modelPath, found);
          found.catch(() => byPath!.delete(modelPath));
       }
@@ -2847,7 +3309,12 @@ export class ExtractBinder {
 
    /** The package files the served scan re-roots (extract targets answered from their copies). */
    rerootedModelPaths(): string[] {
-      return [...(this.adopted?.rewrites?.keys() ?? [])];
+      return [
+         ...new Set([
+            ...(this.adopted?.rewrites?.keys() ?? []),
+            ...(this.adopted?.originals?.keys() ?? []),
+         ]),
+      ];
    }
 
    /** Read the bound manifest's extract entries through `read`. */
@@ -2866,9 +3333,13 @@ export class ExtractBinder {
     * {@link ExtractDeclarationError} when any cannot be bound.
     */
    async scan(overlay?: ReadonlyMap<string, string>): Promise<ExtractScan> {
+      if (this.env.entriesAtLoad) {
+         this.entriesAtLoad = await this.env.entriesAtLoad.catch(() => []);
+      }
       const scan = await scanExtracts({
          packagePath: this.pkg.packagePath,
          ...(overlay && overlay.size > 0 ? { overlay } : {}),
+         storage: this.storageRewriteContext(),
       });
       const findings = [...scan.findings];
       // Where each connection's extracts would be built: a declaration that
@@ -2897,7 +3368,571 @@ export class ExtractBinder {
       if (findings.length > 0) {
          throw new ExtractDeclarationError(findings);
       }
-      return scan;
+      return this.deriveGenerated(scan);
+   }
+
+   /**
+    * Where each retired `storage=` declaration extracts into: the managed
+    * DuckLake connection over its destination's catalog. When more than one
+    * managed connection, or more than one destination, is over that catalog,
+    * only a managed connection of the destination's name is chosen; with
+    * none, the candidates are named and the load fails.
+    */
+   private storageRewriteContext(): StorageRewriteContext {
+      const destinations = this.env.destinations();
+      const managed = (this.env.connections?.() ?? [])
+         .filter((c) => c.managed === true && c.type === "ducklake" && c.name)
+         .map((c) => c as ApiConnection & { name: string });
+      return {
+         managedOver: (name) => {
+            const destination = destinations.find((d) => d.name === name);
+            if (!destination) return undefined;
+            const over = managed.filter((c) => isSameCatalog(c, destination));
+            const named = over.find((c) => c.name === name);
+            if (named) return named.name;
+            const shared = destinations.filter(
+               (d) => d.name && isSameCatalog(destination, d),
+            );
+            if (over.length === 1 && shared.length === 1) return over[0].name;
+            if (over.length === 0) return undefined;
+            return {
+               candidates: over.map((c) => c.name).sort(),
+               destinations: shared.map((d) => d.name!).sort(),
+            };
+         },
+         // Each file compiled as written, over the package's own connections.
+         sourceRoots: async (files, read) => {
+            const runtime = new Runtime({
+               urlReader: {
+                  readURL: async (url: URL) => {
+                     const text = await read(url.toString());
+                     if (text === undefined) {
+                        throw new Error(`${url} is not a package file`);
+                     }
+                     return text;
+                  },
+               },
+               connections: {
+                  lookupConnection: async (name) => {
+                     try {
+                        return readsRecorded(
+                           await this.base(name),
+                           name ?? "",
+                           reads,
+                        );
+                     } catch (error) {
+                        // A connection that cannot be opened for a network
+                        // failure is unreachable; one refused for its
+                        // credentials or configuration is not.
+                        if (!isUnknownConnection(error)) {
+                           (unreachableError(error)
+                              ? reads.unreachable
+                              : reads.incompatible
+                           ).push(`${name}: ${firstLineOf(error)}`);
+                        }
+                        throw error;
+                     }
+                  },
+               },
+            });
+            const out = new Map<
+               string,
+               | Map<string, SourceRoot>
+               | { error: string }
+               | { unreachable: string }
+               | { incompatible: string; error: string }
+            >();
+            /** The origin reads the current file's compile could not make. */
+            let reads: OriginReads = { unreachable: [], incompatible: [] };
+            for (const file of files) {
+               reads = { unreachable: [], incompatible: [] };
+               try {
+                  const model = await runtime
+                     .loadModel(new URL(file.url))
+                     .getModel();
+                  const contents = model._modelDef.contents as Record<
+                     string,
+                     unknown
+                  >;
+                  out.set(
+                     file.modelPath,
+                     new Map(
+                        file.sources.map(({ name, head }) => [
+                           name,
+                           sourceRootOf(
+                              contents[name],
+                              head === undefined ? undefined : contents[head],
+                           ),
+                        ]),
+                     ),
+                  );
+               } catch (error) {
+                  // Never decided from its text: an origin that could not be
+                  // read is the origin's state; anything else is the file's.
+                  out.set(
+                     file.modelPath,
+                     reads.unreachable.length > 0
+                        ? {
+                             unreachable: [...new Set(reads.unreachable)].join(
+                                "; ",
+                             ),
+                          }
+                        : reads.incompatible.length > 0
+                          ? {
+                               incompatible: [
+                                  ...new Set(reads.incompatible),
+                               ].join("; "),
+                               error: compileErrorsOf(error),
+                            }
+                          : { error: firstLineOf(error) },
+                  );
+               }
+            }
+            return out;
+         },
+      };
+   }
+
+   /**
+    * `scan` with each generated extract derived from its origin (docs/
+    * extracts.md, "Rewritten `storage=` declarations"): `compare="exact"`
+    * inferred on each column its describe finds case-insensitive or
+    * unread, a cast on each unconstrained numeric, and the connection's
+    * default project on a BigQuery table that names none. Anything else
+    * that would refuse one fails the load ({@link ExtractDeclarationError}),
+    * but a finding of the origin's state on one with a generation bound at
+    * its address, which keeps serving it, warned.
+    */
+   private async deriveGenerated(scan: ExtractScan): Promise<ExtractScan> {
+      if (!scan.declarations.some((d) => d.generatedFrom)) return scan;
+      const findings: ExtractScan["findings"] = [];
+      const fail = (d: ExtractDeclaration, code: string, message: string) =>
+         findings.push({
+            code,
+            modelPath: d.modelPath,
+            line: d.at.line,
+            message,
+         });
+      const into = new Set(scan.declarations.map((d) => d.connection));
+      const managed = new Set(
+         (this.env.connections?.() ?? [])
+            .filter(
+               (c) => c.managed === true && c.type === "ducklake" && c.name,
+            )
+            .map((c) => c.name!),
+      );
+      const derived = new Map<ExtractDeclaration, ExtractDeclaration>();
+      /** Each package file compiled as written, for the gates its sources declare. */
+      const asWritten = new Map<string, Promise<unknown>>();
+      for (const d of scan.declarations) {
+         if (!d.generatedFrom) continue;
+         if (d.callerDependent) {
+            fail(d, "extract-caller-dependent", d.callerDependent);
+            continue;
+         }
+         const rewritten = scan.storageRewritten?.find(
+            (r) =>
+               r.into.toLowerCase() ===
+               `${d.connection}.${d.target}`.toLowerCase(),
+         );
+         const destination = rewritten?.destination ?? "";
+         if (rewritten?.undecided !== undefined) {
+            // Undecided: its origin could not be read to decide the rewrite.
+            // A generation bound at its address (built when it was decided)
+            // keeps serving, warned; with none, the load fails, on the
+            // origin's state.
+            derived.set(
+               d,
+               withInference(
+                  d,
+                  {
+                     exact: [],
+                     casts: [],
+                     orderings: [],
+                     refusals: [
+                        {
+                           code: `extract-origin-${rewritten.undecided.kind}`,
+                           message: `${rewritten.undecided.reason}: whether ${d.queryName}'s storage="${destination}" converts could not be decided at load`,
+                        },
+                     ],
+                  },
+                  [],
+                  [],
+               ),
+            );
+            continue;
+         }
+         const managedOrigin = managedOriginOf(d, scan, managed);
+         if (managedOrigin !== undefined) {
+            fail(
+               d,
+               "extract-invalid",
+               `${d.queryName}'s storage="${destination}" is retired, and ${managedOrigin} is a managed database: drop storage= and it builds in ${managedOrigin} itself`,
+            );
+            continue;
+         }
+         const nested = await this.nestedResultOf(d, scan);
+         if (nested !== undefined) {
+            fail(
+               d,
+               "extract-invalid",
+               `${d.queryName}'s storage="${destination}" is retired, and its nested result ${nested} has no extract form: drop the nest from the stored query (store the flat rows, and nest at read), or drop storage=`,
+            );
+            continue;
+         }
+         // What its query reads, with each field's class by lineage (its
+         // own, or what it is derived from): a copy holds columns only.
+         const classified = await this.classifiedReadsOf(d);
+         if (classified !== "unreadable" && classified.length > 0) {
+            fail(
+               d,
+               "extract-invalid",
+               `${d.queryName}'s storage="${destination}" is retired, and its copy cannot carry the #(classification) of ${classified.join(", ")}: a copy holds columns only, so drop storage=`,
+            );
+            continue;
+         }
+         // Unchecked, with a class or a #(carries) in what it reads: refused
+         // alone, never served from a generation that may predate the note.
+         const unchecked =
+            classified === "unreadable" && d.classifiedText
+               ? {
+                    code: "extract-origin-unreachable",
+                    message: `${d.queryName}'s storage="${destination}" is retired, and what it reads carries a #(classification) or #(carries) note, which cannot be checked against its copy while its query cannot be compiled at its origin: it is refused until it can be`,
+                 }
+               : undefined;
+         const outputs = await this.outputAnnotationsOf(d);
+         const annotated = (outputs === "unreadable" ? [] : outputs)
+            .filter((o) => annotationTexts(o.annotations).length > 0)
+            .map((o) => o.name);
+         const described = await this.describeGenerated(d, scan, into);
+         const inferred = described
+            ? inferFromDescribe(
+                 described,
+                 d.queryName,
+                 await this.gateColumnsOf(d, asWritten),
+              )
+            : { exact: [], casts: [], orderings: [], refusals: [] };
+         const origin = inferred.refusals.every((r) =>
+            ORIGIN_STATE_CODES.has(r.code as ExtractFindingCode),
+         );
+         if (!origin) {
+            for (const r of inferred.refusals) {
+               fail(
+                  d,
+                  r.code,
+                  `${r.message}: change ${d.queryName}'s own query, or drop storage= from it`,
+               );
+            }
+            continue;
+         }
+         const withInferred = withInference(
+            d,
+            inferred,
+            await this.defaultProjects(d),
+            described?.columns.map((c) => c.name) ?? [],
+         );
+         derived.set(
+            d,
+            annotated.length > 0 || unchecked
+               ? {
+                    ...withInferred,
+                    rewrite: {
+                       ...withInferred.rewrite!,
+                       ...(annotated.length > 0
+                          ? { annotationsDropped: annotated }
+                          : {}),
+                       ...(unchecked ? { refused: unchecked } : {}),
+                    },
+                 }
+               : withInferred,
+         );
+      }
+      const out: ExtractScan = {
+         ...scan,
+         declarations: scan.declarations.map((d) => derived.get(d) ?? d),
+      };
+      // What only a binding can say: an address it cannot have, and
+      // whether a generation is bound at the one it has, in the manifest
+      // bound now or, on a load before one is, the manifest it will bind.
+      const entries = this.manifestEntries();
+      for (const name of new Set(
+         [...derived.values()].map((d) => d.connection),
+      )) {
+         const bound = await this.lookup(name, out);
+         if (!(bound instanceof ExtractBoundConnection)) continue;
+         for (const {
+            declaration,
+            refusal,
+            generationBound,
+         } of bound.loadVerdicts(entries)) {
+            if (!declaration.generatedFrom) continue;
+            const finding = refusal ?? declaration.rewrite?.originFinding;
+            if (!finding || (!refusal && generationBound)) continue;
+            // An origin that cannot be reached never fails the load: with
+            // no generation bound, the extract is refused alone, and its
+            // readers answer 409.
+            if (finding.code === "extract-origin-unreachable") continue;
+            fail(declaration, finding.code, finding.message);
+         }
+      }
+      if (findings.length > 0) throw new ExtractDeclarationError(findings);
+      return out;
+   }
+
+   /**
+    * The columns a generated extract's gates read: the names its gates and
+    * `where:` texts, and those of every source that reads it, write, and
+    * every field those resolve to through renames, expressions, joins and
+    * query stages (`gateReadsOfSource`, over each file compiled as written).
+    * `unreadable` when any of them cannot be resolved, which refuses every
+    * column it would infer exact.
+    */
+   private async gateColumnsOf(
+      d: ExtractDeclaration,
+      asWritten: Map<string, Promise<unknown>>,
+   ): Promise<readonly string[] | "unreadable"> {
+      if (d.gateReadersUnreadable) return "unreadable";
+      const names = new Set(d.gateReads ?? []);
+      for (const reader of d.gateReaders ?? []) {
+         if (reader.kind === "query") {
+            // A named query over the target: its own where: and the other
+            // filters its stages apply, resolved to the fields they read.
+            if (!this.env.queryFilterReads) return "unreadable";
+            const reads = await this.env
+               .queryFilterReads(
+                  this.asWrittenModel(reader.modelPath).loadQueryByName(
+                     reader.name,
+                  ),
+               )
+               .catch(() => undefined);
+            if (!reads || reads.unresolved) return "unreadable";
+            for (const n of reads.names) names.add(n.toLowerCase());
+            continue;
+         }
+         let model = asWritten.get(reader.modelPath);
+         if (!model) {
+            model = this.asWrittenModel(reader.modelPath)
+               .getModel()
+               .then((m) => m._modelDef as unknown)
+               .catch(() => undefined);
+            asWritten.set(reader.modelPath, model);
+         }
+         const modelDef = (await model) as
+            | { contents?: Record<string, unknown> }
+            | undefined;
+         const struct = modelDef?.contents?.[reader.name];
+         if (struct === undefined || !this.env.gateReads) return "unreadable";
+         const reads = this.env.gateReads(struct, modelDef);
+         if (!reads || reads.unresolved) return "unreadable";
+         for (const n of reads.names) names.add(n.toLowerCase());
+      }
+      return [...names].sort();
+   }
+
+   /** Package file `modelPath`'s model, as written: its notes kept, never re-rooted. */
+   private asWrittenModel(modelPath: string) {
+      const root = nodePath.resolve(this.pkg.packagePath);
+      const runtime = new Runtime({
+         urlReader: {
+            readURL: async (url: URL) => {
+               const abs = nodePath.resolve(fileURLToPath(url));
+               if (!abs.startsWith(root + nodePath.sep)) {
+                  throw new Error(`${url} is not a package file`);
+               }
+               return fsp.readFile(abs, "utf8");
+            },
+         },
+         connections: { lookupConnection: (name) => this.base(name) },
+      });
+      return runtime.loadModel(pathToFileURL(nodePath.join(root, modelPath)));
+   }
+
+   /**
+    * Each output of a generated extract's query with the annotations it
+    * carries, its source fields' included (`inherits`): what a copy of its
+    * rows, which holds columns only, drops. None when it does not compile
+    * here, which its describe reports.
+    */
+   private async outputAnnotationsOf(
+      d: ExtractDeclaration,
+   ): Promise<{ name: string; annotations: unknown }[] | "unreadable"> {
+      try {
+         // Its query over the model as written: the extract's own text
+         // carries no notes.
+         const query = d.queryText.slice(d.queryText.indexOf(" is ") + 4);
+         const prepared = await this.asWrittenModel(d.modelPath)
+            // malloy-text: the author's own query, re-emitted token for token
+            .loadQuery(`run: ${query}`)
+            .getPreparedQuery();
+         const fields = (
+            prepared.getPreparedResult() as unknown as {
+               resultExplore?: { allFields?: unknown[] };
+            }
+         ).resultExplore?.allFields;
+         return (fields ?? []).flatMap((f) => {
+            const field = f as {
+               name?: unknown;
+               fieldTypeDef?: { annotations?: unknown };
+            };
+            return typeof field.name === "string"
+               ? [
+                    {
+                       name: field.name,
+                       annotations: field.fieldTypeDef?.annotations,
+                    },
+                 ]
+               : [];
+         });
+      } catch {
+         return "unreadable";
+      }
+   }
+
+   /**
+    * The fields a generated extract's query reads that carry a class, by
+    * lineage: a field's own `#(classification)`, or one it is derived from
+    * through a rename, an expression or a join (classification.ts, as the
+    * governance report reads it). `unreadable` when the query cannot be
+    * compiled as written, or its lineage cannot be followed in full.
+    */
+   private async classifiedReadsOf(
+      d: ExtractDeclaration,
+   ): Promise<string[] | "unreadable"> {
+      try {
+         const query = d.queryText.slice(d.queryText.indexOf(" is ") + 4);
+         const view = await readPreparedQuery(
+            // malloy-text: the author's own query, re-emitted token for token
+            this.asWrittenModel(d.modelPath).loadQuery(`run: ${query}`),
+         );
+         const reads = readQueryFieldReads(view.modelDef, view.query);
+         if (!reads || !reads.complete || reads.lineage.truncated) {
+            return "unreadable";
+         }
+         return [
+            ...new Set(
+               reads.paths.filter(
+                  (p) =>
+                     (reads.lineage.get(p)?.classifications ?? []).length > 0,
+               ),
+            ),
+         ].sort();
+      } catch {
+         return "unreadable";
+      }
+   }
+
+   /** A generated extract query's prepared query, compiled from its own text. Throws what the compile throws. */
+   private async compileGenerated(d: ExtractDeclaration, scan: ExtractScan) {
+      const runtime = new Runtime({
+         urlReader: {
+            readURL: async () => {
+               throw new Error("an extract query compiles from its own text");
+            },
+         },
+         connections: this.connectionsFor(scan),
+      });
+      return runtime
+         .loadModel(d.compileText)
+         .loadQueryByName(d.compileQueryName)
+         .getPreparedQuery();
+   }
+
+   /**
+    * The first nested result a generated extract's query outputs, which no
+    * extract stores; undefined when it has none or does not compile here
+    * (its describe reports that).
+    */
+   private async nestedResultOf(
+      d: ExtractDeclaration,
+      scan: ExtractScan,
+   ): Promise<string | undefined> {
+      try {
+         return extractNestedOutputs(await this.compileGenerated(d, scan))[0];
+      } catch {
+         return undefined;
+      }
+   }
+
+   /**
+    * A generated extract's describe at its origin, or undefined when it has
+    * none: a chained extract, read from a copy, which compares exactly; or
+    * a query that does not compile on its own, which its readers' compile
+    * reports.
+    */
+   private async describeGenerated(
+      d: ExtractDeclaration,
+      scan: ExtractScan,
+      into: ReadonlySet<string>,
+   ): Promise<GeneratedDescription | undefined> {
+      if (!this.env.describe || d.readsConnections.some((c) => into.has(c))) {
+         return undefined;
+      }
+      try {
+         const query = await this.compileGenerated(d, scan);
+         const connection = query.getPreparedResult().connectionName;
+         return await this.env.describe(
+            await this.base(connection),
+            {
+               sql: query.getPreparedResult().sql,
+               columns: extractColumnShapes(query),
+            },
+            {
+               file: d.modelPath,
+               target:
+                  d.targetKind === "query"
+                     ? { queryName: d.queryName }
+                     : d.viewName !== undefined
+                       ? { sourceName: d.sourceName!, viewName: d.viewName }
+                       : { sourceName: d.sourceName! },
+               exactCompare: d.exactCompare,
+            },
+         );
+      } catch (error) {
+         // A query that cannot be described: an origin that cannot be
+         // reached refuses it alone; one that answers without what it reads
+         // (a table dropped or renamed there) is incompatible with it. With
+         // a generation bound either keeps serving, warned.
+         return {
+            columns: [],
+            notices: [],
+            findings: [
+               {
+                  code: unreachableError(error)
+                     ? "extract-origin-unreachable"
+                     : "extract-origin-incompatible",
+                  message: `${d.readsConnections.join(", ")} could not describe ${d.queryName}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`,
+                  why: "an extract's types and collations are read from its origin; it never falls back to Malloy's own types",
+                  location: {},
+                  fix: [],
+               },
+            ],
+         };
+      }
+   }
+
+   /** Each BigQuery table `d` reads that names no project, and the connection's own project. */
+   private async defaultProjects(
+      d: ExtractDeclaration,
+   ): Promise<{ connection: string; table: string; project: string }[]> {
+      const out: { connection: string; table: string; project: string }[] = [];
+      for (const read of d.tableReads ?? []) {
+         if (read.path === undefined || read.path.split(".").length !== 2) {
+            continue;
+         }
+         const config = connectionConfigOf(
+            await this.base(read.connection).catch(() => undefined),
+         ) as ApiConnection | undefined;
+         if (config?.type !== "bigquery") continue;
+         const project = bigQueryDataProject(config);
+         if (project) {
+            out.push({
+               connection: read.connection,
+               table: read.path,
+               project,
+            });
+         }
+      }
+      return out;
    }
 
    /**
@@ -2914,7 +3949,13 @@ export class ExtractBinder {
            problem: "extract-into-invalid" | "extract-destination-unconfigured";
         }
    > {
-      const managed = await this.base(name).catch(() => undefined);
+      // Only a name the environment does not have is miswritten: a lookup
+      // that failed (a catalog being replaced, a transient database error)
+      // fails the load as itself, retryable as it is.
+      const managed = await this.base(name).catch((error: unknown) => {
+         if (isUnknownConnection(error)) return undefined;
+         throw error;
+      });
       if (!managed || !isManagedConnection(managed)) {
          return {
             ...(managed ? { managed } : {}),
@@ -2949,6 +3990,45 @@ export class ExtractBinder {
       this.adopted = scan;
    }
 
+   /**
+    * The files the served scan read, each with its text's digest: a compile
+    * elsewhere refuses any other text holding an extract note
+    * ({@link boundExtractFiles}).
+    */
+   async boundFiles(): Promise<{ modelPath: string; sha256: string }[]> {
+      const scan = await this.current();
+      let files = this.boundFilesOf.get(scan);
+      if (!files) {
+         files = boundExtractFiles(scan);
+         this.boundFilesOf.set(scan, files);
+      }
+      return files;
+   }
+
+   /**
+    * This binder as a compile that serves its own copies of the package's
+    * files asks it (a served copy): text holding an extract note in a file
+    * the scan never read is refused ({@link ExtractUnboundError}), and every
+    * other text is read as it is.
+    */
+   unboundGuard(): ExtractRerooter {
+      return {
+         rerootedText: async (modelPath, text) => {
+            if (!declaresExtract(text)) return text;
+            const scan = await this.current().catch(() => undefined);
+            if (scan?.texts?.has(modelPath)) return text;
+            throw new ExtractUnboundError(modelPath);
+         },
+         boundFiles: () => this.boundFiles(),
+      };
+   }
+
+   /** Each scan's {@link boundFiles}, hashed once per scan. */
+   private readonly boundFilesOf = new WeakMap<
+      ExtractScan,
+      { modelPath: string; sha256: string }[]
+   >();
+
    /** The adopted scan, read from disk once when no compile has adopted one. */
    private async current(): Promise<ExtractScan> {
       if (this.adopted) return this.adopted;
@@ -2970,7 +4050,10 @@ export class ExtractBinder {
       // every table of `main`: a denial never fails open.
       const scan = await this.current().catch(async () => {
          try {
-            return await scanExtracts({ packagePath: this.pkg.packagePath });
+            return await scanExtracts({
+               packagePath: this.pkg.packagePath,
+               storage: this.storageRewriteContext(),
+            });
          } catch {
             return undefined;
          }
@@ -3030,8 +4113,12 @@ export class ExtractBinder {
       for (const d of declared) {
          const identities: Record<string, string> = {};
          const refusals: ExtractRefusal[] = [];
+         // Refused alone at load, whatever generation is bound.
+         if (d.rewrite?.refused) refusals.push(d.rewrite.refused);
          /** The package files its query reads, each by path and content. */
          const files: string[] = [];
+         /** Each URL it reads as written, by its normalized form where that differs. */
+         const urls = new Map<string, string>();
          const configs = new Map<
             string,
             { config?: ApiConnection } | undefined
@@ -3052,7 +4139,13 @@ export class ExtractBinder {
                   (error: unknown) => {
                      failed.add(c);
                      unreachable ??= {
-                        code: "extract-origin-unreachable",
+                        // A generated extract's origin refused for its
+                        // credentials or configuration is not unreachable:
+                        // it fails the load with nothing bound.
+                        code:
+                           d.generatedFrom && !unreachableError(error)
+                              ? "extract-origin-incompatible"
+                              : "extract-origin-unreachable",
                         message: `${c} could not describe ${d.queryName}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`,
                      };
                      return undefined;
@@ -3064,7 +4157,7 @@ export class ExtractBinder {
          // one code, never an identity's beside it.
          for (const [c, config] of configs) {
             const found = config
-               ? connectionIdentityOf(c, config.config, this.env.root)
+               ? connectionIdentityOf(c, config.config)
                : undefined;
             if (found && "unsupported" in found) {
                refusals.push({
@@ -3073,6 +4166,30 @@ export class ExtractBinder {
                   why: found.unsupported,
                });
                break;
+            }
+         }
+         // A DuckLake catalog is an origin only as a chain: another extract's
+         // target, read through the connection the package extracts into.
+         if (refusals.length === 0) {
+            const extractedInto = new Set(
+               s.declarations.map((x) => x.connection),
+            );
+            const outside = [...configs].find(
+               ([c, config]) =>
+                  config?.config?.type === "ducklake" && !extractedInto.has(c),
+            );
+            const read = d.unchainedRead
+               ? // malloy-text: a refusal's message, naming the read as its author wrote it
+                 `${d.unchainedRead.connection}.table('${d.unchainedRead.path}'), a managed destination catalog`
+               : outside
+                 ? `${outside[0]}, a DuckLake catalog`
+                 : undefined;
+            if (read !== undefined) {
+               refusals.push({
+                  code: "extract-origin-unsupported",
+                  message: `${d.queryName} reads ${read}, outside a chain: an extract reads a DuckLake catalog only as a chain, through <connection>.table() of another extract's target in its package`,
+                  why: DUCKLAKE_UNCHAINED,
+               });
             }
          }
          // A connection that cannot be looked up is an origin that cannot be
@@ -3096,7 +4213,7 @@ export class ExtractBinder {
             if (failed.has(c)) continue;
             const config = configs.get(c);
             const found = config
-               ? connectionIdentityOf(c, config.config, this.env.root)
+               ? connectionIdentityOf(c, config.config)
                : { missing: ["a configuration (it does not resolve)"] };
             if ("unsupported" in found) {
                continue;
@@ -3106,11 +4223,25 @@ export class ExtractBinder {
                   code: "extract-connection-identity-incomplete",
                   message: `${d.queryName} reads ${c}, whose configuration does not say which dataset it reaches (${fields}): an extract's table name hashes that, so set ${fields} on ${c}`,
                });
+            } else if ("unread" in found) {
+               refusals.push({
+                  code: "extract-connection-identity-incomplete",
+                  message: `${d.queryName} reads ${c}, ${found.unread}`,
+               });
             } else {
                identities[c] = found.identity;
             }
             for (const read of d.tableReads ?? []) {
                if (read.connection !== c) continue;
+               // A rewritten storage= declaration reads a BigQuery table
+               // that names no project in the connection's own, warned.
+               if (
+                  d.rewrite?.projects.some(
+                     (p) => p.connection === c && p.table === read.path,
+                  )
+               ) {
+                  continue;
+               }
                const verdict = unqualifiedRead(
                   d.queryName,
                   c,
@@ -3118,9 +4249,24 @@ export class ExtractBinder {
                   config?.config?.type,
                   nodePath.resolve(this.pkg.packagePath),
                );
-               if (verdict && "file" in verdict) {
+               if (verdict && "url" in verdict) {
+                  const named = urlIdentity(verdict.url);
+                  if ("refused" in named) {
+                     refusals.push(
+                        urlRefusal(named.refused, d.queryName, verdict.url, c),
+                     );
+                  } else if (named.identity !== verdict.url) {
+                     urls.set(verdict.url, named.identity);
+                  }
+               } else if (verdict && "file" in verdict) {
                   const named = await this.packageFiles(verdict.file);
-                  if ("identity" in named) {
+                  if ("missing" in named) {
+                     refusals.push({
+                        code: "extract-origin-unreachable",
+                        message: `${c} could not describe ${d.queryName}: ${read.path} matches no file`,
+                        why: "an extract's types and collations are read from its origin; it never falls back to Malloy's own types",
+                     });
+                  } else if ("identity" in named) {
                      files.push(named.identity);
                   } else {
                      refusals.push({
@@ -3138,11 +4284,19 @@ export class ExtractBinder {
          // ancestors, into=, the other connections' identities, its files),
          // that address; a bound generation at it outlasts the finding
          // (settled 29). Per process: a restart remembers none, and refuses.
+         // Hashed with each URL in its normalized form: a credential in a
+         // URL's userinfo never reaches the address.
+         const hashed = withUrlsNormalized(d, urls);
          if (refusals.length === 0 && unreachable) {
             const lastAddress =
                failed.size === 1
                   ? this.lastAddresses.get(
-                       addressInputsKey(d, identities, files, [...failed][0]),
+                       addressInputsKey(
+                          hashed,
+                          identities,
+                          files,
+                          [...failed][0],
+                       ),
                     )
                   : undefined;
             if (lastAddress) {
@@ -3157,6 +4311,25 @@ export class ExtractBinder {
             }
             refusals.push(unreachable);
          }
+         // A generated extract's describe found something of the origin's
+         // state: its bound generation outlasts it, or the load failed.
+         if (refusals.length === 0 && d.rewrite?.originFinding) {
+            const address = extractPhysicalName({
+               environmentName: this.env.environmentName,
+               packageName: this.pkg.packageName,
+               declaration: d,
+               connectionIdentities: identities,
+               files,
+            });
+            targets.set(d.target.toLowerCase(), {
+               declaration: d,
+               declared: `${name}.${d.target}`,
+               address,
+               qualified: `${destination?.name ?? name}.${destination?.schema ?? "main"}.${address}`,
+               originState: d.rewrite.originFinding,
+            });
+            continue;
+         }
          // A refused extract has no address; its readers compile to a name
          // no build writes, and fail EXTRACT_REFUSED.
          const address =
@@ -3165,7 +4338,7 @@ export class ExtractBinder {
                : extractPhysicalName({
                     environmentName: this.env.environmentName,
                     packageName: this.pkg.packageName,
-                    declaration: d,
+                    declaration: hashed,
                     connectionIdentities: identities,
                     files,
                  });
@@ -3174,7 +4347,7 @@ export class ExtractBinder {
             // for the compile at which it cannot be reached.
             for (const c of d.readsConnections) {
                this.lastAddresses.set(
-                  addressInputsKey(d, identities, files, c),
+                  addressInputsKey(hashed, identities, files, c),
                   address,
                );
             }
@@ -3310,10 +4483,22 @@ export class ExtractBinder {
          if (reroot !== undefined) carried.set(d.reroot, reroot);
       }
       const out: { modelPath: string; source: string }[] = [];
-      for (const [modelPath, edits] of scan.rewrites ?? []) {
+      const paths = new Set([
+         ...(scan.rewrites?.keys() ?? []),
+         // A file whose storage= declarations were rewritten compiles as
+         // rewritten, re-rooted or not.
+         ...(scan.originals?.keys() ?? []),
+      ]);
+      for (const modelPath of paths) {
+         const edits = scan.rewrites?.get(modelPath) ?? [];
          // The text the scan read, so what is re-rooted is what was scanned.
          let text = scan.texts?.get(modelPath);
-         if (text === undefined || edits.length === 0) continue;
+         if (
+            text === undefined ||
+            (edits.length === 0 && !scan.originals?.has(modelPath))
+         ) {
+            continue;
+         }
          const before = text;
          for (const e of [...edits].sort((a, b) => b.start - a.start)) {
             text =
@@ -3453,6 +4638,10 @@ export class ExtractBinder {
                : {}),
             ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
             exactCompare: [...d.exactCompare],
+            ...(d.generatedFrom
+               ? { generatedFrom: { ...d.generatedFrom } }
+               : {}),
+            ...(d.decisionDigest ? { decision: d.decisionDigest } : {}),
             ...(refusal
                ? {
                     refusal: {

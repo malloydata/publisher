@@ -750,6 +750,8 @@ export interface RefusalKey {
    name: string;
    tier: RefusedSource["tier"];
    reason: RefusedSource["reason"];
+   /** The mechanism that declared it, when the planner dropped its table before origins are read. */
+   origin?: RefusedSource["origin"];
 }
 
 /**

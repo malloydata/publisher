@@ -5,7 +5,7 @@
  * The run's front door ({@link MaterializationService}): creates, lists,
  * reads, stops and deletes materialization runs, and starts each build in the
  * background. Its {@link RunCollaborators} are the steps a run takes (the
- * build, a source's build, the storage tier's chained build, the commit), each
+ * build, a source's build, the commit), each
  * replaceable from the constructor. Called by the materialization controller,
  * main_server.ts, the scheduler and index.ts; main_server.ts reaches the
  * reclaimer through it.
@@ -16,11 +16,9 @@
 
 import { errorCodeOf } from "../../../error_code";
 import { leafKey } from "../domain/physical_table";
-import { entryStorageTier } from "../domain/placement";
 import {
    BadRequestError,
    BuildInstructionsInvalidError,
-   DestinationNotFoundError,
    BuildPlanUnavailableError,
    ConnectionNotFoundError,
    databaseAccessFailure,
@@ -99,7 +97,7 @@ import {
    planRefusalOf,
 } from "./materialization_instructed_run";
 import { isActiveRun, outcomeFor } from "./run_status";
-import { packageRelativeRun, withChainBuildText } from "./build_upstreams";
+import { packageRelativeRun, withPackageScope } from "./build_upstreams";
 import { tallySources } from "./run_telemetry";
 import type { QueryContext } from "../../query_metadata";
 import { packageOwner } from "./table_mark_sql";
@@ -122,13 +120,13 @@ import {
 import {
    deriveSelfInstructions,
    type RenamedTable,
+   refuseRetiredLedgerPlaces,
    validateInstructions,
    writeTargetsFor,
 } from "./run_instructions";
 import { packageRelativeText } from "../../../package_relative_text";
 import { buildSource } from "./source_build";
 import { deriveHoldingCarried } from "./carried_hold";
-import { StorageBuildStrategy } from "./storage_build_strategy";
 import { TableClaims } from "./table_claims";
 import { uncarryLostTables, uncarryUnownedTables } from "./table_ownership";
 import { isRollupOrigin } from "../domain/table_plans";
@@ -152,8 +150,8 @@ export interface RunBuildOptions {
 /**
  * The steps a run takes through the service's collaborators, each one
  * replaceable from the constructor. The real ones reach each other through
- * this set, so replacing one step (one source's build, the storage tier's
- * chained build, a commit) changes it wherever a run takes it.
+ * this set, so replacing one step (one source's build, a commit) changes it
+ * wherever a run takes it.
  */
 export interface RunCollaborators {
    /** The background run a create starts: the build, inside its telemetry. */
@@ -177,10 +175,6 @@ export interface RunCollaborators {
    buildOneSource: (
       options: Parameters<typeof buildSource>[0],
    ) => ReturnType<typeof buildSource>;
-   /** A chained storage build on its stored parents. */
-   buildDownstreamViaParents: StorageBuildStrategy["buildDownstreamViaParents"];
-   /** See {@link Reclaimer.reclaimStorageTablesFromFailedRun}. */
-   reclaimStorageTablesFromFailedRun: Reclaimer["reclaimStorageTablesFromFailedRun"];
    /** How a reclaim drops one run's entries ({@link Reclaimer.dropManifestEntries}). */
    dropManifestEntries: Reclaimer["dropManifestEntries"];
    /** See {@link ManifestCommitter.commit}. */
@@ -453,11 +447,6 @@ export class MaterializationService {
     * {@link collaborators}, so a replaced step is the one every run takes.
     */
    private realCollaborators(): RunCollaborators {
-      // Stateless, so one serves every build.
-      const storage = new StorageBuildStrategy({
-         buildDownstreamViaParents: (...a) =>
-            this.collaborators.buildDownstreamViaParents(...a),
-      });
       return {
          runBuild: (...args) => this.runBuild(...args),
          deriveSelfInstructions,
@@ -467,8 +456,6 @@ export class MaterializationService {
             new InstructedBuild({
                buildOneSource: (...a) =>
                   this.collaborators.buildOneSource(...a),
-               reclaimStorageTablesFromFailedRun: (...a) =>
-                  this.collaborators.reclaimStorageTablesFromFailedRun(...a),
                tableNotOwned: async (environmentName, packageName, target) => {
                   await this.claims.markHeldElsewhere(
                      await this.resolveEnvironmentId(environmentName),
@@ -482,12 +469,7 @@ export class MaterializationService {
                   );
                },
             }).run(...args),
-         buildOneSource: (options) =>
-            buildSource(options, (request) => storage.build(request)),
-         buildDownstreamViaParents: (...args) =>
-            storage.buildDownstreamViaParents(...args),
-         reclaimStorageTablesFromFailedRun: (...args) =>
-            this.reclaimer.reclaimStorageTablesFromFailedRun(...args),
+         buildOneSource: (options) => buildSource(options),
          dropManifestEntries: (...args) =>
             this.reclaimer.dropManifestEntries(...args),
          commitManifest: (...args) => this.committer.commit(...args),
@@ -905,6 +887,9 @@ export class MaterializationService {
          if (split.problems.length > 0) {
             throw new BuildInstructionsInvalidError(split.problems.join("; "));
          }
+         // Before the plan's checks, which a run of extracts alone skips: no
+         // run may carry a retired ledger entry past this point.
+         refuseRetiredLedgerPlaces(options.ledger);
          // A run of extracts alone needs no stored-table plan.
          if (split.extracts.length === 0 || split.others.length > 0) {
             validateInstructions(
@@ -914,18 +899,16 @@ export class MaterializationService {
                options.reseed ?? false,
             );
          }
-         // A stored reference's destination must be one this environment
-         // configures: an unknown one would read its table from nowhere.
+         // A stored table lives only in its source's own connection: a
+         // reference into a storage destination names no table a run reads.
+         // The field is off the wire type; an older host may still send it.
          for (const ref of options.referenceManifest ?? []) {
-            if (ref.storageDestinationName === undefined) continue;
-            try {
-               environment.getStorageDestination(ref.storageDestinationName);
-            } catch (err) {
-               if (!(err instanceof DestinationNotFoundError)) throw err;
-               throw new BuildInstructionsInvalidError(
-                  `Manifest reference for '${ref.sourceEntityId}' names storage destination '${ref.storageDestinationName}', which this environment does not configure`,
-               );
-            }
+            const destination = (ref as { storageDestinationName?: unknown })
+               .storageDestinationName;
+            if (destination === undefined || destination === null) continue;
+            throw new BuildInstructionsInvalidError(
+               `Manifest reference for '${ref.sourceEntityId}' names storageDestinationName '${String(destination)}', which is retired: a stored table lives only in its source's own connection.`,
+            );
          }
          if (version !== null) {
             // One table, two writers in one run: it would hold the last
@@ -1229,7 +1212,7 @@ export class MaterializationService {
             reportSourceRefused(
                {
                   kind: buildKindOf(compiled, refusal.sourceID),
-                  tier: refusal.tier === "storage" ? "storage" : "database",
+                  tier: "database",
                   sourceName: refusal.name,
                },
                refusal.reason,
@@ -1504,9 +1487,9 @@ export class MaterializationService {
          //   2. the package's BOUND manifest (`manifestLocation`), which lets a
          //      worker that never built the upstream reuse its table;
          //   3. this worker's most recent local manifest.
-         // Each fills the storage fields (sourceName, storageDestinationName,
-         // schema) a `storage=` upstream's rebind needs. Each step is
-         // best-effort: a fetch/read failure leaves the entries as they are.
+         // Each fills the fields a reference omits (sourceName, schema). Each
+         // step is best-effort: a fetch/read failure leaves the entries as
+         // they are.
          await this.committer.seedFromBoundManifest(carried, pkg, instructions);
          if (Object.keys(carried).length > 0) {
             await this.committer.resolveReferencesFromStore(
@@ -1565,9 +1548,7 @@ export class MaterializationService {
          // `reseed` rebuilds them), so it reads the tables those advance.
          const hold = pkg.holdCarriedToContracts
             ? (kept: Readonly<Record<string, ManifestEntry>>) =>
-                 pkg.holdCarriedToContracts!(kept, environment, {
-                    signal: run.signal,
-                 })
+                 pkg.holdCarriedToContracts!(kept, { signal: run.signal })
             : undefined;
          ({
             instructions,
@@ -1794,6 +1775,10 @@ export class MaterializationService {
                   ) ?? MAIN_ONLY),
                ].map((s) => s.toLowerCase()),
             ),
+         originConnection: (name) => target.pkg.getMalloyConnection(name),
+         ...(target.pkg.describeExtractOrigin
+            ? { describeOrigin: target.pkg.describeExtractOrigin }
+            : {}),
          signal: run.signal,
          now: () => new Date(),
          // auto mode reseeds an incremental build that cannot extend its
@@ -1830,7 +1815,7 @@ export class MaterializationService {
       state: RunState,
    ): Promise<InstructedBuildResult> {
       const { id, packageName, opts, signal, orchestrated } = run;
-      const { environmentId, environment, versionId, pkg, compiled } = target;
+      const { environmentId, environment, pkg, compiled } = target;
       const {
          instructions,
          carried,
@@ -1849,19 +1834,10 @@ export class MaterializationService {
       return await this.collaborators.executeInstructedBuild({
          refusedAtPlan,
          compiled,
-         environment: withChainBuildText(
-            environment,
-            pkg,
-            // A version's files never change; only the unversioned package
-            // a reload replaces can be stale.
-            () =>
-               versionId === undefined &&
-               (environment.getRefusedReloads?.().has(packageName) ?? false),
-         ),
+         environment: withPackageScope(environment, pkg),
          instructions,
          seedEntries: carried,
          signal,
-         // Orchestrated-only; see reclaimStorageTablesFromFailedRun.
          owner: orchestrated ? { environmentId, packageName } : undefined,
          buildMetadata: {
             // Optional: a lighter package surface resolves without a
@@ -2125,7 +2101,7 @@ export class MaterializationService {
          // Every other loaded version is rebound to this run too: each
          // binds only what its own definition built, and serves live what
          // this run rebuilt from a different one (see
-         // Package.bindStorageServeBindings).
+         // BindingLifecycle.bindCompiled).
          bound =
             (await this.committer.rebindLoadedVersions(
                environmentName,
@@ -2175,7 +2151,7 @@ export class MaterializationService {
          reportSourceReused(
             kindByAddress.get(address) ??
                (isRollupOrigin(entry.origin) ? "rollup" : "persist"),
-            entryStorageTier(entry),
+            "database",
          );
       }
       // A run that lost sources is partial: its manifest is missing tables a

@@ -47,7 +47,11 @@ import {
    packageRelativeText,
    withPackageRelativeErrors,
 } from "../package_relative_text";
-import { packageURLReader, readPackageURL } from "../utils";
+import {
+   packageRelativePath,
+   packageURLReader,
+   readPackageURL,
+} from "../utils";
 import {
    ANNOTATION_GATE_NEAR_MISS_CODE,
    ANNOTATION_NEAR_MISS_CODE,
@@ -82,14 +86,16 @@ import {
 } from "./materialization";
 
 import { Package } from "./package";
-import type { components } from "../api";
 import {
    carriesArtifactTag,
    isReportEligiblePath,
    notebookReaderProblem,
 } from "./report";
 import { translatorMalloyError } from "./translator_error";
-import { extractBinderOf } from "./extracts/extract_binding";
+import {
+   ExtractRerootTextChangedError,
+   extractBinderOf,
+} from "./extracts/extract_binding";
 import { formatProblem, lastRunStatementText } from "./query_text";
 import {
    refinementRefused,
@@ -522,10 +528,12 @@ async function openCompileContext(
    );
    const asCompiled = async (url: URL, text: string): Promise<string> => {
       if (!binder || url.protocol !== "file:") return text;
-      const relative = path
-         .relative(packagePath, fileURLToPath(url))
-         .replace(/\\/g, "/");
-      return binder.rerootedText(relative, text);
+      // As spelled, or through the package's realpath, which the reader
+      // also accepts; a file outside, the reader refuses.
+      const relative = packageRelativePath(packagePath, fileURLToPath(url));
+      return relative === undefined
+         ? text
+         : binder.rerootedText(relative, text);
    };
    const { fullSource, callerRegion } =
       scope === "append"
@@ -1047,6 +1055,10 @@ async function loadAppendBase(
       const baseModel = await appendBase.getModel();
       return { appendBase, baseModel };
    } catch (thrown) {
+      // The saved file is not the text its extracts were bound from: the
+      // caller can act on that (reload), so it keeps its own 424 and message,
+      // which names the file package-relative.
+      if (thrown instanceof ExtractRerootTextChangedError) throw thrown;
       const error = await explainUnresolvedTables(
          thrown,
          (name) => runtime.connections.lookupConnection(name),
@@ -1692,20 +1704,7 @@ async function compilePackageDryRun(
    })) {
       collect([problem], (problem as { model?: string }).model);
    }
-   // A stored table of a source the dry run plans whose strings compare
-   // unknown, as the served package's bind holds it: the package warning,
-   // and a fact on the source's summary row.
-   const unknownStrings = storedStringsUnknown(ctx, outcome);
-   for (const warning of unknownStrings) {
-      collect(
-         [warningAsProblem(warning, warning.code ?? UNCODED_REPORT_FINDING)],
-         warning.model,
-      );
-   }
-   const materializationSummary = withStringsUnknownFacts(
-      dryRunSummary(ctx, outcome),
-      unknownStrings,
-   );
+   const materializationSummary = dryRunSummary(ctx, outcome);
    if (source !== undefined && outcome.replacementMatchedExisting === false) {
       collect(
          [
@@ -1742,69 +1741,6 @@ function dryRunSummary(
    return ctx.pkg
       .materialization()
       .materializationSummary({ plan, persistedViews, refusedRollups });
-}
-
-type ApiPackageWarning = components["schemas"]["PackageWarning"];
-
-/**
- * The served package's `stored-strings-compare-unknown` warnings for the
- * sources the dry run's plan names (by name and model): what a build of the
- * edited package is bound against until it rebuilds those tables.
- */
-function storedStringsUnknown(
-   ctx: CompileContext,
-   outcome: Awaited<ReturnType<typeof loadPackageInWorker>>,
-): ApiPackageWarning[] {
-   const workerPlan = outcome.buildPlan;
-   if (!workerPlan?.ok) return [];
-   const planned = new Set(
-      Object.values(workerPlan.packagePlan.plan?.sources ?? {}).map(
-         (s) => `${s.modelPath ?? ""}\u0000${s.name}`,
-      ),
-   );
-   return ctx.pkg
-      .materialization()
-      .storedStringsCompareUnknownWarnings()
-      .filter((w) =>
-         planned.has(`${w.model ?? ""}\u0000${w.sourceName ?? ""}`),
-      );
-}
-
-/**
- * `summary` with a `stringsCompare` fact on the row of each stored table a
- * `stored-strings-compare-unknown` warning names: `unknown`, and why.
- */
-export function withStringsUnknownFacts(
-   summary: MaterializationSummary | undefined,
-   unknown: readonly ApiPackageWarning[],
-): MaterializationSummary | undefined {
-   if (!summary || unknown.length === 0) return summary;
-   const why = new Map(
-      unknown.map((w) => [w.sourceEntityId ?? "", w.reason ?? ""]),
-   );
-   return {
-      ...summary,
-      items: summary.items.map((item) => {
-         const reason =
-            item.sourceEntityId !== undefined
-               ? why.get(item.sourceEntityId)
-               : undefined;
-         return reason === undefined
-            ? item
-            : {
-                 ...item,
-                 facts: [
-                    ...(item.facts ?? []),
-                    {
-                       fact: "stringsCompare",
-                       value: `unknown (${reason})`,
-                       basis: "exact",
-                       method: "catalog",
-                    },
-                 ],
-              };
-      }),
-   };
 }
 
 /**

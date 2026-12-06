@@ -1,10 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// The path report (materialization v2, D1) for the `storage=` tier, over the
-// R4 harness: real builds into a DuckDB destination, real serve shapes. The
-// harness model has no package, so a table is named by its stored path rather
-// than its plan's content address (query_path.component.spec.ts covers that).
+// The path report (materialization v2, D1) for a v1 `#@ persist` table, over
+// the R4 harness: real builds into the source's own database, real served
+// copy. A table is named by its content address, never its physical path
+// (query_path.component.spec.ts takes the same report through a package).
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import { buildScenario, disposeScenarios, type R4Fixture } from "./harness";
@@ -22,7 +22,7 @@ afterAll(async () => {
    await disposeScenarios();
 });
 
-describe("the path report over storage=", () => {
+describe("the path report over a v1 #@ persist table", () => {
    let fixture: R4Fixture;
    let daily: string;
    beforeAll(async () => {
@@ -31,7 +31,7 @@ describe("the path report over storage=", () => {
             "m.malloy": `##! experimental.persistence
 source: orders is duckdb.table('orders') extend { primary_key: id }
 
-#@ persist name="daily" storage="lake"
+#@ persist name="daily"
 source: daily is orders -> {
   group_by: order_date, region
   aggregate: total is amount.sum()
@@ -46,7 +46,7 @@ source: daily is orders -> {
          ],
       });
       // Its content address, never the physical table path.
-      daily = "h0";
+      daily = fixture.tableIds.daily;
    });
 
    it("names the stored table that answered, by its content address", async () => {
@@ -54,12 +54,12 @@ source: daily is orders -> {
       const { path, servedFrom } = await fixture.runAsIs(
          "run: daily -> { group_by: region; aggregate: t is total.sum() }",
       );
-      expect(servedFrom).toBe("storage");
-      // The served copy answers a v1 `storage=` table (the v1 cutover).
+      expect(servedFrom).toBe("database");
+      // The served copy answers a v1 `#@ persist` table (the v1 cutover).
       expect(path?.servedBy).toEqual({
          kind: "materialized",
          origin: "persist",
-         tier: "storage",
+         tier: "database",
          tableId: daily,
          via: "served_copy",
          measuredOn: "table",
@@ -77,39 +77,33 @@ source: daily is orders -> {
       expect(JSON.stringify(path)).not.toContain(fixture.bindings[0].tablePath);
    });
 
-   it("skips the stored table for a query it cannot compile, with the compiler's reason", async () => {
+   it("names the stored table for a query that joins it to a warehouse source on its own connection", async () => {
       fixture.setBindings(fixture.bindings);
       const { path, servedFrom } = await fixture.runAsIs(
          "run: daily extend { join_one: o is orders on o.id = 1 } -> { group_by: o.region; aggregate: t is total.sum() }",
       );
-      expect(servedFrom).toBeNull();
-      expect(path?.servedBy).toEqual({ kind: "live" });
+      expect(servedFrom).toBe("database");
       expect(path?.considered).toEqual([
          {
             tableId: daily,
             kind: "materialized",
             origin: "persist",
             sourceName: "daily",
-            outcome: "skipped",
-            // The compiler's message stays in the logs: it names the
-            // synthesized serve-shape sources.
-            reason: "MISSING_FIELD",
+            outcome: "used",
          },
       ]);
    });
 
    it("reports a stored table past its freshness window as STALE", async () => {
-      fixture.setBindings(
-         fixture.bindings.map((b) => ({
-            ...b,
-            freshAsOf: "2020-01-01T00:00:00.000Z",
-            freshnessWindowSeconds: 60,
-            freshnessFallback: "live" as const,
-         })),
-      );
+      const restore = fixture.setFreshness("daily", {
+         dataAsOf: "2020-01-01T00:00:00.000Z",
+         freshnessWindowSeconds: 60,
+         freshnessFallback: "live",
+      });
       const { path } = await fixture.runAsIs(
          "run: daily -> { group_by: region; aggregate: t is total.sum() }",
       );
+      restore();
       expect(path?.servedBy).toEqual({ kind: "live" });
       expect(path?.considered).toEqual([
          {

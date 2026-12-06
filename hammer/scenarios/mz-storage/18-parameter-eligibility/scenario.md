@@ -13,7 +13,7 @@ SPDX-License-Identifier: MIT
 `high_value(min_amount)` is a reusable filter template — orders worth at least
 `min_amount` — that a modeler normally instantiates per query, e.g.
 `high_value(min_amount is 500) -> { ... }`. Someone wants to persist a daily
-rollup built on it with `storage=lake`.
+rollup built on it.
 
 - Persist a **concrete instantiation** (the argument is bound to a constant):
   there is one fixed relation, so it materializes the filtered rollup and serves
@@ -60,7 +60,7 @@ source: high_value(min_amount::number) is orders extend {
   where: amount >= min_amount
 }
 
-#@ persist name="f2_high_value_daily" storage=lake
+#@ persist name="f2_high_value_daily"
 source: high_value_daily is high_value -> {
   group_by: order_date
   aggregate: total is amount.sum()
@@ -82,7 +82,7 @@ source: high_value(min_amount::number) is orders extend {
   where: amount >= min_amount
 }
 
-#@ persist name="f2b_high_value_daily" storage=lake
+#@ persist name="f2b_high_value_daily"
 source: high_value_daily is high_value(min_amount is 100) -> {
   group_by: order_date
   aggregate: total is amount.sum()
@@ -102,7 +102,7 @@ cites: Argument not provided for required parameter
 
 The concrete instantiation is eligible and materializes the filtered rollup.
 
-expect binding: high_value_daily -> lake
+expect binding: high_value_daily -> orders_pg
 
 ## Query high value by day (pkg=f2b)
 
@@ -143,7 +143,7 @@ Expect:
 
 ## Query high value by day (again, pkg=f2b)
 
-Stale `100` ⇒ served from the DuckLake snapshot of the filtered rollup.
+Stale `100` ⇒ served from the stored snapshot of the filtered rollup.
 
 Expect:
 

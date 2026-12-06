@@ -40,7 +40,7 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
       flags: ["--persist-storage-mode"],
       takesValue: true,
       file: "persist.storageMode",
-      now: "a storage= source is always built into its destination and served from it",
+      now: "a storage= declaration is rewritten at load into an extract",
    },
    {
       key: "persist.collisionEnforcementEnabled",
@@ -54,6 +54,16 @@ export const RETIRED_SETTINGS: readonly RetiredSetting[] = [
       ],
       file: "persist.collisionEnforcementEnabled",
       now: "two persist sources resolving to the same table always fail the publish and the load",
+   },
+   {
+      key: "persist.addressIncludesDestination",
+      env: ["PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION"],
+      flags: [
+         "--persist-address-includes-destination",
+         "--no-persist-address-includes-destination",
+      ],
+      file: "persist.addressIncludesDestination",
+      now: "no table is built in a storage destination but an extract, whose address is its own",
    },
    {
       key: "materialize.gatedSources",

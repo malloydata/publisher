@@ -48,27 +48,25 @@ const SHAPES: {
    files: Record<string, string>;
    queries: Record<string, string>;
 }[] = [];
-for (const tier of ["storage=lake", ""]) {
-   SHAPES.push({
-      label: `an unstored extension over a ${tier ? "lake" : "database"} table`,
-      files: {
-         "activity.malloy": `#(materialize) name="activity_t" ${tier}\nsource: activity_events is duckdb.table('activity.csv')\n`,
-         "eng.malloy": `import "activity.malloy"\nsource: org_activity is activity_events extend { measure: n is count() }\n`,
-         "index.malloy": `import "eng.malloy"\nexport { org_activity }\n`,
-      },
-      queries: {
-         "org_activity by kind":
-            "run: org_activity -> { group_by: kind; aggregate: n; order_by: kind }",
-      },
-   });
-}
+SHAPES.push({
+   label: "an unstored extension over a stored table",
+   files: {
+      "activity.malloy": `#(materialize) name="activity_t"\nsource: activity_events is duckdb.table('activity.csv')\n`,
+      "eng.malloy": `import "activity.malloy"\nsource: org_activity is activity_events extend { measure: n is count() }\n`,
+      "index.malloy": `import "eng.malloy"\nexport { org_activity }\n`,
+   },
+   queries: {
+      "org_activity by kind":
+         "run: org_activity -> { group_by: kind; aggregate: n; order_by: kind }",
+   },
+});
 SHAPES.push({
    label: "gtme's shape: a stored join target, and two files over the base",
    files: {
-      "users.malloy": `#@ persist name="gtm_prospect_users" storage=lake
+      "users.malloy": `#@ persist name="gtm_prospect_users"
 source: prospect_users is duckdb.table('users.csv') -> { select: email, is_prospect_user, name }
 `,
-      "activity.malloy": `#(materialize) name="activity_t" storage=lake
+      "activity.malloy": `#(materialize) name="activity_t"
 source: activity_events is duckdb.table('activity.csv')
 `,
       "org_domains.malloy": `import 'activity.malloy'
@@ -108,7 +106,7 @@ const FILTERED: { label: string; files: Record<string, string> }[] = [
    {
       label: "a stored base with its own where:",
       files: {
-         "activity.malloy": `#(materialize) name="activity_t" storage=lake\nsource: activity_events is duckdb.table('activity.csv') extend { where: kind != 'c' }\n`,
+         "activity.malloy": `#(materialize) name="activity_t"\nsource: activity_events is duckdb.table('activity.csv') extend { where: kind != 'c' }\n`,
          "eng.malloy": `import "activity.malloy"\nsource: org_activity is activity_events extend { measure: n is count() }\n`,
          "index.malloy": `import "eng.malloy"\nexport { org_activity }\n`,
       },
@@ -116,8 +114,8 @@ const FILTERED: { label: string; files: Record<string, string> }[] = [
    {
       label: "a stored intermediate with its own where:",
       files: {
-         "activity.malloy": `#(materialize) name="activity_t" storage=lake\nsource: activity_events is duckdb.table('activity.csv')\n`,
-         "mid.malloy": `import "activity.malloy"\n#(materialize) name="mid_t" storage=lake\nsource: mid is activity_events extend { where: kind = 'a' }\n`,
+         "activity.malloy": `#(materialize) name="activity_t"\nsource: activity_events is duckdb.table('activity.csv')\n`,
+         "mid.malloy": `import "activity.malloy"\n#(materialize) name="mid_t"\nsource: mid is activity_events extend { where: kind = 'a' }\n`,
          "eng.malloy": `import "mid.malloy"\nsource: org_activity is mid extend { measure: n is count() }\n`,
          "index.malloy": `import "eng.malloy"\nexport { org_activity }\n`,
       },

@@ -7,16 +7,14 @@
  * (conformance/package_runner.ts): the plan's eligibility, the bind, the
  * router and `govern()`.
  *
- *     #@ persist storage="lake"
+ *     #@ persist
  *     source: orders is orders_raw -> { … }            // ungated
  *     #(access_filter) region in $REGIONS
  *     source: regional is orders extend {}             // gated entry point
  *
- * A `storage=` table every source stored in it was proven to hold only
- * ungated rows (no gate beneath any of them, joins and derivations included)
- * is a G3 table, as a database table is: the router serves the gated entry
- * point from it, and `govern()` grafts and proves the entry point's gate on
- * the answer exactly as on live. Pending the question-14 review.
+ * The router serves the gated entry point from the ungated source's table,
+ * and `govern()` grafts and proves the entry point's gate on the answer
+ * exactly as on live.
  *
  * The invariants, each pinned below for `#@ persist` and `#(materialize)`
  * alike:
@@ -29,13 +27,12 @@
  *   `limit:`) still equals live;
  * - a join_many fan-out under the gate, and a gate over a joined field;
  * - a computed gate column;
- * - `#(authorize)` locks, plain and inherited, as on a database table;
+ * - `#(authorize)` locks, plain and inherited;
  * - the access record's summary is live's (gates, decision, fields read, row
  *   count), its path names the served copy, and no record or path carries a
  *   gate value;
- * - removing the gate's re-proof denies, removing the re-applied gate fails
- *   the per-caller check, and an answer that also reads a `storage=` table
- *   not proven ungated answers live.
+ * - removing the gate's re-proof denies, and removing the re-applied gate
+ *   fails the per-caller check.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -58,7 +55,7 @@ type Loader = Awaited<ReturnType<typeof loadFixture>>;
 
 /**
  * Every `p_` name is declared twice: `v1_` under `#@ persist`, `mz_` under
- * `#(materialize)`, both `storage=`. Each stored source selects its own
+ * `#(materialize)`. Each stored source selects its own
  * columns, so no two share a content address. Only the stored sources are
  * ungated; every gate is on an entry point over them.
  */
@@ -121,13 +118,13 @@ given: REGIONS :: string[]
 given: ROLE :: string
 given: ON_DAY :: timestamp
 
-#(materialize) name="gmx_cust" storage="lake"
+#(materialize) name="gmx_cust"
 source: cust_sto is customers_raw -> { select: id, segment, home_region } extend {
   primary_key: id
   measure: nc is count()
 }
 
-#(materialize) name="gmx_mz_ev" storage="lake"
+#(materialize) name="gmx_mz_ev"
 source: mz_ev is orders_raw -> {
   select: id, region, created_at
 } extend {
@@ -141,7 +138,7 @@ source: mz_ev_day is mz_ev extend {}
 #(access_filter) order_day = $ON_DAY
 source: mz_ev_day_la is mz_ev extend { timezone: 'America/Los_Angeles' }
 
-#(materialize) name="gmx_mz_stage" storage="lake"
+#(materialize) name="gmx_mz_stage"
 source: mz_stage is orders_raw -> {
   select: id, region, stage_day is created_at.day
 } extend {
@@ -157,10 +154,10 @@ source: mz_stage_day is mz_stage extend {}
 #(access_filter) region in $REGIONS
 source: gated_src is orders_raw extend {}
 
-#(materialize) name="gmx_mz_derived" storage="lake"
+#(materialize) name="gmx_mz_derived"
 source: mz_derived is gated_src -> { select: id, region, status }
-${storedPair("v1", (t) => `#@ persist name="${t}" storage="lake"`)}
-${storedPair("mz", (t) => `#(materialize) name="${t}" storage="lake"`)}
+${storedPair("v1", (t) => `#@ persist name="${t}"`)}
+${storedPair("mz", (t) => `#(materialize) name="${t}"`)}
 `;
 
 interface Case {
@@ -437,7 +434,7 @@ function expectAsLive(
          kase.name,
          "served_copy",
       ]);
-      expect(served.answer.servedFrom).toBe("storage");
+      expect(served.answer.servedFrom).toBe("database");
    }
    expect(rowDifference(live.answer.rows, served.answer.rows)).toBeUndefined();
    if (kase.regionColumn) {
@@ -473,7 +470,7 @@ const FILES = {
 /** Every value a region column holds, to look for in a record or a path. */
 const REGION_VALUES = ["north", "south", "east", "west"];
 
-describe("g-mixed: a gated entry point over an ungated storage= source", () => {
+describe("g-mixed: a gated entry point over an ungated stored source", () => {
    let restore: () => void = () => {};
    let loader: Loader;
    let fixture: LoadedFixture;
@@ -509,7 +506,7 @@ describe("g-mixed: a gated entry point over an ungated storage= source", () => {
 
    it("builds every ungated stored source, and serves each from its table", () => {
       expect(fixture.buildErrors).toEqual({});
-      const stored = fixture.built.filter((b) => b.tier === "storage");
+      const stored = fixture.built.filter((b) => b.tier === "database");
       expect(
          [
             "cust_sto",
@@ -546,20 +543,6 @@ describe("g-mixed: a gated entry point over an ungated storage= source", () => {
             /^v1_(by_home|regional|locked|inh_lock)/.test(v),
          ),
       ).toEqual([]);
-      const plan = fixture.pkg.getBuildPlan()?.sources ?? {};
-      const ungated = (
-         fixture.pkg.materialization() as unknown as {
-            plan: { sourceEligibility?: { ungated?: string[] } };
-         }
-      ).plan.sourceEligibility?.ungated;
-      const names = (ungated ?? []).map((id) => plan[id]?.name).sort();
-      expect(names).toContain("mz_orders");
-      expect(names).not.toContain("mz_derived");
-      // `v1_orders` is ungated itself, and its gated extensions only inherit
-      // its `#@ persist`, so they hold no table: its table holds only
-      // ungated rows, and is marked so (below).
-      expect(names).toContain("v1_orders");
-      expect(names).not.toContain("v1_regional");
    });
 
    it("a caller whose regions hold no rows gets an empty answer, never a denial", async () => {
@@ -575,44 +558,6 @@ describe("g-mixed: a gated entry point over an ungated storage= source", () => {
       }
    });
 
-   it("marks each table that holds only ungated rows, and only those", () => {
-      const bindings = (
-         fixture.pkg.materialization() as unknown as {
-            binding: {
-               storageBindings: readonly {
-                  sourceName: string;
-                  holdsOnlyUngatedRows?: boolean;
-                  ownGateKept?: boolean;
-               }[];
-            };
-         }
-      ).binding.storageBindings;
-      const flags = (name: string) => {
-         const b = bindings.find((x) => x.sourceName === name);
-         return `${name}:${b?.holdsOnlyUngatedRows === true ? "ungated" : ""}${b?.ownGateKept === true ? "kept" : ""}`;
-      };
-      expect(
-         [
-            "cust_sto",
-            "mz_orders",
-            "mz_cust",
-            "v1_cust",
-            // A v1 extension that only inherits `#@ persist` holds no table,
-            // so `v1_orders`' table holds only its own, ungated rows; each
-            // gated extension is served through it with its gate grafted.
-            "v1_orders",
-         ].map(flags),
-      ).toEqual([
-         "cust_sto:ungated",
-         "mz_orders:ungated",
-         "mz_cust:ungated",
-         "v1_cust:ungated",
-         "v1_orders:ungated",
-      ]);
-      // …and the extension has no binding of its own.
-      expect(bindings.some((b) => b.sourceName === "v1_regional")).toBe(false);
-   });
-
    for (const kase of CASES) {
       it(`${kase.name}: every caller, interleaved, gets live's rows or live's denial, and live's access record`, async () => {
          const answered: Record<string, Row[]> = {};
@@ -625,7 +570,7 @@ describe("g-mixed: a gated entry point over an ungated storage= source", () => {
             // …its path names the served copy when it answered…
             if (!("error" in served.outcome) && !kase.live) {
                expect(served.audit.path?.servedBy.via).toBe("served_copy");
-               expect(served.audit.servedFrom).toBe("storage");
+               expect(served.audit.servedFrom).toBe("database");
             }
             // …and neither the record nor the path carries a gate value.
             const text = JSON.stringify({
@@ -684,16 +629,6 @@ describe("g-mixed: a gated entry point over an ungated storage= source", () => {
       const guarded = CASES.filter((c) =>
          c.name.endsWith("the gated entry point"),
       );
-      /**
-       * The g-mixed answers alone: a `#(materialize)` entry point over its
-       * ungated base's table, and the v1 one joining an ungated v1 table
-       * (the v1 base itself shares its table with its gated extensions).
-       */
-      const ungatedOnly = CASES.filter(
-         (c) =>
-            c.malloy.startsWith("run: mz_regional -> { group_by") ||
-            c.malloy.startsWith("run: v1_by_home"),
-      );
 
       it("with the gate's re-proof finding no gate, the served answer is denied, never answered", async () => {
          await patched(
@@ -737,47 +672,6 @@ describe("g-mixed: a gated entry point over an ungated storage= source", () => {
                }
             },
          );
-      });
-
-      it("an answer reading a storage= table not proven to hold only ungated rows answers live", async () => {
-         type Served = {
-            gateTablesRead?: { sourceName?: string }[];
-         };
-         const copy = (
-            fixture.pkg.getModel("m.malloy") as unknown as {
-               servedCopy: {
-                  loadQuery: (...args: unknown[]) => Promise<Served>;
-               };
-            }
-         ).servedCopy;
-         const loadQuery = copy.loadQuery;
-         // As if the plan could not prove the table ungated (a gate on a
-         // source sharing its address, or a walk that failed).
-         copy.loadQuery = async (...args) => {
-            const answer = await loadQuery.apply(copy, args);
-            return {
-               ...answer,
-               gateTablesRead: (answer.gateTablesRead ?? []).map((t) => ({
-                  ...t,
-                  holdsOnlyUngatedRows: false,
-               })),
-            };
-         };
-         try {
-            expect(ungatedOnly.length).toBeGreaterThan(2);
-            for (const kase of ungatedOnly) {
-               const served = await fixture.run("m.malloy", kase.malloy, NORTH);
-               if ("error" in served) throw new Error(served.error);
-               expect(served.answer.via ?? served.answer.servedBy).toBe("live");
-               const l = live.get(key(kase.malloy, NORTH))!;
-               if ("error" in l.outcome) throw new Error(l.outcome.error);
-               expect(
-                  rowDifference(l.outcome.answer.rows, served.answer.rows),
-               ).toBeUndefined();
-            }
-         } finally {
-            copy.loadQuery = loadQuery;
-         }
       });
    });
 });

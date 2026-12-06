@@ -13,7 +13,7 @@ SPDX-License-Identifier: MIT
 A materialized source must serve back exactly what it captured — across column
 types and NULLs, not just aggregated numbers. This projects a row set with an
 integer, a date, a decimal, a boolean, and text (plus an all-NULL row) from
-Postgres into DuckLake, then serves it and compares every cell. A stale-proof
+Postgres in its warehouse, then serves it and compares every cell. A stale-proof
 (append a row, re-query, still see the original count) confirms the values came
 from the materialized snapshot, not a live recompute.
 
@@ -38,7 +38,7 @@ from the materialized snapshot, not a live recompute.
 
 source: raw is orders_pg.table('public.dt_rows')
 
-#@ persist name="dt_all" storage=lake
+#@ persist name="dt_all"
 source: all_rows is raw -> {
   select: id, d, amt, flag, label
   order_by: id
@@ -47,7 +47,7 @@ source: all_rows is raw -> {
 
 ## Publish
 
-expect binding: all_rows -> lake
+expect binding: all_rows -> orders_pg
 
 ## Query all rows
 
@@ -75,7 +75,7 @@ Append a fourth row. If served live, the re-query would return 4 rows.
 
 ## Query all rows (again)
 
-Still exactly the original three rows ⇒ served from the DuckLake snapshot, with
+Still exactly the original three rows ⇒ served from the stored snapshot, with
 types and NULLs intact.
 
 Expect:

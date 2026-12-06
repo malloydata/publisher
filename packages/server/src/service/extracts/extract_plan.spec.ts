@@ -151,7 +151,7 @@ describe("a package's extracts in its build plan", () => {
          // Refused, it is still never live: its readers fail EXTRACT_REFUSED.
          neverLive: true,
          reason: "extract_finding",
-         tier: "storage",
+         tier: "extract",
          origin: "query",
          extractFinding: {
             code: "extract-type-unmapped",
@@ -164,6 +164,29 @@ describe("a package's extracts in its build plan", () => {
             fix: [],
          },
       });
+   });
+
+   it("marks every extract entry neverLive: planned and refused, hand-written and generated from storage=", () => {
+      const generatedFrom = {
+         modelPath: "a.malloy",
+         annotation: "persist" as const,
+         queryName: "x",
+      };
+      const refusal = { code: "extract-type-unmapped", message: "m" };
+      const plan = withExtractPlan(EMPTY, [
+         planned("written"),
+         planned("generated", { generatedFrom }),
+         planned("written_refused", { refusal }),
+         planned("generated_refused", { generatedFrom, refusal }),
+      ]);
+      expect(
+         [
+            plan.sources["written_extract@a.malloy"],
+            plan.sources["generated_extract@a.malloy"],
+            plan.refusedSources?.["written_refused_extract@a.malloy"],
+            plan.refusedSources?.["generated_refused_extract@a.malloy"],
+         ].map((entry) => entry?.neverLive),
+      ).toEqual([true, true, true, true]);
    });
 
    it("places each extract in its origin's graph, after the extracts it reads", () => {

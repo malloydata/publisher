@@ -112,8 +112,7 @@
     "sources": {
       "deals@<hammer>/frp/frp.malloy": {
         "annotationFields": {
-          "name": "frp_deals",
-          "storage": "lake"
+          "name": "frp_deals_t"
         },
         "columns": [
           {
@@ -154,8 +153,7 @@
       },
       "w@<hammer>/frp/frp.malloy": {
         "annotationFields": {
-          "name": "frp_w",
-          "storage": "lake"
+          "name": "frp_w"
         },
         "columns": [
           {
@@ -184,8 +182,7 @@
       },
       "x@<hammer>/frp/frp.malloy": {
         "annotationFields": {
-          "name": "frp_x",
-          "storage": "lake"
+          "name": "frp_x"
         },
         "columns": [
           {
@@ -214,8 +211,7 @@
       },
       "y@<hammer>/frp/frp.malloy": {
         "annotationFields": {
-          "name": "frp_y",
-          "storage": "lake"
+          "name": "frp_y"
         },
         "columns": [
           {
@@ -244,8 +240,7 @@
       },
       "z@<hammer>/frp/frp.malloy": {
         "annotationFields": {
-          "name": "frp_z",
-          "storage": "lake"
+          "name": "frp_z"
         },
         "columns": [
           {

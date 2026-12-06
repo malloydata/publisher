@@ -947,7 +947,7 @@ describe("the extracts contract", () => {
             "persist",
          ]);
          expect(keys(gen ?? {})).toEqual(
-            sorted(["modelPath", "annotation", ...TARGET_FORM, "joinName"]),
+            sorted(["modelPath", "annotation", ...TARGET_FORM]),
          );
          expect(schemas.ExtractPlan.required ?? []).not.toContain(
             "generatedFrom",
@@ -966,7 +966,7 @@ describe("the extracts contract", () => {
          '`<file>:<line>: [storage-rewritten] <source>\'s storage="<dest>" is retired: it is read only from its extract into <managed>.<target>, never live.`',
          "A declaration the rewrite cannot convert **fails the whole package's load**",
          "A hand-written `#(extract)`'s refusals still refuse that extract alone",
-         "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding, and the next build fails without changing what serves. With no bound generation it fails the load. Findings from the text alone always fail the load.",
+         "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding, and the next build fails without changing what serves. With no bound generation it fails the load, except an origin that cannot be reached (`extract-origin-unreachable`), which never fails the load: that extract is refused alone and its readers answer 409. Findings from the text alone always fail the load.",
          "A rollup (`#(rollup)`, `#@ preaggregate`) over a rewritten base is refused alone (`extract-reader-stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
          "drops `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse",
          "each rewritten declaration answers 409 `EXTRACT_NOT_BUILT` until its first generation binds. There is no pre-build.",
@@ -1095,16 +1095,15 @@ describe("the extracts contract", () => {
       for (const phrase of [
          "One exception, for a hand-written extract and a generated one alike: only a finding from the origin's state",
          "With no generation bound it refuses the extract, and every other finding refuses the extract whatever is bound.",
-         "A hand-written extract names every part itself; only the rewrite fills a missing part from the connection, with a warning",
+         "A hand-written extract names every part itself. A rewritten `storage=` declaration fills only a BigQuery table's missing project",
          "fails 400 `EXTRACT_TIMEZONE_REFUSED`, its message and `extract.field` naming the field",
-         "A `storage=` build of a source on a connection the package extracts into is refused (`storage_source_unsupported`), whatever table it reads there, a declared target or any other",
          // The conservative reading: no stored truncation is carried to read time.
          "None is carried to read time, so every such read is refused, even where the timestamp itself is stored beside it; a stored timestamp read as itself is not.",
          "a truncation or an extraction of a timestamp (`d is ts.day`, `hour(ts)`, aggregated or not, a date's excepted)",
          "(`<table> AS a AT (VERSION => <snapshot>)`), or the read is wrapped in a subquery, since `<table> AT (…) AS a` does not parse",
          "its statement-scope check accepting an incremental generation's read",
          "the built table's column types (the manifest entry's `columns`) carry its scale, which phase 3 writes",
-         "a nested result extracted as a LIST of STRUCT where its nest maps to one, and refused otherwise; and `inline=` replaced by co-extracting the joined source and keeping the join. Neither changes the wire",
+         "and `inline=`, a nested result and a managed-database origin each refused (`extract-invalid`), with no co-extraction and no nested conversion",
          "There is no pre-build.",
       ]) {
          expect(d).toContain(phrase);
@@ -1135,14 +1134,14 @@ describe("the extracts contract", () => {
       const row = (begin: string) =>
          flat(docs.split("\n").find((l) => l.startsWith(begin)));
       for (const phrase of [
-         'an access gate, or a given-reading `where:` kept on the re-root, that reads a column given an inferred `compare="exact"`',
+         'a column given an inferred `compare="exact"` (a deny-list term fails open over it) that an access gate or a `where:` reads',
          "reads an inferred-exact column (settled 8 and 24)",
          "`<q>` is the target, rendered `q` for a named query, `s.v` for a view, and `s` for a query-shaped source",
          "It is not a `refusedSources` entry, so a host's empty-`fix` rejection cannot fire on it.",
          "evaluated against the manifest bound at (re)load",
          "the target's form (`queryName`, or `sourceName` and `viewName`, or `sourceName`) on `location` and on each edit in place of `query`",
-         "**the deletion (release step 9).** The `storage=` spec cleanup: `BuildInstruction.destination` described as the `storage=` axis",
-         "the `delete-storage-destination-table` route",
+         "**the deletion (release step 9).** Done: no table but an extract's is built or served in a storage destination.",
+         "the `delete-storage-destination-table` route is removed",
          "| `extract.base.generation` | exactly on an incremental generation |",
          "Generations are write-once: a build is refused when generation N is already recorded, as a table or a snapshot",
       ]) {
@@ -1215,7 +1214,7 @@ describe("the extracts contract", () => {
 
    it("the origin streams' additions", () => {
       const origin =
-         "`extract-origin-unreachable`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`";
+         "`extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`";
       for (const schemas of [v0, v1]) {
          expect(schemas.ExtractFindingCode.enum).toContain(
             "extract-collation-unsupported",
@@ -1446,7 +1445,7 @@ describe("the extracts contract", () => {
       );
       // Snowflake integers, and the collation example by axis.
       expect(d).toContain(
-         "`NUMBER(p,0)` maps to `BIGINT` when `p` is at most 18 and to `HUGEINT` when it is at most 38, so its Malloy type stays `bigint`.",
+         "`NUMBER(p,0)` maps to `BIGINT` for every `p` up to 38, so its Malloy type stays `bigint` and a query on the copy answers exactly, as live does. A build that meets a value outside the signed 64-bit range fails with `extract-precision-lost`",
       );
       const collation = flat(
          docs
@@ -1494,7 +1493,7 @@ describe("the extracts contract", () => {
          "Postgres collations read without a temp view (the spike's `CREATE TEMP VIEW`)",
          "URL files through the proxy only by a per-connection URL allowlist (scheme, host and path prefix), link-local, loopback and private addresses refused after DNS resolution and on every redirect",
          'a generic error ("could not read <url>") that never echoes the remote\'s response text',
-         "verifying that Malloy's DuckDB dialect reads `HUGEINT` as `bigint`, not a float `number`",
+         "`NUMBER(p,0)` with `p` from 19 to 38 copied as `BIGINT`, a value outside the signed 64-bit range failing its build with `extract-precision-lost`",
       ]) {
          expect(d).toContain(phrase);
       }
@@ -2160,7 +2159,7 @@ describe("the extracts contract", () => {
       for (const phrase of [
          "a file read by URL (a `file://` URL stays refused as an absolute path) as a warehouse table is by its name: a URL that `new URL()` cannot parse, or one with a query string or a fragment, is refused (`extract-origin-unsupported`)",
          "an `http` or `https` URL's identity is `new URL(url)` with its username and password cleared, serialized by `toString()`",
-         "a URL of any other scheme is refused when it carries userinfo (in `abfss://container@account` the userinfo is the container, so it is neither kept nor cleared), or when the text after `scheme://` contains `%` or has a `/`-segment equal to `.` or `..`, never rewritten into another key, and otherwise its identity is `new URL(url).toString()`, which lower-cases the scheme and percent-encodes",
+         "a URL of any scheme is refused when its text contains whitespace or a control character (`new URL()` drops them, so two keys could collide), or when the text after `scheme://` and any userinfo contains `%` or has a `/`-segment equal to `.` or `..`, never rewritten into another key; a URL of any other scheme is also refused when it carries userinfo (in `abfss://container@account` the userinfo is the container, so it is neither kept nor cleared), and otherwise its identity is `new URL(url).toString()`, which lower-cases the scheme and percent-encodes",
          "`<q> reads <url> on <conn> by a URL with userinfo: an extract reads a URL of this scheme without one, and <conn> carries the credentials`",
          "`<q> reads <url> on <conn> by a URL with a dot segment or a percent-escape: name the object by its key as written`",
       ]) {
@@ -2298,7 +2297,7 @@ describe("the extracts contract", () => {
          );
       }
       expect(d).toContain(
-         "never rewritten into another key, and otherwise its identity is `new URL(url).toString()`, which lower-cases the scheme and percent-encodes",
+         "never rewritten into another key; a URL of any other scheme is also refused when it carries userinfo",
       );
       // The bytewise string rule on the wire, in both specs.
       for (const schemas of [v0, v1]) {
@@ -2325,6 +2324,12 @@ describe("the extracts contract", () => {
       const precision = row("| `extract-precision-lost`");
       expect(precision).toContain(
          "on a Postgres `numeric` column, `<path> holds NaN on <conn>, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN`, since the copy's DECIMAL cannot hold it.",
+      );
+      expect(precision).toContain(
+         "a SQL Server `decimal(p,0)` or a Snowflake `NUMBER(p,0)` past 18 digits (each stored as a `BIGINT`), `<path> holds <value> on <conn>, a <origin type> past the signed 64-bit range; the extract stores it as a BIGINT`",
+      );
+      expect(precision).toContain(
+         "on a Snowflake `TIMESTAMP_TZ`, `<path> holds <value> on <conn>, a <origin type> whose instant falls outside years 1 to 9999; the extract stores timestamps in years 1 to 9999`",
       );
       expect(precision).toContain("none (`fix: []`) for NaN");
       expect(d).toContain(

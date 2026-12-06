@@ -21,11 +21,12 @@ const finding = (code: ExtractFindingCode): ExtractFinding => ({
 });
 
 describe("originStateVerdict (settled 29)", () => {
-   it("names exactly the contract's five load-time origin-state codes", () => {
+   it("names exactly the contract's six load-time origin-state codes", () => {
       expect([...ORIGIN_STATE_CODES].sort()).toEqual([
          "extract-collation-unacknowledged",
          "extract-collation-unsupported",
          "extract-numeric-unconstrained",
+         "extract-origin-incompatible",
          "extract-origin-unreachable",
          "extract-type-unmapped",
       ]);

@@ -25,7 +25,8 @@
 import { DUCKDB } from "../../dialects/duckdb";
 import { MOTHERDUCK } from "../../dialects/motherduck";
 import { sqlLiteral } from "../../introspection_sql";
-import { fromSubselect } from "../subselect";
+import { fromSubselect, plainSubselect, type SqlSubselect } from "../subselect";
+import { SQLSERVER } from "../../dialects/sqlserver";
 import { deltaPredicate, type DeltaBound } from "../domain/extract_watermark";
 import { quoteIdentifier, quotePathParts, quoteTablePath } from "../../quoting";
 import {
@@ -144,8 +145,8 @@ function doubledQuoteString(value: string): string {
    return `'${value.replace(/'/g, "''")}'`;
 }
 
-/** A column of a result row, whatever case the driver reports it in. */
-function field(row: Record<string, unknown>, key: string): unknown {
+/** A column of a result row, whatever case the driver reports it in; `key` is lower-case. */
+export function field(row: Record<string, unknown>, key: string): unknown {
    if (key in row) return row[key];
    const k = Object.keys(row).find((x) => x.toLowerCase() === key);
    return k === undefined ? undefined : row[k];
@@ -768,21 +769,31 @@ export function targetColumnsProbeSql(
    if (knownDialect === "duckdb") {
       // `duckdb_columns()`: an attached DuckLake catalog has no
       // `information_schema`, and `DESCRIBE` throws on an absent table where this
-      // function's contract needs an empty answer.
-      const table = segments[segments.length - 1];
-      // A two-segment path is in the catalog's default schema. Named explicitly
-      // because two schemas can hold the same table name, and probing the wrong
-      // one would describe a table this build never wrote.
-      const schema =
-         segments.length >= 3 ? segments[segments.length - 2] : "main";
-      // The catalog is the FIRST segment (the path is `<destination>.<name>`);
-      // counting from the end would misread a longer name's container.
-      const database = segments[0];
+      // function's contract needs an empty answer. The path resolves as DuckDB
+      // resolves the name the build created: a bare name in the session's
+      // catalog and schema; `a.b` a schema of the session's catalog, else a
+      // catalog's default schema; `a.b.c` a catalog, schema and table.
+      const lit = (v: string) => `'${escapeSqlString(v, dialect)}'`;
+      const table = lit(segments[segments.length - 1]);
+      const where =
+         segments.length >= 3
+            ? `database_name = ${lit(segments[segments.length - 3])}
+                AND schema_name = ${lit(segments[segments.length - 2])}`
+            : segments.length === 2
+              ? `((database_name = current_database()
+                  AND schema_name = ${lit(segments[0])})
+                OR (database_name = ${lit(segments[0])}
+                  AND schema_name = 'main'
+                  AND NOT EXISTS (SELECT 1 FROM duckdb_tables()
+                    WHERE database_name = current_database()
+                      AND schema_name = ${lit(segments[0])}
+                      AND table_name = ${table})))`
+              : `database_name = current_database()
+                AND schema_name = current_schema()`;
       return `SELECT column_name AS ${alias}, data_type AS ${typeAlias}
               FROM duckdb_columns()
-              WHERE database_name = '${escapeSqlString(database, dialect)}'
-                AND schema_name = '${escapeSqlString(schema, dialect)}'
-                AND table_name = '${escapeSqlString(table, dialect)}'
+              WHERE ${where}
+                AND table_name = ${table}
               ORDER BY column_index`;
    } else if (knownDialect === "postgres" || knownDialect === "snowflake") {
       const table = segments[segments.length - 1];
@@ -2426,7 +2437,9 @@ export function watermarkLiteralSql(
    switch (type) {
       case "date":
          if (!MARK_DATE.test(text)) throw new Error(`not a date mark: ${text}`);
-         return `DATE '${text}'`;
+         return dialect === SQLSERVER.type
+            ? `CAST('${text}' AS date)`
+            : `DATE '${text}'`;
       case "timestamp":
       case "timestamptz":
          if (!MARK_TIMESTAMP.test(text)) {
@@ -2525,20 +2538,23 @@ export function bytewiseWatermarkSql(
 }
 
 /**
- * The rows of `selectSQL` (in its dialect) an extract's delta reads: those
+ * The rows of `selectSQL` (in `dialect`) an extract's delta reads: those
  * at or past `literal` on `column`, and every one whose watermark no mark
  * bounds (domain/extract_watermark.ts, `deltaPredicate`). With no mark
- * (every stored watermark NULL), every row. Wrapped by `fromSubselect`, so
- * a trailing `--` comment or `;` in the extract's SQL cannot break it.
+ * (every stored watermark NULL), every row. Nested by the dialect's
+ * `subselect` (subselect.ts), so a trailing `--` comment or `;` in the
+ * extract's SQL cannot break it, and a dialect that hoists a WITH can.
  */
 export function extractDeltaSql(
    selectSQL: string,
    quotedColumn: string,
    literal: string | undefined,
    bound: DeltaBound = {},
+   subselect: SqlSubselect = plainSubselect,
 ): string {
    if (literal === undefined) return selectSQL;
-   return `SELECT * ${fromSubselect(selectSQL, "__d")} WHERE ${deltaPredicate(quotedColumn, literal, bound)}`;
+   const nested = subselect(selectSQL, "__d");
+   return `${nested.with}SELECT * ${nested.from} WHERE ${deltaPredicate(quotedColumn, literal, bound)}`;
 }
 
 /** {@link watermarkLiteralSql}'s timestamp: a UTC instant when `zoned`. */
@@ -2565,8 +2581,11 @@ function timestampLiteral(
       case "trino":
       case "presto":
       case "mysql":
-      case "sqlserver":
          return zoned ? `TIMESTAMPTZ '${text}+00'` : `TIMESTAMP '${text}'`;
+      case "sqlserver":
+         return zoned
+            ? `CAST('${text}+00:00' AS datetimeoffset(7))`
+            : `CAST('${text}' AS datetime2(7))`;
       default:
          unregistered(knownDialect);
          return zoned ? `TIMESTAMPTZ '${text}+00'` : `TIMESTAMP '${text}'`;

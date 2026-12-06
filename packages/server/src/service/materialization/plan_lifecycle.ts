@@ -31,7 +31,6 @@ import type {
    PersistedViewName,
    RefusalNotices,
    RefusedRollup,
-   SourceEligibility,
 } from "./domain/package_plan";
 import { computeLoadPlan } from "./plan/build_plan_compile";
 import { withheldKeysOf } from "./plan/addressing";
@@ -92,9 +91,10 @@ interface PlanRecord {
    refusalNotices: RefusalNotices;
    compilerKeys: Record<string, string>;
    annotationFindings: PackageAnnotationFinding[];
-   /** Undefined: NOT KNOWN, refused like "nothing is eligible". */
-   sourceEligibility: SourceEligibility | undefined;
-   /** The database analogue, keyed by sourceEntityId. Same rule. */
+   /**
+    * Keyed by sourceEntityId. Undefined: NOT KNOWN, refused like "nothing is
+    * eligible".
+    */
    databaseSourceEligibility: DatabaseSourceEligibility | undefined;
    incrementalPolicySources: IncrementalPolicySource[];
    incrementalDeclarations: Record<string, IncrementalDeclaration>;
@@ -116,8 +116,6 @@ interface PlanRecord {
     * withdraw).
     */
    withdrawnUnread: ReadonlySet<string>;
-   /** See PackagePlan.stringCapabilityReads. */
-   stringCapabilityReads: Readonly<Record<string, string>>;
    /** See PackagePlan.missingContainers. */
    missingContainers: Readonly<Record<string, TargetContainer>>;
    /** See PackagePlan.connectionDigests: the connections the plan resolved. */
@@ -134,7 +132,7 @@ interface PlanRecord {
    withheldKeys: ReadonlySet<string>;
 }
 
-/** A record holding nothing: no plan, both eligibilities unknown. */
+/** A record holding nothing: no plan, eligibility unknown. */
 const EMPTY_RECORD: PlanRecord = {
    plan: null,
    materializePlans: {},
@@ -143,7 +141,6 @@ const EMPTY_RECORD: PlanRecord = {
    refusalNotices: {},
    compilerKeys: {},
    annotationFindings: [],
-   sourceEligibility: undefined,
    databaseSourceEligibility: undefined,
    incrementalPolicySources: [],
    incrementalDeclarations: {},
@@ -153,7 +150,6 @@ const EMPTY_RECORD: PlanRecord = {
    upstreamSchemas: {},
    withdrawn: new Set(),
    withdrawnUnread: new Set(),
-   stringCapabilityReads: {},
    missingContainers: {},
    connectionDigests: {},
    rollupBases: {},
@@ -164,7 +160,7 @@ const EMPTY_RECORD: PlanRecord = {
  * The lifecycle's plan, replaced as one value on every transition.
  *
  * The rule for what a failure keeps:
- *  - A failed load keeps nothing: no plan, both eligibilities unknown, which
+ *  - A failed load keeps nothing: no plan, its eligibility unknown, which
  *    refuses every stored read until a plan is derived.
  *  - A failed re-derivation keeps the last good record, whole, as `serving`,
  *    its database eligibility less every address a source on an edited
@@ -274,15 +270,11 @@ export class PlanLifecycle {
       return this.serving().annotationFindings;
    }
    /**
-    * Which sources may be served from a materialized table, decided at compile
-    * where the compiled sources exist. `undefined` means NOT KNOWN (the plan
-    * compute failed) and is refused like "nothing is eligible": an unknown
-    * answer must not read as consent.
+    * Which sources may be served from a database table, decided at compile
+    * where the compiled sources exist, keyed by sourceEntityId. `undefined`
+    * means NOT KNOWN (the plan compute failed) and is refused like "nothing
+    * is eligible": an unknown answer must not read as consent.
     */
-   get sourceEligibility(): SourceEligibility | undefined {
-      return this.serving().sourceEligibility;
-   }
-   /** The database analogue, keyed by sourceEntityId. Same "undefined refuses" rule. */
    get databaseSourceEligibility(): DatabaseSourceEligibility | undefined {
       return this.serving().databaseSourceEligibility;
    }
@@ -307,14 +299,6 @@ export class PlanLifecycle {
     */
    get upstreamSchemas(): UpstreamSchemaReadings {
       return this.serving().upstreamSchemas;
-   }
-   /**
-    * What the plan in force judged each unbound upstream's compared strings
-    * by (PackagePlan.stringCapabilityReads), the same object until the plan
-    * is derived again.
-    */
-   get stringCapabilityReads(): Readonly<Record<string, string>> {
-      return this.serving().stringCapabilityReads;
    }
    /**
     * The containers the plan in force refused sources for, by sourceID
@@ -344,9 +328,6 @@ export class PlanLifecycle {
    }
    set annotationFindings(annotationFindings: PackageAnnotationFinding[]) {
       this.patch({ annotationFindings });
-   }
-   set sourceEligibility(sourceEligibility: SourceEligibility | undefined) {
-      this.patch({ sourceEligibility });
    }
    set databaseSourceEligibility(
       databaseSourceEligibility: DatabaseSourceEligibility | undefined,
@@ -455,8 +436,8 @@ export class PlanLifecycle {
     * reflects the canonical build. The worker normally supplies it; deriving
     * it here recompiles every model on this thread, so that happens only when
     * the worker left it at its soft deadline. Best-effort: a failure is logged
-    * and the package serves without a plan, both eligibilities unknown, which
-    * refuses every storage AND database serve binding until a load succeeds.
+    * and the package serves without a plan, its eligibility unknown, which
+    * refuses every serve binding until a load succeeds.
     *
     * Returns how long it took, or undefined when it failed.
     */
@@ -537,7 +518,6 @@ export class PlanLifecycle {
          refusalNotices: outcome.refusalNotices,
          compilerKeys: outcome.compilerKeys,
          annotationFindings: outcome.annotationFindings,
-         sourceEligibility: outcome.sourceEligibility,
          databaseSourceEligibility: outcome.databaseSourceEligibility,
          // A persisted view's plan entry is its generated build source; its
          // findings name the author's view and the source it is declared on.
@@ -554,7 +534,6 @@ export class PlanLifecycle {
          upstreamSchemas: outcome.upstreamSchemas ?? {},
          withdrawn: new Set(this.heldWithdrawn),
          withdrawnUnread: new Set(this.heldWithdrawnUnread),
-         stringCapabilityReads: outcome.stringCapabilityReads ?? {},
          missingContainers: outcome.missingContainers ?? {},
          connectionDigests: outcome.connectionDigests,
          rollupBases: rollupBasesOf(outcome.tables),

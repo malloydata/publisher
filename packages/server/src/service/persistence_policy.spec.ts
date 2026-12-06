@@ -330,10 +330,8 @@ source: p is base -> { where: tenant = $tenant; aggregate: c is count() }
 
    // ── refused persist sources reach the author ──────────────────────────
 
-   // A given in the persisted query, with no `storage=`: refused by the
-   // database gate, which is the gate a plain `#@ persist` is evaluated
-   // against. Chosen because it needs no storage destination to resolve, so the
-   // refusal is the only thing under test.
+   // A given in the persisted query: refused by the database gate, which is
+   // the gate a plain `#@ persist` is evaluated against.
    const GIVEN_IN_QUERY_MODEL = `##! experimental.persistence
 ##! experimental.givens
 
@@ -368,7 +366,7 @@ source: p is base -> { where: tenant = $tenant; aggregate: c is count() }
       async () => {
          const pkg = await loadPackage(GIVEN_IN_QUERY_MODEL);
          const plan = pkg.getBuildPlan();
-         // A storage/database refusal means ABSENCE from `sources` — so the plan
+         // A refusal means ABSENCE from `sources` — so the plan
          // itself carries no trace of the annotation, and the warning is the only
          // thing standing between the author and a silent no-op.
          expect(
@@ -409,16 +407,6 @@ source: p is base -> { where: tenant = $tenant; aggregate: c is count() }
    const COLLIDING_MODEL = `##! experimental.persistence
 
 #@ persist name="dup"
-source: a is duckdb.sql("SELECT 1 as x")
-
-#@ persist name="dup"
-source: b is duckdb.sql("SELECT 2 as y")
-`;
-
-   // Same name= but DIFFERENT destinations — no collision (different tables).
-   const SAME_NAME_DIFF_DEST_MODEL = `##! experimental.persistence
-
-#@ persist name="dup" storage=lake
 source: a is duckdb.sql("SELECT 1 as x")
 
 #@ persist name="dup"
@@ -520,23 +508,6 @@ source: b is duckdb.sql("SELECT 2 as y")
          expect(pkg.materialization().persistenceCollisionWarnings()).toEqual(
             [],
          );
-      },
-      { timeout: 30000 },
-   );
-
-   it(
-      "does not warn when the same name= targets different destinations",
-      async () => {
-         const pkg = await loadPackage(SAME_NAME_DIFF_DEST_MODEL);
-         expect(pkg.materialization().persistenceCollisionWarnings()).toEqual(
-            [],
-         );
-         const warnings = pkg.getPackageMetadata().warnings ?? [];
-         expect(
-            warnings.some((w) =>
-               w.message?.includes("resolve to the same materialized table"),
-            ),
-         ).toBe(false);
       },
       { timeout: 30000 },
    );

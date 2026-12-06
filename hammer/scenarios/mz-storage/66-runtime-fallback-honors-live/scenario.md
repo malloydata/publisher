@@ -12,7 +12,7 @@ SPDX-License-Identifier: MIT
 
 The freshness contract's `fallback` is honoured when a query pins the tables it
 may read. It was not honoured at RUN time: once a query routed
-to storage, a missing or unreadable table surfaced as an error even for a binding
+to a stored table, a missing or unreadable table surfaced as an error even for a binding
 that had explicitly declared `fallback=live`.
 
 That makes the store a hard dependency the moment a query routes, for sources
@@ -42,7 +42,7 @@ rebinding with `fail` changes nothing.
 
 source: orders is orders_pg.table('public.rtf_orders')
 
-#@ persist name="rtf_daily" storage=lake
+#@ persist name="rtf_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total is amount.sum()
@@ -51,7 +51,7 @@ source: daily is orders -> {
 
 ## Publish
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Bind rtf (fallback=live)
 
@@ -91,14 +91,14 @@ Expect:
 | ---------- | ----- |
 | 2026-01-01 | 150   |
 
-## Operator lake
+## Operator orders_pg
 
 An operator drops the physical table out-of-band — a reclaimed generation a
 replica is still bound to. The binding is untouched, so the next query still
 routes to a table that is no longer there.
 
 ```sql
-DROP TABLE IF EXISTS lake.rtf_daily;
+DROP TABLE IF EXISTS public.rtf_daily;
 ```
 
 ## Query daily (again)

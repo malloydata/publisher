@@ -311,12 +311,9 @@ function expectLive(run: R4Run): void {
    expect(rowDifference(run.live, run.served)).toBeUndefined();
 }
 
-// Database only: `storage=` is G3 through the bind's mark, which this harness
-// does not run; storage_rollup_gates.component.spec.ts takes it through the
-// real package path.
 // G3: only a base's own gates are kept.
 const cases = CASES.filter((c) => c.source !== "by_inherited");
-describe("R4: gated queries on database rollups (G3)", () => {
+describe("R4: gated queries on rollups (G3)", () => {
    let restore: () => void;
    let fixture: R4Fixture;
    beforeAll(async () => {

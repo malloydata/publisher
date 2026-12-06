@@ -71,8 +71,8 @@ source: raw_customers is duckdb.sql("""
 """)
 
 // A stored parent with a hidden column and a renamed one: its table holds
-// both, under the names its query gives them.
-                                               
+// both, under the names its query gives them, in its own warehouse.
+                                  
 source: customers_hidden is raw_customers -> {
   select: id, segment, home_region, amount
 } extend {
@@ -81,7 +81,7 @@ source: customers_hidden is raw_customers -> {
 
 // A chained child over the parent's table that reads the hidden and the
 // renamed column through the parent's own text.
-                                         
+                            
 source: west_spend is customers_hidden extend {
   measure: west_total is spend.sum() { where: home_region = 'west' }
 } -> {
@@ -89,10 +89,10 @@ source: west_spend is customers_hidden extend {
   aggregate: west_total
 }
 
-#@ persist name="customers_hidden" storage=lake
+#@ persist name="customers_hidden"
 source: customers_hidden__persist is customers_hidden
 
-#@ persist name="west_spend" storage=lake
+#@ persist name="west_spend"
 source: west_spend__persist is west_spend
 
 -- ==== <pkg>/chained_hidden.malloy (text 2 of 2)
@@ -108,8 +108,8 @@ source: raw_customers is duckdb.sql("""
 """)
 
 // A stored parent with a hidden column and a renamed one: its table holds
-// both, under the names its query gives them.
-#@ persist name="customers_hidden" storage=lake
+// both, under the names its query gives them, in its own warehouse.
+#@ persist name="customers_hidden"
 source: customers_hidden is raw_customers -> {
   select: id, segment, home_region, amount
 } extend {
@@ -118,7 +118,7 @@ source: customers_hidden is raw_customers -> {
 
 // A chained child over the parent's table that reads the hidden and the
 // renamed column through the parent's own text.
-                                         
+                            
 source: west_spend is customers_hidden extend {
   measure: west_total is spend.sum() { where: home_region = 'west' }
 } -> {
@@ -126,5 +126,5 @@ source: west_spend is customers_hidden extend {
   aggregate: west_total
 }
 
-#@ persist name="west_spend" storage=lake
+#@ persist name="west_spend"
 source: west_spend__persist is west_spend

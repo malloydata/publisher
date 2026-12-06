@@ -23,7 +23,7 @@ info:
 
     - An **environment** is a namespace for packages and connections.
 
-    - A **connection** is a warehouse handle the models read. A **destination** is where materialization builds write;
+    - A **connection** is a warehouse handle the models read. A **destination** is where extract builds write;
     it is not a connection, models cannot name it, and it is set on the environment (`destinations`).
 
     - A **package** is a record with pointers: its location, its description, and `latestVersionId`. It holds no content.
@@ -3288,7 +3288,7 @@ paths:
         - materialization
       summary: Drop a table the package's runs built
       description: "Drops one table a run of this package built and no version serves, addressed by its `tableId`: a
-        `database` table in one of the package's connections or a `storage` table in one of the environment's
+        `database` table in one of the package's connections or an extract's table in one of the environment's
         destinations, with the staging and backup copies a crashed build can leave beside it. Deleting a run never drops
         a table; this is the drop a caller makes before deleting the record of the run that built it. It works where the
         connection's own SQL cannot drop (a locked-down DuckDB, DuckLake or MotherDuck connection runs no DDL).
@@ -4617,7 +4617,9 @@ components:
           description: Logical, fully-qualified, unquoted table name to create; the server quotes each segment for the dialect.
         destinationName:
           type: string
-          description: The destination to build into. Absent means the source's own connection (a `database` build).
+          description: An extract's instruction only, the storage destination over the extract's target catalog that its
+            generation is written into (see `ExtractInstruction`). On any other instruction it is refused (400
+            `INVALID_REQUEST`, naming `destinationName`); a stored table builds only in its source's own connection.
         realization:
           $ref: "#/components/schemas/Realization"
         extract:
@@ -5112,7 +5114,7 @@ components:
 
     Connection:
       type: object
-      description: "A warehouse handle the models read. Builds write to destinations, which are not connections
+      description: "A warehouse handle the models read. Extract builds write to destinations, which are not connections
         (`Environment.destinations`). Credential fields are write-only: accepted on create and update, never returned,
         and named in `withheldFields` so an editor can tell a set credential from an absent one. The dialect block named
         by `type` (`postgres` for `type: postgres`, …) carries the configuration; the envelope and every block reject a
@@ -5452,7 +5454,7 @@ components:
 
     Destination:
       type: object
-      description: "Where `#@ persist storage=<name>` builds write and their tables are served from. Not a connection: models
+      description: "Where extracts' tables are written and served from: the destination over an extract's target catalog. Not a connection: models
         cannot name it, the connection routes cannot reach it, and its name is independent of the connections'.
         Credential fields are write-only and named in `withheldFields`, as on a connection. The envelope rejects a field
         it does not define, and a block other than the one `type` names answers 400 `INVALID_REQUEST`."
@@ -5463,7 +5465,7 @@ components:
       properties:
         name:
           x-immutable: true
-          description: "The name `#@ persist storage=` uses. Set on create; a write that changes it answers 400 `INVALID_REQUEST`.
+          description: "The name an extract's build instruction names (`destination`), and a `storage=` declaration, rewritten into an extract at load, names. Set on create; a write that changes it answers 400 `INVALID_REQUEST`.
             `duckdb` is reserved, as for a connection: a destination named `duckdb` answers 400 `INVALID_REQUEST` with
             `details.field: name`."
           $ref: "#/components/schemas/IdentifierPattern"
@@ -5685,10 +5687,9 @@ components:
         destinationSchema:
           type: string
           x-immutable: true
-          description: "The schema a destination builds its tables into and binds them from, so an orchestrator can keep
+          description: "The schema a destination builds its extracts' tables into and binds them from, so an orchestrator can keep
             the tables it owns apart from a catalog's `main` (where people put their own). Absent means `main`, the
-            pre-existing layout. The schema must already exist in the catalog: a build does not create it. A `#@ persist
-            name=` that already names a schema keeps that schema. Must be a plain identifier (`[A-Za-z_][A-Za-z0-9_]*`).
+            pre-existing layout. The schema must already exist in the catalog: a build does not create it. Must be a plain identifier (`[A-Za-z_][A-Za-z0-9_]*`).
             Set on create and never changed, since serving reads it to find every bound table: a write that changes it
             answers 400 `INVALID_REQUEST`, and a new schema is a new destination."
       additionalProperties: false
@@ -5917,7 +5918,7 @@ components:
             $ref: "#/components/schemas/Connection"
         destinations:
           type: array
-          description: "Where materialization builds write: the `#@ persist storage=<name>` targets. Read and written as
+          description: "Where extracts' tables are written. Read and written as
             `connections` is, credentials withheld on a read. A destination is not a connection: no model can name it,
             no connection route reaches it, and its name is independent of the connections', so a connection and a
             destination may share a name and mean two configurations of one catalog (for example a read-only reader and
@@ -6229,13 +6230,6 @@ components:
             viewName:
               type: string
               description: The declaration's view, when it is a view of `sourceName`.
-            joinName:
-              type: string
-              description: >-
-                Present when this extract is a joined source co-extracted for
-                an `inline=` join of the declaration's source: that join's
-                name. Absent on the declaration's own extract, so each
-                generated extract of one declaration is told apart.
         exactCompare:
           type: array
           description: >-
@@ -6257,7 +6251,7 @@ components:
         on any other. The instruction's `tableName` must be
         `<address>__g<generation>` for a full generation, and `base.entry`'s
         table (`<address>__g<k>`) for an incremental one, bare (the table is written in the
-        destination's `destinationSchema`, as every storage build's is), for
+        destination's `destinationSchema`), for
         the plan's `ExtractPlan.address`, and its `destinationName` the storage
         destination over the target connection's catalog; otherwise the
         request answers 400. Generations are write-once: a build is refused
@@ -6602,7 +6596,7 @@ components:
               by a load finding (`finding`), with no generation bound.
               Readers fail 409 `EXTRACT_REFUSED`; the file's other sources
               still serve. Only a finding from the origin's state
-              (`extract-origin-unreachable`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`), on an extract with a generation
+              (`extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`), on an extract with a generation
               bound at its current address in the manifest bound at (re)load,
               does not refuse it: it stays `bound` and keeps serving that
               generation, with `finding` set and a package warning naming it,
@@ -6685,6 +6679,7 @@ components:
         - extract-precision-lost
         - extract-caller-dependent
         - extract-origin-unreachable
+        - extract-origin-incompatible
         - extract-origin-unsupported
         - extract-key-not-output
         - extract-watermark-unsupported
@@ -7664,8 +7659,7 @@ components:
                 timestamp watermark, at seven days or the source's `lookback=`, whichever is longer. Carried until the
                 source is rebuilt in full: a later delta or skip reports what earlier ones found, with its own findings
                 added to `count` and `to` moved up, so `count` is a lower bound. Absent when nothing was found since the
-                last full rebuild. Best-effort: not run for a pair table, a string watermark or a `storage=` source on
-                BigQuery, and a check that fails or runs past 60 seconds leaves what was carried. While the manifest is
+                last full rebuild. Best-effort: not run for a pair table or a string watermark, and a check that fails or runs past 60 seconds leaves what was carried. While the manifest is
                 bound, the version warns with code `persist-incremental-late-rows`. The same field as v0's."
               properties:
                 count:
@@ -8126,10 +8120,6 @@ components:
         realization:
           $ref: "#/components/schemas/Realization"
           description: The annotation's `realization=`. Absent when unset.
-        destinationName:
-          type: string
-          description: The destination the annotation's `storage=` names, for a `storage` build. Absent for a `database` build in
-            the source's own connection.
         watermark:
           type: string
           description: "The annotation's `watermark=`: one output dimension, monotone non-decreasing, from which each incremental
@@ -8213,7 +8203,7 @@ components:
             host. `verify-ca` validates the server cert chain against the trusted CA bundle (e.g. the baked Amazon RDS
             roots) without the hostname, `verify-full` validates the chain AND the hostname against the real host
             (verified via SNI through the tunnel; requires the target's CA to be trusted by Node's bundled CA roots or
-            NODE_EXTRA_CA_CERTS), `no-verify` encrypts without verifying, and `disable` uses no TLS. A `storage=` build
+            NODE_EXTRA_CA_CERTS), `no-verify` encrypts without verifying, and `disable` uses no TLS. An extract's build
             of a proxied source applies the same mode through its own tunnel, `verify-full` included. Note `verify-full`
             trusts a broader CA set than `verify-ca` here — ambient roots plus NODE_EXTRA_CA_CERTS, rather than the
             pinned NODE_EXTRA_CA_CERTS bundle that `verify-ca` uses — so it is intentionally not a strict superset; it
@@ -8422,8 +8412,7 @@ components:
         Per-query metadata: a flat bag of string properties attached to the statements a query issues, for the backend's
         own reporting — cost attribution, workload classification, tracing. Each backend applies it through a per-query
         mechanism: Snowflake a per-statement `QUERY_TAG` (the bag as JSON, so its properties are queryable in
-        `QUERY_HISTORY`) — except on a `storage=` build, whose read goes through DuckDB's query-passthrough and so sets
-        the tag for the SESSION, which means the driver's own connection probes carry the build's bag too, BigQuery
+        `QUERY_HISTORY`), BigQuery
         per-job `labels` (queryable in `INFORMATION_SCHEMA.JOBS`), and every other backend a leading SQL comment (`--
         team="finance"`, visible in query history / `pg_stat_activity`). It never affects results, and it is excluded
         from connection fingerprints and from build identity, so changing a property never re-addresses or rebuilds
@@ -8513,8 +8502,7 @@ components:
         code:
           type: string
           description: "The serve verdict's reason: `unreachable` (no published source reaches it), `row_level_gate` (every published entry point over it
-            carries a gate it cannot keep yet), `refused` (the package refuses to serve it) or `shadowed` (its storage
-            table is bound to another source of the same name). An open set: treat a code you do not know as a warning
+            carries a gate it cannot keep yet), `refused` (the package refuses to serve it); `shadowed` is retained, no longer produced. An open set: treat a code you do not know as a warning
             like any other."
         tableId:
           type: string
@@ -8555,7 +8543,7 @@ components:
         code:
           type: string
           description: "On a `NOT_SERVED` skip, the serve verdict's reason (the codes `QueryPathWarning.code` lists), or
-            `served_copy` when the served copy declined this query on a `storage=` table only it reads. An open set,
+            `served_copy` when the served copy declined this query whole on a table only it reads. An open set,
             not an enum. Absent on any other outcome, and on a `NOT_SERVED` skip whose verdict is not known."
         declineCode:
           type: string
@@ -8675,9 +8663,8 @@ components:
           type: string
           enum:
             - database
-            - storage
-          description: "Where the table that answered lives: `database`, the source's own connection; `storage`, a
-            destination. Absent when `kind` is `live`."
+          description: "Where the table that answered lives: `database`, the source's own connection. Absent when `kind` is
+            `live`."
         dataAsOf:
           type: string
           format: date-time
@@ -8966,10 +8953,10 @@ components:
         tier:
           type: string
           enum:
-            - storage
             - database
-          description: "The tier the source would have built in: `database`, the source's own connection; `storage`, a
-            destination."
+            - extract
+          description: "The tier the source would have built in: `database`, the source's own connection; `extract`, an
+            extract's table in the storage destination over its `into=` catalog."
         reason:
           $ref: "#/components/schemas/RefusalReason"
           description: "Why the source is refused, decided at compile time: `FREE_PARAMETER`; `AUTHORIZE`; `READS_GIVEN` (the stored
@@ -10043,8 +10030,8 @@ components:
                 data decides, so a rebuild can succeed once the data changes, `EXTRACT_MERGE_KEY_INVALID`, `EXTRACT_GENERATION_UNCONFIRMED` and `EXTRACT_BUILD_CONFLICT`. A refusal by the eligibility check, before
                 any build ran, returns the same answer until the model changes. One flat list: `RefusalReason`'s
                 compile-time codes, which it repeats and adds to as `RefusalReason` does, and two build-time ones: `NOT_DUCKDB_PORTABLE`
-                (the built table's captured shape does not compile in DuckDB, so a storage destination cannot serve it)
-                or `PUBLIC_SURFACE_UNKNOWN` (the source's public columns could not be determined, so a storage build
+                (retained, no longer produced)
+                or `PUBLIC_SURFACE_UNKNOWN` (the source's public columns could not be determined, so a build
                 refuses rather than store columns the source hides), and, in development, `EXTRACT_PRECISION_LOST` (an
                 extract's build met a timestamp with a digit past the microsecond, or a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold; `message` is the finding's message and
                 `extractFinding` carries it with its fix; previous generations keep serving, and with none bound the
@@ -10388,8 +10375,7 @@ components:
     TableAddress:
       type: object
       description: "Where a built table lives: its `tableName`, and exactly one of `connectionName` (a `database` table,
-        in the source's own connection) or `destinationName` (a `storage` table, in a destination). Which one is set is
-        the table's tier. A request that sets both or neither answers 400 `INVALID_REQUEST` naming the field in
+        in the source's own connection) or `destinationName` (an extract's table, in a destination). A request that sets both or neither answers 400 `INVALID_REQUEST` naming the field in
         `details.field`; the rule is checked by the server, not encoded in the schema."
       required:
         - tableName
@@ -10404,10 +10390,10 @@ components:
             the unquoted dots separate."
         connectionName:
           type: string
-          description: The connection a `database` table lives in. Absent for a `storage` table.
+          description: The connection a `database` table lives in. Absent for an extract's table.
         destinationName:
           type: string
-          description: The destination a `storage` table lives in. Absent for a `database` table.
+          description: The destination an extract's table lives in. Absent for a `database` table.
 
     TableList:
       type: object
@@ -10701,7 +10687,6 @@ components:
                 type: string
                 enum:
                   - database
-                  - storage
               state:
                 type: string
                 enum:

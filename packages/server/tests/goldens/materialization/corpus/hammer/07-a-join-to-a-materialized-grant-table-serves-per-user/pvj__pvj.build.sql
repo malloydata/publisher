@@ -54,18 +54,18 @@ source: raw_opps is orders_pg.sql('SELECT opp_id, org_id, restricted, amount FRO
 source: raw_grants is orders_pg.sql('SELECT org_id, user_id, opp_id FROM public.pvj_grants')
 source: raw_accounts is orders_pg.sql('SELECT account_id, org_id FROM public.pvj_accounts')
 
-                                           
+                                
 source: accounts is raw_accounts -> { select: * } extend {
   where: org_id = $ORG_ID
   measure: account_count is count()
 }
 
-                                         
+                              
 source: grants is raw_grants -> { select: * } extend {
   where: org_id = $ORG_ID and user_id = $USER_ID
 }
 
-                                       
+                            
 source: opps is raw_opps -> { select: * } extend {
   where: org_id = $ORG_ID
   join_one: g is grants on opp_id = g.opp_id
@@ -76,13 +76,13 @@ source: opps is raw_opps -> { select: * } extend {
     total_amount is amount.sum()
 }
 
-#@ persist name="pvj_accounts" storage=lake
+#@ persist name="pvj_accounts_t"
 source: accounts__persist is accounts
 
-#@ persist name="pvj_grants" storage=lake
+#@ persist name="pvj_grants_t"
 source: grants__persist is grants
 
-#@ persist name="pvj_opps" storage=lake
+#@ persist name="pvj_opps_t"
 source: opps__persist is opps
 
 -- ==== <hammer>/pvj/pvj.malloy (text 2 of 2)
@@ -98,18 +98,18 @@ source: raw_opps is orders_pg.sql('SELECT opp_id, org_id, restricted, amount FRO
 source: raw_grants is orders_pg.sql('SELECT org_id, user_id, opp_id FROM public.pvj_grants')
 source: raw_accounts is orders_pg.sql('SELECT account_id, org_id FROM public.pvj_accounts')
 
-                                           
+                                
 source: accounts is raw_accounts -> { select: * } extend {
   where: org_id = $ORG_ID
   measure: account_count is count()
 }
 
-#@ persist name="pvj_grants" storage=lake
+#@ persist name="pvj_grants_t"
 source: grants is raw_grants -> { select: * } extend {
   where: org_id = $ORG_ID and user_id = $USER_ID
 }
 
-                                       
+                            
 source: opps is raw_opps -> { select: * } extend {
   where: org_id = $ORG_ID
   join_one: g is grants on opp_id = g.opp_id
@@ -120,5 +120,5 @@ source: opps is raw_opps -> { select: * } extend {
     total_amount is amount.sum()
 }
 
-#@ persist name="pvj_opps" storage=lake
+#@ persist name="pvj_opps_t"
 source: opps__persist is opps
