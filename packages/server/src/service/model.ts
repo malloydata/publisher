@@ -1395,10 +1395,37 @@ export class Model {
    public annotationNearMisses(): AnnotationFinding[] {
       if (this.nearMissFindings === undefined) {
          this.nearMissFindings = this.modelDef
-            ? annotationNearMisses(authoredNotes(this.modelDef))
+            ? annotationNearMisses(authoredNotes(this.modelDef)).map(
+                 (finding) => this.atFileLine(finding),
+              )
             : [];
       }
       return this.nearMissFindings;
+   }
+
+   /**
+    * A finding's position in the file: a `.malloynb` cell compiles as a
+    * document of its own, so a note in one is placed at its cell's line.
+    */
+   private atFileLine(finding: AnnotationFinding): AnnotationFinding {
+      const at = finding.at;
+      const cell = at
+         ? this.runnableNotebookCells?.find(
+              (c) => c.line !== undefined && c.modelDef?.modelID === at.url,
+           )
+         : undefined;
+      if (!at || cell?.line === undefined) return finding;
+      const shift = (p: { line: number; character: number }) => ({
+         ...p,
+         line: p.line + cell.line!,
+      });
+      return {
+         ...finding,
+         at: {
+            ...at,
+            range: { start: shift(at.range.start), end: shift(at.range.end) },
+         },
+      };
    }
 
    /** The compiled query of each notebook cell that runs one, with the model state its query compiled in. */
