@@ -1488,13 +1488,14 @@ export class ExtractBoundConnection implements Connection {
          }
          // A finding of the origin's state a bound generation outlasts
          // leaves it bound, its finding set.
+         // One no bound generation outlasts is refused, as its readers are.
          const held = refusal ?? target.originState;
          const outlasted = held && state?.state === "bound" ? held : undefined;
-         if (refusal && !outlasted) {
+         if (held && !outlasted) {
             return {
                ...base,
                state: "refused" as const,
-               finding: finding(refusal),
+               finding: finding(held),
                ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
             };
          }
@@ -3431,7 +3432,9 @@ export class ExtractBinder {
       if (findings.length > 0) {
          throw new ExtractDeclarationError(findings);
       }
-      const derived = await this.deriveGenerated(scan);
+      const derived = await this.describeHandWritten(
+         await this.deriveGenerated(scan),
+      );
       await this.assertLoadOutcomes(derived);
       return derived;
    }
@@ -3669,7 +3672,7 @@ export class ExtractBinder {
          const annotated = (outputs === "unreadable" ? [] : outputs)
             .filter((o) => annotationTexts(o.annotations).length > 0)
             .map((o) => o.name);
-         const described = await this.describeGenerated(d, scan, into);
+         const described = await this.describeAtOrigin(d, scan, into);
          const inferred = described
             ? inferFromDescribe(
                  described,
@@ -3716,6 +3719,36 @@ export class ExtractBinder {
       return {
          ...scan,
          declarations: scan.declarations.map((d) => derived.get(d) ?? d),
+      };
+   }
+
+   /**
+    * `scan` with each hand-written extract described at its origin, as a
+    * generated one is (docs/extracts.md, "Findings"): its describe's first
+    * finding, an author's ahead of the origin's state, is recorded for the
+    * outcome rule ({@link assertLoadOutcomes}), which fails the load, holds
+    * a bound generation, or refuses it alone.
+    */
+   private async describeHandWritten(scan: ExtractScan): Promise<ExtractScan> {
+      const into = new Set(scan.declarations.map((d) => d.connection));
+      const described = new Map<ExtractDeclaration, ExtractDeclaration>();
+      for (const d of scan.declarations) {
+         if (d.generatedFrom || d.shapeUndecided) continue;
+         const found = (await this.describeAtOrigin(d, scan, into))?.findings;
+         if (!found || found.length === 0) continue;
+         const first =
+            found.find(
+               (f) => !ORIGIN_STATE_CODES.has(f.code as ExtractFindingCode),
+            ) ?? found[0];
+         described.set(d, {
+            ...d,
+            originFinding: { code: first.code, message: first.message },
+         });
+      }
+      if (described.size === 0) return scan;
+      return {
+         ...scan,
+         declarations: scan.declarations.map((d) => described.get(d) ?? d),
       };
    }
 
@@ -3928,12 +3961,11 @@ export class ExtractBinder {
    }
 
    /**
-    * A generated extract's describe at its origin, or undefined when it has
-    * none: a chained extract, read from a copy, which compares exactly; or
-    * a query that does not compile on its own, which its readers' compile
-    * reports.
+    * An extract's describe at its origin, hand-written or generated, or
+    * undefined when it has none: a chained extract, read from a copy, which
+    * compares exactly, or a binding with no describe.
     */
-   private async describeGenerated(
+   private async describeAtOrigin(
       d: ExtractDeclaration,
       scan: ExtractScan,
       into: ReadonlySet<string>,
@@ -4385,10 +4417,11 @@ export class ExtractBinder {
             }
             refusals.push(unreachable);
          }
-         // A generated extract's describe found something of the origin's
-         // state, or a hand-written source's shape could not be read: its
-         // bound generation outlasts it, or it is refused.
-         const originFinding = d.rewrite?.originFinding ?? d.shapeUndecided;
+         // An extract's describe at load found something of its origin
+         // (its state, or that it cannot be reached), or a hand-written
+         // source's shape could not be read: the outcome rule decides it.
+         const originFinding =
+            d.rewrite?.originFinding ?? d.originFinding ?? d.shapeUndecided;
          if (refusals.length === 0 && originFinding) {
             const address = extractPhysicalName({
                environmentName: this.env.environmentName,

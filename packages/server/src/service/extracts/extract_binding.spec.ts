@@ -26,6 +26,7 @@ import { pathToFileURL } from "url";
 import { classifyToolError } from "../../mcp/handler_utils";
 import { isTransientDatabaseError } from "../../transient_database_errors";
 import { createModelRuntime } from "../model_runtime";
+import { describeExtractColumns } from "./describe_extract";
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../variant_copy";
 import {
    BadRequestError,
@@ -268,6 +269,22 @@ function answersNothing(name: string): object {
       fetchSchemaForSQLStruct: async () => ({ error: "no" }),
    };
 }
+
+/** An origin that is configured but answers no read: every one is refused, as a server that is down refuses it. */
+const refusesReads = {
+   name: "pg",
+   dialectName: "duckdb",
+   getDigest: () => "pg",
+   fetchSchemaForTables: async () => {
+      throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
+   },
+   fetchSchemaForSQLStruct: async () => {
+      throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
+   },
+   runSQL: async () => {
+      throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
+   },
+} as unknown as Connection;
 
 async function lakeSQL(sql: string) {
    return (await destination.runSQL(sql)).rows;
@@ -2563,18 +2580,28 @@ describe("the extract outcome rule, standalone and hosted alike", () => {
       name: string,
       dir: string,
       entries: ExtractManifestEntry[],
-      originDown = false,
+      /**
+       * `lookup`: the connection itself cannot be looked up; `queries`: it
+       * is looked up, and every read of its origin is refused.
+       */
+      originDown: false | "lookup" | "queries" = false,
+      /** Described at load, as a server describes it. */
+      describing = false,
    ): Promise<string> {
+      const base = describing
+         ? { ...env, describe: describeExtractColumns }
+         : env;
       const binder = new ExtractBinder(
          { packageName: name, packagePath: dir },
          mode === "standalone"
-            ? { ...env, entriesAtLoad: Promise.resolve(entries) }
-            : env,
+            ? { ...base, entriesAtLoad: Promise.resolve(entries) }
+            : base,
          async (n) => {
             if (n === "credible") return managed;
-            if (n === "pg" && originDown) {
+            if (n === "pg" && originDown === "lookup") {
                throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
             }
+            if (n === "pg" && originDown === "queries") return refusesReads;
             if (n === "pg") return origin;
             throw new UnconfiguredConnectionError(n ?? "");
          },
@@ -2641,7 +2668,7 @@ query: p_ok is pg.table('main.src_orders') -> { select: id }
          string,
          keyof typeof packages,
          ExtractManifestEntry[],
-         boolean,
+         false | "lookup",
          string,
       ][] = [
          [
@@ -2682,14 +2709,14 @@ query: p_ok is pg.table('main.src_orders') -> { select: id }
             "an unreachable origin, an entry at its refused name",
             "reachable",
             [entryOf("credible.p_ok", "p_ok__xrefused", 1)],
-            true,
+            "lookup",
             "refused extract-origin-unreachable",
          ],
          [
             "an unreachable origin, nothing bound",
             "reachable",
             [],
-            true,
+            "lookup",
             "refused extract-origin-unreachable",
          ],
          [
@@ -2713,6 +2740,91 @@ query: p_ok is pg.table('main.src_orders') -> { select: id }
                row,
                mode,
                await outcome(mode, `parity_${k}`, dirs[k], entries, down),
+            ]).toEqual([row, mode, expected]);
+         }
+      }
+   });
+
+   it("describes a hand-written extract at load, and decides what it finds by the same rule", async () => {
+      await origin.runSQL(
+         "CREATE OR REPLACE TABLE src_ci AS SELECT 1::BIGINT AS id, 'Acme' COLLATE NOCASE AS name",
+      );
+      const packages = {
+         ci: `#(extract) into="credible.p_ci"
+query: p_ci is pg.table('main.src_ci') -> { select: id, name }
+`,
+         plain: `#(extract) into="credible.p_plain"
+query: p_plain is pg.table('main.src_orders') -> { select: id }
+`,
+      };
+      const dirs = Object.fromEntries(
+         Object.entries(packages).map(([k, text]) => [
+            k,
+            writePackage(`described_${k}`, { "p.malloy": text }),
+         ]),
+      ) as Record<keyof typeof packages, string>;
+      const addressOf = async (k: keyof typeof packages) =>
+         [
+            ...(
+               (await mappingBinderFor(`described_${k}`, dirs[k]).lookup(
+                  "credible",
+               )) as ExtractBoundConnection
+            ).addresses,
+         ][0];
+      const ciAddress = await addressOf("ci");
+      await generation(ciAddress, 1, "SELECT 1::BIGINT AS id, 'Acme' AS name");
+      const plainAddress = await addressOf("plain");
+      await generation(plainAddress, 1, "SELECT 1::BIGINT AS id");
+      const rows: [
+         string,
+         keyof typeof packages,
+         ExtractManifestEntry[],
+         false | "queries",
+         string,
+      ][] = [
+         [
+            "a case-insensitive column, nothing bound",
+            "ci",
+            [],
+            false,
+            "fails_load extract-collation-unacknowledged",
+         ],
+         [
+            "a case-insensitive column, a generation bound",
+            "ci",
+            [entryOf("credible.p_ci", ciAddress, 1)],
+            false,
+            "bound finding extract-collation-unacknowledged warns extract-collation-unacknowledged",
+         ],
+         ["no finding, nothing bound", "plain", [], false, "awaiting_build"],
+         [
+            "an origin that answers no read, nothing bound",
+            "plain",
+            [],
+            "queries",
+            "refused extract-origin-unreachable",
+         ],
+         [
+            "an origin that answers no read, a generation bound",
+            "plain",
+            [entryOf("credible.p_plain", plainAddress, 1)],
+            "queries",
+            "bound finding extract-origin-unreachable warns extract-origin-unreachable",
+         ],
+      ];
+      for (const [row, k, entries, down, expected] of rows) {
+         for (const mode of ["standalone", "hosted"] as const) {
+            expect([
+               row,
+               mode,
+               await outcome(
+                  mode,
+                  `described_${k}`,
+                  dirs[k],
+                  entries,
+                  down,
+                  true,
+               ),
             ]).toEqual([row, mode, expected]);
          }
       }
@@ -2746,7 +2858,7 @@ query: p_down is pg.table('main.src_orders') -> { select: id }
                   "parity_unreachable_bound",
                   dir,
                   entries,
-                  true,
+                  "lookup",
                ),
             ).toBe(
                "bound finding extract-origin-unreachable warns extract-origin-unreachable",
