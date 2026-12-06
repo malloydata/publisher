@@ -559,10 +559,11 @@ function codeLines(file: string): string[] {
 
 /**
  * The annotation reads in one file's `code`: each tag parse, and each
- * regular expression literal that asks whether a note is on a
- * materialization route, any spelling of `#@` (`/^#@\s*persist\b/`,
- * `/#@ persist/`, `/#@[ \t]/`) or a bracketed route (`/#\(extract\)/`),
- * rather than asking declaresRoute or sigilLineOpens.
+ * regular expression that asks whether a note is on a materialization route,
+ * any spelling of `#@` (`/^#@\s*persist\b/`, `/#@ persist/`, `/#@[ \t]/`)
+ * or a bracketed route (`/#\(extract\)/`), whether a literal or built by
+ * `new RegExp(...)` or `RegExp(...)` from a string, rather than asking
+ * declaresRoute or sigilLineOpens.
  */
 function annotationReads(code: string, file: string): number {
    const sf = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true);
@@ -573,6 +574,21 @@ function annotationReads(code: string, file: string): number {
          /#@|\\\((?:extract|materialize|rollup|preaggregate)\\\)/.test(
             node.getText(sf),
          )
+      ) {
+         n++;
+      }
+      const built =
+         (ts.isNewExpression(node) || ts.isCallExpression(node)) &&
+         ts.isIdentifier(node.expression) &&
+         node.expression.text === "RegExp"
+            ? node.arguments?.[0]
+            : undefined;
+      if (
+         built &&
+         (ts.isStringLiteral(built) ||
+            ts.isNoSubstitutionTemplateLiteral(built) ||
+            ts.isTemplateExpression(built)) &&
+         /#@|#\\*\(/.test(built.getText(sf))
       ) {
          n++;
       }
@@ -777,6 +793,10 @@ describe("the ratchets", () => {
          "const A = /#\\(extract\\)/;",
          "const A = tagText(note);",
          "const A = tag.tagText(note);",
+         'const A = new RegExp("^#@\\\\s*persist\\\\b");',
+         'const A = RegExp("^#@\\\\s*persist");',
+         "const A = new RegExp(`#\\\\(${route}\\\\)`);",
+         'const A = new RegExp("#\\\\(extract\\\\)", "m");',
       ]) {
          expect({ code, reads: reads(code) }).toEqual({ code, reads: 1 });
       }
@@ -784,6 +804,7 @@ describe("the ratchets", () => {
          // A message, a comment and a regex over something else.
          'const M = "write #@ persist on the source";',
          "// a #@ persist line\nconst A = /^\\s*x/;",
+         'const A = new RegExp("^\\\\s*x");',
       ]) {
          expect({ code, reads: reads(code) }).toEqual({ code, reads: 0 });
       }
