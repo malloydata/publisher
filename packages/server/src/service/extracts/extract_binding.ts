@@ -50,6 +50,7 @@
  * package, so an edit's targets are the ones its compile binds.
  */
 
+import { runBounded } from "../materialization/domain/bounded_pool";
 import {
    PersistSource,
    Runtime,
@@ -3892,28 +3893,13 @@ export class ExtractBinder {
       into: ReadonlySet<string>,
       describes: Describes,
    ): Promise<(GeneratedDescription | undefined)[]> {
-      const results: (GeneratedDescription | undefined)[] = [];
-      let next = 0;
-      const worker = async () => {
-         while (next < declarations.length) {
-            const i = next++;
-            results[i] = await this.describeAtOrigin(
-               declarations[i],
-               scan,
-               into,
-               describes,
-            );
-         }
-      };
-      await Promise.all(
-         Array.from(
-            {
-               length: Math.min(LOAD_DESCRIBE_CONCURRENCY, declarations.length),
-            },
-            worker,
+      return runBounded(
+         declarations.map(
+            (declaration) => () =>
+               this.describeAtOrigin(declaration, scan, into, describes),
          ),
+         LOAD_DESCRIBE_CONCURRENCY,
       );
-      return results;
    }
 
    /**
