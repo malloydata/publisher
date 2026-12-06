@@ -24,8 +24,20 @@
     ]
   },
   "postgres: incremental": {
-    "outcome": "delta",
-    "statements": [],
+    "outcome": {
+      "schema": [
+        "amount DECIMAL(2,1)",
+        "s VARCHAR"
+      ],
+      "rowCount": 1,
+      "readCost": null
+    },
+    "statements": [
+      "CREATE TABLE \"lake\".\"t\" AS SELECT 1.5 AS amount, 'x' AS s",
+      "DESCRIBE \"lake\".\"t\"",
+      "SELECT count(*) AS n FROM \"lake\".\"t\"",
+      "SELECT sql, current_setting('default_collation') AS dc FROM duckdb_tables() WHERE NOT internal AND lower(table_name) = lower('t') AND (lower(schema_name) = lower('lake') OR lower(database_name) = lower('lake'))"
+    ],
     "incremental": {
       "delta": {
         "value": "SELECT * FROM postgres_query('h''q', 'SELECT * FROM (SELECT 1.5::DOUBLE AS amount, ''x'' AS s, ''\\x01''::BLOB AS b) AS __d WHERE amount >= 1')"
@@ -123,8 +135,20 @@
     ]
   },
   "bigquery: incremental": {
-    "outcome": "delta",
-    "statements": [],
+    "outcome": {
+      "schema": [
+        "amount DECIMAL(2,1)",
+        "s VARCHAR"
+      ],
+      "rowCount": 1,
+      "readCost": null
+    },
+    "statements": [
+      "CREATE TABLE \"lake\".\"t\" AS SELECT 1.5 AS amount, 'x' AS s",
+      "DESCRIBE \"lake\".\"t\"",
+      "SELECT count(*) AS n FROM \"lake\".\"t\"",
+      "SELECT sql, current_setting('default_collation') AS dc FROM duckdb_tables() WHERE NOT internal AND lower(table_name) = lower('t') AND (lower(schema_name) = lower('lake') OR lower(database_name) = lower('lake'))"
+    ],
     "incremental": {
       "delta": {
         "value": "SELECT * FROM bigquery_query('h''q', '/* publisher_build:<uuid> */\nSELECT * FROM (SELECT 1.5::DOUBLE AS amount, ''x'' AS s, ''\\x01''::BLOB AS b) AS __d WHERE amount >= 1')"
@@ -170,7 +194,14 @@
     ]
   },
   "snowflake: incremental": {
-    "outcome": "delta",
+    "outcome": {
+      "schema": [
+        "amount DECIMAL(2,1)",
+        "s VARCHAR"
+      ],
+      "rowCount": 1,
+      "readCost": null
+    },
     "statements": [
       "SELECT * FROM snowflake_query('ALTER SESSION SET QUOTED_IDENTIFIERS_IGNORE_CASE = FALSE', 'h''q')",
       "SELECT * FROM snowflake_query('ALTER SESSION SET TIMEZONE = ''UTC''', 'h''q')",
@@ -180,6 +211,10 @@
       "SELECT * FROM snowflake_query('SHOW PARAMETERS LIKE ''TIMEZONE'' IN SESSION', 'h''q')",
       "SELECT * FROM snowflake_query('SHOW PARAMETERS LIKE ''WEEK_START'' IN SESSION', 'h''q')",
       "SELECT * FROM snowflake_query('ALTER SESSION SET QUERY_TAG = ''{\"team\":\"Data Eng\",\"Team\":\"x\",\"job\":\"nightly\"}''', 'h''q')",
+      "CREATE TABLE \"lake\".\"t\" AS SELECT 1.5 AS amount, 'x' AS s",
+      "DESCRIBE \"lake\".\"t\"",
+      "SELECT count(*) AS n FROM \"lake\".\"t\"",
+      "SELECT sql, current_setting('default_collation') AS dc FROM duckdb_tables() WHERE NOT internal AND lower(table_name) = lower('t') AND (lower(schema_name) = lower('lake') OR lower(database_name) = lower('lake'))",
       "SELECT * FROM snowflake_query('ALTER SESSION UNSET QUERY_TAG', 'h''q')"
     ],
     "incremental": {

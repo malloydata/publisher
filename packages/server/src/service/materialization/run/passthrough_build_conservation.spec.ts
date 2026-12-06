@@ -25,7 +25,8 @@ import {
  * passthrough_build.golden.json: the statements the build session sends
  * after its lockdown, what the build returns or the refusal, the BigQuery
  * jobs a cancel lists and cancels, and an incremental extract's delta read
- * as its plan issues it on the build's session. One case per behaviour that differs by type; every other
+ * as its plan issues it on the build's session, with the reads of the table
+ * the session runs after the delta. One case per behaviour that differs by type; every other
  * connection type, a prototype name and an unknown one are refused before
  * any statement. The session lockdown itself is pinned in
  * duckdb_lockdown.spec.ts and destination_session_lockdown.spec.ts.
@@ -286,6 +287,12 @@ async function observe(
    const delta: GenerationDelta | undefined = c.incremental
       ? async ({ session, sourceType, handle }) => {
            incremental = await deltaRead(session, sourceType, handle);
+           // Stands in for the delta's write: the table an earlier
+           // generation seeded, advanced in place, which the session then
+           // reads.
+           await session.runSQL(
+              `CREATE TABLE "lake"."t" AS SELECT 1.5 AS amount, 'x' AS s`,
+           );
         }
       : undefined;
    const dir = mkdtempSync(path.join(tmpdir(), "passthrough-build-"));
@@ -313,13 +320,11 @@ async function observe(
          ...(delta ? { delta } : {}),
          deps,
       });
-      outcome = result
-         ? {
-              schema: result.schema.map((col) => `${col.name} ${col.type}`),
-              rowCount: result.rowCount,
-              readCost: result.readCost,
-           }
-         : "delta";
+      outcome = {
+         schema: result.schema.map((col) => `${col.name} ${col.type}`),
+         rowCount: result.rowCount,
+         readCost: result.readCost,
+      };
    } catch (error) {
       outcome = errorOf(error);
    } finally {

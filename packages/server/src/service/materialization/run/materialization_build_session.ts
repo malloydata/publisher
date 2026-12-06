@@ -975,22 +975,14 @@ export interface GenerationBuildParams {
  * Attach destination read-write → federate source → the delta, or the CTAS
  * from the passthrough → DESCRIBE the result → dispose.
  *
- * @returns for a full build, the destination name and the captured schema,
- *   recorded on the manifest entry for the serve transform; nothing for a
- *   delta, which reports its own generation.
+ * @returns the destination name and the table's captured schema, row count
+ *   and collations: for a full build, recorded on the manifest entry for the
+ *   serve transform; for a delta, read after it (a delta reports its own
+ *   generation).
  */
-export function buildGeneration(
-   params: GenerationBuildParams & { delta: GenerationDelta },
-): Promise<undefined>;
-export function buildGeneration(
-   params: GenerationBuildParams & { delta?: undefined },
-): Promise<GenerationBuildResult>;
-export function buildGeneration(
-   params: GenerationBuildParams,
-): Promise<GenerationBuildResult | undefined>;
 export async function buildGeneration(
    params: GenerationBuildParams,
-): Promise<GenerationBuildResult | undefined> {
+): Promise<GenerationBuildResult> {
    const { destinationName, destinationConnection, sourceConnection } = params;
    const federate = params.deps?.federate ?? federateSourceForPassthrough;
 
@@ -1085,7 +1077,7 @@ async function buildOnFederatedSession(
    session: IsolatedSessionConnection,
    sourceType: FederatedSourceType,
    handle: string,
-): Promise<GenerationBuildResult | undefined> {
+): Promise<GenerationBuildResult> {
    const {
       destinationName,
       destinationConnection,
@@ -1116,7 +1108,18 @@ async function buildOnFederatedSession(
    // the passthrough and writes the destination.
    if (params.delta) {
       await params.delta({ session, sourceType, handle });
-      return undefined;
+      return {
+         storageDestinationName: destinationName,
+         // A delta cannot change the shape: the table's schema, as a full
+         // build reports it.
+         schema: await describeTable(session, target),
+         rowCount: await countStoredRows(session, target),
+         // A delta wrote in place, outside any transaction, and never
+         // changes the column set: read again, a failure fails the step
+         // after the write (its caller logs it; the generation stands).
+         collations: await readCollationsOrFail(session, target),
+         readCost: null,
+      };
    }
 
    // A Postgres numeric DuckDB would read as DOUBLE is read as its exact

@@ -519,7 +519,7 @@ describe("buildGeneration (happy path, real DuckDB file destination)", () => {
       }
    });
 
-   it("runs a delta in place of the full build, on the build's session, and issues no full read", async () => {
+   it("runs a delta in place of the full build, on the build's session, and returns the table's schema, count and collations read after it, with no full read", async () => {
       const lake = fileLakeBuild(SELECT);
       let seenHandle: string | undefined;
       try {
@@ -536,7 +536,13 @@ describe("buildGeneration (happy path, real DuckDB file destination)", () => {
 
          expect(lake.reads).toEqual([]);
          expect(seenHandle).toBeDefined();
-         expect(result).toBeUndefined();
+         // Read from the table the delta advanced, after it, as a full
+         // build reads its own.
+         expect(result.storageDestinationName).toBe("lake");
+         expect(result.schema.map((c) => c.name)).toEqual(["id"]);
+         expect(result.rowCount).toBe(1);
+         expect(result.collations).toBeDefined();
+         expect(result.readCost).toBeNull();
       } finally {
          lake.cleanup();
       }
