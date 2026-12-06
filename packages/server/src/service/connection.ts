@@ -108,6 +108,7 @@ import {
    buildPostgresConnectionString,
    postgresStatementTimeoutMs,
 } from "./postgres_conninfo";
+import { secretFreeDigest } from "./secret_free_digest";
 import { buildSnowflakeConnection } from "./snowflake_connection";
 import { extendBigQueryRequestTimeout } from "./bigquery_request_timeout";
 import { guardBigQueryTruncation } from "./bigquery_truncation";
@@ -1551,7 +1552,8 @@ export function buildDuckDBConnection(
  * logs in with the token, a network round trip that can outlast the digest
  * read's timeout. The constructor here runs as written but with that open
  * skipped, so `getDigest()` reads the fields the constructor set and nothing
- * is opened, attached or locked.
+ * is opened, attached or locked. Read with no credential hashed into it, as
+ * the lookup serves it ({@link applyConnectionFingerprint}).
  */
 export function duckDBDigestUnopened(
    metadata: EnvironmentConnectionMetadata,
@@ -1572,7 +1574,7 @@ export function duckDBDigestUnopened(
       args,
       Unopened,
    ) as DuckDBConnection;
-   return connection.getDigest();
+   return secretFreeDigest(connection) ?? connection.getDigest();
 }
 
 /**
@@ -1592,25 +1594,28 @@ function getMetadataForLookup(
 }
 
 /**
- * Make a connection's digest the caller-supplied API `fingerprint`, verbatim.
+ * Make a connection's digest the caller-supplied API `fingerprint`, verbatim;
+ * without one, the driver's digest with no credential hashed into it
+ * (secret_free_digest.ts).
  *
  * The fingerprint is the caller-declared data identity (secret-free, stable
- * across credential rotation). It replaces `getDigest()` everywhere a digest is
- * read: build planning, the package-load worker's metadata RPC, and Malloy's
- * serve-time manifest resolution.
+ * across credential rotation). Either replaces `getDigest()` everywhere a
+ * digest is read: build planning, the package-load worker's metadata RPC, and
+ * Malloy's serve-time manifest resolution.
  *
  * Overriding it on the resolved instance, inside the one `lookupConnection`
  * wrapper, keeps build-time and serve-time ids identical; per-call-site
  * application would risk divergence and a silent live-serving fallback. The
- * value is an opaque token: never re-hashed, logged or parsed.
+ * fingerprint is an opaque token: never re-hashed, logged or parsed.
  */
 export function applyConnectionFingerprint(
    connection: Connection,
    metadata: EnvironmentConnectionMetadata | undefined,
 ): Connection {
-   const fingerprint = metadata?.apiConnection.fingerprint;
-   if (fingerprint) {
-      connection.getDigest = () => fingerprint;
+   const digest =
+      metadata?.apiConnection.fingerprint || secretFreeDigest(connection);
+   if (digest) {
+      connection.getDigest = () => digest;
    }
    return connection;
 }
@@ -3241,7 +3246,8 @@ function withoutStandingSessions(
  * from the class it is served through, constructed with its open skipped
  * ({@link duckDBDigestUnopened}); any other from the driver's own
  * `getDigest()` on a connection constructed from its config by an unwrapped
- * lookup, which never attaches, tunnels or connects.
+ * lookup, which never attaches, tunnels or connects. Each with no credential
+ * hashed into it (secret_free_digest.ts), as the lookup serves it.
  * Only a connection reached through a proxy tunnel is read through
  * `malloyConfig`'s own lookup, which opens the tunnel; the reader times it
  * out.
@@ -3315,7 +3321,10 @@ export function connectionDigestReaders(
                const connection =
                   await constructed().connections.lookupConnection(name);
                try {
-                  return await connection.getDigest();
+                  return (
+                     secretFreeDigest(connection) ??
+                     (await connection.getDigest())
+                  );
                } finally {
                   await connection.close().catch(() => undefined);
                }

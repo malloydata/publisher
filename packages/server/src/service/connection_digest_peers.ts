@@ -12,7 +12,8 @@
  * project a key names, MotherDuck the database name and not the token, Trino
  * a normalized server, Postgres a built connection string), but without
  * opening it: its host `fingerprint` from config when it has one, else the
- * driver's own `getDigest()` on a connection constructed from its config and
+ * driver's own `getDigest()`, with no credential hashed into it
+ * (secret_free_digest.ts), on a connection constructed from its config and
  * never attached or connected (see `connectionDigestReaders`, connection.ts).
  * A connection whose digest takes I/O to read (one reached through a proxy
  * tunnel) is read through the environment's lookup, under a timeout.
