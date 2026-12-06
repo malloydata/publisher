@@ -367,6 +367,32 @@ query: e_u_src_query_extract is s -> { group_by: id }
 source: e_u_src_query is credible.table('e_u_src_query') extend { measure: n is count() }
 `,
    },
+   u_star_nest: {
+      text: `${H}source: st is pg.table('public.orders') extend {
+  #@ persist
+  view: all_rows is { select: * }
+}
+
+
+#(extract) into="credible.e_u_star_nest" freshness.window="1h"
+query: e_u_star_nest_extract is st -> { nest: all_rows } -> { group_by: id is all_rows.id }
+
+source: e_u_star_nest is credible.table('e_u_star_nest') extend { measure: n is count() }
+`,
+   },
+   u_star_join: {
+      text: `${H}source: st is pg.table('public.orders') extend {
+  #@ persist
+  view: all_rows is { select: * }
+}
+source: s3 is pg.table('public.orders') extend { join_one: j is st -> all_rows on id = j.id }
+
+#(extract) into="credible.e_u_star_join" freshness.window="1h"
+query: e_u_star_join_extract is s3 -> { group_by: id, jid is j.id }
+
+source: e_u_star_join is credible.table('e_u_star_join') extend { measure: n is count() }
+`,
+   },
    // A same-named view of another base, beside a source that stores one:
    // not the stored view, so neither refused nor read from it.
    u_inherits: {
@@ -871,6 +897,8 @@ describe.skipIf(!url)("an extract over a stored source", () => {
          "u_join_src",
          "u_view_in_view",
          "u_src_query",
+         "u_star_nest",
+         "u_star_join",
          "u_pq_refine",
       ]) {
          const p = await plan(pkg);

@@ -16,6 +16,12 @@ source: v is duckdb.sql("select 1 as id, 2 as amount") extend {
   view: w is by__id -> { group_by: id }
 }
 source: ve is v extend {}
+source: star is duckdb.sql("select 1 as id, 2 as amount") extend {
+  view: all_rows is { select: * }
+}
+source: s3 is duckdb.sql("select 1 as id") extend {
+  join_one: j is star -> all_rows on id = j.id
+}
 source: inherits is other_base extend {}
 source: s_query is v -> by__id
 source: s_ext is v extend { measure: z is count() } -> by__id
@@ -34,6 +40,9 @@ query: from_ext_source is s_ext -> { group_by: id }
 query: join_source is s2 -> { group_by: id, jid is j.id }
 query: join_inline is v -> { extend: { join_one: j is v -> by__id on id = j.id } group_by: id, jid is j.id }
 query: plain is v -> { group_by: id }
+query: star_exact is star -> all_rows
+query: star_nested is star -> { nest: all_rows } -> { group_by: id is all_rows.id }
+query: star_joined is s3 -> { group_by: id, jid is j.id }
 `;
 
 describe("viewReadsOf", () => {
@@ -83,6 +92,50 @@ describe("viewReadsOf", () => {
 
    it("reads an inline extension's call of a view", async () => {
       expect((await reads("inline_ext"))?.[0]).toMatch(/^v\.by__id:/);
+   });
+
+   it("locates a { select: * } view, at the head and any other way", async () => {
+      expect(await reads("star_exact")).toEqual(["star.all_rows:head"]);
+      expect(await reads("star_nested")).toEqual(["star.all_rows:other"]);
+      expect(await reads("star_joined")).toEqual(["star.all_rows:other"]);
+   });
+
+   it("marks a view whose stages carry no location inside its text as unlocated", () => {
+      const at = (line: number, from: number, to: number) => ({
+         url: "m",
+         range: {
+            start: { line, character: from },
+            end: { line, character: to },
+         },
+      });
+      const contents = {
+         v: {
+            type: "table",
+            location: at(1, 0, 90),
+            fields: [
+               {
+                  type: "turtle",
+                  name: "blind",
+                  location: at(1, 10, 40),
+                  pipeline: [{ type: "project", queryFields: [] }],
+               },
+            ],
+         },
+         q: {
+            type: "query",
+            structRef: "v",
+            pipeline: [{ type: "project", queryFields: [] }],
+         },
+      };
+      expect(viewReadsOf(contents, "q")).toEqual([
+         {
+            source: "v",
+            view: "blind",
+            head: false,
+            other: false,
+            unlocated: true,
+         },
+      ]);
    });
 
    it("reads no view for a query that calls none", async () => {

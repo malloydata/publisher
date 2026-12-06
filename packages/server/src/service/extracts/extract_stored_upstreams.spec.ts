@@ -368,6 +368,45 @@ describe("an extract's stored upstreams", () => {
          );
       });
 
+      it("decides a view the compiled query cannot locate from its text: refused unless it is the head call", () => {
+         const unlocated = [
+            {
+               modelPath: "m.malloy",
+               source: "v",
+               view: "by__id",
+               head: false,
+               other: false,
+               unlocated: true,
+            },
+         ];
+         const reads = [
+            v,
+            {
+               name: "s2",
+               text: "s2 is pg.table('t') extend { join_one: j is v -> by__id on id = j.id }",
+            },
+         ];
+         for (const expression of [
+            "v -> { nest: by__id } -> { group_by: id is by__id.id }",
+            "s2 -> { group_by: id, jid is j.id }",
+         ]) {
+            const found = storedUpstreamsOf(
+               { ...extract(reads, expression), viewReads: unlocated },
+               p,
+               names,
+            );
+            expect(found.upstreams).toEqual([]);
+            expect(found.refused?.code).toBe(EXTRACT_UPSTREAM_REFUSED);
+         }
+         const called = storedUpstreamsOf(
+            { ...extract([v], "v -> by__id"), viewReads: unlocated },
+            p,
+            names,
+         );
+         expect(called.refused).toBeUndefined();
+         expect(called.upstreams.map((u) => u.label)).toEqual(["v.by__id"]);
+      });
+
       it("leaves a same-named view of another declaring source alone, by the compiled query", () => {
          // h declares its own by__id; inherits takes one from another base:
          // neither is v's, though v is read and the name is the same.

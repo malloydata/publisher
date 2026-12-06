@@ -121,6 +121,8 @@ export interface PlannedExtract {
       view: string;
       head: boolean;
       other: boolean;
+      /** The compiled query cannot locate it: decided from the text instead. */
+      unlocated?: boolean;
    }[];
    /**
     * The package's stored tables its query reads (a `#(materialize)` or

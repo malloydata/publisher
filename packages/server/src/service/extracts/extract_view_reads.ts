@@ -29,6 +29,12 @@ export interface ViewRead {
    head: boolean;
    /** Reached anywhere else. */
    other: boolean;
+   /**
+    * Its copied stages carry no location inside its own text, so this walk
+    * cannot tell where the query reaches it: a reader decides it some other
+    * way, and never takes `head` and `other` as the answer.
+    */
+   unlocated?: boolean;
 }
 
 interface Position {
@@ -84,6 +90,23 @@ interface Declared {
    source: string;
    view: string;
    at: Location;
+   /** Whether any stage of its own carries a location inside its text. */
+   located: boolean;
+}
+
+/** Every location anywhere in `node`. */
+function locationsIn(node: unknown, out: Location[] = []): Location[] {
+   if (Array.isArray(node)) {
+      for (const item of node) locationsIn(item, out);
+   } else if (node && typeof node === "object") {
+      for (const [key, value] of Object.entries(node as Json)) {
+         const at =
+            key === "at" || key === "location" ? locationOf(value) : undefined;
+         if (at) out.push(at);
+         else locationsIn(value, out);
+      }
+   }
+   return out;
 }
 
 /** Every view a top-level source of `contents` declares in its own text. */
@@ -103,7 +126,11 @@ function declaredViews(contents: Json): Declared[] {
          ) {
             continue;
          }
-         if (within(at, own)) out.push({ source: name, view: field.name, at });
+         if (!within(at, own)) continue;
+         const located = locationsIn(field.pipeline).some(
+            (inner) => within(inner, at) && !same(inner, at),
+         );
+         out.push({ source: name, view: field.name, at, located });
       }
    }
    return out;
@@ -249,6 +276,16 @@ export function viewReadsOf(
 
    const reads: ViewRead[] = [];
    for (const d of declared) {
+      if (!d.located) {
+         reads.push({
+            source: d.source,
+            view: d.view,
+            head: false,
+            other: false,
+            unlocated: true,
+         });
+         continue;
+      }
       const inHead = head.some((at) => within(at, d.at));
       const inOther = other.some((at) => within(at, d.at));
       if (inHead || inOther) {

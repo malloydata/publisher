@@ -162,18 +162,21 @@ export function storedUpstreamsOf(
       );
       let head = ir?.head ?? false;
       let other = ir?.other ?? false;
-      if (!ir && p.viewReads) {
-         // Read from the compiled query and reached nowhere there: only an
-         // explicit call at the head, of a view whose copied stages carry no
-         // location (\`{ select: * }\`), is still a read.
-         head = calls.some((c) => !theirs.includes(c));
-      } else if (!ir) {
+      if (ir?.unlocated || !p.viewReads) {
+         // Not read from the compiled query, or a view whose copied stages
+         // carry no location there: every mention of it anywhere the query
+         // reads, its declaration aside, is a read.
          const mentions =
             texts.reduce((n, t) => n + mentionsOf(t, s.view), 0) -
             theirs.length;
          const own = calls.filter((c) => !theirs.includes(c));
          head = own.length > 0;
          other = mentions > own.length;
+      } else if (!ir) {
+         // Located in the compiled query and reached nowhere there: only an
+         // explicit call at the head the query does not give to another
+         // source's view of the same name is still a read.
+         head = calls.some((c) => !theirs.includes(c));
       }
       if (!head && !other) return "none";
       if (head && !other && heldByStoredQuery.size > 0) return "none";
