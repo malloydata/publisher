@@ -1,0 +1,246 @@
+{
+  "about": "Each package's index build under the stand-in providers, with the warm-up call that started it, which answers while the build runs. Timings are removed. The texts and prompts themselves are in _index_inputs.<package>.json.",
+  "replay-values": {
+    "warm_up": {
+      "request": {
+        "search_targets": [
+          {
+            "target_type": "measure",
+            "search_text": "warm up"
+          }
+        ],
+        "scopes": [
+          {
+            "environment": "replay",
+            "package": "replay-values"
+          }
+        ]
+      },
+      "response": {
+        "is_error": false,
+        "payload": {
+          "sources": [],
+          "ranking": "relevance",
+          "total_available": 0,
+          "returned": 0,
+          "retrieval": "indexing",
+          "warnings": [
+            "This package's search index is still being built, so there are no results yet. Nothing is wrong: ask the same question again in a few seconds. A request with no search_text (a listing) works now."
+          ]
+        }
+      }
+    },
+    "report": {
+      "catalog": {
+        "sources": 1,
+        "nodes": {
+          "source": 1,
+          "dimension": 4,
+          "measure": 1
+        },
+        "edges": {
+          "contains": 5,
+          "joins": 0,
+          "extends": 0,
+          "depends": 0,
+          "uses": 0
+        },
+        "multiFileNodes": 0,
+        "indexedDimensions": 2,
+        "gatedSources": 0,
+        "unresolvedReferences": 3,
+        "hiddenSources": 0,
+        "joinPaths": 0,
+        "deepestJoinPath": 0,
+        "joinPathsCapped": 0,
+        "unservedCopiesAdded": 0,
+        "unservedCopiesCapped": 0,
+        "unservedWalkCapped": 0
+      },
+      "summaries": {
+        "stored": 1,
+        "sources": 1
+      },
+      "docParts": {
+        "longDocs": 0,
+        "byModel": 0,
+        "byRules": 0
+      },
+      "questions": {
+        "nodes": 5,
+        "written": 5,
+        "reused": 0,
+        "missing": 0
+      },
+      "vectors": {
+        "rows": 21,
+        "embedded": 21,
+        "reused": 0,
+        "deleted": 0,
+        "charsEmbedded": 1198,
+        "dims": 64
+      },
+      "keywordDocs": 6,
+      "values": {
+        "dimensionsRead": 2,
+        "dimensionsReused": 0,
+        "valuesFromData": 6,
+        "valuesFromDocs": 0,
+        "cut": [],
+        "skipped": [],
+        "failed": []
+      },
+      "valueVectors": {
+        "values": 6,
+        "embedded": 6,
+        "reused": 0,
+        "deleted": 0,
+        "charsEmbedded": 47
+      }
+    },
+    "traffic": {
+      "embedding_calls": 2,
+      "embedded_texts": 27,
+      "embedded_texts_sha256": "da1df2ce4103171bc22ccede5c8fcc572743087d194096ac7f6951821e633bb9",
+      "chat_calls_by_kind": {
+        "questions": 1,
+        "source_summary": 1
+      },
+      "chat_prompts_sha256": [
+        "questions 10d935c5569a8457f44d30d62beb902bdbfe416b3b7a690a656642f9a722d960",
+        "source_summary 1582bba57aed74281a9f1e0381ba2845eda95ff8697cf946746364b945c0572e"
+      ]
+    }
+  },
+  "replay-clusters": {
+    "warm_up": {
+      "request": {
+        "search_targets": [
+          {
+            "target_type": "measure",
+            "search_text": "warm up"
+          }
+        ],
+        "scopes": [
+          {
+            "environment": "replay",
+            "package": "replay-clusters"
+          }
+        ]
+      },
+      "response": {
+        "is_error": false,
+        "payload": {
+          "sources": [],
+          "ranking": "relevance",
+          "total_available": 0,
+          "returned": 0,
+          "retrieval": "indexing",
+          "warnings": [
+            "This package's search index is still being built, so there are no results yet. Nothing is wrong: ask the same question again in a few seconds. A request with no search_text (a listing) works now."
+          ]
+        }
+      }
+    },
+    "report": {
+      "catalog": {
+        "sources": 10,
+        "nodes": {
+          "source": 10,
+          "dimension": 36,
+          "join": 5,
+          "measure": 38
+        },
+        "edges": {
+          "contains": 79,
+          "joins": 5,
+          "extends": 2,
+          "depends": 41,
+          "uses": 0
+        },
+        "multiFileNodes": 0,
+        "indexedDimensions": 0,
+        "gatedSources": 0,
+        "unresolvedReferences": 14,
+        "hiddenSources": 0,
+        "joinPaths": 12,
+        "deepestJoinPath": 3,
+        "joinPathsCapped": 0,
+        "unservedCopiesAdded": 0,
+        "unservedCopiesCapped": 0,
+        "unservedWalkCapped": 0
+      },
+      "summaries": {
+        "stored": 10,
+        "sources": 10
+      },
+      "docParts": {
+        "longDocs": 0,
+        "byModel": 0,
+        "byRules": 0
+      },
+      "questions": {
+        "nodes": 74,
+        "written": 74,
+        "reused": 0,
+        "missing": 0
+      },
+      "vectors": {
+        "rows": 311,
+        "embedded": 311,
+        "reused": 0,
+        "deleted": 0,
+        "charsEmbedded": 24053,
+        "dims": 64
+      },
+      "keywordDocs": 89,
+      "values": {
+        "dimensionsRead": 0,
+        "dimensionsReused": 0,
+        "valuesFromData": 0,
+        "valuesFromDocs": 0,
+        "cut": [],
+        "skipped": [],
+        "failed": []
+      },
+      "valueVectors": {
+        "values": 0,
+        "embedded": 0,
+        "reused": 0,
+        "deleted": 0,
+        "charsEmbedded": 0
+      }
+    },
+    "retrieval_load_warnings": [
+      "publisher.json retrieval.fcj.collapseCopies no longer does anything and is ignored: the search engine it tuned is gone; get_context now ranks by source with one judge call per source. Fix: remove the key.",
+      "publisher.json retrieval.fcj.connect no longer does anything and is ignored: the search engine it tuned is gone; get_context now ranks by source with one judge call per source. Fix: remove the key.",
+      "publisher.json retrieval.fcj.twinRule no longer does anything and is ignored: the search engine it tuned is gone; get_context now ranks by source with one judge call per source. Fix: remove the key."
+    ],
+    "traffic": {
+      "embedding_calls": 2,
+      "embedded_texts": 311,
+      "embedded_texts_sha256": "c54dfd6eaf4b7b21e54b6fc772d166d1aed27ca1b1339b4409bd51f257c9abb4",
+      "chat_calls_by_kind": {
+        "questions": 5,
+        "source_summary": 10
+      },
+      "chat_prompts_sha256": [
+        "questions 5305e4f8d2f5bf4dd23a50d7ba4d1dd589600434e9f20d4382b198e7944f6e6a",
+        "questions 798f832f35c229683e4e5106d811a9341df2dc0f250045eb18c7b38ee35c84ac",
+        "questions 9ce51ee8496ca51f45596e70b14499f11e090573b0bacad31e2ad0df74b61f9a",
+        "questions b56c0a642addb49dda8eb919344bd8c6d059003c5b888585305cb7704753701c",
+        "questions cc89ca78dd42cada01d4574744affe4bd37b1bcbf779fbac873f8ae1b7182657",
+        "source_summary 25765409a15c4865db12469778374234ae359eec9c4a7a00d96fd2c296fa458d",
+        "source_summary 28fcbe9641ab536a0ef5b7a5e191db22e4742bfe91875b8515ea3739914edde6",
+        "source_summary 318bd904152d12696f83e05257afbcfff384c239c0fc7747174f5e528574298f",
+        "source_summary 481a6c86c4f7e505d73c18be9e0c3e7a1db8bfe2df6af38cc402a31f01d3cfc4",
+        "source_summary 705abb8183d5571bdf06c6091996810be11f5603cec05a65924a5d9e0e43b193",
+        "source_summary 81e18205dbe40cc1036a1297310f0f24ab27bb11cc4b34716a62cc392dfdc388",
+        "source_summary b0e2ec565fcac2503dc456991f488228e6266c3db6bbf3b32d2d38cd2fbb27c7",
+        "source_summary b8805d3d26e526ad876eca16074678e3f617248ce97be90caa030bff10275871",
+        "source_summary e0178233933b5a4bb242ef3932385173b84ee88f17feceed6158518c96119700",
+        "source_summary eec37768bc4cf847f292bc8a298808238b669a243d53c8c46243d66701d85ef6"
+      ]
+    }
+  }
+}
