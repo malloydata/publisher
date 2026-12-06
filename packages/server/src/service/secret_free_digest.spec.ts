@@ -5,8 +5,10 @@
  * No connection's digest hashes a credential: a digest is hashed into every
  * stored table's address, which callers, the run store and logs all see.
  * Rotating a credential leaves the digest as it is; moving the host or the
- * database moves it; and a connection whose digest inputs held no credential
- * keeps the digest, and so the stored tables, it had.
+ * database moves it; a user's setupSQL is never hashed, so editing it moves
+ * nothing; and a connection whose digest inputs held no credential and no
+ * setupSQL keeps the digest, and so the stored tables, it had. An address is
+ * `makeDigest(digest, SQL)`, so an address moves exactly when its digest does.
  */
 
 import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
@@ -132,7 +134,8 @@ const CASES: { connection: ApiConnection; moves: boolean }[] = [
       },
    },
    {
-      moves: false,
+      // A user's setupSQL is never hashed, credential or not.
+      moves: true,
       connection: {
          name: "dk_plain_setup",
          type: "duckdb",
@@ -309,8 +312,7 @@ function relocated(connection: ApiConnection): ApiConnection {
    return JSON.parse(
       JSON.stringify(connection)
          .replace(/db\.example\.invalid/g, "db2.example.invalid")
-         .replace(/sales/g, "finance")
-         .replace(/bucket-a/g, "bucket-b"),
+         .replace(/sales/g, "finance"),
    ) as ApiConnection;
 }
 
@@ -441,13 +443,12 @@ describe("a connection's digest hashes no credential", () => {
       );
    });
 
-   it("moves when the host, the database or the data location changes", async () => {
+   it("moves when the host or the database changes", async () => {
       const relocatable = CASES.map((c) => c.connection).filter(
          (c) => JSON.stringify(relocated(c)) !== JSON.stringify(c),
       );
-      // Every Postgres case, the S3 secret's scope, and each other kind that
-      // names a database.
-      expect(relocatable.length).toBeGreaterThanOrEqual(12);
+      // Every Postgres case and each other kind that names a database.
+      expect(relocatable.length).toBeGreaterThanOrEqual(11);
       const before = await served(relocatable);
       const after = await served(relocatable.map(relocated));
       for (const { name } of relocatable) {
@@ -459,18 +460,105 @@ describe("a connection's digest hashes no credential", () => {
    });
 });
 
+/** SetupSQL holding a credential in each way SQL can spell one. */
+const SETUP_BYPASSES = [
+   `/* KEY_ID '${KEY_ID}' */ SELECT 1`,
+   `CREATE SECRET s (TYPE s3, KEY_ID $$${KEY_ID}$$, SECRET $tag$${SECRET_KEY}$tag$)`,
+   `SET VARIABLE k = ${TOKEN}`,
+   `SET s3_secret_access_key = 'madeup' || '${SECRET_KEY}'`,
+   `SET VARIABLE k = '${SECRET_KEY}'; CREATE SECRET s (TYPE s3, SECRET getvariable('k'))`,
+   `-- ${PW}\nSELECT 1`,
+   `ATTACH 'postgres:dbname=sales password=${PW}' AS pg (TYPE postgres)`,
+];
+
+function duck(name: string, setupSQL: string): ApiConnection {
+   return {
+      name,
+      type: "duckdb",
+      duckdbConnection: { setupSQL },
+   } as ApiConnection;
+}
+
+function dbx(
+   setupSQL: string,
+   {
+      host = "dbx.example.invalid",
+      path: httpPath = "/sql/1.0/warehouses/w",
+      catalog = "main",
+   } = {},
+): ApiConnection {
+   return {
+      name: "dbx",
+      type: "databricks",
+      databricksConnection: {
+         host,
+         path: httpPath,
+         token: TOKEN,
+         defaultCatalog: catalog,
+         defaultSchema: "sales",
+         setupSQL,
+      },
+   } as ApiConnection;
+}
+
+describe("a user's setupSQL is never hashed", () => {
+   it("so no credential in it reaches a digest input, however it is spelled", async () => {
+      const own = await driverDigests([
+         ...SETUP_BYPASSES.map((sql, i) => duck(`dk_${i}`, sql)),
+         dbx(SETUP_BYPASSES.join(";\n")),
+      ]);
+      for (const [name, { parts }] of Object.entries(own)) {
+         const text = JSON.stringify(parts);
+         for (const secret of SECRETS) {
+            expect({ name, leaked: text.includes(secret) }).toEqual({
+               name,
+               leaked: false,
+            });
+         }
+      }
+   });
+
+   it("so editing it moves no address", async () => {
+      const variants = ["SET threads = 1", ...SETUP_BYPASSES];
+      const first = await served([duck("dk", variants[0]), dbx(variants[0])]);
+      for (const sql of variants) {
+         expect(await served([duck("dk", sql), dbx(sql)])).toEqual(first);
+      }
+   });
+
+   it("while the DuckDB path and the Databricks host, path and catalog still move it", async () => {
+      const sql = SETUP_BYPASSES[1];
+      const base = (await served([duck("dk", sql)])).dk;
+      // The path is the environment's directory and the connection's name.
+      expect((await served([duck("dk_other", sql)])).dk_other).not.toBe(base);
+      const elsewhere = path.join(dir, "elsewhere");
+      fs.mkdirSync(elsewhere);
+      const [reader] = connectionDigestReaders(
+         assembleEnvironmentConnections([duck("dk", sql)], elsewhere),
+         elsewhere,
+         undefined as never,
+      );
+      expect(await reader.digest()).not.toBe(base);
+
+      const dbxBase = (await served([dbx(sql)])).dbx;
+      for (const moved of [
+         dbx(sql, { host: "dbx2.example.invalid" }),
+         dbx(sql, { path: "/sql/1.0/warehouses/other" }),
+         dbx(sql, { catalog: "finance" }),
+      ]) {
+         expect((await served([moved])).dbx).not.toBe(dbxBase);
+      }
+   });
+});
+
 describe("withoutSecrets", () => {
    it("leaves text with no credential exactly as it is", () => {
       for (const text of [
-         "SET threads = 1",
-         "SET threads = 1;\nATTACH 's3://bucket/lake.db' AS lake (READ_ONLY);",
          "postgresql://reader@db.example.invalid:5432/sales?sslmode=require",
          "host=db.example.invalid dbname=sales user=reader",
          "md:sales?attach_mode=single",
          "/srv/env/conn.duckdb",
          "https://trino.example.invalid:8443",
-         "CREATE SECRET s (TYPE s3, PROVIDER credential_chain, REGION 'us-east-1')",
-         "-- a comment; with a semicolon\nUSE lake.main",
       ]) {
          expect(withoutSecrets(text)).toBe(text);
       }
@@ -483,19 +571,6 @@ describe("withoutSecrets", () => {
             "postgresql://reader:***@h:5432/d",
          ],
          [`host=h password=${PW} dbname=d`, "host=h password=*** dbname=d"],
-         [
-            `CREATE OR REPLACE SECRET s (TYPE s3, KEY_ID '${KEY_ID}', SECRET '${SECRET_KEY}', SESSION_TOKEN '${TOKEN}', SCOPE 's3://b')`,
-            "CREATE OR REPLACE SECRET s (TYPE s3, KEY_ID '***', SECRET '***', SESSION_TOKEN '***', SCOPE 's3://b')",
-         ],
-         [
-            `CREATE SECRET az (TYPE azure, CONNECTION_STRING '${SECRET_KEY}')`,
-            "CREATE SECRET az (TYPE azure, CONNECTION_STRING '***')",
-         ],
-         [
-            `SET s3_secret_access_key = '${SECRET_KEY}';`,
-            "SET s3_secret_access_key = '***';",
-         ],
-         [`SET motherduck_token TO '${TOKEN}'`, "SET motherduck_token = '***'"],
          [
             `ATTACH 'https://acct.blob.example.invalid/c/f.db?sv=1&sig=${SECRET_KEY}' AS f`,
             "ATTACH 'https://acct.blob.example.invalid/c/f.db?sv=1&sig=***' AS f",

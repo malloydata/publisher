@@ -26,6 +26,7 @@ import { DuckDBInstance } from "@duckdb/node-api";
 import snowflakeSdk from "snowflake-sdk";
 import { components } from "../api";
 import {
+   applyConnectionFingerprint,
    buildDuckDBConnection,
    buildEnvironmentMalloyConfig,
    connectionDigestReaders,
@@ -220,8 +221,8 @@ describe("a connection's digest read without opening it", () => {
          for (const { name } of CONNECTIONS) {
             const m = assembled.metadata.get(name!)!;
             // A DuckDB-backed connection's live lookup opens it (its
-            // attaches, MotherDuck's login): its live builder's digest,
-            // which that lookup returns, is read here without them.
+            // attaches, MotherDuck's login): its live builder's digest, as
+            // that lookup applies it, is read here without them.
             if (
                (assembled.pojo.connections[name!] as { is?: unknown }).is ===
                "duckdb"
@@ -230,7 +231,10 @@ describe("a connection's digest read without opening it", () => {
                   m,
                   assembled.pojo.connections[name!] as CoreConnectionEntry,
                );
-               liveDigests[name!] = await built.getDigest();
+               liveDigests[name!] = await applyConnectionFingerprint(
+                  built,
+                  m,
+               ).getDigest();
                await built.close().catch(() => undefined);
                continue;
             }

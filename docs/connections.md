@@ -204,6 +204,7 @@ The script runs whenever the connection is opened, and again after it has been i
 - **Use absolute paths.** A relative path resolves against the directory the server was started from, not the environment directory. A read-write `ATTACH` of a path that does not exist there does not fail: DuckDB creates a new, empty database, and queries then run against no tables. Attach with `READ_ONLY` where you can, so a wrong path fails instead.
 - **Don't name an attachment after the connection.** The connection's own database already has its name, so `ATTACH … AS orca` on a connection named `orca` fails with `database with name "orca" already exists`.
 - **The script is withheld from API responses**, as credentials are, since it may hold them. Reads list it in `withheldFields` as `duckdbConnection.setupSQL`. An update that leaves it out keeps the stored script; to remove it, send `"setupSQL": ""`. See [Credentials in API responses](#credentials-in-api-responses).
+- **Editing the script does not move a stored table's address.** The script may hold credentials, so it is not part of the connection's digest, which every stored table's address hashes. This holds for a Databricks connection's `setupSQL` too. After an edit that changes the data the connection reads (a different `ATTACH`, a secret, a search path), run a full build, so no table built from the old data keeps serving. See [materialization.md](materialization.md#what-moves-an-address).
 
 ## DuckLake connections (`type: "ducklake"`)
 
