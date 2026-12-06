@@ -31,6 +31,7 @@
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type { components } from "../../api";
 import { errorCodeOf } from "../../error_code";
+import { mixedKeyTypes } from "./run/key_type_probe";
 import { connectionConfigOf, remoteConnectionTypeOf } from "../connection_type";
 import { forwardedTableStats } from "../db_utils";
 import { DUCKLAKE } from "../dialects/ducklake";
@@ -217,6 +218,12 @@ interface PlannedKeyCheck {
    connectionName?: string;
    /** The check's SQL: one row when the key repeats. */
    sql: string;
+   /**
+    * A grain join check's key type probe (`GrainJoinKeyCheck.keyTypesSql`),
+    * read first, as the build reads it: one `HUGEINT` and one `UHUGEINT`
+    * predict the key repeated, an unread probe leaves it unknown.
+    */
+   keyTypesSql?: string;
 }
 
 /** What one key prediction found: counts only. */
@@ -282,6 +289,7 @@ function rollupChecks(
             ? { connectionName: check.connectionName }
             : {}),
          sql: check.sql,
+         ...(check.keyTypesSql ? { keyTypesSql: check.keyTypesSql } : {}),
       });
    }
    for (const check of rollup.parentKeyChecks ?? []) {
@@ -358,6 +366,25 @@ async function countKey(
    failed: (code: string) => void,
 ): Promise<KeyCount | typeof TIMED_OUT | "unread"> {
    try {
+      if (check.keyTypesSql !== undefined) {
+         const probe = check.keyTypesSql;
+         const typed = await budget.run((abortSignal) =>
+            mixedKeyTypes(
+               { runSQL: (sql) => connection.runSQL(sql, { abortSignal }) },
+               probe,
+               1,
+            ),
+         );
+         if ("timedOut" in typed) {
+            failed(TIMED_OUT);
+            return typed.started ? TIMED_OUT : "unread";
+         }
+         if (typed.value === "unread") {
+            failed("key_types_unread");
+            return "unread";
+         }
+         if (typed.value) return { unique: false, counts: {} };
+      }
       const bounded = await budget.run((abortSignal) =>
          connection.runSQL(countSQL(check, connection.dialectName), {
             abortSignal,
@@ -400,7 +427,7 @@ export async function predictKeys(
       if (!connection) continue;
       const address = table.address;
       const counted = await context.cache.memo(
-         `key\u0000${address}\u0000${check.contractKey}\u0000${check.sql}`,
+         `key\u0000${address}\u0000${check.contractKey}\u0000${check.sql}\u0000${check.keyTypesSql ?? ""}`,
          () =>
             countKey(check, connection, context.budget, (code) =>
                context.note({

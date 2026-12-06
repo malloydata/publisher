@@ -17,6 +17,11 @@
  * gate such as `#(authorise)` (`misspelledGateRoute`), are left to that
  * refusal, and the matching itself is shared with it (`isRouteAttempt`).
  *
+ * A note on the `#(column)` route is checked here too, on every field
+ * (service/column_note.ts): one that does not parse, sets a key other than
+ * `compare=`, or sets another value fails the load. On a query's or view's
+ * output field only `#(column)` and its near misses are checked.
+ *
  * A note whose prefix Malloy cannot route at all (`#percent`) is reported too
  * (`annotation-malformed-route`): Malloy warns at compile, but nothing carried
  * that warning to the package until now.
@@ -25,7 +30,12 @@
  * route, so they are never reported as doing nothing.
  */
 
-import type { DocumentLocation, ModelDef, StructDef } from "@malloydata/malloy";
+import type {
+   DocumentLocation,
+   ModelDef,
+   PipeSegment,
+   StructDef,
+} from "@malloydata/malloy";
 import { isSourceDef } from "@malloydata/malloy";
 import {
    editDistance,
@@ -35,6 +45,7 @@ import {
    payloadOfNote,
    PUBLISHER_ROUTES,
    publisherRouteOf,
+   ROUTES_READ_BY_MALLOY,
    routeOfNote,
    type AnnotationFinding,
 } from "./annotation_reader";
@@ -46,6 +57,7 @@ import {
    type AnnotationNote,
 } from "./annotations";
 import { collectAuthorizeNearMissesAllRoutes } from "./authorize";
+import { readColumnNote } from "./column_note";
 
 /** The code of a finding for an annotation that was reaching for one of Publisher's routes. */
 export const ANNOTATION_NEAR_MISS_CODE = "annotation-near-miss";
@@ -69,19 +81,30 @@ function routeIsRead(route: string): boolean {
    return route in PUBLISHER_ROUTES;
 }
 
-/** The routes a materialization declaration is written on. */
+/**
+ * The routes a materialization declaration is written on, `#(column)`
+ * included: an extract's output column declares its comparison there.
+ */
 const MATERIALIZATION_ROUTES: ReadonlySet<string> = new Set([
    "@",
    ...MATERIALIZE_V2_ROUTES,
    "extract",
+   "column",
 ]);
 
 /**
- * Routes a near miss must come within one edit of. `extract` sits two edits
- * from ordinary words another app may route on (`#(exact)`, `#(extra)`,
- * `#(retract)`, `#(attract)`), and its near miss fails the load.
+ * Routes a near miss must come within one edit of, because each sits two
+ * edits from ordinary words another app may route on (`#(exact)`,
+ * `#(extra)`, `#(retract)`, `#(volume)`), and its near miss fails the load.
  */
-const ONE_EDIT_ROUTES: ReadonlySet<string> = new Set(["extract"]);
+const ONE_EDIT_ROUTES: ReadonlySet<string> = new Set(["extract", "column"]);
+
+/**
+ * Routes whose near miss must be bracketed: `#column` is far likelier the
+ * renderer's `# column { width=… }` tag with its space dropped than an
+ * attempt at `#(column)`, so it stays a malformed-prefix warning.
+ */
+const BRACKETED_ROUTES: ReadonlySet<string> = new Set(["column"]);
 
 /** The `#@` directives that make a source persist or roll up. */
 const PERSIST_DIRECTIVES: readonly string[] = ["persist", "preaggregate"];
@@ -92,6 +115,11 @@ export interface ScannedNote {
    at?: DocumentLocation;
    /** The source, or `source.field`, the note is on, when known. */
    subject?: string;
+   /**
+    * On a query's or view's output field, where only the `#(column)` route
+    * is checked: the scan of every other route stops at a source's fields.
+    */
+   output?: true;
 }
 
 /** What a near miss was reaching for. */
@@ -100,6 +128,8 @@ interface Intended {
    spelling: string;
    /** Its route, for the finding. */
    route: string;
+   /** Spelled right, with its payload glued to it: `#(extract)into="…"`. */
+   glued?: true;
 }
 
 /**
@@ -197,6 +227,16 @@ function intendedRoute(text: string): Intended | "malformed" | undefined {
 
    const route = routeOfNote(trimmed);
    if (route === undefined) {
+      // `#(extract)into="…"`: an owned route Malloy reads, its payload glued
+      // on, which declares nothing (`ROUTES_READ_BY_MALLOY`).
+      const gluedRoute = /^##?\(([A-Za-z_]\w*)\)(?=\S)/.exec(trimmed)?.[1];
+      if (gluedRoute !== undefined && ROUTES_READ_BY_MALLOY.has(gluedRoute)) {
+         return {
+            spelling: `#(${gluedRoute})`,
+            route: gluedRoute,
+            glued: true,
+         };
+      }
       // `#@persist`: the sigil glued to the directive.
       const glued = /^##?@([A-Za-z_]\w*)/.exec(trimmed);
       if (glued?.[1] !== undefined) {
@@ -207,10 +247,15 @@ function intendedRoute(text: string): Intended | "malformed" | undefined {
          if (directive) return { spelling: `#@ ${directive}`, route: "@" };
       }
       // `#( doc )`, `#(doc)X`, `#doc`: the first word after the prefix.
-      const attempt = /^##?\|?\s*[([{<]?\s*([A-Za-z_][\w-]*)/.exec(trimmed);
-      if (attempt?.[1] !== undefined) {
-         const intended = misspelledOwnedRoute(attempt[1]);
-         if (intended) return intended;
+      const attempt = /^##?\|?\s*([([{<]?)\s*([A-Za-z_][\w-]*)/.exec(trimmed);
+      if (attempt?.[2] !== undefined) {
+         const intended = misspelledOwnedRoute(attempt[2]);
+         if (
+            intended &&
+            (attempt[1] !== "" || !BRACKETED_ROUTES.has(intended.route))
+         ) {
+            return intended;
+         }
       }
       return "malformed";
    }
@@ -235,14 +280,29 @@ export function annotationNearMisses(
 ): AnnotationFinding[] {
    const findings: AnnotationFinding[] = [];
    for (const note of notes) {
-      if (collectAuthorizeNearMissesAllRoutes([note.text]).length > 0) continue;
-      const intended = intendedRoute(note.text);
-      if (intended === undefined) continue;
-      const written = shown(note.text);
       const where = {
          ...(note.subject ? { subject: note.subject } : {}),
          ...(note.at ? { at: note.at } : {}),
       };
+      if (routeOfNote(note.text.trimStart()) === "column") {
+         findings.push(
+            ...readColumnNote(note.text, note.at).findings.map((f) => ({
+               ...f,
+               ...where,
+            })),
+         );
+         continue;
+      }
+      if (collectAuthorizeNearMissesAllRoutes([note.text]).length > 0) continue;
+      const intended = intendedRoute(note.text);
+      if (intended === undefined) continue;
+      if (
+         note.output &&
+         (intended === "malformed" || intended.route !== "column")
+      ) {
+         continue;
+      }
+      const written = shown(note.text);
       if (intended === "malformed") {
          findings.push({
             route: "",
@@ -270,10 +330,14 @@ export function annotationNearMisses(
          code: materialization
             ? MATERIALIZATION_NEAR_MISS_CODE
             : ANNOTATION_NEAR_MISS_CODE,
-         message:
-            `\`${written}\` is not read as \`${intended.spelling}\`, so it does ` +
-            `nothing (did you mean \`${intended.spelling}\`?)`,
-         rewrite: `write \`${intended.spelling}\``,
+         message: intended.glued
+            ? `\`${written}\` is not read: nothing glued to ` +
+              `\`${intended.spelling}\` is, so it does nothing`
+            : `\`${written}\` is not read as \`${intended.spelling}\`, so it does ` +
+              `nothing (did you mean \`${intended.spelling}\`?)`,
+         rewrite: intended.glued
+            ? `put a space after \`${intended.spelling}\``
+            : `write \`${intended.spelling}\``,
          ...where,
       });
    }
@@ -298,7 +362,11 @@ export function authoredNotes(modelDef: ModelDef): ScannedNote[] {
    };
    const seen = new Set<string>();
    const out: ScannedNote[] = [];
-   const add = (notes: readonly AnnotationNote[], subject?: string) => {
+   const add = (
+      notes: readonly AnnotationNote[],
+      subject?: string,
+      output?: true,
+   ) => {
       for (const note of notes) {
          if (!own(note)) continue;
          const key = note.at
@@ -310,7 +378,24 @@ export function authoredNotes(modelDef: ModelDef): ScannedNote[] {
             text: note.text,
             ...(note.at ? { at: note.at } : {}),
             ...(subject ? { subject } : {}),
+            ...(output ? { output } : {}),
          });
+      }
+   };
+   // A query's or view's output fields, nested views included.
+   const addOutputs = (pipeline: readonly PipeSegment[], subject: string) => {
+      for (const segment of pipeline) {
+         if (!("queryFields" in segment)) continue;
+         for (const field of segment.queryFields) {
+            const name =
+               field.type === "fieldref"
+                  ? field.path.join(".")
+                  : (field.as ?? field.name);
+            add(ownLevelNotes(field.annotations), `${subject}.${name}`, true);
+            if (field.type === "turtle") {
+               addOutputs(field.pipeline, `${subject}.${name}`);
+            }
+         }
       }
    };
    add(ownModelNoteObjects(modelDef));
@@ -320,6 +405,7 @@ export function authoredNotes(modelDef: ModelDef): ScannedNote[] {
          structs.push({ name, struct: obj as StructDef });
       } else if (obj.type === "query") {
          add(ownLevelNotes(obj.annotations), name);
+         addOutputs(obj.pipeline, name);
       }
    }
    for (const value of Object.values(modelDef.sourceRegistry ?? {})) {
@@ -332,10 +418,12 @@ export function authoredNotes(modelDef: ModelDef): ScannedNote[] {
    for (const { name, struct } of structs) {
       add(ownLevelNotes(struct.annotations), name);
       for (const field of struct.fields) {
-         add(
-            ownLevelNotes(field.annotations),
-            `${name}.${field.as ?? field.name}`,
-         );
+         const subject = `${name}.${field.as ?? field.name}`;
+         add(ownLevelNotes(field.annotations), subject);
+         if (field.type === "turtle") addOutputs(field.pipeline, subject);
+      }
+      if (struct.type === "query_source") {
+         addOutputs(struct.query.pipeline, name);
       }
    }
    return out;
