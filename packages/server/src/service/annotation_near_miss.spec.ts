@@ -132,7 +132,6 @@ describe("annotationNearMisses", () => {
          for (const [text, meant] of [
             ['#(materialise) name="t"', "#(materialize)"],
             ['#(Materialize) name="t"', "#(materialize)"],
-            ['#(materialize)name="t"', "#(materialize)"],
             ['# (materialize) name="t"', "#(materialize)"],
             ['#(preaggregates) grain=["a"]', "#(rollup)"],
             ['#(pre-aggregate) grain=["a"]', "#(rollup)"],
@@ -152,6 +151,28 @@ describe("annotationNearMisses", () => {
          // The deprecated spelling is read, not a near miss.
          expect(scan('#(preaggregate) grain=["a"]')).toEqual([]);
       });
+   });
+
+   it("fails the load on a route Malloy reads with its payload glued on, saying to put a space after it", () => {
+      for (const [text, route] of [
+         ['#(extract)into="credible.a"', "#(extract)"],
+         ['#(materialize)name="t"', "#(materialize)"],
+         ['#(rollup)grain=["a"]', "#(rollup)"],
+         ['#(preaggregate)grain=["a"]', "#(preaggregate)"],
+         ['#(column)compare="exact"', "#(column)"],
+      ]) {
+         expect(scan(text)).toEqual([
+            {
+               route: route.slice(2, -1),
+               outcome: "malformed",
+               code: MATERIALIZATION_NEAR_MISS_CODE,
+               message: `\`${text}\` is not read: nothing glued to \`${route}\` is, so it does nothing`,
+               rewrite: `put a space after \`${route}\``,
+            },
+         ]);
+      }
+      // A route whose own reader reads a glued payload stays read.
+      expect(scan('#(carries)["none"]')).toEqual([]);
    });
 
    it("fails the load on a near miss of #(extract), within one edit only", () => {
@@ -182,8 +203,6 @@ describe("annotationNearMisses", () => {
          '#(columns) compare="exact"',
          '# (column) compare="exact"',
          '#( column ) compare="exact"',
-         // Glued, Malloy declares nothing: Publisher must not read it either.
-         '#(column)compare="exact"',
       ]) {
          const [finding] = scan(text);
          expect(finding).toMatchObject({

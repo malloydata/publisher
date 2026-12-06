@@ -147,16 +147,14 @@ function readNote(
    const route = routeOfNote(text);
    if (route !== undefined) return { route, payload: payloadOfNote(text) };
    const glued = GLUED_PREFIX.exec(text);
-   // Only the routes that were always read glued: a v2 route's reader, and
-   // `#(column)`'s, is Malloy's `routeOf`, so a glued `#(materialize)…` or
-   // `#(column)…` declares nothing and must stay visible to the near-miss
-   // scan.
+   // Only the routes that were always read glued: a route Malloy's `routeOf`
+   // reads declares nothing glued, so it must stay visible to the near-miss
+   // scan, which fails the load on it.
    if (
       glued &&
       glued[1] !== undefined &&
       glued[1] in PUBLISHER_ROUTES &&
-      !MATERIALIZE_V2_ROUTES.has(glued[1]) &&
-      glued[1] !== "column"
+      !ROUTES_READ_BY_MALLOY.has(glued[1])
    ) {
       return { route: glued[1], payload: glued[2] ?? "" };
    }
@@ -459,6 +457,18 @@ export const MATERIALIZE_V2_ROUTES: ReadonlySet<string> = new Set([
    "rollup",
    // `#(rollup)`'s deprecated spelling, read the same for one release.
    "preaggregate",
+]);
+
+/**
+ * The routes whose reader is Malloy's own `routeOf` (`Annotations.forRoute`),
+ * which reads nothing glued to its prefix: `#(extract)into="…"` declares no
+ * extract. Every other owned route's reader reads a glued payload
+ * ({@link publisherRouteOf}).
+ */
+export const ROUTES_READ_BY_MALLOY: ReadonlySet<string> = new Set([
+   ...MATERIALIZE_V2_ROUTES,
+   "extract",
+   "column",
 ]);
 
 /**

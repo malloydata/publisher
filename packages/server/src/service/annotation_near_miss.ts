@@ -45,6 +45,7 @@ import {
    payloadOfNote,
    PUBLISHER_ROUTES,
    publisherRouteOf,
+   ROUTES_READ_BY_MALLOY,
    routeOfNote,
    type AnnotationFinding,
 } from "./annotation_reader";
@@ -127,6 +128,8 @@ interface Intended {
    spelling: string;
    /** Its route, for the finding. */
    route: string;
+   /** Spelled right, with its payload glued to it: `#(extract)into="…"`. */
+   glued?: true;
 }
 
 /**
@@ -224,6 +227,16 @@ function intendedRoute(text: string): Intended | "malformed" | undefined {
 
    const route = routeOfNote(trimmed);
    if (route === undefined) {
+      // `#(extract)into="…"`: an owned route Malloy reads, its payload glued
+      // on, which declares nothing (`ROUTES_READ_BY_MALLOY`).
+      const gluedRoute = /^##?\(([A-Za-z_]\w*)\)(?=\S)/.exec(trimmed)?.[1];
+      if (gluedRoute !== undefined && ROUTES_READ_BY_MALLOY.has(gluedRoute)) {
+         return {
+            spelling: `#(${gluedRoute})`,
+            route: gluedRoute,
+            glued: true,
+         };
+      }
       // `#@persist`: the sigil glued to the directive.
       const glued = /^##?@([A-Za-z_]\w*)/.exec(trimmed);
       if (glued?.[1] !== undefined) {
@@ -317,10 +330,14 @@ export function annotationNearMisses(
          code: materialization
             ? MATERIALIZATION_NEAR_MISS_CODE
             : ANNOTATION_NEAR_MISS_CODE,
-         message:
-            `\`${written}\` is not read as \`${intended.spelling}\`, so it does ` +
-            `nothing (did you mean \`${intended.spelling}\`?)`,
-         rewrite: `write \`${intended.spelling}\``,
+         message: intended.glued
+            ? `\`${written}\` is not read: nothing glued to ` +
+              `\`${intended.spelling}\` is, so it does nothing`
+            : `\`${written}\` is not read as \`${intended.spelling}\`, so it does ` +
+              `nothing (did you mean \`${intended.spelling}\`?)`,
+         rewrite: intended.glued
+            ? `put a space after \`${intended.spelling}\``
+            : `write \`${intended.spelling}\``,
          ...where,
       });
    }

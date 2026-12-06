@@ -190,6 +190,26 @@ describe("a package with no extract, and text that looks like one", () => {
       }
    });
 
+   for (const [route, payload] of [
+      ["extract", 'into="duckdb.x"'],
+      ["materialize", 'name="t"'],
+      ["rollup", 'grain=["a"]'],
+   ] as const) {
+      for (const [where, definition] of [
+         ["a query", "query: q is t -> { select: a }"],
+         ["a source", "source: u is t -> { select: a }"],
+      ] as const) {
+         it(`fails the load on #(${route}) glued to its payload on ${where}`, async () => {
+            const message = await loadError({
+               "m.malloy": `${MODEL}#(${route})${payload}\n${definition}\n`,
+            });
+            expect(message).toBe(
+               `m.malloy: \`#(${route})${payload}\` is not read: nothing glued to \`#(${route})\` is, so it does nothing (line 2); put a space after \`#(${route})\`. [materialization-near-miss]`,
+            );
+         });
+      }
+   }
+
    it("loads a package whose fields carry the renderer's # column tag", async () => {
       const pkg = await install({
          "m.malloy": `${MODEL}query: q is t -> {\n  select:\n    # column { width=lg }\n    a\n}\n`,
