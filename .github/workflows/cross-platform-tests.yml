@@ -37,6 +37,13 @@ on:
         type: boolean
         required: false
         default: true
+      ref:
+        description: >-
+          The commit to test (empty: the one the run is on). release-gates.yml
+          passes a patch branch's head when it gates one.
+        type: string
+        required: false
+        default: ""
 
 permissions: {}
 
@@ -86,6 +93,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref }}
           submodules: "true"
       - uses: ./.github/actions/setup-workspace
         with:
@@ -119,6 +127,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref }}
           submodules: "true"
       - uses: ./.github/actions/setup-workspace
         with:
@@ -159,6 +168,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref }}
           submodules: "true"
       - uses: ./.github/actions/setup-workspace
         with:
@@ -180,6 +190,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref }}
           submodules: "true"
       - uses: ./.github/actions/setup-workspace
         with:
@@ -308,6 +319,7 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref }}
           submodules: "true"
 
       - uses: ./.github/actions/setup-workspace

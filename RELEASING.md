@@ -343,8 +343,18 @@ into its own PR, so it ships as a patch and is not read as part of the break.
 moving to 0.19.6, which breaks nothing 0.19.2 relied on. `main` releases on a schedule, so a fix
 always ships from `main`.
 
-**Only the current line is supported.** A breaking release can follow any day, so the fix for an
-older line is to upgrade, and there are no backports.
+**Only the current line is supported,** with one exception a maintainer decides on: when `main`
+already carries a breaking change and a fix cannot wait for that minor, the fix ships as a patch of
+the current line from a patch branch, `release/<major>.<minor>.x`, made from the line's last
+release tag. The fix lands on `main` first, or is heading there, and is cherry-picked onto the
+branch by a PR. A repository admin gates the branch by running `release-gates.yml` from `main` with
+`branch` set, then runs the `Release` workflow from `main` with task `release` and the same
+`branch`. The release takes the branch's newest marked commit, counts from the newest release tag
+on the branch's own history, and refuses anything but patches of the branch's line. It moves npm
+`latest`, the Docker `latest` and GitHub's latest release only when its version is newer than every
+tagged one; otherwise its npm packages publish under `release-<major>.<minor>` and only the image's
+`<major>.<minor>` tag moves. The hold label does not apply to it, and nothing merges back: the next
+release from `main` counts from the merge base, so it lists the fix again, under its version.
 
 ## Release notes
 

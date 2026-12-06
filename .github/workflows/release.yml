@@ -24,6 +24,12 @@
 #                     `canary` and as the Docker image, under one version
 #                     (publisher/canary), and the comment on every PR in it
 #
+# A patch release comes from a patch branch, release/<major>.<minor>.x, made
+# from a release tag: a repository admin dispatches `release` from main with
+# `branch` naming it, after release-gates.yml (dispatched with the same
+# `branch`) marked its newest commit. Every job still runs from main's copy of
+# this file, so the environments keep admitting only main.
+#
 # Nothing on the merge path waits on a gate: a commit that fails one is passed
 # over, and the release takes the newest commit that passed. A release that
 # fails while staging claimed nothing, and the next run deletes its draft. One
@@ -63,6 +69,10 @@ on:
         description: "release only, break-glass: release main's newest commit without its gate marks (repo admins only)"
         type: boolean
         default: false
+      branch:
+        description: "release only: release the patch branch release/<major>.<minor>.x it names instead of main, from its newest marked commit (repo admins only)"
+        type: string
+        required: false
       tag:
         description: "abandon: the release tag to give up on, such as v0.19.5. set-latest: the release to point latest at, such as v0.19.4 or @malloy-publisher/skills@0.1.66"
         type: string
@@ -92,8 +102,9 @@ concurrency:
 jobs:
   route:
     name: Route
-    # Only main releases. The environments admit only main as well; this stops
-    # a dispatch from another branch before any job starts.
+    # Every run starts on main, a patch release too (`branch`). The
+    # environments admit only main as well; this stops a dispatch from another
+    # branch before any job starts.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -112,8 +123,15 @@ jobs:
           EVENT: ${{ github.event_name }}
           SCHEDULE: ${{ github.event.schedule }}
           TASK: ${{ inputs.task }}
+          BRANCH: ${{ inputs.branch }}
         run: |
           set -euo pipefail
+          if [ -n "$BRANCH" ]; then
+            if [ "$TASK" != release ] || ! [[ "$BRANCH" =~ ^release/[0-9]+\.[0-9]+\.x$ ]]; then
+              echo "::error title=Release::branch takes release/<major>.<minor>.x, with task release only; got '$BRANCH' with '$TASK'"
+              exit 1
+            fi
+          fi
           task=""
           case "$EVENT" in
             push)
@@ -539,8 +557,11 @@ jobs:
 
       # bash, so pipefail holds: a `held` that errors fails the run rather
       # than releasing past a hold it could not read.
+      # A patch branch's release does not read the hold: the label holds what
+      # main would ship next.
       - name: Held?
         id: hold
+        if: ${{ !inputs.branch }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -555,8 +576,31 @@ jobs:
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
           HELD: ${{ steps.hold.outputs.held }}
           SKIP_GATES: ${{ inputs.skip_gates }}
+          BRANCH: ${{ inputs.branch }}
         run: |
           set -euo pipefail
+          # Fails unless the person who started this attempt is a repository
+          # admin: not the original dispatcher, since a re-run is someone
+          # else's decision, on whatever the branch's head is then.
+          admin() {  # the input that needs it
+            local who="$GITHUB_TRIGGERING_ACTOR" permission
+            permission="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$who/permission" --jq .permission)"
+            if [ "$permission" != "admin" ]; then
+              echo "::error title=Release::$1 is for repository admins; $who has $permission"
+              exit 1
+            fi
+          }
+          set --
+          if [ -n "$BRANCH" ]; then
+            if [ "$SKIP_GATES" = "true" ]; then
+              echo "::error title=Release::skip_gates releases main only; a patch branch needs its gate marks"
+              exit 1
+            fi
+            admin branch
+            echo "::notice title=Release::releasing $BRANCH, started by $GITHUB_TRIGGERING_ACTOR"
+            set -- --branch "$BRANCH"
+            HELD=false
+          fi
           case "$HELD" in
             true)
               echo "::notice title=Release::The Next release issue carries hold-release; nothing is released."
@@ -569,18 +613,10 @@ jobs:
               exit 1
               ;;
           esac
-          set --
-          # The person who started this attempt, not the original dispatcher: a
-          # re-run is someone else's decision, on whatever main's head is then.
           if [ "$SKIP_GATES" = "true" ]; then
-            who="$GITHUB_TRIGGERING_ACTOR"
-            permission="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$who/permission" --jq .permission)"
-            if [ "$permission" != "admin" ]; then
-              echo "::error title=Release::skip_gates is for repository admins; $who has $permission"
-              exit 1
-            fi
-            echo "::warning title=Release::skip_gates: releasing without the gate marks, started by $who"
-            set -- --skip-gates --actor "$who"
+            admin skip_gates
+            echo "::warning title=Release::skip_gates: releasing without the gate marks, started by $GITHUB_TRIGGERING_ACTOR"
+            set -- --skip-gates --actor "$GITHUB_TRIGGERING_ACTOR"
           fi
           node scripts/release/release-candidate.mjs \
             --creator "$EVIDENCE_BOT" --out release-plan --staged staged-npm "$@"
@@ -798,7 +834,7 @@ jobs:
         run: node scripts/release/record.mjs tag --sha "$SHA" --tags "$TAGS" --digest "$DIGEST" staged-npm/*.tgz
 
       # A resumed release's tags must already carry its record, on the commit
-      # the plan resumes, on main. Tags are created one at a time, so a run can
+      # the plan resumes, on main or a patch branch. Tags are created one at a time, so a run can
       # stop partway: any tag the record lists that does not exist yet is
       # created now, from the record alone.
       - name: The resumed release's record
@@ -809,7 +845,7 @@ jobs:
           SHA: ${{ needs.plan.outputs.sha }}
         run: |
           set -euo pipefail
-          node scripts/release/record.mjs verify --tag "$TAG" --head origin/main
+          node scripts/release/record.mjs verify --tag "$TAG"
           if [ "$(git rev-list -n 1 "refs/tags/$TAG")" != "$SHA" ]; then
             echo "::error title=Release record::$TAG does not name $SHA"
             exit 1

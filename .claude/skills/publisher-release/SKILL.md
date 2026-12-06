@@ -86,6 +86,21 @@ is not breaking (a fix, an additive field), so it is not read as part of the bre
 Only the current line is supported, so there are no backports: the fix ships from `main`, and users
 on an older line upgrade to get it.
 
+The exception, when a maintainer decides a fix cannot wait for the minor `main` is heading to: a
+patch of the current line from `release/<major>.<minor>.x` (RELEASING.md, *Fixes for older
+versions*). An agent never pushes the branch, a tag or a release; it opens the cherry-pick PRs into
+the branch. The maintainer then:
+
+1. `git push origin v0.19.0:refs/heads/release/0.19.x` (the line's last release tag).
+2. Merges a PR per fix into `release/0.19.x`, each a cherry-pick of its squash commit from `main`,
+   its title the original's (`fix(...)`, never `!`), so its changeset comes along.
+3. Runs `release-gates.yml` from `main` with `branch: release/0.19.x`, and waits for both marks.
+4. Runs `release.yml` from `main` with task `release` and `branch: release/0.19.x` (repository
+   admins only; `skip_gates` is refused with it).
+
+The plan refuses a branch plan that is not a patch of its line. Nothing merges back: each fix is on
+`main` already.
+
 ## Recover a failed run
 
 A release stages everything in a draft GitHub Release (built, packed, checked, signed), then tags,

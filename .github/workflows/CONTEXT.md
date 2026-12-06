@@ -261,7 +261,10 @@ it is the merge base and not the tag.
   `publisher/main-thread` with the result. A cancelled gate leaves no mark. It runs on a push to
   `main` that ships something or changes a test it runs (its `paths-ignore` is
   `scripts/release/paths.mjs`'s not-shipped list without the spec and `tests/` patterns) and on
-  dispatch. Its workflow-level `concurrency` group (`release-gates-<ref>`,
+  dispatch. A dispatch from `main` with `branch: release/<major>.<minor>.x` gates that patch
+  branch's head instead: **`target`** resolves the commit once, both gates check it out (their
+  `ref` input) and `mark` marks it, all from `main`'s copy of the workflows, so `ci-evidence` still
+  admits only `main`. Its workflow-level `concurrency` group (`release-gates-<branch or ref>`,
   `cancel-in-progress: false`) is the debounce: one run at a time, and GitHub keeps at most one pending run, a newer one replacing it, so after a run of
   about an hour the next one tests the newest commit. When a run on `main` ends, **`preview`**
   rewrites the "Next release" issue from `main`'s head. It is `continue-on-error` and outside
@@ -274,10 +277,26 @@ it is the merge base and not the tag.
   | push to `main` | `push-comment` (the status comment on every PR in the push: queued, or ships nothing), `preview` (the "Next release" issue) |
   | schedule (`21 7 * * *` today) | `plan`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left |
   | hourly | `canary-plan`; then `canary-build` (no key), `canary-npm` (publishes, installs nothing) and `canary-image` (`docker-image.yml`); then `canary-image-tag` (moves the image's `canary` only when `canary-npm` gave npm's `canary` the same version), `canary-comment` and `mark-canary` (`publisher/canary`) |
-  | `workflow_dispatch` | `release` (the scheduled chain, now; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
+  | `workflow_dispatch` | `release` (the scheduled chain, now; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so; with `branch: release/<major>.<minor>.x`, a repository admin releases that patch branch's newest marked commit), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
 
 The release chain, in three phases: stage (nothing public), commit (the tags), publish (only what
 was staged).
+
+**A patch branch.** Every run starts on `main` (`route`), a patch release too: `branch` is an input,
+not the ref the run is on, so every job runs `main`'s copy of the workflow and scripts, the
+environments admit only `main`, and the image's signing identity stays `@refs/heads/main`. Only the
+planned commit (built by `stage-npm` and `stage-docker`, which hold no key) comes from the branch.
+`route` refuses `branch` with any task but `release`, or a name other than
+`release/<major>.<minor>.x`; `plan` refuses it with `skip_gates` or from a non-admin, and skips the
+hold. `release-candidate.mjs --branch` takes the newest marked commit on the branch since the
+newest release tag on the branch's own history, plans it counting only those tags
+(`next-release.mjs`, `reachableOnly`; the version still goes past every tag), and fails unless the
+plan is patches with a Publisher version in the branch's line (`branchProblems`). A release's
+commit, resumed or verified, may be on `main` or any `origin/release/<major>.<minor>.x`
+(`git.mjs`, `releaseRefs`). The floating names follow the rules below unchanged: a patch newer
+than every tag takes `latest`; one behind a newer tag publishes to npm under
+`release-<major>.<minor>` (`destinations`), so its scaffolder and skills, whose own versions are
+higher, leave `latest` alone. Canaries and the schedule never read `branch`.
 
 - **`plan`** stops if the "Next release" issue carries `hold-release`, and fails if it cannot tell
   (the check runs under pipefail and takes only `true` or `false`). Otherwise
@@ -291,7 +310,7 @@ was staged).
   release whose tag does not exist is a staging that never reached its tag, and is deleted. A
   release, draft or published, whose tag carries a record and is not finished is resumed, trusting the draft only as far as the tag's
   record (`record.mjs`): every tag it lists that exists must carry the record, on one commit on
-  `main`, and each tarball downloaded from the release must match its recorded integrity. The commit, tags and image
+  `main` or a patch branch, and each tarball downloaded from the release must match its recorded integrity. The commit, tags and image
   digest come from the record alone; nothing is staged again. Only drafts the release App created
   count, and drafts are addressed by id (`draft.mjs`), never by tag name. Otherwise it takes the newest of `main`'s last 200
   first-parent commits since the newest release tag whose gate marks are both successes, and plans it
@@ -454,7 +473,7 @@ names any other digest. Things that are not obvious from the YAML:
   included, fails at once, and the step never re-signs: a second `cosign sign` adds a second
   signature rather than repairing the first.
 - **The ref in the identity is the branch that published.** `release.yml` publishes only from
-  `main`, so a release image carries `@refs/heads/main`, and `verify-image.sh` accepts exactly that
+  `main` (a patch branch's release runs from `main` too), so a release image carries `@refs/heads/main`, and `verify-image.sh` accepts exactly that
   identity. A signature proves who built an image, not which release it is, so every check also
   names the exact digest: from `stage-docker` in the same run, or from the tag's record on a resume.
 

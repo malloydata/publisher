@@ -10,9 +10,9 @@
 #
 # - pull_request: the PR's head against its merge base, when it touches the
 #   server or the lockfile. Not a required check yet.
-# - workflow_call: release-gates.yml's gate, a commit on main against the
-#   anchor release (anchor.json); the gate marks the commit with the result
-#   (publisher/main-thread).
+# - workflow_call: release-gates.yml's gate, a commit on main or a patch
+#   branch (`ref`) against the anchor release (anchor.json); the gate marks the
+#   commit with the result (publisher/main-thread).
 # - workflow_dispatch: any two refs, for calibration or a bisect.
 
 name: main-thread-regression
@@ -44,6 +44,11 @@ on:
         default: "2"
   workflow_call:
     inputs:
+      ref:
+        description: "The candidate commit to check out (empty: the one the run is on)"
+        type: string
+        required: false
+        default: ""
       baseline:
         description: "Baseline ref (empty: the anchor release in anchor.json)"
         type: string
@@ -77,8 +82,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # The PR's own head (not the merge commit), so the baseline is its merge base.
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          # The PR's own head (not the merge commit), so the baseline is its merge
+          # base; a caller's `ref` otherwise.
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || inputs.ref }}
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
