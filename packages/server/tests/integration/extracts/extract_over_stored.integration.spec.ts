@@ -101,6 +101,45 @@ query: e_pq_extract is pq
 source: e_pq is credible.table('e_pq') extend { measure: n is count() }
 `,
    },
+   // A rollup base declared in a file the model imports, and a persisted
+   // query over a source its own file imports: Malloy inlines an imported
+   // source, which each leg reads under its declared name.
+   imp_rollup: {
+      reader: "e_iroll",
+      files: {
+         "f.malloy": `${H}source: r is pg.table('public.orders') extend {
+  #(rollup) grain=[id]
+  measure: total is amount.sum()
+}
+`,
+      },
+      text: `${H}import "f.malloy"
+
+#(extract) into="credible.e_iroll" freshness.window="1h"
+query: e_iroll_extract is r -> { group_by: id; aggregate: total }
+
+source: e_iroll is credible.table('e_iroll') extend { measure: n is count() }
+`,
+   },
+   imp_pq: {
+      reader: "e_ipq",
+      files: {
+         "g.malloy": `${H}source: s is pg.table('public.orders') extend { measure: total is amount.sum() }
+`,
+         "f.malloy": `${H}import "g.malloy"
+
+#@ persist
+query: pq is s -> { group_by: id; aggregate: total }
+`,
+      },
+      text: `${H}import "f.malloy"
+
+#(extract) into="credible.e_ipq" freshness.window="1h"
+query: e_ipq_extract is pq
+
+source: e_ipq is credible.table('e_ipq') extend { measure: n is count() }
+`,
+   },
    // Names holding `__`: a view, a query and a source.
    over_view_dunder: {
       reader: "e_vd",
@@ -640,6 +679,8 @@ describe.skipIf(!url)("an extract over a stored source", () => {
       "over_view_dunder",
       "over_pq_dunder",
       "over_mat_dunder",
+      "imp_rollup",
+      "imp_pq",
    ];
    const firstRuns: Record<string, Run> = {};
 
@@ -738,6 +779,25 @@ describe.skipIf(!url)("an extract over a stored source", () => {
                   : [];
             return ids.length > 0 && ids[0] > 100;
          }, 60_000).catch(() => undefined);
+         expect([pkg, ids]).toEqual([pkg, [101, 102]]);
+      }
+   });
+
+   it("answers a live query on an imported rollup base or persisted query from its table", async () => {
+      // After the shift above, the stored tables hold ids 101 and 102 while
+      // the origin holds 1, 2 and 9: only a stored answer gives [101, 102].
+      for (const [pkg, malloy] of [
+         [
+            "imp_rollup",
+            "run: r -> { group_by: id; aggregate: total; order_by: id }",
+         ],
+         ["imp_pq", "run: pq -> { select: id; order_by: id }"],
+      ] as const) {
+         const answer = await query(pkg, malloy);
+         const ids =
+            answer.status === 200
+               ? (answer.rows as { id: number }[]).map((r) => Number(r.id))
+               : [];
          expect([pkg, ids]).toEqual([pkg, [101, 102]]);
       }
    });

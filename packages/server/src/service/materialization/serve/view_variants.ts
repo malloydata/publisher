@@ -45,6 +45,7 @@
 
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
+import { runTargetName } from "./run_target";
 import type {
    ModelDef,
    ModelMaterializer,
@@ -1257,29 +1258,6 @@ export function callerTextDecline(
       }
    }
    return undefined;
-}
-
-/**
- * The name a query's run target is read under, when it names a source of the
- * model as declared: a source of this file is a bare name; a source imported
- * from its declaring file is inlined by Malloy, carrying its own `sourceID`,
- * under its declared name (`declaredName`). Undefined for anything else: an
- * inline extension carries no `sourceID`, and an import alias reads under
- * another name than the one declared.
- */
-export function runTargetName(
-   ref: unknown,
-   modelDef: { contents: Record<string, unknown> } | undefined,
-   declaredName: string,
-): string | undefined {
-   if (typeof ref === "string") return ref;
-   if (!ref || typeof ref !== "object") return undefined;
-   const { as, sourceID } = ref as { as?: unknown; sourceID?: unknown };
-   if (typeof sourceID !== "string" || as !== declaredName) return undefined;
-   const entry = modelDef?.contents[declaredName] as
-      | { sourceID?: unknown }
-      | undefined;
-   return entry?.sourceID === sourceID ? declaredName : undefined;
 }
 
 /**
