@@ -154,6 +154,11 @@ const EXPLORER_PACKAGE_IMPORTS_BUT_STYLESHEET = {
 //       domain loads packages; retrieval indexes them. What package loading
 //       reads from a package's `retrieval` manifest block lives in
 //       service/package_retrieval_settings.ts, which retrieval imports.
+//   R5-R11  materialization's layers (service/materialization/README.md).
+//   R12 service/extracts and materialization: extracts enter materialization
+//       as everyone else does (R10), and read the one annotation reader
+//       (plan/declaration.ts) besides; materialization imports only the
+//       extract modules a build or a served copy reads (MZ_MAY_IMPORT_EXTRACTS).
 //
 // A local rule rather than `no-restricted-imports`: the core rule matches the
 // specifier text, so `../mcp/x` and `../../mcp/x` need a pattern per directory
@@ -179,6 +184,19 @@ const MZ_RUN = /^service\/materialization\/run(\/|$)/;
 const MZ_SERVE = /^service\/materialization\/serve(\/|$)/;
 const MZ_READS = /^service\/materialization\/reads(\/|$)/;
 const MZ_ENTRY = "service/materialization";
+const MZ_DECLARATION = "service/materialization/plan/declaration";
+const EXTRACTS = /^service\/extracts(\/|$)/;
+// The extract modules materialization reads: the described column types and
+// the staged origin rows a build loads, DuckDB's type grammar, the address
+// rename a chained build applies, and the rerooter a served copy compiles
+// under.
+const MZ_MAY_IMPORT_EXTRACTS = new Set([
+   "service/extracts/extract_types",
+   "service/extracts/staged_origin_read",
+   "service/extracts/duckdb_type",
+   "service/extracts/extract_rename",
+   "service/extracts/extract_rerooter",
+]);
 const MZ_FACADE = new Set([
    "service/materialization/index.ts",
    "service/materialization/binding_lifecycle.ts",
@@ -306,10 +324,22 @@ const IMPORT_DIRECTION_RULES = [
    {
       id: "R10",
       from: (f) => !MZ.test(f),
-      to: (m) => MZ.test(m) && !MZ_DOMAIN.test(m) && m !== MZ_ENTRY,
+      to: (m, f) =>
+         MZ.test(m) &&
+         !MZ_DOMAIN.test(m) &&
+         m !== MZ_ENTRY &&
+         !(EXTRACTS.test(f) && m === MZ_DECLARATION),
       allowTypeImports: false,
       message:
-         "outside materialization/, import only materialization/index.ts and materialization/domain/",
+         "outside materialization/, import only materialization/index.ts and materialization/domain/ (and, from service/extracts, the annotation reader plan/declaration.ts)",
+   },
+   {
+      id: "R12",
+      from: (f) => MZ.test(f),
+      to: (m) => EXTRACTS.test(m) && !MZ_MAY_IMPORT_EXTRACTS.has(m),
+      allowTypeImports: false,
+      message:
+         "materialization imports only the extract modules a build or a served copy reads: extract_types, staged_origin_read, duckdb_type, extract_rename and extract_rerooter",
    },
    {
       id: "H5",

@@ -52,6 +52,9 @@ import type { IncrementalDeclaration } from "./domain/incremental";
 import type { BuildPlan } from "./domain/types";
 import type { TargetContainer } from "./domain/target_containers";
 import type { UpstreamSchemaReadings } from "./domain/upstream_schemas";
+import type { PlannedExtract } from "./domain/extract_generation";
+import { ExtractPlanState } from "./extract_plan_state";
+import { withExtractPlan } from "./plan/extract_plan";
 
 // A worker load that failed or timed out never returns its plan; the
 // findings it sent as it collected them are logged here, as a returned
@@ -213,12 +216,49 @@ export class PlanLifecycle {
    private staleSeq = 0;
    /** The re-derivation in flight, so refreshes run one at a time. */
    private refreshChain: Promise<boolean> = Promise.resolve(true);
+   /**
+    * The package's extracts, as their binding plans them after each load:
+    * the other half of the one plan, which {@link servedBuildPlan} joins to
+    * the persist plan. Kept apart from the derived record, since a
+    * re-derivation of the persist plan does not plan them again.
+    */
+   private readonly extracts: ExtractPlanState;
 
    constructor(
       private readonly owner: PlanLifecycleOwner,
       /** Called after every refresh, derived or not: the plan decides what serves. */
       private readonly onRefreshed: () => void,
-   ) {}
+   ) {
+      this.extracts = new ExtractPlanState(
+         () => owner.packageName(),
+         (error) =>
+            logger.warn("Could not plan the package's extracts", {
+               packageName: owner.packageName(),
+               code: errorCodeOf(error),
+            }),
+      );
+   }
+
+   /**
+    * The extracts the package declares (`PlannedExtract`), as its load
+    * planned them; while that planning outlasts its bound, a
+    * BuildPlanRefreshingError (extract_plan_state.ts).
+    */
+   get extractPlan(): readonly PlannedExtract[] {
+      return this.extracts.current();
+   }
+
+   /** Plan the package's extracts again with `plan` (extract_plan_state.ts). */
+   refreshExtractPlan(
+      plan: () => Promise<readonly PlannedExtract[]>,
+   ): Promise<void> {
+      return this.extracts.refresh(plan);
+   }
+
+   /** `persist`, the persist plan as served, with the package's extracts joined. */
+   servedBuildPlan(persist: BuildPlan): BuildPlan {
+      return withExtractPlan(persist, this.extractPlan);
+   }
 
    /**
     * The persist build plan, computed once at load from the unbound models, so

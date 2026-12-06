@@ -9,11 +9,11 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import type { components } from "../../api";
+import type { components } from "../../../api";
 import {
    extractsInBuildOrder,
    type PlannedExtract,
-} from "../materialization/domain/extract_generation";
+} from "../domain/extract_generation";
 import { withExtractPlan } from "./extract_plan";
 
 const planned = (

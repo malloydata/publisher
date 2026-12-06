@@ -17,9 +17,9 @@ import {
    generatedTableName,
    inferFromDescribe,
    storageRewrittenWarning,
-   type SourceRoot,
    type StorageRewritten,
 } from "./storage_rewrite";
+import type { SourceRoot } from "../governance/ir/source_root";
 
 const dirs: string[] = [];
 

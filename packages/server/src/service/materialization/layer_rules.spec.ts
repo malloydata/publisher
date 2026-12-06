@@ -11,8 +11,10 @@
  *  - H4: every export has a production use: a production module imports it,
  *    or production code in its own module uses it (a spec may then test it
  *    through the export), or it is a listed test seam.
- *  - The five ratchets: annotation payload reads outside the declaration
- *    reader, reads of the compiler's IR outside governance/ir, clock reads in
+ *  - The five ratchets: annotation payload reads (a tag parse, or a regular
+ *    expression asking whether a note is on a materialization route) outside
+ *    the declaration reader, in materialization and service/extracts, reads
+ *    of the compiler's IR outside governance/ir (in both again), clock reads in
  *    serve/ and domain/, a registered dialect spelled as a string literal
  *    or an object key (or a dialect compared to any literal), a connection
  *    type spelled the same way (in materialization and the connection
@@ -57,6 +59,9 @@ const isSpec = (f: string) => /\.spec\.tsx?$/.test(f);
 const srcRel = (f: string) =>
    path.relative(SRC_DIR, f).split(path.sep).join("/");
 const mzFiles = () => walk(MZ_DIR).filter((f) => !isSpec(f));
+/** The extracts' production modules, which share the annotation ratchet. */
+const extractsFiles = () =>
+   walk(path.join(SRC_DIR, "service/extracts")).filter((f) => !isSpec(f));
 
 /** Compare a computed list with its seed, both ways. */
 function expectExact(
@@ -706,14 +711,17 @@ function expectCounts(
 
 describe("the ratchets", () => {
    it("annotation payloads are read only by the declaration reader", () => {
-      const files = mzFiles().filter(
+      const files = [...mzFiles(), ...extractsFiles()].filter(
          (f) => srcRel(f) !== "service/materialization/plan/declaration.ts",
       );
       expectCounts(
          "annotation reads",
          countMatches(
             files,
-            /\b(parseRouteTag|routeHasKey|parseMotly|motlyTag|tagText|tagNumeric)\(/,
+            // A tag parse, or a regular expression that asks whether a note
+            // is on a materialization route (`/^#@\s*persist\b/`,
+            // `/#\(extract\)/`) rather than asking declaresRoute.
+            /\b(parseRouteTag|routeHasKey|parseMotly|motlyTag|tagText|tagNumeric)\(|#@(?:\\(?!`)|\/)|\\\((?:extract|materialize|rollup|preaggregate)\\\)/,
          ),
          lists.RATCHET_ANNOTATION_READS,
       );
@@ -733,7 +741,10 @@ describe("the ratchets", () => {
    it("the compiler's IR is read only under governance/ir", () => {
       expectCounts(
          "IR reads",
-         countMatches(mzFiles(), /\._(modelDef|query|sourceDef|explore)\b/),
+         countMatches(
+            [...mzFiles(), ...extractsFiles()],
+            /\._(modelDef|query|sourceDef|explore)\b/,
+         ),
          lists.RATCHET_IR_READS,
       );
    });

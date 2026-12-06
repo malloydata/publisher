@@ -13,6 +13,7 @@
  * Pure.
  */
 
+import { sigilLineOpens } from "../../annotation_reader";
 import type { Binding } from "../domain/binding";
 import type { DerivedSourceDef } from "../text/author_model";
 
@@ -29,7 +30,7 @@ export function optsOutOfPersist(def: DerivedSourceDef): boolean {
    return (notes ?? []).some(
       (note) =>
          typeof note?.text === "string" &&
-         /^\s*#@\s*-persist\b/.test(note.text),
+         sigilLineOpens(note.text, "@", "-persist"),
    );
 }
 

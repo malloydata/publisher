@@ -31,7 +31,7 @@ import type { Connection } from "@malloydata/malloy";
 import { randomUUID } from "node:crypto";
 import { logger } from "../../../logger";
 import { connectionTypeOf } from "../../connection_type";
-import { renameIdentifiers } from "../../extracts/extract_binding";
+import { renameIdentifiers } from "../../extracts/extract_rename";
 import { boundCatalogReads } from "../../managed_catalog_scope";
 import { quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";

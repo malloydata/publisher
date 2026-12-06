@@ -61,6 +61,7 @@ import {
 } from "./plan/load_gate_text";
 import { incrementalPolicyAdvisories } from "./plan/incremental_policy";
 import type { PersistNameProblem } from "./domain/package_plan";
+import type { PlannedExtract } from "./domain/extract_generation";
 import { type Snapshot } from "./domain/binding";
 import { type ServeVerdict } from "./serve/serve_verdict";
 import * as warnings from "./package_warnings";
@@ -98,6 +99,15 @@ type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
 
 /** A plan that plans nothing, as the build-plan route answers for none. */
 const EMPTY_PLAN: BuildPlan = { graphs: [], sources: {} };
+
+/** The served plan of a package that declares no persist source. */
+const EMPTY_SERVED_PLAN: BuildPlan = Object.freeze({
+   graphs: [],
+   sources: {},
+   refusedSources: {},
+   omittedSources: [],
+   omittedFiles: [],
+});
 
 import type { BoundTables } from "./host";
 import {
@@ -244,6 +254,30 @@ export class PackageMaterialization {
 
    getBuildPlan(): BuildPlan | null {
       return this.plan.buildPlan;
+   }
+
+   /**
+    * The build plan as a host reads it (`GET …/build-plan`): the persist
+    * plan, with each `#(index)` dimension's upstreams rendered against it,
+    * and the package's extracts. A package that declares no persist source
+    * answers an empty persist plan, its indexes listed all the same.
+    */
+   getServedBuildPlan(): BuildPlan {
+      return this.plan.servedBuildPlan(
+         this.withIndexUpstreams(this.plan.buildPlan ?? EMPTY_SERVED_PLAN),
+      );
+   }
+
+   /** See PlanLifecycle.extractPlan. */
+   getExtractPlan(): readonly PlannedExtract[] {
+      return this.plan.extractPlan;
+   }
+
+   /** See PlanLifecycle.refreshExtractPlan. */
+   refreshExtractPlan(
+      plan: () => Promise<readonly PlannedExtract[]>,
+   ): Promise<void> {
+      return this.plan.refreshExtractPlan(plan);
    }
 
    /** Whether the build plan could not be derived, so `getBuildPlan` says nothing. */

@@ -17,7 +17,6 @@ import {
 } from "./extracts/extract_binding";
 import { describeExtractColumns } from "./extracts/describe_extract";
 import { extractRefinedLines } from "./extracts/extract_query_checks";
-import { ExtractPlanState } from "./extracts/extract_plan_state";
 import type { BoundTableContract } from "./materialization/domain/plan_input";
 import { quotedIdentifier, quotedPath, stringLiteral } from "./malloy_text";
 import { INCREMENTAL_NO_MERGE_KEY_CODE } from "./materialization/plan/incremental_policy";
@@ -143,7 +142,6 @@ import {
 } from "./duckdb_instance_sharing";
 import { formatDuration, logger } from "../logger";
 import { errorCodeOf } from "../error_code";
-import { withExtractPlan } from "./extracts/extract_plan";
 import { ExtractStatusCache } from "./extracts/extract_status_cache";
 import type { PlannedExtract } from "./materialization/domain/extract_generation";
 import {
@@ -2285,31 +2283,16 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * plan, its indexes listed all the same.
     */
    public getServedBuildPlan(): BuildPlan {
-      return withExtractPlan(
-         this.mz.withIndexUpstreams(
-            this.mz.getBuildPlan() ?? Package.EMPTY_BUILD_PLAN,
-         ),
-         this.getExtractPlan(),
-      );
+      return this.mz.getServedBuildPlan();
    }
-
-   /** The extracts the served models declare, as their binding plans them. */
-   private readonly extractPlan = new ExtractPlanState(
-      () => this.packageName,
-      (error) =>
-         logger.warn("Could not plan the package's extracts", {
-            packageName: this.packageName,
-            code: errorCodeOf(error),
-         }),
-   );
 
    /**
     * The extracts the package declares (`PlannedExtract`), as its load
     * planned them; while that planning outlasts its bound, a
-    * BuildPlanRefreshingError (extracts/extract_plan_state.ts).
+    * BuildPlanRefreshingError (materialization/extract_plan_state.ts).
     */
    public getExtractPlan(): readonly PlannedExtract[] {
-      return this.extractPlan.current();
+      return this.mz.getExtractPlan();
    }
 
    /** An extract origin's columns as it describes them now: a staged build's types. */
@@ -2329,7 +2312,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public async refreshExtracts(): Promise<void> {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder) return;
-      await this.extractPlan.refresh(() => binder.planExtracts());
+      await this.mz.refreshExtractPlan(() => binder.planExtracts());
       await this.refreshExtractStatuses();
    }
 
@@ -2366,15 +2349,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       | undefined {
       return this.extractStatuses()?.now();
    }
-
-   /** The plan of a package that declares no persist source. */
-   private static readonly EMPTY_BUILD_PLAN: BuildPlan = Object.freeze({
-      graphs: [],
-      sources: {},
-      refusedSources: {},
-      omittedSources: [],
-      omittedFiles: [],
-   });
 
    /**
     * Record each fingerprinted `#(index)` dimension's reach against the plan

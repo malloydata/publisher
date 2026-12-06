@@ -12,7 +12,7 @@
  */
 
 import { BuildPlanRefreshingError } from "../../errors";
-import type { PlannedExtract } from "../materialization/domain/extract_generation";
+import type { PlannedExtract } from "./domain/extract_generation";
 
 /** How long a load waits on planning its extracts, as a status read waits (extract_status_cache.ts). */
 export const EXTRACT_PLAN_TIMEOUT_MS = 10_000;

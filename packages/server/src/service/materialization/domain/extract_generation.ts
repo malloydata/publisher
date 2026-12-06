@@ -128,6 +128,17 @@ export function isGenerationTableName(table: string | undefined): boolean {
    return /__x[0-9a-f]{16}__g[1-9][0-9]*$/i.test(table ?? "");
 }
 
+/**
+ * Whether `table` (a path as a build reads it) names an extract's address:
+ * `<target>__x<16 hex>`, or `<target>__xrefused` for one refused at load,
+ * any case. A reader compiles to it and no build writes it. Told by the name
+ * alone, so a package that reads another package's extract by its address
+ * is told the same.
+ */
+export function namesExtractAddress(table: string): boolean {
+   return /__x(?:[0-9a-f]{16}|refused)"?$/i.test(table);
+}
+
 /** The table a generation of `address` is written to: `<address>__g<generation>`. */
 export function generationTable(address: string, generation: number): string {
    return `${address}__g${generation}`;

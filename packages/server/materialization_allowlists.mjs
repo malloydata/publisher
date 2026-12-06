@@ -139,7 +139,11 @@ export const MATERIALIZATION_TEST_SEAMS = {
       "every decline reason, held equal to the metric's label values",
 };
 /** Annotation payload reads outside plan/declaration.ts, per file. */
-export const RATCHET_ANNOTATION_READS = {};
+export const RATCHET_ANNOTATION_READS = {
+   // EXTRACT_NOTE: a cheap whole-file test for an extract note in any
+   // spelling, before a parse decides (declaresExtract).
+   "service/extracts/extract_scan.ts": { count: 1, step: "table" },
+};
 /** Reads of `_modelDef`, `_query`, `_sourceDef` or `_explore` outside governance/ir, per file. */
 export const RATCHET_IR_READS = {};
 /** Clock reads in serve/ and domain/, per file. */
