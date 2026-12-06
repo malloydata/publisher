@@ -263,6 +263,9 @@ export function chainedDataAsOf(
    return oldest?.text;
 }
 
+/** One `extract.upstreams` entry: what a build read in its query's place. */
+export type ExtractUpstream = NonNullable<ExtractFields["upstreams"]>[number];
+
 /** What a build of one generation reports, to become its manifest entry. */
 export interface ExtractBuildOutcome {
    order: ExtractBuildOrder;
@@ -273,8 +276,8 @@ export interface ExtractBuildOutcome {
    snapshot: number;
    /** The high-water mark an incremental extract's table reached. */
    watermark?: string;
-   /** Each upstream generation a chained extract read. */
-   upstreams?: { target: string; generation: number }[];
+   /** Each upstream the build read: another extract's generation, or a stored table. */
+   upstreams?: ExtractUpstream[];
    schema: { name: string; type: string }[];
    rowCount: number | null;
    /** Warehouse bytes the build's origin read scanned, when the warehouse reported them. */

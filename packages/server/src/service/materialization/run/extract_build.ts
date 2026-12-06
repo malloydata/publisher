@@ -289,6 +289,7 @@ async function buildOne(
       ...(chained
          ? {
               upstreams: upstreams.map((u) => ({
+                 kind: "extract" as const,
                  target: u.target,
                  generation: u.generation,
               })),

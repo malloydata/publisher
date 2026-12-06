@@ -971,8 +971,15 @@ export interface ExtractManifestEntry {
       snapshot?: number;
       /** The high-water mark an incremental extract reached. */
       watermark?: string;
-      /** For a chained extract, each upstream generation it read. */
-      upstreams?: { target?: string; generation?: number }[];
+      /** Each upstream it read: another extract's generation, or a stored table. */
+      upstreams?: {
+         kind?: string;
+         target?: string;
+         generation?: number;
+         sourceEntityId?: string;
+         physicalTableName?: string;
+         builtAt?: string;
+      }[];
       /** For an incremental generation, the generation it extends. */
       base?: { generation?: number };
    };
