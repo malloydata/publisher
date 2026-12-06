@@ -102,6 +102,12 @@ describe("the exact-view-call predicate", () => {
          length: 8,
       });
       expect(viewCallHead("run: s -> w", "s", "v")).toBeUndefined();
+      // Two calls: the last statement's, which Malloy runs, not the first.
+      const twice = "run: s -> v\nrun: s -> v";
+      expect(viewCallHead(twice, "s", "v")).toEqual({
+         index: twice.lastIndexOf("s -> v"),
+         length: "s -> v".length,
+      });
       expect(viewCallPattern("s", "v").test("( s -> `v` )")).toBe(true);
       expect(nameTokenPattern("s").test("ss -> v")).toBe(false);
    });
