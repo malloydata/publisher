@@ -344,7 +344,8 @@ function keyTypeDetail(join: SourceJoin): string | undefined {
  * join does not. Every other pair of integer types compares exactly, so the
  * rollup is read when its key column's captured native type
  * (`nativeTypeOf`) is known and not a 128-bit integer; the query source's
- * side is not stored anywhere to read.
+ * side is not stored anywhere to read. A joined source whose dialect is not
+ * recorded declines too.
  */
 export function wideIntegerKeyDetail(
    join: SourceJoin,
@@ -355,19 +356,30 @@ export function wideIntegerKeyDetail(
    if (
       keyColumn === undefined ||
       sides === undefined ||
-      !capabilitiesOf(dialect).mixedBigintKeys ||
       !bigintKeySides(sides.joined, sides.joining.type)
    ) {
       return undefined;
    }
+   const key = `\`${join.name}.${keyColumn}\``;
+   if (typeof dialect !== "string") {
+      return (
+         `${key} is a bigint on a joined source whose dialect is not ` +
+         "recorded, so whether its rollup's key compares exactly with the " +
+         "query's key cannot be checked; the join answers live"
+      );
+   }
+   if (!capabilitiesOf(dialect).mixedBigintKeys) return undefined;
    const stored = nativeTypeOf(keyColumn);
    if (stored !== undefined && !isWideInteger(stored)) return undefined;
-   const key = `\`${join.name}.${keyColumn}\``;
-   return (
-      `${key} is a bigint ${stored === undefined ? "whose native type its rollup did not record" : `its rollup stores as ${stored.trim().toUpperCase()}`}, ` +
-      "and DuckDB compares a HUGEINT with a UHUGEINT as DOUBLE, so a row of " +
-      "its rollup can meet source rows the join does not; the join answers live"
-   );
+   return stored === undefined
+      ? `${key} is a bigint whose native type its rollup did not record, ` +
+           "so whether it compares exactly with the query's key (DuckDB " +
+           "compares a HUGEINT with a UHUGEINT as DOUBLE) cannot be checked; " +
+           "the join answers live"
+      : `the rollup's key ${key} is a 128-bit integer ` +
+           `(${stored.trim().toUpperCase()}), whose comparison with the ` +
+           "query's key can't be checked (DuckDB compares a HUGEINT with a " +
+           "UHUGEINT as DOUBLE); the join answers live";
 }
 
 /**

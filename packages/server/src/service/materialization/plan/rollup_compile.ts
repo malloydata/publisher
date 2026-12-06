@@ -955,6 +955,7 @@ export async function compileGrainJoinKeyChecks(
          const keyTypes = await grainJoinKeyTypes(
             plan,
             j,
+            source,
             sourceOf(plan.baseSourceID),
          );
          if (keyTypes === "uncompiled") continue;
@@ -974,29 +975,32 @@ export async function compileGrainJoinKeyChecks(
 
 /**
  * The key type probe of a grain join's key over the rollup's base
- * (`GrainJoinKeyCheck.keyTypesSql`): compiled where the base's dialect has
- * `mixedBigintKeys` and both sides of the key are `bigint` fields;
- * undefined where none is needed. `uncompiled` (logged) when one is needed
- * and no model names the base or the probe does not compile: the join's key
- * is then not checked, and a query that reads nothing through it answers
- * live.
+ * (`GrainJoinKeyCheck.keyTypesSql`): compiled where both sides of the key
+ * are `bigint` fields and the joined source's dialect has
+ * `mixedBigintKeys`; undefined where none is needed. `uncompiled` (logged)
+ * when one is needed, or the joined source records no dialect, and no model
+ * names the base, the other side is not a field, or the probe does not
+ * compile: the join's key is then not checked, and a query that reads
+ * nothing through it answers live.
  */
 async function grainJoinKeyTypes(
    plan: RollupVariantPlan,
    join: SourceJoin,
+   joined: GrainJoinKeySource,
    base: GrainJoinKeySource | undefined,
 ): Promise<string | "uncompiled" | undefined> {
    const sides = join.keySides;
-   const dialect = (base?.declaration as { dialect?: unknown } | undefined)
-      ?.dialect;
    if (
-      !capabilitiesOf(dialect).mixedBigintKeys ||
       join.keyColumn === undefined ||
       sides === undefined ||
       !bigintKeySides(sides.joined, sides.joining.type)
    ) {
       return undefined;
    }
+   // The joined source's dialect, which the join's `=` compares in: read off
+   // the source the check already resolved, never off a base no model names.
+   const dialect = (joined.declaration as { dialect?: unknown } | undefined)
+      ?.dialect;
    const label = sides.joining.label;
    const failed = (reason: string) => {
       reportPlanDiagnostic(
@@ -1007,6 +1011,10 @@ async function grainJoinKeyTypes(
       );
       return "uncompiled" as const;
    };
+   if (typeof dialect !== "string") {
+      return failed("the dialect its bigint key compares in is not recorded");
+   }
+   if (!capabilitiesOf(dialect).mixedBigintKeys) return undefined;
    if (!base || !("field" in label)) {
       return failed(
          "the native types its bigint key compares in cannot be read",

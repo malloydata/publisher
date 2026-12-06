@@ -714,14 +714,20 @@ describe("wideIntegerKeyDetail", () => {
       expect(
          wideIntegerKeyDetail(keyed(bigint), "duckdb", typed("HUGEINT")),
       ).toBe(
-         "`segments.flight_id` is a bigint its rollup stores as HUGEINT, and " +
-            "DuckDB compares a HUGEINT with a UHUGEINT as DOUBLE, so a row of " +
-            "its rollup can meet source rows the join does not; the join " +
-            "answers live",
+         "the rollup's key `segments.flight_id` is a 128-bit integer " +
+            "(HUGEINT), whose comparison with the query's key can't be " +
+            "checked (DuckDB compares a HUGEINT with a UHUGEINT as DOUBLE); " +
+            "the join answers live",
       );
       expect(
          wideIntegerKeyDetail(keyed(bigint), "duckdb", typed(undefined)),
       ).toMatch(/whose native type its rollup did not record/);
+   });
+
+   it("answers live when the joined source records no dialect", () => {
+      expect(
+         wideIntegerKeyDetail(keyed(bigint), undefined, typed("BIGINT")),
+      ).toMatch(/whose dialect is not recorded/);
    });
 
    it("needs nothing for an integer side, or on a dialect with no unsigned 128-bit integer", () => {

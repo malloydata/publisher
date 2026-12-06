@@ -108,7 +108,7 @@ describe("R4: a join to a rollup keyed UHUGEINT against HUGEINT answers live", (
          .filter((c) => c.kind === "rollup")
          .map((c) => (c as { detail?: string }).detail ?? "");
       expect(details.join("\n")).toContain(
-         "`segments.flight_id` is a bigint its rollup stores as HUGEINT, and DuckDB compares a HUGEINT with a UHUGEINT as DOUBLE",
+         "the rollup's key `segments.flight_id` is a 128-bit integer (HUGEINT), whose comparison with the query's key can't be checked",
       );
    });
 });
