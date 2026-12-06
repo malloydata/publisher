@@ -116,6 +116,7 @@ import {
 import {
    declaredFreshnessIndex,
    pastDeclaredWindow,
+   stampDataAsOf,
    stampDeclaredFreshness,
 } from "./freshness_stamp";
 import {
@@ -267,17 +268,6 @@ function extractInstructionsSplit(
    return split;
 }
 
-/** The stored tables the run's extracts read: their entries carry their anchors. */
-function storedUpstreamAddresses(
-   orders: readonly ExtractBuildOrder[],
-): ReadonlySet<string> {
-   return new Set(
-      orders.flatMap((o) =>
-         (o.planned.storedUpstreams ?? []).map((u) => u.sourceEntityId),
-      ),
-   );
-}
-
 /**
  * What an extract over stored tables reads in this run (docs/extracts.md,
  * "An extract over a stored source"): its query routed over the stored
@@ -334,7 +324,6 @@ async function storedReadFor(
       new Set(Object.keys(derived.carried)),
       new Date(run.startedAt),
       built.readFrom,
-      answered.reads,
    );
    return {
       sql: answered.sql,
@@ -2113,17 +2102,19 @@ export class MaterializationService {
          Object.keys(derivedRefused).length + instructedRefused;
       const durationMs = Date.now() - startedAt;
       // A standalone run stamps its tables' declared freshness, as a host
-      // stamps the manifest it distributes; a host's run leaves it to the host.
-      const committedEntries = orchestrated
-         ? entries
-         : stampDeclaredFreshness(
-              entries,
-              declaredFreshnessIndex(pkg.getBuildPlan()),
-              new Set(Object.keys(carried)),
-              new Date(startedAt),
-              built.readFrom,
-              storedUpstreamAddresses(derived.extracts),
-           );
+      // stamps the manifest it distributes; a host's run leaves the window
+      // and fallback to the host. Either stamps each database entry's
+      // `dataAsOf`, which an extract over the table reads its age from.
+      const freshnessIndex = declaredFreshnessIndex(pkg.getBuildPlan());
+      const committedEntries = (
+         orchestrated ? stampDataAsOf : stampDeclaredFreshness
+      )(
+         entries,
+         freshnessIndex,
+         new Set(Object.keys(carried)),
+         new Date(startedAt),
+         built.readFrom,
+      );
       // A host built this version: it owns it from now on, as a bind would
       // make it (Environment.isHostOwned), so a clear, reload or restart
       // never binds what this server's store holds for it. Marked before

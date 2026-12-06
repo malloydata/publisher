@@ -620,4 +620,65 @@ describe.skipIf(!url)("an extract over a stored source", () => {
          ),
       ]);
    });
+
+   it("builds a host's extract over a stored table an earlier run built, from the dataAsOf that run stamped", async () => {
+      const p = await plan("over_mat");
+      const stored = Object.values(p.sources).find(
+         (s) => !s.extract && s.origin === "materialize",
+      )!;
+      const extract = Object.values(p.sources).find((s) => s.extract)!;
+      // The earlier run builds the stored table alone, and no extract reads
+      // it: its entry still carries the instant its rows are as of.
+      const first = await run("over_mat", {
+         buildInstructions: {
+            sources: [
+               {
+                  sourceEntityId: stored.sourceEntityId,
+                  materializedTableId: "mt-earlier",
+                  physicalTableName: "m_built_earlier",
+               },
+            ],
+         },
+      });
+      expect(first.status).toBe("MANIFEST_FILE_READY");
+      const built = Object.values(first.manifest?.entries ?? {}).find(
+         (e) => e.sourceEntityId === stored.sourceEntityId,
+      )!;
+      expect(built.dataAsOf).toBeDefined();
+      // A later run builds only the extract, the host echoing that entry.
+      const address = extract.sourceEntityId;
+      const later = await run("over_mat", {
+         buildInstructions: {
+            sources: [
+               {
+                  sourceEntityId: address,
+                  materializedTableId: "g11",
+                  physicalTableName: `${address}__g11`,
+                  destination: "credible",
+                  extract: { generation: 11 },
+               },
+            ],
+            referenceManifest: [
+               {
+                  sourceEntityId: stored.sourceEntityId,
+                  physicalTableName: built.physicalTableName,
+                  builtAt: built.builtAt,
+                  dataAsOf: built.dataAsOf,
+               },
+            ],
+         },
+      });
+      expect(later.status).toBe("MANIFEST_FILE_READY");
+      const entry = Object.values(later.manifest?.entries ?? {}).find(
+         (e) => e.extract,
+      )!;
+      expect(entry.dataAsOf).toBe(built.dataAsOf);
+      expect(entry.extract?.upstreams).toEqual([
+         expect.objectContaining({
+            kind: "stored",
+            sourceEntityId: stored.sourceEntityId,
+            physicalTableName: built.physicalTableName,
+         }),
+      ]);
+   });
 });

@@ -211,15 +211,17 @@ through its leg, as a query would be answered. The extract is built from that an
 - Its manifest entry records each table it read as an `extract.upstreams` entry of kind `stored`
   (`sourceEntityId`, `physicalTableName`, `builtAt`), and its `dataAsOf` is the oldest of theirs:
   the start of the run, or incremental refresh, that built each table (or of the oldest table that
-  run read). A standalone run records that anchor on the stored table's entry, so a run that
-  carries the table keeps it; a host sends it as the reference's `dataAsOf`.
+  run read). Every run records that anchor as `dataAsOf` on each database entry it builds, a
+  host-orchestrated one included, so a later run that carries the table keeps it; a host echoes it
+  as the reference's `dataAsOf`.
 - When the build plan refused the stored table it reads (for a rollup base, every rollup of it),
   the extract alone is refused, `extract-upstream-refused`: its readers fail 409 `EXTRACT_REFUSED`
   naming that upstream, and the package still loads.
 - When the run holds no table for it (a host that names the extract without its upstream's
   table), when no leg answers its query (a regroup finer than a rollup's grain, a view not called
   exactly), when the answer leaves one of its stored tables unread or changes its columns, or when
-  a table's age is unknown (an entry with no `dataAsOf`), its build fails, and the previous
+  a table's age is unknown (an entry with no `dataAsOf`: one an earlier release built, until that
+  table is built again, or a host reference that leaves it out), its build fails, and the previous
   generation keeps serving.
 
 An extract reads either stored tables or other extracts, never both: a stored table is on the
