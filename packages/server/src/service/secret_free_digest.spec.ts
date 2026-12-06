@@ -20,7 +20,11 @@ import { installSettings } from "../test_helpers/settings_env";
 import { buildDuckDBConnection, connectionDigestReaders } from "./connection";
 import { assembleEnvironmentConnections } from "./connection_config";
 import type { CoreConnectionEntry } from "./dialects";
-import { secretFreeDigestParts, withoutSecrets } from "./secret_free_digest";
+import {
+   postgresParametersWithoutSecrets,
+   secretFreeDigestParts,
+   withoutSecrets,
+} from "./secret_free_digest";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -93,6 +97,26 @@ const CASES: { connection: ApiConnection; moves: boolean }[] = [
          type: "postgres",
          postgresConnection: {
             connectionString: `host=db.example.invalid dbname=sales user=reader password=${PW}`,
+         },
+      },
+   },
+   {
+      moves: true,
+      connection: {
+         name: "pg_url_encoded_name",
+         type: "postgres",
+         postgresConnection: {
+            connectionString: `postgresql://db.example.invalid/sales?user=reader&pass%77ord=${PW}`,
+         },
+      },
+   },
+   {
+      moves: true,
+      connection: {
+         name: "pg_url_options",
+         type: "postgres",
+         postgresConnection: {
+            connectionString: `postgresql://reader@db.example.invalid/sales?options=-c%20app.secret%3D${PW}`,
          },
       },
    },
@@ -479,6 +503,56 @@ describe("withoutSecrets", () => {
       ];
       for (const [text, expected] of cases) {
          expect(withoutSecrets(text)).toBe(expected);
+      }
+   });
+});
+
+describe("postgresParametersWithoutSecrets", () => {
+   it("masks a query parameter by its percent-decoded name", () => {
+      expect(
+         postgresParametersWithoutSecrets(
+            `postgresql://h/d?user=r&pass%77ord=${PW}&sslmode=require`,
+         ),
+      ).toBe("postgresql://h/d?user=r&pass%77ord=***&sslmode=require");
+      expect(
+         postgresParametersWithoutSecrets(
+            `postgresql://h/d?%73slpassword=${PW}`,
+         ),
+      ).toBe("postgresql://h/d?%73slpassword=***");
+   });
+
+   it("masks a secret setting inside options, in either form", () => {
+      expect(
+         postgresParametersWithoutSecrets(
+            `postgresql://h/d?options=-c%20app.secret%3D${PW}%20-c%20search_path%3Dsales`,
+         ),
+      ).toBe(
+         `postgresql://h/d?options=${encodeURIComponent("-c app.secret=*** -c search_path=sales")}`,
+      );
+      expect(
+         postgresParametersWithoutSecrets(
+            `postgresql://h/d?options=--app.api_key%3D${PW}`,
+         ),
+      ).toBe(
+         `postgresql://h/d?options=${encodeURIComponent("--app.api_key=***")}`,
+      );
+      expect(
+         postgresParametersWithoutSecrets(
+            `host=h dbname=d options='-c app.api_key=${PW} -c search_path=sales'`,
+         ),
+      ).toBe(
+         "host=h dbname=d options='-c app.api_key=*** -c search_path=sales'",
+      );
+   });
+
+   it("leaves a string with no secret parameter exactly as written", () => {
+      for (const text of [
+         "postgresql://reader@h:5432/d?sslmode=require&application_name=a%20b",
+         "postgresql://h/d?options=-c%20search_path%3Dsales%2Cpublic",
+         "host=h dbname=d options='-c statement_timeout=5000'",
+         "postgresql://h/d",
+      ]) {
+         expect(postgresParametersWithoutSecrets(text)).toBe(text);
       }
    });
 });

@@ -132,6 +132,73 @@ function statements(sql: string): string[] {
    return out;
 }
 
+/**
+ * A Postgres connection string with the value of each secret-named parameter
+ * masked, read as libpq reads it: a URL's query parameter by its
+ * percent-decoded name (`pass%77ord` is `password`), and inside `options`,
+ * in either form, each `-c name=value` or `--name=value` switch that sets a
+ * secret-named setting. Anything else is kept exactly as written.
+ */
+export function postgresParametersWithoutSecrets(
+   connectionString: string,
+): string {
+   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(connectionString)) {
+      // The keyword form: `options='-c app.secret=x'` or `options=-capp.secret=x`.
+      return connectionString.replace(
+         /(\boptions\s*=\s*)('(?:\\.|[^'\\])*'|\S+)/gi,
+         (_whole, prefix: string, value: string) =>
+            prefix + optionsWithoutSecrets(value),
+      );
+   }
+   const query = connectionString.indexOf("?");
+   if (query < 0) return connectionString;
+   const fragment = connectionString.indexOf("#", query);
+   const end = fragment < 0 ? connectionString.length : fragment;
+   const parameters = connectionString
+      .slice(query + 1, end)
+      .split("&")
+      .map((parameter) => {
+         const eq = parameter.indexOf("=");
+         if (eq < 0) return parameter;
+         const name = percentDecoded(parameter.slice(0, eq));
+         const value = parameter.slice(eq + 1);
+         if (SECRET_SETTING.test(name)) {
+            return `${parameter.slice(0, eq)}=${MARK}`;
+         }
+         if (name.toLowerCase() === "options") {
+            const decoded = percentDecoded(value);
+            const masked = optionsWithoutSecrets(decoded);
+            return masked === decoded
+               ? parameter
+               : `${parameter.slice(0, eq)}=${encodeURIComponent(masked)}`;
+         }
+         return parameter;
+      });
+   return (
+      connectionString.slice(0, query + 1) +
+      parameters.join("&") +
+      connectionString.slice(end)
+   );
+}
+
+/** libpq `options` with the value of each switch that sets a secret-named setting masked. */
+function optionsWithoutSecrets(options: string): string {
+   return options.replace(
+      /((?:-c\s*|--)([\w.-]+)\s*=\s*)((?:\\.|[^\s'])+)/g,
+      (whole, prefix: string, name: string) =>
+         SECRET_SETTING.test(name) ? `${prefix}${MARK}` : whole,
+   );
+}
+
+/** `text` percent-decoded, or as written when it does not decode. */
+function percentDecoded(text: string): string {
+   try {
+      return decodeURIComponent(text);
+   } catch {
+      return text;
+   }
+}
+
 function secretFree(part: DigestPart): DigestPart {
    return part === undefined ? undefined : withoutSecrets(part);
 }
@@ -173,7 +240,11 @@ export function secretFreeDigestParts(
          portText(config.port),
          config.username,
          config.databaseName,
-         secretFree(config.connectionString),
+         secretFree(
+            config.connectionString === undefined
+               ? undefined
+               : postgresParametersWithoutSecrets(config.connectionString),
+         ),
          secretFree(c.setupSQL),
       ];
    }
