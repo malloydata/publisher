@@ -29,9 +29,11 @@ function sources(): { file: string; text: string }[] {
       }));
 }
 
-/** The decline table's row keys, read from its source as written. */
+/** The decline table's row keys, read from its source as written (LF or CRLF). */
 function rows(): string[] {
-   const text = fs.readFileSync(path.join(__dirname, "leg_decline.ts"), "utf8");
+   const text = fs
+      .readFileSync(path.join(__dirname, "leg_decline.ts"), "utf8")
+      .replace(/\r\n/g, "\n");
    const table = /\nconst DECLINES = \{\n([\s\S]*?)\n\} as const/.exec(text);
    if (!table) throw new Error("leg_decline.ts has no DECLINES table");
    return [...table[1].matchAll(/^ {3}([a-z_]+):/gm)].map((m) => m[1]);
