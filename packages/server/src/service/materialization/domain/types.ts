@@ -30,10 +30,11 @@ export type ManifestEntry = components["schemas"]["ManifestEntry"];
  * (`storageDestinationName`, retained, never bound). Absent on a database
  * entry, whose table lives in its `connectionName`.
  */
-export function entryDestination(
-   entry: Pick<ManifestEntry, "destination" | "storageDestinationName">,
-): string | undefined {
-   return entry.destination ?? entry.storageDestinationName;
+export function entryDestination(entry: {
+   destination?: string | null;
+   storageDestinationName?: string | null;
+}): string | undefined {
+   return entry.destination ?? entry.storageDestinationName ?? undefined;
 }
 
 /**

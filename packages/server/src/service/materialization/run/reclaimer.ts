@@ -486,7 +486,7 @@ async function dropStorageTable(
  * warehouse is still kept, by its table segment ({@link leafReferenceKey}).
  */
 function referenceKey(entry: TableRecord): string {
-   return tableKey(entryTable(entry), !!entry.storageDestinationName);
+   return tableKey(entryTable(entry), !!entryDestination(entry));
 }
 
 /**

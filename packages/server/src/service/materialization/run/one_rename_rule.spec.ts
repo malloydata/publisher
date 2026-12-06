@@ -978,6 +978,20 @@ describe("the table-kept warning", () => {
       expect(keptTableWarnings(plan, [])).toEqual([]);
    });
 
+   it("names an extract generation's destination, from the entry's destination", () => {
+      const [warning] = keptTableWarnings(null, [
+         {
+            sourceEntityId: "x1",
+            sourceName: "orders_extract",
+            physicalTableName: "orders__x0123456789abcdef__g1",
+            connectionName: CONN,
+            destination: "lake",
+            reason: "may_be_served",
+         },
+      ]);
+      expect(warning.message).toContain("in storage destination `lake`");
+   });
+
    it("for a table that may be the one served: says so, says to check, and never advises dropping it", () => {
       const [warning] = keptTableWarnings(null, [
          {

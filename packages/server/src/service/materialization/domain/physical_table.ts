@@ -26,6 +26,7 @@
  */
 
 import { tableNamesMeet } from "./table_name";
+import { entryDestination } from "./types";
 
 /** Where a physical table lives: on a connection, or in a destination. */
 interface TablePlace {
@@ -62,6 +63,7 @@ export function instructedTable(
  */
 export interface TableRecord {
    connectionName?: string | null;
+   destination?: string | null;
    storageDestinationName?: string | null;
    physicalTableName: string;
 }
@@ -71,9 +73,10 @@ export interface TableRecord {
  * has one, else on its connection.
  */
 export function entryTable(entry: TableRecord): PhysicalTable {
+   const destination = entryDestination(entry);
    return {
-      place: entry.storageDestinationName
-         ? { kind: "destination", name: entry.storageDestinationName }
+      place: destination
+         ? { kind: "destination", name: destination }
          : { kind: "connection", name: entry.connectionName ?? "" },
       name: entry.physicalTableName,
    };

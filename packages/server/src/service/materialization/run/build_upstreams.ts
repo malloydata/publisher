@@ -459,7 +459,10 @@ export function chainedPlanFacts(
  */
 export function upstreamEntryIsCurrent(
    address: string,
-   entry: Pick<ManifestEntry, "storageDestinationName" | "connectionName">,
+   entry: Pick<
+      ManifestEntry,
+      "destination" | "storageDestinationName" | "connectionName"
+   >,
    planFacts: Pick<
       ChainedPlanFacts,
       | "namesByAddress"
@@ -489,7 +492,7 @@ export function upstreamEntryIsCurrent(
       return false;
    }
    if (!planFacts.namesByAddress?.[address]) return true;
-   return !entry.storageDestinationName;
+   return !entryDestination(entry);
 }
 
 /**
@@ -657,16 +660,20 @@ export class HostSuppliedWrongTierError extends Error {
 export function wrongTierDetail(
    name: string,
    address: string,
-   entry: Pick<ManifestEntry, "storageDestinationName" | "connectionName">,
+   entry: Pick<
+      ManifestEntry,
+      "destination" | "storageDestinationName" | "connectionName"
+   >,
    planFacts: Pick<
       ChainedPlanFacts,
       "connectionsByAddress" | "withheldKeys" | "digestSharedConnections"
    >,
 ): string {
-   if (entry.storageDestinationName) {
+   const destination = entryDestination(entry);
+   if (destination) {
       return (
          `'${name}''s manifest entry is a table in storage destination ` +
-         `'${entry.storageDestinationName}', which a warehouse build cannot ` +
+         `'${destination}', which a warehouse build cannot ` +
          `read, so this build does not use it`
       );
    }

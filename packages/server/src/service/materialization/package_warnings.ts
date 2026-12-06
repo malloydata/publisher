@@ -49,6 +49,7 @@ import type {
    LateRows,
    UnreadReason,
 } from "./domain/types";
+import { entryDestination } from "./domain/types";
 import {
    SERVED_COPY_WARNING_CODE,
    type ServedCopyProblem,
@@ -460,8 +461,9 @@ export function keptTableWarnings(
          source?.preaggregate?.baseSourceName ??
          source?.name ??
          table.sourceName;
-      const where = table.storageDestinationName
-         ? `in storage destination \`${table.storageDestinationName}\``
+      const destination = entryDestination(table);
+      const where = destination
+         ? `in storage destination \`${destination}\``
          : `on connection \`${table.connectionName}\``;
       return {
          ...(source?.modelPath ? { model: source.modelPath } : {}),
