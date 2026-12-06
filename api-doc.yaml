@@ -8494,7 +8494,12 @@ components:
           enum: [live, stale_ok, fail]
           description: >-
             Declared query-time behavior when the freshness window is missed:
-            serve live, serve the stale table, or fail the query.
+            `live` answers from the warehouse, `stale_ok` keeps serving the
+            stale table, and `fail` answers from the warehouse as `live`
+            does. They differ on most stored reads that fail at run time:
+            only `live` answers them from the warehouse, and under
+            `stale_ok` or `fail` the error is returned (docs/materialization.md,
+            "Freshness: a window and a fallback").
 
     Model:
       type: object

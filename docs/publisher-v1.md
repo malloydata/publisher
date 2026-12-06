@@ -1186,8 +1186,7 @@ Annotations live in users' model files, so each gets the same treatment: in step
 | A `"` note below the `## artifact` tag | Move it above the tag | Read as a fallback; the lint flags it. |
 | `#(description="…")` on a given (the app-route spelling) | `# description=…` | Works in the client but warns `malformed-route` on every compile. Drop the client fallback. |
 | `## materialization.queryMetadata.*` (model) | `## queryMetadata.*` | The model-level home does not warn yet; only the manifest home does. |
-| `#@ preaggregate` (on a measure) | `#(rollup) grain=[…]` (materialization v2; `#(preaggregate)` is another deprecated synonym of it) | Read and built (`docs/preaggregation.md`). No warning yet; it starts, with the rewrite, in the release that ships v2's annotations. |
-| `#@ -persist` (on a reader of a persisted source) | Persist only the sources that should read the table; under `#(materialize)` a materialized source serves every use of its definition | Shipped in 0.5.1 (#1192), documented in `docs/materialization.md`, read by materialization's declaration reader. No warning yet; it starts with `#@ preaggregate`'s. |
+| `#@ preaggregate` (on a measure) | `#(rollup) grain=[…]` (materialization v2; `#(preaggregate)` is another deprecated synonym of it) | Read as the `#(rollup)` line it means and built (`docs/preaggregation.md`), warning `deprecated-preaggregate-annotation` with that rewrite. The one row here not refused at 1.0.0: it keeps its reader (see the decisions below). |
 | `.malloynb` notebook format | `.malloy` with `## artifact { layout=linear … }` | Warned (`deprecated-malloynb-notebook`), counted (`malloynb`). Not carried into v1 (decision A4), so v0 is its only API until the 1.0.0 release. |
 
 **Already refused; only the migration message remains.** These never fail open (Malloy ignores an unknown tag; the error only adds a better message), so each refusal drops to a plain parse error at the 1.0.0 release:
