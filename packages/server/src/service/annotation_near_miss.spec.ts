@@ -175,6 +175,39 @@ describe("annotationNearMisses", () => {
       }
    });
 
+   it("fails the load on a near miss of #(column), within one edit and bracketed only", () => {
+      for (const text of [
+         '#(colum) compare="exact"',
+         '#(Column) compare="exact"',
+         '#(columns) compare="exact"',
+         '# (column) compare="exact"',
+         '#( column ) compare="exact"',
+         // Glued, Malloy declares nothing: Publisher must not read it either.
+         '#(column)compare="exact"',
+      ]) {
+         const [finding] = scan(text);
+         expect(finding).toMatchObject({
+            code: MATERIALIZATION_NEAR_MISS_CODE,
+            outcome: "malformed",
+         });
+         expect(finding?.message).toContain("did you mean `#(column)`?");
+      }
+      expect(scan('#(column) compare="exact"')).toEqual([]);
+      // Two edits from column, and words another app may route on: not ours.
+      for (const text of ["#(volume)", "#(colour)", "#(color)", "#(solemn)"]) {
+         expect(scan(text)).toEqual([]);
+      }
+      // The renderer's column tag, and the same with its space dropped, which
+      // stays a malformed-prefix warning rather than a failed load.
+      expect(scan("# column { width=lg }")).toEqual([]);
+      expect(scan("#column { width=lg }")).toEqual([
+         expect.objectContaining({
+            code: ANNOTATION_MALFORMED_ROUTE_CODE,
+            outcome: "unservable",
+         }),
+      ]);
+   });
+
    it("reports a prefix Malloy cannot route", () => {
       const [finding] = scan("#percent");
       expect(finding).toMatchObject({

@@ -69,19 +69,30 @@ function routeIsRead(route: string): boolean {
    return route in PUBLISHER_ROUTES;
 }
 
-/** The routes a materialization declaration is written on. */
+/**
+ * The routes a materialization declaration is written on, `#(column)`
+ * included: an extract's output column declares its comparison there.
+ */
 const MATERIALIZATION_ROUTES: ReadonlySet<string> = new Set([
    "@",
    ...MATERIALIZE_V2_ROUTES,
    "extract",
+   "column",
 ]);
 
 /**
- * Routes a near miss must come within one edit of. `extract` sits two edits
- * from ordinary words another app may route on (`#(exact)`, `#(extra)`,
- * `#(retract)`, `#(attract)`), and its near miss fails the load.
+ * Routes a near miss must come within one edit of, because each sits two
+ * edits from ordinary words another app may route on (`#(exact)`,
+ * `#(extra)`, `#(retract)`, `#(volume)`), and its near miss fails the load.
  */
-const ONE_EDIT_ROUTES: ReadonlySet<string> = new Set(["extract"]);
+const ONE_EDIT_ROUTES: ReadonlySet<string> = new Set(["extract", "column"]);
+
+/**
+ * Routes whose near miss must be bracketed: `#column` is far likelier the
+ * renderer's `# column { width=… }` tag with its space dropped than an
+ * attempt at `#(column)`, so it stays a malformed-prefix warning.
+ */
+const BRACKETED_ROUTES: ReadonlySet<string> = new Set(["column"]);
 
 /** The `#@` directives that make a source persist or roll up. */
 const PERSIST_DIRECTIVES: readonly string[] = ["persist", "preaggregate"];
@@ -207,10 +218,15 @@ function intendedRoute(text: string): Intended | "malformed" | undefined {
          if (directive) return { spelling: `#@ ${directive}`, route: "@" };
       }
       // `#( doc )`, `#(doc)X`, `#doc`: the first word after the prefix.
-      const attempt = /^##?\|?\s*[([{<]?\s*([A-Za-z_][\w-]*)/.exec(trimmed);
-      if (attempt?.[1] !== undefined) {
-         const intended = misspelledOwnedRoute(attempt[1]);
-         if (intended) return intended;
+      const attempt = /^##?\|?\s*([([{<]?)\s*([A-Za-z_][\w-]*)/.exec(trimmed);
+      if (attempt?.[2] !== undefined) {
+         const intended = misspelledOwnedRoute(attempt[2]);
+         if (
+            intended &&
+            (attempt[1] !== "" || !BRACKETED_ROUTES.has(intended.route))
+         ) {
+            return intended;
+         }
       }
       return "malformed";
    }

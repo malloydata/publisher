@@ -2557,9 +2557,12 @@ source: orders is pg.table('public.orders') -> {
       const codes = [
          ...(v1.ExtractFindingCode.enum ?? []),
          "extract-collation-order",
-         "extract-compare-invalid",
+         "column-invalid",
+         "column-unknown-key",
+         "column-unparseable",
          "extract-not-query",
          "extract-invalid",
+         "extract-unparseable",
          "extract-unknown-key",
          "extract-into-invalid",
          "extract-target-duplicate",
@@ -2579,6 +2582,21 @@ source: orders is pg.table('public.orders') -> {
                "m",
             ),
          );
+      }
+      // Retired names are named nowhere in the docs.
+      expect(docs).not.toContain("extract-compare-invalid");
+   });
+
+   it("keeps the declaration codes out of the API's ExtractFindingCode", () => {
+      for (const code of [
+         "column-invalid",
+         "column-unknown-key",
+         "column-unparseable",
+         "extract-unparseable",
+         "extract-invalid",
+      ]) {
+         expect(v0.ExtractFindingCode.enum).not.toContain(code);
+         expect(v1.ExtractFindingCode.enum).not.toContain(code);
       }
    });
 });

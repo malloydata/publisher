@@ -30,10 +30,11 @@
  * the load: `#(extract)` on a table-shaped source, a key the route does not
  * read, a malformed `into=`, `freshness.window=` or `freshness.max=` (the
  * window optional, resolved from the tag, the model file, then
- * `publisher.json`), a `compare=` other than `exact`, two extracts into one
- * target, and a view that refines or nests a view target. A query that
- * reads a given or a gated source is marked caller-dependent, which refuses
- * that extract alone (extract_binding.ts).
+ * `publisher.json`), a `#(column)` note on an output that does not parse,
+ * sets a key other than `compare=`, or a `compare=` other than `exact`, two
+ * extracts into one target, and a view that refines or nests a view
+ * target. A query that reads a given or a gated source is marked
+ * caller-dependent, which refuses that extract alone (extract_binding.ts).
  */
 
 import { destinationTablePath } from "../materialization/domain/destination_table_path";
@@ -52,8 +53,10 @@ import {
 import {
    declaresRoute,
    EXTRACT_KEYS,
+   readRouteTag,
    sigilLineOpens,
 } from "../annotation_reader";
+import { annotationNearMisses } from "../annotation_near_miss";
 import { parseMalloynb } from "../deprecated/malloynb";
 import { CANONICAL_AUTHORIZE_ROUTES } from "../authorize_routes";
 import {
@@ -1107,7 +1110,14 @@ function windowOfNotes(
 function extractTag(
    file: ParsedFile,
    def: Definition,
-): { tag: Tag; problems: string[]; stored?: string } | undefined {
+):
+   | {
+        tag: Tag;
+        /** Why the payload does not parse, each with its 0-based line. */
+        problems: { message: string; line?: number }[];
+        stored?: string;
+     }
+   | undefined {
    const note = (n: { text: string; line: number }) => ({
       text: n.text,
       at: {
@@ -1135,7 +1145,7 @@ function extractTag(
       tag: parsed.tag,
       problems: parsed.log
          .filter((m) => m.severity === "error")
-         .map((m) => m.message),
+         .map((m) => ({ message: m.message, line: m.at?.range.start.line })),
       ...(stored ? { stored } : {}),
    };
 }
@@ -2044,17 +2054,34 @@ function gateRoutesOf(
    );
 }
 
+/** What `#(column) compare=` accepts on an extract's output column. */
+const COLUMN_COMPARE_FIX =
+   'an extract column takes compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved): write compare="exact", or remove the #(column) note';
+
+/** One `#(column)` declaration on an extract query's output field. */
+interface ColumnDeclaration {
+   field: string;
+   /** The `compare=` it declares, when it reads cleanly. */
+   compare?: string;
+   /** Why it cannot be read, each a load finding on its 0-based line. */
+   problems: { code: string; line: number; message: string }[];
+}
+
 /**
- * The `#(column) compare=` declarations on the output fields of `node` (an
- * extract query's own text): each annotated field's name and the value it
- * declares, read from the notes before the field.
+ * The `#(column)` declarations on the output fields of `node` (an extract
+ * query's own text), read from the notes before each field through the
+ * route's shared reader, so its closed key set applies. A note that does not
+ * parse (`column-unparseable`), a key the route does not read
+ * (`column-unknown-key`), a `compare=` other than `exact` (`column-invalid`),
+ * and a misspelled route (`#(colum)`, `materialization-near-miss`) are each
+ * a problem, never "no value".
  */
-function compareDeclarations(
+function columnDeclarations(
    file: ParsedFile,
    node: ParseNode,
-): { field: string; value: string | undefined; line: number }[] {
+): ColumnDeclaration[] {
    if (!node.start || !node.stop) return [];
-   const out: { field: string; value: string | undefined; line: number }[] = [];
+   const out: ColumnDeclaration[] = [];
    let pending: { text: string; line: number }[] = [];
    for (let i = node.start.tokenIndex; i <= node.stop.tokenIndex; i++) {
       const token = file.tokens[i];
@@ -2072,34 +2099,81 @@ function compareDeclarations(
       pending = [];
       if (symbol !== "IDENTIFIER" && symbol !== "BQ_STRING") continue;
       const column = notes.filter((n) => /^#\(column\)/.test(n.text));
-      if (column.length === 0) continue;
-      const annotations = new Annotations({
-         notes: column.map((n) => ({
-            text: n.text,
-            at: {
-               url: file.url,
-               range: {
-                  start: { line: n.line, character: 0 },
-                  end: { line: n.line, character: 0 },
-               },
-            },
-         })),
-      } as unknown as ConstructorParameters<typeof Annotations>[0]);
-      let value: string | undefined;
-      try {
-         value = readRoute(annotations, "column").tag.text("compare");
-      } catch {
-         value = undefined;
-      }
+      // A misspelled `#(column)` here sits on a query's output, which the
+      // load's near-miss scan does not walk, so it is caught here.
+      const misspelled = notes.flatMap((n) =>
+         annotationNearMisses([{ text: n.text }])
+            .filter((f) => f.route === "column" && f.outcome === "malformed")
+            .map((f) => ({
+               code: f.code,
+               line: n.line,
+               message: `${f.message}; ${f.rewrite}`,
+            })),
+      );
+      if (column.length === 0 && misspelled.length === 0) continue;
+      const read =
+         column.length > 0 ? readColumnNotes(file, column) : { problems: [] };
       const text = token.text ?? "";
       out.push({
          field:
             symbol === "BQ_STRING" ? ParseUtil.parseString(text, "`") : text,
-         value,
-         line: column[0].line,
+         ...read,
+         problems: [...misspelled, ...read.problems],
       });
    }
    return out;
+}
+
+/** One field's `#(column)` notes, read as Malloy merges the route. */
+function readColumnNotes(
+   file: ParsedFile,
+   notes: { text: string; line: number }[],
+): Omit<ColumnDeclaration, "field"> {
+   const line = notes[0].line;
+   const annotations = new Annotations({
+      notes: notes.map((n) => ({
+         text: n.text,
+         at: {
+            url: file.url,
+            range: {
+               start: { line: n.line, character: 0 },
+               end: { line: n.line, character: 0 },
+            },
+         },
+      })),
+   } as unknown as ConstructorParameters<typeof Annotations>[0]);
+   const { tag, log, findings } = readRouteTag(annotations, "column");
+   const errors = log.filter((m) => m.severity === "error");
+   if (errors.length > 0) {
+      return {
+         problems: errors.map((m) => {
+            const at = m.at?.range.start.line ?? line;
+            const written = notes.find((n) => n.line === at)?.text ?? "";
+            return {
+               code: "column-unparseable",
+               line: at,
+               message: `${written ? `\`${written.trim()}\` ` : ""}does not parse (${m.message}), so its compare= cannot be read: fix its syntax, as #(column) compare="exact"`,
+            };
+         }),
+      };
+   }
+   const problems: ColumnDeclaration["problems"] = findings.map((f) => ({
+      code: f.code,
+      line,
+      message: `${f.message}; #(column) reads only compare=, so remove it`,
+   }));
+   const compare = tag.text("compare");
+   if (tag.has("compare") && compare !== "exact") {
+      problems.push({
+         code: "column-invalid",
+         line,
+         message:
+            compare === undefined
+               ? `compare= has no quoted value; ${COLUMN_COMPARE_FIX}`
+               : `compare="${compare}" is not read; ${COLUMN_COMPARE_FIX}`,
+      });
+   }
+   return { ...(compare !== undefined ? { compare } : {}), problems };
 }
 
 /** The query statements whose fields take a statement's notes as block notes. */
@@ -2565,8 +2639,15 @@ function declarationsOf(
          const q = target.display;
          const before = findings.length;
          for (const problem of read.problems) {
-            finding("extract-invalid", `#(extract) on ${q}: ${problem}`);
+            findings.push({
+               code: "extract-unparseable",
+               modelPath: file.file.modelPath,
+               line: problem.line ?? line,
+               message: `#(extract) on ${q}: the payload does not parse (${problem.message}), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"`,
+            });
          }
+         // A payload that does not parse has no keys to check.
+         if (read.problems.length > 0) continue;
          const declared = readDeclaration(read.tag, q, finding);
          if (!declared || findings.length > before) continue;
          // The window, most specific layer first: the tag's, the model
@@ -2591,18 +2672,22 @@ function declarationsOf(
             continue;
          }
          const exactCompare: string[] = [];
-         for (const c of compareDeclarations(file.file, target.outputs)) {
-            if (c.value === "exact") {
-               if (!exactCompare.includes(c.field)) exactCompare.push(c.field);
-               continue;
+         for (const c of columnDeclarations(file.file, target.outputs)) {
+            for (const problem of c.problems) {
+               findings.push({
+                  code: problem.code,
+                  modelPath: file.file.modelPath,
+                  line: problem.line,
+                  message: `#(column) on ${q}.${c.field}: ${problem.message}`,
+               });
             }
-            if (c.value === undefined) continue;
-            findings.push({
-               code: "extract-compare-invalid",
-               modelPath: file.file.modelPath,
-               line: c.line,
-               message: `#(column) on ${q}.${c.field}: compare="${c.value}" is not read; an extract column takes compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved)`,
-            });
+            if (
+               c.problems.length === 0 &&
+               c.compare === "exact" &&
+               !exactCompare.includes(c.field)
+            ) {
+               exactCompare.push(c.field);
+            }
          }
          if (findings.length > before) continue;
          const own = target.reads.map((n) => referencesOf(file.file, n));

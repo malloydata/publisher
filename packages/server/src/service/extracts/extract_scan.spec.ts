@@ -6,6 +6,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import {
+   formatExtractFindings,
    NO_EXTRACTS,
    persistNoteSpans,
    scanExtracts,
@@ -639,21 +640,115 @@ query: a_extract is pg.table('public.t') -> {
     city
     #(column) compare="whatever"
     zip
+    #(column) compare
+    street
 }
 `,
          }),
       });
-      expect(scan.findings.map((f) => [f.code, f.line, f.message])).toEqual([
-         [
-            "extract-compare-invalid",
-            7,
-            `#(column) on a_extract.city: compare="nocase" is not read; an extract column takes compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved)`,
-         ],
-         [
-            "extract-compare-invalid",
-            9,
-            `#(column) on a_extract.zip: compare="whatever" is not read; an extract column takes compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved)`,
-         ],
+      const fix =
+         'an extract column takes compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved): write compare="exact", or remove the #(column) note';
+      expect(formatExtractFindings(scan.findings).split("\n")).toEqual([
+         `m.malloy:8: [column-invalid] #(column) on a_extract.city: compare="nocase" is not read; ${fix}`,
+         `m.malloy:10: [column-invalid] #(column) on a_extract.zip: compare="whatever" is not read; ${fix}`,
+         `m.malloy:12: [column-invalid] #(column) on a_extract.street: compare= has no quoted value; ${fix}`,
+      ]);
+   });
+
+   it('binds an extract whose #(column) compare="exact" reads cleanly', async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `#(extract) into="credible.a"
+query: a_extract is pg.table('public.t') -> {
+  select:
+    #(column) compare="exact"
+    name
+    city
+}
+`,
+         }),
+      });
+      expect(scan.findings).toEqual([]);
+      expect(scan.declarations.map((d) => d.exactCompare)).toEqual([["name"]]);
+   });
+
+   it("fails the load on a #(column) key the route does not read, type= included", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `#(extract) into="credible.a"
+query: a_extract is pg.table('public.t') -> {
+  select:
+    #(column) compare="exact" type="string"
+    name
+    #(column) comapre="exact"
+    city
+}
+`,
+         }),
+      });
+      expect(scan.declarations).toEqual([]);
+      expect(formatExtractFindings(scan.findings).split("\n")).toEqual([
+         "m.malloy:4: [column-unknown-key] #(column) on a_extract.name: `type=` is not a key `#(column)` reads, so it does nothing; #(column) reads only compare=, so remove it",
+         "m.malloy:6: [column-unknown-key] #(column) on a_extract.city: `comapre=` is not a key `#(column)` reads, so it does nothing (did you mean `compare=`?); #(column) reads only compare=, so remove it",
+      ]);
+   });
+
+   it("fails the load on a #(column) note that does not parse, never reading it as no value", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `#(extract) into="credible.a"
+query: a_extract is pg.table('public.t') -> {
+  select:
+    id
+    #(column) compare="exact
+    name
+}
+`,
+         }),
+      });
+      expect(scan.declarations).toEqual([]);
+      expect(formatExtractFindings(scan.findings)).toBe(
+         'm.malloy:5: [column-unparseable] #(column) on a_extract.name: `#(column) compare="exact` does not parse (Unterminated string), so its compare= cannot be read: fix its syntax, as #(column) compare="exact"',
+      );
+   });
+
+   it("fails the load on a misspelled #(column) on an extract's output", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `#(extract) into="credible.a"
+query: a_extract is pg.table('public.t') -> {
+  select:
+    #(colum) compare="exact"
+    name
+    # column { width=lg }
+    city
+}
+`,
+         }),
+      });
+      expect(scan.declarations).toEqual([]);
+      expect(formatExtractFindings(scan.findings)).toBe(
+         'm.malloy:4: [materialization-near-miss] #(column) on a_extract.name: `#(colum) compare="exact"` is not read as `#(column)`, so it does nothing (did you mean `#(column)`?); write `#(column)`',
+      );
+   });
+
+   it("tells an #(extract) payload that does not parse from one that parses but is invalid", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `#(extract) into="credible.a
+query: a_extract is pg.table('public.t') -> { select: * }
+
+#(extract) into="credible.b" freshness.window="soon"
+query: b_extract is pg.table('public.t') -> { select: * }
+`,
+         }),
+      });
+      expect(scan.declarations).toEqual([]);
+      expect(formatExtractFindings(scan.findings).split("\n")).toEqual([
+         'm.malloy:1: [extract-unparseable] #(extract) on a_extract: the payload does not parse (Unterminated string), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"',
+         expect.stringMatching(
+            /^m\.malloy:5: \[extract-invalid\] #\(extract\) on b_extract: freshness\.window /,
+         ),
       ]);
    });
 

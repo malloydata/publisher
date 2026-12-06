@@ -110,4 +110,21 @@ describe("a package with no extract, and text that looks like one", () => {
          /did you mean `#\(extract\)`\?.*\[materialization-near-miss\]/,
       );
    });
+
+   it("fails the load on a misspelled #(column), naming its file and line", async () => {
+      await expect(
+         install({
+            "m.malloy": `${MODEL}source: q is t -> {\n  select:\n    #(colum) compare="exact"\n    a\n}\n`,
+         }),
+      ).rejects.toThrow(
+         /^m\.malloy: `#\(colum\) compare="exact"` is not read as `#\(column\)`, so it does nothing \(did you mean `#\(column\)`\?\) \(line 4\); write `#\(column\)`\. \[materialization-near-miss\]$/,
+      );
+   });
+
+   it("loads a package whose fields carry the renderer's # column tag", async () => {
+      const pkg = await install({
+         "m.malloy": `${MODEL}query: q is t -> {\n  select:\n    # column { width=lg }\n    a\n}\n`,
+      });
+      expect(pkg).toBeDefined();
+   });
 });
