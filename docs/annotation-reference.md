@@ -42,6 +42,7 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 | `#(authorize)` | source | expression | none |
 | `#(carries)` | source, join | list | none |
 | `#(classification)` | dimension, measure, view, join | list | none |
+| `#(column)` | dimension, measure, view, join | tag | closed |
 | `#(contract)` | reserved | tag | none |
 | `#(dbmeta)` | source, query, dimension, measure, view, join | tag | open |
 | `#(dbt)` | reserved | tag | none |
@@ -84,6 +85,13 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 - **Payload:** A quoted class or a quoted, comma-separated list of classes: `"phi.direct_identifier"`, `["phi.direct_identifier", "gdpr.personal"]`.
 - **Keys:** None: the payload is not a tag.
 
+### `#(column)`
+
+- **Attaches to:** A dimension, a measure, a view or a join. Anywhere else: `column-invalid`, which fails the load.
+- **Payload:** MOTLY tag properties. `compare` how an extract's output column compares: `"exact"`.
+- **Keys:** `compare`. Closed: any other key is `column-unknown-key`, which fails the load.
+- **Does not parse:** `column-unparseable`, which fails the load.
+
 ### `#(contract)`
 
 - **Attaches to:** Nothing yet: the route is reserved, not read.
@@ -114,7 +122,7 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 - **Attaches to:** A source, a named query or a view. The model file (`##`), a given, a dimension, a measure or a join: `extract-invalid`.
 - **Payload:** MOTLY tag properties. `into` the quoted target table; `freshness.window` and `freshness.max` durations; `refresh`, `watermark`, `merge_key` and `lookback` as on `#(materialize)`.
 - **Keys:** `freshness`, `into`, `lookback`, `merge_key`, `refresh`, `watermark`. Closed: any other key is `extract-unknown-key`, which fails the load.
-- **Does not parse:** `extract-invalid`, which fails the load.
+- **Does not parse:** `extract-unparseable`, which fails the load.
 
 ### `#(index)`
 

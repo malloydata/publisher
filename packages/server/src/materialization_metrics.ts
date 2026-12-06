@@ -102,6 +102,9 @@ export const ANNOTATION_FINDING_CODES = [
    "index-unparseable",
    "markdown-invalid",
    "secure-invalid",
+   "column-unparseable",
+   "column-unknown-key",
+   "column-invalid",
    // A valid annotation not built here.
    "persist-not-built",
    "persist-view-not-built",

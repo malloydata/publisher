@@ -1,0 +1,633 @@
+{
+  "case": "clusters-three-joins-away",
+  "about": "A measure on orders and a dimension three joins away (orders, customer, city, state): orders and its extensions hold no field of their own for it, so they serve customer.city_row.state_row.census_region_name and one more joined field; cities keeps its own city_name, and customers serves the joined field.",
+  "request": {
+    "search_targets": [
+      {
+        "target_type": "measure",
+        "search_text": "order total"
+      },
+      {
+        "target_type": "dimension",
+        "search_text": "census region name"
+      }
+    ],
+    "scopes": [
+      {
+        "environment": "replay",
+        "package": "replay-clusters"
+      }
+    ]
+  },
+  "response": {
+    "is_error": false,
+    "payload": {
+      "sources": [
+        {
+          "source_info": {
+            "resource_id": {
+              "environment": "replay",
+              "package": "replay-clusters",
+              "model_path": "clusters.malloy",
+              "source": "orders"
+            },
+            "one_line_summary": "Every order, every channel: the source analysts query.",
+            "docs": "Every order, every channel: the source analysts query.",
+            "joins": [
+              {
+                "name": "customer",
+                "relationship": "one",
+                "doc": "The customer who placed the order."
+              }
+            ]
+          },
+          "entities": [
+            {
+              "name": "avg_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:orders:avg_order_total",
+              "description": "Average order total per order.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "discounted_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:orders:discounted_order_total",
+              "description": "Order total of orders with a discount.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "max_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:orders:max_order_total",
+              "description": "Largest order total.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "min_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:orders:min_order_total",
+              "description": "Smallest order total.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "net_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:orders:net_order_total",
+              "description": "Order total after discounts.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "order_discount_total",
+              "entity_type": "measure",
+              "entity_id": "measure:orders:order_discount_total",
+              "description": "Discounts given on orders.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "store_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:orders:store_order_total",
+              "description": "Order total of store orders only.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "web_order_total",
+              "entity_type": "measure",
+              "entity_id": "measure:orders:web_order_total",
+              "description": "Order total of web orders only.",
+              "data_type": "number",
+              "matched_targets": [
+                {
+                  "search_text": "order total"
+                }
+              ]
+            },
+            {
+              "name": "customer.city_row.state_row.census_region_name",
+              "entity_type": "dimension",
+              "entity_id": "dimension:orders:customer.city_row.state_row.census_region_name",
+              "description": "Census region name of the state. Reached from orders through customer.city_row.state_row, a left join: a row of orders with no match keeps a null here, so grouping or counting by it follows orders's rows.",
+              "data_type": "string",
+              "relationship": "one",
+              "join_path": "customer.city_row.state_row",
+              "matched_targets": [
+                {
+                  "search_text": "census region name"
+                }
+              ]
+            },
+            {
+              "name": "customer.city_row.city_name",
+              "entity_type": "dimension",
+              "entity_id": "dimension:orders:customer.city_row.city_name",
+              "description": "Reached from orders through customer.city_row, a left join: a row of orders with no match keeps a null here, so grouping or counting by it follows orders's rows.",
+              "data_type": "string",
+              "relationship": "one",
+              "join_path": "customer.city_row",
+              "matched_targets": [
+                {
+                  "search_text": "census region name"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "source_info": {
+            "resource_id": {
+              "environment": "replay",
+              "package": "replay-clusters",
+              "model_path": "clusters.malloy",
+              "source": "store_orders"
+            },
+            "one_line_summary": "Store orders only: the rows of orders whose channel is store, with the same fields.",
+            "docs": "Store orders only: the rows of orders whose channel is store, with the same fields.",
+            "joins": [
+              {
+                "name": "customer",
+                "relationship": "one",
+                "doc": "The customer who placed the order."
+              }
+            ]
+          },
+          "entities": [
+            {
+              "name": "customer.city_row.state_row.census_region_name",
+              "entity_type": "dimension",
+              "entity_id": "dimension:store_orders:customer.city_row.state_row.census_region_name",
+              "description": "Census region name of the state. Reached from store_orders through customer.city_row.state_row, a left join: a row of store_orders with no match keeps a null here, so grouping or counting by it follows store_orders's rows.",
+              "data_type": "string",
+              "relationship": "one",
+              "join_path": "customer.city_row.state_row",
+              "matched_targets": [
+                {
+                  "search_text": "census region name"
+                }
+              ]
+            },
+            {
+              "name": "customer.city_row.city_name",
+              "entity_type": "dimension",
+              "entity_id": "dimension:store_orders:customer.city_row.city_name",
+              "description": "Reached from store_orders through customer.city_row, a left join: a row of store_orders with no match keeps a null here, so grouping or counting by it follows store_orders's rows.",
+              "data_type": "string",
+              "relationship": "one",
+              "join_path": "customer.city_row",
+              "matched_targets": [
+                {
+                  "search_text": "census region name"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "source_info": {
+            "resource_id": {
+              "environment": "replay",
+              "package": "replay-clusters",
+              "model_path": "clusters.malloy",
+              "source": "web_orders"
+            },
+            "one_line_summary": "Web orders only: the rows of orders whose channel is web, with the same fields.",
+            "docs": "Web orders only: the rows of orders whose channel is web, with the same fields.",
+            "joins": [
+              {
+                "name": "customer",
+                "relationship": "one",
+                "doc": "The customer who placed the order."
+              }
+            ]
+          },
+          "entities": [
+            {
+              "name": "customer.city_row.state_row.census_region_name",
+              "entity_type": "dimension",
+              "entity_id": "dimension:web_orders:customer.city_row.state_row.census_region_name",
+              "description": "Census region name of the state. Reached from web_orders through customer.city_row.state_row, a left join: a row of web_orders with no match keeps a null here, so grouping or counting by it follows web_orders's rows.",
+              "data_type": "string",
+              "relationship": "one",
+              "join_path": "customer.city_row.state_row",
+              "matched_targets": [
+                {
+                  "search_text": "census region name"
+                }
+              ]
+            },
+            {
+              "name": "customer.city_row.city_name",
+              "entity_type": "dimension",
+              "entity_id": "dimension:web_orders:customer.city_row.city_name",
+              "description": "Reached from web_orders through customer.city_row, a left join: a row of web_orders with no match keeps a null here, so grouping or counting by it follows web_orders's rows.",
+              "data_type": "string",
+              "relationship": "one",
+              "join_path": "customer.city_row",
+              "matched_targets": [
+                {
+                  "search_text": "census region name"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "source_info": {
+            "resource_id": {
+              "environment": "replay",
+              "package": "replay-clusters",
+              "model_path": "clusters.malloy",
+              "source": "cities"
+            },
+            "one_line_summary": "One row per city.",
+            "docs": "One row per city.",
+            "joins": [
+              {
+                "name": "state_row",
+                "relationship": "one",
+                "doc": "The state the city is in."
+              }
+            ]
+          },
+          "entities": [
+            {
+              "name": "state_row.census_region_name",
+              "entity_type": "dimension",
+              "entity_id": "dimension:cities:state_row.census_region_name",
+              "description": "Census region name of the state. Reached from cities through state_row, a left join: a row of cities with no match keeps a null here, so grouping or counting by it follows cities's rows.",
+              "data_type": "string",
+              "relationship": "one",
+              "join_path": "state_row",
+              "matched_targets": [
+                {
+                  "search_text": "census region name"
+                }
+              ]
+            },
+            {
+              "name": "city_name",
+              "entity_type": "dimension",
+              "entity_id": "dimension:cities:city_name",
+              "data_type": "string",
+              "matched_targets": [
+                {
+                  "search_text": "census region name"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "ranking": "relevance",
+      "total_available": 4,
+      "returned": 4,
+      "retrieval": "semantic",
+      "engine": "fcj",
+      "clusters": [
+        {
+          "query_from": {
+            "source": "orders",
+            "model_path": "clusters.malloy"
+          },
+          "sources": [
+            {
+              "source": "orders",
+              "joins": [
+                "customer.city_row",
+                "customer.city_row.state_row"
+              ]
+            }
+          ],
+          "covers": [
+            0,
+            1
+          ],
+          "picks": {
+            "0": [
+              "measure:orders:avg_order_total",
+              "measure:orders:discounted_order_total",
+              "measure:orders:max_order_total",
+              "measure:orders:min_order_total",
+              "measure:orders:net_order_total",
+              "measure:orders:order_discount_total",
+              "measure:orders:store_order_total",
+              "measure:orders:web_order_total"
+            ],
+            "1": [
+              "dimension:orders:customer.city_row.state_row.census_region_name",
+              "dimension:orders:customer.city_row.city_name"
+            ]
+          }
+        },
+        {
+          "query_from": {
+            "source": "store_orders",
+            "model_path": "clusters.malloy"
+          },
+          "sources": [
+            {
+              "source": "store_orders",
+              "joins": [
+                "customer.city_row",
+                "customer.city_row.state_row"
+              ]
+            }
+          ],
+          "covers": [
+            1
+          ],
+          "picks": {
+            "1": [
+              "dimension:store_orders:customer.city_row.state_row.census_region_name",
+              "dimension:store_orders:customer.city_row.city_name"
+            ]
+          }
+        },
+        {
+          "query_from": {
+            "source": "web_orders",
+            "model_path": "clusters.malloy"
+          },
+          "sources": [
+            {
+              "source": "web_orders",
+              "joins": [
+                "customer.city_row",
+                "customer.city_row.state_row"
+              ]
+            }
+          ],
+          "covers": [
+            1
+          ],
+          "picks": {
+            "1": [
+              "dimension:web_orders:customer.city_row.state_row.census_region_name",
+              "dimension:web_orders:customer.city_row.city_name"
+            ]
+          }
+        },
+        {
+          "query_from": {
+            "source": "cities",
+            "model_path": "clusters.malloy"
+          },
+          "sources": [
+            {
+              "source": "cities",
+              "joins": [
+                "state_row"
+              ]
+            }
+          ],
+          "covers": [
+            1
+          ],
+          "picks": {
+            "1": [
+              "dimension:cities:state_row.census_region_name",
+              "dimension:cities:city_name"
+            ]
+          }
+        }
+      ],
+      "coverage": [
+        {
+          "target_index": 0,
+          "search_text": "order total",
+          "clusters": [
+            true,
+            false,
+            false,
+            false
+          ]
+        },
+        {
+          "target_index": 1,
+          "search_text": "census region name",
+          "clusters": [
+            true,
+            true,
+            true,
+            true
+          ]
+        }
+      ],
+      "unresolved_targets": []
+    }
+  },
+  "traffic": {
+    "embedding_calls": 1,
+    "embedded_texts": [
+      "census region name",
+      "order total"
+    ],
+    "judge_calls": 8,
+    "judge": [
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "034e290a2d534e7afad56426d0fcc2fa27914fd85d3e7e901b3e6ea99a51d2ac",
+        "reply": {
+          "picks": [
+            {
+              "target": 1,
+              "candidates": [
+                1,
+                2
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "1699272b9aae306c5bbdc7ba82904996d11cd44a5288ea12f94ead9b3642d633",
+        "reply": {
+          "picks": [
+            {
+              "target": 1,
+              "candidates": []
+            }
+          ]
+        }
+      },
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "1ed4d6f5fd4865c9990aa6d06da28b005ec65cd769e7b5da6c5d80de3d0f3b32",
+        "reply": {
+          "picks": [
+            {
+              "target": 1,
+              "candidates": [
+                5,
+                1,
+                8,
+                2,
+                3,
+                9,
+                4,
+                6,
+                7
+              ]
+            },
+            {
+              "target": 2,
+              "candidates": [
+                10,
+                11
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "7fc2c82c34f891f1c4ac7b06e641780b53244c9bc6947114394d3c01c4222c16",
+        "reply": {
+          "picks": [
+            {
+              "target": 1,
+              "candidates": [
+                1,
+                2
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "a8087266124222373f126f565cb9848fac44400186a9bdd08c3a40d965302eb1",
+        "reply": {
+          "picks": [
+            {
+              "target": 1,
+              "candidates": [
+                5,
+                1,
+                8,
+                3,
+                6,
+                9,
+                2,
+                4,
+                7
+              ]
+            },
+            {
+              "target": 2,
+              "candidates": [
+                10,
+                11
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "e337352deaf668c9205f03b174ee65769c10aa93c50c490e56ca3b3ab2abc495",
+        "reply": {
+          "picks": [
+            {
+              "target": 1,
+              "candidates": [
+                1
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "e39e4368fdf9adbf200d77dbc374bb00c269ad040687207de331b3d0cb51cff8",
+        "reply": {
+          "picks": [
+            {
+              "target": 1,
+              "candidates": [
+                6,
+                1,
+                8,
+                2,
+                4,
+                9,
+                11,
+                12,
+                10,
+                3,
+                5,
+                7
+              ]
+            },
+            {
+              "target": 2,
+              "candidates": [
+                13,
+                14
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "call": "order",
+        "system_sha256": "9f40894afb1ad7f2fe5efb8eaa1854a21d6f03ac890ad3069e37e040ac666185",
+        "prompt_sha256": "f29d4dc751ac60515378703217afe9c2a9527c6a84d29cbe2b6880cef8f712f4",
+        "reply": {
+          "sources": [
+            1,
+            3,
+            6,
+            4,
+            5,
+            2,
+            7
+          ]
+        }
+      }
+    ]
+  }
+}

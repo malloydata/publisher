@@ -106,14 +106,16 @@ export const OWN_PLACEMENT_CHECKS: Readonly<
 /**
  * The routes whose own reader reports a payload that does not parse:
  * Malloy's build log for `#@` (`persist-unparseable` and its view and query
- * forms), the materialize and rollup planners, and the extract scan.
+ * forms), the materialize and rollup planners, the extract scan, and the
+ * `#(column)` reader.
  */
 export const OWN_PARSE_CHECKS: Readonly<Record<string, OwnCheck<true>>> = {
    "@": { covers: true, reports: "`persist-unparseable`" },
    materialize: { covers: true, reports: "`materialize-unparseable`" },
    rollup: { covers: true, reports: "`rollup-unparseable`" },
    preaggregate: { covers: true, reports: "`rollup-unparseable`" },
-   extract: { covers: true, reports: "`extract-invalid`" },
+   extract: { covers: true, reports: "`extract-unparseable`" },
+   column: { covers: true, reports: "`column-unparseable`" },
 };
 
 /** A misplaced note's code: `secure-invalid`. */

@@ -25,6 +25,7 @@ import {
    routeOf,
    type Annotations,
    type DocumentLocation,
+   type LogMessage,
 } from "@malloydata/malloy";
 import { parseAnnotation, type Tag } from "@malloydata/malloy-tag";
 import { parseBounded, parseRouteTag } from "./motly";
@@ -146,16 +147,16 @@ function readNote(
    const route = routeOfNote(text);
    if (route !== undefined) return { route, payload: payloadOfNote(text) };
    const glued = GLUED_PREFIX.exec(text);
-   // Only the routes that were always read glued: a v2 route's reader is
-   // Malloy's `routeOf`, so a glued `#(materialize)…` declares nothing and
-   // must stay visible to the near-miss scan.
+   // Only the routes that were always read glued: a route Malloy's `routeOf`
+   // reads declares nothing glued, so it must stay visible to the near-miss
+   // scan, which fails the load on it.
    // A reserved route is read by nothing, so a glued one stays the
    // malformed prefix it always was.
    if (
       glued &&
       glued[1] !== undefined &&
       glued[1] in PUBLISHER_ROUTES &&
-      !MATERIALIZE_V2_ROUTES.has(glued[1]) &&
+      !ROUTES_READ_BY_MALLOY.has(glued[1]) &&
       !PUBLISHER_ROUTES[glued[1]]?.reserved
    ) {
       return { route: glued[1], payload: glued[2] ?? "" };
@@ -477,6 +478,14 @@ export const EXTRACT_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * `#(column)`'s keys: how an extract's output column compares
+ * (`compare="exact"`). A closed set, on every field: any other key, `type=`
+ * included, is `column-unknown-key`, which fails the load
+ * (service/column_note.ts).
+ */
+export const COLUMN_KEYS: ReadonlySet<string> = new Set(["compare"]);
+
+/**
  * The rewrite for a `partition=` on `#@ persist` or `#(materialize)`, both of
  * which once laid a storage table out by the named columns. Partitioning was a
  * layout choice only, never isolation, so dropping the key costs scan time and
@@ -520,6 +529,18 @@ const GATE_GRAMMAR =
 
 /** A prose route's payload. */
 const PROSE_GRAMMAR = "Free text for a person.";
+
+/**
+ * The routes whose reader is Malloy's own `routeOf` (`Annotations.forRoute`),
+ * which reads nothing glued to its prefix: `#(extract)into="…"` declares no
+ * extract. Every other owned route's reader reads a glued payload
+ * ({@link publisherRouteOf}).
+ */
+export const ROUTES_READ_BY_MALLOY: ReadonlySet<string> = new Set([
+   ...MATERIALIZE_V2_ROUTES,
+   "extract",
+   "column",
+]);
 
 /**
  * The routes Publisher reads, keyed by route: the bracketed app routes it
@@ -648,6 +669,15 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       grammar:
          "MOTLY tag properties. `into` the quoted target table; `freshness.window` and `freshness.max` durations; `refresh`, `watermark`, `merge_key` and `lookback` as on `#(materialize)`.",
       keys: EXTRACT_KEYS,
+   },
+   // How an extract's output column compares. On a source or the model it
+   // is misplaced; its own reader checks its keys and its parse.
+   column: {
+      payload: "tag",
+      attachesTo: FIELD_PLACEMENTS,
+      grammar:
+         'MOTLY tag properties. `compare` how an extract\'s output column compares: `"exact"`.',
+      keys: COLUMN_KEYS,
    },
    test: RESERVED,
    dbt: RESERVED,
@@ -822,8 +852,13 @@ export function readRouteTag(
    route: string,
    /** The keys to accept, when narrower than the route's (a persist source's). */
    keys?: ReadonlySet<string>,
-): { tag: Tag; findings: AnnotationFinding[] } {
-   const { tag } = parseRouteTag(annotations, route);
+): {
+   tag: Tag;
+   /** The parse's own messages: an `error` means the payload does not parse. */
+   log: LogMessage[];
+   findings: AnnotationFinding[];
+} {
+   const { tag, log } = parseRouteTag(annotations, route);
    const spec = PUBLISHER_ROUTES[route];
    const accepted = keys ?? spec?.keys;
    const findings: AnnotationFinding[] = [];
@@ -922,7 +957,7 @@ export function readRouteTag(
          }
       }
    }
-   return { tag, findings };
+   return { tag, log, findings };
 }
 
 /**
