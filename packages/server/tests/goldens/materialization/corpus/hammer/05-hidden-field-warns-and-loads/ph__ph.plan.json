@@ -5,6 +5,7 @@
         "code": "rollup-not-built",
         "message": "#(rollup) on measure \"total\" of source \"orders\" is not built, so the measure is served live: the measure is not public, and a rollup would publish it.",
         "model": "ph.malloy",
+        "outcome": "unservable",
         "refused": {
           "name": "orders.total",
           "reason": "hidden_field",
@@ -12,8 +13,7 @@
           "tier": "database"
         },
         "route": "rollup",
-        "subject": "orders.total",
-        "tier": "unservable"
+        "subject": "orders.total"
       }
     ],
     "builds": [],

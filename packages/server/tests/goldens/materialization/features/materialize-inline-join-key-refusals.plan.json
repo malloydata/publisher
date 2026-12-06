@@ -5,6 +5,7 @@
         "code": "materialize-not-built",
         "message": "#(materialize) on source \"customers_shipped\" is not built, so the source is served live: inline= names `shipped`, which joins `orders_in` with arguments (`s`), and the build checks the uniqueness of its key on `orders_in` as declared, at its default arguments, so the check could pass while the rows the join reads repeat a key; the join answers live. Remove the arguments to inline it.",
         "model": "m.malloy",
+        "outcome": "unservable",
         "refused": {
           "name": "customers_shipped",
           "reason": "inline_unsupported",
@@ -12,13 +13,13 @@
           "tier": "database"
         },
         "route": "materialize",
-        "subject": "customers_shipped",
-        "tier": "unservable"
+        "subject": "customers_shipped"
       },
       {
         "code": "materialize-not-built",
         "message": "#(materialize) on source \"orders_by_amount\" is not built, so the source is served live: inline= names `customers`, whose condition compares `customers.id` (number, bigint) to `amount` (number, float or decimal), so the warehouse converts one to the other's type before comparing, and two rows of `customers` its uniqueness check tells apart can match one source row; the join answers live. Compare `customers.id` to a field of exactly its type, such as a dimension of this source that casts to it, to inline it.",
         "model": "m.malloy",
+        "outcome": "unservable",
         "refused": {
           "name": "orders_by_amount",
           "reason": "inline_unsupported",
@@ -26,8 +27,7 @@
           "tier": "database"
         },
         "route": "materialize",
-        "subject": "orders_by_amount",
-        "tier": "unservable"
+        "subject": "orders_by_amount"
       }
     ],
     "builds": [

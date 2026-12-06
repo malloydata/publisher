@@ -5,6 +5,7 @@
         "code": "materialize-not-built",
         "message": "#(materialize) on source \"both\" is not built, so the source is served live: the dimension `at_least` reads a given and is not declared on this source, so it could not be computed over the stored table at read; the source is answered live. To serve it from a table, declare the given-reading dimension on the materialized source itself.",
         "model": "m.malloy",
+        "outcome": "unservable",
         "refused": {
           "name": "both",
           "reason": "inherited_where_with_given",
@@ -12,13 +13,13 @@
           "tier": "database"
         },
         "route": "materialize",
-        "subject": "both",
-        "tier": "unservable"
+        "subject": "both"
       },
       {
         "code": "materialize-not-built",
         "message": "#(materialize) on source \"by_base_dimension\" is not built, so the source is served live: the dimension `at_least` reads a given and is not declared on this source, so it could not be computed over the stored table at read; the source is answered live. To serve it from a table, declare the given-reading dimension on the materialized source itself.",
         "model": "m.malloy",
+        "outcome": "unservable",
         "refused": {
           "name": "by_base_dimension",
           "reason": "inherited_where_with_given",
@@ -26,13 +27,13 @@
           "tier": "database"
         },
         "route": "materialize",
-        "subject": "by_base_dimension",
-        "tier": "unservable"
+        "subject": "by_base_dimension"
       },
       {
         "code": "materialize-not-built",
         "message": "#(materialize) on source \"inherited\" is not built, so the source is served live: the dimension `at_least` reads a given and is not declared on this source, so it could not be computed over the stored table at read; the source is answered live. To serve it from a table, declare the given-reading dimension on the materialized source itself.",
         "model": "m.malloy",
+        "outcome": "unservable",
         "refused": {
           "name": "inherited",
           "reason": "inherited_where_with_given",
@@ -40,8 +41,7 @@
           "tier": "database"
         },
         "route": "materialize",
-        "subject": "inherited",
-        "tier": "unservable"
+        "subject": "inherited"
       }
     ],
     "builds": [
