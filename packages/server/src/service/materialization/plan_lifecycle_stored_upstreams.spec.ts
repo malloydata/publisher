@@ -52,6 +52,7 @@ async function lifecycle(
    persistedViews: Record<string, { sourceName: string; viewName: string }>,
    buildPlan: Partial<BuildPlan> = { sources: { [VIEW.sourceID]: VIEW } },
    extract: PlannedExtract = EXTRACT,
+   refusedRollups: Record<string, { baseSourceName: string }> = {},
 ): Promise<PlanLifecycle> {
    const plan = new PlanLifecycle(
       {
@@ -67,6 +68,7 @@ async function lifecycle(
          makePlanOutcome({
             plan: makeBuildPlan(buildPlan),
             persistedViews,
+            refusedRollups: refusedRollups as never,
          }),
       ),
    );
@@ -192,5 +194,48 @@ describe("the plan lifecycle's extract plan", () => {
             }),
          );
       }
+   });
+
+   it("names a refused rollup's base by the plan's record, as the join does", async () => {
+      // The rollup r.s.total, refused: from its name alone its base could be
+      // r or r.s, both of which the extract reads; the record says r.
+      const refusedRollup = {
+         name: "r.s.total",
+         sourceID: "r.s.total[id]@m.malloy.preaggregate.malloy",
+         modelPath: "m.malloy",
+         tier: "database",
+         reason: "reads_given",
+         message: "refused",
+         origin: "rollup",
+      } as unknown as NonNullable<BuildPlan["refusedSources"]>[string];
+      const rollups = {
+         [refusedRollup.sourceID]: { baseSourceName: "r" },
+      };
+      const readsBoth = {
+         ...EXTRACT,
+         queryExpression: "r -> { group_by: id }",
+         reads: [
+            { name: "r", modelPath: "m.malloy", text: "" },
+            { name: "r.s", modelPath: "m.malloy", text: "" },
+         ],
+      } as unknown as PlannedExtract;
+      const plan = await lifecycle(
+         {},
+         {
+            sources: {},
+            refusedSources: { [refusedRollup.sourceID]: refusedRollup },
+         },
+         readsBoth,
+         rollups,
+      );
+      expect(plan.extractPlan[0].refusal?.message).toContain(
+         "reads the rollups of r, a stored rollup",
+      );
+      expect(plan.extractPlan).toEqual(
+         withStoredUpstreams([readsBoth], plan.buildPlan, {
+            persistedViews: {},
+            refusedRollups: rollups,
+         }),
+      );
    });
 });
