@@ -4812,7 +4812,7 @@ export class ExtractBinder {
          });
          const model = await runtime.loadModel(d.compileText).getModel();
          const reads = viewReadsOf(
-            model._modelDef.contents as Record<string, unknown>,
+            modelDefOf(model).contents as Record<string, unknown>,
             d.compileQueryName,
          );
          if (!reads) return {};
