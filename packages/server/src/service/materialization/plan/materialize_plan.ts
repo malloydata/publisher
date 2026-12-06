@@ -112,6 +112,7 @@ import {
 } from "./materialize_read_time";
 import type { MalloyRange, TermUse } from "../domain/read_time_terms";
 import { capabilitiesOf, describeDialects } from "../domain/dialect";
+import { bigintKeySides } from "../domain/key_type_probe";
 import { dialectReadsCollations } from "../domain/column_contract";
 import type { RefusedReason } from "../domain/types";
 import {
@@ -1800,11 +1801,7 @@ function keyTypeProbeOf(
                : [];
          for (const c of components) {
             const { label, type } = c.joining;
-            if (
-               c.joined?.numberType !== "bigint" ||
-               type?.numberType !== "bigint" ||
-               !("field" in label)
-            ) {
+            if (!bigintKeySides(c.joined, type) || !("field" in label)) {
                continue;
             }
             keys.push({

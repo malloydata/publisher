@@ -35,6 +35,7 @@ import { keyCheckCompilerKey } from "../domain/key_check";
 import {
    assertInlinedJoinsUnique,
    pairLeafKeyChecksOf,
+   runGrainJoinKeyCheck,
    tableIdentityKey,
    keyCollationReader,
    type StoredJoin,
@@ -1808,7 +1809,7 @@ async function checkRollupKeys(
       if (check.connectionName !== connectionName) continue;
       const record = await checkKeyAndWarn(
          "grain_join",
-         () => DATABASE.checkKey({ connection }, check),
+         () => runGrainJoinKeyCheck(check, connection),
          {
             notRun:
                "A #(rollup) rollup's grain join key check did not run; queries that read nothing through the join are answered live",

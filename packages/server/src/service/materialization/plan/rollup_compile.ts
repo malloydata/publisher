@@ -109,6 +109,9 @@ import {
    type SourceJoin,
 } from "../../governance/ir/source_graph";
 import { keyTypeProblem } from "../../governance/ir/key_type";
+import { capabilitiesOf } from "../domain/dialect";
+import { bigintKeySides } from "../domain/key_type_probe";
+import { keyTypeProbePipeline } from "../text/key_check_text";
 import {
    storedBaseCopies,
    storedMaterializeUpstream,
@@ -949,17 +952,77 @@ export async function compileGrainJoinKeyChecks(
          }
          const text = await sql;
          if (text === undefined) continue;
+         const keyTypes = await grainJoinKeyTypes(
+            plan,
+            j,
+            sourceOf(plan.baseSourceID),
+         );
+         if (keyTypes === "uncompiled") continue;
          checks.push({
             join,
             sourceID,
             keyColumn,
             connectionName: source.connectionName,
             sql: text,
+            ...(keyTypes ? { keyTypesSql: keyTypes } : {}),
          });
       }
       if (checks.length > 0) plan.grainJoinKeyChecks = checks;
       else delete plan.grainJoinKeyChecks;
    }
+}
+
+/**
+ * The key type probe of a grain join's key over the rollup's base
+ * (`GrainJoinKeyCheck.keyTypesSql`): compiled where the base's dialect has
+ * `mixedBigintKeys` and both sides of the key are `bigint` fields;
+ * undefined where none is needed. `uncompiled` (logged) when one is needed
+ * and no model names the base or the probe does not compile: the join's key
+ * is then not checked, and a query that reads nothing through it answers
+ * live.
+ */
+async function grainJoinKeyTypes(
+   plan: RollupVariantPlan,
+   join: SourceJoin,
+   base: GrainJoinKeySource | undefined,
+): Promise<string | "uncompiled" | undefined> {
+   const sides = join.keySides;
+   const dialect = (base?.declaration as { dialect?: unknown } | undefined)
+      ?.dialect;
+   if (
+      !capabilitiesOf(dialect).mixedBigintKeys ||
+      join.keyColumn === undefined ||
+      sides === undefined ||
+      !bigintKeySides(sides.joined, sides.joining.type)
+   ) {
+      return undefined;
+   }
+   const label = sides.joining.label;
+   const failed = (reason: string) => {
+      reportPlanDiagnostic(
+         "info",
+         "grain_join_unchecked",
+         "A #(rollup) rollup's grain join key is not checked; queries that read nothing through the join are answered live",
+         { rollup: plan.rollupSourceName, join: join.name, reason },
+      );
+      return "uncompiled" as const;
+   };
+   if (!base || !("field" in label)) {
+      return failed(
+         "the native types its bigint key compares in cannot be read",
+      );
+   }
+   // malloy-text: keyTypeProbePipeline writes its names through identifier and quotedPath
+   const text = `run: ${keyTypeProbePipeline(base.name, [
+      { joined: [join.name, join.keyColumn], joining: [label.field] },
+   ])}`;
+   return base
+      .compile(text)
+      .catch(() =>
+         failed(
+            "the probe of the native types its bigint key compares in did not compile",
+         ),
+      );
 }
 
 /**

@@ -28,6 +28,8 @@ import {
    type TableCollations,
 } from "../domain/collation";
 import { readTableCollations } from "./database_column_read";
+import { mixedKeyTypes } from "./key_type_probe";
+import { logger } from "../../../logger";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
 import { createHash } from "node:crypto";
 import { recordKeyCheck } from "./run_telemetry";
@@ -36,6 +38,7 @@ import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type { KeyCheckRecord } from "./tier";
 import {
    singleKeyColumn,
+   type GrainJoinKeyCheck,
    type InlineUniquenessCheck,
    type KeyTypeProbe,
    type MaterializePlan,
@@ -145,16 +148,6 @@ export class InlinedJoinCollationError extends InlinedJoinNotUniqueError {
 }
 
 /**
- * DuckDB's two 128-bit integers, which Malloy records alike (a `bigint`
- * number) and DuckDB's `=` compares through a DOUBLE: every other pair of
- * its integer types compares in an integer type.
- */
-const MIXED_WIDE_INTEGERS: ReadonlySet<string> = new Set([
-   "HUGEINT",
-   "UHUGEINT",
-]);
-
-/**
  * An inlined join's bigint key whose two sides a build found, or could not
  * rule out, to be DuckDB's `HUGEINT` and `UHUGEINT`: its `=` converts both to
  * a DOUBLE, which holds 53 bits, so two keys the uniqueness check (or a
@@ -192,9 +185,9 @@ export class InlinedJoinKeyTypeError extends InlinedJoinNotUniqueError {
 
 /**
  * Fail unless each bigint key of `probe` compares its two sides in an
- * integer type: the compiled probe described (never run) on the source's
- * connection, and no key's sides one `HUGEINT` and one `UHUGEINT`. A probe
- * that is not compiled, or not described, fails closed.
+ * integer type ({@link mixedKeyTypes}): no key's sides one `HUGEINT` and
+ * one `UHUGEINT`. A probe that is not compiled, or not described, fails
+ * closed.
  */
 async function assertKeyTypes(
    sourceName: string,
@@ -202,46 +195,18 @@ async function assertKeyTypes(
    connection: Pick<MalloyConnection, "runSQL">,
 ): Promise<void> {
    if (!probe) return;
-   const fail = (i: number, types?: readonly [string, string]) => {
-      recordKeyCheck("inline_join", "not_run");
-      const key = probe.keys[i];
-      return new InlinedJoinKeyTypeError(
-         sourceName,
-         key?.join ?? "",
-         key?.column ?? "",
-         types,
-      );
-   };
-   if (!probe.sql) throw fail(0);
-   const describe = `DESCRIBE SELECT * FROM (${probe.sql})`;
-   let rows: Record<string, unknown>[];
-   try {
-      rows = (
-         await runAsInternalStatement(describe, () =>
-            connection.runSQL(describe),
-         )
-      ).rows as Record<string, unknown>[];
-   } catch {
-      throw fail(0);
-   }
-   const typeOf = new Map(
-      rows.map((r) => [
-         String(r.column_name),
-         String(r.column_type).trim().toUpperCase(),
-      ]),
+   const found = probe.sql
+      ? await mixedKeyTypes(connection, probe.sql, probe.keys.length)
+      : "unread";
+   if (found === undefined) return;
+   recordKeyCheck("inline_join", "not_run");
+   const key = probe.keys[found === "unread" ? 0 : found.index];
+   throw new InlinedJoinKeyTypeError(
+      sourceName,
+      key?.join ?? "",
+      key?.column ?? "",
+      found === "unread" ? undefined : found.types,
    );
-   probe.keys.forEach((_, i) => {
-      const joined = typeOf.get(`k${i}_joined`);
-      const joining = typeOf.get(`k${i}_joining`);
-      if (joined === undefined || joining === undefined) throw fail(i);
-      if (
-         joined !== joining &&
-         MIXED_WIDE_INTEGERS.has(joined) &&
-         MIXED_WIDE_INTEGERS.has(joining)
-      ) {
-         throw fail(i, [joined, joining]);
-      }
-   });
 }
 
 /**
@@ -673,6 +638,35 @@ export async function runKeyCheck(
    } catch {
       return undefined;
    }
+}
+
+/**
+ * Run a `#(rollup)` grain join key check ({@link runKeyCheck}), first its key
+ * type probe when it has one (`GrainJoinKeyCheck.keyTypesSql`): the key is
+ * recorded repeated when its two sides are one `HUGEINT` and one `UHUGEINT`,
+ * since DuckDB compares the pair as DOUBLE and two keys the check tells
+ * apart can meet one base row, and unknown when the types cannot be read.
+ */
+export async function runGrainJoinKeyCheck(
+   check: GrainJoinKeyCheck,
+   connection: Pick<MalloyConnection, "runSQL">,
+): Promise<KeyCheckRecord | undefined> {
+   if (check.keyTypesSql !== undefined) {
+      const found = await mixedKeyTypes(connection, check.keyTypesSql, 1);
+      if (found === "unread") return undefined;
+      if (found) {
+         logger.warn(
+            "A #(rollup) rollup's grain join compares a HUGEINT key with a UHUGEINT one, which DuckDB compares as DOUBLE, so its key is recorded as repeated",
+            {
+               join: check.join,
+               keyColumn: check.keyColumn,
+               types: found.types,
+            },
+         );
+         return { keyColumn: check.keyColumn, unique: false };
+      }
+   }
+   return runKeyCheck(check, connection);
 }
 
 /**

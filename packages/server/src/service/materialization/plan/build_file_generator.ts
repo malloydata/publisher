@@ -233,11 +233,10 @@ import {
    annotationValue,
    identifier,
    nowComparison,
-   quotedPath,
    stringLiteral,
 } from "../../malloy_text";
 import { buildQueryWindows } from "./rolling_window";
-import { keyCheckPipeline } from "../text/key_check_text";
+import { keyCheckPipeline, keyTypeProbePipeline } from "../text/key_check_text";
 
 /** The route `#(materialize)` is on. */
 export const MATERIALIZE_ROUTE = "materialize";
@@ -565,12 +564,9 @@ function emitUniquenessCheck(check: InlineUniquenessCheck): string {
 function emitKeyTypeProbe(plan: MaterializePlan): string[] {
    const probe = plan.keyTypeProbe;
    if (!probe) return [];
-   const select = probe.keys.flatMap((k, i) => [
-      `    k${i}_joined is ${quotedPath(k.joined)}`,
-      `    k${i}_joining is ${quotedPath(k.joining)}`,
-   ]);
+   // malloy-text: keyTypeProbePipeline writes its names through identifier and quotedPath
    return [
-      `query: ${identifier(probe.queryName)} is ${identifier(importAlias(plan))} -> {\n  select:\n${select.join("\n")}\n}`,
+      `query: ${identifier(probe.queryName)} is ${keyTypeProbePipeline(importAlias(plan), probe.keys)}`,
    ];
 }
 
