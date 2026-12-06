@@ -160,6 +160,7 @@ import { unbuiltIndexSource } from "./index_query_guard";
 import type { QueryPrivileges, QueryRequest } from "./model_query_request";
 import {
    recordingExtractReads,
+   withPinnedExtracts,
    type ExtractRead,
 } from "./extracts/extract_binding";
 
@@ -500,61 +501,71 @@ export class ModelServing {
       )
          throw new BadRequestError("Model has no queryable entities.");
       const pinned = this.pin();
-      // Under simulation nothing real is bound anywhere on the server, so a
-      // table any query routes to is a simulated one, whatever its snapshot
-      // says: its routed SQL must never run.
-      ctx.mode = simulationActive() ? "simulated" : pinned.snapshot.mode;
-      // Without rollup entries, for the persisted-view leg's variant.
-      const viewManifest = this.host.withoutPreaggregateEntries(
-         pinnedManifest(pinned),
-      );
-      const admitted = await this.admit(ctx);
-      let prepared: Prepared;
-      let answer: Answer;
-      // Query parsing errors from the compile and the route map to a 400.
-      try {
-         prepared = await this.prepare(ctx);
-         answer = await this.route(ctx, prepared, pinned, admitted, servedCopy);
-      } catch (error) {
-         throw this.preparationError(ctx, error);
-      }
-      const governed = await this.govern(ctx, admitted, prepared, answer);
-      // After the gates, so a denied caller learns nothing of the target.
-      await this.assertExtractReads(prepared);
-      await this.refuseUnbuiltIndexSource(ctx, {
-         pinned,
-         prepared,
-         answer,
-         governed,
-         servedCopy,
-      });
-      // The extract generations its statements read, for the path report.
-      const { value: executed, reads: extractReads } =
-         await recordingExtractReads(() =>
-            this.execute(ctx, {
-               pinned,
-               viewManifest,
-               admitted,
-               prepared,
-               answer,
-               governed,
-            }),
+      // Every statement reads the extract generations pinned with the
+      // database tables, at the same instant.
+      return withPinnedExtracts(pinned.snapshot.extracts, async () => {
+         // Under simulation nothing real is bound anywhere on the server, so a
+         // table any query routes to is a simulated one, whatever its snapshot
+         // says: its routed SQL must never run.
+         ctx.mode = simulationActive() ? "simulated" : pinned.snapshot.mode;
+         // Without rollup entries, for the persisted-view leg's variant.
+         const viewManifest = this.host.withoutPreaggregateEntries(
+            pinnedManifest(pinned),
          );
-      const ran: Ran = { ...executed, extractReads };
-      try {
-         return await this.report(ctx, {
+         const admitted = await this.admit(ctx);
+         let prepared: Prepared;
+         let answer: Answer;
+         // Query parsing errors from the compile and the route map to a 400.
+         try {
+            prepared = await this.prepare(ctx);
+            answer = await this.route(
+               ctx,
+               prepared,
+               pinned,
+               admitted,
+               servedCopy,
+            );
+         } catch (error) {
+            throw this.preparationError(ctx, error);
+         }
+         const governed = await this.govern(ctx, admitted, prepared, answer);
+         // After the gates, so a denied caller learns nothing of the target.
+         await this.assertExtractReads(prepared);
+         await this.refuseUnbuiltIndexSource(ctx, {
             pinned,
             prepared,
+            answer,
             governed,
-            ran,
             servedCopy,
          });
-      } finally {
-         // Emitted with the response's size in report(); here only when report
-         // threw first (a cap refused the result), so the statement still has
-         // its record.
-         ran.run.usage?.emit();
-      }
+         // The extract generations its statements read, for the path report.
+         const { value: executed, reads: extractReads } =
+            await recordingExtractReads(() =>
+               this.execute(ctx, {
+                  pinned,
+                  viewManifest,
+                  admitted,
+                  prepared,
+                  answer,
+                  governed,
+               }),
+            );
+         const ran: Ran = { ...executed, extractReads };
+         try {
+            return await this.report(ctx, {
+               pinned,
+               prepared,
+               governed,
+               ran,
+               servedCopy,
+            });
+         } finally {
+            // Emitted with the response's size in report(); here only when report
+            // threw first (a cap refused the result), so the statement still has
+            // its record.
+            ran.run.usage?.emit();
+         }
+      });
    }
 
    // ---- Stage 1: pin ----------------------------------------------------

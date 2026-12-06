@@ -61,6 +61,7 @@ import {
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
 import { identifier, stringLiteral } from "../malloy_text";
+import { nameTokenPattern, viewCallPattern } from "../view_call";
 import { declares, readRoute } from "../materialization/plan/declaration";
 import {
    MAY_DECLARE_STORAGE,
@@ -2416,22 +2417,6 @@ function rerootedText(
    return placed ? out.join(" ") : undefined;
 }
 
-/**
- * A call of view `view` on source `source` in canonical text (code tokens
- * one space apart), either name as written or backquoted: the text before
- * and after it are groups 1 and 2.
- */
-function viewCallPattern(source: string, view: string): RegExp {
-   const name = (n: string) => {
-      const plain = n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      return `(?:${plain}|\`${plain}\`)`;
-   };
-   return new RegExp(
-      `(^|[\\s(])${name(source)} -> ${name(view)}(?=$|[\\s)])()`,
-      "g",
-   );
-}
-
 /** One ancestor's place in a declaration's compile text, for a chain's re-root. */
 interface ChainEntry {
    index: number;
@@ -2440,12 +2425,6 @@ interface ChainEntry {
    def: Definition;
    /** The connections its own definition names. */
    connections: string[];
-}
-
-/** `name` as a whole token of canonical text, as written or backquoted. */
-function nameTokenPattern(name: string): RegExp {
-   const plain = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-   return new RegExp(`(^|[^\\w\`])(?:${plain}|\`${plain}\`)(?=$|[^\\w\`])`);
 }
 
 /** `extract-refined`'s message for an upstream whose copied part the parse does not place. */

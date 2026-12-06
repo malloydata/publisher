@@ -662,7 +662,8 @@ export class BindingLifecycle implements BoundTables {
 
    /**
     * Every table this package serves now, as one immutable snapshot: the
-    * database tables the served copy reads, and the database entries. Memoized on
+    * database tables the served copy reads, the database entries, and the
+    * extract generations bound. Memoized on
     * every fact it is made from, and the bindings array is kept while they
     * do not change, so caches keyed by it survive an unrelated rebind.
     */
@@ -682,6 +683,7 @@ export class BindingLifecycle implements BoundTables {
          plan.compilerKeys,
          this.owner.models(),
          this.mode(),
+         this.extractEntries,
       ];
       const memo = this.snapshotMemo;
       if (memo && memo.key.every((part, i) => part === key[i])) {
@@ -747,6 +749,7 @@ export class BindingLifecycle implements BoundTables {
          this.servedContracts(bindings, entries),
          this.mode(),
          plan.withdrawnUnread,
+         Object.values(this.extractEntries),
       );
       this.snapshotMemo = { key, snapshot, signature };
       return snapshot;
@@ -1172,6 +1175,15 @@ export class BindingLifecycle implements BoundTables {
       }
       if (update.extracts) {
          this.extractEntries = this.declineStorageTables(update.extracts);
+         // An extract generation needs no served copy compiled over it: a
+         // query pinned while this commit compiles reads the generations
+         // bound now, beside the database tables from before the bind.
+         if (this.committing) {
+            this.committing = Object.freeze({
+               ...this.committing,
+               extracts: Object.freeze(Object.values(this.extractEntries)),
+            });
+         }
       }
    }
 

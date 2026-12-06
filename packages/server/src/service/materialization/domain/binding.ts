@@ -8,14 +8,16 @@
  * name: its kind and tier, carried from the plan, never inferred from a name.
  * A {@link Snapshot} is every binding a package serves, with the database
  * manifest entries Malloy's own build-manifest substitution reads (the
- * database rollup and view legs). It is immutable and replaced by one
+ * database rollup and view legs) and the extract generations bound (the
+ * manifest entries that carry `extract`). It is immutable and replaced by one
  * reference swap; a cache keyed by a snapshot's `bindings` array is
  * invalidated exactly when the bindings change.
  *
  * A query pins the snapshot once, before routing ({@link pin}): freshness is
  * evaluated there and nowhere else, so every leg, the run and the path report
  * read the same tables at the same instant, and a rebind mid-query cannot
- * split it. The pinned compiler manifest is never undefined.
+ * split it. That holds for extracts too: a query's statements read the
+ * generations its snapshot holds, never ones bound after it was pinned. The pinned compiler manifest is never undefined.
  *
  * Made by `serve/bind.ts` and the facade (the snapshot); pinned by `Model` once per query; read by the three legs, the query
  * pipeline and the path report.
@@ -30,6 +32,7 @@ import type {
    FreshnessAwareManifestEntry,
    FreshnessManifest,
    KeyUniqueness,
+   ManifestEntry,
 } from "./types";
 import type { ColumnContract } from "./column_contract";
 import type { components } from "../../../api";
@@ -188,6 +191,14 @@ export interface Snapshot {
     * not known (a spec's snapshot), which is never `simulated`.
     */
    readonly mode?: MaterializationMode;
+   /**
+    * The extract generations bound (each a manifest entry carrying
+    * `extract`): what an extract's readers read, for every statement of a
+    * query pinned over this snapshot. Absent: none known here (a spec's
+    * snapshot, or a model with no package), when the extract binder reads
+    * its own bound entries.
+    */
+   readonly extracts?: readonly ManifestEntry[];
 }
 
 /** How a package's tables came to be, as the summary names it. */
@@ -205,10 +216,12 @@ export function makeSnapshot(
    contracts?: ReadonlyMap<string, ColumnContract>,
    mode?: MaterializationMode,
    withdrawnUnread?: ReadonlySet<string>,
+   extracts?: readonly ManifestEntry[],
 ): Snapshot {
    return Object.freeze({
       bindings,
       entries,
+      ...(extracts ? { extracts: Object.freeze([...extracts]) } : {}),
       ...(mode ? { mode } : {}),
       ...(withdrawn && withdrawn.size > 0 ? { withdrawn } : {}),
       ...(withdrawn && withdrawn.size > 0 && withdrawnUnread?.size

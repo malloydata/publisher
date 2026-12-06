@@ -47,6 +47,8 @@
  * the variant (`joinGateDecline` in rollup_variants.ts). Pending that review's
  * sign-off: a rollup keeps a base gate set made only of `#(authorize)` locks
  * reading no row field, own or inherited (`lockOnly`).
+ * Extracts have a row of their own ({@link extractKeepsGate}), decided by
+ * the maintainer and covered by the same review.
  * `gate_policy_frozen.spec.ts` enumerates every row this file allows and
  * fails on any change, naming the review.
  */
@@ -168,6 +170,30 @@ export function tableKeepsGates(t: GatedTable): boolean {
       ? ROWS[t.kind]
       : undefined;
    return row ? row(t) === true : false;
+}
+
+/**
+ * Where a gate sits relative to an extract: on its target or a source that
+ * extends the target, or read by the query part the extract copies.
+ */
+export const EXTRACT_GATE_PLACES = ["target", "copied_query"] as const;
+type ExtractGatePlace = (typeof EXTRACT_GATE_PLACES)[number];
+
+/**
+ * The extract row: whether an extract keeps a gate at `place`. An extract is
+ * no stored table of the rows above and no leg: it replaces its origin, never
+ * answers live, and is read through the compile it is bound into.
+ *
+ * - On its target, or a source extending it: kept. The copy holds every
+ *   caller's rows, and `govern()` grafts and proves the gate on the compile
+ *   the extract is bound into, exactly as on live.
+ * - Read by the copied query part (a gated source, or a given): not kept,
+ *   since the copy would hold one caller's rows. The extract is refused at
+ *   load as `extract-caller-dependent` (gate_refusal.ts,
+ *   `EXTRACT_GATE_REFUSAL`).
+ */
+export function extractKeepsGate(place: ExtractGatePlace): boolean {
+   return place === "target";
 }
 
 /** A routed leg. */

@@ -115,6 +115,8 @@ import {
    type PlannedExtract,
 } from "../materialization/domain/extract_generation";
 import { freshnessWindowSeconds } from "../materialization/domain/freshness";
+import { extractKeepsGate } from "../materialization/domain/gate_policy";
+import { EXTRACT_GATE_REFUSAL } from "../materialization/domain/gate_refusal";
 import {
    watermarkLookback,
    watermarkType,
@@ -618,6 +620,29 @@ export async function recordingExtractReads<T>(
          return true;
       }),
    };
+}
+
+/** The extract generations the current query pinned (`Snapshot.extracts`). */
+const pinnedExtracts = new AsyncLocalStorage<readonly ExtractManifestEntry[]>();
+
+/**
+ * Run `fn` (a query, from its pin on) reading `entries`, the extract
+ * generations its snapshot holds, for every statement: a bind during the
+ * query does not move it to another generation. With none (a snapshot that
+ * holds no extract entries), each statement reads the generations bound.
+ */
+export function withPinnedExtracts<T>(
+   entries: readonly ExtractManifestEntry[] | undefined,
+   fn: () => Promise<T>,
+): Promise<T> {
+   return entries === undefined ? fn() : pinnedExtracts.run(entries, fn);
+}
+
+/** The extract generations the current query pinned; undefined outside one. */
+export function pinnedExtractEntries():
+   | readonly ExtractManifestEntry[]
+   | undefined {
+   return pinnedExtracts.getStore();
 }
 
 /** The extract tables whose predictions the current compile is inside. */
@@ -2680,12 +2705,19 @@ export class ExtractBinder {
       private readonly predictor: ExtractColumnPredictor = malloyTypePredictor,
    ) {}
 
+   /** The package's bound extract entries, once it sets them. */
+   private boundEntries: (() => readonly ExtractManifestEntry[]) | undefined;
+
    /**
-    * The bound manifest entries that name an extract's generation: set by
-    * the package once it loads, read per statement.
+    * The manifest entries that name an extract's generation: the ones the
+    * current query pinned ({@link withPinnedExtracts}), else the package's
+    * bound entries, else, before the package sets them, those of the
+    * manifest this load will bind.
     */
-   private manifestEntries: () => readonly ExtractManifestEntry[] = () =>
-      this.entriesAtLoad;
+   private manifestEntries(): readonly ExtractManifestEntry[] {
+      if (!this.boundEntries) return this.entriesAtLoad;
+      return pinnedExtractEntries() ?? this.boundEntries();
+   }
 
    /**
     * The entries of the manifest this load will bind
@@ -3190,7 +3222,7 @@ export class ExtractBinder {
 
    /** Read the bound manifest's extract entries through `read`. */
    setManifestEntries(read: () => readonly ExtractManifestEntry[]): void {
-      this.manifestEntries = read;
+      this.boundEntries = read;
    }
 
    /** Bind `config`'s lookups through this binder. */
@@ -3399,8 +3431,9 @@ export class ExtractBinder {
       const asWritten = new Map<string, Promise<unknown>>();
       for (const d of scan.declarations) {
          if (!d.generatedFrom) continue;
-         if (d.callerDependent) {
-            fail(d, "extract-caller-dependent", d.callerDependent);
+         // The copy is built for no caller (gate_policy.ts, the extract row).
+         if (d.callerDependent && !extractKeepsGate("copied_query")) {
+            fail(d, EXTRACT_GATE_REFUSAL, d.callerDependent);
             continue;
          }
          const rewritten = scan.storageRewritten?.find(
@@ -4080,9 +4113,13 @@ export class ExtractBinder {
          // a bound generation outlasts it (settled 29).
          // Built for no caller: a query that reads a given or a gated
          // source is refused before its identity is asked.
-         if (refusals.length === 0 && d.callerDependent) {
+         if (
+            refusals.length === 0 &&
+            d.callerDependent &&
+            !extractKeepsGate("copied_query")
+         ) {
             refusals.push({
-               code: "extract-caller-dependent",
+               code: EXTRACT_GATE_REFUSAL,
                message: d.callerDependent,
             });
          }
