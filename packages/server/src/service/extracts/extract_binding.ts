@@ -2541,6 +2541,12 @@ export class ExtractBoundConnection implements Connection {
 }
 
 /** A main-thread compile's own scan (a what-if's), over the served one. */
+/**
+ * The connections a compile check opened, by name, each bounded by the
+ * check's limit: every lookup in the check reads its one open.
+ */
+const checkOpens = new AsyncLocalStorage<Map<string, Promise<Connection>>>();
+
 const whatIf = new AsyncLocalStorage<{
    binder: ExtractBinder;
    scan: ExtractScan;
@@ -2848,9 +2854,31 @@ export class ExtractBinder {
       private readonly pkg: ExtractPackage,
       private readonly env: ExtractEnvironment,
       /** The package's connections with no binding: the environment's and its sandbox. */
-      private readonly base: (name?: string) => Promise<Connection>,
+      private readonly openConnection: (name?: string) => Promise<Connection>,
       private readonly predictor: ExtractColumnPredictor = malloyTypePredictor,
    ) {}
+
+   /**
+    * Connection `name`, unbound. Inside a compile check, each is opened once
+    * and within the check's limit (WHAT_IF_DESCRIBE_TIMEOUT_MS from its
+    * first open), so a connection that never opens fails as an outage, read
+    * as unreachable, and never holds the check past it.
+    */
+   private base(name?: string): Promise<Connection> {
+      const opens = checkOpens.getStore();
+      if (!opens) return this.openConnection(name);
+      const key = name ?? "";
+      let open = opens.get(key);
+      if (!open) {
+         open = new DescribeDeadline(WHAT_IF_DESCRIBE_TIMEOUT_MS).bound(
+            name ?? "duckdb",
+            this.openConnection(name),
+         );
+         open.catch(() => undefined);
+         opens.set(key, open);
+      }
+      return open;
+   }
 
    /**
     * The bound manifest entries that name an extract's generation: set by
@@ -3390,6 +3418,9 @@ export class ExtractBinder {
       overlay?: ReadonlyMap<string, string>,
       whatIf = false,
    ): Promise<ExtractScan> {
+      if (whatIf && !checkOpens.getStore()) {
+         return checkOpens.run(new Map(), () => this.scan(overlay, whatIf));
+      }
       if (this.env.entriesAtLoad) {
          this.entriesAtLoad = await this.env.entriesAtLoad.catch(() => []);
       }
@@ -4670,10 +4701,12 @@ export class ExtractBinder {
       overlay: ReadonlyMap<string, string>,
       fn: () => Promise<T>,
    ): Promise<T> {
-      const scan = await this.scan(overlay, true);
-      // A what-if's queries are checked against its own targets' copies.
-      await this.readShapes(scan);
-      return whatIf.run({ binder: this, scan }, fn);
+      return checkOpens.run(new Map(), async () => {
+         const scan = await this.scan(overlay, true);
+         // A what-if's queries are checked against its own targets' copies.
+         await this.readShapes(scan);
+         return whatIf.run({ binder: this, scan }, fn);
+      });
    }
 
    /**

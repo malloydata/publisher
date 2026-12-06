@@ -3013,6 +3013,66 @@ query: w_hang is pg.table('main.src_orders') -> { select: ${select} }
       );
    }, 30_000);
 
+   it("never holds a compile check past its limit when every open of the origin hangs", async () => {
+      const text = (select: string) => `#(extract) into="credible.w_hangs"
+query: w_hangs is pg.table('main.src_orders') -> { select: ${select} }
+`;
+      const dir = writePackage("whatif_hangs", { "p.malloy": text("id") });
+      let hang = false;
+      let opens = 0;
+      const configured = [
+         {
+            name: "pg",
+            type: "duckdb",
+            duckdbConnection: {
+               attachedDatabases: [
+                  {
+                     name: "remote",
+                     type: "postgres",
+                     postgresConnection: {
+                        host: "db.internal",
+                        port: 5432,
+                        databaseName: "sales",
+                        userName: "reader",
+                     },
+                  },
+               ],
+            },
+         },
+      ];
+      const binder = new ExtractBinder(
+         { packageName: "whatif_hangs", packagePath: dir },
+         {
+            ...env,
+            connections: () => configured as never,
+            describe: describeExtractColumns,
+         },
+         async (n) => {
+            if (n === "credible") return managed;
+            if (n === "pg") {
+               if (!hang) return origin;
+               // Every open of pg in the check, by any part of it, hangs.
+               opens++;
+               return new Promise<never>(() => {});
+            }
+            throw new UnconfiguredConnectionError(n ?? "");
+         },
+      );
+      await binder.adopt(await binder.scan());
+      hang = true;
+      const started = Date.now();
+      const finding = await binder.withWhatIf(
+         new Map([["p.malloy", text("id, name")]]),
+         async () => "ran",
+      );
+      expect(finding).toBe("ran");
+      // Opened once for the whole check, and given up at its limit.
+      expect(opens).toBe(1);
+      expect(Date.now() - started).toBeLessThan(
+         WHAT_IF_DESCRIBE_TIMEOUT_MS * 2,
+      );
+   }, 60_000);
+
    it("describes a load's hand-written extracts at most four at once, each timed from its own start", async () => {
       const names = ["a", "b", "c", "d", "e", "f"];
       const dir = writePackage(
