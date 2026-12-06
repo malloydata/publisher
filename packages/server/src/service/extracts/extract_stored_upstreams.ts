@@ -149,7 +149,9 @@ export function storedUpstreamsOf(
          reads.some(
             (r) =>
                r.modelPath === (modelPath ?? "") &&
-               (name === r.name || name.startsWith(`${r.name}__`)),
+               (name === r.name ||
+                  name.startsWith(`${r.name}__`) ||
+                  name.startsWith(`${r.name}.`)),
          )
       ) {
          unresolved.push(name);
@@ -285,13 +287,14 @@ function storedOfRefused(
       // extract reads in its file is its base when the record starts with
       // that source's name. Matched forward, never split: every definition
       // the extract reads is in `reads`, so no match means it reads none.
-      const base =
-         names.refusedRollups?.[sourceID]?.baseSourceName ??
-         readIn(refused.modelPath).find(
-            (name) =>
-               refused.name === name || refused.name.startsWith(`${name}.`),
-         );
-      return base ? { origin, base } : undefined;
+      // More than one candidate base names none: unresolved.
+      const recorded = names.refusedRollups?.[sourceID]?.baseSourceName;
+      if (recorded) return { origin, base: recorded };
+      const bases = readIn(refused.modelPath).filter(
+         (name) => refused.name === name || refused.name.startsWith(`${name}.`),
+      );
+      if (bases.length > 1) return "unresolved";
+      return bases.length === 1 ? { origin, base: bases[0] } : undefined;
    }
    if (origin === "view") return viewOf(sourceID, names);
    if (origin === "query") return { origin, query: queryOf(refused.name) };

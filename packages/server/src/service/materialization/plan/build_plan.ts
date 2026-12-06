@@ -1045,20 +1045,40 @@ async function collectGeneratedPersistedViews(
    );
    // Each view's author names by its record's sourceID, refused ones
    // included, so no reader splits a build source's name back into them.
+   // Two views whose build sources share a name (`a__b -> c` and
+   // `a -> b__c`) share one record: it names neither, and every reader
+   // treats it as unresolved.
+   const names = new Map<string, PersistedViewName | "ambiguous">();
+   const name = (sourceID: string, view: PersistedViewName) => {
+      const known = names.get(sourceID);
+      names.set(
+         sourceID,
+         known === undefined ||
+            (known !== "ambiguous" &&
+               known.sourceName === view.sourceName &&
+               known.viewName === view.viewName)
+            ? view
+            : "ambiguous",
+      );
+   };
    for (const r of refused) {
       if (!("refused" in r.outcome)) continue;
-      parts.persistedViews[persistedViewRefusalSourceID(r)] = {
+      name(persistedViewRefusalSourceID(r), {
          sourceName: r.sourceName,
          viewName: r.viewName,
-      };
+      });
    }
-   if (!generated) return;
-   for (const plan of generated.plans) {
-      parts.persistedViews[plan.buildSourceID] = {
+   for (const plan of generated?.plans ?? []) {
+      name(plan.buildSourceID, {
          sourceName: plan.sourceName,
          viewName: plan.viewName,
-      };
+      });
    }
+   for (const [sourceID, view] of names) {
+      if (view === "ambiguous") delete parts.persistedViews[sourceID];
+      else parts.persistedViews[sourceID] = view;
+   }
+   if (!generated) return;
    const planByName = new Map(
       generated.plans.map((p) => [p.buildSourceName, p]),
    );

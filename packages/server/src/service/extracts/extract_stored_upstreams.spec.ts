@@ -192,6 +192,20 @@ describe("an extract's stored upstreams", () => {
       ).toBeUndefined();
    });
 
+   it("refuses an extract when a refused rollup with no recorded base has more than one candidate base", () => {
+      const refusedRollup = refused({
+         name: "r.s.total",
+         sourceID: "r.s.total[id]@m.malloy.preaggregate.malloy",
+         origin: "rollup",
+      });
+      expect(
+         storedUpstreamsOf(
+            extract([{ name: "r" }, { name: "r.s" }]),
+            plan([], [refusedRollup]),
+         ).refused?.code,
+      ).toBe(EXTRACT_UPSTREAM_REFUSED);
+   });
+
    it("leaves an extract that reads no stored table as it was, and keeps an earlier refusal", () => {
       const base = {
          target: "credible.e",

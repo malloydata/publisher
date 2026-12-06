@@ -33,6 +33,10 @@ import {
 } from "./build_plan";
 import { newCrossFileCompanions } from "./materialize_compile";
 import { installSettings } from "../../../test_helpers/settings_env";
+import {
+   EXTRACT_UPSTREAM_REFUSED,
+   storedUpstreamsOf,
+} from "../../extracts/extract_stored_upstreams";
 
 const dirs: string[] = [];
 const connections: DuckDBConnection[] = [];
@@ -162,5 +166,40 @@ describe("a persisted view whose name holds `__`", () => {
             subject: "v -> by__id",
          }),
       ]);
+   });
+
+   it("names neither of two views whose build sources share a name, so an extract reading either is refused", async () => {
+      const parts =
+         await collect(`${FLAGS}source: a__b is duckdb.table('t.csv') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: c is { group_by: id; aggregate: total }
+}
+source: a is duckdb.table('t.csv') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: b__c is { group_by: id; aggregate: total }
+}
+`);
+      const p = plan(parts);
+      expect(
+         Object.values(p.plan?.refusedSources ?? {}).map((r) => [
+            r.name,
+            r.reason,
+         ]),
+      ).toEqual([["a__b__c__view", "build_name_collision"]]);
+      // The one record names neither view.
+      expect(Object.keys(parts.persistedViews)).toEqual([]);
+      const found = storedUpstreamsOf(
+         {
+            target: "credible.x",
+            queryExpression: "a -> b__c",
+            reads: [{ modelPath: "m.malloy", name: "a", text: "" }],
+         },
+         p.plan,
+         { persistedViews: parts.persistedViews },
+      );
+      expect(found.upstreams).toEqual([]);
+      expect(found.refused?.code).toBe(EXTRACT_UPSTREAM_REFUSED);
    });
 });
