@@ -597,27 +597,54 @@ by default, and a narrower mode that lists only the columns the model reads.
 ### Tests (sketch)
 
 This supersedes the unit-test paragraph in [governance](#governance-tests-contracts-seeds). A test
-is a named query with a `#(test)` tag, in a `tests/` directory. It needs no Malloy language work,
+is a named query with a `#(test)` tag, in a `*.test.malloy` file beside the model it tests. It needs no Malloy language work,
 because `query:` exists and a tag on it already parses (probed); a `test:` statement with an
 `expect:` clause would read better, and would be language work.
 
 ```malloy
-// tests/revenue.malloy (sketch: #(test), fixtures/ and malloy-pub test do not exist)
-import "../models/orders.malloy"
+// models/revenue.test.malloy (sketch: #(test), fixtures/ and malloy-pub test do not exist)
+import "orders.malloy"
 
-#(test) fixtures="two_orders" expect=[{ revenue=42.50 }]
+#(test) fixtures="two_orders" expect.rows=[{ revenue=42.50 }]
 query: revenue_counts_refunds is orders -> { aggregate: revenue }
 
-#(test) fixtures="two_orders" givens.REGION="emea" expect=[{ region="emea" }]
+#(test) fixtures="two_orders" givens.REGION="emea" expect.rows=[{ region="emea" }]
 query: emea_sees_only_emea is orders -> { group_by: region }
+
+#(test) on="data" severity="warn" expect.empty
+query: no_negative_amounts is orders -> {
+  where: amount < 0
+  select: order_id
+}
 ```
+
+On a source, field tests and recency use the same tag:
+
+```malloy
+source: orders is shop.table('analytics.orders') extend {
+  #(test) unique not_null
+  dimension: order_id is id
+  #(test) accepted_values=["emea", "amer"] severity="warn"
+  dimension: region is region_code
+  #(test) relationships="customers.customer_id"
+  dimension: customer_id is cust_id
+  #(test) range.min=0 store_failures
+  dimension: amount is amount_usd
+}
+```
+
+and `#(test) recency.field="loaded_at" recency.warn="6h" recency.error="24h"` on the source itself.
 
 - **Fixtures.** `fixtures/<set>/<shape>.csv`, one file per shape. A set falls back to
   `fixtures/default/` for any shape it does not list. A fixture that does not match its shape is a
   finding (`fixture-*`). `#(test) generate=100` generates rows from the shape, for shape and
   null-handling tests.
-- **Expected results.** Literal rows, or a golden file written by `malloy-pub test --update` and
-  reviewed in the pull request.
+- **Expected results.** Literal rows (`expect.rows=[{ … }]`), a golden file (`expect.file="<path>"`,
+  written by `malloy-pub test --update` and reviewed in the pull request), or no rows (the bare flag
+  `expect.empty`).
+- **Options.** `on="fixtures"`, `on="data"` or `on="both"` says where a test runs;
+  `severity="error"` or `severity="warn"`; `givens.<NAME>="…"` passes a given. A flag is bare
+  (`store_failures`), never `=true`.
 - **What it covers.** Sources, joins, measures and views; access rules, by passing givens as a
   gateway would (`#(authorize)`, `#(access_filter)`); and materialization routing, through the path
   report. Join fan-out gets a check of its own: a measure over a joined source must equal the same
@@ -627,7 +654,7 @@ query: emea_sees_only_emea is orders -> { group_by: region }
   fixture rows injected as literal CTEs (dbt's mechanism), for the expressions DuckDB cannot stand
   in for.
 - **Package layout.** The loader serves every `.malloy` file in a package, and the duckdb sandbox
-  reads every CSV, so `tests/` and `fixtures/` need the exclusion S1 gives `dbt/`. Otherwise test
+  reads every CSV, so `*.test.malloy` files and `fixtures/` need the exclusion S1 gives `dbt/`. Otherwise test
   queries and fixture rows show up in discovery.
 
 ### Against dbt's testing today
@@ -709,8 +736,8 @@ P4 follows. The Snowflake track follows P2b.
 
 1. The shared check result format and the new public names: settled. The format lives in
    [`docs/check-format.md`](check-format.md), which `publisher --check` and the CLI both cite.
-2. Publish the CLI as `@malloy-publisher/cli`, binary `malloy-pub`, released in lockstep with the
-   server by the release workflow.
+2. Done (#2062): the CLI is published as `@malloy-publisher/cli`, binary `malloy-pub`, released in
+   lockstep with the server by the release workflow.
 3. Ask dbt Labs to merge jaffle-shop's license; until then, clone at setup.
 4. Find out why the earlier jaffle-shop example PR (#1042) was closed before reusing its mapping
    table and field pitfalls.
@@ -880,8 +907,8 @@ Input welcome, especially from teams running dbt below Malloy in production.
   the answer is "model it natively"?
 - **SQL-source dependency edges.** Do build-plan edges arise when one SQL source consumes another
   persisted source? This decides how much of `ref()` Lane A replaces.
-- **Where tests are declared:** the [tests sketch](#tests-sketch) tags `query:` statements in a
-  `tests/` directory; the alternatives are a `test:` statement (language work) or a separate spec
+- **Where tests are declared:** the [tests sketch](#tests-sketch) tags `query:` statements in
+  `*.test.malloy` files; the alternatives are a `test:` statement (language work) or a separate spec
   file.
 - **Freshness objectives on one node.** Whether scheduling refresh against freshness objectives,
   rather than a cron, gets a single-node analog.
