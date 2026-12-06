@@ -172,6 +172,7 @@ import { extractPhysicalName } from "./extract_name";
 import { snowflakeNameParts } from "./snowflake_table_path";
 import { sqlserverTableParts } from "./sqlserver_table_path";
 import { isTransientDatabaseError } from "../../transient_database_errors";
+import { WHAT_IF_DESCRIBE_TIMEOUT_MS } from "./describe_timeout";
 import { readPreparedQuery } from "../governance/ir/prepared_query";
 import { readQueryFieldReads } from "../classification";
 import {
@@ -227,6 +228,8 @@ export interface ExtractEnvironment {
             | { sourceName: string; viewName: string }
             | { sourceName: string };
          exactCompare?: readonly string[];
+         /** The most the describe waits on its origin, in milliseconds. */
+         timeoutMs?: number;
       },
    ): Promise<GeneratedDescription>;
    /** The current generation of destination connections. */
@@ -2808,6 +2811,15 @@ export class ExtractBinder {
    /** The scan the package's served models were compiled from. */
    private adopted: ExtractScan | undefined;
    private first: Promise<ExtractScan> | undefined;
+   /**
+    * The load's describes, by what each described ({@link describeKey}): a
+    * compile check reuses them for every extract its text leaves as the
+    * load read it, so it calls no origin for those.
+    */
+   private loadDescribes = new Map<
+      string,
+      Promise<GeneratedDescription | undefined>
+   >();
    /** Bound connections, by managed connection object, then binding key. */
    private readonly bound = new WeakMap<
       object,
@@ -3368,7 +3380,10 @@ export class ExtractBinder {
     * The package's declarations, read now from disk and `overlay`. Throws
     * {@link ExtractDeclarationError} when any cannot be bound.
     */
-   async scan(overlay?: ReadonlyMap<string, string>): Promise<ExtractScan> {
+   async scan(
+      overlay?: ReadonlyMap<string, string>,
+      whatIf = false,
+   ): Promise<ExtractScan> {
       if (this.env.entriesAtLoad) {
          this.entriesAtLoad = await this.env.entriesAtLoad.catch(() => []);
       }
@@ -3404,10 +3419,23 @@ export class ExtractBinder {
       if (findings.length > 0) {
          throw new ExtractDeclarationError(findings);
       }
+      const describes: Describes = { whatIf, memo: new Map() };
+      // A compile check describes every extract it must at once, so the
+      // ones its text adds or changes wait on their origins together.
+      if (whatIf) {
+         const into = new Set(scan.declarations.map((d) => d.connection));
+         await Promise.all(
+            scan.declarations.map((d) =>
+               this.describeAtOrigin(d, scan, into, describes),
+            ),
+         );
+      }
       const derived = await this.describeHandWritten(
-         await this.deriveGenerated(scan),
+         await this.deriveGenerated(scan, describes),
+         describes,
       );
       await this.assertLoadOutcomes(derived);
+      if (!whatIf) this.loadDescribes = describes.memo;
       return derived;
    }
 
@@ -3543,7 +3571,10 @@ export class ExtractBinder {
     * but a finding of the origin's state on one with a generation bound at
     * its address, which keeps serving it, warned.
     */
-   private async deriveGenerated(scan: ExtractScan): Promise<ExtractScan> {
+   private async deriveGenerated(
+      scan: ExtractScan,
+      describes: Describes,
+   ): Promise<ExtractScan> {
       if (!scan.declarations.some((d) => d.generatedFrom)) return scan;
       const findings: ExtractScan["findings"] = [];
       const fail = (d: ExtractDeclaration, code: string, message: string) =>
@@ -3644,7 +3675,12 @@ export class ExtractBinder {
          const annotated = (outputs === "unreadable" ? [] : outputs)
             .filter((o) => annotationTexts(o.annotations).length > 0)
             .map((o) => o.name);
-         const described = await this.describeAtOrigin(d, scan, into);
+         const described = await this.describeAtOrigin(
+            d,
+            scan,
+            into,
+            describes,
+         );
          const inferred = described
             ? inferFromDescribe(
                  described,
@@ -3701,12 +3737,22 @@ export class ExtractBinder {
     * outcome rule ({@link assertLoadOutcomes}), which fails the load, holds
     * a bound generation, or refuses it alone.
     */
-   private async describeHandWritten(scan: ExtractScan): Promise<ExtractScan> {
+   private async describeHandWritten(
+      scan: ExtractScan,
+      describes: Describes,
+   ): Promise<ExtractScan> {
       const into = new Set(scan.declarations.map((d) => d.connection));
       const described = new Map<ExtractDeclaration, ExtractDeclaration>();
-      for (const d of scan.declarations) {
-         if (d.generatedFrom || d.shapeUndecided) continue;
-         const found = (await this.describeAtOrigin(d, scan, into))?.findings;
+      const handWritten = scan.declarations.filter(
+         (d) => !d.generatedFrom && !d.shapeUndecided,
+      );
+      const results = await Promise.all(
+         handWritten.map((d) =>
+            this.describeAtOrigin(d, scan, into, describes),
+         ),
+      );
+      for (const [i, d] of handWritten.entries()) {
+         const found = results[i]?.findings;
          if (!found || found.length === 0) continue;
          const first =
             found.find(
@@ -3941,30 +3987,43 @@ export class ExtractBinder {
       d: ExtractDeclaration,
       scan: ExtractScan,
       into: ReadonlySet<string>,
+      describes: Describes,
    ): Promise<GeneratedDescription | undefined> {
       if (!this.env.describe || d.readsConnections.some((c) => into.has(c))) {
          return undefined;
       }
+      const describe = this.env.describe;
       try {
          const query = await this.compileGenerated(d, scan);
          const connection = query.getPreparedResult().connectionName;
-         return await this.env.describe(
-            await this.base(connection),
-            {
-               sql: query.getPreparedResult().sql,
-               columns: extractColumnShapes(query),
-            },
-            {
-               file: d.modelPath,
-               target:
-                  d.targetKind === "query"
-                     ? { queryName: d.queryName }
-                     : d.viewName !== undefined
-                       ? { sourceName: d.sourceName!, viewName: d.viewName }
-                       : { sourceName: d.sourceName! },
-               exactCompare: d.exactCompare,
-            },
-         );
+         const asked = {
+            sql: query.getPreparedResult().sql,
+            columns: extractColumnShapes(query),
+         };
+         const options = {
+            file: d.modelPath,
+            target:
+               d.targetKind === "query"
+                  ? { queryName: d.queryName }
+                  : d.viewName !== undefined
+                    ? { sourceName: d.sourceName!, viewName: d.viewName }
+                    : { sourceName: d.sourceName! },
+            exactCompare: d.exactCompare,
+         };
+         const key = describeKey(connection, asked, options);
+         const known =
+            describes.memo.get(key) ??
+            (describes.whatIf ? this.loadDescribes.get(key) : undefined);
+         if (known) return await known;
+         const pending = (async () =>
+            describe(await this.base(connection), asked, {
+               ...options,
+               ...(describes.whatIf
+                  ? { timeoutMs: WHAT_IF_DESCRIBE_TIMEOUT_MS }
+                  : {}),
+            }))();
+         describes.memo.set(key, pending);
+         return await pending;
       } catch (error) {
          // A query that cannot be described: an origin that cannot be
          // reached refuses it alone; one that answers without what it reads
@@ -4497,7 +4556,7 @@ export class ExtractBinder {
       overlay: ReadonlyMap<string, string>,
       fn: () => Promise<T>,
    ): Promise<T> {
-      const scan = await this.scan(overlay);
+      const scan = await this.scan(overlay, true);
       // A what-if's queries are checked against its own targets' copies.
       await this.readShapes(scan);
       return whatIf.run({ binder: this, scan }, fn);
@@ -4869,3 +4928,32 @@ export function queryExpressionOf(
 
 /** The source an extract's build SQL is compiled from, over its query. */
 const EXTRACT_BUILD_SOURCE = "__publisher_extract_build";
+
+/**
+ * The describes of one scan, by {@link describeKey}, and whether the scan is
+ * a compile check's (a what-if), which reuses the load's.
+ */
+interface Describes {
+   whatIf: boolean;
+   memo: Map<string, Promise<GeneratedDescription | undefined>>;
+}
+
+/**
+ * What a describe asks of its origin, as one key: the connection, the
+ * compiled query and its columns, and the target and comparisons it is
+ * judged under. An extract whose text is unchanged asks the same.
+ */
+function describeKey(
+   connection: string,
+   query: { sql: string; columns: unknown },
+   options: { file: string; target: unknown; exactCompare?: readonly string[] },
+): string {
+   return JSON.stringify([
+      connection,
+      query.sql,
+      query.columns,
+      options.file,
+      options.target,
+      options.exactCompare ?? [],
+   ]);
+}

@@ -27,6 +27,7 @@ import { classifyToolError } from "../../mcp/handler_utils";
 import { isTransientDatabaseError } from "../../transient_database_errors";
 import { createModelRuntime } from "../model_runtime";
 import { describeExtractColumns } from "./describe_extract";
+import { WHAT_IF_DESCRIBE_TIMEOUT_MS } from "./describe_timeout";
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../variant_copy";
 import {
    BadRequestError,
@@ -2833,5 +2834,51 @@ query: p_down is pg.table('main.src_orders') -> { select: id }
             ),
          ).toBe("refused extract-origin-unreachable");
       }
+   });
+});
+
+describe("a compile check of a package's extracts", () => {
+   it("reuses the load's describe for an extract its text leaves unchanged, and describes one it changes, with the short timeout", async () => {
+      const text = (select: string) => `#(extract) into="credible.w_ok"
+query: w_ok is pg.table('main.src_orders') -> { select: ${select} }
+`;
+      const dir = writePackage("whatif_describe", { "p.malloy": text("id") });
+      const asked: { sql: string; timeoutMs?: number }[] = [];
+      const binder = new ExtractBinder(
+         { packageName: "whatif_describe", packagePath: dir },
+         {
+            ...env,
+            describe: (connection, query, options) => {
+               asked.push({ sql: query.sql, timeoutMs: options.timeoutMs });
+               return describeExtractColumns(connection, query, options);
+            },
+         },
+         async (n) => {
+            if (n === "credible") return managed;
+            if (n === "pg") return origin;
+            throw new UnconfiguredConnectionError(n ?? "");
+         },
+      );
+      await binder.adopt(await binder.scan());
+      expect(asked).toHaveLength(1);
+      expect(asked[0].timeoutMs).toBeUndefined();
+      // The model as the load read it, and an edit elsewhere in the package:
+      // no origin is asked again.
+      await binder.withWhatIf(new Map(), async () => undefined);
+      await binder.withWhatIf(
+         new Map([
+            ["other.malloy", "source: x is pg.table('main.src_orders')\n"],
+         ]),
+         async () => undefined,
+      );
+      expect(asked).toHaveLength(1);
+      // An edit of the extract's query is described, briefly.
+      await binder.withWhatIf(
+         new Map([["p.malloy", text("id, name")]]),
+         async () => undefined,
+      );
+      expect(asked).toHaveLength(2);
+      expect(asked[1].sql).not.toBe(asked[0].sql);
+      expect(asked[1].timeoutMs).toBe(WHAT_IF_DESCRIBE_TIMEOUT_MS);
    });
 });

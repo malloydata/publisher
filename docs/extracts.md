@@ -1010,6 +1010,11 @@ connection cannot be looked up at all, its dataset identity is unknown and no ad
 computed, so that extract is refused alone (`extract-origin-unreachable`) whatever is bound,
 until the connection resolves again.
 
+A compile check (`compile_model`, or a what-if compile of edited text) describes only the extracts
+its text adds or changes, all at once, and waits on each origin at most 5 seconds, past which that
+extract is reported as `extract-origin-unreachable` for the check. Every extract the text leaves as
+the load read it reuses the load's describe, so its origin is not asked again.
+
 A load that fails names each finding as a `<file>:<line>: [<code>] <message>` line, under "The
 package's #(extract) declarations cannot be bound:". A held extract is not a `refusedSources`
 entry. A code this table does not list fails the load. Every extract, hand-written or generated,
