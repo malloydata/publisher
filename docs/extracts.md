@@ -135,7 +135,10 @@ A `storage=` source does not build as one: the load rewrites it into an extract
 copies an explicit column list, so nothing is copied by accident. A note nothing can bind (on a
 `run:`, an import, a join, a field, a query stage, a view inside a query, or on the model as
 `##(extract)`) fails the load too (`extract-invalid`), rather than leaving its target's readers on
-the managed connection's own table.
+the managed connection's own table. A misspelled route that reaches for it, within one edit
+(`#(extrct)`, `#(Extract)`, `# (extract)`, `#(extracts)`, or a malformed `#(extract into=…)`),
+fails the load as every materialization route's near miss does (`materialization-near-miss`, naming
+`#(extract)`). A word two edits away (`#(exact)`, `#(extra)`) is left to whatever app reads it.
 
 | Target | Extract query | Running it |
 |---|---|---|
