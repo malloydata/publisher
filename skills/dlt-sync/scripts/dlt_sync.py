@@ -815,10 +815,11 @@ def json_hinted(item: Any) -> Any:
 def failed_job_reason(info: Any, limit: int = 300) -> str:
     """The last line of the first failed job's message, where dlt keeps the cause after its traceback."""
     for package in info.load_packages:
-        for job in package.jobs["failed_jobs"]:
+        for job in package.jobs.get("failed_jobs", ()):
             lines = [line.strip() for line in (job.failed_message or "").splitlines() if line.strip()]
             if lines:
-                return lines[-1] if len(lines[-1]) <= limit else lines[-1][: limit - 3] + "..."
+                last = re.sub(r"^(?:\w+\.)*DestinationTerminalException: ", "", lines[-1])  # stage's own wrapper
+                return last if len(last) <= limit else last[: limit - 3] + "..."
     return ""
 
 
@@ -867,8 +868,10 @@ def extract_stream(resource: Any, stream: str, out_dir: Path, workdir: Path) -> 
         raise explain_failure(chain) from None
     if sink.refusal or info.has_failed_jobs:  # a run that did not raise can still have lost a file
         discard()
+        if sink.refusal:
+            raise sink.refusal
         reason = failed_job_reason(info)
-        raise sink.refusal or Refusal(
+        raise Refusal(
             f"dlt could not stage every file of {stream}, so the rows are partial" + (f": {reason}" if reason else ""),
             "run again; if it repeats, check the source's rows",
         )

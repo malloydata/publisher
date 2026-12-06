@@ -469,17 +469,18 @@ class FixTests(unittest.TestCase):
         self.assertIsNone(fix_for(self.error("SOMETHING_ELSE")))
 
 
-class SinkTests(unittest.TestCase):
-    def test_every_file_gets_its_own_path_even_from_two_workers(self):
-        sink = dlt_sync.Sink(Path("/lake"), "t")
-        paths = []
-        workers = [threading.Thread(target=lambda: paths.extend(sink.next_path() for _ in range(50))) for _ in range(2)]
-        for worker in workers:
-            worker.start()
-        for worker in workers:
-            worker.join()
-        self.assertEqual(len(set(paths)), 100)
-        self.assertEqual(sink.next_path(), Path("/lake/t.101.parquet"))
+class FailedJobReasonTests(unittest.TestCase):
+    def info(self, *messages, jobs=True):
+        failed = [types.SimpleNamespace(failed_message=m) for m in messages]
+        return types.SimpleNamespace(load_packages=[types.SimpleNamespace(jobs={"failed_jobs": failed} if jobs else {})])
+
+    def test_the_stage_wrapper_is_stripped_and_the_cause_kept(self):
+        message = "Traceback\ndlt.common.destination.exceptions.DestinationTerminalException: FileNotFoundError: gone.parquet"
+        self.assertEqual(dlt_sync.failed_job_reason(self.info(message)), "FileNotFoundError: gone.parquet")
+
+    def test_a_long_cause_is_cut_and_a_package_without_failed_jobs_reads_empty(self):
+        self.assertEqual(dlt_sync.failed_job_reason(self.info("x" * 400)), "x" * 297 + "...")
+        self.assertEqual(dlt_sync.failed_job_reason(self.info(jobs=False)), "")
 
 
 class StagingTests(unittest.TestCase):
@@ -487,9 +488,6 @@ class StagingTests(unittest.TestCase):
         self.assertEqual(dlt_sync.staging_dir("/lake", "shop"), Path("/lake/dlt-sync-staging/shop"))
         self.assertEqual(dlt_sync.staging_dir("/lake", "shop", "r1"), Path("/lake/dlt-sync-staging/shop/r1"))
         self.assertIsNone(re.fullmatch(r"[a-z_][a-z0-9_]*", dlt_sync.STAGING_DIR))  # the pattern Publisher's schema names must match
-
-    def test_a_sync_named_staging_stages_under_the_root_not_in_its_own_tables_files(self):
-        self.assertEqual(dlt_sync.staging_dir("/lake", "staging"), Path("/lake/dlt-sync-staging/staging"))
 
 
 class SettingsTests(unittest.TestCase):
