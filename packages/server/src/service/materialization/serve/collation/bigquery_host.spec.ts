@@ -23,6 +23,10 @@ import {
    recordStringCapabilities,
 } from "../source_capability";
 import { hostCollated, type HostTableCollations } from "./bigquery";
+import {
+   RELAYED_COLUMNS_CUT,
+   TOO_MANY_FIELD_PATHS,
+} from "../../../dialects/types";
 import type { GateReads } from "../../reads/gate_reads_types";
 
 const LIVE = "a stored table compares strings under a unknown collation";
@@ -240,6 +244,24 @@ describe("a BigQuery source on a publisher proxy", () => {
          expect(read.refusal).toContain(LIVE);
          expect(read.unread).toMatchObject([
             { reason: "host_read_failed", dataset: "d", table: "t" },
+         ]);
+      }
+   });
+
+   it("labels an answer the host would give again as host_table_unread", async () => {
+      const columns = [binary("id", "INT64"), binary("region")];
+      for (const collationUnsupported of [
+         TOO_MANY_FIELD_PATHS,
+         RELAYED_COLUMNS_CUT,
+      ]) {
+         const read = await decline("proj.d.t", {
+            ...TABLE,
+            collationUnsupported,
+            columns,
+         });
+         expect(read.refusal).toContain(LIVE);
+         expect(read.unread).toMatchObject([
+            { reason: "host_table_unread", dataset: "d", table: "t" },
          ]);
       }
    });

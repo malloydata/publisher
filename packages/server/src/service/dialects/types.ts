@@ -259,8 +259,6 @@ export interface Introspector {
       connection: ApiConnection,
       schemaName: string,
       tablePath: string,
-      /** Aborts the forward, besides its own introspection timeout. */
-      signal?: AbortSignal,
    ): Promise<ForwardedCollations>;
 }
 
@@ -291,9 +289,20 @@ export const RELATION_KINDS = [
 /** One of {@link RELATION_KINDS}. */
 export type RelationKind = (typeof RELATION_KINDS)[number];
 
-/** A relation kind in words, for a message: `materialized view`, `TOAST table`. */
-export function relationKindWords(kind: RelationKind): string {
-   return kind === "toast_table" ? "TOAST table" : kind.replace(/_/g, " ");
+/**
+ * A relation kind in words, for a message: `materialized view`, `TOAST
+ * table`. On BigQuery (Malloy dialect `standardsql`) a `foreign_table` is an
+ * external table, the name BigQuery gives it.
+ */
+export function relationKindWords(
+   kind: RelationKind,
+   dialect?: string,
+): string {
+   if (kind === "toast_table") return "TOAST table";
+   if (kind === "foreign_table" && dialect === "standardsql") {
+      return "external table";
+   }
+   return kind.replace(/_/g, " ");
 }
 
 /**
@@ -331,6 +340,21 @@ export interface ForwardedCollations {
    defaultCollation?: string | null;
    collationUnsupported?: string;
 }
+
+/**
+ * `collationUnsupported` for a BigQuery table with more field paths than its
+ * read takes. It holds until the table changes.
+ */
+export const TOO_MANY_FIELD_PATHS =
+   "The table has too many fields to read their collations";
+
+/**
+ * `collationUnsupported` for a proxy's relayed answer whose column list it
+ * cut, or which held a column it could not relay. It holds until the table
+ * changes.
+ */
+export const RELAYED_COLUMNS_CUT =
+   "The remote's column list was too long, or held a column that could not be relayed";
 
 /** One connection type's entry in the registry. */
 export interface ConnectionDialect {

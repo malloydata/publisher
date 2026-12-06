@@ -496,14 +496,18 @@ export type BigQueryBuildUnreadReason =
    /**
     * The host a `publisher` proxy forwards to answered for the table, but
     * not in a way that proves each string's collation: a view, a field it
-    * did not list, collations it read where a build does not, or a host on
-    * a release that says neither. The same until the table or the host
+    * did not list, a table with too many fields to read, a column list the
+    * proxy cut, collations it read where a build does not, or a host on a
+    * release that says neither. The same until the table or the host
     * changes.
     */
    | "host_table_unread"
    /**
     * The host a `publisher` proxy forwards to answered for the table that a
-    * read of its own failed: its kind, its collations or its fields.
+    * read of its own failed: its kind, its collations or its fields. A later
+    * read may complete it. The host does not say why its kind did not read,
+    * so an account refused `tables.get`, which no later read clears, is
+    * labeled this way too.
     */
    | "host_read_failed"
    /** The host a `publisher` proxy forwards to did not answer for the table. */

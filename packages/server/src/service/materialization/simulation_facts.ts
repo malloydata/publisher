@@ -495,11 +495,7 @@ export const HOST_COLLATIONS: HostCollationReader = Object.freeze({
    proxies: (connection: MalloyConnection) =>
       (connectionConfigOf(connection) as ApiConnection | undefined)?.type ===
       PUBLISHER.type,
-   async tableCollations(
-      connection: MalloyConnection,
-      tablePath: string,
-      signal?: AbortSignal,
-   ) {
+   async tableCollations(connection: MalloyConnection, tablePath: string) {
       const config = connectionConfigOf(connection) as ApiConnection;
       const schemaName = hostSchemaName(connection, tablePath);
       if (schemaName === undefined) {
@@ -509,7 +505,6 @@ export const HOST_COLLATIONS: HostCollationReader = Object.freeze({
          config,
          schemaName,
          tablePath,
-         signal,
       );
       if (!read) throw new Error("the connection forwards to no host");
       return read;

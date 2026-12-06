@@ -16,7 +16,11 @@
  * that bind serves; nothing expires on a clock. This module keeps none.
  */
 
-import type { ForwardedCollations } from "../../../dialects/types";
+import {
+   type ForwardedCollations,
+   RELAYED_COLUMNS_CUT,
+   TOO_MANY_FIELD_PATHS,
+} from "../../../dialects/types";
 import { quoteIdentifier } from "../../../quoting";
 import {
    BINARY_COLLATION,
@@ -190,21 +194,38 @@ export function hostCollated(
 }
 
 /**
+ * `collationUnsupported` reasons a table keeps until it changes: reading it
+ * again gives the same answer.
+ */
+const LASTING_REASONS: ReadonlySet<string> = new Set([
+   TOO_MANY_FIELD_PATHS,
+   RELAYED_COLUMNS_CUT,
+]);
+
+/**
  * Why a host's answer {@link hostCollated} does not prove is unread.
  * `host_read_failed` when the answer shows a read of the host's own failed,
- * which the next read may complete: a table whose collations or fields did
+ * which a later read may complete: a table whose collations or fields did
  * not read (`relationKind: "table"` with `collationUnsupported`), or one
  * whose collations read but whose kind did not (`collationRead` with no
- * `relationKind`). Otherwise `host_table_unread`, an answer that is the same
- * until the table or the host changes: a view, a table read through
- * `tables.get`, a string field it did not list, or a host on an earlier
- * release, which says neither field. A host on this release whose kind and
- * collations both failed to read says neither too, and is read as one on an
- * earlier release.
+ * `relationKind`). The answer does not say why the kind did not read, so an
+ * account refused `tables.get`, which no later read clears, is labeled this
+ * way too. Otherwise `host_table_unread`, an answer that is the same until
+ * the table or the host changes: a view, a table read through `tables.get`,
+ * a string field it did not list, a table with too many fields to read, a
+ * column list the proxy cut, or a host on an earlier release, which says
+ * neither field. A host on this release whose kind and collations both
+ * failed to read says neither too, and is read as one on an earlier release.
  */
 export function hostUnreadReason(
    answer: HostTableCollations,
 ): "host_table_unread" | "host_read_failed" {
+   if (
+      answer.collationUnsupported !== undefined &&
+      LASTING_REASONS.has(answer.collationUnsupported)
+   ) {
+      return "host_table_unread";
+   }
    if (
       answer.relationKind === "table" &&
       answer.collationUnsupported !== undefined

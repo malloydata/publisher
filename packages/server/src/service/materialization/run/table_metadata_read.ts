@@ -65,6 +65,7 @@ import {
    type CollationRead,
    type RelationKind,
    relationKindWords,
+   TOO_MANY_FIELD_PATHS,
 } from "../../dialects/types";
 import { capabilitiesOf } from "../domain/dialect";
 import { isStringNativeType } from "../stored_column_types";
@@ -154,8 +155,8 @@ function withArticle(noun: string): string {
 }
 
 /** Why the collations of a relation of `kind` are not read. */
-function notReadFor(kind: RelationKind): string {
-   return `Collations are not read for ${withArticle(relationKindWords(kind))}`;
+function notReadFor(kind: RelationKind, dialect: string): string {
+   return `Collations are not read for ${withArticle(relationKindWords(kind, dialect))}`;
 }
 
 /** When the answer is read, as `asOf` carries it. */
@@ -347,7 +348,7 @@ async function collationsOf(
    }
    const { parts, path } = resolvedTable(request);
    if (kind !== undefined && !COLUMN_KINDS.has(kind)) {
-      return without(notReadFor(kind));
+      return without(notReadFor(kind, dialect));
    }
    const bigquery = readsPerDataset(dialect);
    const { columns: read, collations } = await readOneTable(connection, path);
@@ -360,12 +361,12 @@ async function collationsOf(
                ? bigqueryTableGetColumns(tableGet).columns
                : []
             : read.columns;
-      if (columns.length === 0) return without(notReadFor(kind));
+      if (columns.length === 0) return without(notReadFor(kind, dialect));
       return {
          method: "catalog",
          asOf,
          columns: typedColumns(columns),
-         collationUnsupported: notReadFor(kind),
+         collationUnsupported: notReadFor(kind, dialect),
       };
    }
    const catalogFailed =
@@ -425,14 +426,17 @@ async function collationsOf(
    const members = typed.some((c) => holdsFields(c.nativeType))
       ? await bigqueryFieldPathsOf(connection, parts)
       : [];
-   if (!members) {
+   if (members === undefined || members === "too_many") {
       // A record's fields are where its strings are; unread, the answer
       // would report the table without them.
       return {
          method: "catalog",
          asOf,
          columns: typed,
-         collationUnsupported: "The catalog's field path read failed",
+         collationUnsupported:
+            members === "too_many"
+               ? TOO_MANY_FIELD_PATHS
+               : "The catalog's field path read failed",
       };
    }
    return {
@@ -495,13 +499,14 @@ function withMembers(
 /**
  * Every field path of the BigQuery table `parts` names, from its dataset's
  * `INFORMATION_SCHEMA.COLUMN_FIELD_PATHS`, the view a build reads its
- * fields' collations from; undefined when the read fails or may have been
- * cut short. Billed at least 10 MB.
+ * fields' collations from; `too_many` when the read may have been cut
+ * short, which reading again does not change; undefined when it fails.
+ * Billed at least 10 MB.
  */
 async function bigqueryFieldPathsOf(
    connection: ReadConnection,
    parts: readonly string[],
-): Promise<BigQueryFieldPath[] | undefined> {
+): Promise<BigQueryFieldPath[] | "too_many" | undefined> {
    if (parts.length < 2) return undefined;
    const dialect = connection.dialectName;
    try {
@@ -511,9 +516,8 @@ async function bigqueryFieldPathsOf(
             `${quotePathParts(parts.slice(0, -1), dialect)}.INFORMATION_SCHEMA.COLUMN_FIELD_PATHS ` +
             `WHERE table_name = ${sqlString(parts[parts.length - 1], dialect)}`,
       );
-      if (rows.length === 0 || rows.length >= NATIVE_SCHEMA_ROW_LIMIT) {
-         return undefined;
-      }
+      if (rows.length >= NATIVE_SCHEMA_ROW_LIMIT) return "too_many";
+      if (rows.length === 0) return undefined;
       return rows.map((r) => ({
          path: String(r.field_path),
          nativeType: String(r.data_type ?? ""),
@@ -635,7 +639,7 @@ export async function readTableStats(
    if (kind !== undefined && kind !== "table" && read.method === "counted") {
       return unsupported(
          request,
-         `Stats are not read for ${withArticle(relationKindWords(kind))}`,
+         `Stats are not read for ${withArticle(relationKindWords(kind, dialect))}`,
       );
    }
    if (read.method === "counted" && request.countRows === false) {
@@ -774,7 +778,11 @@ async function bigqueryTableGetStats(
       // collation read leaves it unread instead (readColumnCollations), as a
       // proxy decides from it whether a build's collations are proven.
       const kind = bigqueryRelationKind(table.type) ?? "table";
-      if (kind !== "table") return { notATable: relationKindWords(kind) };
+      if (kind !== "table") {
+         return {
+            notATable: relationKindWords(kind, connection.dialectName),
+         };
+      }
       return {
          rowCount: catalogNumber(table.numRows),
          bytes: catalogNumber(table.numBytes),

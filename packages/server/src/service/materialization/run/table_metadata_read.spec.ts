@@ -6,6 +6,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import { TableNotFoundError } from "../../../errors";
 import { readColumnCollations, readTableStats } from "./table_metadata_read";
+import { TOO_MANY_FIELD_PATHS } from "../../dialects/types";
 import { bigqueryTableGetColumns } from "../domain/collation";
 import { defaultCollationRead, tableStatsRead } from "./warehouse_sql";
 
@@ -412,7 +413,7 @@ describe("BigQuery", () => {
       for (const [type, kind, words] of [
          ["VIEW", "view", "a view"],
          ["MATERIALIZED_VIEW", "materialized_view", "a materialized view"],
-         ["EXTERNAL", "foreign_table", "a foreign table"],
+         ["EXTERNAL", "foreign_table", "an external table"],
       ] as const) {
          const { answer, sent } = await read(type);
          expect(answer).toEqual({
@@ -523,6 +524,45 @@ describe("BigQuery", () => {
       expect(answer.collationUnsupported).toBe(
          "The catalog's field path read failed",
       );
+      expect(answer.collationRead).toBeUndefined();
+   });
+
+   it("says a table has too many fields to read, apart from a read that failed", async () => {
+      const paths = Array.from({ length: 100_000 }, (_, i) => ({
+         field_path: `req.f${i}`,
+         data_type: "STRING",
+         collation_name: "NULL",
+      }));
+      const { connection } = stubConnection("standardsql", [
+         [/COLUMN_FIELD_PATHS/, paths],
+         [
+            /data_type FROM/,
+            [
+               {
+                  table_name: "orders",
+                  column_name: "req",
+                  data_type: "STRUCT<url STRING>",
+               },
+            ],
+         ],
+         [
+            /collation_name FROM/,
+            [
+               {
+                  table_name: "orders",
+                  column_name: "req",
+                  collation_name: "NULL",
+               },
+            ],
+         ],
+      ]);
+      const answer = await readColumnCollations({
+         connection,
+         tablePath: "proj.sales.orders",
+         now: NOW,
+      });
+      // Reading it again gives the same answer, so a proxy labels it so.
+      expect(answer.collationUnsupported).toBe(TOO_MANY_FIELD_PATHS);
       expect(answer.collationRead).toBeUndefined();
    });
 
@@ -702,11 +742,11 @@ describe("BigQuery", () => {
       const stats = await readTableStats(request);
       expect(collations.relationKind).toBe("foreign_table");
       expect(collations.collationUnsupported).toBe(
-         "Collations are not read for a foreign table",
+         "Collations are not read for an external table",
       );
       expect(stats).toMatchObject({
          status: "unsupported",
-         reason: "Stats are not read for a foreign table",
+         reason: "Stats are not read for an external table",
       });
    });
 
@@ -893,6 +933,9 @@ describe("the statements", () => {
       expect(read.read([{ kind: "i" }])).toEqual({ notATable: "index" });
       expect(read.read([{ kind: "S" }])).toEqual({ notATable: "sequence" });
       expect(read.read([{ kind: "v" }])).toEqual({ notATable: "view" });
+      expect(read.read([{ kind: "f" }])).toEqual({
+         notATable: "foreign table",
+      });
       expect(read.read([])).toBe("not_found");
    });
 
@@ -902,6 +945,12 @@ describe("the statements", () => {
             { row_count: 0, type: 2 },
          ]),
       ).toEqual({ notATable: "view" });
+      // BigQuery's own name for it, not Postgres's.
+      expect(
+         tableStatsRead("standardsql", ["d", "e"])!.read([
+            { row_count: 0, type: 3 },
+         ]),
+      ).toEqual({ notATable: "external table" });
       expect(
          tableStatsRead("snowflake", ["S", "V"])!.read([
             { table_type: "VIEW" },

@@ -537,12 +537,11 @@ export interface HostCollationReader {
    proxies(connection: Connection): boolean;
    /**
     * The table's collations as the host reports them; throws when it does
-    * not answer, or when `signal` aborts the read.
+    * not answer, or when the request passes its introspection timeout.
     */
    tableCollations(
       connection: Connection,
       tablePath: string,
-      signal?: AbortSignal,
    ): Promise<HostTableCollations>;
 }
 

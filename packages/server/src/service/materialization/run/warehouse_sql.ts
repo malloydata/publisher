@@ -2353,6 +2353,7 @@ function bigqueryStatsRead(
             return {
                notATable: relationKindWords(
                   BIGQUERY_TABLE_TYPES[type] ?? "relation",
+                  dialect,
                ),
             };
          }

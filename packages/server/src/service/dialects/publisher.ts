@@ -20,7 +20,7 @@ import type {
    CoreConnectionEntry,
    NamedConnection,
 } from "./types";
-import { COLLATION_READS, RELATION_KINDS } from "./types";
+import { COLLATION_READS, RELATION_KINDS, RELAYED_COLUMNS_CUT } from "./types";
 
 export const PUBLISHER: ConnectionDialect = Object.freeze({
    type: "publisher",
@@ -301,8 +301,9 @@ function relayedColumn(value: unknown): Record<string, unknown> | undefined {
  * `collationRead` one of {@link COLLATION_READS}. A field of another shape
  * is dropped, so nothing the remote sends can carry a row through. A column
  * the remote names with no native type (a record's member it read no type
- * for) is dropped too, so a caller judging every string column checks the
- * columns it needs are there.
+ * for) is dropped too. When any column is dropped, or the list is longer
+ * than {@link METADATA_MAX_COLUMNS}, the answer sets `collationUnsupported`
+ * and its columns carry no collation, so it proves no table's collations.
  */
 function relayedCollationFields(
    a: Record<string, unknown>,
@@ -323,10 +324,26 @@ function relayedCollationFields(
       out.defaultCollation = boundedString(a.defaultCollation);
    }
    if (Array.isArray(a.columns)) {
-      out.columns = a.columns
+      const columns = a.columns
          .slice(0, METADATA_MAX_COLUMNS)
          .map(relayedColumn)
          .filter((c) => c !== undefined);
+      if (columns.length < a.columns.length) {
+         // Some columns were cut or dropped, so a caller cannot see every
+         // string's collation. Relay none, and say why: a missing collated
+         // column would otherwise read as one that compares by bytes.
+         out.columns = columns.map((c) => {
+            const { collation, ...rest } = c;
+            void collation;
+            return rest;
+         });
+         if (Object.hasOwn(out, "defaultCollation")) {
+            delete out.defaultCollation;
+            out.collationUnsupported ??= RELAYED_COLUMNS_CUT;
+         }
+      } else {
+         out.columns = columns;
+      }
    }
    return out;
 }
@@ -432,14 +449,12 @@ async function tableCollationsForPublisher(
    connection: ApiConnection,
    schemaName: string,
    tablePath: string,
-   signal?: AbortSignal,
 ): Promise<ForwardedCollations> {
    const a = objectOf(
       await fetchFromPublisherDataplane<unknown>(
          connection,
          `${remoteTablePath(schemaName, tablePath)}?include=collations`,
          METADATA_MAX_BYTES,
-         signal,
       ),
    );
    const fields = relayedCollationFields(a);
