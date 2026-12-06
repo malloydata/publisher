@@ -139,7 +139,7 @@ describe("managedWriteConnection", () => {
 
 describe("assertManagedWriteResolvable", () => {
    const env = (destinations: ApiConnection[]) => ({
-      getApiConnection: (name: string) => {
+      getApiConnection: (name: string): ApiConnection => {
          if (name === "credible") return managed;
          if (name === "pg") return { name: "pg", type: "postgres" };
          throw new Error(`no ${name}`);
