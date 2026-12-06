@@ -135,6 +135,49 @@ query: e_md_extract is m__x -> { group_by: id; aggregate: total }
 source: e_md is credible.table('e_md') extend { measure: n is count() }
 `,
    },
+   // A retired storage= over each stored shape: the generated extract reads
+   // the stored table too.
+   storage_over_mat: {
+      reader: "s_mat",
+      text: `${H}#(materialize)
+source: sm is pg.table('public.orders') extend { measure: total is amount.sum() }
+
+#(materialize) storage="credible"
+source: s_mat is sm -> { group_by: id; aggregate: total }
+`,
+   },
+   storage_over_rollup: {
+      reader: "s_roll",
+      text: `${H}source: sr is pg.table('public.orders') extend {
+  #(rollup) grain=[id]
+  measure: total is amount.sum()
+}
+
+#(materialize) storage="credible"
+source: s_roll is sr -> { group_by: id; aggregate: total }
+`,
+   },
+   storage_over_view: {
+      reader: "s_view",
+      text: `${H}source: sv is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by_id is { group_by: id; aggregate: total }
+}
+
+#(materialize) storage="credible"
+source: s_view is sv -> by_id
+`,
+   },
+   storage_over_pq: {
+      reader: "s_pq",
+      text: `${H}#@ persist
+query: spq is pg.table('public.orders') -> { group_by: id; aggregate: total is amount.sum() }
+
+#(materialize) storage="credible"
+source: s_pq is spq -> { select: * }
+`,
+   },
    // Its stored upstream is refused: its name= names no schema.
    refused: {
       text: `${H}#(materialize) name="no_such_schema.gone"
@@ -459,6 +502,64 @@ describe.skipIf(!url)("an extract over a stored source", () => {
             return ids.length > 0 && ids[0] > 100;
          }, 60_000).catch(() => undefined);
          expect([pkg, ids]).toEqual([pkg, [101, 102]]);
+      }
+   });
+
+   it("builds a retired storage= over each stored shape from the stored table", async () => {
+      const STORAGE = [
+         "storage_over_mat",
+         "storage_over_rollup",
+         "storage_over_view",
+         "storage_over_pq",
+      ];
+      const outcomes: Record<string, unknown> = {};
+      for (const pkg of STORAGE) {
+         const first = await run(pkg);
+         if (first.status !== "MANIFEST_FILE_READY") {
+            outcomes[pkg] = [first.status, first.manifest?.failures ?? {}];
+            continue;
+         }
+         const entries = Object.values(first.manifest!.entries!);
+         const extract = entries.find((e) => e.extract);
+         // Each stored table changed: ids shifted by 100.
+         for (const e of entries) {
+            if (e.extract) continue;
+            await origin.runSQL(
+               `UPDATE ${e.physicalTableName} SET id = id + 100`,
+            );
+         }
+         const second = await run(pkg);
+         let ids: number[] = [];
+         await pollUntil(async () => {
+            const answer = await query(
+               pkg,
+               `run: ${PKGS[pkg].reader} -> { group_by: id; order_by: id }`,
+            );
+            ids =
+               answer.status === 200
+                  ? (answer.rows as { id: number }[]).map((r) => Number(r.id))
+                  : [];
+            return ids.length > 0 && ids[0] > 100;
+         }, 60_000).catch(() => undefined);
+         outcomes[pkg] = {
+            status: second.status,
+            failures: second.manifest?.failures ?? {},
+            stored: (extract?.extract?.upstreams ?? []).map((u) => u.kind),
+            ids,
+         };
+      }
+      // The origin holds ids 1, 2 and 9; each stored table, shifted, holds
+      // 101, 102 and 109: the copy holds the stored rows, never the origin's.
+      for (const pkg of STORAGE) {
+         expect([pkg, outcomes[pkg]]).toEqual([
+            pkg,
+            {
+               status: "MANIFEST_FILE_READY",
+               failures: {},
+               stored: expect.arrayContaining(["stored"]),
+               ids: [101, 102, 109],
+            },
+         ]);
       }
    });
 
