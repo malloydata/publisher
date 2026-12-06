@@ -687,20 +687,67 @@ export class BindingLifecycle implements BoundTables {
       if (memo && memo.key.every((part, i) => part === key[i])) {
          return memo.snapshot;
       }
+      const made = this.snapshotOf(
+         this.databaseEntries ?? {},
+         this.observedColumns,
+         this.readFailed,
+         memo && {
+            bindings: memo.snapshot.bindings,
+            signature: memo.signature,
+         },
+      );
+      this.observedOutcome = made.outcome;
+      const { snapshot, signature } = made;
+      this.snapshotMemo = { key, snapshot, signature };
+      return snapshot;
+   }
+
+   /**
+    * The snapshot a bind of `entries` would make, without binding them: the
+    * database entries the plan admits, each table's columns read from its
+    * warehouse now. A build that reads stored tables in a query's place (an
+    * extract over a stored source) routes its query through it. Nothing a
+    * query reads changes.
+    */
+   async snapshotOver(entries: FreshnessManifest): Promise<Snapshot> {
+      const admitted = this.admissionOf(entries).entries;
+      const observed =
+         Object.keys(admitted).length > 0
+            ? await this.readDatabaseColumns(admitted, "run")
+            : undefined;
+      return this.snapshotOf(admitted, observed, new Set()).snapshot;
+   }
+
+   /**
+    * The snapshot of `entries`, each table held to `observedColumns`, those
+    * in `readFailed` serving nothing; with `previous`, its bindings array is
+    * kept when the bindings are unchanged.
+    */
+   private snapshotOf(
+      entries: FreshnessManifest,
+      observedColumns: ReadonlyMap<string, ObservedColumns> | undefined,
+      readFailed: ReadonlySet<string>,
+      previous?: { bindings: readonly Binding[]; signature: string },
+   ): {
+      snapshot: Snapshot;
+      signature: string;
+      outcome: NonNullable<BindingLifecycle["observedOutcome"]>;
+   } {
+      const plan = this.plan;
       // Each database table held to the columns its warehouse holds now.
       const observed = applyObservedColumns({
-         entries: this.databaseEntries ?? {},
-         bindings: this.databaseServeBindings(),
-         observed: this.observedColumns,
+         entries,
+         bindings: this.databaseServeBindings(entries),
+         observed: observedColumns,
          declared: (id) => this.driftDeclaration(id),
       });
-      this.observedOutcome = {
+      const outcome = {
          // A table a stored read failed on is unread until the rebind reads
          // it: a failed read is never a verdict on the table (a swap's
          // rename window, a permission, a live table it joined).
          unread: [
             ...observed.unread,
-            ...[...this.readFailed].map((id) => ({
+            ...[...readFailed].map((id) => ({
                sourceEntityId: id,
                reason: "not_read" as const,
                detail: "a query's read of it failed; it is read again",
@@ -715,14 +762,14 @@ export class BindingLifecycle implements BoundTables {
       );
       // A table a stored read failed on serves nothing until the rebind
       // judges it again.
-      const failed = this.readFailed;
+      const failed = readFailed;
       const served =
          failed.size === 0
             ? bindings
             : bindings.filter((b) => !failed.has(b.virtualHandle));
       bindings.splice(0, bindings.length, ...served);
       const signature = JSON.stringify(bindings);
-      const entries =
+      const servedEntries =
          failed.size === 0
             ? observed.entries
             : Object.fromEntries(
@@ -731,25 +778,24 @@ export class BindingLifecycle implements BoundTables {
                  ),
               );
       const snapshot = makeSnapshot(
-         memo && memo.signature === signature
-            ? memo.snapshot.bindings
+         previous && previous.signature === signature
+            ? previous.bindings
             : Object.freeze(bindings),
          addresses.size === 0
-            ? entries
+            ? servedEntries
             : Object.fromEntries(
-                 Object.entries(entries).map(([id, e]) => [
+                 Object.entries(servedEntries).map(([id, e]) => [
                     id,
                     addresses.has(id) ? { ...e, asOfBuild: true } : e,
                  ]),
               ),
          plan.withdrawn,
          plan.compilerKeys,
-         this.servedContracts(bindings, entries),
+         this.servedContracts(bindings, servedEntries, entries),
          this.mode(),
          plan.withdrawnUnread,
       );
-      this.snapshotMemo = { key, snapshot, signature };
-      return snapshot;
+      return { snapshot, signature, outcome };
    }
 
    /**
@@ -759,6 +805,8 @@ export class BindingLifecycle implements BoundTables {
    private servedContracts(
       bindings: readonly Binding[],
       entries: Readonly<FreshnessManifest>,
+      /** The entries the bindings were made from, for a table `entries` leaves out. */
+      bound: Readonly<FreshnessManifest>,
    ): Map<string, ColumnContract> {
       const out = new Map<string, ColumnContract>();
       const keep = (id: string, raw: unknown) => {
@@ -769,10 +817,7 @@ export class BindingLifecycle implements BoundTables {
       for (const b of bindings) {
          keep(
             b.virtualHandle,
-            (
-               entries[b.virtualHandle] ??
-               this.databaseEntries?.[b.virtualHandle]
-            )?.contract,
+            (entries[b.virtualHandle] ?? bound[b.virtualHandle])?.contract,
          );
       }
       for (const [id, entry] of Object.entries(entries))
@@ -1202,7 +1247,9 @@ export class BindingLifecycle implements BoundTables {
       this.snapshot();
       // The bindings before the observation leaves the unread ones out.
       const known = new Set<string>(
-         this.databaseServeBindings().map((b) => b.virtualHandle),
+         this.databaseServeBindings(this.databaseEntries ?? {}).map(
+            (b) => b.virtualHandle,
+         ),
       );
       for (const source of Object.values(
          (this.plan.servingPlan() ?? this.plan.buildPlan)?.sources ?? {},
@@ -1636,9 +1683,10 @@ export class BindingLifecycle implements BoundTables {
       }
    }
 
-   /** The database entries the bind admits, logging and counting the rest. */
-   private admitDatabase(entries: FreshnessManifest): FreshnessManifest {
-      const eligibility = this.plan.databaseSourceEligibility;
+   /** The database entries the plan admits, and those it declines with why. */
+   private admissionOf(
+      entries: FreshnessManifest,
+   ): ReturnType<typeof bindDatabaseEntries> {
       const dialects = new Map<string, string>();
       const planned = Object.values(this.plan.buildPlan?.sources ?? {});
       for (const source of planned) {
@@ -1646,13 +1694,19 @@ export class BindingLifecycle implements BoundTables {
             dialects.set(source.sourceEntityId, source.dialect);
          }
       }
-      const admitted = bindDatabaseEntries({
+      return bindDatabaseEntries({
          entries,
-         eligibility,
+         eligibility: this.plan.databaseSourceEligibility,
          dialects,
          connections: connectionsByAddress(planned),
          guard: this.connectionGuard(),
       });
+   }
+
+   /** The database entries the bind admits, logging and counting the rest. */
+   private admitDatabase(entries: FreshnessManifest): FreshnessManifest {
+      const eligibility = this.plan.databaseSourceEligibility;
+      const admitted = this.admissionOf(entries);
       for (const _entry of Object.keys(admitted.entries)) recordSourceBound();
       for (const decline of admitted.declined) {
          recordSourceDeclined(decline.reason);
@@ -1757,12 +1811,12 @@ export class BindingLifecycle implements BoundTables {
     * `#@ persist` tables the bound build manifest holds, admitted by the
     * database tier's positive eligibility, keyed by content address.
     */
-   private databaseServeBindings(): Binding[] {
+   private databaseServeBindings(entries: FreshnessManifest): Binding[] {
       const sources = this.plan.servingPlan()?.sources ?? {};
       const eligible = this.plan.databaseSourceEligibility?.eligibleEntityIds;
       const viewBuilds = this.persistedViewBuildIDs();
       return deriveDatabaseServeBindings({
-         entries: this.databaseEntries,
+         entries,
          planSources: sources,
          materializePlans: this.plan.materializePlans,
          eligible: (sourceID) =>

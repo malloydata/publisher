@@ -572,8 +572,8 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
                   .upstreams,
          ),
       ).toEqual([
-         [{ target: target("step_one"), generation: 1 }],
-         [{ target: target("step_two"), generation: 1 }],
+         [{ kind: "extract", target: target("step_one"), generation: 1 }],
+         [{ kind: "extract", target: target("step_two"), generation: 1 }],
       ]);
       const file = path.join(dirs.chained, "manifest.json");
       fs.writeFileSync(

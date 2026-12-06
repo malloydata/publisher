@@ -124,6 +124,7 @@ const FACADE_SURFACE = [
    "simulatedBuild",
    "simulationManifestWarnings",
    "snapshot",
+   "snapshotOver",
    "unprovenGenerationWarnings",
    "verdictWarnings",
    "verdicts",

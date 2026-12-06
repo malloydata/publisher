@@ -1,0 +1,477 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * An extract over a stored source, on a real server (docs/extracts.md, "An
+ * extract over a stored source"): an extract whose query reads a
+ * `#(materialize)` source, a `#(rollup)` base, a `#@ persist` view it calls
+ * or a `#@ persist` query is built over that stored table, never from the
+ * origin's raw rows. Each stored table is changed after the first run (ids
+ * shifted by 100) while the origin gains a row (id 9): the extract's next
+ * generation holds the stored table's rows, never the new origin row.
+ *
+ * Each extract records its stored upstreams (`extract.upstreams` of kind
+ * `stored`), takes its `dataAsOf` from the run that built them, and waits
+ * on them in the build graph. One whose stored upstream the build plan
+ * refused is refused alone, answering 409 naming it, and the package
+ * loads; one no stored table answers fails its build; and a host's run
+ * that names an extract without its stored upstream's table fails it.
+ *
+ * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres server the test may
+ * create and drop databases on.
+ */
+
+import { DuckDBInstance } from "@duckdb/node-api";
+import { PostgresConnection } from "@malloydata/db-postgres";
+import {
+   afterAll,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   setDefaultTimeout,
+} from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
+import {
+   pollUntil,
+   spawnServer,
+   tempDir,
+   type SpawnedServer,
+} from "../../harness/spawn_server";
+
+setDefaultTimeout(600_000);
+
+const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
+const ENV = "e";
+
+const H = "##! experimental.persistence\n";
+
+/** Each package, and the reader of its extract when it builds one. */
+const PKGS: Record<string, { text: string; reader?: string }> = {
+   over_mat: {
+      reader: "e_mat",
+      text: `${H}#(materialize)
+source: m is pg.table('public.orders') extend { measure: total is amount.sum() }
+
+#(extract) into="credible.e_mat" freshness.window="1h"
+query: e_mat_extract is m -> { group_by: id; aggregate: total }
+
+source: e_mat is credible.table('e_mat') extend { measure: n is count() }
+`,
+   },
+   over_rollup: {
+      reader: "e_roll",
+      text: `${H}source: r is pg.table('public.orders') extend {
+  #(rollup) grain=[id]
+  measure: total is amount.sum()
+}
+
+#(extract) into="credible.e_roll" freshness.window="1h"
+query: e_roll_extract is r -> { group_by: id; aggregate: total }
+
+source: e_roll is credible.table('e_roll') extend { measure: n is count() }
+`,
+   },
+   over_view: {
+      reader: "e_view",
+      text: `${H}source: v is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by_id is { group_by: id; aggregate: total }
+}
+
+#(extract) into="credible.e_view" freshness.window="1h"
+query: e_view_extract is v -> by_id
+
+source: e_view is credible.table('e_view') extend { measure: n is count() }
+`,
+   },
+   over_pq: {
+      reader: "e_pq",
+      text: `${H}#@ persist
+query: pq is pg.table('public.orders') -> { group_by: id; aggregate: total is amount.sum() }
+
+#(extract) into="credible.e_pq" freshness.window="1h"
+query: e_pq_extract is pq
+
+source: e_pq is credible.table('e_pq') extend { measure: n is count() }
+`,
+   },
+   // Its stored upstream is refused: its name= names no schema.
+   refused: {
+      text: `${H}#(materialize) name="no_such_schema.gone"
+source: g is pg.table('public.orders') extend { measure: total is amount.sum() }
+
+#(extract) into="credible.e_gone" freshness.window="1h"
+query: e_gone_extract is g -> { group_by: id; aggregate: total }
+
+source: e_gone is credible.table('e_gone') extend { measure: n is count() }
+`,
+   },
+   // No stored table answers: it groups finer than the rollup's grain.
+   finer: {
+      text: `${H}source: f is pg.table('public.orders') extend {
+  #(rollup) grain=[id]
+  measure: total is amount.sum()
+}
+
+#(extract) into="credible.e_finer" freshness.window="1h"
+query: e_finer_extract is f -> { group_by: id, updated_at; aggregate: total }
+`,
+   },
+};
+
+type Entry = {
+   sourceEntityId?: string;
+   physicalTableName?: string;
+   builtAt?: string;
+   dataAsOf?: string;
+   extract?: { upstreams?: Record<string, unknown>[] };
+};
+
+type Run = {
+   status?: string;
+   manifest?: {
+      entries?: Record<string, Entry>;
+      failures?: Record<string, { reason?: string }>;
+   };
+   createStatus?: number;
+   created?: Record<string, unknown>;
+};
+
+describe.skipIf(!url)("an extract over a stored source", () => {
+   const token = Math.random().toString(36).slice(2, 8);
+   const catalogDb = `xos_catalog_${token}`;
+   const originDb = `xos_origin_${token}`;
+   let admin: PostgresConnection;
+   let origin: PostgresConnection;
+   const cleanups: (() => void)[] = [];
+   const dirs: Record<string, string> = {};
+   let server: SpawnedServer;
+
+   const api = (pkg: string) =>
+      `${server.baseUrl}/api/v0/environments/${ENV}/packages/${pkg}`;
+   const getJson = async (u: string) => {
+      const r = await fetch(u);
+      return { status: r.status, body: (await r.json()) as never };
+   };
+
+   async function run(pkg: string, body: unknown = {}): Promise<Run> {
+      const res = await fetch(`${api(pkg)}/materializations`, {
+         method: "POST",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify(body),
+      });
+      const created = (await res.json()) as Record<string, unknown>;
+      if (res.status !== 201) return { createStatus: res.status, created };
+      let settled: Run = {};
+      await pollUntil(async () => {
+         settled = (await (
+            await fetch(`${api(pkg)}/materializations/${created.id}`)
+         ).json()) as Run;
+         return [
+            "MANIFEST_FILE_READY",
+            "FAILED",
+            "CANCELLED",
+            "MANIFEST_FAILED",
+         ].includes(String(settled.status));
+      }, 240_000);
+      return settled;
+   }
+
+   async function query(pkg: string, malloy: string) {
+      const res = await fetch(`${api(pkg)}/models/${pkg}.malloy/query`, {
+         method: "POST",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify({ query: malloy, compactJson: true }),
+      });
+      const body = (await res.json()) as Record<string, unknown>;
+      return res.status === 200
+         ? { status: 200, rows: JSON.parse(String(body.result)) as never[] }
+         : { status: res.status, body };
+   }
+
+   type PlanSource = {
+      sourceEntityId: string;
+      origin?: string;
+      extract?: unknown;
+   };
+   async function plan(pkg: string) {
+      return (await getJson(`${api(pkg)}/build-plan`)).body as {
+         sources: Record<string, PlanSource>;
+         refusedSources?: Record<
+            string,
+            { extractFinding?: { code?: string } }
+         >;
+         graphs: {
+            connectionName: string;
+            nodes: { sourceID: string; dependsOn?: string[] }[][];
+         }[];
+      };
+   }
+
+   beforeAll(async () => {
+      const parsed = new URL(url!);
+      const pg = {
+         host: parsed.hostname,
+         port: Number(parsed.port || 5432),
+         userName: decodeURIComponent(parsed.username),
+         password: decodeURIComponent(parsed.password),
+      };
+      admin = new PostgresConnection({ name: "admin", connectionString: url! });
+      await admin.runSQL(`CREATE DATABASE ${catalogDb}`);
+      await admin.runSQL(`CREATE DATABASE ${originDb}`);
+      origin = new PostgresConnection({
+         name: "seed",
+         connectionString: `postgres://${encodeURIComponent(pg.userName)}:${encodeURIComponent(pg.password)}@${pg.host}:${pg.port}/${originDb}`,
+      });
+      await origin.runSQL(
+         "CREATE TABLE public.orders (id bigint primary key, updated_at timestamp, amount numeric(12,2))",
+      );
+      await origin.runSQL(
+         "INSERT INTO public.orders VALUES (1, '2026-01-01', 1.10), (2, '2026-01-02', 2.20)",
+      );
+      const data = tempDir("xos-data-");
+      cleanups.push(data.cleanup);
+      const dataPath = data.dir + "/";
+      const instance = await DuckDBInstance.create(":memory:");
+      const w = await instance.connect();
+      await w.run(
+         "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
+      );
+      await w.run(
+         `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS credible (DATA_PATH '${dataPath}')`,
+      );
+      await w.run("CREATE SCHEMA credible.extracts");
+      w.closeSync();
+      instance.closeSync();
+      for (const [name, { text }] of Object.entries(PKGS)) {
+         const dir = tempDir(`xos-${name}-`);
+         cleanups.push(dir.cleanup);
+         fs.writeFileSync(path.join(dir.dir, `${name}.malloy`), text);
+         fs.writeFileSync(
+            path.join(dir.dir, "publisher.json"),
+            JSON.stringify({ name, version: "0.0.1" }),
+         );
+         dirs[name] = dir.dir;
+      }
+      const catalog = {
+         postgresConnection: { ...pg, databaseName: catalogDb },
+      };
+      server = await spawnServer({
+         config: {
+            frozenConfig: false,
+            environments: [
+               {
+                  name: ENV,
+                  packages: Object.entries(dirs).map(([name, location]) => ({
+                     name,
+                     location,
+                  })),
+                  connections: [
+                     {
+                        name: "pg",
+                        type: "postgres",
+                        postgresConnection: { ...pg, databaseName: originDb },
+                     },
+                     {
+                        name: "credible",
+                        type: "ducklake",
+                        managed: true,
+                        ducklakeConnection: {
+                           catalog,
+                           storage: { bucketUrl: dataPath },
+                        },
+                     },
+                  ],
+                  storageDestinations: [
+                     {
+                        name: "credible",
+                        type: "ducklake",
+                        ducklakeConnection: {
+                           catalog,
+                           storage: { bucketUrl: dataPath },
+                           destinationSchema: "extracts",
+                        },
+                     },
+                  ],
+               },
+            ],
+         },
+      });
+      await server.waitUntilServing(150_000);
+   });
+
+   afterAll(async () => {
+      await server?.stop();
+      await origin?.close();
+      for (const db of [catalogDb, originDb]) {
+         await admin
+            ?.runSQL(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`)
+            .catch(() => undefined);
+      }
+      await admin?.close();
+      for (const cleanup of cleanups) cleanup();
+   });
+
+   const SHAPES = ["over_mat", "over_rollup", "over_view", "over_pq"];
+   const firstRuns: Record<string, Run> = {};
+
+   it("plans each extract after the stored table it reads, depending on it", async () => {
+      const status = await getJson(`${server.baseUrl}/api/v0/status`);
+      expect(
+         (status.body as { loadErrors?: unknown }).loadErrors,
+      ).toBeUndefined();
+      for (const pkg of SHAPES) {
+         const p = await plan(pkg);
+         const extract = Object.entries(p.sources).find(([, s]) => s.extract);
+         expect(extract).toBeDefined();
+         const stored = Object.entries(p.sources)
+            .filter(([, s]) => !s.extract)
+            .map(([id]) => id);
+         expect(stored.length).toBeGreaterThan(0);
+         const nodes = p.graphs.find((g) => g.connectionName === "pg")!.nodes;
+         const levelOf = (id: string) =>
+            nodes.findIndex((level) => level.some((n) => n.sourceID === id));
+         const node = nodes.flat().find((n) => n.sourceID === extract![0])!;
+         expect(node.dependsOn?.length).toBeGreaterThan(0);
+         for (const dep of node.dependsOn ?? []) {
+            expect(stored).toContain(dep);
+            expect(levelOf(extract![0])).toBeGreaterThan(levelOf(dep));
+         }
+      }
+   });
+
+   it("builds each extract over its stored table, recording it and its age", async () => {
+      for (const pkg of SHAPES) {
+         const built = await run(pkg);
+         firstRuns[pkg] = built;
+         expect([pkg, built.status, built.manifest?.failures ?? {}]).toEqual([
+            pkg,
+            "MANIFEST_FILE_READY",
+            {},
+         ]);
+         const entries = Object.values(built.manifest!.entries!);
+         const extract = entries.find((e) => e.extract)!;
+         const stored = entries.filter((e) => !e.extract);
+         const upstreams = extract.extract!.upstreams!;
+         expect(upstreams.length).toBeGreaterThan(0);
+         for (const u of upstreams) {
+            const table = stored.find(
+               (e) => e.sourceEntityId === u.sourceEntityId,
+            )!;
+            expect(u).toEqual({
+               kind: "stored",
+               sourceEntityId: table.sourceEntityId,
+               physicalTableName: table.physicalTableName,
+               builtAt: table.builtAt,
+            });
+            // As old as the run that built the table: never newer.
+            expect(Date.parse(extract.dataAsOf!)).toBeLessThanOrEqual(
+               Date.parse(table.dataAsOf!),
+            );
+            expect(Date.parse(table.dataAsOf!)).toBeLessThanOrEqual(
+               Date.parse(table.builtAt!),
+            );
+         }
+      }
+   });
+
+   it("reads the stored table's rows, never the origin's", async () => {
+      // Change every stored table, then give the origin a row.
+      for (const pkg of SHAPES) {
+         for (const e of Object.values(firstRuns[pkg].manifest!.entries!)) {
+            if (e.extract) continue;
+            await origin.runSQL(
+               `UPDATE ${e.physicalTableName} SET id = id + 100`,
+            );
+         }
+      }
+      await origin.runSQL(
+         "INSERT INTO public.orders VALUES (9, '2026-01-09', 9.00)",
+      );
+      for (const pkg of SHAPES) {
+         const built = await run(pkg);
+         expect([pkg, built.status, built.manifest?.failures ?? {}]).toEqual([
+            pkg,
+            "MANIFEST_FILE_READY",
+            {},
+         ]);
+      }
+      for (const pkg of SHAPES) {
+         const reader = PKGS[pkg].reader!;
+         let ids: number[] = [];
+         await pollUntil(async () => {
+            const answer = await query(
+               pkg,
+               `run: ${reader} -> { group_by: id; order_by: id }`,
+            );
+            ids =
+               answer.status === 200
+                  ? (answer.rows as { id: number }[]).map((r) => Number(r.id))
+                  : [];
+            return ids.length > 0 && ids[0] > 100;
+         }, 60_000).catch(() => undefined);
+         expect([pkg, ids]).toEqual([pkg, [101, 102]]);
+      }
+   });
+
+   it("refuses an extract whose stored upstream the plan refused, alone, naming it", async () => {
+      const p = await plan("refused");
+      const refusal = Object.values(p.refusedSources ?? {}).find(
+         (r) => r.extractFinding,
+      );
+      expect(refusal?.extractFinding?.code).toBe("extract-upstream-refused");
+      const answer = await query("refused", "run: e_gone -> { aggregate: n }");
+      expect(answer.status).toBe(409);
+      expect((answer as { body: Record<string, unknown> }).body.reason).toBe(
+         "EXTRACT_REFUSED",
+      );
+      expect(
+         String((answer as { body: Record<string, unknown> }).body.message),
+      ).toContain("reads g, a stored source the build plan refused");
+      // The rest of the package serves.
+      const live = await query("refused", "run: g -> { aggregate: total }");
+      expect(live.status).toBe(200);
+   });
+
+   it("fails the build of an extract no stored table answers, never reading the origin", async () => {
+      const built = await run("finer");
+      const failures = Object.values(built.manifest?.failures ?? {});
+      expect(
+         failures.some((f) =>
+            String(f.reason).includes("no stored table answers its query"),
+         ),
+      ).toBe(true);
+      const entries = Object.values(built.manifest?.entries ?? {});
+      expect(entries.some((e) => e.extract)).toBe(false);
+   });
+
+   it("fails a host's build of an extract whose stored upstream it names no table for", async () => {
+      const p = await plan("over_mat");
+      const extract = Object.values(p.sources).find((s) => s.extract)!;
+      const address = extract.sourceEntityId;
+      const built = await run("over_mat", {
+         buildInstructions: {
+            sources: [
+               {
+                  sourceEntityId: address,
+                  materializedTableId: "g9",
+                  physicalTableName: `${address}__g9`,
+                  destination: "credible",
+                  extract: { generation: 9 },
+               },
+            ],
+         },
+      });
+      expect(built.status).toBe("FAILED");
+      expect(
+         Object.values(built.manifest?.failures ?? {}).map((f) => f.reason),
+      ).toEqual([
+         expect.stringContaining(
+            "has no table built in this run or named in its referenceManifest",
+         ),
+      ]);
+   });
+});
