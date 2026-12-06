@@ -632,9 +632,12 @@ jobs:
     services:
       postgres:
         image: postgres:15
+        # Not "postgres": the credential specs check that the password appears
+        # in no attach path, status or log, and every attach path names the
+        # postgres scheme.
         env:
           POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
+          POSTGRES_PASSWORD: gated-ci-x7kq
           POSTGRES_DB: malloy_test
         options: >-
           --health-cmd pg_isready
@@ -658,7 +661,7 @@ jobs:
 
       - name: Run Postgres-gated component and integration tests
         env:
-          PUBLISHER_TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/malloy_test
+          PUBLISHER_TEST_POSTGRES_URL: postgresql://postgres:gated-ci-x7kq@localhost:5432/malloy_test
         run: |
           cd packages/server
           bun test --timeout 200000 --max-workers=1 ./src/controller/connection.controller.metadata.spec.ts ./src/service/ducklake_inlining_postgres.spec.ts ./src/service/managed_catalog_scope_postgres.spec.ts ./src/service/materialization/run/table_metadata_read.spec.ts ./src/service/pg_attach_credentials_postgres.spec.ts ./src/service/stored_table_connection_guard_postgres.spec.ts ./src/service/stored_upstream_connection_guard_postgres.spec.ts ./tests/component/chained_build_upstream_drift.component.spec.ts ./tests/component/current_time_access_reads_runs.component.spec.ts ./tests/component/database_query_filter_collation_alter.component.spec.ts ./tests/component/database_result_collation_alter.component.spec.ts ./tests/component/database_rollup_query_shaped_base.component.spec.ts ./tests/component/database_scope_collation_alter.component.spec.ts ./tests/component/downstream_reads_upstream_table.component.spec.ts ./tests/component/drop_materialized_table.component.spec.ts ./tests/component/extension_chain_left_out_terms.component.spec.ts ./tests/component/extension_chain_pair_parent.component.spec.ts ./tests/component/extension_chains_incremental.component.spec.ts ./tests/component/incremental_held_across_named_runs.component.spec.ts ./tests/component/incremental_ledger_unheld.component.spec.ts ./tests/component/inline_composite_key_tiers.component.spec.ts ./tests/component/joined_shared_name_collation.component.spec.ts ./tests/component/materialization_incremental_widened_upstream.component.spec.ts ./tests/component/mixed_version_manifest.component.spec.ts ./tests/component/pair_table_view_over_stored.component.spec.ts ./tests/component/r4/rollup_stage_zone_postgres.component.spec.ts ./tests/component/r4/served_copy_rerooted_join_scope.component.spec.ts ./tests/component/r4/stored_computed_dimension_filter.component.spec.ts ./tests/component/r4/stored_null_test_scope.component.spec.ts ./tests/component/r4/stored_rolling_window_collation.component.spec.ts ./tests/component/r4/stored_stage_output_scope.component.spec.ts ./tests/component/row_scope_join_key_collation.component.spec.ts ./tests/component/simulation_metrics.component.spec.ts ./tests/component/simulation_pair_leaf.component.spec.ts ./tests/component/simulation.component.spec.ts ./tests/component/transient_connection_errors.component.spec.ts ./tests/component/upstream_table_dropped_rebind.component.spec.ts ./tests/integration/connection_secrets/pg_attach_introspection.integration.spec.ts ./tests/integration/connection_secrets/pg_attach_system_schemas.integration.spec.ts ./tests/integration/duckdb_hard_close/churn.integration.spec.ts ./tests/integration/extracts/extract_builds.integration.spec.ts ./tests/integration/extracts/extract_runs.integration.spec.ts ./tests/integration/extracts/extracts_binding.integration.spec.ts ./tests/integration/extracts/extracts_surfaces.integration.spec.ts ./tests/integration/materialization/gated_persist_stored_stage_postgres.integration.spec.ts ./tests/integration/materialization/one_rename_rule_postgres.integration.spec.ts
@@ -670,7 +673,7 @@ jobs:
           POSTGRES_TEST_HOST: localhost
           POSTGRES_TEST_PORT: "5432"
           POSTGRES_TEST_USER: postgres
-          POSTGRES_TEST_PASSWORD: postgres
+          POSTGRES_TEST_PASSWORD: gated-ci-x7kq
           POSTGRES_TEST_DATABASE: malloy_test
         run: |
           cd packages/server
