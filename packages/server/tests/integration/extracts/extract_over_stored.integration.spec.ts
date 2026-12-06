@@ -189,6 +189,43 @@ query: e_gone_extract is g -> { group_by: id; aggregate: total }
 source: e_gone is credible.table('e_gone') extend { measure: n is count() }
 `,
    },
+   // Two views whose build sources share a name: both refused, and the
+   // extract reading one is refused too, never built from the origin.
+   collision: {
+      text: `${H}source: a__b is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: c is { group_by: id; aggregate: total }
+}
+
+source: a is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: b__c is { group_by: id; aggregate: total }
+}
+
+#(extract) into="credible.e_coll" freshness.window="1h"
+query: e_coll_extract is a -> b__c
+
+source: e_coll is credible.table('e_coll') extend { measure: n is count() }
+`,
+   },
+   // A stored view called through an extension: no stored table answers it.
+   via_extend: {
+      text: `${H}source: v is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by_id is { group_by: id; aggregate: total }
+}
+
+source: ve is v extend {}
+
+#(extract) into="credible.e_ve" freshness.window="1h"
+query: e_ve_extract is ve -> by_id
+
+source: e_ve is credible.table('e_ve') extend { measure: n is count() }
+`,
+   },
    // No stored table answers: it groups finer than the rollup's grain.
    finer: {
       text: `${H}source: f is pg.table('public.orders') extend {
@@ -580,6 +617,32 @@ describe.skipIf(!url)("an extract over a stored source", () => {
       // The rest of the package serves.
       const live = await query("refused", "run: g -> { aggregate: total }");
       expect(live.status).toBe(200);
+   });
+
+   it("refuses an extract over a view whose build source collides with another's", async () => {
+      const p = await plan("collision");
+      const refusal = Object.values(p.refusedSources ?? {}).find(
+         (r) => r.extractFinding,
+      );
+      expect(refusal?.extractFinding?.code).toBe("extract-upstream-refused");
+      const answer = await query(
+         "collision",
+         "run: e_coll -> { aggregate: n }",
+      );
+      expect(answer.status).toBe(409);
+   });
+
+   it("refuses at plan time an extract that calls a stored view through an extension", async () => {
+      const p = await plan("via_extend");
+      const refusal = Object.values(p.refusedSources ?? {}).find(
+         (r) => r.extractFinding,
+      );
+      expect(refusal?.extractFinding?.code).toBe("extract-upstream-refused");
+      const answer = await query("via_extend", "run: e_ve -> { aggregate: n }");
+      expect(answer.status).toBe(409);
+      expect(
+         String((answer as { body: Record<string, unknown> }).body.message),
+      ).toContain("call the view on v");
    });
 
    it("fails the build of an extract no stored table answers, never reading the origin", async () => {

@@ -27,7 +27,10 @@ import { classifyToolError } from "../../mcp/handler_utils";
 import { isTransientDatabaseError } from "../../transient_database_errors";
 import { createModelRuntime } from "../model_runtime";
 import { describeExtractColumns } from "./describe_extract";
-import { WHAT_IF_DESCRIBE_TIMEOUT_MS } from "./describe_timeout";
+import {
+   LOAD_DESCRIBE_CONCURRENCY,
+   WHAT_IF_DESCRIBE_TIMEOUT_MS,
+} from "./describe_timeout";
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../variant_copy";
 import {
    BadRequestError,
@@ -2945,6 +2948,234 @@ query: p_down is pg.table('main.src_orders') -> { select: id }
 });
 
 describe("a compile check of a package's extracts", () => {
+   it("reports an origin whose connection never opens as unreachable within the short timeout", async () => {
+      const text = (select: string) => `#(extract) into="credible.w_hang"
+query: w_hang is pg.table('main.src_orders') -> { select: ${select} }
+`;
+      const dir = writePackage("whatif_hang", { "p.malloy": text("id") });
+      let hang = false;
+      let opens = 0;
+      // The environment lists pg's configuration, so its identity is read
+      // without opening it; only the describe opens it.
+      const configured = [
+         {
+            name: "pg",
+            type: "duckdb",
+            duckdbConnection: {
+               attachedDatabases: [
+                  {
+                     name: "remote",
+                     type: "postgres",
+                     postgresConnection: {
+                        host: "db.internal",
+                        port: 5432,
+                        databaseName: "sales",
+                        userName: "reader",
+                     },
+                  },
+               ],
+            },
+         },
+      ];
+      const binder = new ExtractBinder(
+         { packageName: "whatif_hang", packagePath: dir },
+         {
+            ...env,
+            connections: () => configured as never,
+            describe: describeExtractColumns,
+         },
+         async (n) => {
+            if (n === "credible") return managed;
+            // The check's describe opens pg once, and that open never
+            // answers; any other lookup of it answers.
+            if (n === "pg") {
+               if (!hang) return origin;
+               hang = false;
+               opens++;
+               return new Promise<never>(() => {});
+            }
+            throw new UnconfiguredConnectionError(n ?? "");
+         },
+      );
+      await binder.adopt(await binder.scan());
+      hang = true;
+      const started = Date.now();
+      const scan = await binder.scan(
+         new Map([["p.malloy", text("id, name")]]),
+         true,
+      );
+      const d = scan.declarations.find((x) => x.queryName === "w_hang");
+      expect(d?.originFinding?.code).toBe("extract-origin-unreachable");
+      expect(opens).toBe(1);
+      // Given up at the compile check's limit, not the load's.
+      expect(Date.now() - started).toBeLessThan(
+         WHAT_IF_DESCRIBE_TIMEOUT_MS * 2,
+      );
+   }, 30_000);
+
+   it("never holds a compile check past its limit when every open of the origin hangs", async () => {
+      const text = (select: string) => `#(extract) into="credible.w_hangs"
+query: w_hangs is pg.table('main.src_orders') -> { select: ${select} }
+`;
+      const dir = writePackage("whatif_hangs", { "p.malloy": text("id") });
+      let hang = false;
+      let opens = 0;
+      const configured = [
+         {
+            name: "pg",
+            type: "duckdb",
+            duckdbConnection: {
+               attachedDatabases: [
+                  {
+                     name: "remote",
+                     type: "postgres",
+                     postgresConnection: {
+                        host: "db.internal",
+                        port: 5432,
+                        databaseName: "sales",
+                        userName: "reader",
+                     },
+                  },
+               ],
+            },
+         },
+      ];
+      const binder = new ExtractBinder(
+         { packageName: "whatif_hangs", packagePath: dir },
+         {
+            ...env,
+            connections: () => configured as never,
+            describe: describeExtractColumns,
+         },
+         async (n) => {
+            if (n === "credible") return managed;
+            if (n === "pg") {
+               if (!hang) return origin;
+               // Every open of pg in the check, by any part of it, hangs.
+               opens++;
+               return new Promise<never>(() => {});
+            }
+            throw new UnconfiguredConnectionError(n ?? "");
+         },
+      );
+      await binder.adopt(await binder.scan());
+      hang = true;
+      const started = Date.now();
+      const finding = await binder.withWhatIf(
+         new Map([["p.malloy", text("id, name")]]),
+         async () => "ran",
+      );
+      expect(finding).toBe("ran");
+      // Opened once for the whole check, and given up at its limit.
+      expect(opens).toBe(1);
+      expect(Date.now() - started).toBeLessThan(
+         WHAT_IF_DESCRIBE_TIMEOUT_MS * 2,
+      );
+   }, 60_000);
+
+   it("describes a load's hand-written extracts at most four at once, each timed from its own start", async () => {
+      const names = ["a", "b", "c", "d", "e", "f"];
+      const dir = writePackage(
+         "describe_pool",
+         Object.fromEntries(
+            names.map((n) => [
+               `${n}.malloy`,
+               `#(extract) into="credible.pool_${n}"
+query: pool_${n} is pg.table('main.src_orders') -> { select: id }
+`,
+            ]),
+         ),
+      );
+      let running = 0;
+      let most = 0;
+      const timeouts: number[] = [];
+      const binder = new ExtractBinder(
+         { packageName: "describe_pool", packagePath: dir },
+         {
+            ...env,
+            describe: async (connection, query, options) => {
+               running++;
+               most = Math.max(most, running);
+               timeouts.push(options.timeoutMs ?? 0);
+               // Each holds its slot a while, so the rest queue behind it.
+               await new Promise((r) => setTimeout(r, 30));
+               try {
+                  return await describeExtractColumns(
+                     connection,
+                     query,
+                     options,
+                  );
+               } finally {
+                  running--;
+               }
+            },
+         },
+         async (n) => {
+            if (n === "credible") return managed;
+            if (n === "pg") return origin;
+            throw new UnconfiguredConnectionError(n ?? "");
+         },
+      );
+      await binder.adopt(await binder.scan());
+      expect(timeouts).toHaveLength(names.length);
+      expect(most).toBe(LOAD_DESCRIBE_CONCURRENCY);
+      // A describe that waited its turn starts with its whole deadline.
+      const waited = timeouts.slice(LOAD_DESCRIBE_CONCURRENCY);
+      for (const t of waited) expect(t).toBeGreaterThan(29_000);
+   });
+
+   it("describes a compile check's new extracts at most four at once", async () => {
+      const names = ["a", "b", "c", "d", "e", "f"];
+      const file = (
+         n: string,
+         select: string,
+      ) => `#(extract) into="credible.cpool_${n}"
+query: cpool_${n} is pg.table('main.src_orders') -> { select: ${select} }
+`;
+      const dir = writePackage(
+         "whatif_pool",
+         Object.fromEntries(names.map((n) => [`${n}.malloy`, file(n, "id")])),
+      );
+      let running = 0;
+      let most = 0;
+      let counting = false;
+      const binder = new ExtractBinder(
+         { packageName: "whatif_pool", packagePath: dir },
+         {
+            ...env,
+            describe: async (connection, query, options) => {
+               if (counting) {
+                  running++;
+                  most = Math.max(most, running);
+                  await new Promise((r) => setTimeout(r, 30));
+               }
+               try {
+                  return await describeExtractColumns(
+                     connection,
+                     query,
+                     options,
+                  );
+               } finally {
+                  if (counting) running--;
+               }
+            },
+         },
+         async (n) => {
+            if (n === "credible") return managed;
+            if (n === "pg") return origin;
+            throw new UnconfiguredConnectionError(n ?? "");
+         },
+      );
+      await binder.adopt(await binder.scan());
+      counting = true;
+      // Every file's query changed: each extract is described again.
+      await binder.scan(
+         new Map(names.map((n) => [`${n}.malloy`, file(n, "id, name")])),
+         true,
+      );
+      expect(most).toBe(LOAD_DESCRIBE_CONCURRENCY);
+   });
+
    it("reuses the load's describe for an extract its text leaves unchanged, and describes one it changes, with the short timeout", async () => {
       const text = (select: string) => `#(extract) into="credible.w_ok"
 query: w_ok is pg.table('main.src_orders') -> { select: ${select} }
@@ -2968,7 +3199,8 @@ query: w_ok is pg.table('main.src_orders') -> { select: ${select} }
       );
       await binder.adopt(await binder.scan());
       expect(asked).toHaveLength(1);
-      expect(asked[0].timeoutMs).toBeUndefined();
+      // A load's describe gets what is left of its own deadline.
+      expect(asked[0].timeoutMs).toBeGreaterThan(WHAT_IF_DESCRIBE_TIMEOUT_MS);
       // The model as the load read it, and an edit elsewhere in the package:
       // no origin is asked again.
       await binder.withWhatIf(new Map(), async () => undefined);
@@ -2986,6 +3218,9 @@ query: w_ok is pg.table('main.src_orders') -> { select: ${select} }
       );
       expect(asked).toHaveLength(2);
       expect(asked[1].sql).not.toBe(asked[0].sql);
-      expect(asked[1].timeoutMs).toBe(WHAT_IF_DESCRIBE_TIMEOUT_MS);
+      expect(asked[1].timeoutMs).toBeGreaterThan(0);
+      expect(asked[1].timeoutMs).toBeLessThanOrEqual(
+         WHAT_IF_DESCRIBE_TIMEOUT_MS,
+      );
    });
 });
