@@ -1275,7 +1275,30 @@ export function resolveProxiedTls(
    return { query: buildProxiedSslQuery(name, sslmode) };
 }
 
-function buildProxiedPostgresConnection(
+/**
+ * A proxied Postgres connection's digest: the database it reaches (the
+ * configured host, port, user and database), the bastion it is reached
+ * through, and Publisher's own setupSQL. Never the tunnel's local endpoint,
+ * whose port is chosen afresh each time the tunnel opens, and never a
+ * credential. Read from config, so a digest read opens no tunnel.
+ */
+export function proxiedPostgresDigest(
+   metadata: EnvironmentConnectionMetadata,
+): string {
+   const name = metadata.apiConnection.name!;
+   const pg = metadata.apiConnection.postgresConnection ?? {};
+   return makeDigest(
+      "postgres",
+      pg.host,
+      pg.port === undefined ? undefined : String(pg.port),
+      pg.userName,
+      pg.databaseName,
+      `ssh:${metadata.proxy?.ssh?.host ?? ""}`,
+      statementTimeoutSetupSQL(name, pg),
+   );
+}
+
+export function buildProxiedPostgresConnection(
    metadata: EnvironmentConnectionMetadata,
    endpoint: ProxyEndpoint,
 ): EnvironmentPooledPostgresConnection {
@@ -1296,12 +1319,15 @@ function buildProxiedPostgresConnection(
    const { query, ssl } = resolveProxiedTls(name, pg.host, pg.sslmode);
    const connectionString = `postgresql://${auth}${endpoint.host}:${endpoint.port}${db}${query}`;
    const setupSQL = statementTimeoutSetupSQL(name, pg);
-   return new EnvironmentPooledPostgresConnection({
+   const connection = new EnvironmentPooledPostgresConnection({
       name,
       connectionString,
       ...(ssl ? { ssl } : {}),
       ...(setupSQL ? { setupSQL } : {}),
    });
+   const digest = proxiedPostgresDigest(metadata);
+   connection.getDigest = () => digest;
+   return connection;
 }
 
 // One query per session, so session state (SET, SET ROLE, an open BEGIN) from
@@ -1856,7 +1882,7 @@ export function buildEnvironmentMalloyConfig(
    // connection_digest_peers.ts).
    recordDigestConnections(
       malloyConfig,
-      connectionDigestReaders(assembled, environmentPath, malloyConfig),
+      connectionDigestReaders(assembled, environmentPath),
    );
    // Each DuckLake destination keeps its own sessions, all waiting on the
    // process's one native pool: warn when the sum outgrows it.
@@ -3247,15 +3273,13 @@ function withoutStandingSessions(
  * ({@link duckDBDigestUnopened}); any other from the driver's own
  * `getDigest()` on a connection constructed from its config by an unwrapped
  * lookup, which never attaches, tunnels or connects. Each with no credential
- * hashed into it (secret_free_digest.ts), as the lookup serves it.
- * Only a connection reached through a proxy tunnel is read through
- * `malloyConfig`'s own lookup, which opens the tunnel; the reader times it
- * out.
+ * hashed into it (secret_free_digest.ts), as the lookup serves it. A
+ * proxied Postgres connection's from its config ({@link proxiedPostgresDigest}),
+ * so no tunnel is opened either.
  */
 export function connectionDigestReaders(
    assembled: ReturnType<typeof assembleEnvironmentConnections>,
    environmentPath: string,
-   malloyConfig: MalloyConfig,
 ): DigestConnection[] {
    let unwrapped: MalloyConfig | undefined;
    const constructed = () =>
@@ -3306,10 +3330,7 @@ export function connectionDigestReaders(
             {
                name,
                family,
-               digest: async () =>
-                  (
-                     await malloyConfig.connections.lookupConnection(name)
-                  ).getDigest(),
+               digest: async () => proxiedPostgresDigest(m),
             },
          ];
       }

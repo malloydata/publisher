@@ -20,6 +20,10 @@ The address moves, once, only for these connections without a `fingerprint`:
   connection string with the password in it.
 - **DuckDB** and **Databricks** connections with any `setupSQL`.
 - **Trino** whose `server` URL carries a password.
+- **Postgres reached through a `proxy`**, every one. Its digest hashed the local tunnel's address,
+  whose port is chosen afresh each time the tunnel opens, so its address could move on any reopen.
+  It now hashes the database it reaches (host, port, user, database) and the bastion's host, so it
+  moves once and then holds.
 
 **What to do.** Run a build after upgrading. A stored table on one of these connections is not
 found at its new address until a build writes it there, and is then served as before. Connections

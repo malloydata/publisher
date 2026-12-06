@@ -19,7 +19,12 @@ import { MalloyConfig } from "@malloydata/malloy";
 import snowflakeSdk from "snowflake-sdk";
 import { components } from "../api";
 import { installSettings } from "../test_helpers/settings_env";
-import { buildDuckDBConnection, connectionDigestReaders } from "./connection";
+import {
+   applyConnectionFingerprint,
+   buildDuckDBConnection,
+   buildProxiedPostgresConnection,
+   connectionDigestReaders,
+} from "./connection";
 import { assembleEnvironmentConnections } from "./connection_config";
 import type { CoreConnectionEntry } from "./dialects";
 import {
@@ -353,7 +358,7 @@ async function served(
    connections: ApiConnection[],
 ): Promise<Record<string, string>> {
    const assembled = assembleEnvironmentConnections(connections, dir);
-   const readers = connectionDigestReaders(assembled, dir, undefined as never);
+   const readers = connectionDigestReaders(assembled, dir);
    return Object.fromEntries(
       await Promise.all(
          readers.map(async (r) => [r.name, await r.digest()] as const),
@@ -536,7 +541,6 @@ describe("a user's setupSQL is never hashed", () => {
       const [reader] = connectionDigestReaders(
          assembleEnvironmentConnections([duck("dk", sql)], elsewhere),
          elsewhere,
-         undefined as never,
       );
       expect(await reader.digest()).not.toBe(base);
 
@@ -629,5 +633,71 @@ describe("postgresParametersWithoutSecrets", () => {
       ]) {
          expect(postgresParametersWithoutSecrets(text)).toBe(text);
       }
+   });
+});
+
+describe("a proxied Postgres connection's digest", () => {
+   const proxied = (name: string, host: string): ApiConnection =>
+      ({
+         name,
+         type: "postgres",
+         postgresConnection: {
+            host,
+            port: 5432,
+            databaseName: "sales",
+            userName: "reader",
+            password: PW,
+         },
+         proxy: {
+            type: "ssh",
+            ssh: {
+               host: "bastion.example.invalid",
+               username: "tunnel",
+               privateKey: "made-up-key",
+            },
+         },
+      }) as ApiConnection;
+
+   /** A tunnel endpoint on `port`, as openProxy hands one back; never dialed. */
+   const endpoint = (port: number) => ({
+      host: "127.0.0.1",
+      port,
+      close: async () => undefined,
+      onClose: () => undefined,
+   });
+
+   it("names the database it reaches, not the tunnel: two opens on two ports agree", async () => {
+      const assembled = assembleEnvironmentConnections(
+         [proxied("pg_proxied", "db.example.invalid")],
+         dir,
+      );
+      const m = assembled.metadata.get("pg_proxied")!;
+      const first = buildProxiedPostgresConnection(m, endpoint(41001));
+      const second = buildProxiedPostgresConnection(m, endpoint(52002));
+      try {
+         const digest = await first.getDigest();
+         expect(await second.getDigest()).toBe(digest);
+         // As the lookup serves it, and as the peer check reads it, with no
+         // tunnel opened (the reader is given no lookup to open one with).
+         expect(await applyConnectionFingerprint(first, m).getDigest()).toBe(
+            digest,
+         );
+         expect(
+            (await served([proxied("pg_proxied", "db.example.invalid")]))
+               .pg_proxied,
+         ).toBe(digest);
+         expect(digest).not.toContain(PW);
+      } finally {
+         await first.close().catch(() => undefined);
+         await second.close().catch(() => undefined);
+      }
+   });
+
+   it("moves when only the host does", async () => {
+      const digests = await served([
+         proxied("a", "db.example.invalid"),
+         proxied("b", "db2.example.invalid"),
+      ]);
+      expect(digests.a).not.toBe(digests.b);
    });
 });

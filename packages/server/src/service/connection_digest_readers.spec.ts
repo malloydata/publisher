@@ -207,11 +207,7 @@ describe("a connection's digest read without opening it", () => {
       const live = buildEnvironmentMalloyConfig(CONNECTIONS, dir);
       const assembled = assembleEnvironmentConnections(CONNECTIONS, dir);
       try {
-         const readers = connectionDigestReaders(
-            assembled,
-            dir,
-            live.malloyConfig,
-         );
+         const readers = connectionDigestReaders(assembled, dir);
          const read = Object.fromEntries(
             await Promise.all(
                readers.map(async (r) => [r.name, await r.digest()] as const),
@@ -262,7 +258,6 @@ describe("a connection's digest read without opening it", () => {
          const [reader] = connectionDigestReaders(
             assembleEnvironmentConnections(sf, dir),
             dir,
-            live.malloyConfig,
          );
          expect(typeof (await reader.digest())).toBe("string");
          // The reader's one pool, and it keeps no standing session: a pool
@@ -288,11 +283,7 @@ describe("a connection's digest read without opening it", () => {
       ];
       const assembled = assembleEnvironmentConnections(duck, dir);
       try {
-         const readers = connectionDigestReaders(
-            assembled,
-            dir,
-            undefined as never,
-         );
+         const readers = connectionDigestReaders(assembled, dir);
          const digests = await Promise.all(readers.map((r) => r.digest()));
          expect(readers.map((r) => r.name).sort()).toEqual(
             duck.map((c) => c.name!).sort(),
