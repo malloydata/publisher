@@ -98,6 +98,43 @@ query: e_pq_extract is pq
 source: e_pq is credible.table('e_pq') extend { measure: n is count() }
 `,
    },
+   // Names holding `__`: a view, a query and a source.
+   over_view_dunder: {
+      reader: "e_vd",
+      text: `${H}source: v is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by__id is { group_by: id; aggregate: total }
+}
+
+#(extract) into="credible.e_vd" freshness.window="1h"
+query: e_vd_extract is v -> by__id
+
+source: e_vd is credible.table('e_vd') extend { measure: n is count() }
+`,
+   },
+   over_pq_dunder: {
+      reader: "e_pqd",
+      text: `${H}#@ persist
+query: p__q is pg.table('public.orders') -> { group_by: id; aggregate: total is amount.sum() }
+
+#(extract) into="credible.e_pqd" freshness.window="1h"
+query: e_pqd_extract is p__q
+
+source: e_pqd is credible.table('e_pqd') extend { measure: n is count() }
+`,
+   },
+   over_mat_dunder: {
+      reader: "e_md",
+      text: `${H}#(materialize)
+source: m__x is pg.table('public.orders') extend { measure: total is amount.sum() }
+
+#(extract) into="credible.e_md" freshness.window="1h"
+query: e_md_extract is m__x -> { group_by: id; aggregate: total }
+
+source: e_md is credible.table('e_md') extend { measure: n is count() }
+`,
+   },
    // Its stored upstream is refused: its name= names no schema.
    refused: {
       text: `${H}#(materialize) name="no_such_schema.gone"
@@ -315,7 +352,15 @@ describe.skipIf(!url)("an extract over a stored source", () => {
       for (const cleanup of cleanups) cleanup();
    });
 
-   const SHAPES = ["over_mat", "over_rollup", "over_view", "over_pq"];
+   const SHAPES = [
+      "over_mat",
+      "over_rollup",
+      "over_view",
+      "over_pq",
+      "over_view_dunder",
+      "over_pq_dunder",
+      "over_mat_dunder",
+   ];
    const firstRuns: Record<string, Run> = {};
 
    it("plans each extract after the stored table it reads, depending on it", async () => {
