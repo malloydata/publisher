@@ -568,6 +568,32 @@ describe("a NULL watermark after a refresh", () => {
       expect(ids(stored)).toEqual([1, 2, 4, 5]);
    });
 
+   // Range replace assumes an incremental source's rows do not change after
+   // their watermark: it reads and deletes only its range and the NULL rows,
+   // so a row whose watermark moves out of the range it was stored under
+   // keeps its old copy beside the new one. merge_key= is for such sources.
+   it.each([
+      ["becomes NULL", "NULL"],
+      ["moves to a later date the delta reads", "DATE '2024-07-15'"],
+   ])(
+      "range replace: a row whose watermark %s keeps its old copy",
+      async (_label, moved) => {
+         const { stored, live } = await refreshed([], async (t) => {
+            await duckdb.runSQL(
+               `UPDATE "${t}" SET "order_date" = ${moved}, "revenue" = 41 WHERE "order_id" = 4`,
+            );
+         });
+         expect(ids(live)).toEqual([1, 2, 3, 4]);
+         const fours = stored.filter(
+            (r) => (r as { order_id: number }).order_id === 4,
+         );
+         expect(
+            fours.map((r) => (r as { revenue: number }).revenue).sort(),
+         ).toEqual([40, 41]);
+         expect(stored).not.toEqual(live);
+      },
+   );
+
    it("merge: a key two NULL-watermark rows share fails every refresh", async () => {
       // Every delta reads the NULL-watermark rows, whatever its range, so a
       // merge_key= they repeat is repeated in every delta: the guard fails
