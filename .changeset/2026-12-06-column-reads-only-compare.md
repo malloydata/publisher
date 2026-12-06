@@ -4,6 +4,8 @@
 
 `#(column)` reads only `compare="exact"`, on every field, and fails the load on anything else
 
+This belongs to the release after the extracts release, alongside the index rule, not to the extracts release.
+
 **[breaking] A `#(column)` note on any field now fails the load when it sets a key other than `compare=` (`column-unknown-key`, `type=` included, which nothing reads yet), a `compare=` other than `"exact"` (`column-invalid`, which replaces `extract-compare-invalid`), or does not parse (`column-unparseable`).** That covers dimensions, measures, and query and view output fields, in every model file and notebook. A note that did not parse used to be read as no declaration, and an unknown key or a note off an extract's output was ignored. A valid `compare="exact"` on a field that is not an extract's output still loads and does nothing. A stray or misspelled `#(column)` on any field, such as `#(colum)`, `#(Column)` or `# (column)`, fails the load with `materialization-near-miss`; the renderer's `# column { … }` tag is a different route and is untouched.
 
 **[breaking] `#(extract)`, `#(materialize)`, `#(rollup)` or `#(column)` with its payload glued on (`#(extract)into="credible.orders"`) now fails the load with `materialization-near-miss`, whose fix is a space after the route.** Malloy routes such a note nowhere, so it declared nothing: a glued `#(extract)` left its query served live, with no finding or warning.
