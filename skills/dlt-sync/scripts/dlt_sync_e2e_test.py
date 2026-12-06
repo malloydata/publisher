@@ -292,32 +292,6 @@ class DltBehaviorTests(unittest.TestCase):
         dlt_sync.rewrite_file = replacement(real)
         self.addCleanup(setattr, dlt_sync, "rewrite_file", real)
 
-    def test_staged_files_come_back_in_the_order_dlt_wrote_them_when_a_later_one_finishes_first(self):
-        import threading
-
-        first_started, second_done, calls = threading.Event(), threading.Event(), []
-
-        def hold_first(real):
-            def rewrite(path, json_columns, target):
-                calls.append(target)
-                mine = len(calls)
-                if mine == 1:
-                    first_started.set()
-                    second_done.wait(10)
-                else:
-                    first_started.wait(10)
-                try:
-                    return real(path, json_columns, target)
-                finally:
-                    if mine == 2:
-                        second_done.set()
-
-            return rewrite
-
-        self.patch_rewrite(hold_first)
-        files, _ = dlt_sync.extract_stream(self.rotating(), "rot", self.work / "rot", self.work)
-        self.assertEqual([f.path.name for f in files], ["rot.1.parquet", "rot.2.parquet"])
-
     def refuse_second_file(self):
         calls = []
 
@@ -345,6 +319,28 @@ class DltBehaviorTests(unittest.TestCase):
         with self.assertRaises(dlt_sync.Refusal):
             dlt_sync.extract_stream(self.rotating(), "rot", self.work / "quiet", self.work)
         self.assertEqual(list((self.work / "quiet").glob("*.parquet")), [])
+
+    def test_a_failed_job_that_does_not_raise_says_why_it_failed(self):
+        os.environ["LOAD__RAISE_ON_FAILED_JOBS"] = "false"
+        from dlt.common.destination.exceptions import DestinationTerminalException
+
+        def fail_second(real):
+            calls = []
+
+            def rewrite(path, json_columns, target):
+                calls.append(target)
+                if len(calls) == 2:
+                    raise DestinationTerminalException("OSError: no space left on device " + "x" * 400)
+                return real(path, json_columns, target)
+
+            return rewrite
+
+        self.patch_rewrite(fail_second)
+        with self.assertRaises(dlt_sync.Refusal) as refused:
+            dlt_sync.extract_stream(self.rotating(), "rot", self.work / "why", self.work)
+        message = str(refused.exception)
+        self.assertIn("no space left on device", message)
+        self.assertLess(len(message), 450)
 
     def test_arrow_column_names_that_snake_case_changes_are_reported(self):
         import pyarrow as pa
@@ -421,6 +417,24 @@ class DltBehaviorTests(unittest.TestCase):
             code, err = self.run_main("run", f"{EXAMPLE}:shop", "--start", "1767225600", "--end", "2026-02-01T00:00:00Z", "--admin", admin.base)
             self.assertEqual((code, err.count("different forms")), (1, 1), err)
 
+    def test_two_resources_with_one_table_name_are_refused_naming_both(self):
+        source = self.work / "twins.py"
+        source.write_text(
+            "import dlt\n"
+            "@dlt.source(name='twins')\n"
+            "def twins():\n"
+            "    @dlt.resource(name='orders_a', table_name='orders', write_disposition='replace')\n"
+            "    def a():\n"
+            "        yield {'id': 1}\n"
+            "    @dlt.resource(name='orders_b', table_name='orders', write_disposition='replace')\n"
+            "    def b():\n"
+            "        yield {'id': 2}\n"
+            "    return a, b\n"
+        )
+        code, err = self.run_main("check", f"{source}:twins")
+        self.assertEqual(code, 1)
+        self.assertIn("'orders_a' and 'orders_b' are both the stream orders", err)
+
     def test_a_publisher_refusal_before_anything_is_staged_does_not_say_files_were_kept(self):
         broken = (409, {"code": 409, "message": "boom", "reason": "BOOM"})
         with tempfile.TemporaryDirectory() as lake, FakeAdmin([(200, {"dataPath": lake}), (200, {}), broken, broken]) as admin:
@@ -464,7 +478,7 @@ class EndToEndTests(unittest.TestCase):
     def cli(cls, *args, **env):
         done = subprocess.run(
             [sys.executable, str(SCRIPTS / "dlt_sync.py"), *args, *(["--admin", ADMIN] if args[0] in ("run", "reset") else [])],
-            env={**os.environ, **env},
+            env={**os.environ, **env},  # the real HOME: a temp one left the shared dlt_sync catalog's recorded dataPath at a deleted directory
             capture_output=True,
             text=True,
             cwd=str(cls.tmp),
@@ -514,7 +528,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual({c["name"]: c["type"] for c in orders["columns"]}["lines"], "JSON")
         self.assertEqual(sorted(c["name"] for c in orders["columns"]), ["customer", "id", "lines", "status", "total", "updated_at"])
         self.assertEqual(self.table("shop", "products")["rowCount"], 5)
-        staging = Path(self.catalog()["dataPath"]) / "staging" / "shop"
+        staging = dlt_sync.staging_dir(self.catalog()["dataPath"], "shop")
         self.assertEqual(list(staging.iterdir()), [], "staged files are deleted after a 2xx")
 
     def test_03_run_again_starts_an_hour_before_cursor_max_and_changes_nothing(self):
@@ -593,7 +607,7 @@ class EndToEndTests(unittest.TestCase):
         err = self.refused("run", str(self.tmp / "keyless.py") + ":keyless", COUNT="10")
         self.assertIn("ROW_DROP_GUARD: the table would shrink from 120 to 10 rows", err)
         self.assertIn("staged files kept in", err)
-        staging = Path(self.catalog()["dataPath"]) / "staging" / "keyless"
+        staging = dlt_sync.staging_dir(self.catalog()["dataPath"], "keyless")
         self.assertTrue(any(staging.rglob("*.parquet")))
         self.ok("reset", "keyless")
         self.assertFalse(staging.exists(), "reset clears the sync's kept files")

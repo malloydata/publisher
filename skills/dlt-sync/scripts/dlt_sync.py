@@ -79,6 +79,7 @@ INTEGER_TYPES = frozenset(
 
 DEFAULT_ADMIN = "http://127.0.0.1:4050/api/v0"
 DEFAULT_CATALOG = "dlt_sync"
+STAGING_DIR = "dlt-sync-staging"  # a hyphen, so no schema (which DuckLake keeps at <dataPath>/<schema>/) can have this name
 REWRITE_BATCH_ROWS = 65_536
 RENAME_SAMPLE_ROWS = 1000
 READ_TIMEOUT = 60
@@ -399,12 +400,12 @@ def fix_for(error: ApiError) -> str | None:
         column, table_type, load_type = detail.get("column"), detail.get("tableType"), detail.get("loadType")
         violation = detail.get("violation")
         if violation == "type_change":
-            was = (
-                f"is {table_type} in the table and {load_type} in this run"
-                if table_type
-                else f"is {load_type} in this run, a type the table's column does not have"
+            if not table_type:  # the server sends no table type when two objects of one load disagree
+                return f"`{column}` has two types across this run's rows: make it one type in an add_map"
+            return (
+                f"`{column}` is {table_type} in the table and {load_type} in this run: "
+                "cast it back in an add_map, or `reset` the sync to rebuild its tables with the new type"
             )
-            return f"`{column}` {was}: cast it back in an add_map, or `reset` the sync to rebuild its tables with the new type"
         if violation in ("null_key", "missing_key"):
             return "a primary_key column is missing or NULL in the rows: fix the source or the primary_key"
         if violation in ("missing_cursor", "cursor_type"):
@@ -427,7 +428,7 @@ def fix_for(error: ApiError) -> str | None:
     if error.reason == "LOAD_BUSY":
         return "another load is running: wait for it, then run again"
     if error.reason == "LOAD_FILES_LOST":
-        return "the table's files are missing from storage: `reset` the sync and run again"
+        return "the table's files are missing from storage: drop that table (`DELETE /catalogs/<c>/schemas/<s>/tables/<t>` on the admin API) or `reset` the sync, then run again"
     if error.reason == "LOAD_CONFLICT":
         return "another request changed the table while this load ran, and nothing was written: run again"
     if error.reason == "SCHEMA_IS_DESTINATION":
@@ -446,6 +447,12 @@ def local_data_path(recorded: str) -> str:
             "dlt-sync stages files on this machine: use a catalog whose data path is local",
         )
     return recorded.rstrip("/") or "/"
+
+
+def staging_dir(data_path: str, sync: str, run: str | None = None) -> Path:
+    """Where a sync's staged files live, for `run` and `reset` alike."""
+    root = Path(data_path) / STAGING_DIR / sync
+    return root / run if run else root
 
 
 # ---------------------------------------------------------------------------- Publisher's admin API
@@ -651,7 +658,6 @@ class Staged:
     path: Path
     rows: int
     columns: dict[str, str]
-    seq: int = 0  # the order dlt wrote the file in
 
 
 @dataclass
@@ -663,14 +669,10 @@ class Sink:
     _count: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
-    def next_path(self) -> tuple[int, Path]:
+    def next_path(self) -> Path:
         with self._lock:  # dlt runs two load workers
             self._count += 1
-            return self._count, self.out_dir / f"{self.stream}.{self._count}.parquet"
-
-    def in_write_order(self) -> list[Staged]:
-        """The files as dlt wrote them: the workers finish in any order, and a load's later object wins a repeated key."""
-        return sorted(self.files, key=lambda staged: staged.seq)
+            return self.out_dir / f"{self.stream}.{self._count}.parquet"
 
 
 def describe_type(arrow_type: Any) -> str:
@@ -705,12 +707,10 @@ def make_destination(sink: Sink) -> Any:
 
     @dlt.destination(name="dlt_sync", **DESTINATION)
     def stage(path: str, table: Any) -> None:
-        seq, target = sink.next_path()
+        target = sink.next_path()
         try:
             json_columns = {name for name, column in table["columns"].items() if column.get("data_type") == "json"}
-            staged = rewrite_file(path, json_columns, target)
-            staged.seq = seq
-            sink.files.append(staged)
+            sink.files.append(rewrite_file(path, json_columns, target))
         except Exception as error:  # noqa: BLE001 - dlt retries any other exception five times
             target.unlink(missing_ok=True)
             if isinstance(error, Refusal):
@@ -812,6 +812,16 @@ def json_hinted(item: Any) -> Any:
     return dlt.mark.with_hints(type(item).from_arrays(columns, names=item.schema.names), hints)
 
 
+def failed_job_reason(info: Any, limit: int = 300) -> str:
+    """The last line of the first failed job's message, where dlt keeps the cause after its traceback."""
+    for package in info.load_packages:
+        for job in package.jobs["failed_jobs"]:
+            lines = [line.strip() for line in (job.failed_message or "").splitlines() if line.strip()]
+            if lines:
+                return lines[-1] if len(lines[-1]) <= limit else lines[-1][: limit - 3] + "..."
+    return ""
+
+
 def extract_stream(resource: Any, stream: str, out_dir: Path, workdir: Path) -> tuple[list[Staged], set[str]]:
     """Run the resource's items through a bare append resource and the destination; the staged files and the field names seen."""
     import dlt
@@ -857,8 +867,12 @@ def extract_stream(resource: Any, stream: str, out_dir: Path, workdir: Path) -> 
         raise explain_failure(chain) from None
     if sink.refusal or info.has_failed_jobs:  # a run that did not raise can still have lost a file
         discard()
-        raise sink.refusal or Refusal(f"dlt could not stage every file of {stream}, so the rows are partial", "run again; if it repeats, check the source's rows")
-    return sink.in_write_order(), seen
+        reason = failed_job_reason(info)
+        raise sink.refusal or Refusal(
+            f"dlt could not stage every file of {stream}, so the rows are partial" + (f": {reason}" if reason else ""),
+            "run again; if it repeats, check the source's rows",
+        )
+    return sink.files, seen
 
 
 def sample_rows(path: Path, count: int = 3) -> list[dict[str, Any]]:
@@ -896,16 +910,19 @@ def select_streams(source: Any, wanted: str | None, normalize: Callable[[str], s
         if unknown:
             raise Refusal(f"no stream named {', '.join(unknown)}", f"the source has: {', '.join(sorted(present))}")
         available = [resource for name in names for resource in available if normalize(resource.name) == name]
-    originals: dict[str, str] = {}
-    for resource in available:
-        stream = normalize(resource.name)
-        if stream in originals:
-            raise Refusal(
-                f"resources {originals[stream]!r} and {resource.name!r} are both the stream {stream}",
-                "rename one in the source: two streams cannot share a table",
-            )
-        originals[stream] = resource.name
     return available
+
+
+def check_unique_streams(planned: Sequence[tuple[Any, Spec, Any]]) -> None:
+    """Two resources on one stream would share a table, staged files and load key, and Publisher would replay the first load for the second."""
+    originals: dict[str, str] = {}
+    for resource, spec, _ in planned:
+        if spec.stream in originals:
+            raise Refusal(
+                f"resources {originals[spec.stream]!r} and {resource.name!r} are both the stream {spec.stream}",
+                "give one a different name or table_name in the source: two streams cannot share a table",
+            )
+        originals[spec.stream] = resource.name
 
 
 def report_load(status: int, load: Mapping[str, Any], said: set[str]) -> None:
@@ -943,6 +960,15 @@ def run_guarded(stream: str, step: Callable[[], None]) -> bool:
     else:
         return False
     return True
+
+
+def remove_staged(files: Iterable[Staged]) -> None:
+    """Delete the staged files of a committed load; one that will not go is a warning, since the load is done."""
+    for staged in files:
+        try:
+            staged.path.unlink(missing_ok=True)
+        except OSError as error:
+            warn(f"the load committed, but {staged.path} could not be removed: {error}")
 
 
 def sync_stream(
@@ -1007,8 +1033,7 @@ def sync_stream(
 
     status, load = admin.load(f"{table_path(args.catalog, sync, spec.stream)}/loads", body, idempotency_key(run, spec))
     report_load(status, load, said)
-    for staged in files:
-        staged.path.unlink(missing_ok=True)
+    remove_staged(files)
 
 
 def sync_command(args: argparse.Namespace, serve: bool) -> int:
@@ -1036,13 +1061,14 @@ def sync_command(args: argparse.Namespace, serve: bool) -> int:
                 refusals += 1
         if refusals:
             return 1
+        check_unique_streams(planned)
 
         admin: Admin | None = Admin(args.admin) if serve else None
         run = uuid.uuid4().hex
         if admin:
             data_path = ensure_catalog(admin, args.catalog)
             admin.call("PUT", f"/catalogs/{_segment(args.catalog)}/schemas/{_segment(sync)}")
-            stage_root = Path(data_path) / "staging" / sync / run
+            stage_root = staging_dir(data_path, sync, run)
         else:
             stage_root = workdir / "staged"
         print(f"sync {sync}, run {run}" + (f", catalog {args.catalog}" if admin else ""))
@@ -1066,10 +1092,17 @@ def sync_command(args: argparse.Namespace, serve: bool) -> int:
 def reset_command(args: argparse.Namespace) -> int:
     check_sync_name(args.sync, args.catalog)
     admin = Admin(args.admin)
-    admin.call("DELETE", f"/catalogs/{_segment(args.catalog)}/schemas/{_segment(args.sync)}")
+    catalog = f"/catalogs/{_segment(args.catalog)}"
+    recorded = admin.get(catalog)["dataPath"]  # read first, so a lost reply here cannot fail a drop that succeeded
+    admin.call("DELETE", f"{catalog}/schemas/{_segment(args.sync)}")
     with contextlib.suppress(Refusal):  # a catalog on remote storage has no staging directory here
-        staging = Path(local_data_path(admin.get(f"/catalogs/{_segment(args.catalog)}")["dataPath"])) / "staging" / args.sync
-        shutil.rmtree(staging, ignore_errors=True)
+        staging = staging_dir(local_data_path(recorded), args.sync)
+        try:
+            shutil.rmtree(staging)
+        except FileNotFoundError:
+            pass  # nothing was kept
+        except OSError as error:
+            warn(f"could not remove the staged files in {staging}: {error}")
     print(f"dropped sync {args.sync}: its tables are gone; the next run starts from scratch")
     return 0
 

@@ -55,8 +55,9 @@ Write ordinary dlt. `example_source.py` is a credential-free template with a mer
 - The tool sets the incremental's window on every run. Read `start_value` and `end_value` in the resource and pass them to your API. dlt drops rows outside the window, `[start_value, end_value)`.
 - The cursor's values must be datetimes or ints. dlt refuses a text cursor, so turn it into a datetime in an `add_map`. Use `add_map` as well to lift a nested cursor into a top-level field.
 - An int cursor is unix seconds. A first run with an int cursor needs `initial_value=0` on the incremental, or `--start` as digits. `initial_value=0` only picks the cursor's type: the window still starts at 2000-01-01.
+- Give each key one row per run. A key repeated within a run keeps one of its rows, not necessarily the last.
 - Give each field one type. A field that is a bigint in one row and `"ten"` in another is refused. Column type hints are ignored, as in Credible: the type comes from the values.
-- Nested values land as a JSON column. An Arrow struct, list or map column becomes one JSON column too, as Credible's runner makes it, and a dictionary-encoded column is stored as its plain values.
+- Nested values land as a JSON column. An Arrow struct, list or map column becomes one JSON column too, as Credible's url source makes them, and a dictionary-encoded column is stored as its plain values.
 - Settings and secrets come from dlt: `.dlt/config.toml` and `.dlt/secrets.toml` next to the source file, or environment variables. Git-ignore `secrets.toml`.
 - Not supported: `merge_key`, the `scd2` and `insert-only` strategies, a dynamic table name, and a dlt transformer. A source with a transformer runs with `--streams` naming the other streams.
 

@@ -5,6 +5,7 @@ import http.server
 import io
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -449,11 +450,12 @@ class FixTests(unittest.TestCase):
     def test_a_type_change_against_a_null_table_type_does_not_say_none(self):
         fix = fix_for(self.error("LOAD_COLUMN_MISMATCH", {"column": "doc", "tableType": None, "loadType": "JSON", "violation": "type_change"}))
         self.assertNotIn("None", fix)
-        self.assertIn("`doc`", fix)
+        self.assertEqual(fix, "`doc` has two types across this run's rows: make it one type in an add_map")
+        self.assertNotIn("reset", fix)
 
     def test_the_lost_files_conflict_destination_and_key_refusals_say_what_to_do(self):
         expected = {
-            "LOAD_FILES_LOST": "reset",
+            "LOAD_FILES_LOST": "drop that table (`DELETE /catalogs/<c>/schemas/<s>/tables/<t>` on the admin API) or `reset` the sync",
             "LOAD_CONFLICT": "run again",
             "SCHEMA_IS_DESTINATION": "another sync name",
             "IDEMPOTENCY_KEY_REUSED": "new run gets new keys",
@@ -468,13 +470,26 @@ class FixTests(unittest.TestCase):
 
 
 class SinkTests(unittest.TestCase):
-    def test_files_come_back_in_the_order_dlt_wrote_them_not_the_order_they_finished(self):
+    def test_every_file_gets_its_own_path_even_from_two_workers(self):
         sink = dlt_sync.Sink(Path("/lake"), "t")
-        first, second = sink.next_path(), sink.next_path()
-        self.assertEqual((first[0], first[1].name, second[1].name), (1, "t.1.parquet", "t.2.parquet"))
-        sink.files.append(dlt_sync.Staged(second[1], 1, {}, second[0]))
-        sink.files.append(dlt_sync.Staged(first[1], 1, {}, first[0]))
-        self.assertEqual([staged.path.name for staged in sink.in_write_order()], ["t.1.parquet", "t.2.parquet"])
+        paths = []
+        workers = [threading.Thread(target=lambda: paths.extend(sink.next_path() for _ in range(50))) for _ in range(2)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join()
+        self.assertEqual(len(set(paths)), 100)
+        self.assertEqual(sink.next_path(), Path("/lake/t.101.parquet"))
+
+
+class StagingTests(unittest.TestCase):
+    def test_staging_is_under_a_directory_no_schema_can_be_named(self):
+        self.assertEqual(dlt_sync.staging_dir("/lake", "shop"), Path("/lake/dlt-sync-staging/shop"))
+        self.assertEqual(dlt_sync.staging_dir("/lake", "shop", "r1"), Path("/lake/dlt-sync-staging/shop/r1"))
+        self.assertIsNone(re.fullmatch(r"[a-z_][a-z0-9_]*", dlt_sync.STAGING_DIR))  # the pattern Publisher's schema names must match
+
+    def test_a_sync_named_staging_stages_under_the_root_not_in_its_own_tables_files(self):
+        self.assertEqual(dlt_sync.staging_dir("/lake", "staging"), Path("/lake/dlt-sync-staging/staging"))
 
 
 class SettingsTests(unittest.TestCase):
@@ -499,18 +514,33 @@ class SelectStreamsTests(unittest.TestCase):
     def test_a_repeated_streams_entry_runs_once(self):
         self.assertEqual(self.names(self.source("orders", "products"), "orders,Orders,orders"), ["orders"])
 
-    def test_two_resources_with_one_normalized_name_are_refused_naming_both(self):
-        with self.assertRaises(Refusal) as refused:
-            self.names(self.source("Order Items", "order_items"), None)
-        self.assertIn("'Order Items'", str(refused.exception))
-        self.assertIn("'order_items'", str(refused.exception))
-        with self.assertRaises(Refusal):
-            self.names(self.source("Order Items", "order_items"), "order_items")
+    def test_resources_that_snake_case_to_one_name_are_both_kept_for_the_stream_check(self):
+        self.assertEqual(self.names(self.source("Order Items", "order_items"), "order_items"), ["Order Items", "order_items"])
 
     def test_an_unknown_stream_is_refused_naming_the_ones_the_source_has(self):
         with self.assertRaises(Refusal) as refused:
             self.names(self.source("orders"), "nope")
         self.assertIn("orders", refused.exception.fix)
+
+
+class UniqueStreamsTests(unittest.TestCase):
+    @staticmethod
+    def planned(*pairs):
+        return [(types.SimpleNamespace(name=name), spec_from_hints(table(name=stream), snake, True), None) for name, stream in pairs]
+
+    def test_two_resources_with_one_table_name_are_refused_naming_both(self):
+        with self.assertRaises(Refusal) as refused:
+            dlt_sync.check_unique_streams(self.planned(("orders_a", "orders"), ("orders_b", "orders")))
+        self.assertIn("'orders_a'", str(refused.exception))
+        self.assertIn("'orders_b'", str(refused.exception))
+        self.assertIn("orders", str(refused.exception))
+
+    def test_resources_that_normalize_to_one_name_are_refused_the_same_way(self):
+        with self.assertRaises(Refusal):
+            dlt_sync.check_unique_streams(self.planned(("Order Items", "Order Items"), ("order_items", "order_items")))
+
+    def test_distinct_streams_pass(self):
+        dlt_sync.check_unique_streams(self.planned(("a", "orders"), ("b", "products")))
 
 
 class ReportLoadTests(unittest.TestCase):
@@ -604,33 +634,82 @@ class SyncStreamTests(unittest.TestCase):
 
 
 class ResetTests(unittest.TestCase):
-    def test_reset_drops_the_sync_and_its_staging_directory_only(self):
+    def reset(self, replies, lake=None):
+        fake = FakeAdmin(replies)
+        out, err = io.StringIO(), io.StringIO()
+        with fake as admin, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = dlt_sync.main(["reset", "shop", "--admin", admin.base])
+        return code, out.getvalue(), err.getvalue(), fake.requests
+
+    def test_reset_reads_the_data_path_then_drops_the_sync_and_removes_its_staging_only(self):
         with tempfile.TemporaryDirectory() as lake:
-            mine, other = Path(lake, "staging", "shop", "run1"), Path(lake, "staging", "keep")
-            mine.mkdir(parents=True)
-            other.mkdir(parents=True)
+            mine, other = Path(lake, "dlt-sync-staging", "shop", "run1"), Path(lake, "dlt-sync-staging", "keep")
+            table_files = [Path(lake, "staging", "shop"), Path(lake, "shop", "orders"), Path(lake, "staging")]
+            for directory in (mine, other, *table_files):
+                directory.mkdir(parents=True, exist_ok=True)
             Path(mine, "orders.1.parquet").write_text("x")
-            fake = FakeAdmin([(200, {}), (200, {"dataPath": lake + "/"})])
-            out = io.StringIO()
-            with fake as admin, contextlib.redirect_stdout(out):
-                code = dlt_sync.main(["reset", "shop", "--admin", admin.base])
+            code, out, _, requests = self.reset([(200, {"dataPath": lake + "/"}), (200, {})])
             self.assertEqual(code, 0)
-            self.assertEqual([r[0] for r in fake.requests], ["DELETE", "GET"])
-            self.assertFalse(Path(lake, "staging", "shop").exists())
+            self.assertEqual([r[0] for r in requests], ["GET", "DELETE"])
+            self.assertFalse(Path(lake, "dlt-sync-staging", "shop").exists())
             self.assertTrue(other.exists())
-            self.assertEqual(out.getvalue().strip(), "dropped sync shop: its tables are gone; the next run starts from scratch")
+            self.assertTrue(all(directory.exists() for directory in table_files), "a table named staging.shop keeps its files")
+            self.assertEqual(out.strip(), "dropped sync shop: its tables are gone; the next run starts from scratch")
+
+    def test_a_refused_drop_removes_nothing(self):
+        with tempfile.TemporaryDirectory() as lake:
+            mine = Path(lake, "dlt-sync-staging", "shop")
+            mine.mkdir(parents=True)
+            code, out, err, _ = self.reset([(200, {"dataPath": lake}), (409, {"code": 409, "message": "m", "reason": "LOAD_BUSY"})])
+            self.assertEqual(code, 1)
+            self.assertTrue(mine.exists())
+            self.assertNotIn("dropped sync", out)
+
+    def test_a_sync_with_no_staging_directory_resets_quietly(self):
+        with tempfile.TemporaryDirectory() as lake:
+            code, out, err, _ = self.reset([(200, {"dataPath": lake}), (200, {})])
+            self.assertEqual((code, err), (0, ""))
+
+    def test_a_staging_directory_that_cannot_be_removed_warns_and_the_drop_still_succeeds(self):
+        with tempfile.TemporaryDirectory() as lake:
+            with unittest.mock.patch.object(dlt_sync.shutil, "rmtree", side_effect=PermissionError("denied")):
+                code, out, err, _ = self.reset([(200, {"dataPath": lake}), (200, {})])
+            self.assertEqual(code, 0)
+            self.assertIn("dropped sync shop", out)
+            self.assertIn(str(Path(lake, "dlt-sync-staging", "shop")), err)
+            self.assertIn("denied", err)
 
     def test_reset_on_a_remote_catalog_just_drops_the_sync(self):
-        with FakeAdmin([(200, {}), (200, {"dataPath": "s3://b/p"})]) as admin, contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(dlt_sync.main(["reset", "shop", "--admin", admin.base]), 0)
+        code, out, _, requests = self.reset([(200, {"dataPath": "s3://b/p"}), (200, {})])
+        self.assertEqual((code, [r[0] for r in requests]), (0, ["GET", "DELETE"]))
+
+
+class RemoveStagedTests(unittest.TestCase):
+    def test_a_file_that_will_not_unlink_is_a_warning_naming_it_and_the_rest_still_go(self):
+        with tempfile.TemporaryDirectory() as lake:
+            stuck, gone = Path(lake, "t.1.parquet"), Path(lake, "t.2.parquet")
+            gone.write_text("x")
+            err = io.StringIO()
+            real = Path.unlink
+
+            def unlink(path, missing_ok=False):
+                if path == stuck:
+                    raise PermissionError("denied")
+                return real(path, missing_ok=missing_ok)
+
+            staged = [dlt_sync.Staged(stuck, 1, {}), dlt_sync.Staged(gone, 1, {})]
+            with unittest.mock.patch.object(Path, "unlink", unlink), contextlib.redirect_stderr(err):
+                dlt_sync.remove_staged(staged)
+            self.assertIn(str(stuck), err.getvalue())
+            self.assertFalse(gone.exists())
 
 
 class MainTests(unittest.TestCase):
     def test_stdout_is_line_buffered_so_errors_do_not_print_before_their_headers(self):
-        stdout = unittest.mock.Mock()
-        with unittest.mock.patch.object(sys, "stdout", stdout), contextlib.redirect_stderr(io.StringIO()) as err:
+        stdout = io.TextIOWrapper(io.BytesIO())
+        with unittest.mock.patch.object(stdout, "reconfigure", wraps=stdout.reconfigure) as reconfigure, unittest.mock.patch.object(sys, "stdout", stdout), contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(dlt_sync.main(["check", "x.py:y", "--start", ""]), 1)
-        stdout.reconfigure.assert_called_once_with(line_buffering=True)
+        reconfigure.assert_called_once_with(line_buffering=True)
         self.assertIn("is not a bound", err.getvalue())
 
 
