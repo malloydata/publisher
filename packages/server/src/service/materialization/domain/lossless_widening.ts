@@ -7,6 +7,11 @@
  * against its table's by it (run/storage_table_load.ts), and an incremental
  * refresh judges a delta's column types against its stored table's
  * ({@link widenedColumns}). No I/O.
+ *
+ * The two callers read type spellings differently, and judge an
+ * unconstrained `numeric` differently, as each did before they shared this
+ * rule: a keyed load reads every spelling below, and a delta only the number
+ * spellings Postgres and DuckDB report ({@link deltaNumberType}).
  */
 
 /** A stored type, parsed as far as {@link losslessWidening} compares one. */
@@ -54,7 +59,7 @@ function parsedType(type: string): ParsedType {
    const width = INTEGER_WIDTHS[t];
    if (width) return { kind: "int", ...width };
    const decimal =
-      /^(decimal|numeric|number|dec)\s*(?:\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\))?$/.exec(
+      /^(decimal|numeric|number|dec)\s*(?:\((\d+)\s*(?:,\s*(\d+))?\))?$/.exec(
          t,
       );
    if (decimal) {
@@ -99,11 +104,78 @@ function parsedType(type: string): ParsedType {
 }
 
 /**
- * The integer digits a decimal holds in full: unbounded for an unconstrained
- * one, whose precision and scale are both unbounded.
+ * The number spellings an incremental delta's check judges: the integer,
+ * binary float and decimal types of Postgres and DuckDB, as Postgres's
+ * `information_schema` and `regtype` and DuckDB's `duckdb_columns()` and
+ * `DESCRIBE` spell them. Any other spelling is not judged.
  */
-function integerDigitsOf(d: { precision: number; scale: number }): number {
-   return d.precision === Infinity ? Infinity : d.precision - d.scale;
+const DELTA_INTEGERS = new Set([
+   "tinyint",
+   "int1",
+   "smallint",
+   "int2",
+   "integer",
+   "int",
+   "int4",
+   "bigint",
+   "int8",
+   "hugeint",
+   "int128",
+   "utinyint",
+   "usmallint",
+   "uinteger",
+   "ubigint",
+   "uhugeint",
+]);
+const DELTA_FLOATS: Record<string, 1 | 2> = {
+   real: 1,
+   float: 1,
+   float4: 1,
+   double: 2,
+   "double precision": 2,
+   float8: 2,
+};
+
+/** `type` as a delta's check reads it, or `other` when it is not judged. */
+function deltaNumberType(type: string): ParsedType {
+   const t = type.trim().toLowerCase();
+   if (DELTA_INTEGERS.has(t)) return { kind: "int", ...INTEGER_WIDTHS[t] };
+   const float = DELTA_FLOATS[t];
+   if (float) return { kind: "float", rank: float };
+   if (t === "numeric" || t === "decimal") {
+      return { kind: "decimal", precision: Infinity, scale: Infinity };
+   }
+   const m = /^(?:numeric|decimal)\s*\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\)$/.exec(t);
+   if (m) {
+      return {
+         kind: "decimal",
+         precision: Number(m[1]),
+         scale: Number(m[2] ?? 0),
+      };
+   }
+   return { kind: "other", spelling: t };
+}
+
+/** How an unconstrained decimal's integer digits are counted. */
+type Unconstrained = "unbounded" | "subtracted";
+
+/**
+ * The integer digits a decimal holds in full. An unconstrained one's
+ * precision and scale are both unbounded: a delta's check counts its digits
+ * as unbounded, and a keyed load subtracts them (`Infinity - Infinity`,
+ * NaN), so no move into or out of one is lossless there.
+ *
+ * TODO(PR1): count them as unbounded on both paths (an unconstrained
+ * `numeric` holds every integer and decimal); the keyed load then accepts
+ * INTEGER -> numeric and numeric -> numeric.
+ */
+function integerDigitsOf(
+   d: { precision: number; scale: number },
+   unconstrained: Unconstrained,
+): number {
+   return unconstrained === "unbounded" && d.precision === Infinity
+      ? Infinity
+      : d.precision - d.scale;
 }
 
 /**
@@ -117,8 +189,15 @@ function integerDigitsOf(d: { precision: number; scale: number }): number {
  * value, so it is never read as is.
  */
 export function losslessWidening(built: string, now: string): boolean {
-   const from = parsedType(built);
-   const to = parsedType(now);
+   return widens(parsedType(built), parsedType(now), "subtracted");
+}
+
+/** {@link losslessWidening} over parsed types. */
+function widens(
+   from: ParsedType,
+   to: ParsedType,
+   unconstrained: Unconstrained,
+): boolean {
    if (from.kind === "int") {
       if (to.kind === "int") {
          return from.unsigned
@@ -127,7 +206,7 @@ export function losslessWidening(built: string, now: string): boolean {
       }
       if (to.kind === "decimal") {
          return (
-            integerDigitsOf(to) >=
+            integerDigitsOf(to, unconstrained) >=
             INTEGER_DIGITS[from.unsigned ? "unsigned" : "signed"][from.rank]
          );
       }
@@ -139,7 +218,8 @@ export function losslessWidening(built: string, now: string): boolean {
       return (
          to.kind === "decimal" &&
          to.scale >= from.scale &&
-         integerDigitsOf(to) >= integerDigitsOf(from)
+         integerDigitsOf(to, unconstrained) >=
+            integerDigitsOf(from, unconstrained)
       );
    }
    if (from.kind === "float") {
@@ -168,9 +248,10 @@ export function losslessWidening(built: string, now: string): boolean {
  * column makes the planner rebuild the table in full instead
  * (`shape_mismatch`).
  *
- * Only numbers are judged: a pair either side of which is not an integer,
- * float or decimal (two strings, a timestamp, an unknown type) is left to the
- * delta, as are columns either side lacks.
+ * Only numbers are judged ({@link deltaNumberType}): a pair either side of
+ * which is not one (two strings, a timestamp, an unknown spelling) is left
+ * to the delta, as are columns either side lacks and two spellings of one
+ * type.
  */
 export function widenedColumns(
    stored: ReadonlyMap<string, string>,
@@ -180,15 +261,22 @@ export function widenedColumns(
    for (const [column, deltaType] of delta) {
       const storedType = stored.get(column);
       if (storedType === undefined) continue;
-      if (!isNumber(storedType) || !isNumber(deltaType)) continue;
-      if (losslessWidening(deltaType, storedType)) continue;
+      if (sameSpelling(storedType, deltaType)) continue;
+      const s = deltaNumberType(storedType);
+      const d = deltaNumberType(deltaType);
+      if (!isNumber(s) || !isNumber(d) || widens(d, s, "unbounded")) continue;
       widened.push(`"${column}" (${storedType} → ${deltaType})`);
    }
    return widened;
 }
 
-/** Whether `type` is an integer, float or decimal type this rule reads. */
-function isNumber(type: string): boolean {
-   const { kind } = parsedType(type);
+/** Whether two spellings name one type, case and whitespace aside. */
+function sameSpelling(a: string, b: string): boolean {
+   const norm = (t: string) => t.trim().toLowerCase().replace(/\s+/g, "");
+   return norm(a) === norm(b);
+}
+
+/** Whether `type` is an integer, float or decimal type. */
+function isNumber({ kind }: ParsedType): boolean {
    return kind === "int" || kind === "float" || kind === "decimal";
 }

@@ -54,6 +54,16 @@ describe("whether a stored column holds a delta's type", () => {
       ["character varying", "text"],
       ["TIMESTAMP", "TIMESTAMP WITH TIME ZONE"],
       ["USER-DEFINED", "integer"],
+      // Spellings Postgres and DuckDB do not report are not judged.
+      ["INT64", "FLOAT64"],
+      ["number(38,0)", "bigint"],
+      ["integer", "long"],
+      ["DOUBLE  PRECISION", "bigint"],
+      // An unconstrained numeric holds every integer and decimal.
+      ["numeric", "DECIMAL(38,10)"],
+      ["numeric", "HUGEINT"],
+      // A decimal with spaces in its parentheses is read.
+      ["DECIMAL( 12, 2 )", "DECIMAL(10,2)"],
    ])("deltas into a %s column the delta brings %s", (stored, delta) => {
       expect(widened(stored, delta)).toBe(false);
    });
