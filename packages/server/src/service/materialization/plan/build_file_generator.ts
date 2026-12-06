@@ -569,7 +569,6 @@ function emitKeyTypeProbe(plan: MaterializePlan): string[] {
       `    k${i}_joined is ${quotedPath(k.joined)}`,
       `    k${i}_joining is ${quotedPath(k.joining)}`,
    ]);
-   // malloy-text: every name goes through identifier or quotedPath
    return [
       `query: ${identifier(probe.queryName)} is ${identifier(importAlias(plan))} -> {\n  select:\n${select.join("\n")}\n}`,
    ];
