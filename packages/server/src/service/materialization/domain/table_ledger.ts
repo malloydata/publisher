@@ -15,7 +15,8 @@
  * - {@link dropVerdict}: a table a run being given back named. Kept while a
  *   committed run names it, there or (by its table segment) anywhere.
  * - {@link generationKept}: an extract's generation, which its entry's
- *   `extract` names ({@link isExtractGeneration}), never its table's name.
+ *   `extract` names, or its table's name for a target a run recorded
+ *   writing without an entry ({@link isExtractGeneration}).
  *   Its claim is its address's head row in the destination's catalog, taken
  *   in the generation's own transaction, and its owner is the build that
  *   committed it under its tagged snapshot (run/extract_catalog.ts); neither
@@ -28,6 +29,7 @@
  * and acts on the verdict (the drop, the record of what it kept).
  */
 
+import { namesExtractGeneration } from "./extract_generation";
 import {
    entryDestination,
    type KeptTableReason,
@@ -127,11 +129,19 @@ export function dropVerdict(facts: {
    return "drop";
 }
 
-/** Whether a manifest entry is an extract's generation: its `extract` says so. */
+/**
+ * Whether a manifest entry is an extract's generation: its `extract` says
+ * so, or, for a table a run recorded writing (a write target, which carries
+ * no `extract`), its name is a generation's. A drop cannot be undone, so a
+ * recorded target named as a generation is kept as one.
+ */
 export function isExtractGeneration(
-   entry: Pick<ManifestEntry, "extract">,
+   entry: Pick<ManifestEntry, "extract" | "physicalTableName">,
 ): boolean {
-   return entry.extract !== undefined;
+   return (
+      entry.extract !== undefined ||
+      namesExtractGeneration(entry.physicalTableName)
+   );
 }
 
 /**

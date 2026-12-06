@@ -148,7 +148,7 @@ describe("an extract's generations", () => {
          },
       }) as ManifestEntry;
 
-   it("is one by its entry's extract, never by its table's name", () => {
+   it("is one by its entry's extract, or by a recorded target's name", () => {
       expect(isExtractGeneration(generation("t__x0123456789abcdef", 3))).toBe(
          true,
       );
@@ -156,6 +156,13 @@ describe("an extract's generations", () => {
          isExtractGeneration({
             sourceEntityId: "a",
             physicalTableName: "t__x0123456789abcdef__g1",
+            connectionName: "wh",
+         } as ManifestEntry),
+      ).toBe(true);
+      expect(
+         isExtractGeneration({
+            sourceEntityId: "a",
+            physicalTableName: "t__x0123456789abcdef",
             connectionName: "wh",
          } as ManifestEntry),
       ).toBe(false);

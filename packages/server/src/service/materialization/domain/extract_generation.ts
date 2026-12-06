@@ -131,6 +131,14 @@ export function namesExtractAddress(table: string): boolean {
    return /__x(?:[0-9a-f]{16}|refused)"?$/i.test(table);
 }
 
+/**
+ * Whether `table` is named as some extract's generation table:
+ * `<target>__x<16 hex>__g<n>`, any case.
+ */
+export function namesExtractGeneration(table: string | undefined): boolean {
+   return /__x[0-9a-f]{16}__g[1-9][0-9]*$/i.test(table ?? "");
+}
+
 /** The table a generation of `address` is written to: `<address>__g<generation>`. */
 export function generationTable(address: string, generation: number): string {
    return `${address}__g${generation}`;
