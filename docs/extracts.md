@@ -217,11 +217,19 @@ through its leg, as a query would be answered. The extract is built from that an
 - When the build plan refused the stored table it reads (for a rollup base, every rollup of it),
   the extract alone is refused, `extract-upstream-refused`: its readers fail 409 `EXTRACT_REFUSED`
   naming that upstream, and the package still loads.
-- A persisted view's table answers only a call of the view as written, on its declaring source, or
-  a query that goes on from it (`v -> by_id -> { … }`). A call through an extension or an import
-  alias, or a refined call (`v -> by_id + { … }`), is refused at plan time the same way
-  (`extract-upstream-refused`, naming the view and the call to write instead), never built on
-  each run to fail.
+- Which persisted views it reads is read from its compiled query: a view is read wherever the
+  query reaches it, by a call, a nest, a join to it, a query-shaped source over it
+  (`source: s is v -> by_id`), an extension it is called through, or another view built on it,
+  and each view is named by the source whose own text declares it, so a same-named view another
+  base declares is not the stored one. A persisted view's table answers only a call of the view as
+  written, on its declaring source, at the head of the query, alone or before later stages
+  (`v -> by_id -> { … }`). Every other read of it (`v -> { nest: by_id }`, a join to
+  `v -> by_id`, `s -> { … }` over a query-shaped source, `ve -> by_id` through an extension or an
+  import alias, `v -> w` where `w is by_id -> { … }`, or a refined call `v -> by_id + { … }`) is
+  refused at plan time the same way (`extract-upstream-refused`, naming the view and the call to
+  write instead), never built on each run to fail, and never built from the origin. Where its
+  compiled query cannot be read, every mention of the view in what it reads, its declaration
+  aside, counts as a read.
 - When the run holds no table for it (a host that names the extract without its upstream's
   table), when no leg answers its query (a regroup finer than a rollup's grain, a view not called
   exactly), when the answer leaves one of its stored tables unread or changes its columns, or when

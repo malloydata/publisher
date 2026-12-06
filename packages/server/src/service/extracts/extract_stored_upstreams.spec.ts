@@ -218,7 +218,22 @@ describe("an extract's stored upstreams", () => {
          text: "v is pg.table('t') extend { view: by__id is { group_by: id } }",
       };
 
-      it("is not read when only another definition's text names it", () => {
+      it("is not read when the compiled query reaches it nowhere", () => {
+         const found = storedUpstreamsOf(
+            {
+               ...extract(
+                  [v, { name: "w", text: "w is v -> by__id" }],
+                  "v -> { select: * }",
+               ),
+               viewReads: [],
+            },
+            p,
+            names,
+         );
+         expect(found).toEqual({ upstreams: [] });
+      });
+
+      it("refuses, without a compiled read, a view any text it reads names other than by a call at its head", () => {
          const found = storedUpstreamsOf(
             extract(
                [v, { name: "w", text: "w is v -> by__id" }],
@@ -227,7 +242,51 @@ describe("an extract's stored upstreams", () => {
             p,
             names,
          );
-         expect(found).toEqual({ upstreams: [] });
+         expect(found.upstreams).toEqual([]);
+         expect(found.refused?.code).toBe(EXTRACT_UPSTREAM_REFUSED);
+      });
+
+      it("refuses, at plan time, every read of a view that is not a call at the head", () => {
+         const ir = (head: boolean, other: boolean) => [
+            { modelPath: "m.malloy", source: "v", view: "by__id", head, other },
+         ];
+         for (const [expression, viewReads] of [
+            // An inline extension, then the view.
+            ["v extend { measure: z is count() } -> by__id", ir(true, false)],
+            // A nest, then a regroup.
+            [
+               "v -> { nest: by__id } -> { group_by: id is by__id.id }",
+               ir(false, true),
+            ],
+            // A join to the view.
+            ["s2 -> { group_by: id, jid is j.id }", ir(false, true)],
+            // Another view built on it.
+            ["v -> w", ir(true, false)],
+            // A query-shaped source over it.
+            ["s -> { group_by: id }", ir(false, true)],
+         ] as const) {
+            const found = storedUpstreamsOf(
+               {
+                  ...extract(
+                     [
+                        v,
+                        { name: "s", text: "s is v -> by__id" },
+                        {
+                           name: "s2",
+                           text: "s2 is pg.table('t') extend { join_one: j is v -> by__id on id = j.id }",
+                        },
+                     ],
+                     expression,
+                  ),
+                  viewReads: [...viewReads],
+               },
+               p,
+               names,
+            );
+            expect(found.upstreams).toEqual([]);
+            expect(found.refused?.code).toBe(EXTRACT_UPSTREAM_REFUSED);
+            expect(found.refused?.message).toContain("v.by__id");
+         }
       });
 
       it("refuses, at plan time, a call through an extension", () => {
@@ -293,22 +352,48 @@ describe("an extract's stored upstreams", () => {
          );
       });
 
-      it("leaves a same-named view of the calling source's own alone", () => {
-         const found = storedUpstreamsOf(
-            extract(
-               [
-                  v,
-                  {
-                     name: "h",
-                     text: "h is v extend { view: by__id is { group_by: id } }",
-                  },
-               ],
-               "h -> by__id",
-            ),
-            p,
-            names,
-         );
-         expect(found).toEqual({ upstreams: [] });
+      it("leaves a same-named view of another declaring source alone, by the compiled query", () => {
+         // h declares its own by__id; inherits takes one from another base:
+         // neither is v's, though v is read and the name is the same.
+         for (const [head, declaring] of [
+            ["h", "h"],
+            ["inherits", "other_base"],
+         ]) {
+            const found = storedUpstreamsOf(
+               {
+                  ...extract(
+                     [
+                        v,
+                        {
+                           name: "h",
+                           text: "h is v extend { view: by__id is { group_by: id } }",
+                        },
+                        {
+                           name: "inherits",
+                           text: "inherits is other_base extend {}",
+                        },
+                        {
+                           name: "other_base",
+                           text: "other_base is pg.table('t') extend { view: by__id is { group_by: id } }",
+                        },
+                     ],
+                     `${head} -> by__id`,
+                  ),
+                  viewReads: [
+                     {
+                        modelPath: "m.malloy",
+                        source: declaring,
+                        view: "by__id",
+                        head: true,
+                        other: false,
+                     },
+                  ],
+               },
+               p,
+               names,
+            );
+            expect(found).toEqual({ upstreams: [] });
+         }
       });
    });
 

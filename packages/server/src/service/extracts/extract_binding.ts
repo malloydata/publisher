@@ -179,6 +179,7 @@ import {
    LOAD_DESCRIBE_CONCURRENCY,
    WHAT_IF_DESCRIBE_TIMEOUT_MS,
 } from "./describe_timeout";
+import { viewReadsOf } from "./extract_view_reads";
 import { readPreparedQuery } from "../governance/ir/prepared_query";
 import { readQueryFieldReads } from "../classification";
 import {
@@ -4883,6 +4884,7 @@ export class ExtractBinder {
             ...(queryExpressionOf(d)
                ? { queryExpression: queryExpressionOf(d) }
                : {}),
+            ...(compiled ? await this.viewReadsOf(d, scan) : {}),
             ...(d.incrementalBuild
                ? {
                     incremental: plannedIncremental(
@@ -4933,6 +4935,43 @@ export class ExtractBinder {
    }
 
    /** The extract query compiled on its own, from its declaration's text. */
+   /**
+    * The views an extract's compiled query reaches, by declaring source and
+    * file (extract_view_reads.ts); none when its model cannot be read here.
+    */
+   private async viewReadsOf(
+      d: ExtractDeclaration,
+      scan: ExtractScan,
+   ): Promise<Pick<PlannedExtract, "viewReads">> {
+      try {
+         const runtime = new Runtime({
+            urlReader: {
+               readURL: async () => {
+                  throw new Error(
+                     "an extract query compiles from its own text",
+                  );
+               },
+            },
+            connections: this.connectionsFor(scan),
+         });
+         const model = await runtime.loadModel(d.compileText).getModel();
+         const reads = viewReadsOf(
+            model._modelDef.contents as Record<string, unknown>,
+            d.compileQueryName,
+         );
+         if (!reads) return {};
+         const fileOf = new Map(d.ancestors.map((a) => [a.name, a.modelPath]));
+         return {
+            viewReads: reads.flatMap((r) => {
+               const modelPath = fileOf.get(r.source);
+               return modelPath === undefined ? [] : [{ ...r, modelPath }];
+            }),
+         };
+      } catch {
+         return {};
+      }
+   }
+
    private async compile(
       d: ExtractDeclaration,
       scan: ExtractScan,
