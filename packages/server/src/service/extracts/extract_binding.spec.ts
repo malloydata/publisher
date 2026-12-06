@@ -72,6 +72,21 @@ import { snapshotsChanging } from "../materialization/run/extract_catalog";
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extract-binding-"));
 const lake = path.join(tmp, "data") + "/";
 
+/**
+ * A session on this file's own in-memory DuckDB instance. db-duckdb shares
+ * one instance among every `:memory:` connection of the same options in the
+ * process, so the working directory keys this file's apart: what it creates
+ * (a COLLATE NOCASE table, the attached DuckLake) never reaches another
+ * spec's instance, and the instance closes with the last of these.
+ */
+function session(name: string): DuckDBConnection {
+   return new DuckDBConnection({
+      name,
+      databasePath: ":memory:",
+      workingDirectory: tmp,
+   });
+}
+
 /** Both configs name one catalog database, so the build's check calls them one catalog. */
 const catalog = {
    postgresConnection: {
@@ -295,7 +310,7 @@ async function lakeSQL(sql: string) {
 }
 
 beforeAll(async () => {
-   destination = new DuckDBConnection("credible_dest", ":memory:");
+   destination = session("credible_dest");
    await destination.runSQL("INSTALL ducklake");
    await destination.runSQL("LOAD ducklake");
    await destination.runSQL(
@@ -313,27 +328,21 @@ beforeAll(async () => {
       },
    }));
    destinations = config;
-   origin = new DuckDBConnection("pg", ":memory:");
+   origin = session("pg");
    await origin.runSQL(
       "CREATE TABLE src_orders AS SELECT 1::BIGINT AS id, 'Acme' AS name",
    );
    // The managed connection: a separate session on the same catalog, scoped
    // to `main` (its own reads never matter here; its identity does).
-   managed = recordConnectionType(
-      new DuckDBConnection("credible", ":memory:"),
-      "ducklake",
-      {
-         managed: true,
-         schemas: managedSchemas(),
-         config: managedConfig,
-      },
-   );
+   managed = recordConnectionType(session("credible"), "ducklake", {
+      managed: true,
+      schemas: managedSchemas(),
+      config: managedConfig,
+   });
    recordManagedScope(managed, "credible", [`${lake}main/`]);
 });
 
 afterAll(async () => {
-   // All three share one :memory: instance, which outlives this file into
-   // the next spec in the process until the last of them closes.
    await destination?.close();
    await origin?.close();
    await managed?.close();
