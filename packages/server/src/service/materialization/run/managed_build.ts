@@ -11,6 +11,13 @@
  * the connection reads (`main` or a `readableSchemas` entry), so the table is
  * served by the ordinary database binding.
  *
+ * The session writes with the catalog and storage credentials of the one
+ * storage destination over the same catalog, when there is one
+ * ({@link managedWriteConnection}): a host may give the connection a
+ * read-only catalog role for serving and keep the writing role for the
+ * destination. Only the credentials are the destination's; where the table
+ * lands is decided as above, never by the destination's schema.
+ *
  * Only Malloy-generated SQL runs there: the eligibility gate refuses a source
  * on a managed connection that carries author SQL
  * (`assertManagedBuildRunsMalloySql`). The session's attach reaches the whole
@@ -28,6 +35,7 @@ import type { components } from "../../../api";
 import {
    BadRequestError,
    ConnectionNotFoundError,
+   MaterializationEligibilityError,
    ServerConfigurationError,
 } from "../../../errors";
 import { managedSearchPathSql } from "../../dialects/ducklake";
@@ -37,6 +45,7 @@ import { quoteIdentifier, tablePathParts } from "../../quoting";
 import { fileOutsideScope } from "../../same_catalog_tables";
 import { serializeSQL } from "../../single_select";
 import { STORAGE_DIALECT } from "../domain/dialect";
+import { isSameCatalog } from "../domain/same_catalog_build";
 import {
    type IsolatedSessionConnection,
    withDestinationSession,
@@ -59,6 +68,108 @@ function readableSchemasOf(connection: ApiConnection): Set<string> {
    ]);
 }
 
+/** A DuckLake config's data path as {@link isSameCatalog} compares it: no trailing slash, empty when unstated. */
+function dataPathOf(connection: ApiConnection): string {
+   return (connection.ducklakeConnection?.storage?.bucketUrl ?? "").replace(
+      /\/+$/,
+      "",
+   );
+}
+
+/**
+ * The config managed connection `connection`'s tables are written with
+ * (its builds, drops and ownership marks): its own, with the catalog and
+ * storage credentials of the storage destination over the same catalog
+ * ({@link isSameCatalog}) when exactly one is, else when exactly one of
+ * them also states the connection's data path (an unstated one on both
+ * counts). The rest of the config is the connection's: its name, its
+ * `readableSchemas`, its data path when it states one, and never the
+ * destination's `destinationSchema`. With no destination over the catalog,
+ * the connection's own config.
+ *
+ * @throws {MaterializationEligibilityError} `managed_build_destination_ambiguous`
+ *    when more than one destination is over the catalog and none is singled
+ *    out: the message names them.
+ */
+export function managedWriteConnection(
+   connection: ApiConnection,
+   destinations: readonly ApiConnection[],
+): ApiConnection {
+   const over = destinations.filter(
+      (d) => !!d.name && isSameCatalog(connection, d),
+   );
+   const exact = over.filter((d) => dataPathOf(d) === dataPathOf(connection));
+   const chosen =
+      over.length <= 1 ? over[0] : exact.length === 1 ? exact[0] : undefined;
+   if (over.length > 1 && !chosen) {
+      const names = over.map((d) => `'${d.name}'`).sort();
+      throw new MaterializationEligibilityError({
+         reason: "managed_build_destination_ambiguous",
+         message:
+            `managed connection '${connection.name}' is written with the ` +
+            `credentials of the storage destination over its catalog, and ` +
+            `${names.length} are: ${names.join(", ")}. Keep one storage ` +
+            `destination over the catalog, or give each its own data path ` +
+            `and state the connection's.`,
+      });
+   }
+   const own = connection.ducklakeConnection;
+   const theirs = chosen?.ducklakeConnection;
+   if (!own || !theirs) return connection;
+   const ownPath = own.storage?.bucketUrl;
+   return {
+      ...connection,
+      ducklakeConnection: {
+         ...own,
+         catalog: {
+            ...own.catalog,
+            postgresConnection: theirs.catalog.postgresConnection,
+         },
+         storage: {
+            ...theirs.storage,
+            ...(ownPath ? { bucketUrl: ownPath } : {}),
+         },
+      },
+   };
+}
+
+/**
+ * Refuse source `source` when its connection is managed and the storage
+ * destinations over its catalog leave its tables no single set of
+ * credentials to be written with ({@link managedWriteConnection}): read from
+ * the configuration now, before the build. A connection whose config cannot
+ * be read is left to the build.
+ *
+ * @throws {MaterializationEligibilityError} `managed_build_destination_ambiguous`.
+ */
+export function assertManagedWriteResolvable(
+   environment: {
+      getApiConnection(connectionName: string): ApiConnection;
+      listStorageDestinations?(): readonly ApiConnection[];
+   },
+   source: { name: string; connectionName: string },
+): void {
+   let connection: ApiConnection | undefined;
+   try {
+      connection = environment.getApiConnection(source.connectionName);
+   } catch {
+      return;
+   }
+   if (!isManagedCatalog(connection)) return;
+   try {
+      managedWriteConnection(
+         connection!,
+         environment.listStorageDestinations?.() ?? [],
+      );
+   } catch (err) {
+      if (!(err instanceof MaterializationEligibilityError)) throw err;
+      throw new MaterializationEligibilityError({
+         reason: err.reason,
+         message: `'${source.name}' is not built: ${err.message}`,
+      });
+   }
+}
+
 /**
  * Run `fn` on a build-scoped session holding managed connection
  * `connection`'s catalog read-write, attached under its name with its
@@ -76,6 +187,8 @@ export async function withManagedBuildSession<T>(
       buildSQL: string;
       /** The connection's storage scope (`managedScopeOf`); absent refuses a read of its tables. */
       managedScope?: () => Promise<readonly string[] | undefined>;
+      /** The environment's storage destinations, whose credentials it may write with ({@link managedWriteConnection}). */
+      destinations?: readonly ApiConnection[];
       signal?: AbortSignal;
    },
    fn: (session: IsolatedSessionConnection) => Promise<T>,
@@ -109,6 +222,7 @@ export async function withManagedBuildSession<T>(
          connection,
          environmentPath: args.environmentPath,
          purpose: "build_managed",
+         destinations: args.destinations ?? [],
          build: true,
          ...(args.signal ? { signal: args.signal } : {}),
       },
@@ -128,15 +242,18 @@ export async function withManagedBuildSession<T>(
  * Run `fn` on a session holding managed connection `connection`'s catalog
  * READ-WRITE, attached under its name with its `main` first on the search
  * path and current, so a name resolves as on the serve connection, whose
- * attach is read-only. What writes a managed connection's tables runs here:
- * its build ({@link withManagedBuildSession}, `build`), and the drops and
- * ownership marks that follow it ({@link onWritableConnection}).
+ * attach is read-only. It attaches with the credentials
+ * {@link managedWriteConnection} picks from `destinations`. What writes a
+ * managed connection's tables runs here: its build
+ * ({@link withManagedBuildSession}, `build`), and the drops and ownership
+ * marks that follow it ({@link onWritableConnection}).
  */
 export async function withManagedWriteSession<T>(
    args: {
       connection: ApiConnection;
       environmentPath: string;
       purpose: string;
+      destinations: readonly ApiConnection[];
       build?: boolean;
       signal?: AbortSignal;
    },
@@ -146,7 +263,10 @@ export async function withManagedWriteSession<T>(
    return withDestinationSession(
       {
          destinationName: name,
-         destinationConnection: args.connection,
+         destinationConnection: managedWriteConnection(
+            args.connection,
+            args.destinations,
+         ),
          environmentPath: args.environmentPath,
       },
       {
@@ -169,6 +289,8 @@ export async function withManagedWriteSession<T>(
 export interface ConnectionConfigs {
    getApiConnection(connectionName: string): ApiConnection;
    getEnvironmentPath(): string;
+   /** The storage destinations ({@link managedWriteConnection}). Absent: none. */
+   listStorageDestinations?(): readonly ApiConnection[];
 }
 
 /**
@@ -207,6 +329,7 @@ export async function onWritableConnection<T>(
          connection: config!,
          environmentPath: environment.getEnvironmentPath(),
          purpose: "write_managed",
+         destinations: environment.listStorageDestinations?.() ?? [],
       },
       (session) => fn(session),
    );
