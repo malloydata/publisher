@@ -832,6 +832,19 @@ describe("the ratchets", () => {
       );
    });
 
+   it("the compiled IR is walked only under governance/ir and reads/", () => {
+      // reads/ is the layer that walks what an expression reads; every other
+      // walk over a compiled query or source belongs in governance/ir.
+      const files = [...mzFiles(), ...extractsFiles()].filter(
+         (f) => !/^service\/materialization\/reads\//.test(srcRel(f)),
+      );
+      expectCounts(
+         "IR walks",
+         countMatches(files, /\.(pipeline|structRef)\b/),
+         lists.RATCHET_IR_WALKS,
+      );
+   });
+
    it("serve/ and domain/ read no clock", () => {
       const files = mzFiles().filter((f) =>
          /^service\/materialization\/(serve|domain)\//.test(srcRel(f)),
