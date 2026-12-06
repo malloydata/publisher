@@ -29,7 +29,7 @@ one word on every wire field and metric label (`domain/vocabulary.ts`).
 
 | Concept | One place |
 | ------- | --------- |
-| The declaration reader (every route, `#(extract)` included) | `service/annotation_reader.ts` (`declaresRoute`, `sigilLineOpens`, over Malloy's route reader), with `plan/declaration.ts` reading what a declaration says; the ratchet counts every other tag parse or route regex, in materialization and `service/extracts` alike. A misspelled `#(extract)` is not yet a near-miss route |
+| The declaration reader (every route, `#(extract)` included) | `service/annotation_reader.ts` (`declaresRoute`, `sigilLineOpens`, over Malloy's route reader), with `plan/declaration.ts` reading what a declaration says; the ratchet counts every other tag parse or route regex, in materialization and `service/extracts` alike. A misspelled `#(extract)` is a materialization near miss, which fails the load |
 | Ownership: whether a source stores a table | `plan/declaration.ts` (`tableOwnerOf`) |
 | Query shape | the compiler's answer (`domain/query_shaped.ts`) |
 | Placement (`name=`, the nested form winning) | `plan/declaration.ts` |
