@@ -525,14 +525,12 @@ for (const tier of tiers) {
          it(`${name}: ${known ? `known: ${known}` : "builds, serves from its table"}, equal to live`, async () => {
             expect(failureOf(sourceOf(query))).toBeUndefined();
             const served = await ask(query);
-            if (served.kind !== "materialized" && !known) {
-               console.log(`${tier.key} ${name}`, JSON.stringify(served.path));
-            }
             // A known shape asserts its known outcome, so a new failure
             // (wrong rows from a table) is not taken for the expected one.
-            expect(served.kind).toBe(
-               refused ?? (known ? "live" : "materialized"),
-            );
+            // The path is in the received object, so a failure shows it.
+            expect({ kind: served.kind, path: served.path }).toMatchObject({
+               kind: refused ?? (known ? "live" : "materialized"),
+            });
             expect(served.rows).toEqual(live[name]);
          });
       }
