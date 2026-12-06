@@ -670,8 +670,9 @@ paths:
         This is the admin API's first list in the v1 grammar: `{items,
         nextCursor}`, paged with `limit` and `after`, in a stable order. `nextCursor`
         is absent on the last page. The error envelope is still this API's.
-        Only a missing catalog is a `404`: a table with no recorded loads, or
-        none yet, answers an empty list.
+        Only a missing catalog is a `404`: a table that never existed, or has
+        no recorded loads, answers an empty list, and a dropped one lists its
+        loads while their snapshots are kept.
       parameters:
         - $ref: "#/components/parameters/limit"
         - name: after
@@ -690,7 +691,7 @@ paths:
         "400":
           $ref: "#/components/responses/BadRequest"
         "404":
-          description: No such catalog (`CATALOG_NOT_FOUND`). A missing schema or table is not a 404; it has no loads, so the list is empty
+          description: "No such catalog (`CATALOG_NOT_FOUND`). A missing schema or table is not a 404: a table that never existed lists nothing, and a dropped one lists its loads while their snapshots are kept."
           content:
             application/json:
               schema:
