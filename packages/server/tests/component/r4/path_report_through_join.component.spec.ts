@@ -71,6 +71,7 @@ export { order_facts, c_only }
               mode?: string;
               measuredOn?: string;
               tableSql?: string;
+              dataAsOf?: string;
            }
          | undefined;
    }
