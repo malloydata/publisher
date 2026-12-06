@@ -197,12 +197,33 @@ through its table (`<connection>.table('<name>')`): either way it is built from 
 never from the upstream's origin, with `extract.upstreams` and the upstream generation's
 `dataAsOf`, and is not a stored table over a reader, so the stored-source refusal (`extract_reader_stored`) does not apply to it.
 
-**An extract over a stored source is pending.** An extract whose query reads a `#(materialize)`
-source, a `#(rollup)`, or a `#@ persist` view or named query should read that stored table, never
-the raw origin, under the strict upstream rule ([docs/materialization.md](materialization.md)).
-That rule is decided but not built yet: today such an extract's build reads the origin, so its copy
-can differ from the stored table its readers would get. Until it lands, read the stored source's
-origin in the extract's own query, or make the upstream an extract of its own (a chained extract).
+**An extract over a stored source.** An extract whose query reads a `#(materialize)` or `#@ persist`
+source, the base of a `#(rollup)`, a `#@ persist` named query, or a `#@ persist` view it calls is
+built over that stored table, never from the origin's raw rows: the strict upstream rule
+([docs/materialization.md](materialization.md#every-build-is-strict)). Its build routes the
+extract's own query through the serve router, pinned to the stored tables of the run (those it
+built, carried, or was handed in its `referenceManifest`): the served copy re-roots a
+`#(materialize)` source onto its table, and a rollup, persisted view or persisted query answers
+through its leg, as a query would be answered. The extract is built from that answer's SQL.
+
+- Its plan entry's build-graph node depends on each stored table it reads, a level after them, so
+  a host builds them first.
+- Its manifest entry records each table it read as an `extract.upstreams` entry of kind `stored`
+  (`sourceEntityId`, `physicalTableName`, `builtAt`), and its `dataAsOf` is the oldest of theirs:
+  the start of the run, or incremental refresh, that built each table (or of the oldest table that
+  run read). A standalone run records that anchor on the stored table's entry, so a run that
+  carries the table keeps it; a host sends it as the reference's `dataAsOf`.
+- When the build plan refused the stored table it reads (for a rollup base, every rollup of it),
+  the extract alone is refused, `extract-upstream-refused`: its readers fail 409 `EXTRACT_REFUSED`
+  naming that upstream, and the package still loads.
+- When the run holds no table for it (a host that names the extract without its upstream's
+  table), when no leg answers its query (a regroup finer than a rollup's grain, a view not called
+  exactly), when the answer leaves one of its stored tables unread or changes its columns, or when
+  a table's age is unknown (an entry with no `dataAsOf`), its build fails, and the previous
+  generation keeps serving.
+
+An extract reads either stored tables or other extracts, never both: a stored table is on the
+origin's connection, an extract's generation on the managed one.
 
 ## Declaring how a column compares
 
@@ -814,8 +835,10 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
   and the host reseeds.
 
 The manifest entry carries `extract.snapshot` (required on every generation), `extract.watermark`,
-and, for a chained extract, `extract.upstreams` (each upstream's `target` and `generation`; it is
-due once a newer upstream generation binds, and its `dataAsOf` is the oldest of its upstreams').
+and `extract.upstreams`: for a chained extract each upstream's `kind` `extract`, `target` and
+`generation`; for an extract over a stored source each table's `kind` `stored`, `sourceEntityId`,
+`physicalTableName` and `builtAt`. It is due once a newer upstream binds, and its `dataAsOf` is
+the oldest of its upstreams'.
 `/status` and the path report show `snapshot` beside `generation`. `auto` mode reads its manifest
 store's snapshots as well as the table listing, since an incremental generation adds no table.
 Write-once holds per generation, as above.
@@ -857,7 +880,7 @@ version's included, as it does `ledger`.
 | `extract.snapshot` | required | the DuckLake snapshot readers read the generation at: for a full generation the snapshot that created its table, for an incremental one the snapshot holding its delta, either way the commit the build tagged with its address and generation ([Incremental extracts](#incremental-extracts)) |
 | `extract.base.generation` | exactly on an incremental generation | the generation it extends, whose table it shares |
 | `extract.watermark` | | the high-water mark an incremental extract reached, informational (the next delta derives its own from the data): Publisher's own rendering, echoed unchanged and never parsed by a host |
-| `extract.upstreams` | with a chained extract | each upstream generation read |
+| `extract.upstreams` | with a chained extract, or one over a stored source | each upstream read: an extract generation (`kind` `extract`) or a stored table (`kind` `stored`) |
 
 The entry carries no freshness values (Publisher enforces only the declaration's
 `freshness.max`), no fallback, and no `neverLive` (Publisher derives it from the compiled model).
@@ -1120,8 +1143,6 @@ never on the message.
 
 ### Not in this release
 
-- **An extract over a stored source** reads its origin today; the strict rule above, reading the
-  stored table, is decided and still to be built ([Chained extracts](#targets-and-running-them)).
 - **More origins.** MySQL, Trino and Databricks have no describer, so each is refused as
   `extract-origin-unsupported`. A `publisher` proxy's remote cannot describe a DuckDB-family origin:
   that needs a per-describe DuckDB instance that replays the connection's attachments with external

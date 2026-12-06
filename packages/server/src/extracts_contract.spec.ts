@@ -657,8 +657,9 @@ describe("the extracts contract", () => {
       expect(flat(docs)).toContain(
          "MySQL, Trino and Databricks have no describer, so each is refused as `extract-origin-unsupported`",
       );
+      expect(flat(docs)).not.toContain("is pending");
       expect(flat(docs)).toContain(
-         "**An extract over a stored source is pending.**",
+         "is built over that stored table, never from the origin's raw rows",
       );
    });
 
