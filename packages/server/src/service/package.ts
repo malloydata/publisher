@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { outsideQueryPin } from "./extracts/extract_pin";
 import type { ExtractReaderStoredSource } from "./materialization/domain/plan_input";
 import {
    ALL_PEERS,
@@ -17,7 +18,6 @@ import {
 } from "./extracts/extract_binding";
 import { describeExtractColumns } from "./extracts/describe_extract";
 import { extractRefinedLines } from "./extracts/extract_query_checks";
-import { ExtractPlanState } from "./extracts/extract_plan_state";
 import type { BoundTableContract } from "./materialization/domain/plan_input";
 import { quotedIdentifier, quotedPath, stringLiteral } from "./malloy_text";
 import { INCREMENTAL_NO_MERGE_KEY_CODE } from "./materialization/plan/incremental_policy";
@@ -144,11 +144,7 @@ import {
 } from "./duckdb_instance_sharing";
 import { formatDuration, logger } from "../logger";
 import { errorCodeOf } from "../error_code";
-import { withExtractPlan } from "./extracts/extract_plan";
-import {
-   EXTRACT_UPSTREAM_REFUSED,
-   withStoredUpstreams,
-} from "./extracts/extract_stored_upstreams";
+import { EXTRACT_UPSTREAM_REFUSED } from "./extracts/extract_stored_upstreams";
 import { ExtractStatusCache } from "./extracts/extract_status_cache";
 import type { PlannedExtract } from "./materialization/domain/extract_generation";
 import {
@@ -2295,54 +2291,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * plan, its indexes listed all the same.
     */
    public getServedBuildPlan(): BuildPlan {
-      return withExtractPlan(
-         this.mz.withIndexUpstreams(
-            this.mz.getBuildPlan() ?? Package.EMPTY_BUILD_PLAN,
-         ),
-         this.getExtractPlan(),
-      );
+      return this.mz.getServedBuildPlan();
    }
-
-   /** The extracts the served models declare, as their binding plans them. */
-   private readonly extractPlan = new ExtractPlanState(
-      () => this.packageName,
-      (error) =>
-         logger.warn("Could not plan the package's extracts", {
-            packageName: this.packageName,
-            code: errorCodeOf(error),
-         }),
-   );
 
    /**
     * The extracts the package declares (`PlannedExtract`), as its load
     * planned them; while that planning outlasts its bound, a
-    * BuildPlanRefreshingError (extracts/extract_plan_state.ts).
+    * BuildPlanRefreshingError (materialization/extract_plan_state.ts).
     */
    public getExtractPlan(): readonly PlannedExtract[] {
-      const planned = this.extractPlan.current();
-      const buildPlan = this.mz.getBuildPlan();
-      const memo = this.storedUpstreamsMemo;
-      if (memo?.planned === planned && memo.buildPlan === buildPlan) {
-         return memo.joined;
-      }
-      // Each extract's stored upstreams, from the build plan in force: an
-      // extract waits for them, and is refused when the plan refused one.
-      const joined = withStoredUpstreams(
-         planned,
-         buildPlan,
-         this.mz.getPlanNames(),
-      );
-      this.storedUpstreamsMemo = { planned, buildPlan, joined };
-      return joined;
+      return this.mz.getExtractPlan();
    }
-
-   private storedUpstreamsMemo:
-      | {
-           planned: readonly PlannedExtract[];
-           buildPlan: BuildPlan | null;
-           joined: readonly PlannedExtract[];
-        }
-      | undefined;
 
    /**
     * What an extract over stored tables builds from (docs/extracts.md, "An
@@ -2408,7 +2367,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public async refreshExtracts(): Promise<void> {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder) return;
-      await this.extractPlan.refresh(() => binder.planExtracts());
+      await this.mz.refreshExtractPlan(() => binder.planExtracts());
       await this.refreshExtractStatuses();
    }
 
@@ -2445,15 +2404,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       | undefined {
       return this.extractStatuses()?.now();
    }
-
-   /** The plan of a package that declares no persist source. */
-   private static readonly EMPTY_BUILD_PLAN: BuildPlan = Object.freeze({
-      graphs: [],
-      sources: {},
-      refusedSources: {},
-      omittedSources: [],
-      omittedFiles: [],
-   });
 
    /**
     * Record each fingerprinted `#(index)` dimension's reach against the plan
@@ -3920,8 +3870,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          );
          return;
       }
+      // A timer outlives whatever armed it: never under a query's pin.
       const timer = setTimeout(() => {
-         void (async () => {
+         void outsideQueryPin(async () => {
             if (this.upstreamReread?.timer !== timer) return;
             this.upstreamReread = undefined;
             const withdrawn = await this.withdrawChangedUpstreams({
@@ -3942,7 +3893,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             if (this.keptUnread.names.size > 0 && !this.upstreamReread) {
                this.scheduleUpstreamReread(attempt + 1);
             }
-         })().catch((error: unknown) =>
+         }).catch((error: unknown) =>
             logger.warn("Reading upstream tables again failed", {
                packageName: this.packageName,
                error: errMessage(error),

@@ -9,14 +9,14 @@ import path from "node:path";
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { storageDestinationRoot } from "../../src/service/connection_config";
-import { buildSourceIntoStorage } from "../../src/service/materialization/run/materialization_build_session";
+import { buildGeneration } from "../../src/service/materialization/run/materialization_build_session";
 
 /**
  * The passthrough build into a storage destination (an extract's build),
  * its warehouse read against a REAL BigQuery project.
  *
  * What this covers that the unit tests cannot: the unit suite drives
- * {@link buildSourceIntoStorage} through a hand-rolled session that returns
+ * {@link buildGeneration} through a hand-rolled session that returns
  * exactly the shape the code expects, so it proves the logic and nothing about
  * the surface. If `bigquery_jobs()`'s columns move, or `bigquery_execute` stops
  * returning `job_id`, or the anonymous result table stops being reachable, every
@@ -73,7 +73,7 @@ async function runBuild(
       path.join(os.tmpdir(), `storage-build-${nonce}-`),
    );
    const physicalTableName = `orders_${nonce}`;
-   const result = await buildSourceIntoStorage({
+   const result = await buildGeneration({
       destinationName: "lake",
       destinationConnection: { name: "lake", type: "duckdb" } as never,
       sourceConnection: {

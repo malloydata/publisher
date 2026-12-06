@@ -42,6 +42,7 @@ import { sourceDefOf } from "../../governance/ir/compiled_model";
 import { Annotations, type PersistSource } from "@malloydata/malloy";
 import { TemporalFilterExpression } from "@malloydata/malloy-filter";
 import { collectGivenRefs } from "../../given";
+import { sigilLineOpens } from "../../annotation_reader";
 import { readsAGiven } from "../../probe_compiler";
 import { forEachFieldPath } from "../../governance/ir/array_query";
 import {
@@ -594,7 +595,7 @@ function persistAnnotationAt(
          (at, i): at is TermUse =>
             at !== undefined &&
             typeof notes[i].text === "string" &&
-            /^#@\s*persist\b/.test(notes[i].text as string),
+            sigilLineOpens(notes[i].text as string, "@", "persist"),
       );
    const here = persists.filter(
       (at) => at.url === own.url && notBefore(own.range.start, at.range.end),

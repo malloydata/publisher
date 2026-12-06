@@ -3052,11 +3052,13 @@ export function chainThroughFile(
 /**
  * A refused declaration as a package warning: the source is not materialized
  * and serves live, which is the `unservable` tier, or `malformed` (it fails
- * the publish and the load) when the declaration is invalid.
+ * the publish and the load) when the declaration is invalid. `answered`
+ * says what answers a refused source in place of "served live".
  */
 export function materializeRefusalFinding(
    refusal: MaterializeRefusal,
    model: string,
+   answered = "so the source is served live",
 ): PackageAnnotationFinding {
    const { outcome, sourceName, sourceID } = refusal;
    const key = "malformed" in outcome ? outcome.whenRelaxed : outcome.refused;
@@ -3071,7 +3073,7 @@ export function materializeRefusalFinding(
          : {
               outcome: "unservable" as const,
               code: MATERIALIZE_NOT_BUILT_CODE,
-              message: `#(materialize) on source "${sourceName}" is not built, so the source is served live: ${refusal.reason}.`,
+              message: `#(materialize) on source "${sourceName}" is not built, ${answered}: ${refusal.reason}.`,
            }),
       subject: sourceName,
       model,

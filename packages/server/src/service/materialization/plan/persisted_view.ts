@@ -327,7 +327,8 @@ export function planModelPersistedViews(
 /**
  * A refusal as a package finding: `unservable` for a valid view Publisher
  * refuses alone (it serves live), `malformed` for an invalid declaration,
- * which fails the load.
+ * which fails the load. `answered` says what answers a refused view in place
+ * of "served live".
  */
 export function persistedViewRefusalFinding(
    refusal: Pick<
@@ -335,6 +336,7 @@ export function persistedViewRefusalFinding(
       "sourceID" | "sourceName" | "viewName" | "reason" | "outcome"
    >,
    model: string,
+   answered = "so the view is served live",
 ): PackageAnnotationFinding {
    // malloy-text: names quoted in a finding's message, not generated Malloy
    const on = `#@ persist on view "${refusal.viewName}" of source "${refusal.sourceName}"`;
@@ -354,7 +356,7 @@ export function persistedViewRefusalFinding(
       route: "@",
       outcome: "unservable",
       code: PERSIST_VIEW_NOT_BUILT,
-      message: `${on} is not built, so the view is served live: ${refusal.reason}.`,
+      message: `${on} is not built, ${answered}: ${refusal.reason}.`,
       subject,
       model,
       refused: resultRefusalKey(

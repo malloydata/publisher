@@ -23,6 +23,7 @@
  */
 
 import type { ExtractReaderStoredSource } from "../domain/plan_input";
+import { namesExtractAddress } from "../domain/extract_generation";
 import { refusalKey } from "./refusal_key";
 import type { RefusedReason } from "../domain/types";
 import { errorCodeOf } from "../../../error_code";
@@ -3206,12 +3207,10 @@ export function notBuiltOfMechanism(
    return { route: "@", code: PERSIST_NOT_BUILT_CODE };
 }
 
-/**
- * An extract's address (`<target>__x<16 hex>`, or `<target>__xrefused` for
- * one refused at load), which its readers compile to: a stored source
- * reading one reads an extract's reader.
- */
-const EXTRACT_TABLE = /__x(?:[0-9a-f]{16}|refused)"?$/i;
+/** What answers a source over an extract's reader, in place of "live". */
+const ANSWERED_FROM_EXTRACT =
+   "so it is answered from the extract it reads (never from the extract's " +
+   "origin), and fails until that extract is built";
 
 /**
  * The compiled plan less every source a table of whose `reads` has no
@@ -3247,35 +3246,32 @@ function refuseUpstreamUnread<T extends Omit<FinishedBuildPlan, "connections">>(
       const tables = unread
          .map((t) => `"${t.table}" on connection "${t.connectionName}"`)
          .join(", ");
-      const overExtract = unread.some((t) => EXTRACT_TABLE.test(t.table));
-      const finding = notBuiltFinding(
-         compiled,
-         sourceID,
-         "upstream_unread",
-         overExtract
-            ? `its build reads ${tables}, an extract's address, which no ` +
-                 "build writes (a reader reads the extract's bound " +
-                 "generation), so its table is never built: read it " +
-                 "without storing it, or store over the extract query's " +
-                 "own source"
-            : `the columns of ${tables}, which its build reads, could not ` +
-                 "be read from the warehouse's catalog, so its table's " +
-                 "address is not known; it is planned once a reload, or a " +
-                 "plan refresh, reads them",
-      );
+      const overExtract = unread.some((t) => namesExtractAddress(t.table));
       // A source over an extract's reader is answered from its author's
       // model, which reads the extract's own table and never its origin, so
-      // "live" would mislead: say what answers it instead.
+      // "live" would mislead: it says what answers it instead.
       findings.push(
          overExtract
-            ? {
-                 ...finding,
-                 message: finding.message.replace(
-                    /, so (?:it is answered|the source is served|the view is served|its measures are answered) live:/,
-                    ", so it is answered from the extract it reads (never from the extract's origin), and fails until that extract is built:",
-                 ),
-              }
-            : finding,
+            ? notBuiltFinding(
+                 compiled,
+                 sourceID,
+                 "upstream_unread",
+                 `its build reads ${tables}, an extract's address, which no ` +
+                    "build writes (a reader reads the extract's bound " +
+                    "generation), so its table is never built: read it " +
+                    "without storing it, or store over the extract query's " +
+                    "own source",
+                 ANSWERED_FROM_EXTRACT,
+              )
+            : notBuiltFinding(
+                 compiled,
+                 sourceID,
+                 "upstream_unread",
+                 `the columns of ${tables}, which its build reads, could not ` +
+                    "be read from the warehouse's catalog, so its table's " +
+                    "address is not known; it is planned once a reload, or a " +
+                    "plan refresh, reads them",
+              ),
       );
    }
    return withoutSources(compiled, findings, dropped);
@@ -3339,6 +3335,8 @@ function notBuiltFinding(
    sourceID: string,
    reason: RefusedReason,
    why: string,
+   /** What answers it, in place of "live" (`so it is answered live`). */
+   answered?: string,
 ): PackageAnnotationFinding {
    const table = compiled.tables[sourceID];
    const source = table.source;
@@ -3354,6 +3352,7 @@ function notBuiltFinding(
             outcome: { refused: { reason, tier } },
          },
          model,
+         answered,
       );
    }
    const view = persistedViewOf(compiled, source);
@@ -3375,6 +3374,7 @@ function notBuiltFinding(
          ...persistedViewRefusalFinding(
             { ...view, sourceID, reason: why, outcome: { refused: reason } },
             model,
+            answered,
          ),
          // Keyed by the source the plan holds.
          refused,
@@ -3386,11 +3386,11 @@ function notBuiltFinding(
       ...(table.kind === "rollup"
          ? {
               code: ROLLUP_NOT_BUILT_CODE,
-              message: `Rollup "${source.name}" is not built, so its measures are answered live: ${why}.`,
+              message: `Rollup "${source.name}" is not built, ${answered ?? "so its measures are answered live"}: ${why}.`,
            }
          : {
               code: PERSIST_NOT_BUILT_CODE,
-              message: `#@ persist source "${source.name}" is not built, so it is answered live: ${why}.`,
+              message: `#@ persist source "${source.name}" is not built, ${answered ?? "so it is answered live"}: ${why}.`,
            }),
       subject: source.name,
       model,

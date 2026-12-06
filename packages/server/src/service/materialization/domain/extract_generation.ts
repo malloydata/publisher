@@ -112,7 +112,7 @@ export interface PlannedExtract {
    /**
     * The views its compiled query reaches, each by its declaring source and
     * file, and whether as a call at its head or any other way
-    * (extract_view_reads.ts): what decides whether a stored view's table can
+    * (governance/ir/extract_view_reads.ts): what decides whether a stored view's table can
     * answer it. Absent when its model could not be read. Never on the wire.
     */
    viewReads?: {
@@ -167,10 +167,21 @@ export interface StoredUpstreamPlan {
 }
 
 /**
+ * Whether `table` (a path as a build reads it) names an extract's address:
+ * `<target>__x<16 hex>`, or `<target>__xrefused` for one refused at load,
+ * any case. A reader compiles to it and no build writes it. Told by the name
+ * alone, so a package that reads another package's extract by its address
+ * is told the same.
+ */
+export function namesExtractAddress(table: string): boolean {
+   return /__x(?:[0-9a-f]{16}|refused)"?$/i.test(table);
+}
+
+/**
  * Whether `table` is named as some extract's generation table:
  * `<target>__x<16 hex>__g<n>`, any case.
  */
-export function isGenerationTableName(table: string | undefined): boolean {
+export function namesExtractGeneration(table: string | undefined): boolean {
    return /__x[0-9a-f]{16}__g[1-9][0-9]*$/i.test(table ?? "");
 }
 

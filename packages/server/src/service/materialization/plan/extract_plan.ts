@@ -15,15 +15,15 @@
  * Pure.
  */
 
-import type { components } from "../../api";
+import type { components } from "../../../api";
 import {
    extractFindingOf,
    extractOriginOf,
    extractPlanWire,
    extractsInBuildOrder,
    type PlannedExtract,
-} from "../materialization/domain/extract_generation";
-import { neverLiveField } from "../materialization/domain/never_live";
+} from "../domain/extract_generation";
+import { neverLiveField } from "../domain/never_live";
 
 type BuildPlan = components["schemas"]["BuildPlan"];
 type PersistSourcePlan = components["schemas"]["PersistSourcePlan"];

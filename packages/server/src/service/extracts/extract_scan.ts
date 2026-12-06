@@ -49,7 +49,11 @@ import {
    listPackageTree,
    readPackageURL,
 } from "../../utils";
-import { EXTRACT_KEYS } from "../annotation_reader";
+import {
+   declaresRoute,
+   EXTRACT_KEYS,
+   sigilLineOpens,
+} from "../annotation_reader";
 import { parseMalloynb } from "../deprecated/malloynb";
 import { CANONICAL_AUTHORIZE_ROUTES } from "../authorize_routes";
 import {
@@ -57,7 +61,8 @@ import {
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
 import { identifier, stringLiteral } from "../malloy_text";
-import { parseRouteTag, routeHasKey } from "../motly";
+import { nameTokenPattern, viewCallPattern } from "../view_call";
+import { declares, readRoute } from "../materialization/plan/declaration";
 import {
    MAY_DECLARE_STORAGE,
    rewriteStorage,
@@ -1074,7 +1079,7 @@ function windowOfNotes(
 ): string | undefined {
    if (notes.length === 0) return undefined;
    try {
-      const tag = parseRouteTag(
+      const tag = readRoute(
          new Annotations({
             notes: notes.map((n) => ({
                text: n.text,
@@ -1118,12 +1123,12 @@ function extractTag(
       notes: def.notes.map(note),
    } as unknown as ConstructorParameters<typeof Annotations>[0]);
    if (annotations.forRoute(EXTRACT_ROUTE).length === 0) return undefined;
-   const parsed = parseRouteTag(annotations, EXTRACT_ROUTE);
+   const parsed = readRoute(annotations, EXTRACT_ROUTE);
    // The stored-table annotation its own notes also declare, if any.
    const stored =
       annotations.forRoute("materialize").length > 0
          ? "#(materialize)"
-         : routeHasKey(annotations, "@", "persist")
+         : declares(annotations, "@", "persist")
            ? "#@ persist"
            : undefined;
    return {
@@ -1615,17 +1620,7 @@ function strayNotePlace(
 
 /** Whether note text `text` is routed to `extract`, as Malloy routes it. */
 function isExtractNote(text: string): boolean {
-   const at = {
-      url: "internal://note",
-      range: {
-         start: { line: 0, character: 0 },
-         end: { line: 0, character: 0 },
-      },
-   };
-   return (
-      new Annotations({ notes: [{ text, at }] }).forRoute(EXTRACT_ROUTE)
-         .length > 0
-   );
+   return declaresRoute([text], EXTRACT_ROUTE);
 }
 
 /**
@@ -1953,7 +1948,7 @@ function sourceRefNamesOf(
  * inside `extend`, a `#@ persist` view).
  */
 function storesATable(file: ParsedFile, def: Definition): boolean {
-   const inner: { text: string; line: number }[] = [];
+   const inner: string[] = [];
    if (def.node.start && def.node.stop) {
       for (
          let i = def.node.start.tokenIndex;
@@ -1963,39 +1958,24 @@ function storesATable(file: ParsedFile, def: Definition): boolean {
          const token = file.tokens[i];
          if (!token || (token.channel ?? 0) !== 0) continue;
          if (file.symbol(token) !== "ANNOTATION") continue;
-         inner.push({
-            text: (token.text ?? "").replace(/\r?\n$/, ""),
-            line: token.line - 1,
-         });
+         inner.push(token.text ?? "");
       }
    }
-   const note = (n: { text: string; line: number }) => ({
-      text: n.text,
-      at: {
-         url: file.url,
-         range: {
-            start: { line: n.line, character: 0 },
-            end: { line: n.line, character: 0 },
-         },
-      },
-   });
-   const routed = (
-      notes: { text: string; line: number }[],
-      routes: readonly string[],
-   ) => {
-      const annotations = new Annotations({
-         notes: notes.map(note),
-      } as unknown as ConstructorParameters<typeof Annotations>[0]);
-      return routes.some((route) => annotations.forRoute(route).length > 0);
-   };
    const own = [...def.blockNotes, ...def.notes];
-   const persistLine = (n: { text: string }) =>
-      /^#@\s*(persist|preaggregate)\b/.test(n.text);
+   const persistLine = (notes: readonly (string | { text: string })[]) =>
+      notes.some((n) => {
+         const text = typeof n === "string" ? n : n.text;
+         return (
+            sigilLineOpens(text, "@", "persist") ||
+            sigilLineOpens(text, "@", "preaggregate")
+         );
+      });
    return (
-      routed(own, ["materialize", "rollup"]) ||
-      own.some(persistLine) ||
-      routed(inner, ["rollup"]) ||
-      inner.some(persistLine)
+      declaresRoute(own, "materialize") ||
+      declaresRoute(own, "rollup") ||
+      persistLine(own) ||
+      declaresRoute(inner, "rollup") ||
+      persistLine(inner)
    );
 }
 
@@ -2107,7 +2087,7 @@ function compareDeclarations(
       } as unknown as ConstructorParameters<typeof Annotations>[0]);
       let value: string | undefined;
       try {
-         value = parseRouteTag(annotations, "column").tag.text("compare");
+         value = readRoute(annotations, "column").tag.text("compare");
       } catch {
          value = undefined;
       }
@@ -2443,22 +2423,6 @@ function rerootedText(
    return placed ? out.join(" ") : undefined;
 }
 
-/**
- * A call of view `view` on source `source` in canonical text (code tokens
- * one space apart), either name as written or backquoted: the text before
- * and after it are groups 1 and 2.
- */
-function viewCallPattern(source: string, view: string): RegExp {
-   const name = (n: string) => {
-      const plain = n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      return `(?:${plain}|\`${plain}\`)`;
-   };
-   return new RegExp(
-      `(^|[\\s(])${name(source)} -> ${name(view)}(?=$|[\\s)])()`,
-      "g",
-   );
-}
-
 /** One ancestor's place in a declaration's compile text, for a chain's re-root. */
 interface ChainEntry {
    index: number;
@@ -2467,12 +2431,6 @@ interface ChainEntry {
    def: Definition;
    /** The connections its own definition names. */
    connections: string[];
-}
-
-/** `name` as a whole token of canonical text, as written or backquoted. */
-function nameTokenPattern(name: string): RegExp {
-   const plain = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-   return new RegExp(`(^|[^\\w\`])(?:${plain}|\`${plain}\`)(?=$|[^\\w\`])`);
 }
 
 /** `extract-refined`'s message for an upstream whose copied part the parse does not place. */

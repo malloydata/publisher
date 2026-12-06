@@ -5,8 +5,30 @@
 
 import { describe, expect, it } from "bun:test";
 
-import { buildVirtualMap, sqlReadsTable } from "./bindings";
+import { buildVirtualMap, optsOutOfPersist, sqlReadsTable } from "./bindings";
+import type { DerivedSourceDef } from "../text/author_model";
 import { planSourceIds } from "../domain/source_aliases";
+
+describe("optsOutOfPersist", () => {
+   const withNote = (text: string) =>
+      optsOutOfPersist({
+         annotations: { blockNotes: [{ text }] },
+      } as unknown as DerivedSourceDef);
+
+   it("reads `#@ -persist` and the glued `#@-persist` as the opt-out", () => {
+      expect(withNote("#@ -persist")).toBe(true);
+      expect(withNote("#@-persist")).toBe(true);
+      expect(withNote("  #@\t-persist name=x")).toBe(true);
+   });
+
+   it("never reads `#@ - persist`, a key after another, or another key", () => {
+      expect(withNote("#@ - persist")).toBe(false);
+      expect(withNote("#@- persist")).toBe(false);
+      expect(withNote('#@ name="t" -persist')).toBe(false);
+      expect(withNote("#@ -persisted")).toBe(false);
+      expect(withNote("#@ persist")).toBe(false);
+   });
+});
 
 describe("sqlReadsTable", () => {
    it("reads a table named after FROM or JOIN, never a result column of the same name", () => {

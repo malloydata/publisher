@@ -13,7 +13,8 @@
  * target at the head of a definition (extract_scan.ts).
  *
  * Which view a call names is decided from the model the query compiles
- * against, never by name: the called source's view must be the target view
+ * against, never by name, through the exact-view-call predicate the view
+ * leg uses (view_call.ts), with this target: the called source's view must be the target view
  * itself (its IR `location` is the declaration's), and the called source the
  * target's source itself, never an extension of it, whose row scope (a
  * tenant `where:`) the copy does not hold. Anything else that uses the view
@@ -28,15 +29,17 @@ import {
 } from "../../errors";
 import { stripMalloyCommentsAndLiterals } from "../malloy_lexer_core";
 import { quotedIdentifier } from "../malloy_text";
-import { extractRunViewCall, malloyIdentifiers } from "../query_text";
+import { malloyIdentifiers } from "../query_text";
+import {
+   calledView,
+   isAt,
+   namePattern,
+   viewCallHead,
+   type NameAt,
+} from "../view_call";
 import { GENERATED_PREFIX } from "./extract_scan";
 
-/** Where a name is, as Malloy's IR records a definition's `location`. */
-export interface NameAt {
-   url: string;
-   line: number;
-   character: number;
-}
+export type { NameAt } from "../view_call";
 
 /** A view target, as the served scan declares it. */
 export interface ViewTarget {
@@ -75,23 +78,6 @@ type Contents = Readonly<
    >
 >;
 
-/** Whether IR `location` names `at`. */
-function isAt(
-   location:
-      | {
-           url?: string;
-           range?: { start?: { line?: number; character?: number } };
-        }
-      | undefined,
-   at: NameAt,
-): boolean {
-   return (
-      location?.url === at.url &&
-      location.range?.start?.line === at.line &&
-      location.range?.start?.character === at.character
-   );
-}
-
 /**
  * The view target `<source> -> <view>` calls in `contents`, and whether
  * `<source>` is the target's source itself; undefined when its view is no
@@ -128,12 +114,6 @@ function targetCalled(
       );
    }
    return undefined;
-}
-
-/** `name` as a regular expression, backticked or not. */
-function nameRe(name: string): string {
-   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-   return `(?:\`${escaped}\`|(?<![\\w\`])${escaped}(?![\\w\`]))`;
 }
 
 /**
@@ -245,27 +225,24 @@ export function rerootViewCall(
    }
    let query = request.query;
    let rerooted: { target: ViewTarget; refined: boolean } | undefined;
-   const call = extractRunViewCall(query);
-   const called =
-      call && targetCalled(contents, targets, call.source, call.view);
-   if (call && called) {
+   const called = calledView(query, (source, view) =>
+      targetCalled(contents, targets, source, view),
+   );
+   if (called) {
+      const { call } = called;
       if (!called.itself) throw notThroughExtension(called.target, call.source);
       inScope(called.target);
-      const head = new RegExp(
-         `${nameRe(call.source)}\\s*->\\s*${nameRe(call.view)}`,
-         "g",
-      );
-      const last = [...query.matchAll(head)].at(-1);
-      if (!last || last.index === undefined) {
+      const head = viewCallHead(query, call.source, call.view);
+      if (!head) {
          throw refused(
             `this query's call of it could not be read as one: write it as run: ${call.source} -> ${call.view}, with any refinement or later stage after it`,
             called.target,
          );
       }
       query =
-         query.slice(0, last.index) +
+         query.slice(0, head.index) +
          quotedIdentifier(called.target.generatedQuery) +
-         query.slice(last.index + last[0].length);
+         query.slice(head.index + head.length);
       rerooted = { target: called.target, refined: call.refined };
    }
    // Any other use of a view target (a nest of it, a call through an
@@ -274,7 +251,7 @@ export function rerootViewCall(
    const stripped = stripMalloyCommentsAndLiterals(query);
    const identifiers = new Set(malloyIdentifiers(query));
    for (const t of targets) {
-      if (!new RegExp(nameRe(t.viewName)).test(stripped)) continue;
+      if (!new RegExp(namePattern(t.viewName)).test(stripped)) continue;
       for (const name of identifiers) {
          if (!targetCalled(contents, targets, name, t.viewName)) continue;
          if (targetCalled(contents, targets, name, t.viewName)!.target !== t) {
