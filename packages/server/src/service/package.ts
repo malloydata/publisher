@@ -144,6 +144,10 @@ import {
 import { formatDuration, logger } from "../logger";
 import { errorCodeOf } from "../error_code";
 import { withExtractPlan } from "./extracts/extract_plan";
+import {
+   EXTRACT_UPSTREAM_REFUSED,
+   withStoredUpstreams,
+} from "./extracts/extract_stored_upstreams";
 import { ExtractStatusCache } from "./extracts/extract_status_cache";
 import type { PlannedExtract } from "./materialization/domain/extract_generation";
 import {
@@ -2082,6 +2086,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          extractBinderOf(malloyConfig)?.setManifestEntries(() =>
             pkg.mz.boundTables().boundExtractEntries(),
          );
+         // An extract whose stored upstream the build plan refused is
+         // refused alone: its readers answer 409 naming that upstream.
+         extractBinderOf(malloyConfig)?.setUpstreamRefusals((address) =>
+            pkg.storedUpstreamRefusal(address),
+         );
          // What the build plan and `/status` say of each extract.
          await pkg.refreshExtracts();
          void pkg.mz.recordStringCapabilitiesAtLoad();
@@ -2309,7 +2318,43 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * BuildPlanRefreshingError (extracts/extract_plan_state.ts).
     */
    public getExtractPlan(): readonly PlannedExtract[] {
-      return this.extractPlan.current();
+      const planned = this.extractPlan.current();
+      const buildPlan = this.mz.getBuildPlan();
+      const memo = this.storedUpstreamsMemo;
+      if (memo?.planned === planned && memo.buildPlan === buildPlan) {
+         return memo.joined;
+      }
+      // Each extract's stored upstreams, from the build plan in force: an
+      // extract waits for them, and is refused when the plan refused one.
+      const joined = withStoredUpstreams(planned, buildPlan);
+      this.storedUpstreamsMemo = { planned, buildPlan, joined };
+      return joined;
+   }
+
+   private storedUpstreamsMemo:
+      | {
+           planned: readonly PlannedExtract[];
+           buildPlan: BuildPlan | null;
+           joined: readonly PlannedExtract[];
+        }
+      | undefined;
+
+   /**
+    * Why the extract at `address` is refused for a stored upstream the
+    * build plan refused (`extract-upstream-refused`); undefined when it is
+    * not, or while the extract plan is still being made.
+    */
+   public storedUpstreamRefusal(
+      address: string,
+   ): PlannedExtract["refusal"] | undefined {
+      let plan: readonly PlannedExtract[];
+      try {
+         plan = this.getExtractPlan();
+      } catch {
+         return undefined;
+      }
+      const refusal = plan.find((p) => p.address === address)?.refusal;
+      return refusal?.code === EXTRACT_UPSTREAM_REFUSED ? refusal : undefined;
    }
 
    /** An extract origin's columns as it describes them now: a staged build's types. */

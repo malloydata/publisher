@@ -15728,6 +15728,7 @@ components:
         - extract-origin-unsupported
         - extract-key-not-output
         - extract-watermark-unsupported
+        - extract-upstream-refused
       description: |
         The code of a
         finding that refuses one extract alone, as an `ExtractFinding`
@@ -15747,7 +15748,13 @@ components:
         `extract-origin-unreachable` never fails the load: with nothing bound
         the extract alone is refused (`error`), its readers failing
         `EXTRACT_REFUSED` while the rest of the package serves; with a
-        generation bound it keeps serving. One exception:
+        generation bound it keeps serving. `extract-upstream-refused` never
+        fails the load either: the build plan refused a stored table the
+        extract's query reads (a `#(materialize)` or `#@ persist` source, a
+        rollup's base, a persisted view or query), and an extract is built
+        over that table, never from its origin's raw rows, so the extract
+        alone is refused, whatever generation is bound, its readers failing
+        `EXTRACT_REFUSED` with a message naming that upstream. One exception:
         `extract-precision-lost` appears only on a build failure, as that
         build's `SourceFailure` (with `extractFinding`), never at load.
 

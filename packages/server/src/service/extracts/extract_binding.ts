@@ -1329,6 +1329,11 @@ export class ExtractBoundConnection implements Connection {
          notices: (d: ExtractDeclaration, notices: ExtractNotice[]) => void;
          /** Report an origin-state finding a declaration's bound generation outlasts, or none. */
          outlasted: (d: ExtractDeclaration, finding?: ExtractRefusal) => void;
+         /**
+          * Why the extract at an address is refused for a stored upstream
+          * the build plan refused, whatever generation is bound.
+          */
+         upstreamRefusal: (address: string) => ExtractRefusal | undefined;
       },
    ) {
       recordExtractBoundConnection(this, args.managed, () => this.scope());
@@ -1472,6 +1477,15 @@ export class ExtractBoundConnection implements Connection {
             fix: found.fix ?? [],
          });
          const state = states?.get(target.address);
+         const upstream = this.args.upstreamRefusal(target.address);
+         if (upstream) {
+            return {
+               ...base,
+               state: "refused" as const,
+               finding: finding(upstream),
+               ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
+            };
+         }
          // A finding of the origin's state a bound generation outlasts
          // leaves it bound, its finding set.
          const held = refusal ?? target.originState;
@@ -1995,6 +2009,11 @@ export class ExtractBoundConnection implements Connection {
          outlasted?: ExtractRefusal;
       }[] = [];
       for (const target of targets) {
+         const upstream = this.args.upstreamRefusal(target.address);
+         if (upstream) {
+            states.set(target.address, { state: "refused", refusal: upstream });
+            continue;
+         }
          const refusal =
             target.unaddressable ??
             target.originState ??
@@ -3352,6 +3371,20 @@ export class ExtractBinder {
       this.manifestEntries = read;
    }
 
+   /**
+    * Why an extract is refused for a stored upstream the build plan
+    * refused (extract_stored_upstreams.ts): set by the package once its
+    * build plan is made, read per statement and by `/status`.
+    */
+   private upstreamRefusals: (address: string) => ExtractRefusal | undefined =
+      () => undefined;
+
+   setUpstreamRefusals(
+      read: (address: string) => ExtractRefusal | undefined,
+   ): void {
+      this.upstreamRefusals = read;
+   }
+
    /** Bind `config`'s lookups through this binder. */
    register(config: MalloyConfig): this {
       registerExtractRerooter(config, this);
@@ -4466,6 +4499,7 @@ export class ExtractBinder {
          manifestEntries: () => this.manifestEntries(),
          notices: (d, notices) => this.notice(d, notices),
          outlasted: (d, finding) => this.outlast(d, finding),
+         upstreamRefusal: (address) => this.upstreamRefusals(address),
       });
       byKey.set(key, bound);
       // Addresses are computable from the model, so naming them leaks
@@ -4665,6 +4699,14 @@ export class ExtractBinder {
                   u.target.address,
                ]),
             ),
+            reads: d.ancestors.map((a) => ({
+               name: a.name,
+               modelPath: a.modelPath,
+               text: a.text,
+            })),
+            ...(queryExpressionOf(d)
+               ? { queryExpression: queryExpressionOf(d) }
+               : {}),
             ...(d.incrementalBuild
                ? {
                     incremental: plannedIncremental(
@@ -4840,6 +4882,19 @@ export class ExtractBinder {
       }
       return text + "\n".repeat(breaks - (text.match(/\n/g) ?? []).length);
    }
+}
+
+/**
+ * An extract query's expression, as a query statement runs it: its
+ * definition's text (`<name> is <expression>`, token for token) without its
+ * name. Undefined when the text does not start that way.
+ */
+export function queryExpressionOf(
+   d: Pick<ExtractDeclaration, "queryText">,
+): string | undefined {
+   const named = /^(?:`(?:[^`]|``)*`|[^\s`]+)\s+is\s+/.exec(d.queryText);
+   const expression = named ? d.queryText.slice(named[0].length).trim() : "";
+   return expression.length > 0 ? expression : undefined;
 }
 
 /** The source an extract's build SQL is compiled from, over its query. */

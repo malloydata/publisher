@@ -19,6 +19,7 @@
 
 import type { components } from "../../../api";
 import type { BuildInstruction, ManifestEntry } from "./types";
+import type { TableKind } from "./vocabulary";
 
 type ExtractPlanWire = components["schemas"]["ExtractPlan"];
 type ExtractFields = components["schemas"]["ExtractManifestFields"];
@@ -97,6 +98,25 @@ export interface PlannedExtract {
    upstreams: string[];
    /** The upstreams' addresses, by target: what its SQL names until a build renames them. */
    upstreamAddresses: Record<string, string>;
+   /**
+    * The definitions its query reads, transitively, by name and declaring
+    * file, with each one's text as its scan read it: what decides which of
+    * the package's stored tables it reads. Never on the wire.
+    */
+   reads?: { name: string; modelPath: string; text: string }[];
+   /**
+    * Its query as a query statement runs it (`<expression>`, no name): what
+    * a build over stored tables routes. Never on the wire.
+    */
+   queryExpression?: string;
+   /**
+    * The package's stored tables its query reads (a `#(materialize)` or
+    * `#@ persist` source, a `#(rollup)` rollup's base, a `#@ persist` view it
+    * calls or query it reads): its build reads their tables, never its
+    * origin's raw rows, and waits for them (docs/extracts.md, "An extract
+    * over a stored source"). Set from the build plan.
+    */
+   storedUpstreams?: StoredUpstreamPlan[];
    incremental?: ExtractIncremental;
    /** `freshness.window=`, as written, and in seconds. */
    freshnessWindow?: string;
@@ -118,6 +138,17 @@ export interface PlannedExtract {
       why?: string;
       fix?: ExtractFinding["fix"];
    };
+}
+
+/** A stored table an extract's query reads, as the build plan plans it. */
+export interface StoredUpstreamPlan {
+   /** Its plan entry's `sourceEntityId`: the table's content address. */
+   sourceEntityId: string;
+   /** Its plan entry's `sourceID`, the build graph's node. */
+   sourceID: string;
+   /** How a message names it: the source, `s.v` for a view, the query. */
+   label: string;
+   origin: Exclude<TableKind, "pair">;
 }
 
 /**
