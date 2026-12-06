@@ -748,6 +748,9 @@ describe("the late-row warning", () => {
       });
       expect(w.message).toContain('merge_key="id" is not unique');
       expect(w.message).toContain("merge_key_not_unique");
+      expect(w.message).toContain(
+         "a key repeated among them fails every refresh",
+      );
       expect(
          incrementalCheckWarnings(
             plan("persist", { merge_key: "id" }),
