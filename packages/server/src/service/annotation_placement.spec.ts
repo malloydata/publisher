@@ -10,6 +10,7 @@ import {
 import { afterAll, describe, expect, it } from "bun:test";
 import {
    ANNOTATION_MALFORMED_ROUTE_CODE,
+   ANNOTATION_WALK_INCOMPLETE_CODE,
    ANNOTATION_NEAR_MISS_CODE,
    annotationNearMisses,
    authoredNotes,
@@ -227,6 +228,62 @@ source: qs is raw extend {
             f.subject,
          ]),
       ).toEqual([[ANNOTATION_NEAR_MISS_CODE, "s.j.jd"]]);
+   });
+
+   it("reads joins at any depth, each struct once", async () => {
+      expect(
+         await failures(`given: ORG :: string
+source: s is raw extend {
+  join_one: j1 is raw extend {
+    join_one: j2 is raw extend {
+      join_one: j3 is raw extend {
+        join_one: j4 is raw extend {
+          #(authorize) $ORG = 'x'
+          dimension: deep is a + 1
+          #(secure)
+          dimension: deeper is a + 2
+        } on a = j4.a
+      } on a = j3.a
+    } on a = j2.a
+  } on a = j1.a
+}
+`),
+      ).toEqual([
+         ["authorize-invalid", "s.j1.j2.j3.j4.deep"],
+         ["secure-invalid", "s.j1.j2.j3.j4.deeper"],
+      ]);
+   });
+
+   it("fails the load when the walk runs out of budget, and still reads every output", async () => {
+      const modelDef = await compile({
+         "m.malloy": `${HEAD}source: s is raw extend {
+  join_one: j is raw extend {
+    #(secure)
+    dimension: d is a
+  } on a = j.a
+}
+query: q is raw -> {
+  #(column) compare="nocase"
+  group_by: a
+}
+`,
+      });
+      // raw's and s's own fields fit; j's extension does not.
+      const notes = authoredNotes(modelDef, 6);
+      expect(
+         annotationNearMisses(notes)
+            .filter((f) => f.outcome === "malformed")
+            .map((f) => [f.code, f.subject]),
+      ).toEqual([
+         [ANNOTATION_WALK_INCOMPLETE_CODE, "s.j"],
+         ["column-invalid", "q.a"],
+      ]);
+      // With room to read it, there is no walk finding, and the note is read.
+      expect(
+         annotationNearMisses(authoredNotes(modelDef))
+            .filter((f) => f.outcome === "malformed")
+            .map((f) => f.code),
+      ).toEqual(["column-invalid", "secure-invalid"]);
    });
 
    it("places #(column) on a field, and fails it on a source or the model as column-invalid", async () => {

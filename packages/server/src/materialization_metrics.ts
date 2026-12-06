@@ -102,6 +102,7 @@ export const ANNOTATION_FINDING_CODES = [
    "index-unparseable",
    "markdown-invalid",
    "secure-invalid",
+   "annotation-walk-incomplete",
    "column-unparseable",
    "column-unknown-key",
    "column-invalid",

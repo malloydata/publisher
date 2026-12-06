@@ -73,6 +73,12 @@ import { readColumnNote } from "./column_note";
 /** The code of a finding for an annotation that was reaching for one of Publisher's routes. */
 export const ANNOTATION_NEAR_MISS_CODE = "annotation-near-miss";
 
+/**
+ * The code of the load failure for a model whose annotation walk ran out of
+ * budget, so some of its notes were never checked.
+ */
+export const ANNOTATION_WALK_INCOMPLETE_CODE = "annotation-walk-incomplete";
+
 /** The code of a finding for an annotation whose prefix Malloy cannot route. */
 export const ANNOTATION_MALFORMED_ROUTE_CODE = "annotation-malformed-route";
 
@@ -136,6 +142,11 @@ export interface ScannedNote extends PlacedNote {
     * is checked: the scan of every other route stops at a source's fields.
     */
    output?: true;
+   /**
+    * Not a note: the walk ran out of budget at `subject`, so its fields and
+    * every field after them are unread (`annotation-walk-incomplete`).
+    */
+   unread?: true;
 }
 
 /** What a near miss was reaching for. */
@@ -307,6 +318,21 @@ export function annotationNearMisses(
          ...(note.subject ? { subject: note.subject } : {}),
          ...(note.at ? { at: note.at } : {}),
       };
+      if (note.unread) {
+         findings.push({
+            route: "",
+            outcome: "malformed",
+            code: ANNOTATION_WALK_INCOMPLETE_CODE,
+            message:
+               `the annotations on the fields of "${note.subject}", and on ` +
+               `every field read after them, were not checked: the model ` +
+               `has more fields than one load reads`,
+            rewrite:
+               "split the model into smaller files, or report it: no real model should reach this",
+            ...where,
+         });
+         continue;
+      }
       if (routeOfNote(note.text.trimStart()) === "column") {
          findings.push(
             ...readColumnNote(note.text, note.at).findings.map((f) => ({
@@ -366,7 +392,7 @@ export function annotationNearMisses(
    }
    // An output field's notes are checked for `#(column)` above, and only
    // that: placement and parse are for what a model declares.
-   const declared = notes.filter((note) => !note.output);
+   const declared = notes.filter((note) => !note.output && !note.unread);
    return [
       ...findings,
       ...misplacedRouteFindings(declared),
@@ -374,11 +400,12 @@ export function annotationNearMisses(
    ];
 }
 
-/** How many joins deep the walk reads a join's own fields. */
-const MAX_JOIN_DEPTH = 3;
-
-/** How many fields one model's walk reads at most. */
-const MAX_WALKED_FIELDS = 50_000;
+/**
+ * How many fields one model's walk reads at most, far past any real model's:
+ * a guard against a pathological one, which fails its load rather than
+ * leave notes unread.
+ */
+const MAX_WALKED_FIELDS = 2_000_000;
 
 /** Where a field of a source sits: a view, a join, a measure or a dimension. */
 function fieldPlacement(field: FieldDef): Placement {
@@ -409,7 +436,10 @@ function fieldPlacement(field: FieldDef): Placement {
  * then their own fields, then the fields inside joins and inline query
  * sources, which are `nested`.
  */
-export function authoredNotes(modelDef: ModelDef): ScannedNote[] {
+export function authoredNotes(
+   modelDef: ModelDef,
+   fieldBudget = MAX_WALKED_FIELDS,
+): ScannedNote[] {
    const own = (note: AnnotationNote): boolean => {
       const url = note.at?.url;
       return (
@@ -513,13 +543,26 @@ export function authoredNotes(modelDef: ModelDef): ScannedNote[] {
       }
    }
    // Breadth first: every source's own fields before any join's, so a join's
-   // copy of a field is never where that field's note is placed. Bounded,
-   // since a join to a named source repeats that source's fields.
+   // copy of a field is never where that field's note is placed. Every join
+   // is read, at any depth; a struct's fields are read once, which also
+   // ends a cycle. A walk past its budget stops reading fields and says so
+   // with an error finding (`unread`), so no note goes unchecked unseen.
    let level: { owner: string; fields: readonly FieldDef[] }[] = structs.map(
       ({ name, struct }) => ({ owner: name, fields: struct.fields }),
    );
-   let budget = MAX_WALKED_FIELDS;
-   for (let depth = 0; depth <= MAX_JOIN_DEPTH && level.length > 0; depth++) {
+   // A struct's fields, keyed by what declares them, so a join to a named
+   // source is read once even when its copy is not the same object (a
+   // model that crossed a JSON boundary).
+   const walked = new Set<string>();
+   const keyOf = (fields: readonly FieldDef[]) =>
+      fields
+         .map((f) => {
+            const at = f.location;
+            return `${f.as ?? f.name}@${at ? `${at.url}#${at.range.start.line}:${at.range.start.character}` : ""}`;
+         })
+         .join("\u0000");
+   let budget = fieldBudget;
+   for (let depth = 0; level.length > 0 && budget > 0; depth++) {
       if (depth === 1) {
          level.push(
             ...queryBases.map(({ name, struct }) => ({
@@ -530,8 +573,16 @@ export function authoredNotes(modelDef: ModelDef): ScannedNote[] {
       }
       const next: typeof level = [];
       for (const { owner, fields } of level) {
+         const key = keyOf(fields);
+         if (walked.has(key)) continue;
+         walked.add(key);
+         if (budget < fields.length) {
+            out.push({ text: "", subject: owner, unread: true });
+            budget = 0;
+            break;
+         }
+         budget -= fields.length;
          for (const field of fields) {
-            if (budget-- <= 0) return out;
             const subject = `${owner}.${field.as ?? field.name}`;
             add(ownLevelNotes(field.annotations), {
                placement: fieldPlacement(field),
