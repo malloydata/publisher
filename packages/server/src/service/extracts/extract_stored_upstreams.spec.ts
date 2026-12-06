@@ -206,6 +206,78 @@ describe("an extract's stored upstreams", () => {
       ).toBe(EXTRACT_UPSTREAM_REFUSED);
    });
 
+   describe("a stored view, by the calls the query makes", () => {
+      const p = plan([source({ name: "v__by__id__view", origin: "view" })]);
+      const names = {
+         persistedViews: {
+            "v__by__id__view@m.malloy": { sourceName: "v", viewName: "by__id" },
+         },
+      };
+      const v = {
+         name: "v",
+         text: "v is pg.table('t') extend { view: by__id is { group_by: id } }",
+      };
+
+      it("is not read when only another definition's text names it", () => {
+         const found = storedUpstreamsOf(
+            extract(
+               [v, { name: "w", text: "w is v -> by__id" }],
+               "v -> { select: * }",
+            ),
+            p,
+            names,
+         );
+         expect(found).toEqual({ upstreams: [] });
+      });
+
+      it("refuses, at plan time, a call through an extension", () => {
+         const found = storedUpstreamsOf(
+            extract(
+               [v, { name: "ve", text: "ve is v extend {}" }],
+               "ve -> by__id",
+            ),
+            p,
+            names,
+         );
+         expect(found.upstreams).toEqual([]);
+         expect(found.refused?.code).toBe(EXTRACT_UPSTREAM_REFUSED);
+         expect(found.refused?.message).toContain(
+            "calls the stored view v.by__id through ve",
+         );
+         expect(found.refused?.message).toContain("call the view on v");
+      });
+
+      it("refuses, at plan time, a call through an import alias", () => {
+         // `import { vv is v }`: the extract reads `v`, called as `vv`.
+         const found = storedUpstreamsOf(
+            extract([{ ...v, modelPath: "m.malloy" }], "vv -> by__id"),
+            p,
+            names,
+         );
+         expect(found.refused?.message).toContain(
+            "calls the stored view v.by__id through vv",
+         );
+      });
+
+      it("leaves a same-named view of the calling source's own alone", () => {
+         const found = storedUpstreamsOf(
+            extract(
+               [
+                  v,
+                  {
+                     name: "h",
+                     text: "h is v extend { view: by__id is { group_by: id } }",
+                  },
+               ],
+               "h -> by__id",
+            ),
+            p,
+            names,
+         );
+         expect(found).toEqual({ upstreams: [] });
+      });
+   });
+
    it("leaves an extract that reads no stored table as it was, and keeps an earlier refusal", () => {
       const base = {
          target: "credible.e",
