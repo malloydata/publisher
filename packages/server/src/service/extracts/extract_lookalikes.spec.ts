@@ -121,6 +121,75 @@ describe("a package with no extract, and text that looks like one", () => {
       );
    });
 
+   async function loadError(files: Record<string, string>): Promise<string> {
+      return install(files).then(
+         () => "loaded",
+         (error: unknown) => String((error as Error).message),
+      );
+   }
+
+   it("fails the load on a #(column) note on any field that cannot be read, naming file, line and fix", async () => {
+      const message = await loadError({
+         "m.malloy": `${MODEL}source: u is t extend {\n  #(column) type="int"\n  dimension: b is a + 1\n  view: v is {\n    group_by:\n      #(column) compare="nocase"\n      b\n  }\n}\nquery: q is u -> {\n  select:\n    #(colum) compare="exact"\n    a\n}\n`,
+      });
+      expect(message.split("\n")).toEqual([
+         'm.malloy: `#(colum) compare="exact"` is not read as `#(column)`, so it does nothing (did you mean `#(column)`?) (line 13); write `#(column)`. [materialization-near-miss]',
+         'm.malloy: `#(column) type="int"`: `type=` is not a key `#(column)` reads, so it does nothing (line 3); remove it: #(column) reads only compare=. [column-unknown-key]',
+         'm.malloy: `#(column) compare="nocase"`: compare="nocase" is not read (line 7); write compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved), or remove the #(column) note. [column-invalid]',
+      ]);
+   });
+
+   it("fails the load on an unreadable #(column) in a notebook cell", async () => {
+      const message = await loadError({
+         "m.malloy": MODEL,
+         "n.malloynb": `>>>malloy\nimport "m.malloy"\nquery: q is t -> {\n  select:\n    #(column) compare="exact\n    a\n}\n`,
+      });
+      expect(message).toContain("[column-unparseable]");
+   });
+
+   it('loads a valid #(column) compare="exact" on a field that is not an extract\'s, where it does nothing', async () => {
+      const pkg = await install({
+         "m.malloy": `${MODEL}source: u is t extend {\n  #(column) compare="exact"\n  dimension: b is a + 1\n}\n`,
+      });
+      expect(pkg).toBeDefined();
+   });
+
+   it("reports each #(column) problem on its own note's line", async () => {
+      const message = await loadError({
+         "m.malloy": `${MODEL}query: q is t -> {\n  select:\n    #(column) compare="exact"\n    #(column) type="int"\n    a\n}\n`,
+      });
+      expect(message).toBe(
+         'm.malloy: `#(column) type="int"`: `type=` is not a key `#(column)` reads, so it does nothing (line 5); remove it: #(column) reads only compare=. [column-unknown-key]',
+      );
+   });
+
+   it("fails the load on a misspelled #(column) the same way on a dimension, a query's output and a view's output", async () => {
+      const spellings = [
+         '#(colum) compare="exact"',
+         '#(Column) compare="exact"',
+         '#(columns) compare="exact"',
+         '#(column)compare="exact"',
+      ];
+      const dimension = spellings
+         .map((n, i) => `  ${n}\n  dimension: d${i} is a`)
+         .join("\n");
+      const fields = spellings.map((n) => `      ${n}\n      a`);
+      const message = await loadError({
+         "m.malloy": `${MODEL}source: u is t extend {\n${dimension}\n  view: v is {\n    group_by:\n${fields.slice(0, 1).join("\n")}\n  }\n}\nquery: q is t -> {\n  select:\n${fields.slice(1, 2).join("\n")}\n}\nquery: r is t -> {\n  select:\n${fields.slice(2, 3).join("\n")}\n}\nquery: w is t -> {\n  select:\n${fields.slice(3).join("\n")}\n}\n`,
+      });
+      const lines = message.split("\n");
+      // Four on the dimensions, one on each of the four outputs.
+      expect(lines).toHaveLength(8);
+      for (const line of lines) {
+         expect(line).toMatch(/^m\.malloy: .*\[materialization-near-miss\]$/);
+      }
+      for (const spelling of spellings) {
+         expect(
+            lines.filter((l) => l.includes(`\`${spelling}\``)),
+         ).toHaveLength(2);
+      }
+   });
+
    it("loads a package whose fields carry the renderer's # column tag", async () => {
       const pkg = await install({
          "m.malloy": `${MODEL}query: q is t -> {\n  select:\n    # column { width=lg }\n    a\n}\n`,

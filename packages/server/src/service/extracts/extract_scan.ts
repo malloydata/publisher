@@ -30,11 +30,11 @@
  * the load: `#(extract)` on a table-shaped source, a key the route does not
  * read, a malformed `into=`, `freshness.window=` or `freshness.max=` (the
  * window optional, resolved from the tag, the model file, then
- * `publisher.json`), a `#(column)` note on an output that does not parse,
- * sets a key other than `compare=`, or a `compare=` other than `exact`, two
- * extracts into one target, and a view that refines or nests a view
- * target. A query that reads a given or a gated source is marked
- * caller-dependent, which refuses that extract alone (extract_binding.ts).
+ * `publisher.json`), two extracts into one target, and a view that refines
+ * or nests a view target. A `#(column)` note that cannot be read fails the
+ * load in the package's `#(column)` check (service/column_note.ts). A query
+ * that reads a given or a gated source is marked caller-dependent, which
+ * refuses that extract alone (extract_binding.ts).
  */
 
 import { destinationTablePath } from "../materialization/domain/destination_table_path";
@@ -53,10 +53,9 @@ import {
 import {
    declaresRoute,
    EXTRACT_KEYS,
-   readRouteTag,
    sigilLineOpens,
 } from "../annotation_reader";
-import { annotationNearMisses } from "../annotation_near_miss";
+import { COLUMN_COMPARE_VALUE, readColumnNote } from "../column_note";
 import { parseMalloynb } from "../deprecated/malloynb";
 import { CANONICAL_AUTHORIZE_ROUTES } from "../authorize_routes";
 import {
@@ -2054,126 +2053,49 @@ function gateRoutesOf(
    );
 }
 
-/** What `#(column) compare=` accepts on an extract's output column. */
-const COLUMN_COMPARE_FIX =
-   'an extract column takes compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved): write compare="exact", or remove the #(column) note';
-
-/** One `#(column)` declaration on an extract query's output field. */
-interface ColumnDeclaration {
-   field: string;
-   /** The `compare=` it declares, when it reads cleanly. */
-   compare?: string;
-   /** Why it cannot be read, each a load finding on its 0-based line. */
-   problems: { code: string; line: number; message: string }[];
-}
-
 /**
- * The `#(column)` declarations on the output fields of `node` (an extract
- * query's own text), read from the notes before each field through the
- * route's shared reader, so its closed key set applies. A note that does not
- * parse (`column-unparseable`), a key the route does not read
- * (`column-unknown-key`), a `compare=` other than `exact` (`column-invalid`),
- * and a misspelled route (`#(colum)`, `materialization-near-miss`) are each
- * a problem, never "no value".
+ * The `compare=` each output field of `node` (an extract query's own text)
+ * declares in its `#(column)` notes, read from the notes before the field.
+ * Only a field whose every `#(column)` note reads cleanly declares one; a
+ * note that does not (it does not parse, sets another key or another value)
+ * fails the load in the package's `#(column)` check (service/column_note.ts),
+ * which owns every such finding, on an extract's output as on any field.
  */
-function columnDeclarations(
+function compareDeclarations(
    file: ParsedFile,
    node: ParseNode,
-): ColumnDeclaration[] {
+): { field: string; compare: string }[] {
    if (!node.start || !node.stop) return [];
-   const out: ColumnDeclaration[] = [];
-   let pending: { text: string; line: number }[] = [];
+   const out: { field: string; compare: string }[] = [];
+   let pending: string[] = [];
    for (let i = node.start.tokenIndex; i <= node.stop.tokenIndex; i++) {
       const token = file.tokens[i];
       if (!token || (token.channel ?? 0) !== 0) continue;
       const symbol = file.symbol(token);
       if (symbol === "ANNOTATION") {
-         pending.push({
-            text: (token.text ?? "").replace(/\r?\n$/, ""),
-            line: token.line - 1,
-         });
+         pending.push(token.text ?? "");
          continue;
       }
       if (NOTE_TOKENS.has(symbol)) continue;
       const notes = pending;
       pending = [];
       if (symbol !== "IDENTIFIER" && symbol !== "BQ_STRING") continue;
-      const column = notes.filter((n) => /^#\(column\)/.test(n.text));
-      // A misspelled `#(column)` here sits on a query's output, which the
-      // load's near-miss scan does not walk, so it is caught here.
-      const misspelled = notes.flatMap((n) =>
-         annotationNearMisses([{ text: n.text }])
-            .filter((f) => f.route === "column" && f.outcome === "malformed")
-            .map((f) => ({
-               code: f.code,
-               line: n.line,
-               message: `${f.message}; ${f.rewrite}`,
-            })),
-      );
-      if (column.length === 0 && misspelled.length === 0) continue;
-      const read =
-         column.length > 0 ? readColumnNotes(file, column) : { problems: [] };
+      const read = notes
+         .filter((n) => /^#\(column\)/.test(n))
+         .map((n) => readColumnNote(n));
+      if (read.length === 0 || read.some((r) => r.findings.length > 0)) {
+         continue;
+      }
+      const compare = read.findLast((r) => r.compare !== undefined)?.compare;
+      if (compare === undefined) continue;
       const text = token.text ?? "";
       out.push({
          field:
             symbol === "BQ_STRING" ? ParseUtil.parseString(text, "`") : text,
-         ...read,
-         problems: [...misspelled, ...read.problems],
+         compare,
       });
    }
    return out;
-}
-
-/** One field's `#(column)` notes, read as Malloy merges the route. */
-function readColumnNotes(
-   file: ParsedFile,
-   notes: { text: string; line: number }[],
-): Omit<ColumnDeclaration, "field"> {
-   const line = notes[0].line;
-   const annotations = new Annotations({
-      notes: notes.map((n) => ({
-         text: n.text,
-         at: {
-            url: file.url,
-            range: {
-               start: { line: n.line, character: 0 },
-               end: { line: n.line, character: 0 },
-            },
-         },
-      })),
-   } as unknown as ConstructorParameters<typeof Annotations>[0]);
-   const { tag, log, findings } = readRouteTag(annotations, "column");
-   const errors = log.filter((m) => m.severity === "error");
-   if (errors.length > 0) {
-      return {
-         problems: errors.map((m) => {
-            const at = m.at?.range.start.line ?? line;
-            const written = notes.find((n) => n.line === at)?.text ?? "";
-            return {
-               code: "column-unparseable",
-               line: at,
-               message: `${written ? `\`${written.trim()}\` ` : ""}does not parse (${m.message}), so its compare= cannot be read: fix its syntax, as #(column) compare="exact"`,
-            };
-         }),
-      };
-   }
-   const problems: ColumnDeclaration["problems"] = findings.map((f) => ({
-      code: f.code,
-      line,
-      message: `${f.message}; #(column) reads only compare=, so remove it`,
-   }));
-   const compare = tag.text("compare");
-   if (tag.has("compare") && compare !== "exact") {
-      problems.push({
-         code: "column-invalid",
-         line,
-         message:
-            compare === undefined
-               ? `compare= has no quoted value; ${COLUMN_COMPARE_FIX}`
-               : `compare="${compare}" is not read; ${COLUMN_COMPARE_FIX}`,
-      });
-   }
-   return { ...(compare !== undefined ? { compare } : {}), problems };
 }
 
 /** The query statements whose fields take a statement's notes as block notes. */
@@ -2672,21 +2594,9 @@ function declarationsOf(
             continue;
          }
          const exactCompare: string[] = [];
-         for (const c of columnDeclarations(file.file, target.outputs)) {
-            for (const problem of c.problems) {
-               findings.push({
-                  code: problem.code,
-                  modelPath: file.file.modelPath,
-                  line: problem.line,
-                  message: `#(column) on ${q}.${c.field}: ${problem.message}`,
-               });
-            }
-            if (
-               c.problems.length === 0 &&
-               c.compare === "exact" &&
-               !exactCompare.includes(c.field)
-            ) {
-               exactCompare.push(c.field);
+         for (const c of compareDeclarations(file.file, target.outputs)) {
+            if (c.compare === COLUMN_COMPARE_VALUE) {
+               if (!exactCompare.includes(c.field)) exactCompare.push(c.field);
             }
          }
          if (findings.length > before) continue;

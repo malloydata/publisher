@@ -132,8 +132,8 @@ describe("annotationNearMisses", () => {
          for (const [text, meant] of [
             ['#(materialise) name="t"', "#(materialize)"],
             ['#(Materialize) name="t"', "#(materialize)"],
-            ['# (materialize) name="t"', "#(materialize)"],
             ['#(materialize)name="t"', "#(materialize)"],
+            ['# (materialize) name="t"', "#(materialize)"],
             ['#(preaggregates) grain=["a"]', "#(rollup)"],
             ['#(pre-aggregate) grain=["a"]', "#(rollup)"],
             ['#(preagregate) grain=["a"]', "#(rollup)"],
@@ -206,6 +206,74 @@ describe("annotationNearMisses", () => {
             outcome: "unservable",
          }),
       ]);
+   });
+
+   it("checks every #(column) note: one key, compare=, and one value, exact", () => {
+      expect(scan('#(column) compare="exact"')).toEqual([]);
+      expect(scan("#(column)")).toEqual([]);
+      const shown = (text: string) =>
+         scan(text).map((f) => [f.code, f.outcome, f.message, f.rewrite]);
+      expect(shown('#(column) compare="exact" type="string"')).toEqual([
+         [
+            "column-unknown-key",
+            "malformed",
+            '`#(column) compare="exact" type="string"`: `type=` is not a key `#(column)` reads, so it does nothing',
+            "remove it: #(column) reads only compare=",
+         ],
+      ]);
+      expect(shown('#(column) comapre="exact"')).toEqual([
+         [
+            "column-unknown-key",
+            "malformed",
+            '`#(column) comapre="exact"`: `comapre=` is not a key `#(column)` reads, so it does nothing (did you mean `compare=`?)',
+            "remove it: #(column) reads only compare=",
+         ],
+      ]);
+      const fix =
+         'write compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved), or remove the #(column) note';
+      expect(shown('#(column) compare="nocase"')).toEqual([
+         [
+            "column-invalid",
+            "malformed",
+            '`#(column) compare="nocase"`: compare="nocase" is not read',
+            fix,
+         ],
+      ]);
+      expect(shown("#(column) compare")).toEqual([
+         [
+            "column-invalid",
+            "malformed",
+            "`#(column) compare`: compare= has no quoted value",
+            fix,
+         ],
+      ]);
+      // A parse failure is a failure, never read as no value.
+      expect(shown('#(column) compare="exact')).toEqual([
+         [
+            "column-unparseable",
+            "malformed",
+            '`#(column) compare="exact`: does not parse (Unterminated string), so its compare= cannot be read',
+            'fix its syntax, as #(column) compare="exact"',
+         ],
+      ]);
+   });
+
+   it("checks only the #(column) route on a query's or view's output", () => {
+      const output = (text: string) =>
+         annotationNearMisses([{ text, output: true }]).map((f) => f.code);
+      expect(output('#(colum) compare="exact"')).toEqual([
+         MATERIALIZATION_NEAR_MISS_CODE,
+      ]);
+      expect(output('#(column) type="x"')).toEqual(["column-unknown-key"]);
+      for (const text of [
+         "#(Doc) x",
+         '#(materialise) name="t"',
+         "#percent",
+         "#column { width=lg }",
+         "# column { width=lg }",
+      ]) {
+         expect(output(text)).toEqual([]);
+      }
    });
 
    it("reports a prefix Malloy cannot route", () => {
@@ -351,5 +419,67 @@ source: daily is base -> { group_by: a }
       expect(
          nearMissLogMessages(modelDef).map((m) => [m.code, m.severity]),
       ).toEqual([[MATERIALIZATION_NEAR_MISS_CODE, "error"]]);
+   });
+
+   it("reads #(column) notes on every field, query and view outputs included, and fails the load on each that cannot be read", async () => {
+      const modelDef = await compile(
+         {
+            "m.malloy": `source: t is duckdb.sql("SELECT 1 AS a, 2 AS b") extend {
+  #(column) compare="exact"
+  dimension: c is a + 1
+  #(column) type="int"
+  measure: n is count()
+  view: v is {
+    group_by:
+      #(column) compare="nocase"
+      a
+    nest: deeper is {
+      aggregate:
+        #(colum) compare="exact"
+        m is count()
+    }
+  }
+}
+#(extract) into="credible.q"
+query: q is t -> {
+  select:
+    #(column) compare="exact
+    b
+    # column { width=lg }
+    d is a * 2
+}
+source: s is t -> {
+  select:
+    #(Column) compare="exact"
+    a
+}
+`,
+         },
+         "m.malloy",
+      );
+      const findings = annotationNearMisses(authoredNotes(modelDef)).filter(
+         (f) => f.outcome === "malformed",
+      );
+      // q is an extract query: this check is the one owner of its #(column)
+      // findings (the extract scan reports none), so each is reported once.
+      expect(
+         findings.map((f) => [
+            f.code,
+            f.subject,
+            (f.at?.range.start.line ?? -1) + 1,
+         ]),
+      ).toEqual([
+         ["column-unparseable", "q.b", 20],
+         ["column-unknown-key", "t.n", 4],
+         ["column-invalid", "t.v.a", 8],
+         [MATERIALIZATION_NEAR_MISS_CODE, "t.v.deeper.m", 12],
+         [MATERIALIZATION_NEAR_MISS_CODE, "s.a", 27],
+      ]);
+      // The editor sees each as the error the load makes it.
+      expect(
+         nearMissLogMessages(modelDef)
+            .filter((m) => m.severity === "error")
+            .map((m) => m.code),
+      ).toEqual(findings.map((f) => f.code));
    });
 });

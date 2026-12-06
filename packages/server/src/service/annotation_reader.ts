@@ -425,8 +425,9 @@ export const EXTRACT_KEYS: ReadonlySet<string> = new Set([
 
 /**
  * `#(column)`'s keys: how an extract's output column compares
- * (`compare="exact"`). A closed set: any other key, `type=` included, is
- * `column-unknown-key`, which fails the load (service/extracts/extract_scan.ts).
+ * (`compare="exact"`). A closed set, on every field: any other key, `type=`
+ * included, is `column-unknown-key`, which fails the load
+ * (service/column_note.ts).
  */
 export const COLUMN_KEYS: ReadonlySet<string> = new Set(["compare"]);
 

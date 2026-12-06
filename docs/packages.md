@@ -335,9 +335,13 @@ with the line and the spelling it meant:
   attempt at a route Publisher reads (`#(doc)`, `#(markdown)`, `#(classification)`, `#(carries)`,
   `#(secure)`, `#(index)`, `#(dbmeta)`) but does not reach it.
 - `materialization-near-miss` (a load failure): a near miss of a materialization route or directive,
-  `#@ persist`, `#@ preaggregate`, `#(materialize)` and `#(rollup)`, so `#(materialise)`, `#(Materialize)` and `#(preaggregates)` are caught. A
+  `#@ persist`, `#@ preaggregate`, `#(materialize)`, `#(rollup)`, `#(extract)` and `#(column)`, so `#(materialise)`, `#(Materialize)`, `#(preaggregates)` and `#(colum)` are caught. A
   declaration that silently builds nothing is a mistake in the model, so it fails the publish and
   the load ([materialization.md](materialization.md#fails-the-load-or-refused-alone)).
+- `column-unparseable`, `column-unknown-key` and `column-invalid` (load failures): a `#(column)`
+  note on any field, a query's or view's output included, that does not parse, sets a key other than
+  `compare=`, or sets a `compare=` other than `"exact"` ([extracts.md](extracts.md#declaring-how-a-column-compares)).
+  On a query's or view's output, `#(column)` is the only route this check reads.
 - `annotation-malformed-route`: a prefix Malloy cannot route at all, such as `#percent` (write
   `# percent` for a tag, or `#(name)` for an app route). Malloy warns about these when it compiles,
   and the package now carries the warning.
