@@ -115,6 +115,7 @@ import {
    type PlannedExtract,
 } from "../materialization/domain/extract_generation";
 import { freshnessWindowSeconds } from "../materialization/domain/freshness";
+import { entryDestination } from "../materialization/domain/types";
 import {
    watermarkLookback,
    watermarkType,
@@ -959,6 +960,8 @@ interface ExtractTableFacts {
 export interface ExtractManifestEntry {
    physicalTableName?: string;
    destination?: string;
+   /** The name this release still accepts for `destination` on input. */
+   storageDestinationName?: string;
    dataAsOf?: string;
    extract?: {
       target?: string;
@@ -1063,9 +1066,10 @@ export function generationOf(
       }
       table = entry.physicalTableName!;
    }
-   if ((entry.destination ?? "").toLowerCase() !== destination.toLowerCase()) {
+   const namedDestination = entryDestination(entry);
+   if ((namedDestination ?? "").toLowerCase() !== destination.toLowerCase()) {
       return {
-         problem: `its entry's destination ${String(entry.destination)} is not ${destination}, the storage destination over the target's catalog`,
+         problem: `its entry's destination ${String(namedDestination)} is not ${destination}, the storage destination over the target's catalog`,
       };
    }
    if (!entry.dataAsOf) return { problem: "its entry has no dataAsOf" };
