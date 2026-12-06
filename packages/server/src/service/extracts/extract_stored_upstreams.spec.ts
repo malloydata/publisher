@@ -206,6 +206,22 @@ describe("an extract's stored upstreams", () => {
       ).toBe(EXTRACT_UPSTREAM_REFUSED);
    });
 
+   it("refuses, at plan time, a refined call of a stored query, and reads one called as written", () => {
+      const p = plan([source({ name: "pq__query", origin: "query" })]);
+      const refined = storedUpstreamsOf(
+         extract([{ name: "pq" }], "pq + { limit: 10 }"),
+         p,
+      );
+      expect(refined.refused?.code).toBe(EXTRACT_UPSTREAM_REFUSED);
+      expect(refined.refused?.message).toContain("refines the stored query pq");
+      const asWritten = storedUpstreamsOf(
+         extract([{ name: "pq" }], "pq -> { limit: 10 }"),
+         p,
+      );
+      expect(asWritten.refused).toBeUndefined();
+      expect(asWritten.upstreams.map((u) => u.label)).toEqual(["pq"]);
+   });
+
    describe("a stored view, by the calls the query makes", () => {
       const p = plan([source({ name: "v__by__id__view", origin: "view" })]);
       const names = {

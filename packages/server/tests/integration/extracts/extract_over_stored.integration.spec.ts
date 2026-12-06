@@ -386,6 +386,17 @@ query: e_u_inherits_extract is inh -> by__id
 source: e_u_inherits is credible.table('e_u_inherits') extend { measure: n is count() }
 `,
    },
+   // A refined call of a stored query: its table answers only the query.
+   u_pq_refine: {
+      text: `${H}#@ persist
+query: pq is pg.table('public.orders') -> { group_by: id; aggregate: total is amount.sum() }
+
+#(extract) into="credible.e_u_pq_refine" freshness.window="1h"
+query: e_u_pq_refine_extract is pq + { limit: 10 }
+
+source: e_u_pq_refine is credible.table('e_u_pq_refine') extend { measure: n is count() }
+`,
+   },
    // No stored table answers: it groups finer than the rollup's grain.
    finer: {
       text: `${H}source: f is pg.table('public.orders') extend {
@@ -860,6 +871,7 @@ describe.skipIf(!url)("an extract over a stored source", () => {
          "u_join_src",
          "u_view_in_view",
          "u_src_query",
+         "u_pq_refine",
       ]) {
          const p = await plan(pkg);
          const refusal = Object.values(p.refusedSources ?? {}).find(

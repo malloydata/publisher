@@ -230,6 +230,9 @@ through its leg, as a query would be answered. The extract is built from that an
   write instead), never built on each run to fail, and never built from the origin. Where its
   compiled query cannot be read, every mention of the view in what it reads, its declaration
   aside, counts as a read.
+- A persisted query's table answers the query as written, alone or before later stages
+  (`pq -> { … }`). A refined call (`pq + { limit: 10 }`) is refused at plan time
+  (`extract-upstream-refused`): refine its result in a later stage instead.
 - When the run holds no table for it (a host that names the extract without its upstream's
   table), when no leg answers its query (a regroup finer than a rollup's grain, a view not called
   exactly), when the answer leaves one of its stored tables unread or changes its columns, or when

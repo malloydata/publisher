@@ -205,6 +205,17 @@ export function storedUpstreamsOf(
          }
       }
    };
+   // A refined call of a stored query (`q + { … }`): the query leg answers
+   // only the query as written.
+   const refinedQueries: string[] = [];
+   const noteRefined = (s: Stored) => {
+      if (
+         s.origin === "query" &&
+         steps.some((c) => c.head === s.query && c.refined && !c.view)
+      ) {
+         refinedQueries.push(s.query);
+      }
+   };
    const upstreams: StoredUpstreamPlan[] = [];
    const rollupBases = new Set<string>();
    // A stored table whose author names the plan does not record, that a
@@ -235,6 +246,7 @@ export function storedUpstreamsOf(
       if (stored.origin === "rollup") {
          rollupBases.add(keyOf(source.modelPath ?? "", stored.base));
       }
+      noteRefined(stored);
       upstreams.push({
          sourceEntityId: source.sourceEntityId,
          sourceID: source.sourceID,
@@ -295,6 +307,19 @@ export function storedUpstreamsOf(
    if (refusedViews.length > 0) {
       const { label, why } = refusedViews[0];
       return { upstreams, refused: viewRefusal(p.target, label, why) };
+   }
+   refinedQueries.sort();
+   if (refinedQueries.length > 0) {
+      const query = refinedQueries[0];
+      return {
+         upstreams,
+         refused: {
+            code: EXTRACT_UPSTREAM_REFUSED,
+            message: `${p.target} refines the stored query ${query} (\`+ { … }\`), and a persisted query's table answers only the query as written: refine its result in a later stage (\`-> { … }\`). An extract is built over the stored table its query reads, never from the origin's raw rows, so it is not built`,
+            why: `no stored table answers a refined call of ${query}`,
+            fix: [],
+         },
+      };
    }
    const first = refusals[0];
    return {
