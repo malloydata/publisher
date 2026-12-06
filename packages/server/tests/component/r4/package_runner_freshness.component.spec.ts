@@ -75,7 +75,7 @@ describe("the package runner stamps declared freshness", () => {
       await freshLoadPool();
    });
 
-   it("stamps an entry's window, fallback and anchor; none on a table that declares none", () => {
+   it("stamps an entry's window, fallback and anchor; a table that declares none gets only the anchor", () => {
       const byName = Object.fromEntries(
          Object.values(fixture.database).map((e) => [e.tableName, e]),
       );
@@ -87,8 +87,9 @@ describe("the package runner stamps declared freshness", () => {
       expect(anchor).toBeGreaterThanOrEqual(builtBefore - 1000);
       expect(anchor).toBeLessThanOrEqual(builtAfter);
       expect(byName.plain).toBeDefined();
+      // Every database entry carries the start of the run that built it.
+      expect(Date.parse(String(byName.plain.dataAsOf))).toBe(anchor);
       for (const key of [
-         "dataAsOf",
          "freshnessWindowSeconds",
          "freshnessFallback",
       ]) {

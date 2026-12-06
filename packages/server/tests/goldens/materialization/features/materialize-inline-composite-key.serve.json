@@ -81,6 +81,7 @@
           "sourceName": "orders_day"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",

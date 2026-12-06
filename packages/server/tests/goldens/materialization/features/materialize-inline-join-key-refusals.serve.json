@@ -242,6 +242,7 @@
           "sourceName": "orders_by_int"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
@@ -328,6 +329,7 @@
           "sourceName": "orders_by_cast"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
