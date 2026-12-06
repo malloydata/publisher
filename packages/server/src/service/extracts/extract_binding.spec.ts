@@ -72,6 +72,21 @@ import { snapshotsChanging } from "../materialization/run/extract_catalog";
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extract-binding-"));
 const lake = path.join(tmp, "data") + "/";
 
+/**
+ * A session on this file's own in-memory DuckDB instance. db-duckdb shares
+ * one instance among every `:memory:` connection of the same options in the
+ * process, so the working directory keys this file's apart: what it creates
+ * (a COLLATE NOCASE table, the attached DuckLake) never reaches another
+ * spec's instance, and the instance closes with the last of these.
+ */
+function session(name: string): DuckDBConnection {
+   return new DuckDBConnection({
+      name,
+      databasePath: ":memory:",
+      workingDirectory: tmp,
+   });
+}
+
 /** Both configs name one catalog database, so the build's check calls them one catalog. */
 const catalog = {
    postgresConnection: {
@@ -115,7 +130,7 @@ function writePackage(name: string, files: Record<string, string>): string {
 
 let destination: DuckDBConnection;
 let origin: DuckDBConnection;
-let managed: Connection;
+let managed: DuckDBConnection;
 /** How many times a statement looked the destination up. */
 let destinationLookups = 0;
 let destinations: MalloyConfig;
@@ -295,7 +310,7 @@ async function lakeSQL(sql: string) {
 }
 
 beforeAll(async () => {
-   destination = new DuckDBConnection("credible_dest", ":memory:");
+   destination = session("credible_dest");
    await destination.runSQL("INSTALL ducklake");
    await destination.runSQL("LOAD ducklake");
    await destination.runSQL(
@@ -313,14 +328,13 @@ beforeAll(async () => {
       },
    }));
    destinations = config;
-   origin = new DuckDBConnection("pg", ":memory:");
+   origin = session("pg");
    await origin.runSQL(
       "CREATE TABLE src_orders AS SELECT 1::BIGINT AS id, 'Acme' AS name",
    );
    // The managed connection: a separate session on the same catalog, scoped
    // to `main` (its own reads never matter here; its identity does).
-   const own = new DuckDBConnection("credible", ":memory:");
-   managed = recordConnectionType(own, "ducklake", {
+   managed = recordConnectionType(session("credible"), "ducklake", {
       managed: true,
       schemas: managedSchemas(),
       config: managedConfig,
@@ -331,6 +345,7 @@ beforeAll(async () => {
 afterAll(async () => {
    await destination?.close();
    await origin?.close();
+   await managed?.close();
    fs.rmSync(tmp, { recursive: true, force: true });
 });
 
