@@ -433,3 +433,66 @@ source: orders is base extend {
       { timeout: 30000 },
    );
 });
+
+// Malloy records DuckDB's HUGEINT and UHUGEINT alike (a bigint number), and
+// DuckDB compares the two as DOUBLE, so a bigint key is planned with a probe
+// whose native types a build describes (inline_uniqueness.ts).
+describe("inline= bigint keys on DuckDB", () => {
+   it(
+      "plans a key type probe of each bigint key, and none for an integer key against a bigint",
+      async () => {
+         const { plans } = await planOf(`
+${ARGS_AND_TYPES}
+#(materialize) inline=["j", "m"]
+source: orders is base extend {
+  primary_key: id
+  join_one: j is big on j.k = kb
+  join_one: m is big on m.k = ki
+}
+`);
+         expect(plans.map((p) => p.keyTypeProbe)).toEqual([
+            {
+               queryName: "orders__mat__key_types",
+               keys: [
+                  {
+                     join: "j",
+                     column: "k",
+                     joined: ["j", "k"],
+                     joining: ["kb"],
+                  },
+               ],
+               sql: undefined,
+            },
+         ]);
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "plans each join of an inlined path, its other side read on the joined source before it",
+      async () => {
+         const { plans } = await planOf(`
+${ARGS_AND_TYPES}
+source: keyed_lines is base extend { primary_key: id }
+source: big_lines is big extend {
+  join_many: lines is keyed_lines on lines.kb = k
+}
+#(materialize) inline=["j.lines"]
+source: orders is base extend {
+  primary_key: id
+  join_many: j is big_lines on j.k = kb
+}
+`);
+         expect(plans[0]?.keyTypeProbe?.keys).toEqual([
+            { join: "j", column: "k", joined: ["j", "k"], joining: ["kb"] },
+            {
+               join: "j.lines",
+               column: "kb",
+               joined: ["j", "lines", "kb"],
+               joining: ["j", "k"],
+            },
+         ]);
+      },
+      { timeout: 30000 },
+   );
+});

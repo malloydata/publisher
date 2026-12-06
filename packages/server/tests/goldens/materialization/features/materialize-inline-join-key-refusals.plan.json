@@ -136,6 +136,23 @@
         "inline": [
           "customers"
         ],
+        "keyTypeProbe": {
+          "keys": [
+            {
+              "column": "id",
+              "join": "customers",
+              "joined": [
+                "customers",
+                "id"
+              ],
+              "joining": [
+                "amount_id"
+              ]
+            }
+          ],
+          "queryName": "orders_by_cast__mat__key_types",
+          "sql": "SELECT \n   customers_0.\"id\" as \"k0_joined\",\n   (CAST(base.\"amount\" AS BIGINT)) as \"k0_joining\"\nFROM (\n  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,\n         region, status,\n         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,\n         CAST(order_date AS DATE) AS order_date,\n         CAST(created_at AS TIMESTAMP) AS created_at,\n         CAST(\"order\" AS BIGINT) AS \"order\"\n  FROM read_csv('data/orders.csv', header=true, all_varchar=true)\n) as base\n LEFT JOIN (\n  SELECT CAST(id AS BIGINT) AS id, name, segment, home_region,\n         CAST(signup_date AS DATE) AS signup_date\n  FROM read_csv('data/customers.csv', header=true, all_varchar=true)\n) AS customers_0\n  ON customers_0.\"id\"=(CAST(base.\"amount\" AS BIGINT))\n"
+        },
         "nameDefaulted": true,
         "persist": {
           "name": "orders_by_cast"

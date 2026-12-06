@@ -736,6 +736,20 @@ async function compileCompanion(
    // run whose parent build reads the joined source's persisted table checks
    // that table (inline_uniqueness.ts).
    for (const plan of plans) {
+      // The key type probe's SQL, which a build describes and never runs.
+      if (plan.keyTypeProbe) {
+         plan.keyTypeProbe.sql = await materializer
+            .loadQueryByName(plan.keyTypeProbe.queryName)
+            .getSQL()
+            .catch((error: unknown) => {
+               throw new CompanionCompileError(
+                  error,
+                  overlay,
+                  copyOwners,
+                  plan.sourceID,
+               );
+            });
+      }
       for (const check of plan.uniquenessChecks ?? []) {
          check.sql = await materializer
             .loadQueryByName(check.queryName)

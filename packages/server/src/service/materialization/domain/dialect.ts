@@ -224,6 +224,15 @@ export interface Capabilities {
       | { malloy: readonly string[]; native: readonly string[] }
       | undefined;
    /**
+    * Whether two of its integer types that Malloy records alike, as a
+    * `bigint` number with no native type, compare through a DOUBLE: DuckDB's
+    * `HUGEINT` against `UHUGEINT` (each other integer pair it compares in an
+    * integer type). An inlined join's bigint key is then proven only by
+    * reading both sides' native types at build (`KeyTypeProbe`). No other
+    * dialect has an unsigned 128-bit integer.
+    */
+   mixedBigintKeys: boolean;
+   /**
     * The key types its `GROUP BY` is not yet proven to group as its `=`
     * compares them, so an inlined join_one keyed on one is refused: its
     * uniqueness check could be finer than the join and pass a fan-out. A
@@ -288,6 +297,7 @@ const NONE: Capabilities = Object.freeze({
    stringCollation: undefined,
    describesWithoutRunning: false,
    ungroupableTypes: undefined,
+   mixedBigintKeys: false,
    unprovenKeyGrouping: undefined,
    binary64Types: undefined,
    containerCatalog: undefined,
@@ -314,6 +324,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       leafBudget: 120,
       stringCollation: "instance",
       describesWithoutRunning: true,
+      mixedBigintKeys: true,
       binary64Types: ["DOUBLE", "FLOAT8"],
       containerCatalog: "duckdb_schemas",
    }),

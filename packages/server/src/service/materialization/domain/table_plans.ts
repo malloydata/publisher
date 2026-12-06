@@ -331,6 +331,36 @@ export type InlineCollationKey =
      };
 
 /**
+ * The native types a build reads for an inlined join's bigint keys, on a
+ * dialect whose bigint-width types include a pair its `=` compares through
+ * a DOUBLE (DuckDB's `HUGEINT` against `UHUGEINT`), which Malloy records
+ * alike (`mixedBigintKeys` in `domain/dialect.ts`). A uniqueness check, or a
+ * pair table's key check, groups a key in its own type, so two keys it tells
+ * apart can equal one value of the other side once both are doubles. A
+ * build describes the compiled query and fails unless each pair's two
+ * types compare exactly.
+ */
+export interface KeyTypeProbe {
+   /** The generated query's name in the build companion. */
+   queryName: string;
+   /**
+    * Each bigint key equality of the inlined joins: the join path whose
+    * condition it is (`j`, `items.options`), the joined column, and the
+    * field path of each side from the materialized source
+    * (`["j", "k"]`, `["k"]`). The query selects the joined side of the key
+    * at index i as `k<i>_joined` and the other as `k<i>_joining`.
+    */
+   keys: readonly {
+      join: string;
+      column: string;
+      joined: readonly string[];
+      joining: readonly string[];
+   }[];
+   /** The query's SQL, compiled with the companion (never run at plan time). */
+   sql?: string;
+}
+
+/**
  * The one key column of a check that has one:a pair table's level or leaf
  * check, whose key is a declared primary key. Throws for a key of several
  * columns, so no reader that needs one column quietly takes the first.
@@ -421,6 +451,8 @@ export interface MaterializePlan {
    zoneFreeRows?: true;
    /** One uniqueness check per inlined join_one. */
    uniquenessChecks?: InlineUniquenessCheck[];
+   /** The native types of the inlined joins' bigint keys, read at build. */
+   keyTypeProbe?: KeyTypeProbe;
    /**
     * For an inlined join_many: the pair table's layout; for a table
     * that stores more than one inlined path, its first block's.

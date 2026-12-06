@@ -91,6 +91,7 @@ import {
    type MaterializePlan,
    type InlineCollationKey,
    type InlineUniquenessCheck,
+   type KeyTypeProbe,
    type ChainMode,
    type StoredParent,
    type PersistRerootParent,
@@ -1734,6 +1735,7 @@ function planSource(
            )
          : []),
    ];
+   const keyTypeProbe = keyTypeProbeOf(build, inlined, def.dialect);
    const { window, readTime } = terms;
    const { inline } = inlined;
    const { dependence } = stored;
@@ -1760,11 +1762,62 @@ function planSource(
          ? { zoneFreeRows: true as const }
          : {}),
       ...(uniquenessChecks.length > 0 ? { uniquenessChecks } : {}),
+      ...(keyTypeProbe ? { keyTypeProbe } : {}),
       ...(pair ? { pair } : {}),
       ...(pairBlocks ? { pairBlocks } : {}),
       ...(pairFullRefresh ? { pairFullRefresh } : {}),
       ...(declaration.keys.includes("name") ? {} : { nameDefaulted: true }),
    };
+}
+
+/**
+ * The inlined joins' bigint key equalities whose native types a build reads
+ * ({@link KeyTypeProbe}), on a dialect where two integer types Malloy
+ * records alike compare through a DOUBLE; undefined elsewhere, or when no
+ * key compares a bigint to a bigint field. A join_one's every key column,
+ * and each join of an inlined path, the other side read on the joined
+ * source before it.
+ */
+function keyTypeProbeOf(
+   build: string,
+   inlined: InlinedJoins,
+   dialect: unknown,
+): KeyTypeProbe | undefined {
+   if (!capabilitiesOf(dialect).mixedBigintKeys) return undefined;
+   const entries = [
+      ...inlined.ones.flatMap((name) =>
+         inlined.joins.filter((j) => j.name === name).map((j) => [j]),
+      ),
+      ...inlined.paths,
+   ];
+   const keys: KeyTypeProbe["keys"][number][] = [];
+   for (const path of entries) {
+      path.forEach((join, k) => {
+         const before = path.slice(0, k).map((j) => j.name);
+         const components =
+            "components" in join.keyComponents
+               ? join.keyComponents.components
+               : [];
+         for (const c of components) {
+            const { label, type } = c.joining;
+            if (
+               c.joined?.numberType !== "bigint" ||
+               type?.numberType !== "bigint" ||
+               !("field" in label)
+            ) {
+               continue;
+            }
+            keys.push({
+               join: [...before, join.name].join("."),
+               column: c.column,
+               joined: [...before, join.name, c.column],
+               joining: [...before, label.field],
+            });
+         }
+      });
+   }
+   if (keys.length === 0) return undefined;
+   return { queryName: `${build}__key_types`, keys };
 }
 
 type ReadDeclaration = NonNullable<
