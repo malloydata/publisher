@@ -302,4 +302,17 @@ describe("an extract's stored upstreams", () => {
          ).refused,
       ).toBeUndefined();
    });
+
+   it("refuses, through the plan, an extract whose stored upstream the plan refused", () => {
+      const base = {
+         target: "credible.e",
+         reads: [{ name: "m", modelPath: "m.malloy", text: "" }],
+      } as unknown as PlannedExtract;
+      const [out] = withStoredUpstreams(
+         [base],
+         plan([], [refused({ name: "m" })]),
+      );
+      expect(out.refusal?.code).toBe(EXTRACT_UPSTREAM_REFUSED);
+      expect(out.storedUpstreams).toEqual([]);
+   });
 });

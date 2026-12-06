@@ -324,34 +324,8 @@ async function storedReadFor(
          `${answered.notAnswered}: it is built over its stored upstreams' tables, never from the origin's raw rows`,
       );
    }
-   if (
-      answered.connectionName !== undefined &&
-      answered.connectionName !== p.originConnection
-   ) {
-      throw new ExtractBuildRefusedError(
-         `its query over the stored tables runs on ${answered.connectionName}, not its origin ${p.originConnection}`,
-      );
-   }
-   const planned = p.columns.map((c) => c.name);
-   if (
-      answered.columns.length !== planned.length ||
-      answered.columns.some((c, i) => c !== planned[i])
-   ) {
-      throw new ExtractBuildRefusedError(
-         `its query over the stored tables answers the columns ${answered.columns.join(", ")}, where it holds ${planned.join(", ")}`,
-      );
-   }
-   const unread = upstreams.find(
-      (u) => u.origin !== "rollup" && !answered.reads.has(u.sourceEntityId),
-   );
-   const rollupUnread =
-      rollups.length > 0 &&
-      !rollups.some((u) => answered.reads.has(u.sourceEntityId));
-   if (unread || rollupUnread) {
-      throw new ExtractBuildRefusedError(
-         `its query over the stored tables does not read ${(unread ?? rollups[0]).label}'s table, so it would read the origin's raw rows in its place`,
-      );
-   }
+   const problem = storedAnswerProblem(p, answered);
+   if (problem) throw new ExtractBuildRefusedError(problem);
    // Each table's anchor, as the run stamps it: its build's start, or the
    // oldest table that build read; a carried table keeps its own.
    const anchors = stampDeclaredFreshness(
@@ -385,6 +359,48 @@ async function storedReadFor(
          };
       }),
    };
+}
+
+/**
+ * Why an extract over stored tables may not be built from `answered`, the
+ * stored read its query routed to, or undefined: it runs on another
+ * connection than its origin, answers other columns than it holds, or
+ * leaves one of its stored upstreams unread (for rollups, every one of a
+ * base), so it would read the origin's raw rows in that table's place.
+ */
+export function storedAnswerProblem(
+   p: Pick<PlannedExtract, "storedUpstreams" | "originConnection" | "columns">,
+   answered: {
+      connectionName: string | undefined;
+      columns: readonly string[];
+      reads: ReadonlySet<string>;
+   },
+): string | undefined {
+   if (
+      answered.connectionName !== undefined &&
+      answered.connectionName !== p.originConnection
+   ) {
+      return `its query over the stored tables runs on ${answered.connectionName}, not its origin ${p.originConnection}`;
+   }
+   const planned = p.columns.map((c) => c.name);
+   if (
+      answered.columns.length !== planned.length ||
+      answered.columns.some((c, i) => c !== planned[i])
+   ) {
+      return `its query over the stored tables answers the columns ${answered.columns.join(", ")}, where it holds ${planned.join(", ")}`;
+   }
+   const upstreams = p.storedUpstreams ?? [];
+   const rollups = upstreams.filter((u) => u.origin === "rollup");
+   const unread = upstreams.find(
+      (u) => u.origin !== "rollup" && !answered.reads.has(u.sourceEntityId),
+   );
+   const rollupUnread =
+      rollups.length > 0 &&
+      !rollups.some((u) => answered.reads.has(u.sourceEntityId));
+   if (unread || rollupUnread) {
+      return `its query over the stored tables does not read ${(unread ?? rollups[0]).label}'s table, so it would read the origin's raw rows in its place`;
+   }
+   return undefined;
 }
 
 /** The query context every statement of a run carries. */
