@@ -7,6 +7,7 @@
 import { describe, expect, it } from "bun:test";
 import { RELEASE_BOT } from "./draft.mjs";
 import {
+  branchProblems,
   destinations,
   newestPassing,
   reconcile,
@@ -92,12 +93,59 @@ describe("where a release goes", () => {
     });
   });
 
+  it("a Publisher release behind a newer tagged one: its line's dist-tag, not latest", () => {
+    expect(
+      destinations(plan("publisher", "0.19.2"), ["0.19.1", "0.20.0"]),
+    ).toEqual({
+      dist_tag: "release-0.19",
+      publisher_version: "0.19.2",
+      latest: "true",
+    });
+    expect(
+      destinations(plan("publisher", "0.19.1"), ["0.19.0", "0.19.1"]),
+    ).toMatchObject({ dist_tag: "latest" });
+  });
+
   it("a skills-only release: no image, and not GitHub's latest release", () => {
     expect(destinations(plan("skills", "0.1.66"))).toEqual({
       dist_tag: "latest",
       publisher_version: "",
       latest: "false",
     });
+  });
+});
+
+describe("branchProblems", () => {
+  const release = (line: string, version: string, level = "patch") => ({
+    line,
+    version,
+    level,
+    tag: line === "publisher" ? `v${version}` : `${line}@${version}`,
+  });
+  const plan = (...releases: ReturnType<typeof release>[]) => ({ releases });
+
+  it("takes patches of the branch's own line", () => {
+    expect(
+      branchProblems(
+        plan(release("publisher", "0.19.1"), release("scaffolder", "0.0.87")),
+        "release/0.19.x",
+      ),
+    ).toEqual([]);
+  });
+
+  it("refuses a minor, a version outside the line, and a plan without Publisher", () => {
+    expect(
+      branchProblems(
+        plan(release("publisher", "0.20.0", "minor")),
+        "release/0.19.x",
+      ),
+    ).toEqual([
+      "release/0.19.x would release v0.20.0, outside 0.19",
+      "v0.20.0 would be a minor; release/0.19.x ships patches",
+    ]);
+    expect(
+      branchProblems(plan(release("skills", "0.2.1")), "release/0.19.x"),
+    ).toEqual(["release/0.19.x would release no Publisher version"]);
   });
 });
 

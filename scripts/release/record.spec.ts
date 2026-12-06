@@ -119,6 +119,10 @@ describe("verifyRecord", () => {
     ]);
   });
 
+  it("passes a record whose commit is on any of the release refs, a patch branch's", () => {
+    expect(verifyRecord("v0.19.7", ["main", "side"], dir).problems).toEqual([]);
+  });
+
   it("refuses a record that names another commit than its tag", () => {
     annotate(
       "v0.19.8",

@@ -4,7 +4,8 @@
 
 // Choose what a release run does, and plan it.
 //
-//   node scripts/release/release-candidate.mjs --creator <login> --out <dir> --staged <dir>
+//   node scripts/release/release-candidate.mjs --creator <login> --out <dir> --staged <dir> \
+//        [--branch release/<major>.<minor>.x]
 //
 // GH_TOKEN (the workflow's token) reads commit statuses and PR authors;
 // RELEASE_TOKEN (the release App's) reads, downloads and deletes drafts, which
@@ -28,12 +29,16 @@
 //     (record.mjs) gives the commit, the tags and the image digest, and every
 //     tarball taken from the release has to match the integrity the record
 //     holds. Its plan and notes go to --out (for the notes and PR comments
-//     only), its tarballs to --staged.
+//     only), its tarballs to --staged. Its commit is on main or a patch
+//     branch.
 //  3. Otherwise the candidate is the newest commit on main since the newest
 //     release tag that carries every gate mark (statuses.mjs) from the CI
 //     evidence App, and it is planned (next-release.mjs). Its notes count from
 //     the last finished release, so the changes of a version that was tagged
-//     and abandoned are in them.
+//     and abandoned are in them. With --branch, the candidate is the newest
+//     marked commit on that patch branch since the newest release tag on its
+//     own history, and the plan must be patches of the branch's line
+//     (branchProblems); anything else fails the run.
 //
 // Prints the GitHub Actions outputs: `action` (release, resume or none),
 // `sha`, `primary`, `tags`, `publisher_version`, `dist_tag`,
@@ -51,7 +56,14 @@ import {
   RELEASE_BOT,
   shippedOf,
 } from "./draft.mjs";
-import { lastRelease } from "./git.mjs";
+import { forward } from "./forward.mjs";
+import {
+  isAncestor,
+  lastRelease,
+  releaseBranchLine,
+  releaseRefs,
+  releaseTags,
+} from "./git.mjs";
 import { repo, request } from "./github.mjs";
 import {
   nextRelease,
@@ -116,15 +128,43 @@ export function releasesOfTags(tags) {
 
 /**
  * Where a release goes: npm dist-tag, the Publisher version (the image's
- * tags follow from it, forward.mjs), GitHub's latest flag.
+ * tags follow from it, forward.mjs), GitHub's latest flag. `tagged` lists
+ * every Publisher version tagged. A Publisher release older than one of them,
+ * a patch branch's after a newer minor, publishes under `release-<line>`, so
+ * its scaffolder and skills, whose own versions are higher, leave `latest`
+ * where the newer release put it.
  */
-export function destinations(plan) {
+export function destinations(plan, tagged = []) {
   const publisher = plan.releases.find((r) => r.line === "publisher");
+  const behind = publisher && !forward(publisher.version, tagged).latest;
   return {
-    dist_tag: "latest",
+    dist_tag: behind
+      ? `release-${publisher.version.split(".").slice(0, 2).join(".")}`
+      : "latest",
     publisher_version: publisher?.version ?? "",
     latest: String(plan.primary?.line === "publisher"),
   };
+}
+
+/**
+ * Why a patch branch's plan may not be released (none: it may). A patch
+ * branch releases Publisher, and only patches in its own line.
+ */
+export function branchProblems(plan, branch) {
+  const line = releaseBranchLine(branch);
+  const publisher = plan.releases.find((r) => r.line === "publisher");
+  const problems = [];
+  if (!publisher) {
+    problems.push(`${branch} would release no Publisher version`);
+  } else if (!publisher.version.startsWith(`${line}.`)) {
+    problems.push(`${branch} would release ${publisher.tag}, outside ${line}`);
+  }
+  for (const r of plan.releases) {
+    if (r.level !== "patch") {
+      problems.push(`${r.tag} would be a ${r.level}; ${branch} ships patches`);
+    }
+  }
+  return problems;
 }
 
 function git(...args) {
@@ -154,7 +194,18 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   // workflow allows it only for a repository admin's dispatch.
   const skipGates = process.argv.includes("--skip-gates");
   const actor = option("actor");
-  const head = git("rev-parse", "origin/main");
+  // A patch branch instead of main. The workflow allows it only for a
+  // repository admin's dispatch, and never with --skip-gates.
+  const branch = option("branch");
+  if (branch !== undefined && (!releaseBranchLine(branch) || skipGates)) {
+    console.error(
+      `::error title=Release::--branch takes release/<major>.<minor>.x, without --skip-gates; got "${branch}"`,
+    );
+    process.exit(1);
+  }
+  const source = branch ?? "main";
+  const head = git("rev-parse", `origin/${source}`);
+  const tagged = releaseTags(PUBLISHER_LINE).map((t) => t.version);
 
   const releases = await listReleases({ token: RELEASE_TOKEN });
   const tags = new Set(git("tag", "--list").split("\n").filter(Boolean));
@@ -201,7 +252,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 
   if (resume) {
     console.error(`${resume.tag} was tagged but not finished; finishing it`);
-    const { record, problems } = verifyRecord(resume.tag, head);
+    const { record, problems } = verifyRecord(resume.tag, releaseRefs());
     const files = record
       ? await downloadAssets(
           resume.id,
@@ -236,11 +287,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       tags: record.tags.join(","),
       digest: record.digest,
       draft_id: resume.id,
-      ...destinations(releasesOfTags(record.tags)),
+      ...destinations(releasesOfTags(record.tags), tagged),
     });
   } else {
-    const newest = lastRelease(PUBLISHER_LINE, { ref: head });
-    if (!newest) throw new Error("no release tag to count from on main");
+    const newest = lastRelease(PUBLISHER_LINE, {
+      ref: head,
+      accept: (tag) => !branch || isAncestor(tag, head),
+    });
+    if (!newest) throw new Error(`no release tag to count from on ${source}`);
     const shas = git(
       "rev-list",
       "--first-parent",
@@ -257,7 +311,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     let plan = null;
     if (!candidate) {
       console.error(
-        `No commit on main since ${newest.tag} carries a passing ${GATES.join(" and ")}; nothing to release.`,
+        `No commit on ${source} since ${newest.tag} carries a passing ${GATES.join(" and ")}; nothing to release.`,
       );
     } else {
       plan = await planWithAuthors(
@@ -265,12 +319,20 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
           ref: candidate,
           fallbackVersion: npmLatest,
           finished: (tag) => finished.has(tag),
+          reachableOnly: Boolean(branch),
         }),
       );
       if (!plan.releases.length) {
         console.error(`${candidate.slice(0, 7)} ships nothing new.`);
         plan = null;
       }
+    }
+    const problems = plan && branch ? branchProblems(plan, branch) : [];
+    if (problems.length) {
+      for (const problem of problems) {
+        console.error(`::error title=Release::${problem}`);
+      }
+      process.exit(1);
     }
     if (plan && skipGates) {
       plan.notes = `> [!WARNING]\n> Released without its release gates: a break-glass run started by @${actor}.\n\n${plan.notes ?? ""}`;
@@ -285,7 +347,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         tags: plan.releases.map((r) => r.tag).join(","),
         digest: "",
         draft_id: "",
-        ...destinations(plan),
+        ...destinations(plan, tagged),
       });
     } else {
       output({ action: "none" });

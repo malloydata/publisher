@@ -25,6 +25,31 @@ function git(args, cwd) {
 
 const MARK = "\u0001";
 const RELEASE_VERSION = /^\d+\.\d+\.\d+$/;
+const RELEASE_BRANCH = /^release\/(\d+\.\d+)\.x$/;
+
+/**
+ * The version line a patch branch releases (`release/0.19.x` → `0.19`), or
+ * null for any other name: main and `release/<major>.<minor>.x` are the only
+ * branches a release comes from.
+ */
+export function releaseBranchLine(branch) {
+  return RELEASE_BRANCH.exec(branch ?? "")?.[1] ?? null;
+}
+
+/** The remote refs a release's commit may be on: main and every patch branch. */
+export function releaseRefs(cwd = process.cwd()) {
+  const branches = git(
+    [
+      "for-each-ref",
+      "--format=%(refname:lstrip=3)",
+      "refs/remotes/origin/release/",
+    ],
+    cwd,
+  )
+    .split("\n")
+    .filter((name) => releaseBranchLine(name));
+  return ["origin/main", ...branches.map((name) => `origin/${name}`)];
+}
 
 /**
  * A line's release tags, newest first: `{ tag, version }`. Prerelease versions

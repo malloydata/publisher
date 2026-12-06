@@ -11,12 +11,12 @@
 //        App's); a tag that already exists with the same record is fine
 //   node scripts/release/record.mjs tag --from-tag <tag>
 //        creates any tag <tag>'s record lists that does not exist yet
-//   node scripts/release/record.mjs verify --tag <tag> --head <ref>
+//   node scripts/release/record.mjs verify --tag <tag>
 //        reads <tag>'s record from git and checks it can be resumed: every tag
 //        it lists that exists carries the same record on the same commit,
-//        which is on <head>'s history (a listed tag that does not exist yet is
-//        one a failed run did not get to; resuming creates it); prints sha=,
-//        digest= and tags= (GitHub outputs)
+//        which is on main or a patch branch (git.mjs, releaseRefs). A listed
+//        tag that does not exist yet is one a failed run did not get to;
+//        resuming creates it. Prints sha=, digest= and tags= (GitHub outputs)
 //
 // Only the release App creates release tags, and the tag ruleset lets nobody
 // move or delete one, so the record is the one account of a staged release
@@ -29,6 +29,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isAncestor, releaseRefs } from "./git.mjs";
 import { repo, request } from "./github.mjs";
 import { LINES } from "./paths.mjs";
 import { compareVersions } from "./plan.mjs";
@@ -104,7 +105,7 @@ export function localRecord(tag, cwd = process.cwd()) {
  * lists the tags the record names that do not exist yet: tags are created one
  * at a time, so a run can stop partway, and resuming creates the rest.
  */
-export function verifyRecord(tag, head, cwd = process.cwd()) {
+export function verifyRecord(tag, heads, cwd = process.cwd()) {
   const git = (...args) =>
     execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
   const record = localRecord(tag, cwd);
@@ -135,10 +136,9 @@ export function verifyRecord(tag, head, cwd = process.cwd()) {
       problems.push(`${listed} does not name ${record.sha}`);
     }
   }
-  try {
-    git("merge-base", "--is-ancestor", record.sha, head);
-  } catch {
-    problems.push(`${record.sha} is not on ${head}`);
+  const refs = [heads].flat();
+  if (!refs.some((ref) => isAncestor(record.sha, ref, cwd))) {
+    problems.push(`${record.sha} is not on ${refs.join(" or ")}`);
   }
   return { record, problems, missing };
 }
@@ -308,7 +308,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       })),
     });
   } else if (command === "verify") {
-    const { record, problems } = verifyRecord(option("tag"), option("head"));
+    const { record, problems } = verifyRecord(option("tag"), releaseRefs());
     if (problems.length) {
       for (const problem of problems) {
         console.error(`::error title=Release record::${problem}`);

@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 // The release plan read from a real git history: tags as releases, the tags the
-// old process put beside main, several PRs in one push, and a release that was
-// tagged but never finished, which the next release moves past.
+// old process put beside main, several PRs in one push, a release that was
+// tagged but never finished, which the next release moves past, and a patch
+// branch made from an older release tag.
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { prsInPush } from "./git.mjs";
+import { prsInPush, releaseBranchLine } from "./git.mjs";
 import { nextRelease, releasePlan } from "./next-release.mjs";
 
 let dir: string;
@@ -181,5 +182,40 @@ describe("a release tagged but not finished", () => {
     );
     expect(p.primary?.tag).toBe("v0.20.1");
     expect(p.abandoned).toEqual(["v0.20.0"]);
+  });
+});
+
+describe("a patch branch", () => {
+  it("is named release/<major>.<minor>.x, and nothing else is one", () => {
+    expect(releaseBranchLine("release/0.19.x")).toBe("0.19");
+    for (const name of [
+      "main",
+      "release/0.19",
+      "release/0.19.1",
+      "x/release/0.19.x",
+    ]) {
+      expect(releaseBranchLine(name)).toBeNull();
+    }
+  });
+
+  it("counts only the tags on its own history: a patch of its line, past every tag", () => {
+    git("checkout", "-q", "-b", "release/0.19.x", "v0.19.2");
+    land("fix(server): the fix, picked onto 0.19 (#18)", {
+      "packages/server/src/a.ts": "9",
+    });
+    const branch = (reachableOnly: boolean) =>
+      releasePlan(
+        nextRelease({ cwd: dir, fallbackVersion: npm, reachableOnly }),
+        { repoUrl: "u" },
+      );
+    const p = branch(true);
+    expect(p.primary?.tag).toBe("v0.19.3");
+    expect(p.releases[0].previous).toBe("v0.19.2");
+    expect(p.releases[0].level).toBe("patch");
+    expect(p.abandoned).toEqual([]);
+    expect(p.prs).toEqual([18]);
+    // Counted from main's newer tag, it would be a patch of 0.20.
+    expect(branch(false).primary?.tag).toBe("v0.20.1");
+    git("checkout", "-q", "main");
   });
 });

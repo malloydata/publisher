@@ -25,6 +25,7 @@ import {
   changesetsBetween,
   commitOf,
   commitsBetween,
+  isAncestor,
   lastRelease,
   releaseTags,
 } from "./git.mjs";
@@ -58,6 +59,9 @@ function touches(entry, line) {
  * @param finished         tag → whether its release finished (has a published
  *                         GitHub Release). Notes count from the last finished
  *                         release; the version goes past the newest tag.
+ * @param reachableOnly    count only the tags on `ref`'s own history, as a
+ *                         patch branch does: main's newer tags are not its
+ *                         releases. Its version still goes past every tag.
  */
 export function nextRelease({
   ref = "HEAD",
@@ -66,22 +70,25 @@ export function nextRelease({
     throw new Error("no fallback version");
   },
   finished = () => true,
+  reachableOnly = false,
 } = {}) {
   const { sha, committedAt } = commitOf(ref, cwd);
-  const anchor = lastRelease(PUBLISHER_LINE, { ref, accept: finished, cwd });
+  const onRef = (tag) => !reachableOnly || isAncestor(tag, ref, cwd);
+  const accept = (tag) => finished(tag) && onRef(tag);
+  const anchor = lastRelease(PUBLISHER_LINE, { ref, accept, cwd });
   if (!anchor) throw new Error("no Publisher release to count from");
 
   const lines = LINES.map((line) => {
     const last = (line === PUBLISHER_LINE
       ? anchor
-      : lastRelease(line, { ref, accept: finished, cwd })) ?? {
+      : lastRelease(line, { ref, accept, cwd })) ?? {
       tag: null,
       version: fallbackVersion(line.packages[0]),
       sha: null,
       base: anchor.base,
     };
     // The newest tag, finished or not: the version goes past it.
-    const newest = lastRelease(line, { ref, cwd });
+    const newest = lastRelease(line, { ref, accept: onRef, cwd });
     const abandoned =
       newest &&
       newest.tag !== last.tag &&
