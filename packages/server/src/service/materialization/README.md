@@ -63,9 +63,10 @@ mechanisms is written down here, and nowhere left implicit.
   extract build moves data at the SQL level by design. Its binder's IR reads
   go through `governance/ir`. Two ratchets hold it: an IR object is read
   (`_modelDef`, `_query`, `_sourceDef`, `_explore`) only there, and a
-  compiled query or source is walked (`.pipeline`, `.structRef`) only there
-  or in `reads/`, today's other walks frozen by file. A compiled `.fields` is
-  not counted, since the word names too many other lists.
+  compiled query or source is walked (`.pipeline`, `.structRef`, read or
+  destructured) only there or in `reads/`, today's other walks frozen by
+  file. A compiled `.fields` is not counted, since the word names too many
+  other lists.
 - **P3, the outcome rule.** A malformed declaration fails the load. A valid
   one that cannot be served is refused alone and answered by its mechanism's
   fallback: stored answers live, extract answers 409. A skip is a reason in

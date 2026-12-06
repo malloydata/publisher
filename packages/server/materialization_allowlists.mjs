@@ -148,7 +148,8 @@ export const RATCHET_ANNOTATION_READS = {
 export const RATCHET_IR_READS = {};
 /**
  * Walks over a compiled query or source outside governance/ir and reads/,
- * per file: reads of a compiled `.pipeline` or `.structRef`. Frozen
+ * per file: reads of a compiled `.pipeline` or `.structRef`, by a property
+ * access or a destructuring (`const { structRef, pipeline } = query`). Frozen
  * (`table`): each is today's, and a new walk belongs in governance/ir. A
  * compiled `.fields` is not counted: the word names too many other lists.
  */
@@ -163,6 +164,11 @@ export const RATCHET_IR_WALKS = {
    "service/materialization/plan/build_plan.ts": { count: 1, step: "table" },
    "service/materialization/plan/incremental_declaration.ts": {
       count: 1,
+      step: "table",
+   },
+   // Destructured: const { structRef, pipeline } = query.
+   "service/materialization/plan/persist_dynamic_terms.ts": {
+      count: 2,
       step: "table",
    },
    "service/materialization/plan/persisted_view.ts": {
@@ -192,15 +198,15 @@ export const RATCHET_IR_WALKS = {
       step: "table",
    },
    "service/materialization/serve/rollup_variants.ts": {
-      count: 8,
+      count: 9,
       step: "table",
    },
    "service/materialization/serve/served_copy_checks.ts": {
-      count: 8,
+      count: 11,
       step: "table",
    },
    "service/materialization/serve/served_copy_serve.ts": {
-      count: 4,
+      count: 7,
       step: "table",
    },
    "service/materialization/serve/view_variants.ts": {

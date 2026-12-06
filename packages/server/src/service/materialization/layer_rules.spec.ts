@@ -608,6 +608,30 @@ function annotationReads(code: string, file: string): number {
    return n;
 }
 
+/**
+ * The fields of a compiled query or source read by destructuring
+ * (`const { structRef, pipeline } = query`): each `pipeline` or `structRef`
+ * a binding pattern names, which a `.pipeline` text match does not see.
+ */
+function destructuredIRWalks(code: string, file: string): number {
+   const sf = ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true);
+   let n = 0;
+   const visit = (node: ts.Node): void => {
+      if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
+         const key = node.propertyName ?? node.name;
+         if (
+            ts.isIdentifier(key) &&
+            (key.text === "pipeline" || key.text === "structRef")
+         ) {
+            n++;
+         }
+      }
+      ts.forEachChild(node, visit);
+   };
+   visit(sf);
+   return n;
+}
+
 /** The tag parsers only the declaration reader calls. */
 const TAG_PARSES = new Set([
    "parseRouteTag",
@@ -838,11 +862,28 @@ describe("the ratchets", () => {
       const files = [...mzFiles(), ...extractsFiles()].filter(
          (f) => !/^service\/materialization\/reads\//.test(srcRel(f)),
       );
-      expectCounts(
-         "IR walks",
-         countMatches(files, /\.(pipeline|structRef)\b/),
-         lists.RATCHET_IR_WALKS,
-      );
+      const actual = countMatches(files, /\.(pipeline|structRef)\b/);
+      for (const file of files) {
+         const n = destructuredIRWalks(fs.readFileSync(file, "utf8"), file);
+         if (n > 0) actual[srcRel(file)] = (actual[srcRel(file)] ?? 0) + n;
+      }
+      expectCounts("IR walks", actual, lists.RATCHET_IR_WALKS);
+   });
+
+   it("counts a compiled walk however its fields are read", () => {
+      const walks = (code: string) =>
+         destructuredIRWalks(code, "fixture.ts") +
+         (code.match(/\.(pipeline|structRef)\b/g) ?? []).length;
+      for (const [code, n] of [
+         ["const p = q.pipeline;", 1],
+         ["const { pipeline } = q;", 1],
+         ["const { structRef, pipeline } = query as Q;", 2],
+         ["const { pipeline: stages } = q;", 1],
+         ["function f({ structRef }: Q) {}", 1],
+         ["const { fields, name } = q;", 0],
+      ] as const) {
+         expect({ code, walks: walks(code) }).toEqual({ code, walks: n });
+      }
    });
 
    it("serve/ and domain/ read no clock", () => {
