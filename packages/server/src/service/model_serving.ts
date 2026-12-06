@@ -160,9 +160,9 @@ import { unbuiltIndexSource } from "./index_query_guard";
 import type { QueryPrivileges, QueryRequest } from "./model_query_request";
 import {
    recordingExtractReads,
-   withPinnedExtracts,
    type ExtractRead,
 } from "./extracts/extract_binding";
+import { withPinnedExtracts } from "./extracts/extract_pin";
 
 type ApiSource = components["schemas"]["Source"];
 type ApiGiven = components["schemas"]["Given"];

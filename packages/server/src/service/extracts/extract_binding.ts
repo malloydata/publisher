@@ -70,6 +70,7 @@ import {
    type TableSourceDef,
 } from "@malloydata/malloy";
 import { AsyncLocalStorage } from "async_hooks";
+import { pinnedExtractEntries } from "./extract_pin";
 import { createHash } from "crypto";
 import { constants as fsConstants, promises as fsp } from "fs";
 import type { FileHandle } from "fs/promises";
@@ -621,29 +622,6 @@ export async function recordingExtractReads<T>(
          return true;
       }),
    };
-}
-
-/** The extract generations the current query pinned (`Snapshot.extracts`). */
-const pinnedExtracts = new AsyncLocalStorage<readonly ExtractManifestEntry[]>();
-
-/**
- * Run `fn` (a query, from its pin on) reading `entries`, the extract
- * generations its snapshot holds, for every statement: a bind during the
- * query does not move it to another generation. With none (a snapshot that
- * holds no extract entries), each statement reads the generations bound.
- */
-export function withPinnedExtracts<T>(
-   entries: readonly ExtractManifestEntry[] | undefined,
-   fn: () => Promise<T>,
-): Promise<T> {
-   return entries === undefined ? fn() : pinnedExtracts.run(entries, fn);
-}
-
-/** The extract generations the current query pinned; undefined outside one. */
-export function pinnedExtractEntries():
-   | readonly ExtractManifestEntry[]
-   | undefined {
-   return pinnedExtracts.getStore();
 }
 
 /** The extract tables whose predictions the current compile is inside. */
@@ -2717,7 +2695,7 @@ export class ExtractBinder {
 
    /**
     * The manifest entries that name an extract's generation: the ones the
-    * current query pinned ({@link withPinnedExtracts}), else the package's
+    * current query pinned (`withPinnedExtracts`, extract_pin.ts), else the package's
     * bound entries, else, before the package sets them, those of the
     * manifest this load will bind.
     */

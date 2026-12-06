@@ -188,14 +188,15 @@ const MZ_DECLARATION = "service/materialization/plan/declaration";
 const EXTRACTS = /^service\/extracts(\/|$)/;
 // The extract modules materialization reads: the described column types and
 // the staged origin rows a build loads, DuckDB's type grammar, the address
-// rename a chained build applies, and the rerooter a served copy compiles
-// under.
+// rename a chained build applies, the rerooter a served copy compiles
+// under, and the query pin a bind's background work steps out of.
 const MZ_MAY_IMPORT_EXTRACTS = new Set([
    "service/extracts/extract_types",
    "service/extracts/staged_origin_read",
    "service/extracts/duckdb_type",
    "service/extracts/extract_rename",
    "service/extracts/extract_rerooter",
+   "service/extracts/extract_pin",
 ]);
 const MZ_FACADE = new Set([
    "service/materialization/index.ts",
@@ -339,7 +340,7 @@ const IMPORT_DIRECTION_RULES = [
       to: (m) => EXTRACTS.test(m) && !MZ_MAY_IMPORT_EXTRACTS.has(m),
       allowTypeImports: false,
       message:
-         "materialization imports only the extract modules a build or a served copy reads: extract_types, staged_origin_read, duckdb_type, extract_rename and extract_rerooter",
+         "materialization imports only the extract modules a build or a served copy reads: extract_types, staged_origin_read, duckdb_type, extract_rename, extract_rerooter and extract_pin",
    },
    {
       id: "H5",

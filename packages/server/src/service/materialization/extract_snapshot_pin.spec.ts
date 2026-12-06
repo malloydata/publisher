@@ -9,6 +9,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
+import { ExtractBinder } from "../extracts/extract_binding";
 import {
    makeBuildPlan,
    makePlanOutcome,
@@ -17,7 +18,7 @@ import {
 import {
    pinnedExtractEntries,
    withPinnedExtracts,
-} from "../extracts/extract_binding";
+} from "../extracts/extract_pin";
 import { BindingLifecycle } from "./binding_lifecycle";
 import type { ManifestEntry } from "./domain/types";
 import { PlanLifecycle } from "./plan_lifecycle";
@@ -34,7 +35,60 @@ const generation = (n: number): Record<string, ManifestEntry> => ({
    } as unknown as ManifestEntry,
 });
 
-async function lifecycle(): Promise<BindingLifecycle> {
+/**
+ * A loaded model as a commit drives it, every call a no-op but the served
+ * copy's compile, which runs `prepare` (default: nothing).
+ */
+function fakeModel(hooks: {
+   prepare?: () => Promise<void>;
+   stale?: () => boolean;
+}): unknown {
+   return new Proxy(
+      {},
+      {
+         get: (_, name) => {
+            if (name === "then") return undefined;
+            if (
+               name === "prepareServedCopyOver" ||
+               name === "prepareServedCopy"
+            )
+               return () => hooks.prepare?.() ?? Promise.resolve();
+            if (name === "servedCopyStale")
+               return () => hooks.stale?.() ?? false;
+            return () => undefined;
+         },
+      },
+   );
+}
+
+/** A promise and its resolver. */
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+   let resolve!: () => void;
+   const promise = new Promise<void>((r) => (resolve = r));
+   return { promise, resolve };
+}
+
+/**
+ * An extract binder reading `binding`'s bound entries, as the package wires
+ * it, and the generations its statements read (its private read, which
+ * every statement's lookup goes through).
+ */
+function binderOver(binding: BindingLifecycle): () => (number | undefined)[] {
+   const binder = new ExtractBinder(
+      {} as never,
+      {} as never,
+      async () => ({}) as never,
+   );
+   binder.setManifestEntries(() => binding.boundExtractEntries() as never);
+   const read = binder as unknown as {
+      manifestEntries(): readonly ManifestEntry[];
+   };
+   return () => generationsOf(read.manifestEntries());
+}
+
+async function lifecycle(
+   models: Map<string, unknown> = new Map(),
+): Promise<BindingLifecycle> {
    const held: { binding?: BindingLifecycle } = {};
    const owner = {
       packageName: () => "pkg",
@@ -44,12 +98,11 @@ async function lifecycle(): Promise<BindingLifecycle> {
    };
    const plan = new PlanLifecycle(owner, () => held.binding?.publish());
    await plan.load(okWorkerPlan(makePlanOutcome({ plan: makeBuildPlan() })));
-   const models = new Map();
    const binding = new BindingLifecycle({
       owner: {
          packageName: () => "pkg",
          versionId: () => undefined,
-         models: () => models,
+         models: () => models as never,
          packagePath: () => "/pkg",
          malloyConfig: () => ({}) as never,
       },
@@ -96,5 +149,86 @@ describe("extract generations in the snapshot", () => {
             pinnedExtractEntries(),
          ),
       ).toBeUndefined();
+   });
+
+   it("reads one generation across a query's statements, while a bind lands between them", async () => {
+      const gate = deferred();
+      const compiling = deferred();
+      let held = false;
+      const models = new Map<string, unknown>([
+         [
+            "m.malloy",
+            fakeModel({
+               prepare: async () => {
+                  if (!held) return;
+                  held = false;
+                  compiling.resolve();
+                  await gate.promise;
+               },
+            }),
+         ],
+      ]);
+      const binding = await lifecycle(models);
+      const statement = binderOver(binding);
+      await binding.bindCompiled({ extracts: generation(1) });
+      held = true;
+      // A bind that commits (its served copies compile): a query pinned
+      // meanwhile reads the generation it binds.
+      const committed = binding.bindCompiled({
+         extracts: generation(2),
+         models: "installed",
+      });
+      await compiling.promise;
+      const reads = await withPinnedExtracts(
+         binding.servedSnapshot().extracts,
+         async () => {
+            const first = statement();
+            gate.resolve();
+            await committed;
+            await binding.bindCompiled({ extracts: generation(3) });
+            return [first, statement()];
+         },
+      );
+      expect(reads).toEqual([[2], [2]]);
+      expect(statement()).toEqual([3]);
+   });
+
+   it("starts a rebind a query reports outside that query's pin", async () => {
+      const gate = deferred();
+      const compiling = deferred();
+      let rebinding = false;
+      let seen: (number | undefined)[] | undefined;
+      const read: { statement?: () => (number | undefined)[] } = {};
+      const done = deferred();
+      const models = new Map<string, unknown>([
+         [
+            "m.malloy",
+            fakeModel({
+               stale: () => rebinding,
+               prepare: async () => {
+                  if (!rebinding) return;
+                  rebinding = false;
+                  compiling.resolve();
+                  await gate.promise;
+                  seen = read.statement!();
+                  done.resolve();
+               },
+            }),
+         ],
+      ]);
+      const binding = await lifecycle(models);
+      read.statement = binderOver(binding);
+      await binding.bindCompiled({ extracts: generation(1) });
+      rebinding = true;
+      await withPinnedExtracts(binding.servedSnapshot().extracts, async () => {
+         // A stored read failed: the drift handler fails it closed and
+         // rebinds, after the query is done.
+         binding.onIncompatible(["h"]);
+      });
+      await compiling.promise;
+      binding.bind({ extracts: generation(2) });
+      gate.resolve();
+      await done.promise;
+      expect(seen).toEqual([2]);
    });
 });

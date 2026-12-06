@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { outsideQueryPin } from "./extracts/extract_pin";
 import type { ExtractReaderStoredSource } from "./materialization/domain/plan_input";
 import {
    ALL_PEERS,
@@ -3815,8 +3816,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          );
          return;
       }
+      // A timer outlives whatever armed it: never under a query's pin.
       const timer = setTimeout(() => {
-         void (async () => {
+         void outsideQueryPin(async () => {
             if (this.upstreamReread?.timer !== timer) return;
             this.upstreamReread = undefined;
             const withdrawn = await this.withdrawChangedUpstreams({
@@ -3837,7 +3839,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             if (this.keptUnread.names.size > 0 && !this.upstreamReread) {
                this.scheduleUpstreamReread(attempt + 1);
             }
-         })().catch((error: unknown) =>
+         }).catch((error: unknown) =>
             logger.warn("Reading upstream tables again failed", {
                packageName: this.packageName,
                error: errMessage(error),
