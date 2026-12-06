@@ -10128,12 +10128,17 @@ components:
 
             `storage` is retained, no longer produced.
 
-            `extract` — the query's run read an extract's generation (a table
-            in a managed DuckLake catalog that replaces its origin and never
-            answers live). The answer's data age is each extract's
-            `path.servedBy.extracts[].dataAsOf`. A query that read a database
-            table beside an extract also reports `extract`; `path.servedBy`
-            lists both.
+            `extract` — an extract answered this query, or part of it: the
+            query's run read an extract's generation (a table in a managed
+            DuckLake catalog that replaces its origin; an extract never answers
+            live itself). It is reported over `database` and `live_fallback`,
+            so it does not say the whole answer came from extracts: the path
+            report says which parts did. `path.servedBy.extracts` lists each
+            extract read, with its `dataAsOf`, the data age of the part it
+            answered; a database table that answered beside them is named by
+            `path.servedBy`'s `tableId`, `origin`, `tier` and `via`; and a
+            stored leg that failed at run time, its part then read from the
+            live warehouse, is that leg's `READ_FAILED` in the path report.
 
             `database` — served from a materialized table in the source's own
             database (`colocated` in releases before this one): a database `#@ persist` table Malloy substituted, a

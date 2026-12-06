@@ -1058,13 +1058,17 @@ A query that read one or more extracts, a call of an extract's target included, 
 `servedBy.kind: extract`, with `servedBy.extracts`
 listing each (`QueryPathExtract`): `target`, the table (`physicalTableName` / `tableName`),
 `generation`, `snapshot` (every generation is read at its snapshot) and `dataAsOf`, all required,
-and v1's `tableId`. The query result's `servedFrom` is `extract`, never null, since an extract never
-answers live, and the answer's data age is each extract's `servedBy.extracts[].dataAsOf`. When a database table answered beside the extracts (a mixed answer), `servedFrom` is
-still `extract`, and `servedBy` also names that table by its `tableId`, `origin`, `tier` and `via`;
-its `dataAsOf` is left out, since each extract carries its own. The route counter
-`publisher_query_route_total` counts such a query as `leg="extract"`, `outcome="used"`, in place of
-`live`, and the access record and the `publisher.query` span carry `servedFrom` /
-`malloy.model.query.served_from` `extract`.
+and v1's `tableId`. The query result's `servedFrom` is `extract`: an extract answered the query, or
+part of it. It does not say every part came from an extract; the path report says which parts did.
+Each extract's part is aged by its `servedBy.extracts[].dataAsOf`. When a database table answered
+beside the extracts (a mixed answer), `servedFrom` is still `extract`, and `servedBy` also names
+that table by its `tableId`, `origin`, `tier` and `via`; its `dataAsOf` is left out, since each
+extract carries its own. When a stored leg the router chose failed at run time, its part was read
+from the live warehouse: `servedFrom` is still `extract`, and the path report gives that leg's
+`READ_FAILED`. The route counter `publisher_query_route_total` counts a query that read an extract
+as `leg="extract"`, `outcome="used"`, in place of `live` when no stored leg was chosen, and beside
+`live` when a chosen leg fell back. The access record and the `publisher.query` span carry
+`servedFrom` / `malloy.model.query.served_from` `extract`.
 
 ### The `EXTRACT_*` errors
 

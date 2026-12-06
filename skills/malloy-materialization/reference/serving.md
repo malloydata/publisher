@@ -52,7 +52,7 @@ Routing is decided per query, not per source, so one source can serve some queri
 
 What the server reports:
 
-- `QueryResult.servedFrom`: `database` when a stored table in the source's own connection answered, `live_fallback` when a stored table was chosen but a run-time read failure degraded the query to a live recompute, `extract` when the query read an extract's copy, which is never live (each extract's data age is `path.servedBy.extracts[].dataAsOf`), and empty when no table answered (no binding, or an ineligible query; the path report says which).
+- `QueryResult.servedFrom`: `database` when a stored table in the source's own connection answered, `live_fallback` when a stored table was chosen but a run-time read failure degraded the query to a live recompute, `extract` when an extract's copy answered the query or part of it, the path report saying which parts (each extract's data age is `path.servedBy.extracts[].dataAsOf`), and empty when no table answered (no binding, or an ineligible query; the path report says which).
 - `publisher_query_route_total{leg, outcome, reason}` counts each leg the router considered (`used`, `skipped` with the path report's reason, `fallback` when a stored run failed and live answered), and each query's path report names the table that answered (`servedBy.via: served_copy`) or why each one was skipped.
 - A query's full result carries the SQL it ran; served from a table, its `FROM` names the physical table.
 
