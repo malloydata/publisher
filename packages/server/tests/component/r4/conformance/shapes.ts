@@ -20,6 +20,15 @@
  * which a package loads as a rewritten `#(extract)` (docs/extracts.md); the
  * corpus serves neither.
  *
+ * `extract` renders `@PERSIST`, `@PERSIST_SPLIT` and `@PVIEW` as a
+ * hand-written `#(extract) into="credible.<name>"` (the source's name, after
+ * its file's, when the marker names none) and drops `@PREAGG`, which has no
+ * extract form; {@link renderLiveFiles} drops every marker, the origin the
+ * extract's answers are compared with. The extract variant
+ * (extract_conformance.component.spec.ts) serves every shape with an
+ * extract marker, whatever its `variants`; a query's `expect.extract` and a
+ * gap keyed `extract` are its own, and nothing else is read there.
+ *
  * A shape lists its queries and, per variant and switch, any outcome main does
  * not give yet (a gap): recorded with its reason so the v1 cutover can read
  * the list, and skipped rather than failed.
@@ -32,7 +41,8 @@ export type Variant =
    | "storage"
    | "database"
    | "materialize"
-   | "materialize_database";
+   | "materialize_database"
+   | "extract";
 /** The variants the corpus serves: both build their tables in the origin warehouse. */
 export const VARIANTS: Variant[] = ["database", "materialize_database"];
 
@@ -45,7 +55,11 @@ export type Expect =
    /** A rollup answered (`servedBy: rollup`). */
    | "rollup"
    /** A persisted view answered (`servedBy: view`). */
-   | "view";
+   | "view"
+   /** The extract variant: an extract answered (`servedBy: extract`, the default there). */
+   | "extract"
+   /** The extract variant: the extract refuses the query, which live answers. */
+   | "refused";
 
 export interface ConformanceQuery {
    name: string;
@@ -111,12 +125,81 @@ export interface Shape {
    env?: Record<string, string>;
 }
 
+/** The managed connection an `extract` rendering copies into. */
+export const EXTRACT_CONNECTION = "credible";
+
+/** Whether a shape declares anything the `extract` variant copies. */
+export function hasExtractMarker(shape: Shape): boolean {
+   return Object.values(shape.files).some((t) =>
+      /@PERSIST(_SPLIT)?\(|@PVIEW\(/.test(t),
+   );
+}
+
+/**
+ * A shape's files with every marker dropped: each annotated source and view
+ * as the origin answers it.
+ */
+export function renderLiveFiles(
+   shape: Shape,
+   raw: string = RAW_MODEL,
+): Record<string, string> {
+   const out: Record<string, string> = { "raw.malloy": raw };
+   for (const [file, text] of Object.entries(shape.files)) {
+      out[file] = text.replace(
+         /^[ \t]*@(PERSIST_SPLIT|PERSIST|PVIEW|PREAGG)\([^)]*\)[^\n]*\n/gm,
+         "",
+      );
+   }
+   return out;
+}
+
+/**
+ * One file in the `extract` rendering: each `@PERSIST(name)` (the rest of its
+ * line dropped) and `@PERSIST_SPLIT(name)` an `#(extract)` into `name`, or,
+ * with no name, into `<file>_<source>`; each `@PVIEW(name)` one into `name`;
+ * each `@PREAGG(…)` line dropped.
+ */
+function renderExtract(file: string, text: string): string {
+   const stem = file.replace(/\.malloy$/, "").replace(/\W/g, "_");
+   const lines = text.split("\n");
+   const out: string[] = [];
+   for (let i = 0; i < lines.length; i++) {
+      const marker =
+         /^([ \t]*)@(PERSIST_SPLIT|PERSIST|PVIEW|PREAGG)\(([^)]*)\)/.exec(
+            lines[i],
+         );
+      if (!marker) {
+         out.push(lines[i]);
+         continue;
+      }
+      const [, indent, kind, name] = marker;
+      if (kind === "PREAGG") continue;
+      let target = name.trim();
+      if (!target) {
+         const declared = lines
+            .slice(i + 1)
+            .map((l) => /^source:\s*`?([^`\s]+)`?\s+is/.exec(l)?.[1])
+            .find((n) => n !== undefined);
+         target = `${stem}_${declared}`;
+      }
+      out.push(`${indent}#(extract) into="${EXTRACT_CONNECTION}.${target}"`);
+   }
+   return out.join("\n");
+}
+
 /** Render a shape's files for one variant. */
 export function renderFiles(
    shape: Shape,
    variant: Variant,
+   raw: string = RAW_MODEL,
 ): Record<string, string> {
-   const out: Record<string, string> = { "raw.malloy": RAW_MODEL };
+   const out: Record<string, string> = { "raw.malloy": raw };
+   if (variant === "extract") {
+      for (const [file, text] of Object.entries(shape.files)) {
+         out[file] = renderExtract(file, text);
+      }
+      return out;
+   }
    // `@PREAGG(a, b)`: v1 takes the list as one string, v2 as a list.
    const v2Grain = (grain: string) =>
       grain
@@ -154,6 +237,8 @@ export function renderFiles(
                   return `#(materialize) storage="lake"`;
                case "materialize_database":
                   return `#(materialize)`;
+               case "extract":
+                  throw new Error("rendered by renderExtract");
             }
          });
    }

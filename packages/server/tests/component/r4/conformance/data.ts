@@ -127,3 +127,69 @@ source: lines_raw is duckdb.sql("""
   FROM read_csv('data/lines.csv', header=true, all_varchar=true)
 """) extend { primary_key: line_id }
 `;
+
+/** The CSV columns' Postgres types, by table, as {@link RAW_MODEL} casts them. */
+const POSTGRES_COLUMNS: Record<string, Record<string, string>> = {
+   orders: {
+      id: "bigint",
+      customer_id: "bigint",
+      region: "text",
+      status: "text",
+      amount: "double precision",
+      discount: "double precision",
+      order_date: "date",
+      created_at: "timestamp",
+      order: "bigint",
+   },
+   customers: {
+      id: "bigint",
+      name: "text",
+      segment: "text",
+      home_region: "text",
+      signup_date: "date",
+   },
+   lines: { line_id: "bigint", order_id: "bigint", sku: "text", qty: "bigint" },
+};
+
+/** One CSV line's cells: a quoted string, a number, or empty for NULL. */
+function cells(line: string): (string | null)[] {
+   return [...line.matchAll(/("([^"]*)"|[^,]*)(,|$)/g)]
+      .slice(0, line.split(",").length)
+      .map((m) => (m[2] !== undefined ? m[2] : m[1] === "" ? null : m[1]));
+}
+
+/**
+ * The statements that load {@link DATA_FILES} into a Postgres database's
+ * `public` schema, typed as {@link RAW_MODEL} casts them.
+ */
+export function postgresSeedSql(): string[] {
+   return Object.entries(POSTGRES_COLUMNS).flatMap(([table, columns]) => {
+      const [header, ...rows] = DATA_FILES[`data/${table}.csv`].split("\n");
+      const names = header.split(",");
+      const literal = (v: string | null) =>
+         v === null ? "NULL" : `'${v.replace(/'/g, "''")}'`;
+      return [
+         `CREATE TABLE public.${table} (${names
+            .map((n) => `"${n}" ${columns[n]}`)
+            .join(", ")})`,
+         `INSERT INTO public.${table} VALUES ${rows
+            .map((r) => `(${cells(r).map(literal).join(", ")})`)
+            .join(", ")}`,
+      ];
+   });
+}
+
+/** {@link RAW_MODEL} over the Postgres origin `pg` that {@link postgresSeedSql} loads. */
+export const POSTGRES_RAW_MODEL = `source: orders_raw is pg.sql("""
+  SELECT id, customer_id, region, status, amount, discount, order_date,
+         created_at, "order" FROM public.orders
+""") extend { primary_key: id }
+
+source: customers_raw is pg.sql("""
+  SELECT id, name, segment, home_region, signup_date FROM public.customers
+""") extend { primary_key: id }
+
+source: lines_raw is pg.sql("""
+  SELECT line_id, order_id, sku, qty FROM public.lines
+""") extend { primary_key: line_id }
+`;
