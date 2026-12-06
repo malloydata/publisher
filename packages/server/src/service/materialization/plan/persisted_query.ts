@@ -20,6 +20,7 @@
 import { Annotations } from "@malloydata/malloy";
 import {
    byCodepoint,
+   sigilLineOpens,
    PERSIST_QUERY_INVALID_CODE,
    PERSIST_QUERY_UNPARSEABLE_CODE,
    persistAnnotationFindings,
@@ -48,9 +49,6 @@ export interface DeclaredPersistQuery {
    unparseable?: string;
 }
 
-/** A `#@ persist` line, told from its text when it cannot be parsed. */
-const PERSIST_LINE = /^\s*#@\s*persist\b/;
-
 /**
  * Why `#@` notes do not parse, or undefined when they do. A line that reads
  * the environment is dropped before parsing, so it is not reported here.
@@ -68,9 +66,12 @@ export function unparseableNotes(
    }
 }
 
-/** Whether any of `notes` is written as a `#@ persist` line. */
+/**
+ * Whether any of `notes` is written as a `#@ persist` line, told from its
+ * text when it cannot be parsed.
+ */
 export function writesPersistLine(notes: readonly { text: string }[]): boolean {
-   return notes.some((n) => PERSIST_LINE.test(n.text));
+   return notes.some((n) => sigilLineOpens(n.text, "@", "persist"));
 }
 
 /** What the readers use of a compiled `NamedQueryDef`. */

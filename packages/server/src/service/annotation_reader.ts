@@ -47,6 +47,89 @@ export function payloadOfNote(text: string): string {
 }
 
 /**
+ * Whether one of `notes` is on `route`, as Malloy routes it: a line or a
+ * block note, a malformed prefix on none. Every reader that asks "is this a
+ * `#(materialize)` (or `#(rollup)`, `#(extract)`) note" asks it here, never
+ * with a regex of its own (the annotation ratchet, `layer_rules.spec.ts`).
+ */
+export function declaresRoute(
+   notes: Iterable<string | { text?: unknown }>,
+   route: string,
+): boolean {
+   for (const note of notes) {
+      const text = typeof note === "string" ? note : note?.text;
+      if (typeof text === "string" && routeOfNote(text) === route) return true;
+   }
+   return false;
+}
+
+/**
+ * Whether `text` is a line written with `#` and the sigil `sigil` (`"@"`
+ * for `#@`) and, given `key`, opening with that key after them:
+ * `sigilLineOpens(text, "@", "persist")` holds for `#@ persist name="t"`.
+ * Read from the text, as Publisher's `#@` readers always have, so it holds
+ * for a line the tag parser refuses, and for one Malloy routes nowhere or
+ * elsewhere because the key is glued to the sigil (`#@persist`, malformed;
+ * `#@-persist`, Malloy's route `@-`). `spaced` asks for whitespace between
+ * the sigil and the key. A key written `-name` is the clearing line
+ * (`#@ -persist`, `#@-persist`); written `- name`, a space may follow its
+ * `-`. A key written after another (`#@ name="t" persist`) does not open
+ * the line. Every reader that asks "is this a `#@ persist` (or
+ * `#@ preaggregate`, `#@ -persist`) line" asks it here (the annotation
+ * ratchet, `layer_rules.spec.ts`).
+ */
+export function sigilLineOpens(
+   text: string,
+   sigil: string,
+   key?: string,
+   spaced = false,
+): boolean {
+   const line = text.trimStart();
+   const prefix = `#${sigil}`;
+   if (!line.startsWith(prefix)) return false;
+   const rest = line.slice(prefix.length);
+   if (spaced && !/^\s/.test(rest)) return false;
+   return key === undefined || opensWith(rest, key);
+}
+
+/**
+ * Whether `text` is a line written with `#` and the sigil `sigil` that names
+ * `word` as a word among its keys, anywhere after the sigil (`#@ name="t"
+ * preaggregate`, `#@ {preaggregate}`), not only first ({@link
+ * sigilLineOpens}). Read from the text, so it holds for a line the tag
+ * parser refuses.
+ */
+export function sigilLineNames(
+   text: string,
+   sigil: string,
+   word: string,
+): boolean {
+   if (!sigilLineOpens(text, sigil)) return false;
+   const rest = text.trimStart().slice(`#${sigil}`.length);
+   return new RegExp(`^[^\\n]*[\\s{]${word}\\b`).test(rest);
+}
+
+/**
+ * Whether `payload` opens with `key`, after any whitespace: a word that ends
+ * where a name does. `-name` asks for `-` then the name, `- name` lets
+ * whitespace come between them.
+ */
+function opensWith(payload: string, key: string): boolean {
+   let head = payload.trimStart();
+   let name = key;
+   if (key.startsWith("-")) {
+      if (!head.startsWith("-")) return false;
+      head = head.slice(1);
+      name = key.slice(1);
+      if (name.startsWith(" ")) {
+         head = head.trimStart();
+         name = name.trimStart();
+      }
+   }
+   return head.startsWith(name) && !/^\w/.test(head.slice(name.length));
+}
+
+/**
  * A prefix glued to its payload on a route Publisher reads: `#(carries)["x"]`,
  * `#"Orders`. Malloy calls these malformed and declares nothing, but
  * Publisher's readers have always read them, and a `#(carries)` that silently

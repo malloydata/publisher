@@ -6,8 +6,10 @@ import { describe, expect, it } from "bun:test";
 import {
    notesDeclarePersist,
    persistAnnotationFields,
+   emptyStorageOf,
    placementOf,
    readNotes,
+   storageOf,
 } from "./declaration";
 
 function notes(line: string) {
@@ -34,6 +36,26 @@ const fields = (line: string) =>
          typeof Annotations
       >[0]),
    );
+
+describe("storageOf: the destination a storage= names", () => {
+   const tagOf = (line: string) => readNotes(notes(line), "@").tag;
+
+   it("names it trimmed, the nested form winning", () => {
+      expect(storageOf(tagOf('#@ persist storage=" lake "'))).toBe("lake");
+      expect(
+         storageOf(
+            tagOf('#@ persist { storage=" in " } storage="out"'),
+            "persist",
+         ),
+      ).toBe("in");
+   });
+
+   it("names nothing for an empty or blank one, which is the empty storage=", () => {
+      expect(storageOf(tagOf('#@ persist storage="   "'))).toBeUndefined();
+      expect(emptyStorageOf(tagOf('#@ persist storage="   "'))).toBe(true);
+      expect(emptyStorageOf(tagOf('#@ persist storage=" lake "'))).toBe(false);
+   });
+});
 
 describe("placementOf: the one placement rule", () => {
    it("places a table in the database tier, named beside or inside the key, the nested form winning", () => {

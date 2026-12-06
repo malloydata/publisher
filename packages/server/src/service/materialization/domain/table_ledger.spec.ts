@@ -4,12 +4,16 @@
 import { describe, expect, it } from "bun:test";
 import {
    dropVerdict,
+   droppedGenerationSnapshots,
+   generationKept,
+   isExtractGeneration,
    isTransientGuard,
    keptReasonOf,
    type RenameFacts,
    type RenameGuard,
    renameVerdict,
 } from "./table_ledger";
+import type { ManifestEntry } from "./types";
 
 /** Every fact in the direction that lets the old table go. */
 const DROPPABLE: RenameFacts = {
@@ -122,5 +126,66 @@ describe("dropVerdict", () => {
       expect(
          dropVerdict({ referencedThere: false, referencedByLeaf: false }),
       ).toBe("drop");
+   });
+});
+
+describe("an extract's generations", () => {
+   const generation = (
+      address: string,
+      snapshot: number,
+      destination = "lake",
+   ): ManifestEntry =>
+      ({
+         sourceEntityId: address,
+         physicalTableName: `${address}__g1`,
+         connectionName: "wh",
+         destination,
+         extract: {
+            target: `m.${address}`,
+            address,
+            generation: 1,
+            snapshot,
+         },
+      }) as ManifestEntry;
+
+   it("is one by its entry's extract, or by a recorded target's name", () => {
+      expect(isExtractGeneration(generation("t__x0123456789abcdef", 3))).toBe(
+         true,
+      );
+      expect(
+         isExtractGeneration({
+            sourceEntityId: "a",
+            physicalTableName: "t__x0123456789abcdef__g1",
+            connectionName: "wh",
+         } as ManifestEntry),
+      ).toBe(true);
+      expect(
+         isExtractGeneration({
+            sourceEntityId: "a",
+            physicalTableName: "t__x0123456789abcdef",
+            connectionName: "wh",
+         } as ManifestEntry),
+      ).toBe(false);
+   });
+
+   it("is kept by every reclaim but its version's own", () => {
+      expect(generationKept({ versionReclaimed: false })).toBe(true);
+      expect(generationKept({ versionReclaimed: true })).toBe(false);
+   });
+
+   it("expires the dropped generations' snapshots by destination, but those another run names", () => {
+      const { byDestination, keep } = droppedGenerationSnapshots(
+         [
+            generation("a__x0000000000000001", 4),
+            generation("b__x0000000000000002", 5, "other"),
+            generation("c__x0000000000000003", 6),
+         ],
+         [[generation("c__x0000000000000003", 6)]],
+      );
+      expect([...byDestination]).toEqual([
+         ["lake", [4, 6]],
+         ["other", [5]],
+      ]);
+      expect([...keep]).toEqual([6]);
    });
 });

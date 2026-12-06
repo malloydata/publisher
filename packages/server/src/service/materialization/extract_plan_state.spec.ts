@@ -7,7 +7,7 @@ import {
    BuildPlanRefreshingError,
    errorMapping,
 } from "../../errors";
-import type { PlannedExtract } from "../materialization/domain/extract_generation";
+import type { PlannedExtract } from "./domain/extract_generation";
 import { ExtractPlanState } from "./extract_plan_state";
 
 const PLANNED = [

@@ -29,9 +29,9 @@ import {
    incrementalPolicyAdvisories,
    incrementalPolicyRejections,
    incrementalUnbuildableReason,
-   MAX_LOOKBACK_SECONDS,
    type IncrementalPolicySource,
 } from "./incremental_policy";
+import { MAX_LOOKBACK_SECONDS } from "../domain/watermark";
 import type { Package } from "../../package";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import { parsePackageName } from "../../identity";

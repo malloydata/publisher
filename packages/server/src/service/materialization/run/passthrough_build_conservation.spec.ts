@@ -11,11 +11,11 @@ import { installSettings } from "../../../test_helpers/settings_env";
 import { storageDestinationRoot } from "../../connection_config";
 import type { FederatedSourceType } from "../../dialects";
 import {
-   buildSourceIntoStorage,
+   buildGeneration,
    issuePassthroughRead,
    type BuildSessionDeps,
    type IsolatedSessionConnection,
-   type StorageIncrementalRefresh,
+   type GenerationDelta,
 } from "./materialization_build_session";
 
 /**
@@ -25,7 +25,8 @@ import {
  * passthrough_build.golden.json: the statements the build session sends
  * after its lockdown, what the build returns or the refusal, the BigQuery
  * jobs a cancel lists and cancels, and an incremental extract's delta read
- * as its plan issues it on the build's session. One case per behaviour that differs by type; every other
+ * as its plan issues it on the build's session, with the reads of the table
+ * the session runs after the delta. One case per behaviour that differs by type; every other
  * connection type, a prototype name and an unknown one are refused before
  * any statement. The session lockdown itself is pinned in
  * duckdb_lockdown.spec.ts and destination_session_lockdown.spec.ts.
@@ -84,24 +85,23 @@ interface Case {
    noJobListing?: boolean;
    /** Snowflake reports a TIMEZONE other than UTC. */
    wrongTimezone?: boolean;
-   /** Offer an incremental plan that drives a delta target, then rebuilds. */
+   /** Run an incremental generation's delta in place of the full build. */
    incremental?: boolean;
 }
 
-const TAGGED_INCREMENTAL: Case = {
-   metadata: METADATA,
-   signal: true,
-   incremental: true,
-};
+const TAGGED: Case = { metadata: METADATA, signal: true };
+
+const INCREMENTAL: Case = { ...TAGGED, incremental: true };
 
 /**
- * Per passthrough type, the cases whose path differs. A tagged incremental
- * build covers the tag, the cost read, the numeric recast and the delta
- * reads at once; BigQuery's untagged read, its fallback when the job listing
+ * Per passthrough type, the cases whose path differs. A tagged build covers
+ * the tag, the cost read and the numeric recast at once, and an incremental
+ * one its delta read; BigQuery's untagged read, its fallback when the job listing
  * is refused and its cancel, and Snowflake's UTC refusal are their own paths.
  */
 const CASES: [string, string, Case][] = [
-   ["postgres", "tagged incremental", TAGGED_INCREMENTAL],
+   ["postgres", "tagged", TAGGED],
+   ["postgres", "incremental", INCREMENTAL],
    ["bigquery", "plain", {}],
    [
       "bigquery",
@@ -113,8 +113,10 @@ const CASES: [string, string, Case][] = [
       "cancelled at its read",
       { signal: true, abortOnMarkedRead: true },
    ],
-   ["bigquery", "tagged incremental", TAGGED_INCREMENTAL],
-   ["snowflake", "tagged incremental", TAGGED_INCREMENTAL],
+   ["bigquery", "tagged", TAGGED],
+   ["bigquery", "incremental", INCREMENTAL],
+   ["snowflake", "tagged", TAGGED],
+   ["snowflake", "incremental", INCREMENTAL],
    [
       "snowflake",
       "session refuses UTC",
@@ -282,20 +284,22 @@ async function observe(
          };
       },
    };
-   const plan: StorageIncrementalRefresh | undefined = c.incremental
-      ? {
-           plan: async ({ session, sourceType, handle }) => {
-              incremental = await deltaRead(session, sourceType, handle);
-              return undefined;
-           },
-           afterSeed: async () => undefined,
+   const delta: GenerationDelta | undefined = c.incremental
+      ? async ({ session, sourceType, handle }) => {
+           incremental = await deltaRead(session, sourceType, handle);
+           // Stands in for the delta's write: the table an earlier
+           // generation seeded, advanced in place, which the session then
+           // reads.
+           await session.runSQL(
+              `CREATE TABLE "lake"."t" AS SELECT 1.5 AS amount, 'x' AS s`,
+           );
         }
       : undefined;
    const dir = mkdtempSync(path.join(tmpdir(), "passthrough-build-"));
    mkdirSync(storageDestinationRoot(dir), { recursive: true });
    let outcome: unknown;
    try {
-      const result = await buildSourceIntoStorage({
+      const result = await buildGeneration({
          destinationName: "lake",
          destinationConnection: {
             name: "lake",
@@ -313,7 +317,7 @@ async function observe(
          environmentPath: dir,
          ...(c.metadata ? { queryMetadata: c.metadata } : {}),
          ...(c.signal || c.abortOnMarkedRead ? { signal: run.signal } : {}),
-         ...(plan ? { incremental: plan } : {}),
+         ...(delta ? { delta } : {}),
          deps,
       });
       outcome = {

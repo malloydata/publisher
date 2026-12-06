@@ -27,7 +27,7 @@ import { MOTHERDUCK } from "../../dialects/motherduck";
 import { sqlLiteral } from "../../introspection_sql";
 import { fromSubselect, plainSubselect, type SqlSubselect } from "../subselect";
 import { SQLSERVER } from "../../dialects/sqlserver";
-import { deltaPredicate, type DeltaBound } from "../domain/extract_watermark";
+import { deltaPredicate, type DeltaBound } from "../domain/watermark";
 import { quoteIdentifier, quotePathParts, quoteTablePath } from "../../quoting";
 import {
    bigqueryColumnCollation,
@@ -763,7 +763,7 @@ export function targetColumnsProbeSql(
 ): string | undefined {
    const alias = quoteIdentifier("column_name", dialect);
    // Each column's type as the catalog spells it, which a delta's own types
-   // are compared with (delta_type_widening.ts).
+   // are compared with (domain/lossless_widening.ts).
    const typeAlias = quoteIdentifier("column_type", dialect);
    const knownDialect = registeredDialect(dialect);
    if (knownDialect === "duckdb") {
@@ -2405,7 +2405,7 @@ function snowflakeStatsRead(
 }
 
 // ---------------------------------------------------------------------------
-// An incremental extract's delta bound (domain/extract_watermark.ts)
+// An incremental extract's delta bound (domain/watermark.ts)
 // ---------------------------------------------------------------------------
 
 const MARK_NUMBER = /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/;
@@ -2540,7 +2540,7 @@ export function bytewiseWatermarkSql(
 /**
  * The rows of `selectSQL` (in `dialect`) an extract's delta reads: those
  * at or past `literal` on `column`, and every one whose watermark no mark
- * bounds (domain/extract_watermark.ts, `deltaPredicate`). With no mark
+ * bounds (domain/watermark.ts, `deltaPredicate`). With no mark
  * (every stored watermark NULL), every row. Nested by the dialect's
  * `subselect` (subselect.ts), so a trailing `--` comment or `;` in the
  * extract's SQL cannot break it, and a dialect that hoists a WITH can.

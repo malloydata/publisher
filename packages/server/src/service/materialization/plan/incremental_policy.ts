@@ -37,6 +37,10 @@ import {
    dialectsWith,
 } from "../domain/dialect";
 import { DURATION_UNIT_TEXT } from "../domain/freshness";
+import {
+   MAX_LOOKBACK_SECONDS,
+   STORED_LOOKBACK_TYPES,
+} from "../domain/watermark";
 import type {
    IncrementalDeclaration,
    ResolvedName,
@@ -417,9 +421,6 @@ function judgeSource(source: IncrementalPolicySource): {
    return { invalid: out, unbuildable };
 }
 
-/** The longest `lookback=` a source may declare: 365 days. */
-export const MAX_LOOKBACK_SECONDS = 365 * 86_400;
-
 /**
  * Rule 13: `lookback=` moves a delta's start back by a duration, below the
  * newest stored watermark, and re-reads rows the table already holds. A
@@ -466,8 +467,7 @@ function lookbackRejections(
    if (
       watermark !== undefined &&
       watermark.kind !== "unresolved" &&
-      watermark.malloyType !== "date" &&
-      watermark.malloyType !== "timestamp"
+      !STORED_LOOKBACK_TYPES.has(watermark.malloyType)
    ) {
       out.push(
          `${where} declares lookback= with watermark="${watermark.name}", of ` +

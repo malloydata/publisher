@@ -22,6 +22,7 @@ import {
    readRouteTag,
    RECOGNIZED_PERSIST_KEYS,
    routeOfNote,
+   sigilLineNames,
    tagPayloadKeys,
 } from "./annotation_reader";
 import { GENERATOR_KEYS } from "./materialization/plan/materialize_plan";
@@ -589,5 +590,21 @@ describe("codesOfLines", () => {
       expect(codesOfLines("the model does not compile [see the log]")).toEqual(
          [],
       );
+   });
+});
+
+describe("sigilLineNames", () => {
+   it.each([
+      ['#@ name="t" preaggregate', true],
+      ["#@ {preaggregate}", true],
+      ["  #@ x preaggregate", true],
+      ["#@ preaggregate", true],
+      ["#@preaggregate", false],
+      ["#@ preaggregated", false],
+      ["#@ x\npreaggregate", true],
+      ["# x preaggregate", false],
+      ["##@ x preaggregate", false],
+   ] as const)("%p: %p", (text, names) => {
+      expect(sigilLineNames(text, "@", "preaggregate")).toBe(names);
    });
 });

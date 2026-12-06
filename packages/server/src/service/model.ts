@@ -3044,6 +3044,9 @@ export class Model {
             undefined,
             undefined,
             contracts,
+            undefined,
+            undefined,
+            pkg.extracts,
          );
       }
       return override.snapshot;
