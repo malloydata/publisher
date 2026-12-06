@@ -15,7 +15,9 @@ materialization v2 plan is historical.
 **Mechanism** is one of `stored` or `extract`.
 
 - **Stored:** a cache in the source's own warehouse. It must equal live (R4
-  checks it), and anything it cannot answer is answered live.
+  checks it). A declaration it cannot build is answered live, and a stale
+  table falls back per its `freshness.fallback` (`live`, the default, and
+  `fail` answer live; `stale_ok` keeps reading the table).
 - **Extract:** a copy in a managed DuckLake catalog that replaces its origin.
   It never answers live.
 
@@ -27,7 +29,7 @@ one word on every wire field and metric label (`domain/vocabulary.ts`).
 
 | Concept | One place |
 | ------- | --------- |
-| The declaration reader (every route, `#(extract)` included) | `annotation_reader.ts` (`declaresRoute`, `sigilLineOpens`, over Malloy's route reader), with `plan/declaration.ts` reading what a declaration says; the ratchet counts every other tag parse or route regex, in materialization and `service/extracts` alike. A misspelled `#(extract)` is not yet a near-miss route |
+| The declaration reader (every route, `#(extract)` included) | `service/annotation_reader.ts` (`declaresRoute`, `sigilLineOpens`, over Malloy's route reader), with `plan/declaration.ts` reading what a declaration says; the ratchet counts every other tag parse or route regex, in materialization and `service/extracts` alike. A misspelled `#(extract)` is not yet a near-miss route |
 | Ownership: whether a source stores a table | `plan/declaration.ts` (`tableOwnerOf`) |
 | Query shape | the compiler's answer (`domain/query_shaped.ts`) |
 | Placement (`name=`, the nested form winning) | `plan/declaration.ts` |
@@ -38,7 +40,7 @@ one word on every wire field and metric label (`domain/vocabulary.ts`).
 | Lossless widening | one rule, `domain/lossless_widening.ts` |
 | The watermark and lookback rule | one module, `domain/watermark.ts` |
 | Build telemetry | `publisher_materialization_build_total` and its duration and read-cost series, `kind="extract"` among the kinds |
-| The refusal record | `RefusedSource` (`plan/refusal_key.ts`), its `tier` saying which mechanism refused |
+| The refusal record | `RefusedSource` (`domain/types.ts`, keyed by `plan/refusal_key.ts`), its `tier` saying which mechanism refused |
 | Gate policy | `domain/gate_policy.ts`, with a row for extracts; a gate refusal's name is `domain/gate_refusal.ts`'s |
 
 ### Per-mechanism variations
@@ -48,9 +50,9 @@ mechanisms is written down here, and nowhere left implicit.
 
 | Concept | Stored | Extract |
 | ------- | ------ | ------- |
-| Address inputs | the connection's identity, the compiled SQL, the table fold and the upstream schemas; the same in every package that compiles it | the extract query's Malloy text and the definitions it reads, `into=`, the environment and package, and each read connection's identity; never the emitted SQL, so a Malloy upgrade alone does not re-address it |
+| Address inputs | the connection digest, the compiled SQL, the table fold and the upstream schemas; the same in every package that compiles it | the extract query's Malloy text and the definitions it reads, `into=`, the environment and package, and each read connection's identity; never the emitted SQL, so a Malloy upgrade alone does not re-address it |
 | Build protocol and generations | pre-build key checks, a staging table, the contract capture, a swap onto a stable name, the ownership mark, the post-build key checks, the ledger; no generation | a claim on the per-address head row, a write-once generation `<address>__g<N>`, the origin findings checked in the transaction, a tagged commit; the echoed manifest entry is the binding |
-| Freshness consequence | `window` passed means stale, and a stale table falls back to live | `window` passed means stale, which is a signal; `max` is the hard expiry, past which readers are refused |
+| Freshness consequence | `window` passed means stale, and a stale table falls back per its `freshness.fallback`: `live` (the default) and `fail` answer live, `stale_ok` keeps reading the table | `window` passed means stale, which is a signal; `max` is the hard expiry, past which readers are refused |
 | Outcome fallback | a valid declaration this deployment cannot build is refused alone and answered live | refused alone, and readers are answered 409 |
 | Correctness invariant | equals live (R4) | equals the origin at its `dataAsOf`, under its declared comparisons |
 
@@ -70,9 +72,9 @@ mechanisms is written down here, and nowhere left implicit.
   exception: an extract refuses a query's `timezone:` (400), since its
   zone-dependent values were computed when it was built.
 - **P7, served equals live, with bindings content-addressed.** A stored
-  table equals live, which the R4 harness proves. An extract equals its
-  origin at `dataAsOf` under its declared comparisons, which the extract
-  differential harness proves.
+  table equals live, which the R4 harness proves. An extract's invariant is stated: it
+  equals its origin at `dataAsOf` under its declared comparisons. The harness
+  that proves it is owed; none exists yet.
 
 ## Layers
 
