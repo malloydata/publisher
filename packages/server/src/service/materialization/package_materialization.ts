@@ -60,7 +60,11 @@ import {
    planCollisions,
 } from "./plan/load_gate_text";
 import { incrementalPolicyAdvisories } from "./plan/incremental_policy";
-import type { PersistNameProblem } from "./domain/package_plan";
+import type {
+   PersistedViewName,
+   PersistNameProblem,
+   RefusedRollup,
+} from "./domain/package_plan";
 import type { PlannedExtract } from "./domain/extract_generation";
 import { type Snapshot } from "./domain/binding";
 import { type ServeVerdict } from "./serve/serve_verdict";
@@ -279,6 +283,21 @@ export class PackageMaterialization {
       plan: () => Promise<readonly PlannedExtract[]>,
    ): Promise<void> {
       return this.plan.refreshExtractPlan(plan);
+   }
+
+   /**
+    * The author names the plan records beside {@link getBuildPlan}, by the
+    * sourceID of a plan entry or refusal record: each persisted view's
+    * source and view, and each refused rollup's base.
+    */
+   getPlanNames(): {
+      persistedViews: Readonly<Record<string, PersistedViewName>>;
+      refusedRollups: Readonly<Record<string, RefusedRollup>>;
+   } {
+      return {
+         persistedViews: this.plan.persistedViews,
+         refusedRollups: this.plan.refusedRollups,
+      };
    }
 
    /** Whether the build plan could not be derived, so `getBuildPlan` says nothing. */

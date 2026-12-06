@@ -74,6 +74,7 @@
           "sourceName": "nested"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
@@ -155,6 +156,7 @@
           "sourceName": "nested"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",

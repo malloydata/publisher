@@ -188,6 +188,19 @@ describe("a database rollup over a database #@ persist base", () => {
       }
    }
 
+   /** Strips `name`'s `dataAsOf` from a committed run, as an earlier release left it. */
+   async function withoutAnchor(m: Materialization, name: string) {
+      const manifest = structuredClone(m.manifest) as {
+         entries: Record<string, { sourceName?: string; dataAsOf?: string }>;
+      };
+      for (const e of Object.values(manifest.entries)) {
+         if (e.sourceName === name) delete e.dataAsOf;
+      }
+      await repo.updateMaterialization(m.id, {
+         manifest: manifest as never,
+      });
+   }
+
    function entries(m: Materialization): Entry[] {
       return Object.values(
          (m.manifest as { entries: Record<string, Entry> }).entries,
@@ -445,8 +458,9 @@ describe("a database rollup over a database #@ persist base", () => {
          );
          const first = await build();
          expect(rollupOf(first, "daily").upstreamReuse).toBe("reused");
-         // The base declares nothing, so its carried entry has no anchor.
-         expect(entryOf(first, "daily").dataAsOf).toBeUndefined();
+         // An entry an earlier release committed carries no anchor.
+         expect(entryOf(first, "daily").dataAsOf).toBeDefined();
+         await withoutAnchor(first, "daily");
          await regrain('#@ preaggregate grain="sub" freshness.window="1h"');
          const started = Date.now();
          const second = await build();
@@ -527,6 +541,8 @@ source: summed is daily -> { ${where}group_by: cat; aggregate: grand is total.su
          await setUp(chained(""));
          const first = await build();
          expect(first.metadata).toMatchObject({ sourcesBuilt: 2 });
+         // An entry an earlier release committed carries no anchor.
+         await withoutAnchor(first, "daily");
          fs.writeFileSync(
             path.join(envPath, PKG, "m.malloy"),
             chained("where: cat != 'zz'; "),
@@ -592,7 +608,9 @@ source: summed is daily -> { ${where}group_by: cat; aggregate: grand is total.su
       await setUp();
       const first = await build();
       const daily = entries(first).find((e) => e.sourceName === "daily")!;
-      expect((daily as { dataAsOf?: string }).dataAsOf).toBeUndefined();
+      // An entry an earlier release committed carries no anchor.
+      expect((daily as { dataAsOf?: string }).dataAsOf).toBeDefined();
+      await withoutAnchor(first, "daily");
       // The window does not move the address: the same table, now windowed.
       fs.writeFileSync(
          path.join(envPath, PKG, "m.malloy"),

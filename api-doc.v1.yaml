@@ -7616,8 +7616,10 @@ components:
         `realization`, and may carry `modelPath`, `kind`, `columns`, `rowCount`, `callerTableId`, `dataAsOf` and
         `extract`, so the file validates against this schema. An extract's entry (one with `extract`) must carry
         `dataAsOf`, echoed unchanged from the run's manifest that built it; one without binds nothing for its target,
-        which reports `awaiting_build` with `problem`. The server sets the rest, `tableId` when it binds the file; a run's
-        manifest carries `tableId` on every entry."
+        which reports `awaiting_build` with `problem`. A run's manifest also carries `dataAsOf` on every database entry it
+        built or carried with one: the start of the run that built or last refreshed the table (or the oldest table that
+        build read), which an extract over the table measures its age from; a host echoes it. The server sets the rest,
+        `tableId` when it binds the file; a run's manifest carries `tableId` on every entry."
       allOf:
         - $ref: "#/components/schemas/TableAddress"
         - type: object

@@ -211,15 +211,17 @@ through its leg, as a query would be answered. The extract is built from that an
 - Its manifest entry records each table it read as an `extract.upstreams` entry of kind `stored`
   (`sourceEntityId`, `physicalTableName`, `builtAt`), and its `dataAsOf` is the oldest of theirs:
   the start of the run, or incremental refresh, that built each table (or of the oldest table that
-  run read). A standalone run records that anchor on the stored table's entry, so a run that
-  carries the table keeps it; a host sends it as the reference's `dataAsOf`.
+  run read). Every run records that anchor as `dataAsOf` on each database entry it builds, a
+  host-orchestrated one included, so a later run that carries the table keeps it; a host echoes it
+  as the reference's `dataAsOf`.
 - When the build plan refused the stored table it reads (for a rollup base, every rollup of it),
   the extract alone is refused, `extract-upstream-refused`: its readers fail 409 `EXTRACT_REFUSED`
   naming that upstream, and the package still loads.
 - When the run holds no table for it (a host that names the extract without its upstream's
   table), when no leg answers its query (a regroup finer than a rollup's grain, a view not called
   exactly), when the answer leaves one of its stored tables unread or changes its columns, or when
-  a table's age is unknown (an entry with no `dataAsOf`), its build fails, and the previous
+  a table's age is unknown (an entry with no `dataAsOf`: one an earlier release built, until that
+  table is built again, or a host reference that leaves it out), its build fails, and the previous
   generation keeps serving.
 
 An extract reads either stored tables or other extracts, never both: a stored table is on the
@@ -1000,13 +1002,27 @@ hand-written extract and a generated one alike:
 | `extract-origin-unreachable` | that extract alone is refused: its readers fail `EXTRACT_REFUSED`, and the rest of the package serves | it holds, as above |
 | `extract-upstream-refused` | that extract alone is refused, as above | that extract alone is refused: it reads a stored table the build plan refused, and is never built from the origin's raw rows |
 
-An extract's address is computed from its text and its connections' dataset identities, never
-from an answer of its origin, so an origin that is down still leaves the extract its address: on
-any load, a server's first after a restart included, a generation bound there holds, as above. A
-generated extract's hold also needs its decision digest to match. One limit: when the origin's
-connection cannot be looked up at all, its dataset identity is unknown and no address can be
-computed, so that extract is refused alone (`extract-origin-unreachable`) whatever is bound,
-until the connection resolves again.
+An extract's address is computed from its text and its connections' dataset identities, and a
+connection's dataset identity is read from the environment's configuration of it, never from the
+connection opened or from an answer of its origin. So an origin that is down still leaves the
+extract its address: a lookup of the connection that fails, a DuckDB connection whose `ATTACH` of
+a remote database fails, or an origin that refuses every read. On any load, a server's first
+after a restart included, and on a running server alike, a generation bound there holds, as
+above; with nothing bound, that extract alone is refused and the load succeeds. A generated
+extract's hold also needs its decision digest to match. Two cases give no address:
+
+- a connection the environment's configuration does not have: that extract is refused alone
+  (`extract-origin-unreachable`, 409 `EXTRACT_REFUSED`) whatever is bound, and the load succeeds;
+- a configuration that does not say which dataset it reaches (`extract-connection-identity-incomplete`):
+  an author's or configuration's finding, which fails the load.
+
+The package's sandbox (`duckdb`), which the environment's configuration does not list, has no
+configured dataset either way, so its identity does not depend on opening it.
+
+A compile check (`compile_model`, or a what-if compile of edited text) describes only the extracts
+its text adds or changes, all at once, and waits on each origin at most 5 seconds, past which that
+extract is reported as `extract-origin-unreachable` for the check. Every extract the text leaves as
+the load read it reuses the load's describe, so its origin is not asked again.
 
 A load that fails names each finding as a `<file>:<line>: [<code>] <message>` line, under "The
 package's #(extract) declarations cannot be bound:". A held extract is not a `refusedSources`

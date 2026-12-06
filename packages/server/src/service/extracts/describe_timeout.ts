@@ -11,6 +11,14 @@
 /** How long a describe waits on its origin unless told otherwise. */
 export const DEFAULT_DESCRIBE_TIMEOUT_MS = 30_000;
 
+/**
+ * How long a compile check (`compile_model`) waits on an origin to describe
+ * an extract its text adds or changes: an editor waits on it, so past this
+ * the extract is refused as an unreachable origin for that check, as a load
+ * refuses one past {@link DEFAULT_DESCRIBE_TIMEOUT_MS}.
+ */
+export const WHAT_IF_DESCRIBE_TIMEOUT_MS = 5_000;
+
 /** The describe ran out of time: `what` had not answered. */
 export class DescribeTimeoutError extends Error {
    constructor(what: string, ms: number) {

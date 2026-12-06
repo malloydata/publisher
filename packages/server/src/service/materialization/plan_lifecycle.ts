@@ -250,12 +250,30 @@ export class PlanLifecycle {
    get extractPlan(): readonly PlannedExtract[] {
       const planned = this.extracts.current();
       const buildPlan = this.buildPlan;
+      // The author names of the plan's records, by sourceID: an upstream is
+      // found by its record, never by parsing a name.
+      const persistedViews = this.persistedViews;
+      const refusedRollups = this.refusedRollups;
       const memo = this.storedUpstreamsMemo;
-      if (memo?.planned === planned && memo.buildPlan === buildPlan) {
+      if (
+         memo?.planned === planned &&
+         memo.buildPlan === buildPlan &&
+         memo.persistedViews === persistedViews &&
+         memo.refusedRollups === refusedRollups
+      ) {
          return memo.joined;
       }
-      const joined = withStoredUpstreams(planned, buildPlan);
-      this.storedUpstreamsMemo = { planned, buildPlan, joined };
+      const joined = withStoredUpstreams(planned, buildPlan, {
+         persistedViews,
+         refusedRollups,
+      });
+      this.storedUpstreamsMemo = {
+         planned,
+         buildPlan,
+         persistedViews,
+         refusedRollups,
+         joined,
+      };
       return joined;
    }
 
@@ -263,6 +281,8 @@ export class PlanLifecycle {
       | {
            planned: readonly PlannedExtract[];
            buildPlan: BuildPlan | null;
+           persistedViews: Record<string, PersistedViewName>;
+           refusedRollups: Record<string, RefusedRollup>;
            joined: readonly PlannedExtract[];
         }
       | undefined;

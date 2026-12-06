@@ -22,6 +22,13 @@
  * is refused alone: its readers answer 409 `EXTRACT_REFUSED` naming that
  * upstream, and the load does not fail.
  *
+ * A view's and a rollup's author names come from the plan's own records
+ * ({@link PlanNames}), never from splitting a build source's name. A stored
+ * table whose names those records do not give, and that a source the
+ * extract reads may own (its build source starts with that source's name),
+ * refuses the extract too: it may read that table, so it is never built
+ * from the origin.
+ *
  * Pure.
  */
 
@@ -36,6 +43,18 @@ export const EXTRACT_UPSTREAM_REFUSED = "extract-upstream-refused";
 
 type PlanSource = NonNullable<BuildPlan["sources"]>[string];
 type Refused = NonNullable<BuildPlan["refusedSources"]>[string];
+
+/**
+ * The author names the plan records beside its wire entries, by the
+ * sourceID of a plan entry or refusal record: each persisted view's source
+ * and view, and each refused rollup's base.
+ */
+export interface PlanNames {
+   persistedViews?: Readonly<
+      Record<string, { sourceName: string; viewName: string }>
+   >;
+   refusedRollups?: Readonly<Record<string, { baseSourceName: string }>>;
+}
 
 /** The origins a stored table an extract may read is planned under. */
 const STORED_ORIGINS: ReadonlySet<string> = new Set([
@@ -61,9 +80,10 @@ type Stored =
 export function withStoredUpstreams(
    plan: readonly PlannedExtract[],
    buildPlan: Pick<BuildPlan, "sources" | "refusedSources"> | null | undefined,
+   names: PlanNames = {},
 ): PlannedExtract[] {
    return plan.map((p) => {
-      const found = storedUpstreamsOf(p, buildPlan);
+      const found = storedUpstreamsOf(p, buildPlan, names);
       if (found.upstreams.length === 0 && !found.refused) {
          const { storedUpstreams: _none, ...rest } = p;
          return rest;
@@ -84,6 +104,7 @@ export function withStoredUpstreams(
 export function storedUpstreamsOf(
    p: Pick<PlannedExtract, "reads" | "queryExpression" | "target">,
    buildPlan: Pick<BuildPlan, "sources" | "refusedSources"> | null | undefined,
+   names: PlanNames = {},
 ): { upstreams: StoredUpstreamPlan[]; refused?: PlannedExtract["refusal"] } {
    const reads = p.reads ?? [];
    const read = new Set(reads.map((r) => keyOf(r.modelPath, r.name)));
@@ -119,8 +140,27 @@ export function storedUpstreamsOf(
    };
    const upstreams: StoredUpstreamPlan[] = [];
    const rollupBases = new Set<string>();
-   for (const source of Object.values(buildPlan?.sources ?? {})) {
-      const stored = storedOfPlanned(source);
+   // A stored table whose author names the plan does not record, that a
+   // source the extract reads may own: it may be read, so the extract is
+   // not built.
+   const unresolved: string[] = [];
+   const unresolvedIn = (modelPath: string | undefined, name: string) => {
+      if (
+         reads.some(
+            (r) =>
+               r.modelPath === (modelPath ?? "") &&
+               (name === r.name || name.startsWith(`${r.name}__`)),
+         )
+      ) {
+         unresolved.push(name);
+      }
+   };
+   for (const [sourceID, source] of Object.entries(buildPlan?.sources ?? {})) {
+      const stored = storedOfPlanned(sourceID, source, names);
+      if (stored === "unresolved") {
+         unresolvedIn(source.modelPath, source.name);
+         continue;
+      }
       if (!stored || !readsStored(source.modelPath, stored)) continue;
       if (stored.origin === "rollup") {
          rollupBases.add(keyOf(source.modelPath ?? "", stored.base));
@@ -136,8 +176,18 @@ export function storedUpstreamsOf(
       a.sourceID < b.sourceID ? -1 : a.sourceID > b.sourceID ? 1 : 0,
    );
    const refusals: { label: string; origin: string; reason: string }[] = [];
-   for (const refused of Object.values(buildPlan?.refusedSources ?? {})) {
-      const stored = storedOfRefused(refused);
+   for (const [sourceID, refused] of Object.entries(
+      buildPlan?.refusedSources ?? {},
+   )) {
+      const stored = storedOfRefused(sourceID, refused, names, (modelPath) =>
+         reads
+            .filter((r) => r.modelPath === (modelPath ?? ""))
+            .map((r) => r.name),
+      );
+      if (stored === "unresolved") {
+         unresolvedIn(refused.modelPath, refused.name);
+         continue;
+      }
       if (!stored || !readsStored(refused.modelPath, stored)) continue;
       // A rollup base with a rollup the plan stores is answered by it.
       if (
@@ -155,6 +205,19 @@ export function storedUpstreamsOf(
    refusals.sort((a, b) =>
       a.label < b.label ? -1 : a.label > b.label ? 1 : 0,
    );
+   unresolved.sort();
+   if (unresolved.length > 0) {
+      const name = unresolved[0];
+      return {
+         upstreams,
+         refused: {
+            code: EXTRACT_UPSTREAM_REFUSED,
+            message: `${p.target} may read the stored table of ${name}, whose source and view the build plan does not record: an extract is built over the stored table its query reads, never from the origin's raw rows, so it is not built`,
+            why: `the build plan does not say which definition ${name} stores, so it cannot tell whether ${p.target} reads it`,
+            fix: [],
+         },
+      };
+   }
    const first = refusals[0];
    return {
       upstreams,
@@ -184,50 +247,75 @@ function keyOf(modelPath: string, name: string): string {
    return `${modelPath}\u0000${name}`;
 }
 
-/** A planned table's author names: the plan names a view's and a query's build source. */
-function storedOfPlanned(source: PlanSource): Stored | undefined {
+/**
+ * A planned table's author names, from the plan's own records: a view's from
+ * {@link PlanNames.persistedViews}, a rollup's base from its plan entry, a
+ * query's from its build source (`<query>__query`, a fixed suffix).
+ */
+function storedOfPlanned(
+   sourceID: string,
+   source: PlanSource,
+   names: PlanNames,
+): Stored | "unresolved" | undefined {
    const origin = source.origin ?? "persist";
    if (!STORED_ORIGINS.has(origin)) return undefined;
    if (origin === "rollup") {
       const base = source.preaggregate?.baseSourceName;
-      return base ? { origin, base } : undefined;
+      return base ? { origin, base } : "unresolved";
    }
-   if (origin === "view") {
-      const m = /^(.+)__(.+)__view$/.exec(source.name);
-      return m ? { origin, source: m[1], view: m[2] } : undefined;
-   }
-   if (origin === "query") {
-      const m = /^(.+)__query$/.exec(source.name);
-      return { origin, query: m ? m[1] : source.name };
-   }
+   if (origin === "view") return viewOf(sourceID, names);
+   if (origin === "query") return { origin, query: queryOf(source.name) };
    return { origin: origin as "persist" | "materialize", source: source.name };
 }
 
-/** A refused table's author names: a rollup as `<base>.<measure>`, a view as `s.v` or its build source. */
-function storedOfRefused(refused: Refused): Stored | undefined {
+/** A refused table's author names, as {@link storedOfPlanned} reads a planned one's. */
+function storedOfRefused(
+   sourceID: string,
+   refused: Refused,
+   names: PlanNames,
+   readIn: (modelPath: string | undefined) => readonly string[],
+): Stored | "unresolved" | undefined {
    const origin = refused.origin ?? "persist";
    if (!STORED_ORIGINS.has(origin) || refused.tier !== "database") {
       return undefined;
    }
    if (origin === "rollup") {
-      const base = refused.name.split(".")[0];
+      // A rollup refused before it was planned has no recorded base; its
+      // record names it `<base>` or `<base>.<measure>`, so a source the
+      // extract reads in its file is its base when the record starts with
+      // that source's name. Matched forward, never split: every definition
+      // the extract reads is in `reads`, so no match means it reads none.
+      const base =
+         names.refusedRollups?.[sourceID]?.baseSourceName ??
+         readIn(refused.modelPath).find(
+            (name) =>
+               refused.name === name || refused.name.startsWith(`${name}.`),
+         );
       return base ? { origin, base } : undefined;
    }
-   if (origin === "view") {
-      const built = /^(.+)__(.+)__view$/.exec(refused.name);
-      const dotted = /^([^.]+)\.(.+)$/.exec(refused.name);
-      const m = built ?? dotted;
-      return m ? { origin, source: m[1], view: m[2] } : undefined;
-   }
-   if (origin === "query") {
-      const m = /^(.+)__query$/.exec(refused.name);
-      return { origin, query: m ? m[1] : refused.name };
-   }
+   if (origin === "view") return viewOf(sourceID, names);
+   if (origin === "query") return { origin, query: queryOf(refused.name) };
    return {
       origin: origin as "persist" | "materialize",
       source: refused.name,
    };
 }
+
+function viewOf(sourceID: string, names: PlanNames): Stored | "unresolved" {
+   const view = names.persistedViews?.[sourceID];
+   return view
+      ? { origin: "view", source: view.sourceName, view: view.viewName }
+      : "unresolved";
+}
+
+/** A persisted query's name: its build source's, less the fixed `__query` suffix. */
+function queryOf(buildSourceName: string): string {
+   return buildSourceName.endsWith(QUERY_SUFFIX)
+      ? buildSourceName.slice(0, -QUERY_SUFFIX.length)
+      : buildSourceName;
+}
+
+const QUERY_SUFFIX = "__query";
 
 function labelOf(s: Stored): string {
    switch (s.origin) {

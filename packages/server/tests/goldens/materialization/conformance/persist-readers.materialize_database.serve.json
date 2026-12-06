@@ -218,6 +218,7 @@
           "sourceName": "summary_kept"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",

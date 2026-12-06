@@ -15018,6 +15018,14 @@ components:
             Instant up to which the materialized artifact provably reflects its
             sources (full build: snapshot start). The freshness age anchor:
             age = now - dataAsOf. NOT build-completion time.
+            Every database entry a run builds carries it, whether or not its
+            table declares a window: the start of the run that built or last
+            refreshed the table, or the oldest stored table that build read.
+            An extract over the table measures its own `dataAsOf` from it, so a
+            host echoes it unchanged in a `referenceManifest` or a bound
+            manifest. An entry from before this release may lack it; an
+            extract over that table fails its build until the table is built
+            again.
         freshnessWindowSeconds:
           type: integer
           format: int64
