@@ -1000,6 +1000,14 @@ hand-written extract and a generated one alike:
 | `extract-origin-unreachable` | that extract alone is refused: its readers fail `EXTRACT_REFUSED`, and the rest of the package serves | it holds, as above |
 | `extract-upstream-refused` | that extract alone is refused, as above | that extract alone is refused: it reads a stored table the build plan refused, and is never built from the origin's raw rows |
 
+An extract's address is computed from its text and its connections' dataset identities, never
+from an answer of its origin, so an origin that is down still leaves the extract its address: on
+any load, a server's first after a restart included, a generation bound there holds, as above. A
+generated extract's hold also needs its decision digest to match. One limit: when the origin's
+connection cannot be looked up at all, its dataset identity is unknown and no address can be
+computed, so that extract is refused alone (`extract-origin-unreachable`) whatever is bound,
+until the connection resolves again.
+
 A load that fails names each finding as a `<file>:<line>: [<code>] <message>` line, under "The
 package's #(extract) declarations cannot be bound:". A held extract is not a `refusedSources`
 entry. A code this table does not list fails the load. Every extract, hand-written or generated,

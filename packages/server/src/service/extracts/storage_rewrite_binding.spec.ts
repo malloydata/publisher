@@ -24,7 +24,7 @@ import {
    gateReadsOfSource,
    queryFilterReadsOfQuery,
 } from "../materialization/reads/gate_reads";
-import type { describeExtractColumns } from "./describe_extract";
+import { describeExtractColumns } from "./describe_extract";
 import {
    ExtractBinder,
    ExtractBoundConnection,
@@ -819,6 +819,70 @@ source: report is activity extend { dimension: oops is no_such_field }
       expect(message).toContain("m.malloy:4: [extract-origin-incompatible]");
       expect(message).toContain("src_typo");
       expect(message).toContain("no_such_field");
+   });
+
+   it("holds its bound generation on a restart while its origin answers no read, standalone and hosted, and refuses it alone when its connection cannot be looked up", async () => {
+      const dir = packageDir({ "m.malloy": ORDERS });
+      const healthy = binderFor(dir);
+      const address = [
+         ...(
+            (await healthy.lookup(
+               "credible",
+               await healthy.scan(),
+            )) as ExtractBoundConnection
+         ).addresses,
+      ][0];
+      const target = `credible.${table("m.malloy", "orders")}`;
+      const entries: ExtractManifestEntry[] = [
+         {
+            physicalTableName: `${address}__g1`,
+            destination: "lake",
+            dataAsOf: new Date().toISOString(),
+            extract: { target, address, generation: 1, snapshot: 1 },
+         },
+      ];
+      /** Configured, and every read of it refused, as a server that is down refuses it. */
+      const down = (): never => {
+         throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
+      };
+      const answersNoRead = {
+         name: "pg",
+         dialectName: "duckdb",
+         getDigest: () => "pg",
+         fetchSchemaForTables: async () => down(),
+         fetchSchemaForSQLStruct: async () => down(),
+         runSQL: async () => down(),
+      } as unknown as Connection;
+      const verdictOf = async (
+         mode: "standalone" | "hosted",
+         origin: { pg: Connection } | { originDown: true },
+      ) => {
+         const binder = binderFor(dir, {
+            describe: describeExtractColumns,
+            ...origin,
+            ...(mode === "standalone" ? { entriesAtLoad: entries } : {}),
+         });
+         if (mode === "hosted") binder.setManifestEntries(() => entries);
+         const scan = await binder.scan();
+         const bound = (await binder.lookup(
+            "credible",
+            scan,
+         )) as ExtractBoundConnection;
+         return (await bound.loadVerdicts(entries)).map((v) => [
+            v.finding?.code,
+            v.generationBound,
+         ]);
+      };
+      for (const mode of ["standalone", "hosted"] as const) {
+         expect([mode, await verdictOf(mode, { pg: answersNoRead })]).toEqual([
+            mode,
+            [["extract-origin-unreachable", true]],
+         ]);
+         expect([mode, await verdictOf(mode, { originDown: true })]).toEqual([
+            mode,
+            [["extract-origin-unreachable", false]],
+         ]);
+      }
    });
 
    it("keeps serving a bound generation of a source over a head, on a restart after its origin lost the table it reads", async () => {

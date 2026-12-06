@@ -17,7 +17,7 @@ import {
    Runtime,
    type Connection,
 } from "@malloydata/malloy";
-import { afterAll, beforeAll, describe, expect, it, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
@@ -1739,7 +1739,7 @@ query: n_extract is gone.table('main.t') -> { select: * }
       );
    });
 
-   it("keeps serving a bound generation when its origin cannot be looked up later (settled 29), at the address it last had here", async () => {
+   it("refuses alone, whatever is bound, an extract whose origin connection can no longer be looked up: its dataset identity, and so its address, is unknown", async () => {
       let reachable = true;
       const dir = writePackage("flaky", {
          "f.malloy": `#(extract) into="credible.flaky"
@@ -1762,46 +1762,6 @@ query: flaky_extract is pg.table('main.src_orders') -> { select: id }
       manifest.push(entryOf("credible.flaky", address, 1));
       reachable = false;
       await binder.adopt(await binder.scan());
-      const later = (await binder.lookup("credible")) as ExtractBoundConnection;
-      expect([...later.addresses]).toEqual([address]);
-      expect(
-         (await later.runSQL(`SELECT id FROM credible.extracts.${address}`))
-            .rows,
-      ).toEqual([{ id: 1 }]);
-      expect(binder.noticeWarnings().map((w) => w.code)).toEqual([
-         "extract-origin-unreachable",
-      ]);
-   });
-
-   it("reuses the address it last had only while every other input of it is unchanged", async () => {
-      let reachable = true;
-      const text = (
-         k: number,
-      ) => `source: base is pg.table('main.src_orders') extend { dimension: k is ${k} }
-#(extract) into="credible.inputs"
-query: inputs_extract is base -> { select: id, k }
-`;
-      const dir = writePackage("inputs", { "i.malloy": text(1) });
-      const binder = new ExtractBinder(
-         { packageName: "inputs", packagePath: dir },
-         env,
-         async (n) => {
-            if (n === "credible") return managed;
-            if (!reachable) throw new Error("the origin is down");
-            return origin;
-         },
-      );
-      const manifest = manifestOf(binder);
-      const first = (await binder.lookup("credible")) as ExtractBoundConnection;
-      const address = [...first.addresses][0];
-      await generation(address, 1, "SELECT 1::INTEGER AS id, 1::INTEGER AS k");
-      manifest.push(entryOf("credible.inputs", address, 1));
-      reachable = false;
-      // An ancestor's text changed while the origin is down: another
-      // address, which cannot be named, so it is refused.
-      fs.writeFileSync(path.join(dir, "i.malloy"), text(2));
-      const rescanned = await binder.scan();
-      await binder.adopt(rescanned);
       const later = (await binder.lookup("credible")) as ExtractBoundConnection;
       expect([...later.addresses]).not.toEqual([address]);
       const error = await failureOf(
@@ -2702,8 +2662,8 @@ query: p_ok is pg.table('main.src_orders') -> { select: id }
             false,
             "fails_load extract-table-unqualified",
          ],
-         // With no address it last had here, an unreachable origin's extract
-         // has none: an entry at the name its readers compile to holds
+         // A connection that cannot be looked up leaves the extract no
+         // address: an entry at the name its readers compile to holds
          // nothing.
          [
             "an unreachable origin, an entry at its refused name",
@@ -2830,40 +2790,48 @@ query: p_plain is pg.table('main.src_orders') -> { select: id }
       }
    });
 
-   // The rule holds an unreachable origin's extract on a bound generation.
-   // A fresh process has no address the extract last had (lastAddresses is
-   // in memory), so it is refused instead. Which of the two is intended
-   // awaits a decision; this row records the rule as written.
-   test.failing(
-      "holds an unreachable origin's extract on a generation bound at its address, on a fresh process",
-      async () => {
-         const dir = writePackage("parity_unreachable_bound", {
-            "p.malloy": `#(extract) into="credible.p_down"
+   it("holds an unreachable origin's extract on a generation bound at its address on a fresh process, and refuses one whose connection cannot be looked up", async () => {
+      const dir = writePackage("parity_unreachable_bound", {
+         "p.malloy": `#(extract) into="credible.p_down"
 query: p_down is pg.table('main.src_orders') -> { select: id }
 `,
-         });
-         const address = [
-            ...(
-               (await mappingBinderFor("parity_unreachable_bound", dir).lookup(
-                  "credible",
-               )) as ExtractBoundConnection
-            ).addresses,
-         ][0];
-         await generation(address, 1, "SELECT 1::BIGINT AS id");
-         const entries = [entryOf("credible.p_down", address, 1)];
-         for (const mode of ["standalone", "hosted"] as const) {
-            expect(
-               await outcome(
-                  mode,
-                  "parity_unreachable_bound",
-                  dir,
-                  entries,
-                  "lookup",
-               ),
-            ).toBe(
-               "bound finding extract-origin-unreachable warns extract-origin-unreachable",
-            );
-         }
-      },
-   );
+      });
+      const address = [
+         ...(
+            (await mappingBinderFor("parity_unreachable_bound", dir).lookup(
+               "credible",
+            )) as ExtractBoundConnection
+         ).addresses,
+      ][0];
+      await generation(address, 1, "SELECT 1::BIGINT AS id");
+      const entries = [entryOf("credible.p_down", address, 1)];
+      for (const mode of ["standalone", "hosted"] as const) {
+         // A fresh process: its address is computed from its text and its
+         // connection's identity, with no origin call.
+         expect(
+            await outcome(
+               mode,
+               "parity_unreachable_bound",
+               dir,
+               entries,
+               "queries",
+               true,
+            ),
+         ).toBe(
+            "bound finding extract-origin-unreachable warns extract-origin-unreachable",
+         );
+         // A connection that cannot be looked up gives no dataset identity,
+         // so no address: refused alone, whatever is bound.
+         expect(
+            await outcome(
+               mode,
+               "parity_unreachable_bound",
+               dir,
+               entries,
+               "lookup",
+               true,
+            ),
+         ).toBe("refused extract-origin-unreachable");
+      }
+   });
 });

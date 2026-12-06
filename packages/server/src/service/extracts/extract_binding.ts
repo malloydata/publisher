@@ -909,31 +909,6 @@ async function packageFilesIdentity(
    return { identity: JSON.stringify(out) };
 }
 
-/**
- * Every input of a declaration's address but connection `without`'s
- * identity: what an address remembered for an unreachable `without` must
- * still match.
- */
-function addressInputsKey(
-   d: ExtractDeclaration,
-   identities: Readonly<Record<string, string>>,
-   files: readonly string[],
-   without: string,
-): string {
-   return JSON.stringify([
-      d.modelPath,
-      d.connection,
-      d.target.toLowerCase(),
-      d.queryText,
-      d.ancestors.map((a) => [a.modelPath, a.name, a.text]),
-      without,
-      Object.entries(identities)
-         .filter(([c]) => c !== without)
-         .sort(([a], [b]) => (a < b ? -1 : 1)),
-      [...files].sort(),
-   ]);
-}
-
 /** A SQL string literal. */
 const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
@@ -2889,9 +2864,6 @@ export class ExtractBinder {
       );
    }
 
-   /** The address each declaration last had here, by its file and query text. */
-   private readonly lastAddresses = new Map<string, string>();
-
    /** Each declaration's describe notices, by its file and line. */
    private readonly noticed = new Map<
       string,
@@ -4298,10 +4270,6 @@ export class ExtractBinder {
                });
             }
          }
-         // A connection that cannot be looked up is an origin that cannot be
-         // reached: a finding of the origin's state, never of the author's
-         // configuration. With the address this declaration last had here,
-         // a bound generation outlasts it (settled 29).
          // Built for no caller: a query that reads a given or a gated
          // source is refused before its identity is asked.
          if (refusals.length === 0 && d.callerDependent) {
@@ -4385,36 +4353,15 @@ export class ExtractBinder {
                }
             }
          }
-         // An unreachable origin: with every other input of its address what
-         // it was when this declaration last had one here (its text, its
-         // ancestors, into=, the other connections' identities, its files),
-         // that address; a bound generation at it outlasts the finding
-         // (settled 29). Per process: a restart remembers none, and refuses.
+         // A connection that cannot be looked up leaves its dataset identity
+         // unknown, so no address can be computed: refused alone, whatever
+         // is bound, on a fresh process and a long-lived one alike. An origin
+         // that is looked up but does not answer is decided below, at the
+         // address its text and identities give.
          // Hashed with each URL in its normalized form: a credential in a
          // URL's userinfo never reaches the address.
          const hashed = withUrlsNormalized(d, urls);
          if (refusals.length === 0 && unreachable) {
-            const lastAddress =
-               failed.size === 1
-                  ? this.lastAddresses.get(
-                       addressInputsKey(
-                          hashed,
-                          identities,
-                          files,
-                          [...failed][0],
-                       ),
-                    )
-                  : undefined;
-            if (lastAddress) {
-               targets.set(d.target.toLowerCase(), {
-                  declaration: d,
-                  declared: `${name}.${d.target}`,
-                  address: lastAddress,
-                  qualified: `${destination?.name ?? name}.${destination?.schema ?? "main"}.${lastAddress}`,
-                  originState: unreachable,
-               });
-               continue;
-            }
             refusals.push(unreachable);
          }
          // An extract's describe at load found something of its origin
@@ -4426,7 +4373,7 @@ export class ExtractBinder {
             const address = extractPhysicalName({
                environmentName: this.env.environmentName,
                packageName: this.pkg.packageName,
-               declaration: d,
+               declaration: hashed,
                connectionIdentities: identities,
                files,
             });
@@ -4451,16 +4398,6 @@ export class ExtractBinder {
                     connectionIdentities: identities,
                     files,
                  });
-         if (refusals.length === 0) {
-            // Kept once per connection, without that connection's identity,
-            // for the compile at which it cannot be reached.
-            for (const c of d.readsConnections) {
-               this.lastAddresses.set(
-                  addressInputsKey(hashed, identities, files, c),
-                  address,
-               );
-            }
-         }
          targets.set(d.target.toLowerCase(), {
             declaration: d,
             declared: `${name}.${d.target}`,
