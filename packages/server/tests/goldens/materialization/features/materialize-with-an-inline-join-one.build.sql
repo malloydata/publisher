@@ -111,6 +111,12 @@ source: orders_wide__mat is orders_wide__mat__base -> {
     customers__loud_name is customers.loud_name
 }
 
+query: orders_wide__mat__key_types is orders_wide__mat__base -> {
+  select:
+    k0_joined is `customers`.`id`
+    k0_joining is `customer_id`
+}
+
 query: orders_wide__mat__unique__customers is orders_wide__mat__unique__customers__source -> {
   where: id is not null
   group_by: id
@@ -139,6 +145,12 @@ source: orders_wide_local__mat is orders_wide_local__mat__base -> {
     customers__home_region is customers.home_region,
     customers__signup_date is customers.signup_date,
     customers__loud_name is customers.loud_name
+}
+
+query: orders_wide_local__mat__key_types is orders_wide_local__mat__base -> {
+  select:
+    k0_joined is `customers`.`id`
+    k0_joining is `customer_id`
 }
 
 query: orders_wide_local__mat__unique__customers is orders_wide_local__mat__unique__customers__source -> {

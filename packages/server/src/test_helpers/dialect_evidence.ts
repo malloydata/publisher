@@ -60,6 +60,7 @@ export const SAFE_VALUES: Readonly<Capabilities> = Object.freeze({
    stringCollation: undefined,
    describesWithoutRunning: false,
    ungroupableTypes: undefined,
+   mixedBigintKeys: false,
    unprovenKeyGrouping: undefined,
    binary64Types: undefined,
    containerCatalog: undefined,
@@ -141,6 +142,9 @@ export const EVIDENCE: Readonly<
       },
       binary64Types: duck(
          "binary64Types: DOUBLE and FLOAT8 are binary64 with NaN equal to itself and above all",
+      ),
+      mixedBigintKeys: duck(
+         "mixedBigintKeys: HUGEINT = UHUGEINT compares as DOUBLE, every other integer pair in an integer type",
       ),
       containerCatalog: duck(
          "containerCatalog: duckdb_schemas() finds a schema, case-blind, and an attached database, and not a missing one",
