@@ -54,14 +54,11 @@ import {
 } from "../utils";
 import {
    ANNOTATION_GATE_NEAR_MISS_CODE,
-   ANNOTATION_NEAR_MISS_CODE,
+   ANNOTATION_MALFORMED_ROUTE_CODE,
    annotationNearMisses,
    authoredNotes,
 } from "./annotation_near_miss";
-import {
-   findingSeverity,
-   MATERIALIZATION_NEAR_MISS_CODE,
-} from "./annotation_reader";
+import { findingSeverity } from "./annotation_reader";
 import { assertNoCallerAuthorizeAnnotation, gateNearMissOf } from "./authorize";
 import type { CallerRegion } from "./caller_joins";
 import { compileDocument, type CompiledDocument } from "./compile_document";
@@ -1897,7 +1894,7 @@ function warningAsProblem(
 export function nearMissLogMessages(modelDef: ModelDef): LogMessage[] {
    const notes = authoredNotes(modelDef);
    const gates: LogMessage[] = notes.flatMap((note) => {
-      const message = gateNearMissOf(note.text);
+      const message = note.output ? undefined : gateNearMissOf(note.text);
       return message === undefined
          ? []
          : [
@@ -1909,14 +1906,12 @@ export function nearMissLogMessages(modelDef: ModelDef): LogMessage[] {
               } as LogMessage,
            ];
    });
-   // A near miss of a materialization route fails the load, so the editor
-   // sees it as the error it is; any other near miss is a warning.
+   // A near miss of a materialization route, and an invalid `#(column)`,
+   // fail the load, so the editor sees each as the error it is; any other
+   // near miss is a warning. A prefix Malloy cannot route is Malloy's own
+   // warning already.
    const warnings = annotationNearMisses(notes)
-      .filter(
-         (finding) =>
-            finding.code === ANNOTATION_NEAR_MISS_CODE ||
-            finding.code === MATERIALIZATION_NEAR_MISS_CODE,
-      )
+      .filter((finding) => finding.code !== ANNOTATION_MALFORMED_ROUTE_CODE)
       .map((finding) => ({
          message: `${finding.message}; ${finding.rewrite}`,
          severity: findingSeverity(finding),

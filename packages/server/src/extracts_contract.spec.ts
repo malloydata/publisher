@@ -929,8 +929,12 @@ describe("the extracts contract", () => {
          expect(d).toContain(reserved);
       }
       expect(d).toContain(
-         "`#(column)` on a field anywhere else (a source, a query that is not an extract query) is not read yet and fails nothing",
+         "The check is the same on every field a package writes, an extract's output or not",
       );
+      expect(d).toContain(
+         'On a field that is not an extract\'s output, a valid `compare="exact"` loads and does nothing.',
+      );
+      expect(d).not.toContain("is not read yet and fails nothing");
       expect(d).toContain(
          "`an extract is built for no caller, and has no live answer to fall back to`",
       );
@@ -2557,9 +2561,9 @@ source: orders is pg.table('public.orders') -> {
       const codes = [
          ...(v1.ExtractFindingCode.enum ?? []),
          "extract-collation-order",
-         "extract-compare-invalid",
          "extract-not-query",
          "extract-invalid",
+         "extract-unparseable",
          "extract-unknown-key",
          "extract-into-invalid",
          "extract-target-duplicate",
@@ -2579,6 +2583,21 @@ source: orders is pg.table('public.orders') -> {
                "m",
             ),
          );
+      }
+      // Retired names are named nowhere in the docs.
+      expect(docs).not.toContain("extract-compare-invalid");
+   });
+
+   it("keeps the declaration codes out of the API's ExtractFindingCode", () => {
+      for (const code of [
+         "column-invalid",
+         "column-unknown-key",
+         "column-unparseable",
+         "extract-unparseable",
+         "extract-invalid",
+      ]) {
+         expect(v0.ExtractFindingCode.enum).not.toContain(code);
+         expect(v1.ExtractFindingCode.enum).not.toContain(code);
       }
    });
 });
