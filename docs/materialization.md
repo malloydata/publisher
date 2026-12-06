@@ -1312,7 +1312,7 @@ extension that opts out (`#@ -persist`) is not served through the table and fold
 **A standalone run stamps the declared window.** Each entry of the manifest it commits carries
 `freshnessWindowSeconds`, `freshnessFallback` and `dataAsOf`, the same three fields a control plane
 stamps on the manifest it distributes, so the serve path ages the table the same way. A table that
-declares nothing carries none of the three fields.
+declares no window carries `dataAsOf` alone, as every database entry does.
 
 **A table is never fresher than what it read.** A table built from another stored table (a chained
 build, or a rollup over its base's table) is anchored at that table's `dataAsOf` when it is older. A
@@ -1710,6 +1710,12 @@ Every query result carries `path`, the path report. It says which materialized t
   ]
 }
 ```
+
+`servedBy.dataAsOf` is the moment the answering table's rows reflect, read from its manifest entry.
+A table's `dataAsOf` is the older of two instants: the start of the run that last built or refreshed
+it, and the `dataAsOf` of each stored table that build read (a chained build's upstream, a rollup's
+base). A table is only as fresh as its oldest input, so a rollup rebuilt today over a base built
+yesterday reports yesterday. See [Freshness](#freshness-a-window-and-a-fallback).
 
 - `tableId` is the table's `sourceEntityId`, the content address the build plan and manifest key on. Sources that build the same SQL and name the same table share one table, so they share one id.
 - `kind` is `materialized` (a stored source), `rollup`, `view` (a persisted view's table), `query` (a persisted named query's table) or, on `servedBy`, `live` or `extract` (the query read an extract's copy: [the extract path report](extracts.md#the-path-report)). A client treats a kind it does not know as a stored table it cannot name.
