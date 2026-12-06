@@ -643,12 +643,24 @@ export function collectDimIndexCandidates(
             // index. Untagged fields (the vast majority) are ignored,
             // never rejected.
             if (!hasIndexTag(tags)) continue;
-            // The access check runs BEFORE the dimension assert: the tag is
-            // inert on ANY non-public field (measure or dimension alike), and
-            // an inherited tag internalized via `internal: *` can't be
-            // stripped in Malloy, so a non-public placement must never fail
-            // the load.
+            // The tag is inert on ANY non-public field (measure or dimension
+            // alike), and an inherited tag internalized via `internal: *`
+            // can't be stripped in Malloy, so a non-public placement never
+            // fails the load; on a field that is not a dimension it still
+            // warns, as it does on a public one.
             if (getAccessModifier(field) !== AccessModifierEnum.Public) {
+               try {
+                  assertIndexedFieldIsDimension({
+                     sourceName,
+                     fieldName: field.name,
+                     isDimension:
+                        !field.isExploreField() && isDimensionField(field),
+                     modelFilePath,
+                  });
+               } catch (error) {
+                  if (!(error instanceof DimIndexRejectionError)) throw error;
+                  refuse(error, guard);
+               }
                continue;
             }
             const candidate: DimIndexCandidate = {
