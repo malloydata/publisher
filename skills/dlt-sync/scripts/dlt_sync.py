@@ -43,7 +43,7 @@ DLT_COLUMNS = frozenset({"_dlt_id", "_dlt_load_id"})
 CONTRACT = {"data_type": "freeze"}
 DLT_ENV = {
     "RUNTIME__DLTHUB_TELEMETRY": "false",
-    "RUNTIME__LOG_LEVEL": "ERROR",
+    "RUNTIME__LOG_LEVEL": "CRITICAL",  # the runner logs ERROR; here each failure is printed once, with its fix
     "EXTRACT__WORKERS": "1",
     "NORMALIZE__WORKERS": "1",
     "LOAD__WORKERS": "2",
@@ -239,7 +239,7 @@ def check_columns(
 class Window:
     start: datetime
     end: datetime
-    kind: str | None  # the cursor type the stored load fixes; None when the author's initial_value must say
+    kind: str  # the cursor's Credible type: timestamp or unix_seconds
     why: str | None  # why the window starts at the floor
 
 
@@ -264,6 +264,31 @@ def parse_cursor_max(text: str, cursor_type: str | None) -> tuple[datetime, str]
     return (parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)).astimezone(UTC), "timestamp"
 
 
+def bound_kind(start_flag: str | None, end_flag: str | None) -> str | None:
+    """The cursor type the `--start`/`--end` bounds are written in, validating each; None when neither is given."""
+    forms = {
+        "unix_seconds" if re.fullmatch(r"\d+", text) else "timestamp"
+        for text in (start_flag, end_flag)
+        if text and parse_bound(text)
+    }
+    if len(forms) > 1:
+        raise Refusal("--start and --end are in different forms: one is unix seconds, the other ISO 8601", "give both as digits or both as ISO 8601")
+    return next(iter(forms), None)
+
+
+def settle_cursor_kind(bound: str | None, stored: str | None, initial_value: Any) -> str:
+    """The cursor's type, first that applies: the form of the bounds, the stored load's type, an int initial_value, else a timestamp."""
+    if bound and stored and bound != stored:
+        words = {"unix_seconds": "unix seconds", "timestamp": "ISO 8601"}
+        raise Refusal(
+            f"the bounds are {words[bound]} but the stored load's cursor is {words[stored]}",
+            f"give --start and --end as {'digits' if stored == 'unix_seconds' else 'ISO 8601 with an offset'}, or `reset` the sync to change the cursor's type",
+        )
+    if bound or stored:
+        return bound or stored
+    return "unix_seconds" if isinstance(initial_value, int) and not isinstance(initial_value, bool) else "timestamp"
+
+
 def resolve_window(
     start_flag: str | None,
     end_flag: str | None,
@@ -271,22 +296,27 @@ def resolve_window(
     cursor: str | None,
     absent: str,
     now: datetime,
+    initial_value: Any = None,
 ) -> Window:
-    """The cursor window: `--start`/`--end`, else the newest load's cursorMax minus the lookback, to now."""
-    end = parse_bound(end_flag) if end_flag else now
-    kind: str | None = None
-    why: str | None = None
-    if start_flag:
-        start = parse_bound(start_flag)
-    elif load is None:
-        start, why = FLOOR, f"{absent}, so it starts at 2000-01-01"
+    """The cursor window: `--start`/`--end`, else the newest load's cursorMax minus the lookback, to now; and the cursor's type."""
+    latest: datetime | None = None
+    stored: str | None = None
+    why: str | None
+    if load is None:
+        why = f"{absent}, so it starts at 2000-01-01"
     elif message_cursor(load.get("commitMessage")) != cursor:
-        start, why = FLOOR, f"the newest load did not use cursor {cursor} ({load.get('commitMessage')!r}), so it starts at 2000-01-01"
+        why = f"the newest load did not use cursor {cursor} ({load.get('commitMessage')!r}), so it starts at 2000-01-01"
     elif load.get("cursorMax") is None:
-        start, why = FLOOR, "the newest load has no cursorMax, so it starts at 2000-01-01"
+        why = "the newest load has no cursorMax, so it starts at 2000-01-01"
     else:
-        latest, kind = parse_cursor_max(load["cursorMax"], load.get("cursorType"))
-        start = latest - LOOKBACK
+        why = None
+        latest, stored = parse_cursor_max(load["cursorMax"], load.get("cursorType"))
+    kind = settle_cursor_kind(bound_kind(start_flag, end_flag), stored, initial_value)
+    end = parse_bound(end_flag) if end_flag else now
+    if start_flag:
+        start, why = parse_bound(start_flag), None
+    else:
+        start = latest - LOOKBACK if latest else FLOOR
     if start >= end:
         raise Refusal(f"the window is empty: {start.isoformat()} is not before {end.isoformat()}", "pass --start or --end")
     return Window(start, end, kind, why)
@@ -342,10 +372,15 @@ def explain_failure(chain: Sequence[tuple[str, str]]) -> Refusal:
     names = {name for name, _ in chain}
     innermost = (chain[-1][1].strip().splitlines() or [""])[-1][:400] if chain else "unknown"
     if "IncrementalCursorInvalidCoercion" in names:
-        return Refusal(
-            f"dlt cannot compare the cursor with the window: {innermost}",
-            "make the cursor a datetime or an int in an add_map, like resource.add_map(lambda row: {**row, 'updated_at': datetime.fromisoformat(row['updated_at'])})",
-        )
+        # dlt compares bound > cursor, so the second type in the TypeError is the cursor's.
+        compared = re.search(r"instances of '[\w.]+' and '([\w.]+)'", innermost)
+        cursor_type = compared.group(1) if compared else None
+        fix = "make the cursor a datetime or an int in an add_map, like resource.add_map(lambda row: {**row, 'updated_at': datetime.fromisoformat(row['updated_at'])})"
+        if cursor_type == "int":
+            fix = "an int cursor is unix seconds: give the incremental an int initial_value, like initial_value=0, or pass --start as digits"
+        elif cursor_type == "datetime.datetime":
+            fix = "the cursor is a datetime but the window is in unix seconds: pass --start and --end as ISO 8601, or `reset` the sync if its stored cursor is an int"
+        return Refusal(f"dlt cannot compare the cursor with the window: {innermost}", fix)
     for _, message in reversed(chain):
         found = next((line.strip() for line in message.splitlines() if "Contract on" in line), None)
         if found:
@@ -508,8 +543,12 @@ def ensure_catalog(admin: Admin, catalog: str) -> str:
         created.mkdir(parents=True, exist_ok=True)
         found = admin.call("POST", "/catalogs", {"name": catalog, "dataPath": created.as_posix()})[1]
     data_path = local_data_path(found["dataPath"])
-    Path(data_path).mkdir(parents=True, exist_ok=True)
-    if not os.access(data_path, os.W_OK):
+    try:
+        Path(data_path).mkdir(parents=True, exist_ok=True)
+        writable = os.access(data_path, os.W_OK)
+    except OSError:
+        writable = False
+    if not writable:
         raise Refusal(f"catalog data path {data_path} is not writable", "use a catalog whose data path this user can write")
     return data_path
 
@@ -602,6 +641,7 @@ class Sink:
     out_dir: Path
     stream: str
     files: list[Staged] = field(default_factory=list)
+    refusal: Refusal | None = None  # the rule a staged file broke; dlt wraps the sink's exception, so the rule rides here
     _count: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -625,7 +665,13 @@ def rewrite_file(path: str, json_columns: set[str], target: Path) -> Staged:
     source = pq.ParquetFile(path)
     schema = source.schema_arrow
     keep = [name for name in schema.names if name not in DLT_COLUMNS]
-    fields = [pa.field(n, pa.json_(), schema.field(n).nullable) if n in json_columns else schema.field(n) for n in keep]
+    for name in keep:
+        if pa.types.is_nested(schema.field(name).type):
+            raise Refusal(
+                f"column {name!r} holds {schema.field(name).type} values, a nested Arrow type Credible's runner refuses",
+                "yield dict rows so dlt stores nested values as JSON, or turn the column into JSON text (json.dumps) before yielding it",
+            )
+    fields =[pa.field(n, pa.json_(), schema.field(n).nullable) if n in json_columns else schema.field(n) for n in keep]
     out_schema = pa.schema(fields)
     with pq.ParquetWriter(target, out_schema) as writer:
         for batch in source.iter_batches(batch_size=REWRITE_BATCH_ROWS, columns=keep):
@@ -639,13 +685,42 @@ def rewrite_file(path: str, json_columns: set[str], target: Path) -> Staged:
 
 def make_destination(sink: Sink) -> Any:
     import dlt
+    from dlt.common.destination.exceptions import DestinationTerminalException
 
     @dlt.destination(name="dlt_sync", **DESTINATION)
     def stage(path: str, table: Any) -> None:
-        json_columns = {name for name, column in table["columns"].items() if column.get("data_type") == "json"}
-        sink.files.append(rewrite_file(path, json_columns, sink.next_path()))
+        target = sink.next_path()
+        try:
+            json_columns = {name for name, column in table["columns"].items() if column.get("data_type") == "json"}
+            sink.files.append(rewrite_file(path, json_columns, target))
+        except Exception as error:  # noqa: BLE001 - dlt retries any other exception five times
+            target.unlink(missing_ok=True)
+            if isinstance(error, Refusal):
+                sink.refusal = error
+            raise DestinationTerminalException(f"{type(error).__name__}: {error}") from error
 
     return stage
+
+
+def json_hinted(item: Any) -> Any:
+    """An Arrow table or batch with its pa.json_() columns as their plain strings, hinted json so the staged column is typed JSON."""
+    import dlt
+    import pyarrow as pa
+
+    if not isinstance(item, (pa.Table, pa.RecordBatch)):
+        return item
+    names = [field_.name for field_ in item.schema if field_.type == pa.json_()]
+    if not names:
+        return item
+
+    def storage(column: Any) -> Any:
+        if isinstance(column, pa.ChunkedArray):
+            return pa.chunked_array([chunk.storage for chunk in column.chunks], type=column.type.storage_type)
+        return column.storage
+
+    columns = [storage(column) if name in names else column for name, column in zip(item.schema.names, item.columns, strict=True)]
+    hints = dlt.mark.make_hints(columns={name: {"name": name, "data_type": "json"} for name in names})
+    return dlt.mark.with_hints(type(item).from_arrays(columns, names=item.schema.names), hints)
 
 
 def extract_stream(resource: Any, stream: str, out_dir: Path, workdir: Path) -> tuple[list[Staged], set[str]]:
@@ -663,7 +738,7 @@ def extract_stream(resource: Any, stream: str, out_dir: Path, workdir: Path) -> 
             if counted < RENAME_SAMPLE_ROWS and isinstance(item, dict):
                 seen.update(item)
                 counted += 1
-            yield item
+            yield json_hinted(item)
 
     pipeline = dlt.pipeline(
         pipeline_name=f"dlt-sync-{stream}",
@@ -676,6 +751,10 @@ def extract_stream(resource: Any, stream: str, out_dir: Path, workdir: Path) -> 
     try:
         pipeline.run(dlt.resource(rows(), name=stream, write_disposition="append"), schema_contract=CONTRACT)
     except Exception as error:  # noqa: BLE001 - dlt wraps every failure; the chain says which
+        for staged in sink.files:
+            staged.path.unlink(missing_ok=True)
+        if sink.refusal:
+            raise sink.refusal from None
         chain: list[tuple[str, str]] = []
         cause: BaseException | None = error
         while cause is not None:
@@ -743,10 +822,11 @@ def sync_stream(
             f"`reset {sync}` and run again",
         )
     if spec.cursor:
-        window = resolve_window(args.start, args.end, state.load, spec.cursor, state.absent, datetime.now(UTC).replace(microsecond=0))
-        kind = window.kind or ("unix_seconds" if isinstance(facts.initial_value, int) and not isinstance(facts.initial_value, bool) else "timestamp")
-        apply_window(resource, facts.cursor_path, coerce_bound(window.start, kind), coerce_bound(window.end, kind))
-        print(f"  window {window.start.isoformat()} to {window.end.isoformat()} ({kind})" + (f": {window.why}" if window.why else ""))
+        window = resolve_window(
+            args.start, args.end, state.load, spec.cursor, state.absent, datetime.now(UTC).replace(microsecond=0), facts.initial_value
+        )
+        apply_window(resource, facts.cursor_path, coerce_bound(window.start, window.kind), coerce_bound(window.end, window.kind))
+        print(f"  window {window.start.isoformat()} to {window.end.isoformat()} ({window.kind})" + (f": {window.why}" if window.why else ""))
     hints = declared_type_hints(facts.table)
     if hints:
         warn(f"stream {spec.stream}: Credible ignores the column type hints on {', '.join(hints)} and infers each type from the values")
@@ -796,11 +876,10 @@ def sync_stream(
             print(f"  Credible may refuse this run: it widened {', '.join(load['columnsWidened'])}, and Credible's runner freezes a column's type")
     for staged in files:
         staged.path.unlink(missing_ok=True)
-    with contextlib.suppress(OSError):
-        stage_dir.rmdir()  # the run's directory, once its last stream is loaded
 
 
 def sync_command(args: argparse.Namespace, serve: bool) -> int:
+    bound_kind(args.start, args.end)
     for message in check_pins(*versions()):
         warn(message)
     workdir = Path(tempfile.mkdtemp(prefix="dlt-sync-"))
@@ -841,13 +920,17 @@ def sync_command(args: argparse.Namespace, serve: bool) -> int:
                 sync_stream(resource, spec, facts, args, admin, sync, run, stage_root, workdir, normalize)
             except Refusal as refusal:
                 fail(f"stream {spec.stream}: {refusal}", refusal.fix)
-                failed = True
             except ApiError as error:
                 fail(f"stream {spec.stream}: Publisher refused it: {error.status} {error.reason}: {error}", fix_for(error))
                 if error.detail:
                     print(f"  detail {short(error.detail, 400)}", file=sys.stderr)
+            else:
+                continue
+            failed = True
+            if admin and any(stage_root.glob(f"{spec.stream}.*.parquet")):
                 print(f"  staged files kept in {stage_root}", file=sys.stderr)
-                failed = True
+        with contextlib.suppress(OSError):
+            stage_root.rmdir()  # empty once every stream loaded
         return 1 if failed else 0
     finally:
         shutil.rmtree(workdir, ignore_errors=True)

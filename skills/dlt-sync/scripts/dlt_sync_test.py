@@ -17,6 +17,7 @@ from dlt_sync import (
     ApiError,
     Refusal,
     Spec,
+    bound_kind,
     check_columns,
     check_pins,
     check_sync_name,
@@ -31,6 +32,7 @@ from dlt_sync import (
     renamed_fields,
     replace_plan,
     resolve_window,
+    settle_cursor_kind,
     spec_from_hints,
 )
 
@@ -216,15 +218,15 @@ class ColumnTests(unittest.TestCase):
 
 
 class WindowTests(unittest.TestCase):
-    def window(self, loaded=None, start=None, end=None, cursor="updated_at"):
-        return resolve_window(start, end, loaded, cursor, "the table does not exist yet", NOW)
+    def window(self, loaded=None, start=None, end=None, cursor="updated_at", initial_value=None):
+        return resolve_window(start, end, loaded, cursor, "the table does not exist yet", NOW, initial_value)
 
     def test_with_no_load_it_starts_at_the_floor_and_says_why(self):
         window = self.window()
         self.assertEqual(window.start, datetime(2000, 1, 1, tzinfo=UTC))
         self.assertEqual(window.end, NOW)
         self.assertIn("the table does not exist yet", window.why)
-        self.assertIsNone(window.kind)
+        self.assertEqual(window.kind, "timestamp")
 
     def test_it_starts_an_hour_before_the_newest_cursor_max(self):
         window = self.window(load())
@@ -259,6 +261,57 @@ class WindowTests(unittest.TestCase):
             self.window(start="2026-12-06T12:00:00Z")
         with self.assertRaises(Refusal):
             self.window(load(cursor_max="2026-12-06T13:30:00Z"))
+
+    def test_an_int_initial_value_makes_a_first_run_unix_seconds(self):
+        self.assertEqual(self.window(initial_value=0).kind, "unix_seconds")
+        self.assertEqual(self.window(initial_value=True).kind, "timestamp")
+        self.assertEqual(self.window(initial_value=datetime(2020, 1, 1, tzinfo=UTC)).kind, "timestamp")
+
+    def test_a_start_flag_does_not_hide_the_stored_kind(self):
+        window = self.window(load(cursor_max="1767268800", cursor_type="BIGINT"), start="1767225600")
+        self.assertEqual((window.kind, window.start), ("unix_seconds", datetime(2026, 1, 1, tzinfo=UTC)))
+        self.assertEqual(self.window(load(cursor_max="1767268800", cursor_type="BIGINT"), end="1767268900").kind, "unix_seconds")
+
+    def test_digit_bounds_make_unix_seconds_and_iso_bounds_a_timestamp(self):
+        self.assertEqual(self.window(start="1767225600").kind, "unix_seconds")
+        self.assertEqual(self.window(start="2026-01-01T00:00:00Z", initial_value=0).kind, "timestamp")
+
+    def test_the_stored_kind_beats_an_initial_value_and_the_initial_value_beats_the_default(self):
+        self.assertEqual(self.window(load(), initial_value=0).kind, "timestamp")
+        self.assertEqual(self.window(load(cursor_max="1767268800", cursor_type="BIGINT"), initial_value=None).kind, "unix_seconds")
+
+    def test_a_bound_that_contradicts_the_stored_kind_is_refused_naming_both(self):
+        with self.assertRaises(Refusal) as refused:
+            self.window(load(cursor_max="1767268800", cursor_type="BIGINT"), start="2026-01-01T00:00:00Z")
+        self.assertIn("unix seconds", str(refused.exception))
+        self.assertIn("ISO 8601", str(refused.exception))
+        with self.assertRaises(Refusal):
+            self.window(load(), start="1767225600")
+
+    def test_a_stored_load_of_another_cursor_does_not_contradict_a_bound(self):
+        self.assertEqual(self.window(load(cursor="modified_at", cursor_type="BIGINT", cursor_max="5"), start="1767225600").kind, "unix_seconds")
+
+    def test_start_and_end_in_different_forms_are_refused(self):
+        with self.assertRaises(Refusal):
+            self.window(start="1767225600", end="2026-02-01T00:00:00Z")
+
+    def test_bound_kind_validates_each_bound_and_reads_the_form(self):
+        self.assertIsNone(bound_kind(None, None))
+        self.assertEqual(bound_kind("1767225600", None), "unix_seconds")
+        self.assertEqual(bound_kind(None, "2026-02-01T00:00:00Z"), "timestamp")
+        with self.assertRaises(Refusal):
+            bound_kind("garbage", None)
+        with self.assertRaises(Refusal):
+            bound_kind(None, "2026-02-01")
+
+    def test_settle_cursor_kind_order(self):
+        self.assertEqual(settle_cursor_kind("timestamp", None, 0), "timestamp")
+        self.assertEqual(settle_cursor_kind(None, "unix_seconds", None), "unix_seconds")
+        self.assertEqual(settle_cursor_kind("unix_seconds", "unix_seconds", None), "unix_seconds")
+        self.assertEqual(settle_cursor_kind(None, None, 5), "unix_seconds")
+        self.assertEqual(settle_cursor_kind(None, None, None), "timestamp")
+        with self.assertRaises(Refusal):
+            settle_cursor_kind("timestamp", "unix_seconds", None)
 
     def test_the_cursor_name_is_read_from_the_commit_message(self):
         self.assertEqual(message_cursor("dlt-sync abc orders cursor=updated_at"), "updated_at")
@@ -333,6 +386,25 @@ class FailureTests(unittest.TestCase):
         chain = [("PipelineStepFailed", "step=extract\nIncrementalCursorInvalidCoercion ..."), ("IncrementalCursorInvalidCoercion", "Could not coerce `end_value` to `2026-01-01T03:00:00Z`")]
         refusal = explain_failure(chain)
         self.assertIn("Could not coerce", str(refusal))
+        self.assertIn("add_map", refusal.fix)
+
+    def coercion(self, message):
+        return explain_failure([("PipelineStepFailed", "x"), ("IncrementalCursorInvalidCoercion", message), ("TypeError", message)])
+
+    def test_an_int_cursor_against_datetime_bounds_says_it_is_unix_seconds(self):
+        refusal = self.coercion("'>' not supported between instances of 'datetime.datetime' and 'int'")
+        self.assertIn("unix seconds", refusal.fix)
+        self.assertIn("initial_value=0", refusal.fix)
+        self.assertIn("--start as digits", refusal.fix)
+        self.assertNotIn("add_map", refusal.fix)
+
+    def test_a_datetime_cursor_against_int_bounds_says_to_give_iso_bounds(self):
+        refusal = self.coercion("'>' not supported between instances of 'int' and 'datetime.datetime'")
+        self.assertIn("ISO 8601", refusal.fix)
+        self.assertNotIn("initial_value=0", refusal.fix)
+
+    def test_a_text_cursor_gets_the_add_map_fix(self):
+        refusal = self.coercion("'>' not supported between instances of 'datetime.datetime' and 'str'")
         self.assertIn("add_map", refusal.fix)
 
     def test_a_contract_failure_says_a_column_changed_type(self):
@@ -506,6 +578,15 @@ class AdminTests(unittest.TestCase):
         with FakeAdmin([(200, {"dataPath": "s3://bucket/x/"})]) as admin:
             with self.assertRaises(Refusal):
                 dlt_sync.ensure_catalog(admin, "c")
+
+    def test_a_recorded_path_that_cannot_be_created_is_refused(self):
+        with tempfile.TemporaryDirectory() as lake:
+            blocker = os.path.join(lake, "file")
+            open(blocker, "w").close()
+            with FakeAdmin([(200, {"dataPath": blocker + "/under/"})]) as admin:
+                with self.assertRaises(Refusal) as refused:
+                    dlt_sync.ensure_catalog(admin, "c")
+            self.assertIn("is not writable", str(refused.exception))
 
 
 class ImportTests(unittest.TestCase):

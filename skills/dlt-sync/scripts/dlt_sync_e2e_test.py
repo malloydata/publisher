@@ -8,6 +8,8 @@ http://127.0.0.1:4000), and it uses the default catalog, so it drops the syncs `
     DLT_SYNC_ADMIN=http://127.0.0.1:4050/api/v0 uv run --with dlt==1.33.0 --with pyarrow==26.0.1 \\
         python -m unittest dlt_sync_e2e_test
 """
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -21,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import dlt_sync
+from dlt_sync_test import FakeAdmin
 
 try:
     import dlt  # noqa: F401
@@ -68,7 +71,7 @@ def keyless():
     @dlt.resource(name="tags", write_disposition="replace")
     def tags():
         edit = int(os.environ.get("EDIT", "0"))
-        for i in range(120):
+        for i in range(int(os.environ.get("COUNT", "120"))):
             yield {"name": f"tag_{i}", "weight": i + edit}
     return tags
 '''
@@ -201,6 +204,64 @@ class DltBehaviorTests(unittest.TestCase):
         files, _ = dlt_sync.extract_stream(coerced, "coerced", self.work / "c", self.work)
         self.assertEqual((files[0].rows, files[0].columns["id"]), (2, "int64"))
 
+    def arrow_resource(self, **columns):
+        dlt = self.dlt
+        import pyarrow as pa
+
+        @dlt.resource(name="docs", write_disposition="merge", primary_key="id")
+        def docs(updated_at=dlt.sources.incremental("updated_at", initial_value=BASE)):
+            yield pa.table(
+                {
+                    "id": pa.array(range(3), pa.int64()),
+                    "updated_at": pa.array([BASE + timedelta(hours=i) for i in range(3)], pa.timestamp("us", tz="UTC")),
+                    **columns,
+                }
+            )
+
+        return docs
+
+    def test_an_arrow_struct_column_is_refused_once_with_the_fix_and_leaves_no_files(self):
+        import pyarrow as pa
+
+        docs = self.arrow_resource(meta=pa.array([{"a": i} for i in range(3)]))
+        calls = []
+        real = dlt_sync.rewrite_file
+        dlt_sync.rewrite_file = lambda *a: calls.append(a) or real(*a)
+        self.addCleanup(setattr, dlt_sync, "rewrite_file", real)
+        with self.assertRaises(dlt_sync.Refusal) as refused:
+            self.stage(docs, BASE, BASE + timedelta(days=1), "struct")
+        self.assertEqual(len(calls), 1)
+        self.assertIn("meta", str(refused.exception))
+        self.assertIn("struct", str(refused.exception))
+        self.assertIn("yield dict rows", refused.exception.fix)
+        self.assertEqual(list((self.work / "struct").glob("*.parquet")), [])
+
+    def test_an_arrow_json_column_is_staged_as_json(self):
+        import pyarrow as pa
+
+        storage = pa.array(['{"a": 1}', '{"a": 2}', None])
+        docs = self.arrow_resource(doc=pa.ExtensionArray.from_storage(pa.json_(), storage))
+        files = self.stage(docs, BASE, BASE + timedelta(days=1), "arrowjson")
+        self.assertEqual((files[0].rows, files[0].columns["doc"]), (3, "json"))
+
+    def test_an_int_cursor_with_no_initial_value_is_unix_seconds_and_a_datetime_window_is_refused_with_that_fix(self):
+        dlt = self.dlt
+
+        @dlt.resource(name="events", write_disposition="merge", primary_key="id")
+        def events(ts=dlt.sources.incremental("ts")):
+            yield [{"id": i, "ts": 1767225600 + i * 3600} for i in range(5)]
+
+        facts = dlt_sync.introspect(events)
+        absent = "the table does not exist yet"
+        window = dlt_sync.resolve_window(None, None, None, "ts", absent, datetime.now(UTC), facts.initial_value)
+        with self.assertRaises(dlt_sync.Refusal) as refused:
+            self.stage(events, window.start, window.end, "datetime")
+        self.assertIn("unix seconds", refused.exception.fix)
+        self.assertNotIn("add_map", refused.exception.fix)
+        window = dlt_sync.resolve_window("1767229200", "1767240000", None, "ts", absent, datetime.now(UTC), facts.initial_value)
+        files = self.stage(events, dlt_sync.coerce_bound(window.start, window.kind), dlt_sync.coerce_bound(window.end, window.kind), "digits")
+        self.assertEqual(sum(f.rows for f in files), 3)  # half-open: the hours at 1767229200, 1767232800 and 1767236400
+
     def test_a_transformer_and_a_dynamic_table_name_are_refused(self):
         dlt = self.dlt
 
@@ -219,6 +280,30 @@ class DltBehaviorTests(unittest.TestCase):
         for resource in (tr, dyn):
             with self.assertRaises(dlt_sync.Refusal, msg=resource.name):
                 dlt_sync.introspect(resource)
+
+
+    def run_main(self, *args):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = dlt_sync.main(list(args))
+        return code, err.getvalue()
+
+    def test_a_bad_bound_is_refused_before_any_server_call_or_extraction(self):
+        for streams in ("orders", "products"):  # a replace-only stream takes no bounds, and is still checked
+            with FakeAdmin([]) as admin:
+                code, err = self.run_main("run", f"{EXAMPLE}:shop", "--streams", streams, "--start", "garbage", "--admin", admin.base)
+                self.assertEqual(code, 1)
+                self.assertEqual(err.count("is not a bound"), 1, err)
+        with FakeAdmin([]) as admin:
+            code, err = self.run_main("run", f"{EXAMPLE}:shop", "--start", "1767225600", "--end", "2026-02-01T00:00:00Z", "--admin", admin.base)
+            self.assertEqual((code, err.count("different forms")), (1, 1), err)
+
+    def test_a_publisher_refusal_before_anything_is_staged_does_not_say_files_were_kept(self):
+        broken = (409, {"code": 409, "message": "boom", "reason": "BOOM"})
+        with tempfile.TemporaryDirectory() as lake, FakeAdmin([(200, {"dataPath": lake}), (200, {}), broken, broken]) as admin:
+            code, err = self.run_main("run", f"{EXAMPLE}:shop", "--admin", admin.base)
+        self.assertEqual((code, err.count("Publisher refused it")), (1, 2), err)
+        self.assertNotIn("staged files kept", err)
 
 
 @unittest.skipUnless(HAVE_DLT and ADMIN, "needs dlt and DLT_SYNC_ADMIN (a Publisher admin API)")
@@ -368,6 +453,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(self.table("shop", "products")["rowCount"], 150)
         err = self.refused("run", str(EXAMPLE) + ":shop", SOURCES__SHOP__PRODUCT_COUNT="0")
         self.assertIn("ROW_DROP_GUARD", err)
+        self.assertNotIn("staged files kept", err)  # the empty extract staged nothing
         self.assertEqual(self.table("shop", "products")["rowCount"], 150)
 
     def test_11_a_widening_is_reported_as_credible_may_refuse(self):
@@ -384,6 +470,11 @@ class EndToEndTests(unittest.TestCase):
         self.ok("run", str(self.tmp / "keyless.py") + ":keyless")
         out = self.ok("run", str(self.tmp / "keyless.py") + ":keyless", EDIT="1")
         self.assertIn("loaded 120 inserted, 0 replaced, 0 unchanged, 120 deleted; rowCount 120", out)
+
+    def test_13_a_local_refusal_after_staging_keeps_the_files_and_says_where(self):
+        err = self.refused("run", str(self.tmp / "keyless.py") + ":keyless", COUNT="10")
+        self.assertIn("ROW_DROP_GUARD: the table would shrink from 120 to 10 rows", err)
+        self.assertIn("staged files kept in", err)
 
 
 if __name__ == "__main__":
