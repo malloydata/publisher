@@ -58,6 +58,7 @@ function adminRoute(
       } catch (error) {
          if (error instanceof CatalogAdminError) {
             logRefusal(req, error)(error.status);
+            if (error.headers) res.set(error.headers);
             res.status(error.status).json({
                code: error.status,
                message: error.message,
@@ -175,6 +176,7 @@ export function registerAdminRoutes(
             req.params.tableName,
             req.body ?? {},
             req.get("If-None-Match") === "*",
+            req.get("Idempotency-Key"),
          );
          res.status(created ? 201 : 200).json(result);
       }),
@@ -218,6 +220,24 @@ export function registerAdminRoutes(
             req.params.loadId,
          ),
       ),
+   );
+   app.post(
+      `${table}/compactions`,
+      adminRoute(catalogs, (c, req) => {
+         if (Object.keys(req.query).length > 0) {
+            throw new CatalogAdminError(
+               400,
+               "INVALID_REQUEST",
+               "The request takes no query parameters.",
+            );
+         }
+         return c.compactTable(
+            req.params.catalogName,
+            req.params.schemaName,
+            req.params.tableName,
+            req.body,
+         );
+      }),
    );
    app.delete(
       table,
