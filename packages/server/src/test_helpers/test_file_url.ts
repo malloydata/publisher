@@ -63,6 +63,6 @@ export function testImportOf(
    absolutePath: string,
    api: path.PlatformPath = path,
 ): string {
-   const url = pathToFileURL(absolutePath, { windows: api === path.win32 });
+   const url = pathToFileURL(absolutePath, { windows: api.sep === "\\" });
    return `import ${JSON.stringify(url.href)}`;
 }
