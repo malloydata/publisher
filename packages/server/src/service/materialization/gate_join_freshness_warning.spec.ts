@@ -266,10 +266,5 @@ source: orders_ext is orders extend { measure: n is count() }
          expect(kept()).toHaveLength(1);
          expect(warnings().map((w) => w.subject)).toEqual(["orders"]);
       });
-
-      it("for a storage= table", async () => {
-         await load(model('#(materialize) storage="lake" inline=["a"]'));
-         expect(warnings()).toEqual([]);
-      });
    });
 });

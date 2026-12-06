@@ -126,10 +126,10 @@ source: notes is duckdb.table('notes') extend {
   primary_key: note_id
 }
 
-#(materialize) storage="lake" inline=["segments"]
+#(materialize) inline=["segments"]
 source: ${flightsDeclaration}
 
-#(materialize) storage="lake" inline=["notes"]
+#(materialize) inline=["notes"]
 source: flights_notes is duckdb.table('flights') extend {
   primary_key: id
   join_many: notes on notes.carrier = carrier
@@ -139,13 +139,13 @@ source: flights_notes is duckdb.table('flights') extend {
     note_n is notes.count()
 }
 
-#(materialize) storage="lake" inline=["segments"]
+#(materialize) inline=["segments"]
 source: flights_unkeyed is duckdb.table('flights') extend {
   join_many: segments on segments.flight_id = id
   measure: flight_count is count()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: carriers is duckdb.table('notes') extend {
   primary_key: note_id
   join_many: flights on flights.carrier = carrier
@@ -543,7 +543,7 @@ source: segments is duckdb.table('segments') include {
 }
 
 #(carries) ["none"]
-#(materialize) storage="lake" inline=["segments"]
+#(materialize) inline=["segments"]
 source: flights is duckdb.table('flights') include {
   #(classification) "none"
   public: id, carrier, distance
@@ -557,7 +557,7 @@ source: flights is duckdb.table('flights') include {
 // The same joined source through an inlined join_one (each flight id names
 // at most one segment), for the other leg of the same check.
 #(carries) ["none"]
-#(materialize) storage="lake" inline=["segments"]
+#(materialize) inline=["segments"]
 source: flights_one is duckdb.table('flights') include {
   #(classification) "none"
   public: id, carrier, distance
@@ -648,7 +648,7 @@ source: segments is seg_base extend {
 }
 
 #(carries) ["none", "sensitive"]
-#(materialize) storage="lake" inline=["segments"]
+#(materialize) inline=["segments"]
 source: flights is duckdb.table('flights') include {
   #(classification) "none"
   public: id, carrier, distance
@@ -661,7 +661,7 @@ source: flights is duckdb.table('flights') include {
 }
 
 #(carries) ["none", "sensitive"]
-#(materialize) storage="lake" inline=["segments"]
+#(materialize) inline=["segments"]
 source: flights_one is duckdb.table('flights') include {
   #(classification) "none"
   public: id, carrier, distance
@@ -807,7 +807,7 @@ given: K :: string
 source: segs is duckdb.table('segs') extend { primary_key: seg_id }
 
 #(access_filter) segs.region = $R
-#(materialize) storage="lake" inline=["segs"]
+#(materialize) inline=["segs"]
 source: by_region is duckdb.table('flights') extend {
   primary_key: id
   join_many: segs on segs.flight_id = id
@@ -819,7 +819,7 @@ source: by_region is duckdb.table('flights') extend {
 }
 
 #(access_filter) carrier = $C
-#(materialize) storage="lake" inline=["segs"]
+#(materialize) inline=["segs"]
 source: by_carrier is duckdb.table('flights') extend {
   primary_key: id
   join_many: segs on segs.flight_id = id
@@ -831,12 +831,12 @@ source: by_carrier is duckdb.table('flights') extend {
 }
 
 // A join_many the pair table does not inline, to a source stored in the same
-// destination, so the served copy keeps that join over the pair rows.
-#(materialize) storage="lake"
+// warehouse, so the served copy keeps that join over the pair rows.
+#(materialize)
 source: notes_stored is duckdb.table('notes') extend { primary_key: note_id }
 
 #(access_filter) ns.color = $K
-#(materialize) storage="lake" inline=["segs"]
+#(materialize) inline=["segs"]
 source: by_note is duckdb.table('flights') extend {
   primary_key: id
   join_many: segs on segs.flight_id = id
@@ -851,7 +851,7 @@ source: by_note is duckdb.table('flights') extend {
 // The same joins, gated on the parent: the join_many is there, the gate does
 // not read it.
 #(access_filter) carrier = $C
-#(materialize) storage="lake" inline=["segs"]
+#(materialize) inline=["segs"]
 source: by_carrier_noted is duckdb.table('flights') extend {
   primary_key: id
   join_many: segs on segs.flight_id = id
@@ -864,8 +864,8 @@ source: by_carrier_noted is duckdb.table('flights') extend {
 }
 `;
 
-// A gated storage= table is read past its gate only when the bind marks it,
-// which this harness does not run: every answer here is live's.
+// A gated table is read with its gate kept; a gate that reads the child, or
+// fans out the pair rows, answers parent measures live.
 describe("R4: a row-level gate on a pair source", () => {
    let restore: () => void;
    let fixture: R4Fixture;
@@ -900,24 +900,24 @@ describe("R4: a row-level gate on a pair source", () => {
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 
-   it("answers child measures under a gate that reads the child live", async () => {
+   it("answers child measures under a gate that reads the child from the table", async () => {
       const run = await fixture.run({
          name: "child gate, child measures",
          malloy:
             "run: by_region -> { group_by: carrier; aggregate: seg_n, seg_w }",
          givens: { R: "east" },
       });
-      expect(run.servedVia).toBeUndefined();
+      expect(run.servedVia).toBe("served_copy");
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 
-   it("answers parent and child measures under a gate on the parent live", async () => {
+   it("answers parent and child measures under a gate on the parent from the table", async () => {
       const run = await fixture.run({
          name: "parent gate",
          malloy: mixed("by_carrier"),
          givens: { C: "AA" },
       });
-      expect(run.servedVia).toBeUndefined();
+      expect(run.servedVia).toBe("served_copy");
       expect(run.served.map((r) => r.carrier)).toEqual(["AA"]);
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
@@ -946,13 +946,13 @@ describe("R4: a row-level gate on a pair source", () => {
       expect(skipped?.detail).toMatch(/fans out the pair table's rows/);
    });
 
-   it("answers a source beside a join_many it does not inline, under a gate on the parent live", async () => {
+   it("answers a source beside a join_many it does not inline, under a gate on the parent, from the table", async () => {
       const run = await fixture.run({
          name: "parent gate beside a join_many",
          malloy: mixed("by_carrier_noted"),
          givens: { C: "AA" },
       });
-      expect(run.servedVia).toBeUndefined();
+      expect(run.servedVia).toBe("served_copy");
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 });
@@ -964,7 +964,7 @@ const unreadable = `source: segments is duckdb.table('segments') extend {
   measure: seg_miles is miles.sum()
 }
 
-#(materialize) storage="lake" inline=["segments"]
+#(materialize) inline=["segments"]
 source: reads_child_measure is duckdb.table('flights') extend {
   primary_key: id
   join_many: segments on segments.flight_id = id
@@ -973,7 +973,7 @@ source: reads_child_measure is duckdb.table('flights') extend {
     via_child is segments.seg_miles
 }
 
-#(materialize) storage="lake" inline=["segments"]
+#(materialize) inline=["segments"]
 source: shared_statement is duckdb.table('flights') extend {
   primary_key: id
   join_many:
@@ -982,7 +982,7 @@ source: shared_statement is duckdb.table('flights') extend {
   measure: seg_n is segments.count()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: plain is duckdb.table('flights') extend {
   primary_key: id
   measure: flight_count is count()
@@ -1031,7 +1031,7 @@ describe("R4: a pair table the served copy cannot read flat", () => {
 
 // A join_many reached through a join_one fans out the pair rows as much as one
 // on the source: a query that filters or groups through it is answered live.
-// Both joins are to sources stored in the same destination, so the served copy
+// Both joins are to sources stored in the same warehouse, so the served copy
 // keeps them over the pair rows.
 const hubSeed = [
    ...gatedSeed.filter((sql) => !/TABLE notes /.test(sql)),
@@ -1044,16 +1044,16 @@ const hubSeed = [
 
 const hubModel = `source: segs is duckdb.table('segs') extend { primary_key: seg_id }
 
-#(materialize) storage="lake"
+#(materialize)
 source: gates_stored is duckdb.table('gates') extend { primary_key: gate_id }
 
-#(materialize) storage="lake"
+#(materialize)
 source: hubs_stored is duckdb.table('hubs') extend {
   primary_key: code
   join_many: gs is gates_stored on gs.code = code
 }
 
-#(materialize) storage="lake" inline=["segs"]
+#(materialize) inline=["segs"]
 source: by_hub is duckdb.table('flights') extend {
   primary_key: id
   join_many: segs on segs.flight_id = id
@@ -1128,7 +1128,7 @@ describe("R4: a one-hop pair table beside a join_one whose source joins many", (
 // so the source answers live, equal to live.
 const keyedModel = `source: segs is duckdb.table('segs') extend { primary_key: seg_id }
 
-#(materialize) storage="lake" inline=["segs"]
+#(materialize) inline=["segs"]
 source: flights is duckdb.table('flights') extend {
   primary_key: id
   join_many: segs on segs.flight_id = id
@@ -1206,7 +1206,7 @@ describe("R4: a one-hop pair table whose key repeats only past an upper-bound wi
          files: {
             "m.malloy": `source: segs is duckdb.table('segs') extend { primary_key: seg_id }
 
-#(materialize) storage="lake" inline=["segs"]
+#(materialize) inline=["segs"]
 source: flights is duckdb.table('flights') extend {
   primary_key: id
   where: ts < now - 30 days

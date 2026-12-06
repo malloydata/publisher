@@ -48,8 +48,7 @@
     "sources": {
       "daily@<hammer>/az/az.malloy": {
         "annotationFields": {
-          "name": "az_daily",
-          "storage": "lake"
+          "name": "az_daily"
         },
         "columns": [
           {

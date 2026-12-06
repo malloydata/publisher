@@ -115,8 +115,7 @@
         ],
         "nameDefaulted": true,
         "persist": {
-          "name": "orders_wide",
-          "storage": "lake"
+          "name": "orders_wide"
         },
         "sourceID": "orders_wide@<pkg>/m.malloy",
         "sourceName": "orders_wide",
@@ -431,8 +430,7 @@
     "sources": {
       "orders_wide@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "orders_wide",
-          "storage": "lake"
+          "name": "orders_wide"
         },
         "columns": [
           {

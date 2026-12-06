@@ -149,7 +149,7 @@ async function measured(
    session: DuckDBConnection,
    sql: string,
 ): Promise<StorageRead> {
-   const ticket = await beginStorageRead();
+   const ticket = beginStorageRead();
    let outcome: ReturnType<typeof ticket.outcome>;
    try {
       const { timing, result } = withStatementTiming(() => {
@@ -194,12 +194,8 @@ describe("a storage read's numbers", () => {
       expect(cold.result).toEqual({
          httpRequests: cold.requests,
          bytesFetched: cold.bytes,
-         cacheBytesMissed: cold.bytes,
          rowGroupsRead: 20,
          filesRead: 1,
-         queueWaitMs: expect.any(Number),
-         coldRead: true,
-         notMeasured: [],
       });
       // The second read finds every range in the file cache: one HEAD to
       // check the file has not changed, and no bytes.
@@ -208,13 +204,11 @@ describe("a storage read's numbers", () => {
       );
       expect(warm.requests).toBe(1);
       expect(warm.bytes).toBe(0);
-      expect(warm.result).toMatchObject({
+      expect(warm.result).toEqual({
          httpRequests: 1,
          bytesFetched: 0,
-         cacheBytesMissed: 0,
          rowGroupsRead: 20,
          filesRead: 1,
-         coldRead: false,
       });
    });
 
@@ -284,7 +278,7 @@ describe("a storage read's numbers", () => {
 
    it("say not_logged for a session whose instance does not log", async () => {
       const plain = ownDuckDB("plain", randomUUID());
-      const ticket = await beginStorageRead();
+      const ticket = beginStorageRead();
       const { timing, result } = withStatementTiming(() => {
          ticket.watch();
          return plain.runSQL("SELECT 1");
@@ -299,7 +293,7 @@ describe("a storage read's numbers", () => {
 
    it("are read after the statement answers, before the next statement on its session", async () => {
       const { sessions } = await destination(1);
-      const ticket = await beginStorageRead();
+      const ticket = beginStorageRead();
       // The read's statement takes the session first; the next one queues on
       // it at once. The log is read after the statement has answered but
       // before the next statement is granted the session: a read after the
@@ -353,7 +347,7 @@ describe("a storage read's numbers", () => {
       // The long read is granted its session first and is mid-statement when
       // the short one ends. The short one must not empty the log under it,
       // whatever name either reached the destination by.
-      const long = await beginStorageRead();
+      const long = beginStorageRead();
       const { timing, result } = withStatementTiming(() => {
          long.watch();
          return sessions[1].runSQL(`SELECT count(DISTINCT s) FROM '${file}'`);
@@ -383,7 +377,7 @@ describe("a storage read's numbers", () => {
       // cut reports log_emptied rather than a short count.
       setStorageReadLogMaxRowsForTesting(10);
       try {
-         const long = await beginStorageRead();
+         const long = beginStorageRead();
          const { timing, result } = withStatementTiming(() => {
             long.watch();
             return sessions[1].runSQL(
@@ -419,7 +413,7 @@ describe("a storage read's numbers", () => {
       // A long read keeps the instance busy, so only the cap would empty the
       // log. A read whose log read fails cannot know the log's size, so it
       // empties it anyway: a failure that repeats must not let it grow.
-      const long = await beginStorageRead();
+      const long = beginStorageRead();
       const { timing, result } = withStatementTiming(() => {
          long.watch();
          return sessions[1].runSQL(
@@ -437,7 +431,7 @@ describe("a storage read's numbers", () => {
          sql.includes("FROM duckdb_logs WHERE")
             ? Promise.reject(new Error("the log changed shape"))
             : original(sql);
-      const ticket = await beginStorageRead();
+      const ticket = beginStorageRead();
       try {
          const run = withStatementTiming(() => {
             ticket.watch();
@@ -468,7 +462,7 @@ describe("a storage read's numbers", () => {
       const session = ownDuckDB("lake-opening", randomUUID());
       await session.runSQL("INSTALL httpfs");
       await session.runSQL("LOAD httpfs");
-      const ticket = await beginStorageRead();
+      const ticket = beginStorageRead();
       try {
          const { timing, result } = withStatementTiming(async () => {
             ticket.watch();
@@ -488,11 +482,12 @@ describe("a storage read's numbers", () => {
       }
    });
 
-   it("are whole for a read that begins while the log is being emptied", async () => {
+   it("never give a short count for a read granted a session while the log is being emptied", async () => {
       const { sessions } = await destination(2);
       // A lone read empties the log inside its hold, as it ends. Catch that
-      // moment and begin the next read in it: the next read must wait for the
-      // truncation to finish, or the truncation could delete its rows.
+      // moment and begin the next read in it. Nothing waits for the
+      // truncation, so the read either is granted after it (a whole count)
+      // or during it (log_emptied): never a count missing its deleted rows.
       const first = measured(
          sessions[0],
          `SELECT count(*) FROM '${url("a.parquet")}?run=${randomUUID()}'`,
@@ -503,16 +498,76 @@ describe("a storage read's numbers", () => {
          if (settled) throw new Error("never saw the log being emptied");
          await new Promise((resolve) => setImmediate(resolve));
       }
-      const next = await beginStorageRead();
-      expect(isStorageReadLogEmptyingForTesting()).toBe(false);
-      next.end();
-      await first;
       const file = `${url("b.parquet")}?run=${randomUUID()}`;
-      const seen = await serverSaw("b.parquet", () =>
-         measured(sessions[1], `SELECT sum(i) FROM '${file}'`),
+      const next = beginStorageRead();
+      const seen = await serverSaw("b.parquet", async () => {
+         const { timing, result } = withStatementTiming(() => {
+            next.watch();
+            return sessions[1].runSQL(`SELECT sum(i) FROM '${file}'`);
+         });
+         await result;
+         await next.settled();
+         next.end();
+         return next.outcome(timing);
+      });
+      await first;
+      if ("storageRead" in seen.result) {
+         expect(seen.result.storageRead.httpRequests).toBe(seen.requests);
+         expect(seen.result.storageRead.bytesFetched).toBe(seen.bytes);
+         expect(seen.result.storageRead.rowGroupsRead).toBe(20);
+      } else {
+         expect(seen.result).toEqual({ storageReadUnavailable: "log_emptied" });
+      }
+   });
+
+   it("empty the log after a statement that failed", async () => {
+      const { sessions } = await destination(1);
+      const ticket = beginStorageRead();
+      const { result } = withStatementTiming(() => {
+         ticket.watch();
+         // Reads the file, then fails on its first row.
+         return sessions[0].runSQL(
+            `SELECT error('fails after reading') FROM '${url("b.parquet")}?run=${randomUUID()}'`,
+         );
+      });
+      await expect(result).rejects.toThrow("fails after reading");
+      await ticket.settled();
+      ticket.end();
+      const rows = await sessions[0].runSQL(
+         "SELECT count(*) AS n FROM duckdb_logs",
       );
-      expect(seen.result.httpRequests).toBe(seen.requests);
-      expect(seen.result.bytesFetched).toBe(seen.bytes);
-      expect(seen.result.rowGroupsRead).toBe(20);
+      expect(Number((rows.rows[0] as { n: unknown }).n)).toBe(0);
+   });
+
+   it("say clock_stepped, never a count, when the wall clock steps during a hold", async () => {
+      const { sessions } = await destination(1);
+      const realNow = Date.now;
+      const ticket = beginStorageRead();
+      try {
+         const { timing, result } = withStatementTiming(() => {
+            ticket.watch();
+            const running = sessions[0].runSQL(
+               `SELECT count(DISTINCT s) FROM '${url("a.parquet")}?run=${randomUUID()}'`,
+            );
+            // A backward step (an NTP step, a VM resume) while the statement
+            // runs: the file server is in this process, so the timer fires
+            // inside the hold, and the span read back ends before it began.
+            setTimeout(() => {
+               const stepped = realNow() - 60_000;
+               Date.now = () => stepped;
+            }, 0);
+            return running;
+         });
+         await result;
+         await ticket.settled();
+         expect(ticket.outcome(timing)).toEqual({
+            storageReadUnavailable: "clock_stepped",
+         });
+      } finally {
+         Date.now = realNow;
+         ticket.end();
+         // Re-sync the clock to the restored Date.now before the next test.
+         wallClockMs();
+      }
    });
 });

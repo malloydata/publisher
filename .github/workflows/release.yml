@@ -280,6 +280,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      tagged: ${{ steps.publish.outputs.tagged }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -292,7 +294,8 @@ jobs:
         with:
           name: canary-npm
           path: canary-npm
-      - run: node scripts/release/publish-npm.mjs --tag canary --forward-only canary-npm/*.tgz
+      - id: publish
+        run: node scripts/release/publish-npm.mjs --tag canary --forward-only canary-npm/*.tgz
 
   canary-image:
     name: Canary image
@@ -316,9 +319,9 @@ jobs:
       stage_tag: stage-canary
       tags: ${{ needs.canary-plan.outputs.server_version }}
 
-  # The image's `canary` follows npm's: it moves to this version only when npm's
-  # `canary` names it, which only moves forward, so a late or re-run canary
-  # never takes the tag back.
+  # The image's `canary` follows npm's: it moves to this version only when
+  # canary-npm gave it npm's `canary`, which only moves forward, so a late or
+  # re-run canary never takes the tag back.
   canary-image-tag:
     name: Canary image tag
     needs: [canary-plan, canary-npm, canary-image]
@@ -346,11 +349,24 @@ jobs:
       - env:
           VERSION: ${{ needs.canary-plan.outputs.server_version }}
           DIGEST: ${{ needs.canary-image.outputs.digest }}
+          NPM: ${{ needs.canary-npm.result }}
+          TAGGED: ${{ needs.canary-npm.outputs.tagged }}
         run: |
           set -euo pipefail
-          npm_canary="$(npm view @malloy-publisher/server dist-tags.canary)"
-          if [ "$npm_canary" != "$VERSION" ]; then
-            echo "::notice title=Canary image::npm's canary is ${npm_canary}, not ${VERSION}; the image's canary tag stays"
+          # What canary-npm decided, not a read of the registry, which lags a
+          # publish by minutes. When this hour published nothing to npm (an
+          # image built late for a version published before), npm's tag was
+          # set long since, and is read.
+          if [ "$NPM" = success ]; then
+            case " $TAGGED " in
+              *" @malloy-publisher/server@$VERSION "*) ;;
+              *)
+                echo "::notice title=Canary image::npm's canary did not move to ${VERSION}; the image's canary tag stays"
+                exit 0
+                ;;
+            esac
+          elif [ "$(npm view @malloy-publisher/server dist-tags.canary)" != "$VERSION" ]; then
+            echo "::notice title=Canary image::npm's canary is not ${VERSION}; the image's canary tag stays"
             exit 0
           fi
           scripts/release/verify-image.sh "${DOCKER_IMAGE}@${DIGEST}"
@@ -456,8 +472,9 @@ jobs:
       contents: read
       issues: write
       pull-requests: read
-      # The preview names the newest commit that passed the gates.
+      # The preview reads each commit's gate marks and the gate runs.
       statuses: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -469,11 +486,7 @@ jobs:
       - name: Rewrite the Next release issue
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          node scripts/release/next-release.mjs --out preview >/dev/null
-          node scripts/release/preview.mjs update --plan preview/plan.json --notes preview/notes.md \
-            --creator "$EVIDENCE_BOT"
+        run: node scripts/release/preview.mjs update --creator "$EVIDENCE_BOT"
 
   # The release, in three phases (RELEASING.md, "How a release happens"):
   # stage (build, pack, check, sign; nothing released, everything in a draft
@@ -902,8 +915,9 @@ jobs:
       contents: read
       issues: write
       pull-requests: read
-      # The preview names the newest commit that passed the gates.
+      # The preview reads each commit's gate marks and the gate runs.
       statuses: read
+      actions: read
     steps:
       - name: Release App token
         id: app
@@ -968,9 +982,7 @@ jobs:
           set -euo pipefail
           git fetch --tags --force origin >/dev/null
           git checkout -q origin/main
-          node scripts/release/next-release.mjs --out preview >/dev/null
-          node scripts/release/preview.mjs update --plan preview/plan.json --notes preview/notes.md \
-            --creator "$EVIDENCE_BOT"
+          node scripts/release/preview.mjs update --creator "$EVIDENCE_BOT"
 
   mark-release:
     name: Mark the release
@@ -1031,39 +1043,6 @@ jobs:
             mark --context publisher/release --state failure \
               --description "$TAG is tagged but not finished; the next release run finishes it" --url "$RUN_URL"
           fi
-
-  # The release's plan stays on its GitHub Release until the release is marked
-  # finished, since a run that resumes it reads it from there. Once it is,
-  # the plan goes. If this job fails, the plan stays on the page and nothing
-  # else is affected; re-run it.
-  clean-release:
-    name: Remove the release's plan
-    needs: [plan, github-release, mark-release]
-    if: >-
-      !cancelled() && needs.github-release.result == 'success' && needs.mark-release.result == 'success'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    environment: release
-    permissions:
-      contents: read
-    steps:
-      - name: Release App token
-        id: app
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          permission-contents: write
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      - env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          TAG: ${{ needs.plan.outputs.primary }}
-        run: node scripts/release/draft.mjs clean --tag "$TAG"
 
   # Gives up on a release that was tagged but cannot be finished, and of which
   # nothing shipped: its releases are deleted, so the next release moves past

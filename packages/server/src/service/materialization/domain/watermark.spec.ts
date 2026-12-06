@@ -1,0 +1,166 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { describe, expect, it } from "bun:test";
+import {
+   deltaPredicate,
+   markSql,
+   watermarkLookback,
+   watermarkType,
+} from "./watermark";
+import {
+   bytewiseWatermarkSql,
+   extractDeltaSql as deltaSql,
+   nonFiniteWatermarkSql,
+   watermarkLiteralSql as watermarkLiteral,
+} from "../run/warehouse_sql";
+import { subselectFor } from "../subselect";
+import { capabilitiesOf } from "./dialect";
+
+const naiveTimestampExact = (d: string) =>
+   capabilitiesOf(d).naiveWatermarkExact;
+
+const look = (type: string, exact: boolean, lookback?: string) =>
+   watermarkLookback(type, exact, lookback);
+
+describe("watermark types and lookback", () => {
+   it("takes a duration on a temporal watermark", () => {
+      expect(look("timestamptz", false, "2d")).toEqual({
+         lookback: { seconds: 172800 },
+      });
+      expect(look("date", false)).toEqual({ lookback: {} });
+      expect(look("timestamp", false, "100")).toEqual({ problem: "lookback" });
+   });
+
+   it("takes a number in its own units on a numeric watermark", () => {
+      expect(look("number", false, "100")).toEqual({
+         lookback: { number: "100" },
+      });
+      expect(look("number", false, "2d")).toEqual({ problem: "lookback" });
+   });
+
+   it("takes a string only under compare=exact, and no lookback on it", () => {
+      expect(look("string", true)).toEqual({ lookback: {} });
+      expect(look("string", false)).toEqual({ problem: "type" });
+      expect(look("string", true, "2d")).toEqual({ problem: "lookback" });
+      expect(look("boolean", false)).toEqual({ problem: "type" });
+   });
+
+   it("reads a naive timestamp exactly on the pinned dialects only", () => {
+      for (const d of ["postgres", "standardsql", "snowflake", "duckdb"]) {
+         expect(naiveTimestampExact(d)).toBe(true);
+      }
+      expect(naiveTimestampExact("mysql")).toBe(false);
+   });
+});
+
+describe("the mark and the delta", () => {
+   it("subtracts a numeric lookback in the column's units, as text", () => {
+      expect(markSql("t", 7, "id", "number", { number: "100" })).toBe(
+         `SELECT (max("id") FILTER (WHERE isfinite("id"::DOUBLE)) - 100)::VARCHAR AS mark FROM t AT (VERSION => 7)`,
+      );
+      expect(markSql("t", 7, "ts", "timestamptz", { seconds: 60 })).toContain(
+         "INTERVAL (60) SECOND",
+      );
+   });
+
+   it("writes a timestamptz bound as a UTC instant in each dialect", () => {
+      const t = "2026-01-02 03:04:05.000006";
+      expect(watermarkLiteral("timestamptz", t, "postgres")).toBe(
+         `TIMESTAMPTZ '${t}+00:00'`,
+      );
+      expect(watermarkLiteral("timestamptz", t, "snowflake")).toBe(
+         `'${t} +00:00'::TIMESTAMP_TZ`,
+      );
+      expect(() => watermarkLiteral("number", "1; DROP", "postgres")).toThrow();
+      expect(watermarkLiteral("string", "a\\'b", "standardsql")).toBe(
+         "'a\\\\\\'b'",
+      );
+   });
+
+   it("reads a BigQuery DATETIME as a naive timestamp, with its own literal", () => {
+      expect(watermarkType("sql native", "datetime")).toBe("timestamp");
+      expect(watermarkType("sql native", "geography")).toBe("sql native");
+      expect(watermarkType("timestamp", undefined)).toBe("timestamp");
+      const t = "2026-01-02 03:04:05.000006";
+      expect(watermarkLiteral("timestamp", t, "standardsql", "datetime")).toBe(
+         `DATETIME '${t}'`,
+      );
+      // A Malloy timestamp on BigQuery is its TIMESTAMP (Malloy's
+      // standardsql dialect maps TIMESTAMP to `timestamp`, DATETIME to `sql
+      // native`), a UTC instant, written as one.
+      expect(watermarkLiteral("timestamp", t, "standardsql")).toBe(
+         `TIMESTAMP '${t}+00'`,
+      );
+      expect(watermarkLiteral("timestamp", t, "standardsql", "timestamp")).toBe(
+         `TIMESTAMP '${t}+00'`,
+      );
+      expect(() =>
+         watermarkLiteral("timestamp", "x'", "standardsql", "datetime"),
+      ).toThrow();
+   });
+
+   it("keeps every NULL watermark in the delta", () => {
+      expect(deltaSql("SELECT 1", '"wm"', "5")).toBe(
+         'SELECT * FROM (\nSELECT 1\n) AS __d WHERE "wm" IS NULL OR "wm" >= 5',
+      );
+      expect(deltaSql("SELECT 1", '"wm"', undefined)).toBe("SELECT 1");
+      // A trailing comment or terminator cannot swallow the closing paren.
+      expect(deltaSql("SELECT 1 -- note;\n;", '"wm"', "5")).toBe(
+         'SELECT * FROM (\nSELECT 1 -- note\n) AS __d WHERE "wm" IS NULL OR "wm" >= 5',
+      );
+   });
+
+   it("reads the delta through the dialect's subselect: SQL Server's WITH is hoisted, not nested", () => {
+      const staged =
+         "WITH __stage0 AS (SELECT 1 AS wm)\nSELECT wm FROM __stage0";
+      expect(deltaSql(staged, '"wm"', "5", {}, subselectFor("sqlserver"))).toBe(
+         'WITH __stage0 AS (SELECT 1 AS wm),\n__d AS (\nSELECT wm FROM __stage0\n)\nSELECT * FROM __d WHERE "wm" IS NULL OR "wm" >= 5',
+      );
+      expect(
+         deltaSql("SELECT 1", '"wm"', "5", {}, subselectFor("sqlserver")),
+      ).toBe(
+         'SELECT * FROM (\nSELECT 1\n) AS __d WHERE "wm" IS NULL OR "wm" >= 5',
+      );
+      expect(deltaSql(staged, '"wm"', "5", {}, subselectFor("postgres"))).toBe(
+         `SELECT * FROM (\n${staged}\n) AS __d WHERE "wm" IS NULL OR "wm" >= 5`,
+      );
+   });
+
+   it("marks over finite values only, and keeps every non-finite watermark in the delta", () => {
+      expect(markSql("t", 7, "ts", "timestamp", {})).toContain(
+         'max("ts") FILTER (WHERE isfinite("ts"))',
+      );
+      expect(nonFiniteWatermarkSql("number", '"wm"', "postgres")).toBe(
+         `"wm"::text IN ('NaN', 'Infinity', '-Infinity')`,
+      );
+      expect(nonFiniteWatermarkSql("timestamp", '"ts"', "postgres")).toBe(
+         'NOT isfinite("ts")',
+      );
+      expect(nonFiniteWatermarkSql("number", '"wm"', "duckdb")).toBe(
+         'NOT isfinite("wm"::DOUBLE)',
+      );
+      expect(nonFiniteWatermarkSql("timestamp", "`ts`", "standardsql")).toBe(
+         undefined,
+      );
+      expect(nonFiniteWatermarkSql("string", '"s"', "postgres")).toBe(
+         undefined,
+      );
+      expect(
+         deltaPredicate('"wm"', "5", { nonFinite: 'NOT isfinite("wm")' }),
+      ).toBe('"wm" IS NULL OR NOT isfinite("wm") OR "wm" >= 5');
+   });
+
+   it("compares a string watermark bytewise at the origin", () => {
+      expect(bytewiseWatermarkSql('"c"', "postgres")).toBe('"c" COLLATE "C"');
+      expect(bytewiseWatermarkSql('"C"', "snowflake")).toBe(`COLLATE("C", '')`);
+      expect(bytewiseWatermarkSql("`c`", "standardsql")).toBe(
+         "COLLATE(`c`, '')",
+      );
+      expect(bytewiseWatermarkSql('"c"', "duckdb")).toBe('"c"');
+      expect(bytewiseWatermarkSql("`c`", "mysql")).toBeUndefined();
+      expect(
+         deltaPredicate('"c"', "'a'", { compared: '"c" COLLATE "C"' }),
+      ).toBe(`"c" IS NULL OR "c" COLLATE "C" >= 'a'`);
+   });
+});

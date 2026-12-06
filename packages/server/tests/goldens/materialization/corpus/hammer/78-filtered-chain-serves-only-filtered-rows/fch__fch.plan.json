@@ -60,8 +60,7 @@
     "sources": {
       "deals@<hammer>/fch/fch.malloy": {
         "annotationFields": {
-          "name": "fch_deals_tbl",
-          "storage": "lake"
+          "name": "fch_deals_tbl"
         },
         "columns": [
           {
@@ -96,8 +95,7 @@
       },
       "pipeline_now@<hammer>/fch/fch.malloy": {
         "annotationFields": {
-          "name": "fch_open_tbl",
-          "storage": "lake"
+          "name": "fch_open_tbl"
         },
         "columns": [
           {

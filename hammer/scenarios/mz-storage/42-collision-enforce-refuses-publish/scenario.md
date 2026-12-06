@@ -15,7 +15,7 @@ author-in-the-loop publish path (POST /packages): two sources would overwrite
 each other's table, and one source's readers would get the other's rows. There
 is no opt-out.
 
-`alpha` and `beta` both declare `name="coe_dup" storage=lake` — the collision.
+`alpha` and `beta` both declare `name="coe_dup"` — the collision.
 
 
 ## Publisher
@@ -35,13 +35,13 @@ is no opt-out.
 
 source: orders is orders_pg.table('public.coe_orders')
 
-#@ persist name="coe_dup" storage=lake
+#@ persist name="coe_dup"
 source: alpha is orders -> {
   group_by: order_date
   aggregate: n is count()
 }
 
-#@ persist name="coe_dup" storage=lake
+#@ persist name="coe_dup"
 source: beta is orders -> {
   group_by: region
   aggregate: total is amount.sum()

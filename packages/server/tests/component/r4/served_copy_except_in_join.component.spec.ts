@@ -21,19 +21,17 @@ import { rowDifference } from "./harness";
 
 const SQL = `duckdb.sql("SELECT CAST(id AS BIGINT) AS id, region, CAST(amount AS DOUBLE) AS amount, CAST(customer_id AS BIGINT) AS customer_id FROM read_csv('data/orders.csv', header=true, all_varchar=true)")`;
 
-function model(storage: string): string {
-   return `##! experimental { persistence access_modifiers }
+const MODEL = `##! experimental { persistence access_modifiers }
 import "raw.malloy"
-#@ persist name="ej_conn"${storage}
+#@ persist name="ej_conn"
 source: ej_conn is ${SQL} extend {
   join_one: c is customers_raw extend { except: name } on c.id = customer_id
 }
-#@ persist name="ej_query"${storage}
+#@ persist name="ej_query"
 source: ej_query is orders_raw -> { group_by: id, customer_id, amount } extend {
   join_one: c is customers_raw extend { except: name } on c.id = customer_id
 }
 `;
-}
 
 const HIDDEN = [
    "run: ej_conn -> { group_by: c.name; aggregate: n is count() }",
@@ -49,55 +47,50 @@ describe("an except: inside a join's own extend on a v1 re-root", () => {
       await freshLoadPool();
    });
 
-   for (const [label, storage] of [
-      ["database", ""],
-      ["storage=", ` storage="lake"`],
-   ] as const) {
-      it(`keeps the joined field hidden (${label})`, async () => {
-         const restore = installSettings({
-            env: {},
-         }).restore;
-         await freshLoadPool();
-         const loader = await loadFixture({
-            ...DATA_FILES,
-            "raw.malloy": RAW_MODEL,
-            "m.malloy": model(storage),
-         });
-         try {
-            for (const q of HIDDEN) {
-               const live = await loader.run("m.malloy", q);
-               expect("error" in live && live.error).toContain(
-                  "'name' is not defined",
-               );
-            }
-            const fixture = await loader.bind();
-            try {
-               let fromTable = 0;
-               for (const q of VISIBLE) {
-                  const live = await loader.run("m.malloy", q);
-                  const served = await fixture.run("m.malloy", q);
-                  if ("error" in live) throw new Error(live.error);
-                  if ("error" in served) throw new Error(served.error);
-                  expect(
-                     rowDifference(live.answer.rows, served.answer.rows),
-                  ).toBeUndefined();
-                  if (served.answer.via === "served_copy") fromTable++;
-               }
-               for (const q of HIDDEN) {
-                  const served = await fixture.run("m.malloy", q);
-                  expect({ q, served }).toEqual({
-                     q,
-                     served: { error: expect.stringContaining("'name'") },
-                  });
-               }
-               // The database re-roots still answer from their tables.
-               if (storage === "") expect(fromTable).toBe(VISIBLE.length);
-            } finally {
-               await fixture.dispose();
-            }
-         } finally {
-            restore();
+   it("keeps the joined field hidden", async () => {
+      const restore = installSettings({
+         env: {},
+      }).restore;
+      await freshLoadPool();
+      const loader = await loadFixture({
+         ...DATA_FILES,
+         "raw.malloy": RAW_MODEL,
+         "m.malloy": MODEL,
+      });
+      try {
+         for (const q of HIDDEN) {
+            const live = await loader.run("m.malloy", q);
+            expect("error" in live && live.error).toContain(
+               "'name' is not defined",
+            );
          }
-      }, 180_000);
-   }
+         const fixture = await loader.bind();
+         try {
+            let fromTable = 0;
+            for (const q of VISIBLE) {
+               const live = await loader.run("m.malloy", q);
+               const served = await fixture.run("m.malloy", q);
+               if ("error" in live) throw new Error(live.error);
+               if ("error" in served) throw new Error(served.error);
+               expect(
+                  rowDifference(live.answer.rows, served.answer.rows),
+               ).toBeUndefined();
+               if (served.answer.via === "served_copy") fromTable++;
+            }
+            for (const q of HIDDEN) {
+               const served = await fixture.run("m.malloy", q);
+               expect({ q, served }).toEqual({
+                  q,
+                  served: { error: expect.stringContaining("'name'") },
+               });
+            }
+            // The re-roots still answer from their tables.
+            expect(fromTable).toBe(VISIBLE.length);
+         } finally {
+            await fixture.dispose();
+         }
+      } finally {
+         restore();
+      }
+   }, 180_000);
 });

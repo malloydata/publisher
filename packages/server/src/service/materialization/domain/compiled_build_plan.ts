@@ -61,8 +61,7 @@ export interface CompiledBuildPlan<Finding = unknown> {
     * Each connection's configured type, by name (`postgres`, `duckdb`,
     * `ducklake`, ...), resolved through the package, so the package's DuckDB
     * sandbox reads `duckdb`. Data, like the digests, so the plan derives the
-    * same in the package-load worker. The `storage=` gate reads it
-    * (materialization_eligibility.ts). Absent: none recorded.
+    * same in the package-load worker. Absent: none recorded.
     *
     * A `publisher` proxy the plan plans as the host
     * (`planProxiesAsHost`, simulated materialization of an unversioned
@@ -143,14 +142,6 @@ export interface CompiledBuildPlan<Finding = unknown> {
     */
    accessReads?: readonly string[];
    /**
-    * What the plan judged each upstream's compared strings by while its
-    * table was not bound, by {@link stringCapabilityKey}: the
-    * `capabilityFingerprint` (`string_reads.ts`) of the source capability it
-    * read. When a later read differs, the plan is derived again. Absent:
-    * none judged.
-    */
-   stringCapabilityReads?: Readonly<Record<string, string>>;
-   /**
     * The container each source refused `container_not_found` was placed in,
     * by sourceID: what a later check reads again to tell whether it exists
     * now (`Package.replanIfContainersAppeared`). Absent: none refused so.
@@ -173,23 +164,6 @@ export interface ServedThroughFreshness {
    owner: string;
    /** Its own effective freshness, source and model-file layers only. */
    freshness: DeclaredFreshness | null;
-}
-
-/** The key {@link CompiledBuildPlan.stringCapabilityReads} holds an upstream in a destination by. */
-export function stringCapabilityKey(
-   sourceID: string,
-   destination: string,
-): string {
-   return JSON.stringify([sourceID, destination]);
-}
-
-/** The upstream and destination a {@link stringCapabilityKey} names. */
-export function stringCapabilityKeyParts(key: string): {
-   sourceID: string;
-   destination: string;
-} {
-   const [sourceID, destination] = JSON.parse(key) as [string, string];
-   return { sourceID, destination };
 }
 
 /**

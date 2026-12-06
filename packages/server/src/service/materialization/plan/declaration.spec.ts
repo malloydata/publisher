@@ -6,8 +6,10 @@ import { describe, expect, it } from "bun:test";
 import {
    notesDeclarePersist,
    persistAnnotationFields,
+   emptyStorageOf,
    placementOf,
    readNotes,
+   storageOf,
 } from "./declaration";
 
 function notes(line: string) {
@@ -35,19 +37,36 @@ const fields = (line: string) =>
       >[0]),
    );
 
+describe("storageOf: the destination a storage= names", () => {
+   const tagOf = (line: string) => readNotes(notes(line), "@").tag;
+
+   it("names it trimmed, the nested form winning", () => {
+      expect(storageOf(tagOf('#@ persist storage=" lake "'))).toBe("lake");
+      expect(
+         storageOf(
+            tagOf('#@ persist { storage=" in " } storage="out"'),
+            "persist",
+         ),
+      ).toBe("in");
+   });
+
+   it("names nothing for an empty or blank one, which is the empty storage=", () => {
+      expect(storageOf(tagOf('#@ persist storage="   "'))).toBeUndefined();
+      expect(emptyStorageOf(tagOf('#@ persist storage="   "'))).toBe(true);
+      expect(emptyStorageOf(tagOf('#@ persist storage=" lake "'))).toBe(false);
+   });
+});
+
 describe("placementOf: the one placement rule", () => {
-   it("places a table beside or inside the key, the nested form winning", () => {
-      expect(placed('#@ persist storage="lake"')).toEqual({
-         placement: { tier: "storage", destination: "lake" },
-      });
-      expect(placed('#@ persist { storage="lake" name="t" }')).toEqual({
-         placement: { tier: "storage", destination: "lake", name: "t" },
-      });
-      expect(placed('#@ persist { storage="in" } storage="out"')).toEqual({
-         placement: { tier: "storage", destination: "in" },
-      });
+   it("places a table in the database tier, named beside or inside the key, the nested form winning", () => {
       expect(placed('#@ persist name="t"')).toEqual({
          placement: { tier: "database", name: "t" },
+      });
+      expect(placed('#@ persist { name="in" } name="out"')).toEqual({
+         placement: { tier: "database", name: "in" },
+      });
+      expect(placed("#@ persist")).toEqual({
+         placement: { tier: "database" },
       });
    });
 
@@ -79,16 +98,16 @@ describe("placementOf: the one placement rule", () => {
       });
    }
 
-   it("passes any other text through as a name, trimmed, for the resolver to look up", () => {
-      expect(placed('#@ persist storage="  lake  "')).toEqual({
-         placement: { tier: "storage", destination: "lake" },
-      });
-      expect(placed('#@ persist storage="no.such"')).toEqual({
-         placement: { tier: "storage", destination: "no.such" },
-      });
-      expect(placed("#@ persist storage=5")).toEqual({
-         placement: { tier: "storage", destination: "5" },
-      });
+   it("refuses a storage= the load did not rewrite, never placing it, and keeps it out of the fields", () => {
+      for (const line of [
+         '#@ persist storage="lake"',
+         '#@ persist storage="  lake  "',
+         "#@ persist storage=5",
+         '#@ persist { storage="lake" name="t" }',
+      ]) {
+         expect(placed(line)).toEqual({ refused: "empty_storage" });
+         expect(fields(line).storage).toBeUndefined();
+      }
    });
 });
 

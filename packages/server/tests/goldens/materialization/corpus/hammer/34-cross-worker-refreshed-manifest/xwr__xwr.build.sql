@@ -46,21 +46,21 @@ FROM built.daily as base
 
 source: orders is orders_pg.table('public.xwr_orders')
 
-                                        
+                           
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-                                          
+                             
 source: monthly is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="xwr_daily" storage=lake
+#@ persist name="xwr_daily"
 source: daily__persist is daily
 
-#@ persist name="xwr_monthly" storage=lake
+#@ persist name="xwr_monthly"
 source: monthly__persist is monthly
 
 -- ==== <hammer>/xwr/xwr.malloy (text 2 of 2)
@@ -69,16 +69,16 @@ source: monthly__persist is monthly
 
 source: orders is orders_pg.table('public.xwr_orders')
 
-#@ persist name="xwr_daily" storage=lake
+#@ persist name="xwr_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-                                          
+                             
 source: monthly is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="xwr_monthly" storage=lake
+#@ persist name="xwr_monthly"
 source: monthly__persist is monthly

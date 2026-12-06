@@ -344,10 +344,10 @@ export class MaterializationController {
          ...(typeof ref.connectionName === "string"
             ? { connectionName: ref.connectionName }
             : {}),
-         // Where a stored upstream's table lives. Without it a reference to
-         // a stored table reads as a warehouse table, and a chained
-         // `storage=` build over it refuses it. The service
-         // checks it names a configured destination.
+         // Retired, and off the wire type: carried so the service refuses
+         // an older host's reference into a storage destination by name
+         // (a stored table lives only in its source's own connection),
+         // never read as a warehouse table.
          ...(referenceDestination(ref.storageDestinationName) !== undefined
             ? {
                  storageDestinationName: referenceDestination(
@@ -359,11 +359,6 @@ export class MaterializationController {
          ...(ref.nativeSchema !== undefined &&
          validReferenceSchema(ref.nativeSchema).length > 0
             ? { nativeSchema: validReferenceSchema(ref.nativeSchema) }
-            : {}),
-         // A stored upstream's columns, as its build reported them.
-         ...(ref.schema !== undefined &&
-         validReferenceSchema(ref.schema, "schema").length > 0
-            ? { schema: validReferenceSchema(ref.schema, "schema") }
             : {}),
          ...(ref.dataAsOf !== undefined
             ? { dataAsOf: referenceInstant(ref.dataAsOf, "dataAsOf") }
@@ -472,6 +467,18 @@ export class MaterializationController {
             "Build instruction 'reseed' must be a boolean",
          );
       }
+      // Present means a destination: an empty or non-string one is refused,
+      // never dropped, or a host's extract instruction would read as having
+      // none and a stored table's would pass the create's check unseen.
+      if (
+         instruction.destination !== undefined &&
+         (typeof instruction.destination !== "string" ||
+            instruction.destination === "")
+      ) {
+         throw new BuildInstructionsInvalidError(
+            "Build instruction 'destination' must be a non-empty string when present",
+         );
+      }
       return {
          sourceEntityId: instruction.sourceEntityId as string,
          sourceID:
@@ -483,17 +490,51 @@ export class MaterializationController {
          ...(instruction.realization !== undefined
             ? { realization: instruction.realization }
             : {}),
-         // The `storage=` destination. Must be carried through, or an
-         // orchestrated build silently falls back to a database build.
-         ...(typeof instruction.destination === "string"
-            ? { destination: instruction.destination }
+         // An extract's destination (`ExtractInstruction`). Carried so the
+         // run's create holds it to the extract's plan, and refuses it on
+         // any other instruction.
+         ...(instruction.destination !== undefined
+            ? { destination: instruction.destination as string }
             : {}),
          // Per-source full rebuild, OR-ed with the request-level `reseed`;
          // without it a host cannot rebuild one source without all of them.
          ...(typeof instruction.reseed === "boolean"
             ? { reseed: instruction.reseed }
             : {}),
+         // An extract's generation, mode and starting entries
+         // (`ExtractInstruction`), checked against the extract's plan by
+         // the run's create (domain/extract_generation.ts).
+         ...(instruction.extract !== undefined
+            ? { extract: this.extractInstructionShape(instruction.extract) }
+            : {}),
       };
+   }
+
+   /** An `ExtractInstruction`'s shape: an object, its entries objects; the rest is the create's check. */
+   private extractInstructionShape(
+      raw: unknown,
+   ): NonNullable<BuildInstruction["extract"]> {
+      const isObject = (v: unknown): v is Record<string, unknown> =>
+         typeof v === "object" && v !== null && !Array.isArray(v);
+      if (!isObject(raw)) {
+         throw new BuildInstructionsInvalidError(
+            "Build instruction 'extract' must be an object, as extract: {generation: <n>}",
+         );
+      }
+      if (raw.base !== undefined && !isObject(raw.base)) {
+         throw new BuildInstructionsInvalidError(
+            "Build instruction 'extract.base' must be an object, as base: {generation: <n>, entry: {…}}",
+         );
+      }
+      if (
+         raw.upstreams !== undefined &&
+         (!Array.isArray(raw.upstreams) || !raw.upstreams.every(isObject))
+      ) {
+         throw new BuildInstructionsInvalidError(
+            "Build instruction 'extract.upstreams' must be a list of manifest entries",
+         );
+      }
+      return raw as unknown as NonNullable<BuildInstruction["extract"]>;
    }
 
    /**
@@ -634,6 +675,27 @@ export class MaterializationController {
       );
    }
 
+   /**
+    * `drop-storage-materialized-table`: drop one table a run of the package
+    * built in a storage destination, when Publisher can prove it is the
+    * package's and unused (MaterializationService.dropStorageMaterializedTable).
+    */
+   async dropStorageMaterializedTable(
+      environmentName: string,
+      packageName: string,
+      destinationName: string,
+      tableName: string,
+      options: { materializationId?: string; versionId?: VersionRef } = {},
+   ): Promise<void> {
+      await this.materializationService.dropStorageMaterializedTable(
+         environmentName,
+         packageName,
+         destinationName,
+         tableName,
+         options,
+      );
+   }
+
    async deleteMaterialization(
       environmentName: string,
       packageName: string,
@@ -667,10 +729,7 @@ function assertUsableTableName(name: string, what: string): void {
  * each a name and a type, both non-empty strings. Anything else is refused
  * (400), so a malformed list never reads as "no types recorded".
  */
-function validReferenceSchema(
-   raw: unknown,
-   field: "nativeSchema" | "schema" = "nativeSchema",
-): { name: string; type: string }[] {
+function validReferenceSchema(raw: unknown): { name: string; type: string }[] {
    if (
       !Array.isArray(raw) ||
       !raw.every(
@@ -684,7 +743,7 @@ function validReferenceSchema(
       )
    ) {
       throw new BuildInstructionsInvalidError(
-         `Manifest reference '${field}' must be an array of { name, type } objects with non-empty string fields`,
+         "Manifest reference 'nativeSchema' must be an array of { name, type } objects with non-empty string fields",
       );
    }
    return raw.map((c: { name: string; type: string }) => ({

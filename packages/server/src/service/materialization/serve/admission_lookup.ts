@@ -39,11 +39,6 @@ import {
    type Collation,
    postgresColumnCollation,
 } from "../domain/collation";
-import type {
-   ComparisonCompare,
-   ComparisonDecline,
-   ComparisonWhy,
-} from "../domain/admission";
 import { type ColumnContract, parseContract } from "../domain/column_contract";
 import { buildIdOf, persistentStructs } from "../text/persist_build_ids";
 import { collationReaderOf } from "./collation";
@@ -147,70 +142,6 @@ function callerNamesCollate(entry: Entry): boolean {
    return irSql(added).some((s) => COLLATE.test(s));
 }
 
-/**
- * A refusal, and the comparison it declined on: the field path of the
- * queried source to blame (when one is), how it compares, and why
- * ({@link ComparisonDecline}).
- */
-export interface SourceRefusal {
-   readonly refusal: string;
-   readonly comparison?: ComparisonDecline;
-}
-
-/** A refusal over `path` (or the whole query), compared `compare`, for `why`. */
-function refused(
-   refusal: string,
-   why: ComparisonWhy,
-   compare: ComparisonCompare,
-   path?: readonly string[],
-): SourceRefusal {
-   return {
-      refusal,
-      comparison: {
-         ...(path !== undefined && path.length > 0
-            ? { field: path.join(".") }
-            : {}),
-         compare,
-         why,
-      },
-   };
-}
-
-/**
- * `path` when the caller can see it through the entry point, which a
- * decline may then name: each segment a field of the compiled entry source
- * (or of the join or record before it) that carries no access modifier
- * (`private`, `internal`). A field only the source's own row scope reads,
- * kept private or curated out of the entry point, is not named: the decline
- * still says how it compares and why.
- */
-function visiblePath(
-   entry: Entry,
-   path: readonly string[],
-): readonly string[] | undefined {
-   let fields = (entry.struct as { fields?: unknown }).fields;
-   for (const segment of path) {
-      if (!Array.isArray(fields)) return undefined;
-      const field = (fields as Record<string, unknown>[]).find(
-         (f) => (f?.as ?? f?.name) === segment,
-      );
-      if (field === undefined || field.accessModifier !== undefined) {
-         return undefined;
-      }
-      fields = field.fields;
-   }
-   return path;
-}
-
-/** How a field judged `collation` compares, as a decline names it. */
-function compareOf(collation: Collation): ComparisonCompare {
-   return collation === "deterministic"
-      ? "equality"
-      : collation === "unknown"
-        ? "unread"
-        : "none";
-}
-
 /** A recorded field, or unknown. */
 function fieldOf(
    entry: Entry,
@@ -239,13 +170,14 @@ function connectionOf(entry: Entry): ConnectionCapability | undefined {
  * (`per_dataset`), else by the project-wide reads first.
  */
 function bigqueryLookup(entry: Entry):
-   | { known: false; authored?: true }
+   | { known: false; authored: true }
+   | { known: false; authored?: undefined; why: string }
    | {
         known: true;
         collated: ReadonlyMap<string, ReadonlySet<string>>;
         catalog: RecordedBigQuery;
      } {
-   const unknown = { known: false } as const;
+   const unknown = (why: string) => ({ known: false, why }) as const;
    const tables = queryTableReads(
       entry.prepared.compositeResolvedSourceDef ?? entry.struct,
       entry.prepared.pipeline,
@@ -253,8 +185,10 @@ function bigqueryLookup(entry: Entry):
    // Author SQL (or a raw SQL expression): judged field by field.
    if (tables === undefined) return { known: false, authored: true };
    const catalog = connectionOf(entry)?.catalog;
-   if (!catalog || catalog.projects.length === 0) return unknown;
-   if (namesCollate(entry)) return unknown;
+   if (!catalog || catalog.projects.length === 0) {
+      return unknown("no catalog recorded for the connection");
+   }
+   if (namesCollate(entry)) return unknown("a COLLATE in the query's SQL");
    const clean = (projects: Iterable<string>) => {
       for (const p of projects) {
          const d = catalog.collated.get(p);
@@ -263,7 +197,7 @@ function bigqueryLookup(entry: Entry):
       return true;
    };
    const types = catalog.types;
-   if (types === undefined) return unknown;
+   if (types === undefined) return unknown("the table types unread");
    const collated = new Map<string, Set<string>>();
    const addCollated = (table: ReadonlyMap<string, string>) => {
       for (const [path, c] of table) {
@@ -280,16 +214,18 @@ function bigqueryLookup(entry: Entry):
          entry.connectionName !== undefined &&
          t.connectionName !== entry.connectionName
       ) {
-         return unknown;
+         return unknown("a table on another connection");
       }
       const p = placeTable(t.table, catalog.projects);
-      if (p === undefined) return unknown;
+      if (p === undefined) return unknown("a table the catalog cannot place");
       if (types === "per_dataset") {
          // The table's own dataset read: its type and collated columns.
          const table = catalog.datasets.get(p.dataset)?.get(p.name);
-         if (table === undefined) return unknown;
+         if (table === undefined) {
+            return unknown("a table its dataset's read does not list");
+         }
          if (!TABLE_TYPES.has(table.type)) {
-            if (!clean(p.projects)) return unknown;
+            if (!clean(p.projects)) return unknown(VIEW_UNPROVED);
             continue;
          }
          addCollated(table.collated);
@@ -301,116 +237,33 @@ function bigqueryLookup(entry: Entry):
                types.get(`${project}.${p.datasetName}.${p.name}`),
             )
             .find((x) => x !== undefined);
-         if (type === undefined) return unknown;
+         if (type === undefined) {
+            return unknown("a table the project read does not list");
+         }
          if (!TABLE_TYPES.has(type)) {
-            if (!clean(p.projects)) return unknown;
+            if (!clean(p.projects)) return unknown(VIEW_UNPROVED);
             continue;
          }
          let inCollated = false;
          for (const project of p.projects) {
             const d = catalog.collated.get(project);
-            if (d === undefined) return unknown;
+            if (d === undefined) return unknown("a project unread");
             if (d.has(p.datasetName)) inCollated = true;
          }
          if (!inCollated) continue;
       }
       const table = catalog.datasets.get(p.dataset)?.get(p.name);
-      if (table === undefined || !TABLE_TYPES.has(table.type)) return unknown;
+      if (table === undefined || !TABLE_TYPES.has(table.type)) {
+         return unknown("a table in a collated dataset its read does not list");
+      }
       addCollated(table.collated);
    }
    return { known: true, collated, catalog };
 }
 
-/**
- * The source side, looked up (`stringGateCollationRefusal`'s rules): why
- * the source does not compare what `reads` compare byte for byte, with the
- * comparison it declined on, or undefined.
- */
-export async function lookupSourceDecline(args: {
-   authorRunnable: QueryMaterializer;
-   reads: GateReads | undefined;
-   /** The bind the query was pinned to (a {@link Snapshot}). */
-   bind?: object;
-}): Promise<SourceRefusal | undefined> {
-   const { reads } = args;
-   const unread = (why: string) => refused(why, "strings_unread", "unread");
-   if (comparesNoString(reads)) return undefined;
-   if (reads === undefined || reads.unresolved) {
-      return unread("gate reads unread");
-   }
-   const need = needOf(reads);
-   const entry = await entryOf(args.authorRunnable);
-   if (typeof entry === "string") return unread(entry);
-   const reader = collationReaderOf(entry.dialect);
-   if (reader === undefined) {
-      return unread("a dialect whose collation is not read");
-   }
-   if (entry.capabilities === undefined) {
-      return unread("no string capability recorded for this model");
-   }
-   if (reader.scope === "dataset") {
-      if (callerNamesCollate(entry)) {
-         return refused(
-            "a COLLATE in the query's own SQL",
-            "caller_collate",
-            "none",
-         );
-      }
-      const source = bigqueryLookup(entry);
-      if (source.known && source.collated.size === 0) return undefined;
-      if (source.known || source.authored !== true) {
-         // Query-wide: a table it reads holds a collated string, or the
-         // catalog did not prove what it reads.
-         return refused(
-            "a query that reads a string under a collation",
-            source.known ? "collation_mismatch" : "strings_unread",
-            source.known ? "none" : "unread",
-         );
-      }
-      return bigqueryFieldRefusal(
-         entry,
-         reads,
-         need,
-         args.bind as Snapshot | undefined,
-      );
-   }
-   if (reader.scope === "instance") {
-      const conn = connectionOf(entry);
-      const collate = namesCollate(entry);
-      if (
-         conn?.noDefaultCollation === true &&
-         conn.noCollateDefinitions === true &&
-         !collate
-      ) {
-         return undefined;
-      }
-      return refused(
-         "an instance that compares strings under a collation",
-         collate
-            ? callerNamesCollate(entry)
-               ? "caller_collate"
-               : "collation_mismatch"
-            : conn?.noDefaultCollation === undefined ||
-                conn.noCollateDefinitions === undefined
-              ? "strings_unread"
-              : "collation_mismatch",
-         "none",
-      );
-   }
-   if (entry.entryName === undefined) return unread("no named entry point");
-   if (!reads.entryPathsComplete) return unread("a scope from elsewhere");
-   if (!reads.comparesNoString && reads.comparesOnlyColumns !== true) {
-      const fallback = connectionOf(entry)?.defaultCollation ?? "unknown";
-      if (!need.includes(fallback)) {
-         return refused(
-            `a comparison under a ${fallback} default collation`,
-            fallback === "unknown" ? "strings_unread" : "collation_mismatch",
-            compareOf(fallback),
-         );
-      }
-   }
-   return fieldRefusal(entry, reads, need);
-}
+/** Why a view is not proved: its project holds a collated column, or was not read. */
+const VIEW_UNPROVED =
+   "a view in a project that holds a collated column, or was not read";
 
 /**
  * Each string path `reads` compare, judged by its recorded field: one not
@@ -421,40 +274,23 @@ function fieldRefusal(
    entry: Entry,
    reads: GateReads,
    need: readonly Collation[],
-): SourceRefusal | undefined {
+): string | undefined {
    const paths = stringPaths(
       entry.struct,
       reads.entryPaths,
       reads.byteExactEntryPaths,
    );
-   if (paths === undefined) {
-      return refused("an unreadable gate path", "strings_unread", "unread");
-   }
+   if (paths === undefined) return "an unreadable gate path";
    for (const path of paths) {
-      const field = fieldOf(entry, path);
-      const collation = field?.collation ?? "unknown";
+      const collation = fieldOf(entry, path)?.collation ?? "unknown";
       if (!need.includes(collation)) {
-         // A collation the read named (BigQuery's `und:ci`) is a mismatch,
-         // not an unread: the read answered.
-         const read = collation !== "unknown" || field?.identity !== undefined;
-         return refused(
-            `\`${path.join(".")}\` compares under a ${collation} collation`,
-            read ? "collation_mismatch" : "strings_unread",
-            read && collation === "unknown" ? "none" : compareOf(collation),
-            visiblePath(entry, path),
-         );
+         return `\`${path.join(".")}\` compares under a ${collation} collation`;
       }
    }
    for (const group of reads.sameCollation ?? []) {
       const ids = group.map((p) => fieldOf(entry, p)?.identity);
       if (ids.includes(undefined) || new Set(ids).size > 1) {
-         const unreadAt = group.find((p) => !fieldOf(entry, p)?.identity);
-         return refused(
-            `one value combines columns under different collations (${group.map((p) => p.join(".")).join(", ")})`,
-            unreadAt ? "strings_unread" : "collation_mismatch",
-            unreadAt ? "unread" : "none",
-            visiblePath(entry, unreadAt ?? group[0]),
-         );
+         return `one value combines columns under different collations (${group.map((p) => p.join(".")).join(", ")})`;
       }
    }
    return undefined;
@@ -475,13 +311,12 @@ function bigqueryFieldRefusal(
    reads: GateReads,
    need: readonly Collation[],
    snapshot: Snapshot | undefined,
-): SourceRefusal | undefined {
-   const unread = (why: string) => refused(why, "strings_unread", "unread");
-   if (entry.entryName === undefined) return unread("no named entry point");
-   if (!reads.entryPathsComplete) return unread("a scope from elsewhere");
-   const upstream = boundUpstreamRefusal(entry, snapshot);
-   if (upstream !== undefined) return unread(upstream);
-   return fieldRefusal(entry, reads, need);
+): string | undefined {
+   if (entry.entryName === undefined) return "no named entry point";
+   if (!reads.entryPathsComplete) return "a scope from elsewhere";
+   return (
+      boundUpstreamRefusal(entry, snapshot) ?? fieldRefusal(entry, reads, need)
+   );
 }
 
 /**
@@ -603,36 +438,45 @@ function bigqueryStored(
    contract: ColumnContract | undefined,
    reads: GateReads | undefined,
    snapshot: Snapshot | undefined,
-): Collation {
-   if (!contract) return "unknown";
+): Judged {
+   if (!contract) return UNKNOWN("no contract recorded for the table");
    const source = bigqueryLookup(entry);
    if (!source.known) {
-      if (source.authored !== true) return "unknown";
-      if (reads === undefined || reads.unresolved) return "unknown";
-      if (callerNamesCollate(entry)) return "unknown";
-      if (
-         bigqueryFieldRefusal(entry, reads, ["binary"], snapshot) !== undefined
-      ) {
-         return "unknown";
+      if (source.authored !== true) return UNKNOWN(source.why);
+      if (reads === undefined || reads.unresolved) {
+         return UNKNOWN("gate reads unread");
       }
-      return storedBinary(contract).collation;
+      if (callerNamesCollate(entry)) {
+         return UNKNOWN("a COLLATE in the query's own SQL");
+      }
+      const field = bigqueryFieldRefusal(entry, reads, ["binary"], snapshot);
+      if (field !== undefined) return UNKNOWN(field);
+      return storedBinary(contract);
    }
 
    const stored = new Map<string, string>();
    for (const c of contract.columns) {
       if (c.collation === null || c.collation === BINARY_COLLATION) continue;
-      if (!c.collation.startsWith("bigquery:")) return "unknown";
+      if (!c.collation.startsWith("bigquery:")) {
+         return UNKNOWN(`\`${c.name}\` stored under ${c.collation}`);
+      }
       stored.set(c.name, c.collation.slice("bigquery:".length));
    }
    for (const [path, collations] of source.collated) {
       if (collations.size !== 1 || !collations.has(stored.get(path) ?? "")) {
-         return "unknown";
+         return UNKNOWN(
+            `\`${path}\` collated at its source, not so in the table`,
+         );
       }
    }
    for (const [path, c] of stored) {
-      if (!source.collated.get(path)?.has(c)) return "unknown";
+      if (!source.collated.get(path)?.has(c)) {
+         return UNKNOWN(
+            `\`${path}\` collated in the table, not so at its source`,
+         );
+      }
    }
-   return "binary";
+   return BINARY;
 }
 
 /** One table's stored side, looked up (`storedSide`'s rules). */
@@ -643,15 +487,13 @@ function storedSide(
    reads: GateReads | undefined,
 ): Judged {
    const contract = contractOf(t, snapshot);
-   if (t.tier === "storage") return storedBinary(contract);
    const reader = collationReaderOf(entry.dialect);
    if (reader === undefined) return BINARY;
    if (reader.scope === "dataset") {
-      const c = bigqueryStored(entry, contract, reads, snapshot);
-      return c === "binary" ? BINARY : UNKNOWN("a BigQuery table unmatched");
+      return bigqueryStored(entry, contract, reads, snapshot);
    }
    // DuckDB: the table's definition, under the instance's default.
-   const name = t.destinationName ?? entry.connectionName ?? "";
+   const name = t.connectionName ?? entry.connectionName ?? "";
    const conn = entry.capabilities?.connections.get(name);
    if (conn?.noDefaultCollation !== true) {
       return UNKNOWN(
@@ -712,14 +554,13 @@ function elsewhereCollations(
       }
       const upstream = snapshot?.bindings.find(
          (b) =>
-            b.tier === "database" &&
             (b.sourceIDs ?? []).includes(c.upstream!) &&
             !snapshot.withdrawn?.has(b.virtualHandle),
       );
       if (upstream === undefined) {
          return "a column from elsewhere whose upstream is not bound";
       }
-      if (upstream.destinationName !== entry.connectionName) {
+      if (upstream.connectionName !== entry.connectionName) {
          return "a column from elsewhere on another connection";
       }
       const contract = snapshot?.contracts?.get(upstream.virtualHandle);
@@ -808,7 +649,7 @@ function databaseRefusal(
    const held = new Map<string, Set<string | null>>();
    for (const t of tables) {
       if (t.tablePath === undefined) return "a table with no path";
-      const storedName = t.destinationName ?? entry.connectionName;
+      const storedName = t.connectionName ?? entry.connectionName;
       if (storedName !== entry.connectionName) {
          const stored = entry.capabilities?.connections.get(storedName ?? "");
          if (stored?.defaultIdentity !== source.defaultIdentity) {
@@ -897,7 +738,7 @@ export async function lookupStoredRefusal(args: {
    const perColumn = collationReaderOf(resolved.dialect)?.scope === "column";
    let sameNeeded = false;
    for (const t of args.tables) {
-      if (perColumn && t.tier === "database") {
+      if (perColumn) {
          sameNeeded = true;
          continue;
       }
@@ -907,33 +748,19 @@ export async function lookupStoredRefusal(args: {
       }
    }
    if (!sameNeeded) return undefined;
-   const why = databaseRefusal(
-      args.tables.filter((t) => t.tier === "database"),
-      resolved,
-      args.reads,
-      snapshot,
-   );
+   const why = databaseRefusal(args.tables, resolved, args.reads, snapshot);
    return why === undefined
       ? undefined
       : `a stored table does not keep its source's collation: ${why}`;
 }
 
 /**
- * How read admission judges collation: whether the source compares what
- * `reads` compare as a byte-exact copy does, and whether the stored tables an
- * answer read compare their strings as their sources do. Each answers why
- * not, or undefined, from what the bind and the build recorded. The one
+ * How read admission judges collation: whether the stored tables an answer
+ * read compare their strings as their sources do. It answers why not, or
+ * undefined, from what the bind and the build recorded. The one
  * implementation is {@link collationLookup}; a spec may hand in a fake.
  */
 export interface CollationLookup {
-   /** Why not, as text, or with the comparison it declined on. */
-   sourceRefusal(args: {
-      authorRunnable: QueryMaterializer;
-      reads: GateReads | undefined;
-      givens?: Record<string, unknown>;
-      /** The bind the query was pinned to: a lookup may keep reads per bind. */
-      bind?: object;
-   }): Promise<string | SourceRefusal | undefined>;
    storedRefusal(args: {
       tables: readonly ProbedTable[];
       answerRunnable: QueryMaterializer;
@@ -955,7 +782,6 @@ export interface CollationLookup {
 
 /** Collation, judged by lookups. */
 export const collationLookup: CollationLookup = {
-   sourceRefusal: lookupSourceDecline,
    storedRefusal: lookupStoredRefusal,
 };
 

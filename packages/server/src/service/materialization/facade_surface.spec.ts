@@ -3,10 +3,10 @@
 
 /**
  * The package facade's public surface, listed: every public method and
- * getter of `PackageMaterialization`. A name added here is a new door into
- * the module, so it is a reviewed change; a name the class no longer has
- * fails until it is deleted from the list. It does not stop the list
- * growing.
+ * getter of `PackageMaterialization`, and every name `index.ts` re-exports.
+ * A name added here is a new door into the module, so it is a reviewed
+ * change; a name the module no longer has fails until it is deleted from
+ * the list. It does not stop the list growing.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -65,7 +65,6 @@ const FACADE_SURFACE = [
    "holdBindingState",
    "releaseBindingState",
    "boundTables",
-   "chainBuildText",
    "databaseTableUnreadWarnings",
    "dispose",
    "findingRefusalWarnings",
@@ -74,12 +73,13 @@ const FACADE_SURFACE = [
    "formatInvalidPersistencePolicy",
    "getBuildManifestEntries",
    "getBuildPlan",
+   "getExtractPlan",
+   "getServedBuildPlan",
    "getFreshCompilerManifest",
+   "hasBoundExtractEntries",
    "hasBoundTableNameManifest",
-   "hasStorageServeBindings",
    "hasUnreadDatabaseTables",
    "incrementalPolicyAdvisories",
-   "invalidateCompiledLegs",
    "isBuildPlanStale",
    "isBuildPlanUnavailable",
    "recordIndexUpstreams",
@@ -108,13 +108,12 @@ const FACADE_SURFACE = [
    "plan",
    "planConnectionNames",
    "previewServeVerdicts",
-   "pushServeDestinationConfigToModels",
    "pushServedCopyContextToModels",
    "readDatabaseColumns",
-   "readStorageColumns",
    "recordManifestBound",
    "recordStringCapabilitiesAtLoad",
    "refreshBuildPlan",
+   "refreshExtractPlan",
    "refusalsPlannedBy",
    "missingContainers",
    "repeatedJoinOneKeyWarnings",
@@ -124,16 +123,12 @@ const FACADE_SURFACE = [
    "servedCopyWarnings",
    "setDeploymentFacts",
    "setKeptTables",
-   "setServeDestinationConfig",
-   "setServeDestinationSchema",
    "setUnprovenGenerations",
    "simulatedBuild",
    "simulationManifestWarnings",
    "snapshot",
-   "storedColumnTypeWarnings",
-   "storedStringsCompareUnknownWarnings",
+   "snapshotOver",
    "unprovenGenerationWarnings",
-   "upstreamStringCapability",
    "verdictWarnings",
    "verdicts",
    "warnings",
@@ -150,5 +145,159 @@ describe("the package facade's public surface", () => {
             "PackageMaterialization",
          ),
       ).toEqual([...FACADE_SURFACE].sort());
+   });
+});
+
+/**
+ * Every name a module's entry (`code`) exports, sorted: `module:name` for a
+ * re-export, `module:*` for an `export *` (`module:* as ns` for a named
+ * namespace), and `./index:name` for a declaration exported in place
+ * (`export const`, `export function`, a class, type, interface or enum)
+ * or a default export.
+ */
+function entryExportsOf(code: string): string[] {
+   const sf = ts.createSourceFile(
+      "index.ts",
+      code,
+      ts.ScriptTarget.Latest,
+      true,
+   );
+   const names: string[] = [];
+   for (const statement of sf.statements) {
+      if (ts.isExportDeclaration(statement)) {
+         const from = statement.moduleSpecifier
+            ? (statement.moduleSpecifier as ts.StringLiteral).text
+            : "./index";
+         const clause = statement.exportClause;
+         if (!clause) {
+            names.push(`${from}:*`);
+         } else if (ts.isNamespaceExport(clause)) {
+            names.push(`${from}:* as ${clause.name.text}`);
+         } else {
+            for (const e of clause.elements) {
+               names.push(`${from}:${e.name.text}`);
+            }
+         }
+         continue;
+      }
+      if (ts.isExportAssignment(statement)) {
+         names.push("./index:default");
+         continue;
+      }
+      const exported = ts.canHaveModifiers(statement)
+         ? ts
+              .getModifiers(statement)
+              ?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+         : false;
+      if (!exported) continue;
+      if (ts.isVariableStatement(statement)) {
+         for (const d of statement.declarationList.declarations) {
+            names.push(`./index:${d.name.getText(sf)}`);
+         }
+      } else {
+         const name = (statement as ts.DeclarationStatement).name;
+         names.push(`./index:${name ? name.getText(sf) : "default"}`);
+      }
+   }
+   return names.sort();
+}
+
+/**
+ * The module's public entry, listed: every name `index.ts` re-exports, by
+ * the module it comes from. A name added here is a new door into the
+ * module, so it is a reviewed change, as for the facade's surface.
+ */
+const ENTRY_EXPORTS = [
+   "./host:*",
+   "./host:OriginDescribe",
+   "./materialization_summary:MaterializationSummary",
+   "./materialization_summary:materializationSummary",
+   "./package_materialization:PackageMaterialization",
+   "./package_warnings:loadVerdictOfPlan",
+   "./plan/addressing:withheldKeysOf",
+   "./plan/addressing:withoutWithheldKeys",
+   "./plan/load_gate_text:withNameProblems",
+   "./plan_lifecycle:BUILD_PLAN_REFRESH_WAIT_MS",
+   "./reads/gate_reads:gateReadsOfSource",
+   "./reads/gate_reads:queryFilterReadsOfQuery",
+   "./run/extract_catalog:snapshotsChanging",
+   "./run/manifest_loader:isUsableTableName",
+   "./run/materialization_build_session:removeStaleBuildDirs",
+   "./run/materialization_scheduler:MaterializationScheduler",
+   "./run/materialization_service:MaterializationService",
+   "./run/reclaimer:Reclaimer",
+   "./run/reclaimer:keptTablesResolverFor",
+   "./run/table_metadata_read:ColumnCollations",
+   "./run/table_metadata_read:TableStats",
+   "./run/table_metadata_read:readColumnCollations",
+   "./run/table_metadata_read:readTableStats",
+   "./run/table_metadata_read:statsCountRows",
+   "./run/target_container_read:readTargetContainers",
+   "./run/upstream_schema_read:UpstreamReadFailure",
+   "./run/upstream_schema_read:readUpstreamSchemas",
+   "./run/warehouse_sql:driverStatements",
+   "./run/warehouse_sql:resultField",
+   "./run/warehouse_sql:wrappedRows",
+   "./serve/bind:connectionMismatch",
+   "./serve/bind:connectionsByAddress",
+   "./serve/collation/bigquery:DRY_RUN_CANARY_SQL",
+   "./serve/collation/bigquery:bqPathSegments",
+   "./serve/collation/bigquery:canaryPassed",
+   "./serve/collation/bigquery:dryRunResult",
+   "./serve/collation/catalog_io:catalogIO",
+   "./serve/collation/postgres:unfinalizedPostgresSQL",
+   "./simulated_build:SimulationCache",
+   "./simulated_build:simulateBuild",
+   "./simulation_facts:simulationNoteMessage",
+   "./subselect:fromSubselect",
+   "./text/generated_files:SynthesizedRuntimeFactory",
+];
+
+describe("the module's public entry", () => {
+   it("re-exports exactly the listed names", () => {
+      expect(
+         entryExportsOf(
+            fs.readFileSync(path.join(__dirname, "index.ts"), "utf8"),
+         ),
+      ).toEqual([...ENTRY_EXPORTS].sort());
+   });
+
+   it("lists every way a name can leave the entry", () => {
+      expect(
+         entryExportsOf(
+            [
+               'export { a, b as c } from "./m";',
+               'export type { T } from "./t";',
+               'export * from "./all";',
+               'export * as ns from "./n";',
+               "export const k = 1, j = 2;",
+               "export function f() {}",
+               "export class C {}",
+               "export interface I {}",
+               "export type U = string;",
+               "export enum E { A }",
+               "const local = 1;",
+               "export { local };",
+               "export default local;",
+            ].join("\n"),
+         ),
+      ).toEqual(
+         [
+            "./m:a",
+            "./m:c",
+            "./t:T",
+            "./all:*",
+            "./n:* as ns",
+            "./index:k",
+            "./index:j",
+            "./index:f",
+            "./index:C",
+            "./index:I",
+            "./index:U",
+            "./index:E",
+            "./index:local",
+            "./index:default",
+         ].sort(),
+      );
    });
 });

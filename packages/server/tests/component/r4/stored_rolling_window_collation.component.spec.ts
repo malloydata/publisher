@@ -4,18 +4,16 @@
 /**
  * A rolling-window scope (`where: created_at >= now - 3650 days`) compares a
  * timestamp with time arithmetic and no string, so no collation changes what
- * it admits: its `storage=` table is served, equal to live, on DuckDB and on
- * a Postgres warehouse whose default collation is not binary (`en_US`), where
- * every scope the comparison rules cannot read as comparing no string fails
- * closed to live. A window whose day count is computed from a string column
- * (`length(region) days`) still reads a string, so on Postgres it answers
- * live, equal to live.
+ * it admits: its stored table is served, equal to live, on DuckDB and on a
+ * Postgres warehouse whose default collation is not binary (`en_US`). A
+ * window whose day count is computed from a string column
+ * (`length(region) days`) reads a string, compared in the source's own
+ * warehouse as live compares it: it is served too, equal to live.
  *
- * DuckDB through the conformance fixture (a sandbox source, built by hand
- * into the lake). Postgres through the real path: an Environment whose
- * `warehouse` is the source, a DuckLake `lake` destination on a Postgres
- * catalog, a MaterializationService run, its bind, and the package's own
- * query; opt-in, with PUBLISHER_TEST_POSTGRES_URL.
+ * DuckDB through the conformance fixture (a sandbox source). Postgres through
+ * the real path: an Environment whose `warehouse` is the source, a
+ * MaterializationService run building in that warehouse, its bind, and the
+ * package's own query; opt-in, with PUBLISHER_TEST_POSTGRES_URL.
  */
 
 import { PostgresConnection } from "@malloydata/db-postgres";
@@ -35,7 +33,6 @@ import type {
 import type { DuckDBConnection } from "../../../src/storage/duckdb/DuckDBConnection";
 import {
    freshLoadPool,
-   LAKE,
    type LoadedFixture,
    loadFixture,
    type Outcome,
@@ -51,10 +48,7 @@ const PKG = "pkg";
 const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
 
 // Row 4 is older than the window, so the window cuts the rows.
-const MODEL = (
-   connection: string,
-   lake: string,
-) => `##! experimental.persistence
+const MODEL = (connection: string) => `##! experimental.persistence
 source: raw is ${connection}.sql("""
   SELECT CAST(id AS INTEGER) AS id, region, CAST(created_at AS TIMESTAMP) AS created_at
   FROM (VALUES (1, 'a', '2024-01-05 08:00:00'), (2, 'b', '2024-06-01 08:00:00'),
@@ -62,12 +56,12 @@ source: raw is ${connection}.sql("""
   ) AS t(id, region, created_at)
 """)
 
-#@ persist name="rw_read" storage="${lake}"
+#@ persist name="rw_read"
 source: recent_read is raw -> { select: id, region, created_at } extend {
   where: created_at >= now - 3650 days
 }
 
-#@ persist name="rw_plain" storage="${lake}"
+#@ persist name="rw_plain"
 source: plain is raw -> { select: id, region, created_at }
 
 source: ext_window is plain extend { where: created_at >= now - 3650 days }
@@ -79,13 +73,8 @@ source: ext_by_string is plain extend {
 
 const query = (s: string) => `run: ${s} -> { select: id; order_by: id }`;
 
-/** Each source, and whether a non-binary Postgres default still serves it. */
-const SCOPES: [string, "served" | "live on Postgres"][] = [
-   ["recent_read", "served"],
-   ["ext_window", "served"],
-   ["ext_month", "served"],
-   ["ext_by_string", "live on Postgres"],
-];
+/** Each source a query reads, every one served from its stored table. */
+const SCOPES = ["recent_read", "ext_window", "ext_month", "ext_by_string"];
 
 const pgParts = () => {
    const parsed = new URL(url!);
@@ -97,7 +86,7 @@ const pgParts = () => {
    };
 };
 
-describe("a rolling-window scope over a storage= table (DuckDB)", () => {
+describe("a rolling-window scope over a stored table (DuckDB)", () => {
    let restore: () => void;
    let loader: Awaited<ReturnType<typeof loadFixture>>;
    let fixture: LoadedFixture;
@@ -108,8 +97,8 @@ describe("a rolling-window scope over a storage= table (DuckDB)", () => {
          env: {},
       }).restore;
       await freshLoadPool();
-      loader = await loadFixture({ "m.malloy": MODEL("duckdb", LAKE) });
-      for (const [s] of SCOPES) {
+      loader = await loadFixture({ "m.malloy": MODEL("duckdb") });
+      for (const s of SCOPES) {
          live[s] = await loader.run("m.malloy", query(s), {});
       }
       fixture = await loader.bind();
@@ -126,7 +115,7 @@ describe("a rolling-window scope over a storage= table (DuckDB)", () => {
       expect(fixture.buildErrors).toEqual({});
    });
 
-   for (const [s] of SCOPES) {
+   for (const s of SCOPES) {
       it(`${s}: answers from its stored table, equal to live`, async () => {
          const got = await fixture.run("m.malloy", query(s), {});
          const want = live[s];
@@ -140,10 +129,9 @@ describe("a rolling-window scope over a storage= table (DuckDB)", () => {
 });
 
 describe.skipIf(!url)(
-   "a rolling-window scope over a storage= table (Postgres, en_US default)",
+   "a rolling-window scope over a stored table (Postgres, en_US default)",
    () => {
       const token = `${process.pid}_${Date.now().toString(36)}`;
-      const catalog = `rw_lake_${token}`;
       const warehouseDb = `rw_wh_${token}`;
       let admin: PostgresConnection;
       let root: string;
@@ -208,48 +196,26 @@ describe.skipIf(!url)(
          ));
          writePackageFiles(
             path.join(envPath, PKG),
-            { "m.malloy": MODEL("warehouse", "lake") },
+            { "m.malloy": MODEL("warehouse") },
             { manifest: { name: PKG, description: "fixture" } },
          );
          admin = new PostgresConnection({
             name: "admin",
             connectionString: url!,
          });
-         await admin.runSQL(`CREATE DATABASE ${catalog}`);
          await admin.runSQL(
             `CREATE DATABASE ${warehouseDb} LOCALE 'en_US.utf8' ENCODING 'UTF8' TEMPLATE template0`,
          );
-         const bucket = path.join(root, "bucket");
-         fs.mkdirSync(bucket);
-         env = await Environment.create(
-            ENV,
-            envPath,
-            [
-               {
-                  name: "warehouse",
-                  type: "postgres",
-                  postgresConnection: {
-                     ...pgParts(),
-                     databaseName: warehouseDb,
-                  },
-               } as never,
-            ],
-            [
-               {
-                  name: "lake",
-                  type: "ducklake",
-                  ducklakeConnection: {
-                     catalog: {
-                        postgresConnection: {
-                           ...pgParts(),
-                           databaseName: catalog,
-                        },
-                     },
-                     storage: { bucketUrl: bucket },
-                  },
-               } as never,
-            ],
-         );
+         env = await Environment.create(ENV, envPath, [
+            {
+               name: "warehouse",
+               type: "postgres",
+               postgresConnection: {
+                  ...pgParts(),
+                  databaseName: warehouseDb,
+               },
+            } as never,
+         ]);
          await env.addPackage(PKG);
          pkg = await env.getPackage(parsePackageName(PKG), false);
          service = serviceOverEnvironment(
@@ -257,17 +223,17 @@ describe.skipIf(!url)(
             () => env,
          );
          // Before any build, every answer is live's.
-         for (const [s] of SCOPES) live[s] = (await ask(s)).ids;
+         for (const s of SCOPES) live[s] = (await ask(s)).ids;
          const run = await build();
          expect([run.status, run.error]).toEqual(["MANIFEST_FILE_READY", null]);
          pkg = await env.getPackage(parsePackageName(PKG), false);
-         for (const [s] of SCOPES) served[s] = await ask(s);
+         for (const s of SCOPES) served[s] = await ask(s);
       }, 300_000);
 
       afterAll(async () => {
          await env?.closeAllConnections().catch(() => undefined);
          await db?.close();
-         for (const name of [catalog, warehouseDb]) {
+         for (const name of [warehouseDb]) {
             await admin
                ?.runSQL(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
                .catch(() => undefined);
@@ -283,15 +249,11 @@ describe.skipIf(!url)(
          expect(live.ext_window).toEqual([1, 2, 3]);
       });
 
-      for (const [s, expected] of SCOPES) {
-         it(`${s}: answers equal to live, ${expected === "served" ? "from its stored table" : "live"}`, () => {
+      for (const s of SCOPES) {
+         it(`${s}: answers equal to live, from its stored table`, () => {
             expect(served[s].ids).toEqual(live[s]);
-            if (expected === "served") {
-               expect(served[s].kind).not.toBe("live");
-               expect(served[s].kind).toBeDefined();
-            } else {
-               expect(served[s].kind).toBe("live");
-            }
+            expect(served[s].kind).not.toBe("live");
+            expect(served[s].kind).toBeDefined();
          });
       }
    },

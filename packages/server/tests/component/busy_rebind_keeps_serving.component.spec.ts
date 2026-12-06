@@ -181,7 +181,7 @@ describe("a rebind that finds its database busy", () => {
             await fs.promises.cp(location, stagingPath, { recursive: true });
          },
       });
-      env.setStorageBindingResolver(async () => localStore);
+      env.setRunStoreBindingResolver(async () => localStore);
    }, 120_000);
 
    afterAll(async () => {

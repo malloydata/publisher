@@ -29,6 +29,7 @@ import {
 import { redactStorageUrls } from "../../../pg_helpers";
 import { runInternalSQL } from "../../duckdb_lockdown";
 import { escapeSQL, installAndLoadExtension } from "../../duckdb_session_setup";
+import { commitMessageSql } from "../domain/duckdb_sql";
 import {
    applyLoadSessionSettings,
    CommitOutcomeUnknownError,
@@ -1910,8 +1911,12 @@ async function applyLoad(
    };
    await runInternalSQL(
       session,
-      `CALL ${q(params.destinationName)}.set_commit_message('${LOAD_COMMIT_AUTHOR}', ` +
-         `'${escapeSQL(message)}', extra_info => '${escapeSQL(JSON.stringify(record))}')`,
+      commitMessageSql(
+         params.destinationName,
+         LOAD_COMMIT_AUTHOR,
+         message,
+         JSON.stringify(record),
+      ),
    );
    const [snapshot] = rows(
       await runInternalSQL(

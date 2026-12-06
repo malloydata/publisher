@@ -7,21 +7,21 @@
         "dependsOn": {
           "lines__rollup__order_id__906dde44@<pkg>/m.malloy.preaggregate.malloy": [],
           "lines__rollup__order_id_sku__c5895963@<pkg>/m.malloy.preaggregate.malloy": [],
-          "orders__rollup__m_region__7877d8b1@<pkg>/m.malloy.preaggregate.malloy": [],
+          "orders__rollup__m_region__75e7c0f9@<pkg>/m.malloy.preaggregate.malloy": [],
           "orders__rollup__region__409e9efb@<pkg>/m.malloy.preaggregate.malloy": []
         },
         "order": [
           "lines__rollup__order_id__906dde44@<pkg>/m.malloy.preaggregate.malloy",
           "lines__rollup__order_id_sku__c5895963@<pkg>/m.malloy.preaggregate.malloy",
           "orders__rollup__region__409e9efb@<pkg>/m.malloy.preaggregate.malloy",
-          "orders__rollup__m_region__7877d8b1@<pkg>/m.malloy.preaggregate.malloy"
+          "orders__rollup__m_region__75e7c0f9@<pkg>/m.malloy.preaggregate.malloy"
         ]
       }
     ],
     "kinds": {
       "lines__rollup__order_id__906dde44@<pkg>/m.malloy.preaggregate.malloy": "rollup",
       "lines__rollup__order_id_sku__c5895963@<pkg>/m.malloy.preaggregate.malloy": "rollup",
-      "orders__rollup__m_region__7877d8b1@<pkg>/m.malloy.preaggregate.malloy": "rollup",
+      "orders__rollup__m_region__75e7c0f9@<pkg>/m.malloy.preaggregate.malloy": "rollup",
       "orders__rollup__region__409e9efb@<pkg>/m.malloy.preaggregate.malloy": "rollup"
     },
     "materializePlans": {},
@@ -154,7 +154,7 @@
         "rollupSourceName": "lines__rollup__order_id_sku__c5895963",
         "variant": true
       },
-      "orders__rollup__m_region__7877d8b1@<pkg>/m.malloy.preaggregate.malloy": {
+      "orders__rollup__m_region__75e7c0f9@<pkg>/m.malloy.preaggregate.malloy": {
         "baseDeclaredName": "orders",
         "baseGated": false,
         "baseSourceID": "orders@<pkg>/m.malloy",
@@ -198,8 +198,7 @@
             ]
           }
         ],
-        "rollupSourceName": "orders__rollup__m_region__7877d8b1",
-        "storage": "lake",
+        "rollupSourceName": "orders__rollup__m_region__75e7c0f9",
         "variant": true
       },
       "orders__rollup__region__409e9efb@<pkg>/m.malloy.preaggregate.malloy": {
@@ -265,7 +264,7 @@
         "attributed": true,
         "classification": "row_level"
       },
-      "orders__rollup__m_region__7877d8b1@<pkg>/m.malloy.preaggregate.malloy": {
+      "orders__rollup__m_region__75e7c0f9@<pkg>/m.malloy.preaggregate.malloy": {
         "attributed": true,
         "classification": "row_level"
       },
@@ -277,7 +276,7 @@
     "sourceModelPaths": {
       "lines__rollup__order_id__906dde44@<pkg>/m.malloy.preaggregate.malloy": "m.malloy",
       "lines__rollup__order_id_sku__c5895963@<pkg>/m.malloy.preaggregate.malloy": "m.malloy",
-      "orders__rollup__m_region__7877d8b1@<pkg>/m.malloy.preaggregate.malloy": "m.malloy",
+      "orders__rollup__m_region__75e7c0f9@<pkg>/m.malloy.preaggregate.malloy": "m.malloy",
       "orders__rollup__region__409e9efb@<pkg>/m.malloy.preaggregate.malloy": "m.malloy"
     }
   },
@@ -302,7 +301,7 @@
             },
             {
               "dependsOn": [],
-              "sourceID": "orders__rollup__m_region__7877d8b1@<pkg>/m.malloy.preaggregate.malloy"
+              "sourceID": "orders__rollup__m_region__75e7c0f9@<pkg>/m.malloy.preaggregate.malloy"
             }
           ]
         ]
@@ -383,10 +382,8 @@
         "sourceID": "lines__rollup__order_id_sku__c5895963@<pkg>/m.malloy.preaggregate.malloy",
         "sql": "sha256:a1e968aaf8ed2380"
       },
-      "orders__rollup__m_region__7877d8b1@<pkg>/m.malloy.preaggregate.malloy": {
-        "annotationFields": {
-          "storage": "lake"
-        },
+      "orders__rollup__m_region__75e7c0f9@<pkg>/m.malloy.preaggregate.malloy": {
+        "annotationFields": {},
         "columns": [
           {
             "name": "m",
@@ -405,7 +402,7 @@
         "dialect": "duckdb",
         "freshness": null,
         "modelPath": "m.malloy",
-        "name": "orders__rollup__m_region__7877d8b1",
+        "name": "orders__rollup__m_region__75e7c0f9",
         "origin": "rollup",
         "preaggregate": {
           "baseSourceName": "orders",
@@ -420,7 +417,7 @@
         "queryMetadata": null,
         "refresh": null,
         "sourceEntityId": "14db554405415a132affe4fd532e2a9bb42a117547176c6284f76a93f28d2356",
-        "sourceID": "orders__rollup__m_region__7877d8b1@<pkg>/m.malloy.preaggregate.malloy",
+        "sourceID": "orders__rollup__m_region__75e7c0f9@<pkg>/m.malloy.preaggregate.malloy",
         "sql": "sha256:e20d6bb57c11e01d"
       },
       "orders__rollup__region__409e9efb@<pkg>/m.malloy.preaggregate.malloy": {

@@ -29,7 +29,9 @@ reached (a bad query parameter or the concurrency cap included), a refusal insid
 a request the client abandoned (`cancelled`) each produce one. Four paths write none:
 
 - a request body that does not parse, which Express refuses before any route runs;
-- `compile` and `sqlSource`, which return a schema or compiled SQL and no rows;
+- `compile` and `sqlSource`, which return a schema or compiled SQL and no rows (`sqlSource` still
+  runs the caller's SQL against the connection to read its schema, so it is one of the raw-SQL
+  routes a gateway must restrict; see [the operating model](security-posture.md#operating-model-a-microservice-behind-your-gateway));
 - an `execute_query` or `get_context` call the MCP SDK rejects for failing the tool's argument schema
   before the handler runs (an argument the handler itself refuses is recorded);
 - `get_context` calls that look up no value.
@@ -59,8 +61,8 @@ which count decisions with no identity attached.
 | `shape`                                                   | The query's workload shape, with every literal replaced: the source, the view the request named, the dimensions and measures of its first stage, the fields its `where:` reads, its filter expressions with each value as `?`, its time zone, and a `key` two runs of the same question share. See [the workload log](#the-workload-log).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `path`                                                    | What answered the query, from its [path report](materialization.md#which-table-answered-a-query-the-path-report): `servedBy` (`kind`, the `origin` and `tier` of the table that answered, the `tableId` that answered, and `via: "served_copy"` when the served copy answered) and `considered` (each table's `tableId`, `kind`, `outcome`, skip `reason`, the serve verdict's `code` on a `NOT_SERVED` skip, the declining leg's own `declineCode` on a skip a leg declined, such as `served_copy_filter_comparison`, and, for a string comparison it declined, its `comparison`: the `field` path of the queried source, `compare` (`unread`, `none`, `equality`) and `why` (`strings_unread`, `collation_mismatch`, `caller_collate`)). Absent when the query answered live with nothing considered, or when no report could be assembled; `pathUnavailable` tells the two apart. A `code` or `declineCode` is kept only when it is a plain lower-case code, and a `comparison` only when its `compare` and `why` are listed values and its `field` is a plain path; the report's free-text `detail` is never kept. |
 | `pathUnavailable`                                         | `true` when the query answered but its path report could not be assembled, so an absent `path` means unknown rather than live with nothing considered. Absent otherwise.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `storageRead`                                             | What the query cost the [storage destination](materialization.md) that answered it: the HTTP requests it made and the bytes they fetched, the Parquet row groups and files it read, and how long it waited for a session. A field that cannot be measured is `null` and named in `notMeasured`, never 0. See [storageRead](#storageread). Absent when the query read no storage destination, or when `duckdb.storageReadStats` is off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `storageReadUnavailable`                                  | Why a query a storage destination answered has no `storageRead`: `log_read_failed` (the statement that reads the log failed), `not_logged` (the destination's read log is off), `no_session_hold` (no session of the destination was recorded for the statement), or `log_emptied` (the log was emptied while the query held a session, past the 20,000-row cap or after another read failed to read it, so some of its rows may be gone). Absent otherwise.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `storageRead`                                             | What the query read from the storage of the [extract](materialization.md) that answered it: the HTTP requests it made and the bytes they fetched, and the Parquet row groups and files it read. See [storageRead](#storageread). Absent when no extract answered the query, or when `duckdb.storageReadStats` is off.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `storageReadUnavailable`                                  | Why a query an extract answered has no `storageRead`: `not_logged`, `no_session_hold`, `log_read_failed`, `log_emptied`, `clock_stepped` or `timed_out`. See [storageRead](#storageread). Absent otherwise.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `connection`                                              | The connection a raw SQL request ran against. Raw SQL records no `modelPath`, `source`, `gates` or `fieldsRead`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `caller`                                                  | The value of the request header the deployment names (below), verbatim. Absent when the request carried none. The MCP routes carry it too.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `traceId`                                                 | The W3C trace id from the request's `traceparent`, when it carried one, so the record joins the request log and the span.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
@@ -76,69 +78,92 @@ A refused query carries no `shape` either.
 
 ## storageRead
 
-A query answered by a storage destination (a `storage=` table, read through its DuckDB instance)
-gets a `storageRead` block:
+A query answered by an [extract](materialization.md) gets a `storageRead` block. It says what the
+query read from the extract's storage:
 
 ```json
 "storageRead": {
   "httpRequests": 22,
   "bytesFetched": 64457174,
-  "cacheBytesMissed": 64457174,
   "rowGroupsRead": 20,
-  "filesRead": 1,
-  "queueWaitMs": 0,
-  "coldRead": true,
-  "notMeasured": []
+  "filesRead": 1
 }
 ```
 
-| Field              | What it is                                                                                                                                                                                             |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `httpRequests`     | HTTP requests the query made to the destination's storage, every method and retry included. A warm read still makes one: a `HEAD` that checks the file has not changed.                                |
-| `bytesFetched`     | Body bytes of the query's successful `GET` responses (200 and 206), from their `Content-Length`. `null` when a response gave no length.                                                                |
-| `cacheBytesMissed` | The bytes the file cache did not hold, which is every byte fetched: equal to `bytesFetched` while the cache is on (DuckDB's default), `null` while it is off.                                          |
-| `rowGroupsRead`    | Parquet row groups the query read. Compare it with the stored table's `rowGroups` on its build event to see how much a filter pruned.                                                                  |
-| `filesRead`        | Distinct Parquet files those row groups are in.                                                                                                                                                        |
-| `queueWaitMs`      | Time the query waited for a DuckDB session of the destination ([`duckdb.sessionsPerDestination`](configuration.md)). Publisher's own query slots never queue: they refuse with 503.                    |
-| `coldRead`         | `true` when the query fetched any bytes over the network, `false` when the file cache (or a filter that pruned everything) served it all. `null` when `bytesFetched` is.                               |
-| `notMeasured`      | The fields that are `null` because they could not be measured this time: `bytesFetched` and `coldRead` when a response gave no length, `cacheBytesMissed` when the file cache is off. Empty otherwise. |
+| Field           | What it is                                                                                                                                                                                                                  |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `httpRequests`  | HTTP requests the query made to the storage, every method and retry included. A warm read still makes one: a `HEAD` that checks the file has not changed.                                                                   |
+| `bytesFetched`  | Body bytes of the query's successful `GET` responses (200 and 206), from their `Content-Length`. `0` when nothing was fetched: the file cache, or a filter, served it all. `null`, never 0, when a response gave no length. |
+| `rowGroupsRead` | Parquet row groups the query read.                                                                                                                                                                                          |
+| `filesRead`     | Distinct Parquet files those row groups are in. Compare it with `storedTable.files` on the extract's build event to see how much a filter pruned.                                                                           |
 
-**How it is measured.** A destination's sessions share one DuckDB instance, so counters read on
-the instance before and after a query would also count every other query running on it. Instead,
-when the destination's instance opens, Publisher turns on DuckDB's own log for HTTP requests
-and for operator events, which include Parquet row-group reads. DuckDB tags each HTTP request and row-group read with
-the session that made it. The statement gate runs one statement at a time per session and records
-when the query held its session, so the rows of that session inside that span are the query's
-alone. As each of the query's statements ends, its result goes back at once, and the query keeps its
-session while one statement on it reads those rows back; the session is then handed to the next
-statement queued on it. When no other read in flight is on that instance, or could yet be (one not
-yet granted a session), the log is emptied there too. On a destination whose reads always overlap
-that never happens, so once the log holds 20,000 rows (about 20 MB) the read empties it anyway. Any
-query that held a session of that instance while it was emptied records
-`storageReadUnavailable: "log_emptied"` rather than a short count. The response does not wait for
-either step; the access record does, and is written a few milliseconds after the response. A
-stored query that begins while any destination's log is being emptied waits for that to finish
-before it runs (2 to 8 ms), since which instance it will read from is not known yet.
+Time spent waiting for a DuckDB session is not here. The query's usage record already has it, as
+`gate_wait_ms`.
 
-**What it leaves out.** Three numbers are not in the block. Two of them, DuckDB 1.5 never gives.
-Peak memory is measured per query only by DuckDB's profiler, and a session's profiler cannot be
-turned on once the instance's configuration is locked, which happens before any read session
-joins; DuckDB refuses it as a global setting and as an option at open. Reads the file cache serves
-are not logged or counted; only misses reach the network, and those are `cacheBytesMissed`. Each
-will be added when DuckDB can report it. The third is spill: DuckDB records temp-file writes only in
-its `FileSystem` log, which also logs every file read. Those writes belong to the whole instance,
-not to one query, and keeping that log on made a cold scan about 40 ms slower over six runs.
+A query an extract answered that has no block says why, in `storageReadUnavailable`:
 
-**Its cost.** Measured over a 45M-row stored table of 366 row groups, reading a query's rows back
-took 5 to 12 ms and emptying the log 2 to 8 ms. Both run after the response, while the query still
-holds its session, so the caller does not wait for them; the next statement on that session does.
-What the caller can wait for is DuckDB writing a log row for each request and row group while the
-query runs. Warm, with the setting on and off, query times were the same within run-to-run noise.
-Cold, a query making 733 HTTP requests had a median of 357 ms on and 334 ms off, over 26 runs each,
-inside a run-to-run spread of more than 100 ms; a query making 367 requests showed no difference.
+- `not_logged`: the destination's read log is off. Turning it on failed, or the instance was locked
+  before it could be.
+- `no_session_hold`: no session of the destination was recorded for the query.
+- `log_read_failed`: the statement that reads the log failed.
+- `log_emptied`: the log was emptied while the query held a session, so some of its rows may be gone.
+- `clock_stepped`: the wall clock jumped by 10 ms or more while the query held a session (an NTP
+  step, a VM resume), so the time span its rows are read by is wrong.
+- `timed_out`: the read had not finished 2 seconds after the response, so the record was written
+  without it.
+
+**How it is measured.** An extract's statements run on sessions of its storage destination, and
+those sessions share one DuckDB instance. Counters read on the instance before and after a query
+would count every other query running on it too. So when the instance opens, Publisher turns on
+DuckDB's log for HTTP requests and for operator events, which include Parquet row-group reads.
+DuckDB tags each row with the session that wrote it. The statement gate runs one statement at a time
+per session, and records when the query held its session. The rows of that session inside that time
+span belong to the query alone.
+
+Each statement goes like this:
+
+1. The statement runs, and its result goes back to the caller.
+2. The query keeps its session, and one statement on that session reads the rows back.
+3. If no other read in flight is on that instance, or could yet be, the log is emptied too. A
+   destination whose reads always overlap never gets there, so once its log holds 20,000 rows (about
+   20 MB) it is emptied anyway. A query that held a session while that happened says `log_emptied`
+   rather than give a short count.
+4. The session is handed to the next statement queued on it.
+
+Steps 2 and 3 also run after a statement that failed, so a destination whose reads keep failing
+still empties its log. The response does not wait for steps 2 and 3. The access record's log line
+does, for at most 2 seconds. Its trace attributes are set at the response, since the span ends then.
+
+**What it leaves out.** DuckDB 1.5 does not report three numbers, so they are not in the block:
+
+- Peak memory. Only DuckDB's profiler measures it per query, and the profiler cannot be turned on
+  once the instance is locked.
+- File-cache hits. They are neither logged nor counted. Only misses reach the network, and those
+  are `bytesFetched`.
+- Spill. DuckDB records temp-file writes only in its `FileSystem` log, which belongs to the whole
+  instance. Keeping that log on made a cold scan about 40 ms slower over six runs.
+
+**Its cost.** Measured on 2026-12-06 with one Parquet file of 366 row groups (36.6M rows), served
+by a local HTTP server, with the file cache off. Each query ran 30 times with logging on and 30 times
+with it off, interleaved:
+
+| Query                        | Requests | Off (median) | On (median) | Reading back and emptying, after the response |
+| ---------------------------- | -------- | ------------ | ----------- | --------------------------------------------- |
+| Full scan                    | 367      | 731 ms       | 734 ms      | 4.1 ms                                        |
+| Selective (1 row group read) | 3        | 3.6 ms       | 6.5 ms      | 2.6 ms                                        |
+
+The full scan's difference is inside run-to-run noise. The selective query pays about 2.5 ms, and
+the same 2.5 ms appears with the log on but nothing read back. That cost is DuckDB writing its log:
+it logs every row group a scan considers, including the ones it skips, so a query that reads 1 row
+group of 366 still writes 365 rows. The cost grows with the number of row groups in the table, at
+about 7 µs each, not with how much the query reads. Real object storage takes 20 to 50 ms per
+request, so there it is a small share of a query. Reading back and emptying runs after the
+response, while the query still holds its session: the caller does not wait for it, and the next
+statement on that session does.
+
 It runs on every query rather than a sample, so that the slow query is always the measured one.
 `duckdb.storageReadStats` turns it off ([configuration.md](configuration.md)): off, nothing is
-logged or read and no record carries `storageRead`.
+logged or read, and no record carries `storageRead`.
 
 **What the log holds.** Until it is emptied, the destination's log holds each recorded request's URL
 and headers. For a signed request, the headers include its credentials: an S3 request's
@@ -147,8 +172,7 @@ never written to disk or emitted; Publisher reads counts out of it and nothing e
 the destination's instance can read it, and the instance's lockdown refuses the logging functions to
 every statement but Publisher's own, whatever SQL a model put into a query. The same memory already
 holds the credentials themselves, in the destination's secret. Reads that keep overlapping delay the
-emptying, so the log can hold them until it reaches 20,000 rows. A read that fails to read the log
-empties it anyway, so a failure that repeats cannot let it grow.
+emptying, so the log can hold them until it reaches 20,000 rows.
 
 ## What it can leave out
 

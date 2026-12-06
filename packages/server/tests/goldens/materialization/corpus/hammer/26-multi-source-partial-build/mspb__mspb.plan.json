@@ -60,8 +60,7 @@
     "sources": {
       "by_date@<hammer>/mspb/mspb.malloy": {
         "annotationFields": {
-          "name": "mspb_by_date",
-          "storage": "lake"
+          "name": "mspb_by_date"
         },
         "columns": [
           {
@@ -94,8 +93,7 @@
       },
       "by_region@<hammer>/mspb/mspb.malloy": {
         "annotationFields": {
-          "name": "mspb_by_region",
-          "storage": "lake"
+          "name": "mspb_by_region"
         },
         "columns": [
           {

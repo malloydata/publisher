@@ -48,8 +48,7 @@
     "sources": {
       "orders@<hammer>/tsp/tsp.malloy": {
         "annotationFields": {
-          "name": "tsp_orders",
-          "storage": "lake"
+          "name": "tsp_orders_t"
         },
         "columns": [
           {

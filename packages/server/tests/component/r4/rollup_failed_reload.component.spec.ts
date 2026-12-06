@@ -8,7 +8,7 @@
  * that model compiled from (`recordCompiledTexts`), not the broken files on
  * disk, so each keeps answering from its table, equal to live, whether its
  * compile cache is warm (compiled before the save) or cold (a first query
- * after it, or after a rebind cleared the cache). On both tiers.
+ * after it, or after a rebind cleared the cache).
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -18,7 +18,6 @@ import { installSettings } from "../../../src/test_helpers/settings_env";
 import { DATA_FILES, RAW_MODEL } from "./conformance/data";
 import {
    freshLoadPool,
-   LAKE,
    type LoadedFixture,
    loadFixture,
    type Outcome,
@@ -36,16 +35,6 @@ source: orders_db is orders_raw extend {
 // The same, queried first after the broken save: its variant is cold.
 source: orders_db_cold is orders_raw extend {
   #(rollup) grain=["status"]
-  measure: n is count()
-}
-
-source: orders_lake is orders_raw extend {
-  #(rollup) grain=["region"] storage="${LAKE}"
-  measure: total is amount.sum()
-}
-
-source: orders_lake_cold is orders_raw extend {
-  #(rollup) grain=["region"] storage="${LAKE}"
   measure: n is count()
 }
 
@@ -68,30 +57,16 @@ interface Case {
 
 const CASES: Case[] = [
    {
-      label: "a database rollup, warm",
+      label: "a rollup, warm",
       malloy:
          "run: orders_db -> { group_by: status; aggregate: total; order_by: status }",
       servedBy: "rollup",
       warm: true,
    },
    {
-      label: "a database rollup, cold",
+      label: "a rollup, cold",
       malloy:
          "run: orders_db_cold -> { group_by: status; aggregate: n; order_by: status }",
-      servedBy: "rollup",
-      warm: false,
-   },
-   {
-      label: "a storage= rollup, warm",
-      malloy:
-         "run: orders_lake -> { group_by: region; aggregate: total; order_by: region }",
-      servedBy: "rollup",
-      warm: true,
-   },
-   {
-      label: "a storage= rollup, cold",
-      malloy:
-         "run: orders_lake_cold -> { group_by: region; aggregate: n; order_by: region }",
       servedBy: "rollup",
       warm: false,
    },
@@ -155,8 +130,6 @@ describe("a broken save while the last good model serves", () => {
          "database",
          "database",
          "database",
-         "storage",
-         "storage",
       ]);
    });
 

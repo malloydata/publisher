@@ -11,7 +11,7 @@ import {
    hardCloseOwnedDuckDBConnections,
    ownDuckDBConnection,
 } from "../../duckdb_hard_close";
-import { readStoredTableFactsOn, storedTableName } from "./stored_table_facts";
+import { readStoredTableFactsOn } from "./stored_table_facts";
 
 const owner = {};
 const dirs: string[] = [];
@@ -48,8 +48,8 @@ async function lake(): Promise<{ session: DuckDBConnection; data: string }> {
    return { session, data };
 }
 
-describe("a stored table's facts", () => {
-   it("are the live files' count, bytes and row groups, as the files on disk say", async () => {
+describe("an extract table's facts", () => {
+   it("are the live data files' count and every live file's bytes, deletes included", async () => {
       const { session, data } = await lake();
       await session.runSQL(
          "CREATE TABLE dest.main.t AS SELECT i, md5(i::VARCHAR) AS s FROM range(300000) r(i)",
@@ -57,22 +57,17 @@ describe("a stored table's facts", () => {
       await session.runSQL(
          "INSERT INTO dest.main.t SELECT i, md5(i::VARCHAR) FROM range(300000, 400000) r(i)",
       );
+      // A delete file beside the two data files: the stats route counts its
+      // bytes, so these do too.
+      await session.runSQL("DELETE FROM dest.main.t WHERE i % 2 = 0");
       const files = parquetFiles(data);
-      expect(files.length).toBe(2);
-      // The oracle: DuckDB's own footer read of the files on disk, and their sizes.
-      const footers = await session.runSQL(
-         `SELECT sum(num_row_groups) AS n FROM parquet_file_metadata([${files
-            .map((f) => `'${f}'`)
-            .join(", ")}])`,
-      );
-      const rowGroups = Number((footers.rows[0] as { n: unknown }).n);
-      expect(rowGroups).toBeGreaterThan(2);
+      expect(files.length).toBeGreaterThan(2);
+      // The oracle: the files on disk, every one of them live.
       expect(
          await readStoredTableFactsOn(session, "dest", "main", "t"),
       ).toEqual({
          files: 2,
          bytes: files.reduce((sum, f) => sum + statSync(f).size, 0),
-         rowGroups,
       });
    });
 
@@ -81,22 +76,13 @@ describe("a stored table's facts", () => {
       await session.runSQL("CREATE TABLE dest.main.empty (i INTEGER)");
       expect(
          await readStoredTableFactsOn(session, "dest", "main", "empty"),
-      ).toEqual({ files: 0, bytes: 0, rowGroups: 0 });
+      ).toEqual({ files: 0, bytes: 0 });
    });
 
-   it("name a qualified table by its own schema, else the destination's", () => {
-      expect(storedTableName("analytics.daily", {} as never)).toEqual({
-         schema: "analytics",
-         table: "daily",
-      });
+   it("are undefined, not a failed build, when the table cannot be listed", async () => {
+      const { session } = await lake();
       expect(
-         storedTableName("daily", {
-            ducklakeConnection: { destinationSchema: "stored" },
-         } as never),
-      ).toEqual({ schema: "stored", table: "daily" });
-      expect(storedTableName("daily", {} as never)).toEqual({
-         schema: "main",
-         table: "daily",
-      });
+         await readStoredTableFactsOn(session, "dest", "main", "missing"),
+      ).toBeUndefined();
    });
 });

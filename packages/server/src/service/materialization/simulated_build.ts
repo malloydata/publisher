@@ -35,14 +35,11 @@ import type { Collation, TableCollations } from "./domain/collation";
 import {
    type ColumnContract,
    dialectReadsCollations,
-   parseContract,
 } from "./domain/column_contract";
 import { underCompilerKeys } from "./domain/binding";
 import type { ManifestEntry, ObservedColumns } from "./domain/types";
-import { instructionTier } from "./domain/placement";
 import { upstreamTypesOf } from "./domain/upstream_schemas";
 import { edgesBySourceID } from "./domain/compiled_build_plan";
-import type { Tier } from "./domain/vocabulary";
 import {
    builtCollationIdentities,
    describedNativeTypes,
@@ -54,12 +51,10 @@ import {
    buildReadsTable,
    buildSQLOf,
    compileRunPlan,
-   projectToStoredColumns,
    type RunPlan,
 } from "./run/run_plan";
 import { deriveSelfInstructions } from "./run/run_instructions";
 import { pairLeafRefusal } from "./run/pair_leaf_gate";
-import { pairLeafContractKeys } from "./domain/table_plans";
 import {
    predictedCollations,
    predictedObservedColumns,
@@ -68,7 +63,6 @@ import {
    type PredictionMethod,
    simulatedContract,
 } from "./simulated_columns";
-import { persistSourceQueryTimezone } from "./stored_column_types";
 import {
    predictKeys,
    type PredictedKey,
@@ -91,15 +85,12 @@ interface SimulatedTable {
    address: string;
    sourceID: string;
    sourceName: string;
-   tier: Tier;
    /** The source's warehouse connection. */
    connectionName: string;
    /** The source's warehouse dialect. */
    dialect: string;
-   /** The storage destination, on the storage tier. */
-   destinationName?: string;
    physicalTableName: string;
-   /** What a build would run: the CTAS's SELECT, or the destination's read. */
+   /** What a build would run: the CTAS's SELECT. */
    buildSQL: string;
    /**
     * The SQL its reads were made over: the build SQL with every stored
@@ -201,61 +192,6 @@ export class SimulationCache {
    }
 }
 
-/**
- * Why a storage destination cannot hold its tables locally
- * ({@link SimulateBuildRequest.destinationAbsence}); undefined when it can:
- * no destination of that name is declared (`not_declared`), it is declared
- * as a `publisher` proxy to another server's destination, which nothing
- * here builds into (`proxy`), or its catalog does not exist yet
- * (`catalog_missing`).
- */
-export type DestinationAbsence = (
-   destinationName: string,
-) => Promise<"not_declared" | "proxy" | "catalog_missing" | undefined>;
-
-/**
- * The fact a table whose destination cannot hold it locally carries. A
- * source on a proxy the plan plans as the host names a destination the host
- * declares, so whether it serves there is not knowable here. A source on a
- * connection of this server names a destination this server should declare:
- * an undeclared one is a configuration error knowable here, which the
- * fact says how to fix.
- */
-export function destinationFact(
-   destinationName: string,
-   absence: "not_declared" | "proxy" | "catalog_missing",
-   sourceProxied: boolean,
-): MaterializationFact {
-   const answeredLive =
-      "so the served copy cannot re-root onto this table and its queries are reported answered live";
-   if (absence === "catalog_missing") {
-      return {
-         fact: "destination",
-         value: `no catalog of storage destination "${destinationName}" exists locally, ${answeredLive}; against a destination whose catalog exists, it may serve`,
-         basis: "not_knowable_locally",
-      };
-   }
-   const where =
-      absence === "proxy"
-         ? `storage destination "${destinationName}" is a proxy to another server's destination, which nothing on this server builds into`
-         : `storage destination "${destinationName}" is not declared on this server`;
-   if (sourceProxied) {
-      return {
-         fact: "destination",
-         value: `${where}, ${answeredLive}; it is the host's, and against the host's destination it may serve`,
-         basis: "not_knowable_locally",
-      };
-   }
-   return {
-      fact: "destination",
-      value:
-         absence === "proxy"
-            ? `${where}, ${answeredLive}. The source's connection is this server's, so no host builds it either: name a storage destination this server declares.`
-            : `${where}, ${answeredLive}. Configure a storage destination named "${destinationName}" on the environment, or fix the name.`,
-      basis: "exact",
-   };
-}
-
 /** What {@link simulateBuild} reads. */
 interface SimulateBuildRequest {
    /** The package as loaded: its plan is compiled from it, as a run compiles it. */
@@ -264,13 +200,6 @@ interface SimulateBuildRequest {
    packageName: string;
    packagePath: string;
    cache: SimulationCache;
-   /**
-    * Why a storage destination cannot hold its tables locally, if it
-    * cannot ({@link DestinationAbsence}). Its tables cannot be re-rooted onto
-    * and are answered live: such a table says so in a fact
-    * ({@link destinationFact}).
-    */
-   destinationAbsence?: DestinationAbsence;
    /** The simulated build's time; now when absent. */
    now?: Date;
 }
@@ -280,8 +209,6 @@ interface PlannedInstruction {
    address: string;
    sourceID: string;
    source: PersistSource;
-   tier: Tier;
-   destinationName?: string;
    physicalTableName: string;
    materializedTableId: string;
 }
@@ -321,10 +248,6 @@ function plannedInstructions(
             address: instruction.sourceEntityId,
             sourceID,
             source: table.source,
-            tier: instructionTier(instruction),
-            ...(instruction.destination
-               ? { destinationName: instruction.destination }
-               : {}),
             physicalTableName: instruction.physicalTableName,
             materializedTableId: instruction.materializedTableId,
          },
@@ -404,20 +327,15 @@ function renderedSQL(
    compilerKeys: Record<string, string> | undefined,
    runPlan: RunPlan,
 ): string {
-   // A warehouse SQL reads no `storage=` table: a storage upstream is
-   // inlined, as a run's warehouse render inlines it.
    const manifest = underCompilerKeys(
       { entries: databaseEntries, strict: false },
       compilerKeys,
    );
-   const buildSQL = buildSQLOf(
+   return buildSQLOf(
       planned.source,
       manifest,
       runPlan.tables[planned.sourceID]?.target,
    );
-   return planned.tier === "storage"
-      ? projectToStoredColumns(planned.source, buildSQL)
-      : buildSQL;
 }
 
 /** The note of a collation read that answered not every string column. */
@@ -522,20 +440,18 @@ async function tableReads(
             retry,
          );
       }
-      if (planned.tier === "database") {
-         identities = await noted(
-            context.budget,
-            noteOf("collations"),
-            (signal) =>
-               builtCollationIdentities(
-                  connection,
-                  readSQL,
-                  names.strings,
-                  signal,
-               ),
-            retry,
-         );
-      }
+      identities = await noted(
+         context.budget,
+         noteOf("collations"),
+         (signal) =>
+            builtCollationIdentities(
+               connection,
+               readSQL,
+               names.strings,
+               signal,
+            ),
+         retry,
+      );
       live = await noted(
          context.budget,
          noteOf("collations"),
@@ -574,9 +490,6 @@ async function simulateTable(
       packagePath: string;
       note: (note: SimulationNote) => void;
       budget: ReadBudget;
-      destinationAbsence?: DestinationAbsence;
-      /** The contracts of the tables its build stacks on ({@link stackedOnContracts}). */
-      stackedOn?: readonly (ColumnContract | undefined)[];
    },
 ): Promise<SimulatedTable> {
    const { runPlan, sql, builtAt } = context;
@@ -602,11 +515,9 @@ async function simulateTable(
    const method: PredictionMethod =
       reads.fields && !typesGuessed ? "described" : "declared";
    const columns = predictStoredColumns({
-      tier: planned.tier,
       dialect,
       fields: reads.fields ?? declaredFields(source),
       declared: declaredTypes(source),
-      queryTimezone: persistSourceQueryTimezone(source),
       natives: {
          ...(reads.natives ? { described: reads.natives } : {}),
          ...(upstreamTypes ? { upstream: upstreamTypes } : {}),
@@ -615,7 +526,6 @@ async function simulateTable(
    // A database table's strings, on an engine whose collations are read,
    // whose read did not answer: unread, never a read `none`.
    const collationsUnread =
-      planned.tier === "database" &&
       dialectReadsCollations(dialect) === true &&
       (capabilitiesOf(dialect).stringCollation === "column"
          ? reads.identities === undefined
@@ -625,7 +535,6 @@ async function simulateTable(
               columns.filter((c) => c.isString).map((c) => c.name),
            ));
    const collations = predictedCollations({
-      tier: planned.tier,
       columns,
       ...(reads.live && !collationsUnread ? { live: reads.live } : {}),
       ...(reads.identities ? { identities: reads.identities } : {}),
@@ -634,19 +543,14 @@ async function simulateTable(
       address: planned.address,
       sourceID: planned.sourceID,
       sourceName: source.name,
-      tier: planned.tier,
       connectionName: source.connectionName,
       dialect,
-      ...(planned.destinationName
-         ? { destinationName: planned.destinationName }
-         : {}),
       physicalTableName: planned.physicalTableName,
       buildSQL: sql,
       readSQL: context.readSQL,
       columns,
       collations,
       observed: predictedObservedColumns({
-         tier: planned.tier,
          sourceDialect: dialect,
          columns,
          collations,
@@ -656,27 +560,10 @@ async function simulateTable(
    };
    const keys = await predictKeys(base, runPlan, context);
    const facts = await simulationFacts(base, source, keys, context);
-   const absence = planned.destinationName
-      ? await context.destinationAbsence?.(planned.destinationName)
-      : undefined;
-   if (absence && planned.destinationName) {
-      facts.push(
-         destinationFact(
-            planned.destinationName,
-            absence,
-            runPlan.proxiedConnections?.includes(source.connectionName) ===
-               true,
-         ),
-      );
-   }
    const contract = simulatedContract({
-      tier: planned.tier,
       sourceDialect: dialect,
       columns,
       collations,
-      ...(reads.live ? { live: reads.live } : {}),
-      upstreamTypes,
-      ...(context.stackedOn ? { stackedOn: context.stackedOn } : {}),
       ...(collationsUnread
          ? {
               collationsUnread: new Set(
@@ -706,19 +593,9 @@ async function simulateTable(
       materializedTableId: planned.materializedTableId,
       physicalTableName: planned.physicalTableName,
       connectionName: source.connectionName,
-      ...(planned.destinationName
-         ? { storageDestinationName: planned.destinationName }
-         : {}),
       realization: "COPY",
       schema,
-      ...(planned.tier === "database"
-         ? {
-              nativeSchema: columns.map((c) => ({
-                 name: c.name,
-                 type: c.nativeType,
-              })),
-           }
-         : {}),
+      nativeSchema: columns.map((c) => ({ name: c.name, type: c.nativeType })),
       rowCount: null,
       buildDurationMs: null,
       queryCostBytes: null,
@@ -779,68 +656,20 @@ export function upstreamRelationOf(
 }
 
 /**
- * The contracts of the stored tables a `storage=` build stacks on in its
- * destination, as a run reads them in place of its source, or undefined
- * when it stacks on none: each `storage=` table in the same destination it
- * is compiled over ({@link storedUpstreamsOf}'s `direct`), and each along
- * its edges whose table its build reads. A table in the set that was not
- * simulated has no contract, so the contract writer keeps no upstream type
- * (`gateExactThrough`), as for a real build over a table with none.
- */
-export function stackedOnContracts(
-   planned: PlannedInstruction,
-   relation: UpstreamRelation,
-   entries: Readonly<Record<string, ManifestEntry>>,
-): (ColumnContract | undefined)[] | undefined {
-   if (planned.tier !== "storage") return undefined;
-   const inDestination = (id: string) => {
-      const upstream = relation.plannedBySourceID.get(id);
-      return (
-         upstream?.tier === "storage" &&
-         upstream.destinationName === planned.destinationName
-      );
-   };
-   const { direct, edges } = storedUpstreamsOf(planned, relation);
-   const ids = new Set([...direct].filter(inDestination));
-   for (const id of edges) {
-      if (
-         !ids.has(id) &&
-         inDestination(id) &&
-         relation.reads(planned.sourceID, id)
-      ) {
-         ids.add(id);
-      }
-   }
-   if (ids.size === 0) return undefined;
-   return [...ids].map((id) => {
-      const address = relation.plannedBySourceID.get(id)?.address;
-      return address === undefined
-         ? undefined
-         : parseContract(entries[address]?.contract);
-   });
-}
-
-/**
  * The upstreams whose stored tables `planned`'s build reads, by sourceID, as
  * a run reads them, each refused when missing, never recomputed from raw.
  *
  * `direct`: the tables a build compiled over its upstreams reads
- * (`overStoredBase`, `storedInDestination`), an extension's parent
- * (`buildsOver`), and a rollup's base (`overStoredBase`, `storedBase`).
+ * (`overStoredBase`), an extension's parent (`buildsOver`), and a rollup's
+ * base (`overStoredBase`).
  *
  * `edges`: a `#@ persist` or `#(materialize)` table's edges in the plan,
  * each a stored read only when its build reads the upstream's table
  * ({@link BuildReads}, asked by the caller only of a missing upstream): an
  * edge may be a join only a read applies (declared in its `extend`), which
  * its build never reads, as the plan's own refusals judge it
- * (`refuseOverMissingUpstreams`). A database build renders strictly, so a
- * database upstream it reads must have its table, and a `storage=` build is
- * refused when a persisted upstream it reads (the ones it stacks on,
- * `buildDownstreamViaParents`) is not in its manifest. A database table's
- * edge to a `storage=` upstream is left out without a render: the plan
- * already refuses any database build that reads a `storage=` upstream's
- * table (`refuseAcrossPlacements`), so such an edge that survives to a run
- * is unread, and skipping it only saves asking.
+ * (`refuseOverMissingUpstreams`). A build renders strictly, so an upstream
+ * it reads must have its table.
  *
  * A persisted view's or a rollup's edges (`withReadEdges`) only order
  * the run: without an over-stored build, its SQL reads the warehouse.
@@ -854,14 +683,7 @@ function storedUpstreamsOf(
    const readsAlongEdges = table?.kind !== "view" && table?.kind !== "rollup";
    const edges = (
       readsAlongEdges ? (relation.edges.get(planned.sourceID) ?? []) : []
-   ).filter(
-      (id) =>
-         id !== planned.sourceID &&
-         !(
-            planned.tier === "database" &&
-            relation.plannedBySourceID.get(id)?.tier === "storage"
-         ),
-   );
+   ).filter((id) => id !== planned.sourceID);
    const over =
       table?.kind === "view" ||
       table?.kind === "persist" ||
@@ -879,15 +701,8 @@ function storedUpstreamsOf(
    ) {
       direct.add(table.rollup.baseSourceID);
    }
-   const stored =
-      table?.kind === "view" || table?.kind === "persist"
-         ? table.storedInDestination
-         : undefined;
-   for (const u of stored?.upstreams ?? []) direct.add(u.sourceID);
    const parent = table?.materialize?.buildsOver;
    if (parent) direct.add(parent.sourceID);
-   const base = table?.kind === "rollup" ? table.storedBase : undefined;
-   if (base) direct.add(base.tableSourceID ?? base.baseSourceID);
    direct.delete(planned.sourceID);
    return { direct, edges };
 }
@@ -896,23 +711,13 @@ function storedUpstreamsOf(
 interface PairReliance {
    sourceID: string;
    leafKeys: readonly string[];
-   /**
-    * Set for a stacked build's edge: relied on only when the build reads
-    * the pair table's table ({@link BuildReads}).
-    */
-   alongEdge?: true;
 }
 
 /**
  * The pair tables a table's build reads with the join put back
  * (text/pair_reroot.ts), each with the leaf key checks the build relies on:
- * a database view or query over one (`overStoredBase`), a `storage=` one
- * over one in its destination (`storedInDestination`), an extension table
- * over a pair parent (`buildsOver.mode.pair`), and a `storage=` `#@ persist`
- * table built over its stored parents in its destination (the run's
- * `buildDownstreamViaParents`, whose `leafChecked` refuses a pair parent it
- * reads without the check passed): each pair table along its edges in the
- * same destination whose table its build reads.
+ * a view or query over one (`overStoredBase`), and an extension table over a
+ * pair parent (`buildsOver.mode.pair`).
  */
 function pairLeafReliance(
    planned: PlannedInstruction,
@@ -927,48 +732,12 @@ function pairLeafReliance(
          leafKeys: over.pairLeafKeys,
       });
    }
-   const stored =
-      table?.kind === "view" || table?.kind === "persist"
-         ? table.storedInDestination
-         : undefined;
-   for (const u of stored?.upstreams ?? []) {
-      if (u.pairLeafKeys) {
-         out.push({ sourceID: u.sourceID, leafKeys: u.pairLeafKeys });
-      }
-   }
    const parent = table?.materialize?.buildsOver;
    if (parent?.mode.pair) {
       out.push({
          sourceID: parent.sourceID,
          leafKeys: parent.mode.pair.leafKeys,
       });
-   }
-   // Built over its stored parents: a `storage=` `#@ persist` table that
-   // does not build from its own proven text, stacked on the tables its
-   // edges read in its destination.
-   if (
-      table?.kind === "persist" &&
-      planned.tier === "storage" &&
-      planned.destinationName !== undefined &&
-      !stored
-   ) {
-      for (const id of relation.edges.get(planned.sourceID) ?? []) {
-         const upstream = relation.plannedBySourceID.get(id);
-         const plan = relation.runPlan.tables[id]?.materialize;
-         if (
-            id === planned.sourceID ||
-            upstream?.destinationName !== planned.destinationName ||
-            !plan ||
-            !(plan.pair || plan.pairBlocks)
-         ) {
-            continue;
-         }
-         out.push({
-            sourceID: id,
-            leafKeys: pairLeafContractKeys(plan),
-            alongEdge: true,
-         });
-      }
    }
    return out;
 }
@@ -1038,13 +807,12 @@ export function withoutRefusedBuilds(
          continue;
       }
       const unchecked = pairLeafReliance(p, relation).find(
-         ({ sourceID, leafKeys, alongEdge }) => {
+         ({ sourceID, leafKeys }) => {
             const address = addressOf(sourceID);
             const upstream = address ? entries[address] : undefined;
             return (
                pairLeafRefusal(p.source.name, sourceID, leafKeys, upstream) !==
-                  undefined &&
-               (!alongEdge || relation.reads(p.sourceID, sourceID))
+               undefined
             );
          },
       );
@@ -1090,7 +858,6 @@ async function simulateBuildUnmetered(
    // order reads it.
    const databaseEntries: Record<string, { tableName: string }> = {};
    for (const p of planned) {
-      if (p.tier !== "database") continue;
       const dialect =
          runPlan.connections.get(p.source.connectionName)?.dialectName ??
          p.source.dialect.name;
@@ -1128,7 +895,6 @@ async function simulateBuildUnmetered(
       const origin = packagePlan.plan?.sources?.[p.sourceID]?.origin as
          | ManifestEntry["origin"]
          | undefined;
-      const stackedOn = stackedOnContracts(p, relation, entries);
       const table = await simulateTable(p, {
          runPlan,
          sql,
@@ -1139,10 +905,6 @@ async function simulateBuildUnmetered(
          packagePath: request.packagePath,
          note,
          budget,
-         ...(request.destinationAbsence
-            ? { destinationAbsence: request.destinationAbsence }
-            : {}),
-         ...(stackedOn ? { stackedOn } : {}),
       });
       tables.set(p.address, table);
       entries[p.address] = table.entry;

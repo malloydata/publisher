@@ -63,11 +63,21 @@ The package set (`fixtures.ts`) is `storefront` and `governed-analytics` from
 `mat` (a generated 10-model package with four persisted rollups), `mat-mini`
 (one model, two persisted rollups), `gen-index` (30 sources over six model
 files, re-exported by `index.malloy`, with 120 `#(index)` dimensions, four per
-source, tagged as Credible's worker storm tags them) and `gov-arrays` (access
-governed by a given over array columns and a repeated record). Each is written
-as two versions.
+source, tagged as Credible's worker storm tags them), `gen-index-large` (the
+large preset, 144 sources tagged the same way: 576 `#(index)` dimensions and
+nothing persisted, the fleet's largest indexed shape), `mat-index` (`mat` with
+its fact sources' dimensions indexed and an indexed dimension on each persisted
+rollup's report source, so an index reaches a stored table) and `gov-arrays`
+(access governed by a given over array columns and a repeated record). Each is
+written as two versions. `gen-index-large` and `mat-index` stay out of a storm
+whose baseline is the anchor release (`notWithAnchor`): the anchor's storm was
+calibrated without them, and 0.12.6 spends tens of seconds of main-thread time
+per load of `gen-index-large`, which pushes its `/status` p90 past the
+calibrated range and makes the run invalid. Their checks run on pull requests
+and on dispatches that name a baseline, and read "not run against the anchor
+release" otherwise.
 
-1. It creates four environments and places every version in each (64 versions).
+1. It creates four environments and places every version in each (80 versions).
    Each materializing version is published once so its build plan names the
    sources a build manifest binds, and two manifests are written for it.
 2. It drives 160 operations, eight at a time, from a seeded script that is the
@@ -83,12 +93,17 @@ as two versions.
    and then the two sides would not run the same one.
 3. Quiet checks, each in its own probe window, after waiting for two seconds
    with no compile, QueryModel build or load (a run that never gets there is
-   invalid). Two run before the storm, because the storm starts background work
+   invalid). Four run before the storm, because the storm starts background work
    (a `get_context` index build reading `#(index)` values) that translates
    queries on the main thread for minutes afterwards:
    - one ad-hoc query against `mat-mini` (a positive control: it must count at
      least one compile), then three identical re-binds of the same version;
-   - the first load of a `gen-index` version, then three `/entities` reads.
+   - the first load of a `gen-index` version, then three `/entities` reads;
+   - three loads of a `gen-index-large` version, each from unloaded, in one
+     window: the event-loop time spent in blocks of 50 ms or more, per load;
+   - one load of a `mat-index` version, from unloaded: the main-thread
+     QueryModel builds whose caller is `buildIdOf`, which only an index reach
+     walked on the main thread makes.
 
    One runs after it: twenty `/status` polls after unloading three versions.
 
@@ -143,6 +158,8 @@ ratio moves to 1.75x before the CPU ratio moves.
 | main-thread Malloy compiles on an identical re-bind | absolute | 0 | re-binding the manifest a version already holds and translating Malloy on the main thread for it: 0.13.1's served-copy recompile, and 0.12.0 to 0.12.5's `compileErrorOf` |
 | loads started by `/status` | absolute | 0 | a heartbeat that starts a package load |
 | main-thread QueryModel builds on an indexed load | absolute | 20 | work per `#(index)` dimension on the main thread: 0.12.1 to 0.12.5 build 256 for `gen-index`'s 120 dimensions (`buildDimIndexFingerprintLookup`), every other build 4 |
+| event-loop blocking per large indexed load vs baseline (not against the anchor) | relative | 1.4x, once the candidate's is over 200 ms per load | work per indexed source on the main thread, in blocks: 0.18.11 walked each one after every load (#2190), about 500 ms per load of `gen-index-large` in blocks of 50 ms or more against 0.18.10's 300. The storm's own figures, mixed over every package, did not separate the two |
+| main-thread index-reach compiles on a persisted indexed load (not against the anchor) | absolute | 0 | an index reach that falls back to the main thread for a package that persists, which `gen-index-large` (nothing persisted, so its reach is skipped) cannot show: 0.18.11 compiles one per model file in `mat-index` |
 
 The relative CPU check does not catch #7641 at this fixture's size: its
 fingerprints cost about 50 ms per load here, against about 1 s per load on the

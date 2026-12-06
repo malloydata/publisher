@@ -73,6 +73,7 @@
           "sourceName": "ov"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "view",
           "measuredOn": "table",
           "mode": "local",
@@ -148,6 +149,7 @@
           "sourceName": "ov"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "view",
           "measuredOn": "table",
           "mode": "local",

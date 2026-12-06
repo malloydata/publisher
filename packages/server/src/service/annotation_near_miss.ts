@@ -11,7 +11,7 @@
  * refusal: a route that merely looks like one of ours may be another app's,
  * and the outcome rule warns on what it cannot be sure of. The one exception
  * is a near miss of a materialization route or directive (`#(materialise)`,
- * `#@ persits`), which fails the load (`materialization-near-miss`), as a
+ * `#(extrct)`, `#@ persits`), which fails the load (`materialization-near-miss`), as a
  * misspelled gate does. The gate spellings
  * the load refuses (`collectAuthorizeNearMisses`), including a misspelled
  * gate such as `#(authorise)` (`misspelledGateRoute`), are left to that
@@ -73,7 +73,15 @@ function routeIsRead(route: string): boolean {
 const MATERIALIZATION_ROUTES: ReadonlySet<string> = new Set([
    "@",
    ...MATERIALIZE_V2_ROUTES,
+   "extract",
 ]);
+
+/**
+ * Routes a near miss must come within one edit of. `extract` sits two edits
+ * from ordinary words another app may route on (`#(exact)`, `#(extra)`,
+ * `#(retract)`, `#(attract)`), and its near miss fails the load.
+ */
+const ONE_EDIT_ROUTES: ReadonlySet<string> = new Set(["extract"]);
 
 /** The `#@` directives that make a source persist or roll up. */
 const PERSIST_DIRECTIVES: readonly string[] = ["persist", "preaggregate"];
@@ -108,7 +116,7 @@ function misspelledOwnedRoute(name: string): Intended | undefined {
    for (const route of OWNED_ROUTES) {
       const target = foldRouteName(route);
       const distance = editDistance(folded, target);
-      const limit = target.length <= 5 ? 1 : 2;
+      const limit = target.length <= 5 || ONE_EDIT_ROUTES.has(route) ? 1 : 2;
       if (distance <= limit && (!best || distance < best.distance)) {
          best = { route, distance };
       }
@@ -238,7 +246,7 @@ export function annotationNearMisses(
       if (intended === "malformed") {
          findings.push({
             route: "",
-            tier: "unservable",
+            outcome: "unservable",
             code: ANNOTATION_MALFORMED_ROUTE_CODE,
             message:
                `\`${written}\` does nothing: Malloy cannot route its prefix, ` +
@@ -258,7 +266,7 @@ export function annotationNearMisses(
          !MATERIALIZE_V2_ROUTES.has(routeOfNote(note.text.trimStart()) ?? "");
       findings.push({
          route: intended.route,
-         tier: materialization ? "malformed" : "unservable",
+         outcome: materialization ? "malformed" : "unservable",
          code: materialization
             ? MATERIALIZATION_NEAR_MISS_CODE
             : ANNOTATION_NEAR_MISS_CODE,

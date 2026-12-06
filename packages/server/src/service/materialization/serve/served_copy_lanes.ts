@@ -31,9 +31,8 @@ export interface LaneCompiled {
    generation: number;
    /** The bindings it was compiled over, by identity. */
    over: readonly Binding[];
-   /** Bindings actually re-rooted, with their destination under its alias. */
+   /** Bindings actually re-rooted. */
    rerooted: Binding[];
-   aliased: Binding[];
    /**
     * A compile that threw rather than recording why: kept, so a verdict
     * judges it, but never reused by a request, which compiles again (the
@@ -57,8 +56,7 @@ type CompileCopy<C> = (
  * What a served copy's compile reads of a binding: everything but how fresh
  * the table is (`freshAsOf`, its window and fallback, which decide only
  * whether the pin reads it) and what the router reads of it beside the copy
- * (`ownGateKept`, `holdsOnlyUngatedRows`, `retypedColumns`, a rollup's key
- * check). A field added to `Binding` is read
+ * (`retypedColumns`). A field added to `Binding` is read
  * here until it is listed, so a new input recompiles rather than reuses.
  * Memoized per binding, which is replaced, never edited.
  */
@@ -70,11 +68,7 @@ export function compileInputOf(b: Binding): string {
          freshAsOf: _freshAsOf,
          freshnessWindowSeconds: _window,
          freshnessFallback: _fallback,
-         ownGateKept: _gateKept,
-         holdsOnlyUngatedRows: _ungated,
          retypedColumns: _retyped,
-         rollupKey: _rollupKey,
-         grainJoinKeys: _grainJoinKeys,
          ...read
       } = b;
       input = JSON.stringify(read);
@@ -129,15 +123,10 @@ function reboundTo<C extends LaneCompiled>(
       byInput.set(input, b);
    }
    const now = (b: Binding): Binding => byInput.get(compileInputOf(b)) ?? b;
-   const rerooted = compiled.rerooted.map(now);
    return {
       ...compiled,
       over: bindings,
-      rerooted,
-      aliased: rerooted.map((b, i) => ({
-         ...b,
-         destinationName: compiled.aliased[i].destinationName,
-      })),
+      rerooted: compiled.rerooted.map(now),
    };
 }
 
@@ -194,10 +183,16 @@ export class CompiledCopyLanes<C extends LaneCompiled> {
     * copy is compiled again (`BindingLifecycle.recompileServedCopies`).
     */
    stale(lane: number, bindings: readonly Binding[]): boolean {
-      return (
-         (!!this.judged(lane) || this.owed.has(lane)) &&
-         !this.keepsFor(lane, bindings)
-      );
+      return this.mayBeStale(lane) && !this.keepsFor(lane, bindings);
+   }
+
+   /**
+    * Whether `lane` has judged at least once, or is owed a compile: the
+    * first half of {@link stale}, which needs no bindings, so a caller that
+    * has to work out the bindings asks this first.
+    */
+   mayBeStale(lane: number): boolean {
+      return !!this.judged(lane) || this.owed.has(lane);
    }
 
    /**

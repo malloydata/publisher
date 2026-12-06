@@ -545,15 +545,13 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
     */
    pathUnavailable?: true;
    /**
-    * What the query cost the storage destination that answered it: HTTP
-    * requests and bytes, row groups and files read, and the wait for
-    * a session (storage_read.ts). A field it could not measure is null and
-    * named in `notMeasured`, never zero. Absent when the query read no
-    * storage destination, or `duckdb.storageReadStats` is off.
+    * What the query read from the storage of the extract that answered it:
+    * HTTP requests and bytes, row groups and files (storage_read.ts). Absent
+    * when no extract answered it, or `duckdb.storageReadStats` is off.
     */
    storageRead?: StorageRead;
    /**
-    * Why a query answered by a storage destination has no `storageRead`
+    * Why a query an extract answered has no `storageRead`
     * ({@link StorageReadUnavailable}), so its absence reads as unknown.
     */
    storageReadUnavailable?: StorageReadUnavailable;
@@ -566,7 +564,16 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
  * same facts as attributes on the active span when there is one.
  */
 export function emitAccessRecord(record: AccessRecord): void {
+   logAccessRecord(record);
+   setAccessSpanAttributes(record);
+}
+
+function logAccessRecord(record: AccessRecord): void {
    logger.info("Access record", record);
+}
+
+/** The `publisher.access.*` attributes of `record`, on the active span. */
+function setAccessSpanAttributes(record: AccessRecord): void {
    const span = trace.getActiveSpan();
    if (!span) return;
    span.setAttributes({
@@ -663,10 +670,21 @@ function recordedErrorText(error: unknown, answered: string): string {
    return text.slice(0, MAX_RECORDED_ERROR_CHARS);
 }
 
+/**
+ * The longest an access record waits for its query's `storageRead` after the
+ * response. A read the log took longer to give back is recorded as
+ * `storageReadUnavailable: "timed_out"`, so a hung read cannot hold back
+ * the record. Measured reads settle in 5 to 20 ms.
+ */
+export const STORAGE_READ_RECORD_WAIT_MS = 2_000;
+
 /** Emit a record such that a failure to build or write it never replaces the query's own answer. */
-function emitBestEffort(build: () => AccessRecord): void {
+function emitBestEffort(
+   build: () => AccessRecord,
+   emit: (record: AccessRecord) => void = emitAccessRecord,
+): void {
    try {
-      emitAccessRecord(build());
+      emit(build());
    } catch (failure) {
       try {
          logger.error("Access record not emitted", { error: failure });
@@ -739,11 +757,28 @@ export async function withAccessRecord<T>(
       ...(storageRead ?? {}),
    });
    if (audit.storageRead) {
-      // The response does not wait for the storage read; the record does.
+      // The response does not wait for the storage read; the log line does,
+      // for a bounded time. The span's attributes, which carry nothing of
+      // the read, are set now: the span ends with the response.
+      emitBestEffort(okRecord, setAccessSpanAttributes);
       const pending = audit.storageRead;
-      void pending.then(
-         (outcome) => emitBestEffort(() => okRecord(outcome)),
-         () => emitBestEffort(() => okRecord()),
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timedOut = new Promise<StorageReadOutcome>((resolve) => {
+         timer = setTimeout(
+            () => resolve({ storageReadUnavailable: "timed_out" }),
+            STORAGE_READ_RECORD_WAIT_MS,
+         );
+         timer.unref?.();
+      });
+      void Promise.race([pending, timedOut]).then(
+         (outcome) => {
+            clearTimeout(timer);
+            emitBestEffort(() => okRecord(outcome), logAccessRecord);
+         },
+         () => {
+            clearTimeout(timer);
+            emitBestEffort(() => okRecord(), logAccessRecord);
+         },
       );
    } else {
       emitBestEffort(() => okRecord());

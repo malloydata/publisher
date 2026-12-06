@@ -16,10 +16,18 @@
  * caller's rows could not keep. A gate that cannot be read is named a lock,
  * as the gate walk fails closed to a deny.
  *
+ * An extract whose copied query part reads a gate or a given is refused
+ * under its own finding code, {@link EXTRACT_GATE_REFUSAL}, whatever the
+ * gate's kind: the copy is built for no caller, so it is refused at load
+ * before any caller asks (gate_policy.ts, `extractKeepsGate`).
+ *
  * Pure.
  */
 
 import type { RefusedReason } from "./types";
+
+/** The finding code of an extract refused for a gate or given its copied query part reads. */
+export const EXTRACT_GATE_REFUSAL = "extract-caller-dependent";
 
 /** The two names a gate refusal takes. */
 export type GateRefusalReason = Extract<

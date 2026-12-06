@@ -27,7 +27,7 @@ wider than the declared `type:`. Three probes then reference it: a direct select
 Expected: the two direct references fail to resolve, and `select: *` expands over
 the declared columns only. `select: *` is the discriminating probe — it must
 SUCCEED while returning only declared columns, and its stale total proves the row
-came from the snapshot, so the probes really did exercise the storage path against
+came from the snapshot, so the probes really did exercise the stored-table path against
 the widened table rather than falling back to live.
 
 Note on scope: this constructs the state with a column that was never captured,
@@ -56,7 +56,7 @@ REST (`--init` wipes the store; a plain restart keeps the old model).
 
 source: orders is orders_pg.table('public.shp_orders')
 
-#@ persist name="shp_daily" storage=lake
+#@ persist name="shp_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total is amount.sum()
@@ -65,11 +65,11 @@ source: daily is orders -> {
 
 ## Publish shp
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Query base
 
-Baseline: the source serves from storage over its two declared columns.
+Baseline: the source serves from its table over its two declared columns.
 
 ```malloy
 run: daily -> { select: order_date, total; order_by: order_date asc }
@@ -82,10 +82,10 @@ Expect:
 | 2026-01-01 | 150   |
 | 2026-01-02 | 200   |
 
-## Operator lake
+## Operator orders_pg
 
 Smuggle a column into the stored table, out-of-band through the operator's own
-read-write DuckLake client. The publisher's captured schema still says
+client. The publisher's captured schema still says
 `order_date, total`, so the declared `type:` does not know this column exists.
 
 ```sql
@@ -95,7 +95,7 @@ UPDATE shp_daily SET secret_col = 'LEAKED';
 
 ## Mutate orders_pg.shp_orders
 
-Change the live source so a stale answer is a positive proof of storage routing —
+Change the live source so a stale answer is a positive proof of stored-table routing —
 otherwise a refusal could just be the live model refusing an undefined column,
 which says nothing about the declared columns.
 

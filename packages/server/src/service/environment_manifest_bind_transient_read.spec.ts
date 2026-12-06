@@ -302,47 +302,6 @@ describe("a manifest bind whose read of its tables fails", () => {
          expect(fields().boundManifestDigest).toBe(boundDigest);
       });
 
-      it("keeps serving the previous binding when a storage= table's read fails transiently, before the database tier moves", async () => {
-         // The destination read is stubbed: what matters is that its
-         // transient failure stops the bind before the recompile applies
-         // the database tier's new table.
-         const mz = pkg.materialization();
-         const served = spyOn(mz, "servedTableIds").mockReturnValue(
-            new Set([id, "stored"]),
-         );
-         const read = spyOn(mz, "readStorageColumns").mockImplementation(
-            async (entries) =>
-               new Map(
-                  Object.keys(entries).map((key) => [
-                     key,
-                     {
-                        unread: "connection_failed" as const,
-                        detail: "sorry, too many clients already",
-                        transient: true as const,
-                     },
-                  ]),
-               ),
-         );
-         try {
-            await writeManifest("summary_b", {
-               stored: {
-                  sourceEntityId: "stored",
-                  sourceName: "elsewhere",
-                  physicalTableName: "lake_table",
-                  storageDestinationName: "lake",
-               },
-            });
-            await bindManifest();
-            expect(read).toHaveBeenCalled();
-            expect(await total(pkg)).toBe(42);
-            expect(fields().manifestBindingStatus).toBe("bind_failed");
-            expect(fields().boundManifestDigest).toBe(boundDigest);
-         } finally {
-            read.mockRestore();
-            served.mockRestore();
-         }
-      });
-
       it("refuses a version-manifest PUT with a 503, restoring nothing and reading nothing again", async () => {
          fault.tables = ["summary_a", "summary_b"];
          fault.error = tooManyClients;
@@ -417,9 +376,14 @@ describe("a manifest bind whose read of its tables fails", () => {
          // A host rewriting the manifest while every read fails: each retry
          // binds other entries, and the window still runs out.
          let flip = false;
+         const writes: Promise<unknown>[] = [];
          const rewriting = setInterval(() => {
             flip = !flip;
-            void writeManifest(flip ? "summary_c" : "summary_b");
+            // On Windows a rename can lose to a retry reading the manifest
+            // (EPERM); the next rewrite lands, which is all this needs.
+            writes.push(
+               writeManifest(flip ? "summary_c" : "summary_b").catch(() => {}),
+            );
          }, 40);
          try {
             await eventually(
@@ -428,6 +392,9 @@ describe("a manifest bind whose read of its tables fails", () => {
             );
          } finally {
             clearInterval(rewriting);
+            // Settled before afterEach removes the directory they write into:
+            // one still writing would fail in whichever test runs next.
+            await Promise.all(writes);
          }
          expect(problems()[0]).toMatchObject({ transient: true });
          expect(await total(pkg)).toBe(42);

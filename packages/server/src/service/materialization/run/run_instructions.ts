@@ -19,7 +19,6 @@ import {
 } from "../domain/column_contract";
 import { PACKAGE_SANDBOX_CONNECTION } from "../../connection_config";
 import { pastDeclaredWindow } from "./freshness_stamp";
-import { instructionTier } from "../domain/placement";
 import type { PersistSource } from "@malloydata/malloy";
 import * as path from "path";
 import { fileURLToPath } from "url";
@@ -67,7 +66,6 @@ import {
    planAddresses,
    type RunPlan,
    sharedTables,
-   storedColumnNames,
    tierGateInputs,
    unkeyableRefusal,
 } from "./run_plan";
@@ -81,6 +79,7 @@ import {
    LedgerEntry,
    ManifestEntry,
    RefusedSource,
+   entryDestination,
 } from "../domain/types";
 import {
    sourceIncrementalRefresh,
@@ -91,7 +90,6 @@ import {
    allSourcesRefusedError,
    refusalRecord,
 } from "./materialization_instructed_run";
-import { resolveStorageDestination } from "./build_upstreams";
 import { selfAssignTableName, STAGING_ID_LEN } from "./build_table_names";
 import { hasAuthorTableName } from "./table_ownership";
 
@@ -114,8 +112,9 @@ export interface SelfTableNaming {
 /**
  * A table an auto-run built under a new name or in a new place, in place of
  * the table an earlier run built for the same source (the same content
- * address) on the same connection: its name changed, or its `storage=`
- * destination did. Once the run commits, the old table is reclaimed when
+ * address) on the same connection: its name changed, or the earlier table
+ * is in a storage destination an older release built it in. Once the run
+ * commits, the old table is reclaimed when
  * Publisher can prove it is its own, and is otherwise kept, and listed as
  * kept when it sits at an author's `name=` (Reclaimer.reclaimRenamedTables).
  */
@@ -128,12 +127,16 @@ export interface RenamedTable {
    /** The table this run builds instead. */
    physicalTableName: string;
    connectionName: string;
-   /** Where this run builds the table: its storage destination, if any. */
+   /**
+    * The storage destination a recorded run built the table in, read from
+    * a run record that names one; a run writes none, since a table builds
+    * only in its source's own connection.
+    */
    storageDestinationName?: string;
    /**
     * Where the earlier table is, when that is not where this run builds:
-    * its storage destination, or none for the source's own database. Absent
-    * when the place is the same.
+    * its storage destination (an older release's), or none for the source's
+    * own database. Absent when the place is the same.
     */
    previousPlace?: { storageDestinationName?: string };
 }
@@ -147,7 +150,6 @@ export interface RenamedTable {
 interface ClearedSource {
    persistSource: PersistSource;
    sourceEntityId: string;
-   destination: string | undefined;
 }
 
 /**
@@ -172,9 +174,7 @@ function gateSources(
    const cleared = new Map<string, EligibilityTier>();
    // A compiled package's plan carries its folds; a hand-made one is decided
    // here, over every source.
-   const tableFolds =
-      compiled.tableFolds ??
-      foldDistinctTableNames(compiled, storedColumnNames);
+   const tableFolds = compiled.tableFolds ?? foldDistinctTableNames(compiled);
    // Two definitions writing one table (sharedTables): neither is built,
    // whether or not the other is rebuilt this run or carried.
    // One set of addresses for every check below, so a key a plan with no
@@ -192,7 +192,6 @@ function gateSources(
             if (include && !include.has(persistSource.name)) continue;
          }
 
-         const destination = resolveStorageDestination(persistSource);
          const isRollup = !!compiled.tables[persistSource.sourceID]?.rollup;
          let sourceEntityId: string;
          // Gate BEFORE addressing it: an unbound parameter or a given
@@ -202,17 +201,12 @@ function gateSources(
          // ineligible source does not stop the rest of the package refreshing.
          // The run throws only when nothing else is left to build, or when
          // `sourceNames` asked for exactly this source.
-         // A database `#@ persist` is just as frozen as a storage build, so
-         // an authorize-gated source materialized there would be served to
-         // every caller.
+         // A `#@ persist` table is frozen, so an authorize-gated source
+         // materialized there would be served to every caller.
          try {
             assertPlacementNamed(persistSource);
             assertNoUnboundParameter(persistSource);
-            assertTierEligible(
-               persistSource,
-               !!destination,
-               tierGateInputs(compiled),
-            );
+            assertTierEligible(persistSource, tierGateInputs(compiled));
             // Two sources an author's name= puts on one table: refused
             // alone, never built, so neither overwrites the other (a
             // package that declares one does not load, so this guards a
@@ -238,7 +232,7 @@ function gateSources(
                refused[persistSource.sourceID] = refusalRecord(
                   persistSource,
                   err,
-                  instructionTier({ destination }),
+                  "database",
                   compiled.tables[persistSource.sourceID]?.modelPath,
                   compiled.tables[persistSource.sourceID]?.kind,
                );
@@ -257,8 +251,8 @@ function gateSources(
             }
             continue;
          }
-         cleared.set(persistSource.sourceID, instructionTier({ destination }));
-         sources.push({ persistSource, sourceEntityId, destination });
+         cleared.set(persistSource.sourceID, "database");
+         sources.push({ persistSource, sourceEntityId });
       }
    }
    return { sources, refused, refusals, cleared };
@@ -390,7 +384,6 @@ function selfTableName(
    compiled: RunPlan,
    persistSource: PersistSource,
    namer: PersistSource,
-   destination: string | undefined,
    naming: SelfTableNaming | undefined,
 ): string {
    const written = selfAssignTableName(persistSource);
@@ -423,7 +416,6 @@ function selfTableName(
            ? { prefix: rollupPrefix }
            : {}),
       dialect: persistSource.dialectName,
-      inDestination: !!destination,
    });
 }
 
@@ -438,7 +430,7 @@ const LEGACY_QUERY_LABEL_END = "_query";
 
 /**
  * Whether a table an earlier run of this package built for the same source,
- * in the same destination, at `recorded`, keeps that name rather than taking
+ * in the same place, at `recorded`, keeps that name rather than taking
  * `fresh`: when `recorded` is a readable name this scheme gave it (all
  * sanitized, ending `__p<8 hex>`, under this run's version, if any), in the
  * same container. A `name=` under `scope: version` sets the name's prefix, so
@@ -541,7 +533,6 @@ function tableNameCollision(
    compiled: RunPlan,
    persistSource: PersistSource,
    tableName: string,
-   destination: string | undefined,
 ): RefusedSource {
    logger.warn(
       "Not building a persist source: its table name is another source's",
@@ -557,7 +548,7 @@ function tableNameCollision(
             `answered live.`,
          reason: "table_name_collision",
       }),
-      instructionTier({ destination }),
+      "database",
       compiled.tables[persistSource.sourceID]?.modelPath,
       compiled.tables[persistSource.sourceID]?.kind,
    );
@@ -578,27 +569,24 @@ function freshTableNames(
    freshNames: Map<string, string>;
    takenByAnother: (
       persistSource: PersistSource,
-      destination: string | undefined,
       name: string,
       sourceEntityId: string,
    ) => boolean;
 } {
    const freshNames = new Map<string, string>();
    const takenFresh = new Map<string, Set<string>>();
-   for (const { persistSource, sourceEntityId, destination } of sources) {
+   for (const { persistSource, sourceEntityId } of sources) {
       if (freshNames.has(sourceEntityId)) continue;
       const fresh = selfTableName(
          compiled,
          persistSource,
          namers.get(sourceEntityId) ?? persistSource,
-         destination,
          naming,
       );
       freshNames.set(sourceEntityId, fresh);
       const key = placedLeafKey(
          entryTable({
             connectionName: persistSource.connectionName,
-            storageDestinationName: destination,
             physicalTableName: fresh,
          }),
       );
@@ -609,13 +597,12 @@ function freshTableNames(
    }
    return {
       freshNames,
-      takenByAnother: (persistSource, destination, name, sourceEntityId) =>
+      takenByAnother: (persistSource, name, sourceEntityId) =>
          [
             ...(takenFresh.get(
                placedLeafKey(
                   entryTable({
                      connectionName: persistSource.connectionName,
-                     storageDestinationName: destination,
                      physicalTableName: name,
                   }),
                ),
@@ -627,14 +614,13 @@ function freshTableNames(
 /**
  * The table name an auto-run gives one source, and what decided it: whether
  * the author chose it (`name=`), the source's prior entry and whether it is in
- * the same destination, and the name Publisher gave it before readable names
+ * the same place (not in a storage destination), and the name Publisher gave it before readable names
  * when the run moves it off that name.
  */
 function tableNameDecision(
    compiled: RunPlan,
    persistSource: PersistSource,
    sourceEntityId: string,
-   destination: string | undefined,
    priorEntries: Record<string, ManifestEntry>,
    fresh: string,
    takenByAnother: ReturnType<typeof freshTableNames>["takenByAnother"],
@@ -648,17 +634,15 @@ function tableNameDecision(
    tableName: string;
 } {
    // Orchestrated builds use the host-supplied `physicalTableName`. A
-   // storage build replaces its table atomically (`CREATE OR REPLACE` in
-   // ONE transaction), and a database one swaps it in, so a rebuild
-   // never empties the table it serves and no generation is needed.
+   // database build swaps its table in, so a rebuild never empties the
+   // table it serves and no generation is needed.
    const named =
       !!naming &&
       naming.ownedVersion === undefined &&
       hasAuthorTableName(compiled, persistSource);
    const prior = priorEntries[sourceEntityId];
    const sameDestination =
-      !!prior?.physicalTableName &&
-      (prior.storageDestinationName ?? undefined) === destination;
+      !!prior?.physicalTableName && !entryDestination(prior);
    // The table an earlier run built under the name Publisher gave it
    // before readable names (see previousTableName).
    const previous =
@@ -684,12 +668,7 @@ function tableNameDecision(
          compiled,
          persistSource,
       ) &&
-      !takenByAnother(
-         persistSource,
-         destination,
-         prior!.physicalTableName,
-         sourceEntityId,
-      )
+      !takenByAnother(persistSource, prior!.physicalTableName, sourceEntityId)
          ? prior!.physicalTableName
          : fresh;
    return {
@@ -704,7 +683,7 @@ function tableNameDecision(
 
 /**
  * The table an earlier run built for this source that the table this run
- * builds (`built`, in `destination`) replaces, as a {@link RenamedTable}, or
+ * builds (`built`) replaces, as a {@link RenamedTable}, or
  * undefined when there is none or it may be the same table. The earlier
  * table must be on the source's connection: a connection change is a new
  * content address, and out of scope.
@@ -713,7 +692,6 @@ function supersededTable(
    prior: ManifestEntry | undefined,
    persistSource: PersistSource,
    sourceEntityId: string,
-   destination: string | undefined,
    built: string,
 ): RenamedTable | undefined {
    if (!prior?.physicalTableName) return undefined;
@@ -731,9 +709,8 @@ function supersededTable(
    ) {
       return undefined;
    }
-   const before = prior.storageDestinationName ?? undefined;
-   const moved = before !== destination;
-   if (!moved && mayBeSameTable(prior.physicalTableName, built)) {
+   const before = entryDestination(prior) ?? undefined;
+   if (!before && mayBeSameTable(prior.physicalTableName, built)) {
       return undefined;
    }
    return {
@@ -742,12 +719,7 @@ function supersededTable(
       previousName: prior.physicalTableName,
       physicalTableName: built,
       connectionName: persistSource.connectionName,
-      ...(destination ? { storageDestinationName: destination } : {}),
-      ...(moved
-         ? {
-              previousPlace: before ? { storageDestinationName: before } : {},
-           }
-         : {}),
+      ...(before ? { previousPlace: { storageDestinationName: before } } : {}),
    };
 }
 
@@ -768,12 +740,12 @@ function notWrittenThisRun(
    const written = [
       ...instructions.map((i) => ({
          connectionName: connectionOf.get(i.sourceEntityId),
-         storageDestinationName: i.destination,
+         storageDestinationName: undefined as string | null | undefined,
          physicalTableName: i.physicalTableName,
       })),
       ...Object.values(carried).map((e) => ({
          connectionName: e.connectionName,
-         storageDestinationName: e.storageDestinationName ?? undefined,
+         storageDestinationName: entryDestination(e) ?? undefined,
          physicalTableName: e.physicalTableName,
       })),
    ];
@@ -941,7 +913,7 @@ interface SelfInstructionOptions {
  * source's prior, else its newest incremental entry from an earlier run
  * (`incrementalPriors`: a run of other named sources records none for it,
  * and the ledger still advances it), when it names the table this run
- * writes (`logicalName`, in `destination`). Undefined when the source takes
+ * writes (`logicalName`). Undefined when the source takes
  * no delta, or the run writes another table, which a delta cannot advance.
  */
 function advancedTableEntry(
@@ -950,15 +922,13 @@ function advancedTableEntry(
    table: {
       sourceEntityId: string;
       logicalName: string;
-      destination: string | undefined;
       options: SelfInstructionOptions;
    },
 ): ManifestEntry | undefined {
    if (!deltaEligible) return undefined;
-   const { sourceEntityId, logicalName, destination } = table;
+   const { sourceEntityId, logicalName } = table;
    const entry = prior ?? table.options.incrementalPriors?.[sourceEntityId];
-   return entry?.physicalTableName === logicalName &&
-      (entry.storageDestinationName ?? undefined) === destination
+   return entry?.physicalTableName === logicalName && !entryDestination(entry)
       ? entry
       : undefined;
 }
@@ -980,7 +950,6 @@ function deltaPathTakes(
 function selfInstruction(
    sourceEntityId: string,
    physicalTableName: string,
-   destination: string | undefined,
    reseed: boolean,
 ): BuildInstruction {
    return {
@@ -988,7 +957,6 @@ function selfInstruction(
       materializedTableId: `local-${sourceEntityId.substring(0, STAGING_ID_LEN)}`,
       physicalTableName,
       realization: "COPY",
-      ...(destination ? { destination } : {}),
       ...(reseed ? { reseed: true } : {}),
    };
 }
@@ -1009,7 +977,7 @@ function selfInstruction(
  * instead when `sourceNames` targets it, or when every authored source the
  * run targets was refused. A refused rollup never causes the throw.
  *
- * `cleared` names the tier each source passed the gate for, so the build loop
+ * `cleared` names each source that passed the gate, so the build loop
  * consults that verdict rather than walking the source again.
  *
  * A source whose readable name is another address's (two sources of one
@@ -1053,7 +1021,7 @@ export function deriveSelfInstructions(
    // Readable names this run writes, by where they live, and whose.
    const derived = new Map<string, string>();
 
-   for (const { persistSource, sourceEntityId, destination } of sources) {
+   for (const { persistSource, sourceEntityId } of sources) {
       if (seen.has(sourceEntityId)) continue;
       seen.add(sourceEntityId);
 
@@ -1062,7 +1030,6 @@ export function deriveSelfInstructions(
             compiled,
             persistSource,
             sourceEntityId,
-            destination,
             priorEntries,
             freshNames.get(sourceEntityId)!,
             takenByAnother,
@@ -1073,7 +1040,6 @@ export function deriveSelfInstructions(
          !named &&
          !claimDerivedName(derived, sourceEntityId, {
             connectionName: persistSource.connectionName,
-            storageDestinationName: destination,
             physicalTableName: tableName,
          })
       ) {
@@ -1081,7 +1047,6 @@ export function deriveSelfInstructions(
             compiled,
             persistSource,
             tableName,
-            destination,
          );
          cleared.delete(persistSource.sourceID);
          continue;
@@ -1089,7 +1054,6 @@ export function deriveSelfInstructions(
 
       const deltaEligible = deltaPathTakes(incremental, persistSource, {
          physicalTableName: tableName,
-         storageDestinationName: destination,
          sourceEntityId,
       });
 
@@ -1107,7 +1071,6 @@ export function deriveSelfInstructions(
       const inPlace = advancedTableEntry(deltaEligible, prior, {
          sourceEntityId,
          logicalName,
-         destination,
          options,
       });
       const materialize = compiled.tables[persistSource.sourceID]?.materialize;
@@ -1120,10 +1083,9 @@ export function deriveSelfInstructions(
       const instruction = selfInstruction(
          sourceEntityId,
          logicalName,
-         destination,
          mustRebuild && deltaEligible,
       );
-      // A source whose `storage=` or name changed is rebuilt, the old table
+      // A source whose name or place changed is rebuilt, the old table
       // reclaimed once the run commits (supersededTable).
       if (
          carries({
@@ -1131,7 +1093,6 @@ export function deriveSelfInstructions(
             persistSource,
             prior,
             logicalName,
-            destination,
             sourceEntityId,
             sameDestination,
             mustRebuild,
@@ -1142,7 +1103,7 @@ export function deriveSelfInstructions(
                : options,
          })
       ) {
-         carried[sourceEntityId] = underHolder(prior!, persistSource, compiled);
+         carried[sourceEntityId] = prior!;
          carriedInstructions.set(sourceEntityId, instruction);
          // A table at the author's `name=` may have been written by
          // another package since (or before the mark existed).
@@ -1150,10 +1111,7 @@ export function deriveSelfInstructions(
             recheck[sourceEntityId] = instruction;
          }
          // The package's in-memory sandbox loses every table on a restart.
-         if (
-            !destination &&
-            prior!.connectionName === PACKAGE_SANDBOX_CONNECTION
-         ) {
+         if (prior!.connectionName === PACKAGE_SANDBOX_CONNECTION) {
             confirmExists[sourceEntityId] = instruction;
          }
          continue;
@@ -1163,13 +1121,7 @@ export function deriveSelfInstructions(
       // (Reclaimer.reclaimRenamedTables).
       const superseded =
          naming &&
-         supersededTable(
-            prior,
-            persistSource,
-            sourceEntityId,
-            destination,
-            logicalName,
-         );
+         supersededTable(prior, persistSource, sourceEntityId, logicalName);
       if (superseded) renamed.push(superseded);
       // A delta appends to the table it holds, so the run keeps its rows.
       // A forced run too: only `reseed` rebuilds an incremental source.
@@ -1216,66 +1168,6 @@ export function deriveSelfInstructions(
 }
 
 /**
- * A carried entry, recorded under `holder` (the source this run would build
- * the address for) when the source the entry names has left the plan.
- *
- * A content address does not include its source's name, so an entry can hold
- * a current source's table under a name the plan no longer has: a `storage=`
- * `#@ persist` source renamed with its SQL unchanged, one of two sources that
- * share an address deleted, or an extension that only inherited `#@ persist`
- * (planned at its base's address before 0.18.7). The bind reads an entry only
- * under the name it records, so without this the source answers live until
- * the table is rebuilt. Only the name moves: the table, its physical name and
- * every other field are kept, so nothing is rebuilt or reclaimed.
- *
- * The holder is the first source at the address in the plan's build order,
- * the one a rebuild of the address would record (a later one is a duplicate
- * the build skips); the bind then serves every source at the address under
- * it, as it serves a table that source built.
- *
- * Re-stamped only where nothing but the name can differ:
- * - a `storage=` entry: a database entry is bound by its address, whatever
- *   it names, so it is left as it is;
- * - a `#@ persist` entry (`origin` absent or `persist`) for a `#@ persist`
- *   holder: a `#(materialize)`, view, query or rollup table is left as it is;
- * - on the holder's connection (its destination and physical name are equal
- *   already, or the entry would not be carried);
- * - with no incremental state (`refresh`, `ledger`), which is the source's;
- * - naming no source the plan holds, refused ones included: an entry naming
- *   one is that source's, and the bind decides it.
- * Eligibility, gates and freshness are not the entry's: the bind and the
- * freshness stamp judge them from the current plan, as for a table the holder
- * built.
- */
-export function underHolder(
-   prior: ManifestEntry,
-   holder: PersistSource,
-   compiled: RunPlan,
-): ManifestEntry {
-   const table = compiled.tables[holder.sourceID];
-   // Every name the plan holds a table for, refused sources included.
-   const plannedNames = new Set(
-      Object.values(compiled.tables).map((t) => t.source.name),
-   );
-   const restamp =
-      prior.sourceName !== undefined &&
-      prior.sourceName !== holder.name &&
-      !plannedNames.has(prior.sourceName) &&
-      !!prior.storageDestinationName &&
-      (prior.origin === undefined || prior.origin === "persist") &&
-      table?.kind === "persist" &&
-      // Defence in depth: `TablePlan` gives a `persist` table no `rollup`,
-      // so the kind check above already excludes one.
-      !table.rollup &&
-      prior.connectionName === holder.connectionName &&
-      prior.refresh === undefined &&
-      // Defence in depth for an entry Publisher wrote, whose `refresh` is
-      // present whenever its `ledger` is; not for one a host wrote.
-      prior.ledger === undefined;
-   return restamp ? { ...prior, sourceName: holder.name } : prior;
-}
-
-/**
  * Claim a readable name this run derived, where it lives, for one table
  * (`derived`, by placed leaf key): false when another table this run writes
  * already holds it.
@@ -1296,7 +1188,7 @@ function claimDerivedName(
  * The sourceIDs of every persisted upstream a named source reads, through
  * the plan's edges, transitively, that is not itself named: a run of named
  * sources carries each of them it can and rebuilds the rest (a table missing,
- * at another tier or destination, past its window, with no contract, or one
+ * in a storage destination, past its window, with no contract, or one
  * a bind found incompatible), since a downstream is built over its
  * upstreams' tables or not at all. Empty for a run of every source.
  */
@@ -1457,10 +1349,28 @@ export function validateInstructions(
       plannedSourceEntityIds.add(source.sourceEntityId);
    }
 
+   const byAddress = new Map(
+      Object.values(plan.sources).map((s) => [s.sourceEntityId, s]),
+   );
+   const planSourceOf = (instruction: BuildInstruction) =>
+      (instruction.sourceID ? plan.sources[instruction.sourceID] : undefined) ??
+      byAddress.get(instruction.sourceEntityId);
    for (const instruction of instructions) {
       if (!plannedSourceEntityIds.has(instruction.sourceEntityId)) {
          throw new BuildInstructionsInvalidError(
             `Instruction references unknown sourceEntityId '${instruction.sourceEntityId}'`,
+         );
+      }
+      if (
+         instruction.destination !== undefined &&
+         !planSourceOf(instruction)?.extract
+      ) {
+         throw new BuildInstructionsInvalidError(
+            `Instruction for '${instruction.sourceID ?? instruction.sourceEntityId}' ` +
+               `names destination '${instruction.destination}': ` +
+               `BuildInstruction.destination is retired for a stored table, ` +
+               `which builds only in its source's own connection. Omit ` +
+               `destination; a storage destination holds only extracts.`,
          );
       }
       // COPY-only for now; SNAPSHOT lands once clone semantics are defined.
@@ -1480,22 +1390,12 @@ export function validateInstructions(
       string,
       { sourceEntityId: string; refresh: string | null; reseed: boolean }
    >();
-   // The same tables keyed WITHOUT their destination, so a destination-less
-   // entry can be recognized as stale.
-   const instructedIntoStorage = new Set<string>();
-   const byAddress = new Map(
-      Object.values(plan.sources).map((s) => [s.sourceEntityId, s]),
-   );
    for (const instruction of instructions) {
-      const planSource =
-         (instruction.sourceID
-            ? plan.sources[instruction.sourceID]
-            : undefined) ?? byAddress.get(instruction.sourceEntityId);
+      const planSource = planSourceOf(instruction);
       if (!planSource) continue; // Unreachable: every instruction matched above.
       instructed.set(
          recordedTableKey({
             connectionName: planSource.connectionName,
-            storageDestinationName: instruction.destination,
             physicalTableName: instruction.physicalTableName,
          }),
          {
@@ -1504,24 +1404,13 @@ export function validateInstructions(
             reseed: runReseed || instruction.reseed === true,
          },
       );
-      if (instruction.destination) {
-         instructedIntoStorage.add(
-            recordedTableKey({
-               connectionName: planSource.connectionName,
-               physicalTableName: instruction.physicalTableName,
-            }),
-         );
-      }
    }
 
+   refuseRetiredLedgerPlaces(ledger);
    const seen = new Set<string>();
    for (const entry of ledger) {
       const key = recordedTableKey(entry);
-      const table =
-         `'${entry.physicalTableName}' ` +
-         (entry.storageDestinationName
-            ? `in storage destination '${entry.storageDestinationName}'`
-            : `on connection '${entry.connectionName}'`);
+      const table = `'${entry.physicalTableName}' on connection '${entry.connectionName}'`;
       if (seen.has(key)) {
          throw new BuildInstructionsInvalidError(
             `Ledger entry for table ${table} appears more than once`,
@@ -1530,19 +1419,6 @@ export function validateInstructions(
       seen.add(key);
       const target = instructed.get(key);
       if (!target) {
-         // An entry without `storageDestinationName` for a table this run
-         // builds into storage is STALE, not wrong: the source seeds (the
-         // build's index keys on the destination, so it finds no boundary).
-         // An entry naming a DIFFERENT destination is refused below.
-         const storedHere = instructedIntoStorage.has(
-            recordedTableKey({
-               connectionName: entry.connectionName,
-               physicalTableName: entry.physicalTableName,
-            }),
-         );
-         if (entry.storageDestinationName === undefined && storedHere) {
-            continue;
-         }
          throw new BuildInstructionsInvalidError(
             `Ledger entry names table ${table}, which this run's ` +
                `instructions do not build`,
@@ -1568,8 +1444,30 @@ export function validateInstructions(
 }
 
 /**
+ * Refuse (400) a ledger entry that names a storage destination: retired, as
+ * a stored table builds only in its source's own connection. Run on every
+ * create with a ledger, an extracts-only run's included, so an older host's
+ * entry is never carried past the create unread.
+ */
+export function refuseRetiredLedgerPlaces(
+   ledger: readonly LedgerEntry[] | undefined,
+): void {
+   for (const entry of ledger ?? []) {
+      const destination = (entry as { storageDestinationName?: unknown })
+         .storageDestinationName;
+      if (destination === undefined || destination === null) continue;
+      throw new BuildInstructionsInvalidError(
+         `Ledger entry for table '${entry.physicalTableName}' names ` +
+            `storageDestinationName '${String(destination)}', ` +
+            `which is retired: a stored table builds only in its source's ` +
+            `own connection.`,
+      );
+   }
+}
+
+/**
  * Where each instructed table lives, as {@link WRITES_TARGETS_KEY} records it:
- * the instruction's table and destination, with the connection of the plan
+ * the instruction's table, with the connection of the plan
  * source it builds. Matched by sourceID when the instruction carries one, else
  * by content address, the order the build matches instructions in. An
  * instruction the plan does not know is left out.
@@ -1593,9 +1491,6 @@ export function writeTargetsFor(
          sourceEntityId: instruction.sourceEntityId,
          physicalTableName: instruction.physicalTableName,
          connectionName: source.connectionName,
-         ...(instruction.destination
-            ? { storageDestinationName: instruction.destination }
-            : {}),
       });
    }
    return targets;
@@ -1603,7 +1498,7 @@ export function writeTargetsFor(
 
 /**
  * Whether two physical names are one table: the same segments, container
- * included, unquoted, compared in one case only where the destination folds
+ * included, unquoted, compared in one case only where the dialect folds
  * table names (tableNamesFoldCase). Elsewhere a case-only rename is another
  * table, rebuilt and checked under its new name.
  */
@@ -1618,8 +1513,8 @@ function samePath(a: string, b: string, foldCase: boolean): boolean {
 }
 
 /**
- * Whether a prior table is carried rather than rebuilt: only within the SAME
- * destination, and only a table at the name this run would write
+ * Whether a prior table is carried rather than rebuilt: only in the same
+ * place (never one in a storage destination), and only a table at the name this run would write
  * (sourceEntityId encodes neither); never one that must be rebuilt in full,
  * an incremental one (its ledger decides), one rebuilt every run, or one
  * past its window.
@@ -1629,7 +1524,6 @@ function carries(a: {
    persistSource: PersistSource;
    prior: ManifestEntry | undefined;
    logicalName: string;
-   destination: string | undefined;
    sourceEntityId: string;
    sameDestination: boolean;
    mustRebuild: boolean;
@@ -1646,7 +1540,7 @@ function carries(a: {
       samePath(
          a.prior.physicalTableName,
          a.logicalName,
-         tableNamesFoldCase(a.persistSource.dialectName, !!a.destination),
+         tableNamesFoldCase(a.persistSource.dialectName),
       )
    );
 }

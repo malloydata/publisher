@@ -4,9 +4,10 @@
 /**
  * The G3 models: sources under their own row-level gate (an
  * `#(access_filter)` row filter, an `#(authorize)` lock, both, or inherited),
- * stored in the database tier and in a `storage=` destination (g3_gates, once per
- * tier). Shared with the served copy's worker parity spec, which compares
- * the gates' grafts on both threads.
+ * stored in the database tier, once as `#(materialize)` sources and once as
+ * `#(materialize)` and `#@ persist` pairs (g3_gates, once per model). Shared
+ * with the served copy's worker parity spec, which compares the gates'
+ * grafts on both threads.
  */
 
 // Each materialized source selects its own columns, so no two share a
@@ -78,7 +79,7 @@ source: gated_inline is orders_raw -> {
 }
 
 #(access_filter) region in $REGIONS
-#(materialize) storage="lake"
+#(materialize) name="g3_sto"
 source: gated_sto is orders_raw -> { select: id, region, amount } extend {
   measure: n is count()
 }
@@ -95,8 +96,8 @@ source: baked is orders_raw -> {
 
 // Each stored source selects its own columns, so no two share a content
 // address (a shared table is refused when any sharer is). Every `mz_` source
-// is `#(materialize)`, every `v1_` source `#@ persist`, all `storage=`.
-export const G3_STORAGE_MODEL = `##! experimental { givens persistence }
+// is `#(materialize)`, every `v1_` source `#@ persist`.
+export const G3_PERSIST_MODEL = `##! experimental { givens persistence }
 import "raw.malloy"
 
 given: REGIONS :: string[]
@@ -104,7 +105,7 @@ given: ROLE :: string
 given: STATUS :: string is 'placed'
 
 #(access_filter) region in $REGIONS
-#(materialize) name="g3s_mz" storage="lake"
+#(materialize) name="g3s_mz"
 source: mz_gated is orders_raw -> {
   select: id, customer_id, region, status, amount
 } extend {
@@ -112,7 +113,7 @@ source: mz_gated is orders_raw -> {
 }
 
 #(access_filter) region in $REGIONS
-#@ persist name="g3s_v1" storage="lake"
+#@ persist name="g3s_v1"
 source: v1_gated is orders_raw -> {
   select: id, customer_id, region, amount
 } extend {
@@ -128,20 +129,20 @@ source: v1_ext is v1_gated extend {
 }
 
 #(authorize) $ROLE = 'admin'
-#(materialize) name="g3s_mz_lock" storage="lake"
+#(materialize) name="g3s_mz_lock"
 source: mz_lock is orders_raw -> { select: id, region } extend {
   measure: n is count()
 }
 
 #(authorize) $ROLE = 'admin'
-#@ persist name="g3s_v1_lock" storage="lake"
+#@ persist name="g3s_v1_lock"
 source: v1_lock is orders_raw -> { select: id, region, status } extend {
   measure: n is count()
 }
 
 #(authorize) $ROLE = 'admin'
 #(access_filter) region in $REGIONS
-#(materialize) name="g3s_mz_lr" storage="lake"
+#(materialize) name="g3s_mz_lr"
 source: mz_lock_rows is orders_raw -> {
   select: id, region, status, customer_id
 } extend {
@@ -150,7 +151,7 @@ source: mz_lock_rows is orders_raw -> {
 
 #(authorize) $ROLE = 'admin'
 #(access_filter) region in $REGIONS
-#@ persist name="g3s_v1_lr" storage="lake"
+#@ persist name="g3s_v1_lr"
 source: v1_lock_rows is orders_raw -> { select: id, region, customer_id } extend {
   measure: n is count()
 }
@@ -158,12 +159,12 @@ source: v1_lock_rows is orders_raw -> { select: id, region, customer_id } extend
 #(authorize) $ROLE = 'admin'
 source: locked_base is orders_raw extend {}
 
-#(materialize) name="g3s_mz_inh_lock" storage="lake"
+#(materialize) name="g3s_mz_inh_lock"
 source: mz_inh_lock is locked_base -> { select: id, region, amount } extend {
   measure: n is count()
 }
 
-#@ persist name="g3s_v1_inh_lock" storage="lake"
+#@ persist name="g3s_v1_inh_lock"
 source: v1_inh_lock is locked_base -> {
   select: id, region, status, amount
 } extend {
@@ -173,26 +174,26 @@ source: v1_inh_lock is locked_base -> {
 #(access_filter) region in $REGIONS
 source: rows_base is orders_raw extend {}
 
-#(materialize) name="g3s_mz_inh_rows" storage="lake"
+#(materialize) name="g3s_mz_inh_rows"
 source: mz_inh_rows is rows_base -> { select: id, region, discount } extend {
   measure: n is count()
 }
 
-#@ persist name="g3s_v1_inh_rows" storage="lake"
+#@ persist name="g3s_v1_inh_rows"
 source: v1_inh_rows is rows_base -> {
   select: id, region, status, discount
 } extend {
   measure: n is count()
 }
 
-#(materialize) name="g3s_mz_joiner" storage="lake"
+#(materialize) name="g3s_mz_joiner"
 source: mz_joiner is customers_raw extend {
   join_many: g is mz_gated on g.customer_id = id
   measure: n_customers is count()
 }
 
 #(access_filter) region in $REGIONS
-#(materialize) name="g3s_mz_baked" storage="lake"
+#(materialize) name="g3s_mz_baked"
 source: mz_baked is orders_raw -> {
   where: status = $STATUS
   select: id, region, status, discount, amount
@@ -201,7 +202,7 @@ source: mz_baked is orders_raw -> {
 }
 
 #(access_filter) region in $REGIONS
-#@ persist name="g3s_v1_baked" storage="lake"
+#@ persist name="g3s_v1_baked"
 source: v1_baked is orders_raw -> {
   where: status = $STATUS
   select: id, region, customer_id, discount
@@ -209,13 +210,13 @@ source: v1_baked is orders_raw -> {
   measure: n is count()
 }
 
-#(materialize) name="g3s_cust" storage="lake"
+#(materialize) name="g3s_cust"
 source: cust_sto is customers_raw -> { select: id, segment } extend {
   primary_key: id
 }
 
 #(access_filter) region in $REGIONS
-#(materialize) name="g3s_mz_mix" storage="lake"
+#(materialize) name="g3s_mz_mix"
 source: mz_mix is orders_raw -> {
   select: id, customer_id, region, amount, discount
 } extend {
@@ -224,7 +225,7 @@ source: mz_mix is orders_raw -> {
 }
 
 #(access_filter) region in $REGIONS
-#@ persist name="g3s_v1_mix" storage="lake"
+#@ persist name="g3s_v1_mix"
 source: v1_mix is orders_raw -> {
   select: id, customer_id, region, discount
 } extend {

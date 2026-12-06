@@ -48,8 +48,7 @@
     "sources": {
       "daily@<hammer>/orch/orch.malloy": {
         "annotationFields": {
-          "name": "orch_daily",
-          "storage": "lake"
+          "name": "orch_daily"
         },
         "columns": [
           {

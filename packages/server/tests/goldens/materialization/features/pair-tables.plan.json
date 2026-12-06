@@ -279,8 +279,7 @@
           "levels": 2
         },
         "persist": {
-          "name": "customers_blocks",
-          "storage": "lake"
+          "name": "customers_blocks"
         },
         "sourceID": "customers_blocks@<pkg>/m.malloy",
         "sourceName": "customers_blocks",
@@ -603,8 +602,7 @@
           "parentRowColumn": "__parent_row"
         },
         "persist": {
-          "name": "customers_path",
-          "storage": "lake"
+          "name": "customers_path"
         },
         "sourceID": "customers_path@<pkg>/m.malloy",
         "sourceName": "customers_path",
@@ -813,8 +811,7 @@
           "parentRowColumn": "__parent_row"
         },
         "persist": {
-          "name": "orders_pair",
-          "storage": "lake"
+          "name": "orders_pair"
         },
         "sourceID": "orders_pair@<pkg>/m.malloy",
         "sourceName": "orders_pair",
@@ -954,8 +951,7 @@
     "sources": {
       "customers_blocks@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "customers_blocks",
-          "storage": "lake"
+          "name": "customers_blocks"
         },
         "columns": [
           {
@@ -1094,8 +1090,7 @@
       },
       "customers_path@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "customers_path",
-          "storage": "lake"
+          "name": "customers_path"
         },
         "columns": [
           {
@@ -1194,8 +1189,7 @@
       },
       "orders_pair@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "orders_pair",
-          "storage": "lake"
+          "name": "orders_pair"
         },
         "columns": [
           {

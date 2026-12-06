@@ -12,14 +12,7 @@
  * Types only.
  */
 
-import type {
-   BoundStorageColumns,
-   BoundStorageContract,
-   BoundTableContract,
-   PlanChainBuildText,
-   PlanChainStringReads,
-   UpstreamStringCapabilityOf,
-} from "./chain_build";
+import type { ColumnContract } from "./column_contract";
 import type {
    Connection as MalloyConnection,
    MalloyConfig,
@@ -31,6 +24,16 @@ import type {
    TargetContainerReadings,
 } from "./target_containers";
 
+/**
+ * The column contract the package has bound for the table of `sourceID`, or
+ * undefined when none is bound (or it records none): what a plan judges an
+ * extension table's build over a pair-table parent by (the parent's leaf key
+ * checks, `ColumnContract.keys`) before any run.
+ */
+export type BoundTableContract = (
+   sourceID: string,
+) => ColumnContract | undefined;
+
 type WirePackageMaterialization =
    components["schemas"]["PackageMaterializationConfig"];
 
@@ -38,7 +41,22 @@ type WirePackageMaterialization =
  * Minimal surface a package must expose to compile its build plan; satisfied by
  * {@link Package} and the materialization service.
  */
+/**
+ * A stored source over an extract's reader (`extract_reader_stored`), as the
+ * package's extract scan found it: refused alone in the build plan.
+ */
+export interface ExtractReaderStoredSource {
+   modelPath: string;
+   /** The stored source's declared name. */
+   sourceName: string;
+   /** 0-based line of its definition. */
+   line: number;
+   message: string;
+}
+
 export interface BuildPlanPackage {
+   /** The stored sources over extract readers its scan found; none when absent. */
+   extractReaderStored?(): Promise<readonly ExtractReaderStoredSource[]>;
    getModelPaths(): string[];
    getPackagePath(): string;
    getMalloyConfig(): MalloyConfig;
@@ -90,37 +108,7 @@ export interface BuildPlanPackage {
       containers: TargetContainer[],
    ): Promise<TargetContainerReadings>;
    /**
-    * The served copy's chain text, for a `storage=` view or query over
-    * upstreams in its own destination (plan/storage_over_stored.ts). Absent
-    * (a spec's package), such a view or query is refused at plan.
-    */
-   planChainBuildText?: PlanChainBuildText;
-   /**
-    * The stored columns bound for an upstream, which a plan stands in for
-    * its table in place of the ones its build would write by default.
-    * Absent (the load worker, a spec's package): the defaults.
-    */
-   boundStorageColumns?: BoundStorageColumns;
-   /**
-    * Reads the strings a `storage=` build over stored upstreams compares
-    * (reads/chain_string_reads.ts). Absent (a spec's package), every such
-    * build is refused at plan.
-    */
-   planChainStringReads?: PlanChainStringReads;
-   /**
-    * The contract bound for an upstream, which a plan judges those strings
-    * against. Absent (the load worker, a spec's package): judged at build.
-    */
-   boundStorageContract?: BoundStorageContract;
-   /**
-    * How an upstream's source compares its strings live, which a plan judges
-    * those strings against while the upstream's table is not bound. Absent
-    * (the load worker, a spec's package): not read yet, so such a build is
-    * refused until a read lands and the plan is derived again.
-    */
-   upstreamStringCapability?: UpstreamStringCapabilityOf;
-   /**
-    * The contract bound for a table at its tier, which a plan judges an
+    * The contract bound for a table, which a plan judges an
     * extension's build over a pair-table parent by. Absent (the load worker,
     * a spec's package): judged at build.
     */

@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * What one query cost a storage destination's DuckDB instance: the HTTP
- * requests and bytes it fetched, the Parquet row groups and files it read,
- * and how long it waited for a session. The
- * access record carries it as `storageRead` (docs/access-record.md).
+ * What one query read from a storage destination's DuckDB instance: the HTTP
+ * requests and bytes it fetched, and the Parquet row groups and files it
+ * read. An extract's statements run on its destination's sessions
+ * (ExtractBoundConnection), and the access record of a query that read an
+ * extract carries this as `storageRead` (docs/access-record.md).
  *
  * The numbers come from DuckDB's own log, not from counters around the query.
  * A destination's sessions share one instance, so an instance-wide counter
@@ -37,14 +38,19 @@
  *    rows of reads still to be measured. A destination whose reads always
  *    overlap would never get there, so once the log passes
  *    {@link STORAGE_READ_LOG_MAX_ROWS} it is emptied anyway, and a read it
- *    overlapped says `log_emptied` rather than counting short.
+ *    overlapped says `log_emptied` rather than counting short. Steps 2 and
+ *    3 run after a statement that failed as well, so a destination whose
+ *    reads keep failing still empties its log.
  *
+ * Nothing waits for a truncation in progress before it runs: a read granted
+ * a session while its instance's log was being emptied says `log_emptied`.
+ * A read whose hold saw the wall clock step says `clock_stepped`: its span
+ * no longer matches the log's timestamps.
  * The HTTP rows carry each request's headers, credentials included; they are
  * read for counts only and never leave the instance.
  *
- * A field that is sometimes unmeasurable is null and named in `notMeasured`,
- * never reported as 0. Two numbers are left out entirely because DuckDB 1.5
- * never gives them, so the field would always be null:
+ * `bytesFetched` is null, never 0, when a response gave no length. Two
+ * numbers are left out entirely because DuckDB 1.5 never gives them:
  *
  * - file-cache hits: DuckDB neither logs nor counts a read its external file
  *   cache serves. Only misses reach the network, and those are counted.
@@ -60,6 +66,7 @@ import { logger } from "../logger";
 import { settings } from "../settings";
 import { duckDBInstanceOf, runAsInternalStatement } from "./duckdb_lockdown";
 import {
+   clockStepCount,
    currentStatementTiming,
    type SessionHold,
    type StatementTiming,
@@ -70,31 +77,17 @@ import {
 export interface StorageRead {
    /** HTTP requests the query's session made: every method, retries included. */
    httpRequests: number;
-   /** Bytes of the 200 and 206 GET responses; null when a response gave no length. */
-   bytesFetched: number | null;
    /**
-    * The bytes the file cache did not hold, so fetched: `bytesFetched` while
-    * the cache is on, null while it is off (nothing is a miss).
+    * Bytes of the 200 and 206 GET responses. Null, never 0, when a response
+    * gave no length; 0 means nothing was fetched (the file cache, or a pruned
+    * scan, served it all).
     */
-   cacheBytesMissed: number | null;
+   bytesFetched: number | null;
    /** Parquet row groups the query read (DuckDB's `ReadRowGroup` events). */
    rowGroupsRead: number;
    /** Distinct Parquet files those row groups are in. */
    filesRead: number;
-   /** Time the query waited for a session of the destination, in ms. */
-   queueWaitMs: number;
-   /**
-    * Whether the query fetched any data over the network (a GET that
-    * returned bytes): false when the cache, or a pruned scan, served it all.
-    * Null when `bytesFetched` is.
-    */
-   coldRead: boolean | null;
-   /** The fields above that are null because they could not be measured. */
-   notMeasured: StorageReadField[];
 }
-
-/** The fields of a {@link StorageRead} that can be null. */
-export type StorageReadField = "bytesFetched" | "cacheBytesMissed" | "coldRead";
 
 /**
  * Why a query that ran on a destination has no `storageRead`:
@@ -103,13 +96,18 @@ export type StorageReadField = "bytesFetched" | "cacheBytesMissed" | "coldRead";
  * locked before it could be), or `no_session_hold` (the statement gate
  * recorded no session, so there is no span to read), or `log_emptied` (the
  * log was emptied while the query held a session, past the row cap or after
- * another read failed to read it, so some of its rows may be gone).
+ * another read failed to read it, so some of its rows may be gone), or
+ * `clock_stepped` (the wall clock stepped while the query held a session, so
+ * the span its rows are read by is wrong), or `timed_out` (the read had not
+ * settled when the access record could wait no longer).
  */
 export type StorageReadUnavailable =
    | "log_read_failed"
    | "not_logged"
    | "no_session_hold"
-   | "log_emptied";
+   | "log_emptied"
+   | "clock_stepped"
+   | "timed_out";
 
 /** What a measured run carries: the block, or why there is none. */
 export type StorageReadOutcome =
@@ -248,12 +246,13 @@ interface Measured {
    bytesFetched: number;
    rowGroupsRead: number;
    files: Set<string>;
-   fileCache: boolean;
    /** Holds of a logged session read, and holds whose read failed. */
    read: Set<SessionHold>;
    failed: boolean;
    /** A truncation ran while one of the holds was held. */
    emptied: boolean;
+   /** The wall clock stepped while one of the holds was held. */
+   clockStepped: boolean;
    /**
     * Holds that ended before their instance's log was on: the run's own
     * lookup may open the instance and turn its log on, in a hold of its own.
@@ -282,21 +281,18 @@ export interface StorageReadTicket {
 }
 
 /**
- * Count a read in flight. A truncation in progress is waited out first: it
- * would delete the rows the read is about to write. A truncation runs inside
- * the hold of the read that started it, so the wait is that one statement.
+ * Count a read in flight. Nothing waits for a truncation in progress: a read
+ * granted a session while its instance's log was being emptied reports
+ * `log_emptied` rather than a short count.
  *
  * Each hold of the run is read as it ends, after its result went back and
  * before the gate hands its session on. When no other read in flight is on
  * that instance, or could yet be (one not granted a session), the log is
  * emptied there too.
  */
-export async function beginStorageRead(): Promise<StorageReadTicket> {
-   while (truncations.size > 0) {
-      await Promise.all(truncations.values());
-   }
-   // Counted in the same turn the wait ended in, so no truncation starts
-   // between the two.
+export function beginStorageRead(): StorageReadTicket {
+   // Counted before the run asks for a session, so no truncation starts on
+   // an instance it may be granted.
    const me: InFlight = {};
    inFlight.add(me);
    const measured: Measured = {
@@ -306,10 +302,10 @@ export async function beginStorageRead(): Promise<StorageReadTicket> {
       bytesFetched: 0,
       rowGroupsRead: 0,
       files: new Set(),
-      fileCache: true,
       read: new Set(),
       failed: false,
       emptied: false,
+      clockStepped: false,
       unlogged: new Set(),
    };
    const reads: Promise<void>[] = [];
@@ -325,9 +321,18 @@ export async function beginStorageRead(): Promise<StorageReadTicket> {
       const instance = duckDBInstanceOf(session);
       let logRows = 0;
       try {
+         const to = wallClockMs();
+         // A step, backward or forward, moves the span off the rows the hold
+         // wrote: count nothing rather than a wrong number.
+         if (
+            to <= hold.grantedAt ||
+            clockStepCount() !== hold.clockStepsAtGrant
+         ) {
+            measured.clockStepped = true;
+         }
          const row = firstRow(
             await inHold(() =>
-               runOwn(session, storageReadSql(hold.grantedAt, wallClockMs())),
+               runOwn(session, storageReadSql(hold.grantedAt, to)),
             ),
          );
          if (!row) throw new Error("the log read returned no row");
@@ -337,7 +342,6 @@ export async function beginStorageRead(): Promise<StorageReadTicket> {
          measured.bytesFetched += count(row.bytes_fetched);
          measured.rowGroupsRead += count(row.row_groups);
          for (const file of filesOf(row.files)) measured.files.add(file);
-         measured.fileCache = isTrue(row.file_cache);
          measured.read.add(hold);
          logRows = count(row.log_rows);
          // A truncation of this instance that ran at any point between the
@@ -472,8 +476,7 @@ export function storageReadSql(from: number, to: number): string {
       `coalesce(sum(${length}) FILTER (WHERE ${get}), 0) AS bytes_fetched, ` +
       `count(*) FILTER (WHERE ${rowGroup}) AS row_groups, ` +
       `to_json(coalesce(list(DISTINCT ${file}) FILTER (WHERE ${rowGroup}), [])) AS files, ` +
-      "(SELECT count(*) FROM duckdb_logs) AS log_rows, " +
-      "(SELECT current_setting('enable_external_file_cache')) AS file_cache " +
+      "(SELECT count(*) FROM duckdb_logs) AS log_rows " +
       `FROM duckdb_logs WHERE connection_id = current_connection_id() AND ${withinSpan(from, to)}`
    );
 }
@@ -482,10 +485,6 @@ export function storageReadSql(from: number, to: number): string {
 function count(value: unknown): number {
    const n = typeof value === "bigint" ? Number(value) : Number(value);
    return Number.isFinite(n) ? n : 0;
-}
-
-function isTrue(value: unknown): boolean {
-   return value === true || value === "true" || value === 1 || value === "1";
 }
 
 /** The first row of a `runSQL` answer, whatever shape the driver gives it. */
@@ -522,23 +521,18 @@ function outcomeOf(
    if (measured.failed || logged.some((h) => !measured.read.has(h))) {
       return { storageReadUnavailable: "log_read_failed" };
    }
+   if (measured.clockStepped)
+      return { storageReadUnavailable: "clock_stepped" };
    if (measured.emptied) return { storageReadUnavailable: "log_emptied" };
-   const bytesFetched =
-      measured.getsWithLength === measured.gets ? measured.bytesFetched : null;
-   const notMeasured: StorageReadField[] = [];
-   if (bytesFetched === null) notMeasured.push("bytesFetched", "coldRead");
-   const cacheBytesMissed = measured.fileCache ? bytesFetched : null;
-   if (cacheBytesMissed === null) notMeasured.push("cacheBytesMissed");
    return {
       storageRead: {
          httpRequests: measured.httpRequests,
-         bytesFetched,
-         cacheBytesMissed,
+         bytesFetched:
+            measured.getsWithLength === measured.gets
+               ? measured.bytesFetched
+               : null,
          rowGroupsRead: measured.rowGroupsRead,
          filesRead: measured.files.size,
-         queueWaitMs: Math.max(0, Math.round(timing.queuedMs)),
-         coldRead: bytesFetched === null ? null : bytesFetched > 0,
-         notMeasured,
       },
    };
 }

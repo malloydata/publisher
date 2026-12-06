@@ -85,37 +85,6 @@ describe("databaseTableUnreadWarnings", () => {
       expect(databaseTableUnreadWarnings([], plan, true)).toEqual([]);
    });
 
-   it("names a storage= table's source by address and name, a rollup's included", () => {
-      const warnings = databaseTableUnreadWarnings(
-         [
-            {
-               sourceEntityId: "addr1",
-               reason: "timed_out",
-               destinationName: "lake",
-            },
-            {
-               sourceEntityId: "addr2",
-               reason: "not_found",
-               destinationName: "lake",
-            },
-         ],
-         plan,
-         false,
-         true,
-      );
-      expect(
-         warnings.map((w) => [
-            w.code,
-            w.subject,
-            w.sourceEntityId,
-            w.sourceName,
-         ]),
-      ).toEqual([
-         ["storage-table-unread", "orders", "addr1", "orders"],
-         ["storage-table-unread", "orders", "addr2", "orders__rollup__r"],
-      ]);
-   });
-
    it("carries the address alone for a table the plan does not know", () => {
       const [w] = databaseTableUnreadWarnings(
          [{ sourceEntityId: "addr9", reason: "not_read" }],

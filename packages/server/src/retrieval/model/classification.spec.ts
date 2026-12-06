@@ -90,8 +90,7 @@ describe("classification on get_context entities", () => {
       ]);
       const ranked: ResultEntity = {
          ...projectEntity(masked, "env", "pkg"),
-         score: 1,
-         targetScores: new Map([[0, 1]]),
+         matchedTargets: [0],
       };
       const cards = toSourceResults(
          [ranked],
@@ -140,8 +139,7 @@ describe("classification on get_context entities", () => {
    it("projects it into the ranked row and the card", () => {
       const ranked: ResultEntity = {
          ...projectEntity(entity("patients", "social"), "env", "pkg"),
-         score: 1,
-         targetScores: new Map([[0, 1]]),
+         matchedTargets: [0],
       };
       expect(ranked.classifications).toEqual(["phi.direct_identifier"]);
       const cards = toSourceResults(

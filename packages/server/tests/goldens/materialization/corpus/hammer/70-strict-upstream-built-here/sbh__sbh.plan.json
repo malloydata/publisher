@@ -64,8 +64,7 @@
     "sources": {
       "daily@<hammer>/sbh/sbh.malloy": {
         "annotationFields": {
-          "name": "sbh_daily",
-          "storage": "lake"
+          "name": "sbh_daily"
         },
         "columns": [
           {
@@ -98,8 +97,7 @@
       },
       "rollup@<hammer>/sbh/sbh.malloy": {
         "annotationFields": {
-          "name": "sbh_rollup",
-          "storage": "lake"
+          "name": "sbh_rollup"
         },
         "columns": [
           {

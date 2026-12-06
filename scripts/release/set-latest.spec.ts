@@ -36,6 +36,19 @@ describe("setLatestPlan", () => {
     });
   });
 
+  it("takes the scaffolder its release's record lists, which carries no publisherServer", () => {
+    const plan = setLatestPlan("v0.19.3", {
+      ...world,
+      recordTags: ["v0.19.3", "@malloy-publisher/create-malloy-package@0.0.95"],
+      scaffolderVersions: {},
+    });
+    expect(plan.npm).toContainEqual({
+      name: "@malloy-publisher/create-malloy-package",
+      version: "0.0.95",
+    });
+    expect(plan.warnings).toEqual([]);
+  });
+
   it("is refused while a release is tagged but not finished", () => {
     expect(
       setLatestPlan("v0.19.3", { ...world, unfinished: "v0.19.5" }).refused,

@@ -139,7 +139,9 @@ async function materialize(s: Srv, prefix: string): Promise<unknown> {
    for (let i = 0; i < 300; i++) {
       rec = await http(s.base, "GET", `${url}/${id}`);
       const st = (rec.body as { status?: string })?.status ?? "";
-      if (/READY|SUCCE|FAIL|CANCEL|ERROR|COMPLETE/i.test(st)) break;
+      // Terminal only: MANIFEST_ROWS_READY is a step on the way to
+      // MANIFEST_FILE_READY, and a read taken there races the commit.
+      if (/FILE_READY|SUCCE|FAIL|CANCEL|ERROR|COMPLETE/i.test(st)) break;
       await Bun.sleep(200);
    }
    return {

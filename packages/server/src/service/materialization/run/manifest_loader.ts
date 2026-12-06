@@ -26,21 +26,26 @@ import {
    FreshnessManifest,
    isLegacyFailedEntry,
    ManifestEntry,
+   entryDestination,
 } from "../domain/types";
 
 type WireBuildManifest = components["schemas"]["BuildManifest"];
 
 /**
- * A fetched build manifest, split by tier. A storage-materialized entry (one
- * carrying `storageDestinationName`) lives on another connection and is served
- * through the virtual-source transform, so it must never enter the
- * same-connection `tableName` substitution.
+ * A fetched build manifest, split by tier. An entry in a storage destination
+ * (an extract's, which names its destination) lives on another connection and
+ * is bound by the extract binder, so it must never enter the same-connection
+ * `tableName` substitution.
  */
 export interface FetchedManifest {
    /** Database entries: same-connection `tableName` substitution. */
    tableNameManifest: FreshnessManifest;
-   /** `storage=` entries by sourceEntityId, kept whole for serve bindings. */
-   storageEntries: Record<string, ManifestEntry>;
+   /**
+    * Entries in a storage destination by sourceEntityId, kept whole for the
+    * extract bindings: an extract's generations are bound, any other is
+    * declined at bind.
+    */
+   extractEntries: Record<string, ManifestEntry>;
    /**
     * The sha256 (hex) of the manifest's bytes as fetched: what tells two
     * builds' manifests at one URI apart (`boundManifestDigest`). Absent for
@@ -252,7 +257,7 @@ export function splitManifestEntries(
    { quiet = false }: { quiet?: boolean } = {},
 ): FetchedManifest {
    const tableNameManifest: FreshnessManifest = {};
-   const storageEntries: Record<string, ManifestEntry> = {};
+   const extractEntries: Record<string, ManifestEntry> = {};
    for (const [sourceEntityId, entry] of Object.entries(entries)) {
       // An older manifest can record a failed source with the name of a table
       // never created; binding it would serve the prior generation as fresh.
@@ -289,13 +294,13 @@ export function splitManifestEntries(
          }
          continue;
       }
-      if (entry.storageDestinationName) {
+      if (entryDestination(entry)) {
          // A key check is read off the table's contract when it is bound
          // (package_materialization.ts), never off a record an entry carries.
          const { keyUniqueness: _unread, ...plain } = entry as ManifestEntry & {
             keyUniqueness?: unknown;
          };
-         storageEntries[sourceEntityId] = plain;
+         extractEntries[sourceEntityId] = plain;
          continue;
       }
       tableNameManifest[sourceEntityId] = {
@@ -316,5 +321,5 @@ export function splitManifestEntries(
          ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
       };
    }
-   return { tableNameManifest, storageEntries };
+   return { tableNameManifest, extractEntries };
 }

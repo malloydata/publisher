@@ -2,20 +2,25 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A BigQuery source's string comparison, judged at the probe boundary: a
- * BigQuery connection compiled for real, whose schema reads and SQL are
- * stubbed (no warehouse). A column with a collation (`und:ci`, written on
- * the column, or resolved into it from a table's or a dataset's default)
- * compares case-insensitively live and byte-exact in a `storage=` copy.
+ * A BigQuery database table's collation, judged by the lookup
+ * (`lookupStoredRefusal`) over what a bind recorded of the catalog
+ * (`source_capability.ts`, which `recordStringCapabilitiesAtLoad` runs for
+ * every loaded model): a BigQuery connection compiled for real, whose schema
+ * reads and SQL are stubbed (no warehouse). A column with a collation
+ * (`und:ci`, written on the column, or resolved into it from a table's or a
+ * dataset's default) compares case-insensitively live, and a table built in
+ * BigQuery keeps it; a table is kept only when its build recorded, column by
+ * column, the collation its source compares under.
  *
- * The project is read first, in the connection's location: one with no
- * collated column answers for every table in it, an `.sql()` source's too.
- * Only a dataset it lists is read table by table. When the project read is
- * refused (a dataset-scoped account) and the model's tables are all known
- * (`.table()` sources) in a few datasets, each dataset's own catalog is read
- * instead, as a dataset's READER may; a view and an `.sql()` source stay
- * proved project-wide only. A COLLATE in the query's SQL, a failed or denied
- * read, and author SQL that may read a collated project each answer live.
+ * The source's side is read as the bind reads it. The project is read first,
+ * in the connection's location: one with no collated column answers for
+ * every table in it. Only a dataset it lists is read table by table. When the
+ * project read is refused (a dataset-scoped account) and the model's tables
+ * are all known (`.table()` sources) in a few datasets, each dataset's own
+ * catalog is read instead, as a dataset's READER may; a view is proved
+ * project-wide only. Author SQL (an `.sql()` source, a raw SQL expression) is
+ * judged field by field from a dry run. A COLLATE in the query's SQL, a
+ * failed or denied read, and anything the bind did not prove answer live.
  * Untested against a real BigQuery.
  */
 
@@ -26,39 +31,22 @@ import {
    SingleConnectionRuntime,
 } from "@malloydata/malloy";
 import { beforeAll, describe, expect, it } from "bun:test";
-import { BigQueryCatalog, DRY_RUN_CANARY_SQL } from "./bigquery";
-import { bigqueryBuildCompareBinary } from "./bigquery_build";
-import { catalogIO } from "./catalog_io";
+import { DRY_RUN_CANARY_SQL } from "./bigquery";
 import type { GateReads } from "../../reads/gate_reads_types";
 import { resultReadsOfQuery } from "../../reads/result_reads";
-import { lookupSourceDecline, lookupStoredRefusal } from "../admission_lookup";
+import { lookupStoredRefusal } from "../admission_lookup";
 import { makeSnapshot } from "../../domain/binding";
-import { bigqueryUnreadMayRead } from "../../domain/collation";
 import {
-   deriveContract,
+   type ColumnContract,
    parseContract,
-   stringVerdictUnread,
 } from "../../domain/column_contract";
-import {
-   captureDatabaseContract,
-   liveCollationsOf,
-} from "../../run/column_contract_capture";
-import { admitRead, type ReadFacts } from "../../domain/admission";
 import { admissionCallerDetail } from "../read_admission";
-import type { TableRead } from "../../domain/gate_policy";
 import {
    readStringCapabilities,
    recordStringCapabilities,
 } from "../source_capability";
 import type { DryRunFallbackTold } from "../source_capability";
 import recordedDryRuns from "../../../../test_helpers/bigquery_dry_run_fixtures.json";
-
-/** The source side's refusal, as text (`lookupSourceDecline`'s). */
-async function lookupSourceRefusal(
-   args: Parameters<typeof lookupSourceDecline>[0],
-): Promise<string | undefined> {
-   return (await lookupSourceDecline(args))?.refusal;
-}
 
 /** A dry-run job the stub's client answers with: its metadata, or its error. */
 type DryRunJob =
@@ -327,15 +315,6 @@ source: plain_sql is plain extend {
 /** `ci_t` in `proj.ds` holds an und:ci column. */
 const CI_DS = { ci_t: { region: "und:ci" } };
 
-/** The refusal a BigQuery query under a collation, or unread, answers. */
-const LIVE = "a query that reads a string under a collation";
-
-/** The refusal of an `.sql()` source's `region` no dry run judged. */
-const UNREAD_REGION = "`region` compares under a unknown collation";
-
-/** The refusal of a `COLLATE` in the query's own SQL. */
-const CALLER_COLLATE = "a COLLATE in the query's own SQL";
-
 /** Reads that compare a string, as a gate's or a query's filter's would. */
 const STRING_READS: GateReads = {
    names: new Set(["region"]),
@@ -349,12 +328,64 @@ const STRING_READS: GateReads = {
    comparesNoString: false,
 };
 
+/** Why a stored table answers live, as the lookup tells it. */
+const LIVE = (why: string) =>
+   `a stored table compares strings under a unknown collation (${why})`;
+
+/** A source's `region` collated where its byte-wise copy is not. */
+const REGION_COLLATED = LIVE(
+   "`region` collated at its source, not so in the table",
+);
+
+/** The refusal of an `.sql()` source's `region` no dry run judged. */
+const UNREAD_REGION = LIVE("`region` compares under a unknown collation");
+
+/** Why a view is not proved, as the lookup tells it. */
+const VIEW_UNPROVED =
+   "a view in a project that holds a collated column, or was not read";
+
+/** The refusal of a `COLLATE` in the query's SQL. */
+const QUERY_COLLATE = LIVE("a COLLATE in the query's SQL");
+
+/** A table built in BigQuery over a source, storing every string byte-wise. */
+const bytewise = (...strings: string[]): ColumnContract =>
+   parseContract({
+      v: 1,
+      dialect: "standardsql",
+      columns: [
+         { name: "id", nativeType: "INT64", collation: null },
+         ...strings.map((name) => ({
+            name,
+            nativeType: "STRING",
+            collation: null,
+         })),
+      ],
+   })!;
+
+/** The one database table each answer here reads, at address `h`. */
+const COPY = [
+   {
+      tier: "database" as const,
+      tablePath: "proj.ds.copy_t",
+      virtualHandle: "h",
+   },
+];
+
+/** A bind holding `contract` for the copy at `h`. */
+const boundCopy = (contract: ColumnContract) =>
+   makeSnapshot([], {}, undefined, undefined, new Map([["h", contract]]));
+
 function runnable(connection: Connection, query: string): QueryMaterializer {
    return new SingleConnectionRuntime({ connection })
       .loadModel(MODEL)
       .loadQuery(query);
 }
 
+/**
+ * The stored side's refusal of a byte-wise copy of the query's source, over
+ * what a bind recorded of `catalog`: undefined exactly when the source
+ * compares its strings byte for byte.
+ */
 async function refusal(
    catalog: Catalog,
    query: string,
@@ -362,7 +393,6 @@ async function refusal(
    /** The bind's dataset bound; 0 reads every table project-wide first. */
    datasetReadLimit?: number,
 ): Promise<{ why: string | undefined; sent: string[]; regions: string[] }> {
-   // Looked up over what a bind records of the catalog.
    const { connection, sent, regions } = stubBigQuery(catalog);
    const runtime = new SingleConnectionRuntime({ connection });
    const materializer = runtime.loadModel(MODEL);
@@ -375,9 +405,11 @@ async function refusal(
          ...(datasetReadLimit !== undefined ? { datasetReadLimit } : {}),
       }),
    );
-   const why = await lookupSourceRefusal({
+   const why = await lookupStoredRefusal({
+      tables: COPY,
       authorRunnable: materializer.loadQuery(query),
       reads,
+      bind: boundCopy(bytewise("region")),
    });
    return { why, sent, regions };
 }
@@ -419,7 +451,7 @@ describe("a BigQuery source's string comparison, with a location", () => {
          catalog,
          "run: ci -> { group_by: region; order_by: region }",
       );
-      expect(ci.why).toBe(LIVE);
+      expect(ci.why).toBe(REGION_COLLATED);
       expect(
          ci.sent.some((q) =>
             q.includes("`proj`.`ds`.INFORMATION_SCHEMA.TABLES"),
@@ -459,7 +491,7 @@ describe("a BigQuery source's string comparison, with a location", () => {
          STRING_READS,
          0,
       );
-      expect(why).toBe(LIVE);
+      expect(why).toBe(LIVE("the table types unread"));
    });
 
    it("answers live when a collated dataset's read fails", async () => {
@@ -471,7 +503,9 @@ describe("a BigQuery source's string comparison, with a location", () => {
          },
          "run: plain -> { group_by: region }",
       );
-      expect(why).toBe(LIVE);
+      expect(why).toBe(
+         LIVE("a table in a collated dataset its read does not list"),
+      );
    });
 
    it("answers live when the query's SQL names a COLLATE", async () => {
@@ -481,7 +515,7 @@ describe("a BigQuery source's string comparison, with a location", () => {
          { location: "US" },
          "run: plain -> { where: region = 'a COLLATE b'; group_by: region }",
       );
-      expect(why).toBe(CALLER_COLLATE);
+      expect(why).toBe(QUERY_COLLATE);
    });
 });
 
@@ -495,7 +529,7 @@ describe("a BigQuery source's coverage, by table", () => {
          },
          "run: plain -> { group_by: region }",
       );
-      expect(why).toBe(LIVE);
+      expect(why).toBe(LIVE("a table its dataset's read does not list"));
    });
 
    it("answers live when the project-wide read does not see the table", async () => {
@@ -503,7 +537,7 @@ describe("a BigQuery source's coverage, by table", () => {
          { location: "US", unseen: ["ds.plain_t"] },
          "run: plain -> { group_by: region }",
       );
-      expect(why).toBe(LIVE);
+      expect(why).toBe(LIVE("a table the project read does not list"));
    });
 
    it("answers live when a collated dataset's read does not see the table", async () => {
@@ -518,7 +552,39 @@ describe("a BigQuery source's coverage, by table", () => {
          },
          "run: ci -> { group_by: region }",
       );
-      expect(why).toBe(LIVE);
+      expect(why).toBe(
+         LIVE("a table in a collated dataset its read does not list"),
+      );
+   });
+
+   it("answers live after a 403 for a rate limit or a quota, which a dataset-scoped account's reads do not stand in for", async () => {
+      const { why } = await refusal(
+         { location: "US", projects: { proj: "rate_limited" } },
+         "run: plain -> { group_by: region }",
+      );
+      expect(why).toBe(LIVE("the table types unread"));
+   });
+
+   it("reads each dataset after an Access Denied that names no reason, and serves what it proves", async () => {
+      const { why, sent } = await refusal(
+         { location: "US", projects: { proj: "fail_bare" } },
+         "run: plain -> { group_by: region }",
+      );
+      expect(why).toBeUndefined();
+      expect(sent.join("\n")).toContain("`proj`.`ds`.INFORMATION_SCHEMA");
+      // A collated column its dataset's read finds still answers live.
+      expect(
+         (
+            await refusal(
+               {
+                  location: "US",
+                  projects: { proj: "fail_bare" },
+                  datasets: { "proj.ds": CI_DS },
+               },
+               "run: ci -> { group_by: region }",
+            )
+         ).why,
+      ).toBe(REGION_COLLATED);
    });
 
    it("serves a view only when its project holds no collated column", async () => {
@@ -534,7 +600,7 @@ describe("a BigQuery source's coverage, by table", () => {
          { location: "US", types: view, projects: { proj: ["ds2"] } },
          "run: plain -> { group_by: region }",
       );
-      expect(dirty.why).toBe(LIVE);
+      expect(dirty.why).toBe(LIVE(VIEW_UNPROVED));
    });
 });
 
@@ -557,7 +623,7 @@ describe("a BigQuery source's string comparison, with no location set", () => {
          },
          "run: ci -> { group_by: region }",
       );
-      expect(why).toBe(LIVE);
+      expect(why).toBe(REGION_COLLATED);
    });
 });
 
@@ -571,7 +637,7 @@ describe("a BigQuery source's string comparison, with no location and no client"
       expect(plain.why).toBeUndefined();
       expect(plain.sent[0]).toContain("`proj`.`ds`.INFORMATION_SCHEMA");
       const ci = await refusal(catalog, "run: ci -> { group_by: region }");
-      expect(ci.why).toBe(LIVE);
+      expect(ci.why).toBe(REGION_COLLATED);
    });
 
    it("answers live when a joined table in another dataset holds one", async () => {
@@ -579,7 +645,7 @@ describe("a BigQuery source's string comparison, with no location and no client"
          { datasets: { ds2: { other_t: { region: "und:ci" } } } },
          "run: joined -> { group_by: o.region }",
       );
-      expect(why).toBe(LIVE);
+      expect(why).toBe(REGION_COLLATED);
    });
 
    it("answers a view live: no project to read", async () => {
@@ -587,7 +653,9 @@ describe("a BigQuery source's string comparison, with no location and no client"
          { types: { "ds.plain_t": "VIEW" } },
          "run: plain -> { group_by: region }",
       );
-      expect(why).toBe(LIVE);
+      expect(why).toBe(
+         LIVE("a table in a collated dataset its read does not list"),
+      );
    });
 
    it("answers an .sql() source or a raw SQL expression live: no dry run judges it", async () => {
@@ -603,7 +671,7 @@ describe("a BigQuery source's string comparison, with no location and no client"
                entryPaths: [["r"]],
             })
          ).why,
-      ).toBe("`r` compares under a unknown collation");
+      ).toBe(LIVE("`r` compares under a unknown collation"));
    });
 });
 
@@ -638,9 +706,17 @@ describe("a BigQuery result's re-grouping and ordering", () => {
                reads?.grouped,
             )
          ).why,
-      ).toBe(LIVE);
+      ).toBe(REGION_COLLATED);
    });
 });
+
+/**
+ * A BigQuery database table's stored side, looked up: the source's side from
+ * what a bind recorded of the catalog, the table's from the collation its
+ * build recorded in its contract. The lookup twin of the probe path's five
+ * cases, with the same outcomes: a table is kept only when every collated
+ * column it records is the one its source compares under, and declined
+ * for any other collation, on either side.
 
 /**
  * A BigQuery database table's stored side, looked up: the source's side from
@@ -694,8 +770,6 @@ describe("a BigQuery database table, looked up", () => {
          ),
       });
    };
-   const UNMATCHED =
-      "a stored table compares strings under a unknown collation (a BigQuery table unmatched)";
 
    it("is kept when neither it nor its source holds a collated string", async () => {
       expect(
@@ -718,7 +792,7 @@ describe("a BigQuery database table, looked up", () => {
             "run: plain -> { group_by: region }",
             "bigquery:und:ci",
          ),
-      ).toBe(UNMATCHED);
+      ).toBe(LIVE("`region` collated in the table, not so at its source"));
    });
 
    it("answers live when its source's column is collated and its own is not", async () => {
@@ -732,7 +806,7 @@ describe("a BigQuery database table, looked up", () => {
             "run: ci -> { group_by: region }",
             null,
          ),
-      ).toBe(UNMATCHED);
+      ).toBe(REGION_COLLATED);
    });
 
    it("is kept when its column recorded the source's collation", async () => {
@@ -776,841 +850,15 @@ describe("a BigQuery database table, looked up", () => {
             "run: ci -> { group_by: region }",
             "bigquery:und:cs",
          ),
-      ).toBe(UNMATCHED);
-   });
-});
-
-/**
- * The build side's read (a `storage=` build's column contract): the same
- * catalog reads over the build's SQL and the tables its source reads, so a
- * build records its strings compared `exact` exactly where an answer's
- * check would compare them byte-exact, and `none` (fail closed) otherwise.
- */
-describe("a BigQuery storage= build's live string comparison, for its contract", () => {
-   async function buildBinary(catalog: Catalog, name: string) {
-      const { connection, sent } = stubBigQuery(catalog);
-      const model = new SingleConnectionRuntime({ connection }).loadModel(
-         MODEL,
-      );
-      const query = model.loadQuery(`run: ${name} -> { select: * }`);
-      const { sql } = await query.getPreparedResult();
-      const def = (
-         (await model.getModel()) as unknown as {
-            _modelDef: { contents: Record<string, unknown> };
-         }
-      )._modelDef.contents[name];
-      const binary = await bigqueryBuildCompareBinary({
-         connection,
-         source: { connectionName: "bq", _sourceDef: def } as never,
-         sql,
-      });
-      return { binary, sent };
-   }
-
-   it("is binary where an answer's check is: no collated column in the project", async () => {
-      expect((await buildBinary({ location: "US" }, "plain")).binary).toBe(
-         true,
-      );
-   });
-
-   it("is binary over a table outside the collated dataset's collated tables", async () => {
-      const catalog = {
-         location: "US",
-         projects: { proj: ["ds"] },
-         datasets: { "proj.ds": CI_DS },
-      };
-      expect((await buildBinary(catalog, "plain")).binary).toBe(true);
-      expect((await buildBinary(catalog, "ci")).binary).toBe(false);
-   });
-
-   it("is not binary when a read fails or cannot place the project", async () => {
-      expect(
-         (
-            await buildBinary(
-               {
-                  location: "US",
-                  projects: { proj: "fail" },
-                  datasets: { "proj.ds": "fail" },
-               },
-               "plain",
-            )
-         ).binary,
-      ).toBe(false);
-   });
-
-   it("reads the project-wide region views first, and no dataset's own catalog when they prove it", async () => {
-      const plain = await buildBinary({ location: "US" }, "plain");
-      expect(plain.binary).toBe(true);
-      expect(plain.sent.join("\n")).toContain("`proj`.`region-us`");
-      expect(plain.sent.join("\n")).not.toContain("`ds`.INFORMATION_SCHEMA");
-   });
-
-   it("reads the datasets a .table() build reads when the region views are refused, so a dataset's READER proves it", async () => {
-      // The project-wide views are denied, as to a dataset-scoped account.
-      const denied = { location: "US", projects: { proj: "fail" as const } };
-      const plain = await buildBinary(denied, "plain");
-      expect(plain.binary).toBe(true);
-      const datasetReads = (sent: string[]) =>
-         sent.filter((q) => !q.includes("region-"));
-      expect(datasetReads(plain.sent)).toHaveLength(1);
-      expect(datasetReads(plain.sent)[0]).toContain(
-         "`proj`.`ds`.INFORMATION_SCHEMA.TABLES",
-      );
-      // A dataset of the job's own project, read in that project.
-      const other = await buildBinary(denied, "other");
-      expect(other.binary).toBe(true);
-      expect(datasetReads(other.sent)).toHaveLength(1);
-      expect(datasetReads(other.sent)[0]).toContain(
-         "FROM `ds2`.INFORMATION_SCHEMA.TABLES",
-      );
-   });
-
-   it("records a region read that lists too many datasets against its own project only", async () => {
-      const { connection } = stubBigQuery({
-         location: "US",
-         projects: {
-            proj: Array.from({ length: 10_001 }, (_, i) => `d${i}`),
-            "other-project": [],
-         },
-      });
-      const catalog = new BigQueryCatalog(
-         new Map(),
-         catalogIO(connection),
-         "bq",
-      );
-      expect(await catalog.collatedDatasets("proj")).toBeUndefined();
-      expect(await catalog.collatedDatasets("other-project")).toEqual(
-         new Set(),
-      );
-      expect(catalog.projectReadOverflowed("proj")).toBe(true);
-      expect(catalog.projectReadOverflowed("other-project")).toBe(false);
-      expect(catalog.projectReadOverflowed(undefined)).toBe(false);
-   });
-
-   it("reads a .table() build's datasets when the region views read whole but prove nothing of its tables", async () => {
-      const datasetReads = (sent: string[]) =>
-         sent.filter((q) => !q.includes("region-"));
-      // The project-wide TABLES read does not list the table.
-      const unlisted = await buildBinary(
-         { location: "US", unseen: ["ds.plain_t"] },
-         "plain",
-      );
-      expect(unlisted.binary).toBe(true);
-      expect(datasetReads(unlisted.sent)).toHaveLength(1);
-      // The project holds more collated datasets than one read proves.
-      const many = {
-         location: "US",
-         projects: {
-            proj: Array.from({ length: 10_001 }, (_, i) => `d${i}`),
-         },
-         datasets: { "proj.ds": CI_DS },
-      };
-      const plain = await buildBinary(many, "plain");
-      expect(plain.binary).toBe(true);
-      expect(datasetReads(plain.sent)[0]).toContain(
-         "`proj`.`ds`.INFORMATION_SCHEMA.TABLES",
-      );
-      // The dataset's own read still finds a collated column.
-      expect((await buildBinary(many, "ci")).binary).toBe(false);
-      // A view is still proved only project-wide, which proved nothing.
-      expect(
-         (
-            await buildBinary(
-               { ...many, types: { "ds.plain_t": "VIEW" } },
-               "plain",
-            )
-         ).binary,
-      ).toBe(false);
-   });
-
-   it("answers not binary when the region views fail other than by a refusal: no dataset is read", async () => {
-      const { connection, sent } = stubBigQuery({ location: "US" });
-      const stub = connection as unknown as {
-         runSQL: (sql: string) => Promise<unknown>;
-      };
-      const run = stub.runSQL;
-      stub.runSQL = async (sql: string) => {
-         if (sql.includes("region-")) {
-            sent.push(sql);
-            throw new Error("Query timed out");
-         }
-         return run(sql);
-      };
-      const model = new SingleConnectionRuntime({ connection }).loadModel(
-         MODEL,
-      );
-      const { sql } = await model
-         .loadQuery("run: plain -> { select: * }")
-         .getPreparedResult();
-      const def = (
-         (await model.getModel()) as unknown as {
-            _modelDef: { contents: Record<string, unknown> };
-         }
-      )._modelDef.contents.plain;
-      const binary = await bigqueryBuildCompareBinary({
-         connection,
-         source: { connectionName: "bq", _sourceDef: def } as never,
-         sql,
-      });
-      expect(binary).toBe(false);
-      expect(sent.filter((q) => !q.includes("region-"))).toEqual([]);
-   });
-
-   it("never reads an .sql() build's projects region-wide: with no dry run it judges no column", async () => {
-      const authored = await buildBinary({ location: "US" }, "authored");
-      expect(authored.binary).toEqual(new Map());
-      expect(authored.sent.join("\n")).not.toContain("region-");
-   });
-});
-
-/**
- * Each reason a build's catalog read answers not binary, told once with the
- * project, location, dataset and table it read, and never a driver's text
- * (the stub's failures say "Access Denied", which nothing told carries).
- */
-describe("a BigQuery storage= build's unproved read, told why", () => {
-   async function unread(
-      catalog: Catalog,
-      name: string,
-      options: {
-         sql?: (sql: string) => string;
-         connectionName?: string;
-         noProject?: true;
-         datasetReadLimit?: number;
-      } = {},
-   ): Promise<{
-      binary: boolean | ReadonlyMap<string, boolean>;
-      told: Record<string, unknown>[];
-   }> {
-      const { connection } = stubBigQuery(catalog);
-      const model = new SingleConnectionRuntime({ connection }).loadModel(
-         MODEL,
-      );
-      const { sql } = await model
-         .loadQuery(`run: ${name} -> { select: * }`)
-         .getPreparedResult();
-      const def = (
-         (await model.getModel()) as unknown as {
-            _modelDef: { contents: Record<string, unknown> };
-         }
-      )._modelDef.contents[name];
-      if (options.noProject) {
-         Object.assign(connection as object, {
-            projectId: "",
-            billingProjectId: "",
-         });
-      }
-      const told: Record<string, unknown>[] = [];
-      const binary = await bigqueryBuildCompareBinary({
-         connection,
-         source: {
-            name,
-            connectionName: options.connectionName ?? "bq",
-            _sourceDef: def,
-         } as never,
-         sql: options.sql ? options.sql(sql) : sql,
-         onUnread: (unread) => told.push({ ...unread }),
-         ...(options.datasetReadLimit !== undefined
-            ? { datasetReadLimit: options.datasetReadLimit }
-            : {}),
-      });
-      for (const t of told) {
-         expect(JSON.stringify(t)).not.toContain("Access Denied");
-      }
-      return { binary, told };
-   }
-
-   const CASES: {
-      reason: string;
-      catalog: Catalog;
-      name: string;
-      options?: Parameters<typeof unread>[2];
-      expected: Record<string, unknown>;
-   }[] = [
-      {
-         reason: "collate_in_sql",
-         catalog: { location: "US" },
-         name: "plain",
-         options: { sql: (sql) => `${sql} -- COLLATE` },
-         expected: { project: "proj" },
-      },
-      {
-         reason: "no_job_project",
-         catalog: { location: "US" },
-         name: "plain",
-         options: { noProject: true },
-         expected: {},
-      },
-      {
-         reason: "table_on_other_connection",
-         catalog: { location: "US" },
-         name: "plain",
-         options: { connectionName: "other_bq" },
-         expected: { project: "proj" },
-      },
-      {
-         reason: "table_unplaceable",
-         catalog: { location: "US" },
-         name: "wild",
-         expected: { project: "proj" },
-      },
-      {
-         reason: "table_types_unread",
-         catalog: { location: "US", projects: { proj: "fail" } },
-         name: "plain",
-         options: { datasetReadLimit: 0 },
-         expected: { project: "proj", projectReadDenied: true },
-      },
-      {
-         reason: "table_not_listed",
-         catalog: { location: "US", unseen: ["ds.plain_t"] },
-         name: "plain",
-         options: { datasetReadLimit: 0 },
-         expected: { project: "proj", dataset: "ds", table: "plain_t" },
-      },
-      {
-         reason: "dataset_unread",
-         catalog: {
-            location: "US",
-            projects: { proj: "fail" },
-            datasets: { "proj.ds": "fail" },
-         },
-         name: "plain",
-         expected: {
-            project: "proj",
-            dataset: "ds",
-            table: "plain_t",
-            projectReadDenied: true,
-         },
-      },
-      {
-         reason: "dataset_table_not_listed",
-         catalog: {
-            location: "US",
-            projects: { proj: ["ds"] },
-            datasets: { "proj.ds": CI_DS },
-            unseenInDataset: ["ds.ci_t"],
-         },
-         name: "ci",
-         expected: { project: "proj", dataset: "ds", table: "ci_t" },
-      },
-      {
-         reason: "read_failed",
-         catalog: {
-            location: "US",
-            projects: { proj: ["ds"] },
-            datasets: { "proj.ds": "fail" },
-         },
-         name: "ci",
-         options: { datasetReadLimit: 0 },
-         expected: { project: "proj", dataset: "ds", table: "ci_t" },
-      },
-      {
-         reason: "project_unread",
-         catalog: {
-            location: "US",
-            projects: { proj: "fail" },
-            types: { "ds.plain_t": "VIEW" },
-         },
-         name: "plain",
-         expected: {
-            project: "proj",
-            dataset: "ds",
-            table: "plain_t",
-            tableType: "VIEW",
-            projectReadDenied: true,
-         },
-      },
-   ];
-
-   for (const c of CASES) {
-      it(`answers not binary and tells ${c.reason}`, async () => {
-         const { binary, told } = await unread(c.catalog, c.name, c.options);
-         expect(binary).toBe(false);
-         expect(told).toEqual([
-            { reason: c.reason, location: "us", ...c.expected },
-         ]);
-      });
-   }
-
-   it("tells nothing when the read proves the strings, or proves them collated", async () => {
-      expect(await unread({ location: "US" }, "plain")).toEqual({
-         binary: true,
-         told: [],
-      });
-      const collated = await unread(
-         {
-            location: "US",
-            projects: { proj: ["ds"] },
-            datasets: { "proj.ds": CI_DS },
-         },
-         "ci",
-      );
-      expect(collated).toEqual({ binary: false, told: [] });
-   });
-});
-
-/**
- * A BigQuery database build's contract capture, from the catalog as BigQuery
- * answers it: an uncollated column's `collation_name` is the string `'NULL'`,
- * which compares bytes, and is recorded `binary`, as the serve side's catalog
- * read takes it.
- */
-describe("a BigQuery build's contract capture", () => {
-   it("records binary for a column the catalog reports collated 'NULL', and a real collation as itself", async () => {
-      const sent: string[] = [];
-      const connection = {
-         dialectName: "standardsql",
-         runSQL: async (sql: string) => {
-            sent.push(sql);
-            const rows = sql.includes("collation_name")
-               ? [
-                    {
-                       table_name: "t",
-                       column_name: "id",
-                       collation_name: "NULL",
-                    },
-                    {
-                       table_name: "t",
-                       column_name: "region",
-                       collation_name: "NULL",
-                    },
-                    {
-                       table_name: "t",
-                       column_name: "ci",
-                       collation_name: "und:ci",
-                    },
-                 ]
-               : [
-                    { table_name: "t", column_name: "id", data_type: "INT64" },
-                    {
-                       table_name: "t",
-                       column_name: "region",
-                       data_type: "STRING",
-                    },
-                    { table_name: "t", column_name: "ci", data_type: "STRING" },
-                 ];
-            return { rows, totalRows: rows.length };
-         },
-      };
-      const contract = await captureDatabaseContract({
-         connection: connection as never,
-         tableName: "ds.t",
-         physicalTableName: "ds.t",
-      });
-      expect(sent.some((sql) => sql.includes("collation_name"))).toBe(true);
-      expect(
-         Object.fromEntries(contract.columns.map((c) => [c.name, c.collation])),
-      ).toEqual({ id: null, region: "binary", ci: "bigquery:und:ci" });
-   });
-});
-
-/**
- * Credible's e2e S27-02 (0.18.6): a `.table()` source in one dataset, its
- * account granted only that dataset (READER, jobUser: no project-level
- * `bigquery.tables.list`, so every region-qualified `INFORMATION_SCHEMA`
- * read is denied), and a `storage=` chain over it. Both stored tables built;
- * a query over the chain was declined at read admission, the source side
- * unread, and answered live. Judged here as the served copy's answer is: the
- * real admission rule over the lookups, over what a bind records.
- */
-describe("a dataset-scoped BigQuery account's storage= chain, served", () => {
-   const MODEL_S27 = `##! experimental { persistence }
-source: users is bq.table('ecomm_e2e.users')
-#@ persist storage="credible"
-source: users_s is users -> { select: id, state, gender, age }
-#@ persist storage="credible"
-source: by_state is users_s -> { group_by: state, gender; aggregate: n is count() } extend { measure: total is n.sum() }
-`;
-   const FIELDS = [
-      { name: "id", type: "number" },
-      { name: "state", type: "string" },
-      { name: "gender", type: "string" },
-      { name: "age", type: "number" },
-   ];
-   /** Every region-qualified read denied, as to a dataset's READER. */
-   const DATASET_SCOPED: Catalog = {
-      location: "US",
-      projects: { proj: "fail" },
-   };
-   const QUERY = "run: by_state -> { group_by: state; aggregate: total }";
-   /** The served copy's answer: one `storage=` table read. */
-   const STORED: TableRead[] = [{ tier: "storage" }];
-
-   async function admitted(catalog: Catalog, query = QUERY) {
-      const { connection, sent } = stubBigQuery({ fields: FIELDS, ...catalog });
-      const runtime = new SingleConnectionRuntime({ connection });
-      const materializer = runtime.loadModel(MODEL_S27);
-      const told: Record<string, unknown>[] = [];
-      recordStringCapabilities(
-         runtime,
-         await readStringCapabilities({
-            modelDef: (await materializer.getModel())._modelDef,
-            load: (q) => materializer.loadQuery(q),
-            connection: async () => connection,
-            onUnread: (unread) => told.push({ ...unread }),
-         }),
-      );
-      const authorRunnable = materializer.loadQuery(query);
-      const reads = await resultReadsOfQuery(authorRunnable, new Set(), {
-         fromStage: 0,
-      });
-      let facts: ReadFacts = {
-         pastEntryPointGate: false,
-         compositeRowFilter: false,
-         reads: { scoped: false, gated: false },
-         columnsListed: true,
-         resultOrder: { applies: true, reads: "read", tables: STORED },
-         probes: {},
-      };
-      // As read admission asks: each probe the rule needs, then again.
-      for (;;) {
-         const verdict = admitRead("served", STORED, facts);
-         if (verdict.admit !== "needs_probe") {
-            for (const t of told) {
-               expect(JSON.stringify(t)).not.toContain("Access Denied");
-            }
-            return { verdict, sent, told };
-         }
-         const { comparison, side } = verdict.probe;
-         const compared =
-            comparison === "result_ordered" ? reads?.ordered : reads?.grouped;
-         const refusal =
-            side === "source"
-               ? await lookupSourceRefusal({ authorRunnable, reads: compared })
-               : await lookupStoredRefusal({
-                    tables: [],
-                    authorRunnable,
-                    reads: compared,
-                 });
-         facts = {
-            ...facts,
-            probes: {
-               ...facts.probes,
-               [comparison]: {
-                  ...facts.probes?.[comparison],
-                  [side]: { refusal },
-               },
-            },
-         };
-      }
-   }
-
-   it("serves the chain from storage, from the dataset's own catalog once the region views are refused", async () => {
-      const { verdict, sent, told } = await admitted(DATASET_SCOPED);
-      expect(verdict).toEqual({ admit: true, pastEntryPointGate: false });
-      const datasetReads = sent.filter((q) => !q.includes("region-"));
-      expect(datasetReads).toHaveLength(1);
-      expect(datasetReads[0]).toContain(
-         "FROM `ecomm_e2e`.INFORMATION_SCHEMA.TABLES",
-      );
-      expect(told).toEqual([]);
-   });
-
-   it("serves the chain from the project-wide read when the account may read it, reading no dataset's own catalog", async () => {
-      const { verdict, sent, told } = await admitted({ location: "US" });
-      expect(verdict).toEqual({ admit: true, pastEntryPointGate: false });
-      expect(sent.length).toBeGreaterThan(0);
-      expect(sent.every((q) => q.includes("region-"))).toBe(true);
-      expect(told).toEqual([]);
-   });
-
-   it("still answers live when the source's column is collated", async () => {
-      const { verdict, told } = await admitted({
-         ...DATASET_SCOPED,
-         datasets: { ecomm_e2e: { users: { state: "und:ci" } } },
-      });
-      expect(verdict).toEqual({
-         admit: false,
-         reason: "result_order_comparison",
-         detail: `the result groups or compares a string a stored table does not compare as its source does: ${LIVE}`,
-      });
-      // A collation read is no failure: nothing to tell.
-      expect(told).toEqual([]);
-   });
-
-   it("answers live when the dataset's own read is denied too, and tells why and where", async () => {
-      const { verdict, told } = await admitted({
-         ...DATASET_SCOPED,
-         datasets: { ecomm_e2e: "fail" },
-      });
-      expect(verdict).toEqual({
-         admit: false,
-         reason: "result_order_comparison",
-         detail: `the result groups or compares a string a stored table does not compare as its source does: ${LIVE}`,
-      });
-      expect(told).toEqual([
-         {
-            connectionName: "bq",
-            reason: "dataset_unread",
-            project: "proj",
-            location: "us",
-            dataset: "ecomm_e2e",
-         },
-      ]);
-   });
-
-   it("reads project-wide past the dataset bound, and tells the denied read", async () => {
-      const { connection } = stubBigQuery({
-         fields: FIELDS,
-         ...DATASET_SCOPED,
-      });
-      const runtime = new SingleConnectionRuntime({ connection });
-      const materializer = runtime.loadModel(MODEL_S27);
-      const past: Record<string, unknown>[] = [];
-      const capabilities = await readStringCapabilities({
-         modelDef: (await materializer.getModel())._modelDef,
-         load: (q) => materializer.loadQuery(q),
-         connection: async () => connection,
-         onUnread: (unread) => past.push({ ...unread }),
-         datasetReadLimit: 0,
-      });
-      recordStringCapabilities(runtime, capabilities);
-      expect(
-         await lookupSourceRefusal({
-            authorRunnable: materializer.loadQuery(
-               "run: users -> { group_by: state }",
-            ),
-            reads: STRING_READS_ON("state"),
-         }),
-      ).toBe(LIVE);
-      expect(past.map((t) => t.reason)).toContain("project_unread");
-   });
-});
-
-/** {@link STRING_READS} over one other string column. */
-function STRING_READS_ON(column: string): GateReads {
-   return {
-      ...STRING_READS,
-      names: new Set([column]),
-      columns: [[column]],
-      entryPaths: [[column]],
-   };
-}
-
-/**
- * A `storage=` build's contract records a BigQuery `none` unread only when a
- * rebuild may read it. A dataset-scoped account is refused the project-wide
- * read on every build, so what that refusal causes is settled: an `.sql()`
- * source and a view, proved only project-wide, and more datasets than are
- * read one by one. A downstream over it is then refused at plan, not failed
- * retryable on every attempt.
- */
-describe("a BigQuery build's unproved read, as its column contract records it", () => {
-   async function recorded(
-      catalog: Catalog,
-      name: string,
-      datasetReadLimit?: number,
-   ) {
-      const { connection } = stubBigQuery(catalog);
-      const model = new SingleConnectionRuntime({ connection }).loadModel(
-         MODEL,
-      );
-      const { sql } = await model
-         .loadQuery(`run: ${name} -> { select: * }`)
-         .getPreparedResult();
-      const def = (
-         (await model.getModel()) as unknown as {
-            _modelDef: { contents: Record<string, unknown> };
-         }
-      )._modelDef.contents[name];
-      let reason = "";
-      // The build's read as source_build.ts's bigqueryReadOf makes it.
-      const live = await liveCollationsOf(
-         connection as never,
-         sql,
-         async (columns) => {
-            let mayRead = false;
-            const binary = await bigqueryBuildCompareBinary({
-               connection,
-               source: { name, connectionName: "bq", _sourceDef: def } as never,
-               sql,
-               columns,
-               onUnread: (u) => {
-                  reason = u.reason;
-                  mayRead = bigqueryUnreadMayRead(u);
-               },
-               ...(datasetReadLimit !== undefined ? { datasetReadLimit } : {}),
-            });
-            if (typeof binary === "boolean") {
-               return !binary && mayRead ? "unread" : binary;
-            }
-            const judged = new Map<string, "binary" | "unknown">();
-            for (const c of columns) {
-               const b = binary.get(c);
-               if (b !== undefined) judged.set(c, b ? "binary" : "unknown");
-               else if (!mayRead) judged.set(c, "unknown");
-            }
-            return judged;
-         },
-      )(["region"]);
-      const contract = deriveContract({
-         tier: "storage",
-         stored: {
-            dialect: "duckdb",
-            columns: [
-               { name: "region", nativeType: "VARCHAR", isString: true },
-            ],
-            collations: {
-               byColumn: new Map([["region", "binary"]]),
-               otherwise: "binary",
-            },
-         },
-         live,
-         producer: "0.18.7",
-      });
-      return {
-         reason,
-         compare: contract.columns[0].compare,
-         unread: stringVerdictUnread(contract, "region"),
-      };
-   }
-   const SCOPED: Catalog = { location: "US", projects: { proj: "fail" } };
-
-   /** `authored`'s build SQL, dry-run: it reads `proj.ds.plain_t`, uncollated. */
-   const AUTHORED_RUN: DryRunJob = {
-      metadata: {
-         statistics: {
-            query: {
-               statementType: "SELECT",
-               referencedTables: [
-                  { projectId: "proj", datasetId: "ds", tableId: "plain_t" },
-               ],
-               schema: {
-                  fields: [
-                     { name: "id", type: "INTEGER" },
-                     { name: "region", type: "STRING" },
-                  ],
-               },
-            },
-         },
-      },
-   };
-   const authoredRun = (job: DryRunJob) => (sql: string) =>
-      sql.includes("'a' AS region") ? job : undefined;
-
-   it("records an .sql() source exact under a dataset-scoped account, from its dry run and its table's own dataset", async () => {
-      expect(
-         await recorded(
-            { ...SCOPED, dryRun: authoredRun(AUTHORED_RUN) },
-            "authored",
-         ),
-      ).toEqual({ reason: "", compare: "exact", unread: false });
-   });
-
-   it("settles an .sql() source whose dry run cannot list every table, and one whose canary fails", async () => {
-      expect(
-         await recorded(
-            { ...SCOPED, dryRun: authoredRun(DRY_RUNS.script) },
-            "authored",
-         ),
-      ).toEqual({
-         reason: "dry_run_incomplete",
-         compare: "none",
-         unread: false,
-      });
-      expect(
-         await recorded(
-            {
-               ...SCOPED,
-               dryRun: authoredRun(AUTHORED_RUN),
-               canary: {
-                  metadata: {
-                     statistics: {
-                        query: {
-                           schema: { fields: [{ name: "c" }, { name: "b" }] },
-                        },
-                     },
-                  },
-               },
-            },
-            "authored",
-         ),
-      ).toEqual({
-         reason: "dry_run_unverified",
-         compare: "none",
-         unread: false,
-      });
-   });
-
-   it("settles a view under a dataset-scoped account", async () => {
-      expect(
-         await recorded(
-            { ...SCOPED, types: { "ds.plain_t": "VIEW" } },
-            "plain",
-         ),
-      ).toEqual({ reason: "project_unread", compare: "none", unread: false });
-   });
-
-   it("settles more datasets than are read one by one under a dataset-scoped account", async () => {
-      expect(await recorded(SCOPED, "plain", 0)).toEqual({
-         reason: "table_types_unread",
-         compare: "none",
-         unread: false,
-      });
-   });
-
-   it("reads a dataset-scoped .table() source in one dataset", async () => {
-      expect(await recorded(SCOPED, "plain")).toEqual({
-         reason: "",
-         compare: "exact",
-         unread: false,
-      });
-   });
-
-   it("leaves a 403 for a rate limit or a quota unread, and reads no dataset for it", async () => {
-      // An .sql() source's failed dry run is unread too.
-      const limited = await recorded(
-         { location: "US", dryRun: () => DRY_RUNS.notFound },
-         "authored",
-      );
-      expect(limited).toEqual({
-         reason: "dry_run_failed",
-         compare: "none",
-         unread: true,
-      });
-      expect(
-         await recorded(
-            { location: "US", projects: { proj: "rate_limited" } },
-            "plain",
-         ),
-      ).toEqual({
-         reason: "table_types_unread",
-         compare: "none",
-         unread: true,
-      });
-   });
-
-   it("reads each dataset after an Access Denied that names no reason, but leaves what it cannot prove unread", async () => {
-      const BARE: Catalog = { location: "US", projects: { proj: "fail_bare" } };
-      expect(await recorded(BARE, "plain")).toEqual({
-         reason: "",
-         compare: "exact",
-         unread: false,
-      });
-      // An .sql() source whose referenced table's dataset cannot be read.
-      expect(
-         await recorded(
-            {
-               ...BARE,
-               dryRun: authoredRun(AUTHORED_RUN),
-               datasets: { "proj.ds": "fail" },
-            },
-            "authored",
-         ),
-      ).toEqual({
-         reason: "referenced_table_unread",
-         compare: "none",
-         unread: true,
-      });
+      ).toBe(REGION_COLLATED);
    });
 });
 
 /**
  * BigQuery author SQL (an `.sql()` source), judged column by column from a
- * dry run, at bind (each string field of the source, from its probe) and at
- * build (each output column of the build's SQL). A column compares byte for
- * byte only when the connection's canary passed, the dry run's result schema
+ * dry run at bind (each string field of the source, from its probe), and a
+ * byte-wise copy of it kept only when every string path the query compares
+ * is byte-wise there. A column compares byte for byte only when the connection's canary passed, the dry run's result schema
  * names no collation for it, and every table the dry run references holds
  * no collated column in its own dataset's catalog; any gap leaves it
  * unknown. The recorded jobs (`test_helpers/bigquery_dry_run_fixtures.json`)
@@ -1722,11 +970,23 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
       entryPaths: [path],
    });
 
+   /** A byte-wise copy of any source here, at `h`. */
+   const SQL_COPY = bytewise("word", "corpus", "symbol", "rec");
+
+   /**
+    * The stored side's refusal of a byte-wise copy of the query's source:
+    * undefined exactly when every string path the query compares is
+    * recorded byte-wise at its source, and no persisted source a run may
+    * read from a bound table stores one otherwise.
+    */
    async function judge(
       catalog: Catalog,
       query: string,
       reads: GateReads,
-      /** The bind the query is pinned to, made over this model's sourceIDs. */
+      /**
+       * The bind the query is pinned to, made over this model's sourceIDs;
+       * it holds the copy's contract at `h` too.
+       */
       bind?: (sourceID: (name: string) => string) => object,
       model = SQL_MODEL,
    ) {
@@ -1748,36 +1008,15 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
          string,
          { sourceID?: string }
       >;
-      const decline = await lookupSourceDecline({
+      const why = await lookupStoredRefusal({
+         tables: COPY,
          authorRunnable: materializer.loadQuery(query),
          reads,
-         ...(bind ? { bind: bind((name) => contents[name].sourceID!) } : {}),
+         bind: bind
+            ? bind((name) => contents[name].sourceID!)
+            : boundCopy(SQL_COPY),
       });
-      return { decline, sent, dryRuns, fellBack };
-   }
-
-   async function build(catalog: Catalog, name: string) {
-      const { connection, dryRuns } = stubBigQuery(catalog);
-      const model = new SingleConnectionRuntime({ connection }).loadModel(
-         SQL_MODEL,
-      );
-      const { sql } = await model
-         .loadQuery(`run: ${name} -> { select: * }`)
-         .getPreparedResult();
-      const def = (
-         (await model.getModel()) as unknown as {
-            _modelDef: { contents: Record<string, unknown> };
-         }
-      )._modelDef.contents[name];
-      const told: string[] = [];
-      const columns = await bigqueryBuildCompareBinary({
-         connection,
-         source: { name, connectionName: "bq", _sourceDef: def } as never,
-         sql,
-         columns: ["word", "corpus"],
-         onUnread: (u) => told.push(u.reason),
-      });
-      return { columns, told, dryRuns };
+      return { why, sent, dryRuns, fellBack };
    }
 
    const GROUP_WORD = "run: words -> { group_by: word }";
@@ -1790,12 +1029,12 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
             ["corpus"],
          ],
       ] as const) {
-         const { decline, dryRuns, sent } = await judge(
+         const { why, dryRuns, sent } = await judge(
             base(),
             query,
             readsOf(...path),
          );
-         expect(decline).toBeUndefined();
+         expect(why).toBeUndefined();
          // The canary, then the probe, character for character the recorded one.
          expect(dryRuns[0]).toBe(DRY_RUN_CANARY_SQL);
          expect(dryRuns).toContain(DRY_RUNS.customerProbe.sql);
@@ -1806,16 +1045,26 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
          );
          expect(sent.join("\n")).not.toContain("`privaterelay`");
       }
-      // The build records the same: each string exact, as live compares it.
-      const built = await build(base(), "words");
-      expect(built.columns).toEqual(
-         new Map([
-            ["word", true],
-            ["corpus", true],
-         ]),
-      );
-      expect(built.told).toEqual([]);
-      expect(built.dryRuns).toContain(DRY_RUNS.customerBuild.sql);
+      // A copy that stores a string under a collation is not byte-wise.
+      expect(
+         (
+            await judge(base(), GROUP_WORD, readsOf("word"), () =>
+               boundCopy(
+                  parseContract({
+                     v: 1,
+                     dialect: "standardsql",
+                     columns: [
+                        {
+                           name: "word",
+                           nativeType: "STRING",
+                           collation: "bigquery:und:ci",
+                        },
+                     ],
+                  })!,
+               ),
+            )
+         ).why,
+      ).toBe(LIVE("`word` stored under bigquery:und:ci"));
    });
 
    it("refuses a column a collated table holds (collation_mismatch), and leaves its uncollated sibling unread", async () => {
@@ -1827,43 +1076,20 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
          datasets: publicSamples({ shakespeare: { word: "und:ci" } }),
       });
       const word = await judge(catalog, GROUP_WORD, readsOf("word"));
-      expect(word.decline?.comparison).toEqual({
-         field: "word",
-         compare: "none",
-         why: "collation_mismatch",
-      });
+      expect(word.why).toBe(LIVE("`word` compares under a unknown collation"));
       const corpus = await judge(
          catalog,
          "run: words -> { group_by: corpus }",
          readsOf("corpus"),
       );
-      expect(corpus.decline?.comparison).toEqual({
-         field: "corpus",
-         compare: "unread",
-         why: "strings_unread",
-      });
+      expect(corpus.why).toBe(
+         LIVE("`corpus` compares under a unknown collation"),
+      );
       expect(corpus.fellBack).toContainEqual({
          connectionName: "bq",
          sourceName: "words",
          reason: "referenced_table_collated",
       });
-      const built = await build(
-         base({
-            dryRun: answeringAs(
-               "customerBuild",
-               collating(DRY_RUNS.customerBuild, "word", "und:ci"),
-            ),
-            datasets: publicSamples({ shakespeare: { word: "und:ci" } }),
-         }),
-         "words",
-      );
-      expect(built.columns).toEqual(
-         new Map([
-            ["word", false],
-            ["corpus", false],
-         ]),
-      );
-      expect(built.told).toEqual(["referenced_table_collated"]);
    });
 
    it("judges a struct by member path: its collated member refused, its sibling served (recorded)", async () => {
@@ -1872,11 +1098,7 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
          "run: rec_words -> { group_by: rec.s }",
          readsOf("rec", "s"),
       );
-      expect(s.decline?.comparison).toEqual({
-         field: "rec.s",
-         compare: "none",
-         why: "collation_mismatch",
-      });
+      expect(s.why).toBe(LIVE("`rec.s` compares under a unknown collation"));
       expect(s.dryRuns).toContain(DRY_RUNS.structProbe.sql);
       for (const path of [["rec", "p"], ["corpus"]]) {
          const served = await judge(
@@ -1884,7 +1106,7 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
             `run: rec_words -> { group_by: ${path.join(".")} }`,
             readsOf(...path),
          );
-         expect(served.decline).toBeUndefined();
+         expect(served.why).toBeUndefined();
       }
    });
 
@@ -1894,17 +1116,13 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
          "run: ci_words -> { group_by: word }",
          readsOf("word"),
       );
-      expect(word.decline?.comparison).toEqual({
-         field: "word",
-         compare: "none",
-         why: "collation_mismatch",
-      });
+      expect(word.why).toBe(LIVE("`word` compares under a unknown collation"));
       const corpus = await judge(
          base(),
          "run: ci_words -> { group_by: corpus }",
          readsOf("corpus"),
       );
-      expect(corpus.decline).toBeUndefined();
+      expect(corpus.why).toBeUndefined();
    });
 
    it("refuses a COLLATE in the caller's own query (caller_collate)", async () => {
@@ -1912,11 +1130,8 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
          `run: words extend { dimension: w is sql_string("COLLATE(\${word}, 'und:ci')") } -> { group_by: w }`,
          "run: words -> { where: word = 'a COLLATE b'; group_by: word }",
       ]) {
-         const { decline } = await judge(base(), query, readsOf("word"));
-         expect(decline).toEqual({
-            refusal: CALLER_COLLATE,
-            comparison: { compare: "none", why: "caller_collate" },
-         });
+         const { why } = await judge(base(), query, readsOf("word"));
+         expect(why).toBe(LIVE("a COLLATE in the query's own SQL"));
       }
    });
 
@@ -1925,7 +1140,6 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
       name: string;
       catalog: Partial<Catalog>;
       reason: DryRunFallbackTold["reason"];
-      told: string;
    }[] = [
       {
          name: "50 or more referenced tables (BigQuery's list may be incomplete)",
@@ -1933,25 +1147,21 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
             dryRun: answeringAs("customerProbe", DRY_RUNS.fiftyOneTables),
          },
          reason: "too_many_tables",
-         told: "dry_run_incomplete",
       },
       {
          name: "a referenced routine (its body may read a table not listed)",
          catalog: { dryRun: answeringAs("customerProbe", DRY_RUNS.routine) },
          reason: "routines",
-         told: "dry_run_incomplete",
       },
       {
          name: "a dry run that fails",
          catalog: { dryRun: answeringAs("customerProbe", DRY_RUNS.notFound) },
          reason: "dry_run_failed",
-         told: "dry_run_failed",
       },
       {
          name: "a script, with no referenced tables",
          catalog: { dryRun: answeringAs("customerProbe", DRY_RUNS.script) },
          reason: "not_select",
-         told: "dry_run_incomplete",
       },
       {
          name: "no query statistics",
@@ -1961,7 +1171,6 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
             }),
          },
          reason: "no_statistics",
-         told: "dry_run_incomplete",
       },
       {
          name: "a column the result schema does not list",
@@ -1972,19 +1181,16 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
             ),
          },
          reason: "column_missing",
-         told: "dry_run_incomplete",
       },
       {
          name: "setup SQL on the connection (no dry run is sent)",
          catalog: { setupSQL: "SET @@query_label = 'a:b'" },
          reason: "setup_sql",
-         told: "dry_run_incomplete",
       },
       {
          name: "a referenced table whose dataset cannot be read",
          catalog: { datasets: publicSamples("fail") },
          reason: "referenced_table_unread",
-         told: "referenced_table_unread",
       },
       {
          name: "a failing canary (a collated literal reported under none)",
@@ -2006,47 +1212,21 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
             })(DRY_RUNS.canary.sql),
          },
          reason: "canary_failed",
-         told: "dry_run_unverified",
       },
    ];
    for (const g of GAPS) {
       it(`answers live after ${g.name}, and says why`, async () => {
          const catalog = base(g.catalog);
-         const { decline, fellBack, dryRuns } = await judge(
+         const { why, fellBack, dryRuns } = await judge(
             catalog,
             GROUP_WORD,
             readsOf("word"),
          );
-         expect(decline).toEqual({
-            refusal: "`word` compares under a unknown collation",
-            comparison: {
-               field: "word",
-               compare: "unread",
-               why: "strings_unread",
-            },
-         });
+         expect(why).toBe(LIVE("`word` compares under a unknown collation"));
          expect(fellBack.filter((t) => t.sourceName === "words")).toEqual([
             { connectionName: "bq", sourceName: "words", reason: g.reason },
          ]);
          if (g.catalog.setupSQL) expect(dryRuns).toEqual([]);
-         const built = await build(
-            base({
-               ...g.catalog,
-               ...(g.catalog.dryRun
-                  ? {
-                       dryRun: (sql: string) =>
-                          recordedFor(sql) === DRY_RUNS.customerBuild
-                             ? g.catalog.dryRun!(DRY_RUNS.customerProbe.sql)
-                             : recordedFor(sql),
-                    }
-                  : {}),
-            }),
-            "words",
-         );
-         expect(built.columns).toEqual(new Map());
-         expect(built.told).toEqual([
-            g.reason === "column_missing" ? "dry_run_incomplete" : g.told,
-         ]);
       });
    }
 
@@ -2103,7 +1283,7 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
          "run: authorized -> { group_by: symbol }",
          readsOf("symbol"),
       );
-      expect(unlisted.decline).toBeUndefined();
+      expect(unlisted.why).toBeUndefined();
       expect(unlisted.dryRuns).toContain(DRY_RUNS.authorizedProbe.sql);
       expect(unlisted.sent.join("\n")).not.toContain("crypto_ethereum`");
       const guarded = await judge(
@@ -2116,11 +1296,9 @@ source: authorized is bq.sql("""SELECT a.symbol, s.word FROM \`bigquery-public-d
          "run: authorized -> { group_by: symbol }",
          readsOf("symbol"),
       );
-      expect(guarded.decline?.comparison).toEqual({
-         field: "symbol",
-         compare: "none",
-         why: "collation_mismatch",
-      });
+      expect(guarded.why).toBe(
+         LIVE("`symbol` compares under a unknown collation"),
+      );
    });
 
    /**
@@ -2243,12 +1421,13 @@ source: jw2 is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples
                ) as never,
                undefined,
                Object.fromEntries(bound.map((t) => [t.address, t.key ?? S1P])),
-               new Map(
-                  bound.flatMap((t) => {
+               new Map([
+                  ["h", SQL_COPY],
+                  ...bound.flatMap((t) => {
                      const c = contractOf(t.collation);
                      return c ? [[t.address, c] as const] : [];
                   }),
-               ),
+               ]),
             );
       /** s1p's own table, under `names`' sourceIDs, holding `collation`. */
       const bound = (
@@ -2260,10 +1439,12 @@ source: jw2 is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples
             collation,
             sourceIDs: (id) => names.map(id),
          });
-      const COLLATED =
-         "a persisted source a run may read from its bound table, stored under a collation";
-      const NO_CONTRACT =
-         "a persisted source a run may read from its bound table, with no contract recorded";
+      const COLLATED = LIVE(
+         "a persisted source a run may read from its bound table, stored under a collation",
+      );
+      const NO_CONTRACT = LIVE(
+         "a persisted source a run may read from its bound table, with no contract recorded",
+      );
       const CASES: [string, string, string[], string[]?][] = [
          // The reviewer's repros: an extended join, an inline extend.
          [
@@ -2297,12 +1478,9 @@ source: jw2 is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples
                   bound(collation, names),
                   PERSISTED,
                );
-            expect((await at(null)).decline).toBeUndefined();
-            expect((await at("bigquery:und:ci")).decline).toEqual({
-               refusal: COLLATED,
-               comparison: { compare: "unread", why: "strings_unread" },
-            });
-            expect((await at("none")).decline?.refusal).toBe(NO_CONTRACT);
+            expect((await at(null)).why).toBeUndefined();
+            expect((await at("bigquery:und:ci")).why).toBe(COLLATED);
+            expect((await at("none")).why).toBe(NO_CONTRACT);
          });
       }
 
@@ -2321,7 +1499,7 @@ source: jw2 is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples
        */
       it("judges a table another file's source shares the build ID of, s1p unbound or bound binary", async () => {
          const q = { address: "q", collation: "bigquery:und:ci" } as const;
-         expect((await at(tables(q))).decline?.refusal).toBe(COLLATED);
+         expect((await at(tables(q))).why).toBe(COLLATED);
          expect(
             (
                await at(
@@ -2331,7 +1509,7 @@ source: jw2 is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples
                      sourceIDs: (id) => [id("s1p")],
                   }),
                )
-            ).decline?.refusal,
+            ).why,
          ).toBe(COLLATED);
          // Every table filed under the key, not the first: plan order
          // cannot flip the verdict.
@@ -2347,7 +1525,7 @@ source: jw2 is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples
                      q,
                   ),
                )
-            ).decline?.refusal,
+            ).why,
          ).toBe(COLLATED);
       });
 
@@ -2364,7 +1542,7 @@ source: jw2 is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples
                      },
                   ),
                )
-            ).decline,
+            ).why,
          ).toBeUndefined();
          expect(
             (
@@ -2375,7 +1553,7 @@ source: jw2 is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples
                      key: "0".repeat(32),
                   }),
                )
-            ).decline,
+            ).why,
          ).toBeUndefined();
       });
 
@@ -2384,7 +1562,7 @@ source: jw2 is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples
             { length: 200 },
             (_, i) => `up.word = 'w${i}'`,
          ).join(" or ");
-         const { decline } = await judge(
+         const { why } = await judge(
             withStandIn(),
             `run: jp -> { where: ${terms}; group_by: up.word }`,
             JOIN_READS,
@@ -2395,7 +1573,7 @@ source: jw2 is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples
             }),
             PERSISTED,
          );
-         expect(decline).toBeUndefined();
+         expect(why).toBeUndefined();
       });
 
       it("refuses a persisted struct whose build ID cannot be computed, while a database table is bound", async () => {
@@ -2405,14 +1583,20 @@ source: jw2 is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples
                   tables({ address: "up", collation: null }),
                   withStandIn({ noDigest: true }),
                )
-            ).decline?.refusal,
+            ).why,
          ).toBe(
-            "a persisted source whose build ID cannot be computed, while a database table is bound",
+            LIVE(
+               "a persisted source whose build ID cannot be computed, while a database table is bound",
+            ),
          );
          // With no database table bound, nothing can be substituted.
          expect(
-            (await at(() => makeSnapshot([]), withStandIn({ noDigest: true })))
-               .decline,
+            (
+               await at(
+                  () => boundCopy(SQL_COPY),
+                  withStandIn({ noDigest: true }),
+               )
+            ).why,
          ).toBeUndefined();
       });
    });
@@ -2436,12 +1620,12 @@ source: jw2 is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples
          }),
          base({ types: { "samples.shakespeare": "EXTERNAL" } }),
       ]) {
-         const { decline, fellBack } = await judge(
+         const { why, fellBack } = await judge(
             catalog,
             GROUP_WORD,
             readsOf("word"),
          );
-         expect(decline?.comparison?.why).toBe("strings_unread");
+         expect(why).toBe(LIVE("`word` compares under a unknown collation"));
          expect(fellBack.filter((f) => f.sourceName === "words")).toEqual([
             {
                connectionName: "bq",
@@ -2450,54 +1634,22 @@ source: jw2 is bq.sql("""SELECT word, corpus FROM \`bigquery-public-data.samples
             },
          ]);
       }
-      // A build records it settled: a rebuild reads the same.
-      expect(
-         bigqueryUnreadMayRead({ reason: "referenced_table_unsupported" }),
-      ).toBe(false);
-      const built = await build(
-         base({ types: { "samples.shakespeare": "EXTERNAL" } }),
-         "words",
-      );
-      expect(built.told).toEqual(["referenced_table_unsupported"]);
    });
 
    /**
-    * A comparison's field is named to the caller only when the caller can
-    * see it through the entry point: a field the source keeps private (one
-    * only its row scope reads, say) is left out, and the decline still says
-    * how it compares and why.
+    * The lookup's refusal is internal: it may name a field path (a private
+    * one too), and goes to the logs. What the caller is told is fixed text
+    * by reason ({@link admissionCallerDetail}): the stored side answers text
+    * alone, with no comparison, so no field, table, dataset, project or
+    * connection reaches the caller, whichever gap refused.
     */
-   it("names no field the caller cannot see through the entry point", async () => {
+   it("names no field the caller cannot see, nor any table, dataset, project or connection", async () => {
       const SCOPED = `${SQL_MODEL}
 source: scoped is words extend {
   private dimension: secret is corpus
   where: secret != 'x'
 }
 `;
-      const { decline } = await judge(
-         // `secret` is private, so its probe does not compile: unread.
-         withStandIn(),
-         "run: scoped -> { group_by: word }",
-         readsOf("secret"),
-         undefined,
-         SCOPED,
-      );
-      expect(decline?.comparison).toEqual({
-         compare: "unread",
-         why: "strings_unread",
-      });
-      for (const reason of [
-         "row_scope_comparison",
-         "query_filter_comparison",
-         "result_order_comparison",
-      ] as const) {
-         expect(
-            admissionCallerDetail(reason, decline!.comparison),
-         ).not.toContain("secret");
-      }
-   });
-
-   it("names the compared field in the caller's detail, never a table, dataset, project or connection", async () => {
       const collatedTable = base({
          dryRun: answeringAs(
             "customerProbe",
@@ -2505,7 +1657,14 @@ source: scoped is words extend {
          ),
          datasets: publicSamples({ shakespeare: { word: "und:ci" } }),
       });
-      const cases: [Catalog, string, GateReads][] = [
+      const cases: [Catalog, string, GateReads, string?][] = [
+         // `secret` is private, so its probe does not compile: unread.
+         [
+            withStandIn(),
+            "run: scoped -> { group_by: word }",
+            readsOf("secret"),
+            SCOPED,
+         ],
          [collatedTable, GROUP_WORD, readsOf("word")],
          [
             collatedTable,
@@ -2531,23 +1690,18 @@ source: scoped is words extend {
          ],
       ];
       const NAMES =
-         /bigquery-public-data|samples|shakespeare|crypto_ethereum|amended_tokens|\bbq\b|\bproj\b|INFORMATION_SCHEMA|und:ci/;
+         /secret|bigquery-public-data|samples|shakespeare|crypto_ethereum|amended_tokens|\bbq\b|\bproj\b|INFORMATION_SCHEMA|und:ci|`/;
       let seen = 0;
-      for (const [catalog, query, reads] of cases) {
-         const { decline } = await judge(catalog, query, reads);
-         expect(decline?.comparison).toBeDefined();
-         // The internal refusal may say more; it never reaches the caller.
+      for (const [catalog, query, reads, model] of cases) {
+         const { why } = await judge(catalog, query, reads, undefined, model);
+         // Refused, as text alone: no structured comparison to name a field.
+         expect(typeof why).toBe("string");
          for (const reason of [
             "row_scope_comparison",
             "query_filter_comparison",
             "result_order_comparison",
          ] as const) {
-            const detail = admissionCallerDetail(reason, decline!.comparison);
-            expect(detail).not.toMatch(NAMES);
-            // The one name it holds is the field path, as the query names it.
-            const quoted = [...detail.matchAll(/`([^`]*)`/g)].map((m) => m[1]);
-            const field = decline!.comparison!.field;
-            expect(quoted).toEqual(field === undefined ? [] : [field]);
+            expect(admissionCallerDetail(reason, undefined)).not.toMatch(NAMES);
             seen++;
          }
       }

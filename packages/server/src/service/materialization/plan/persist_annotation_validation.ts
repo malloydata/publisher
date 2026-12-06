@@ -13,7 +13,11 @@
  */
 
 import type { PersistNameProblem } from "../domain/package_plan";
-import { codedLine, PERSIST_INVALID_CODE } from "../../annotation_reader";
+import {
+   codedLine,
+   sigilLineOpens,
+   PERSIST_INVALID_CODE,
+} from "../../annotation_reader";
 import type { Annotations } from "@malloydata/malloy";
 import { hasEnvReference, routeReadsEnv } from "../../motly";
 import { hasReservedTableSuffix } from "../domain/table_name";
@@ -29,8 +33,6 @@ export const ENV_REFERENCE_REASON =
    "materialization annotation may not: Publisher never reads it, so the " +
    "line's directives are lost. Write the value into the model";
 
-/** A line whose first non-whitespace content is a `#@ persist` directive. */
-const PERSIST_LINE_PATTERN = /^\s*#@\s+persist\b/;
 /**
  * A bare (unquoted) `name=` value. The lookbehind requires a standalone key:
  * `tablename=` and `queryMetadata.name=` are not the persist name. `\b` would
@@ -106,7 +108,7 @@ export function persistNameProblems(
 ): PersistNameProblem[] {
    const problems: PersistNameProblem[] = [];
    for (const rawLine of modelSource.split("\n")) {
-      if (!PERSIST_LINE_PATTERN.test(rawLine)) continue;
+      if (!sigilLineOpens(rawLine, "@", "persist", true)) continue;
       // A line that reads the environment is invalid whatever its name says
       // (persist-invalid, a 400 with its code, persistDeclarationProblems).
       if (hasEnvReference(rawLine)) continue;

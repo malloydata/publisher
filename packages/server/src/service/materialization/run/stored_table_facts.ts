@@ -2,30 +2,21 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A stored table's physical layout after its build, for the build event
+ * An extract's table after its build, for the build event
  * (`materialization.build.finished`'s `storedTable`): how many live Parquet
- * files it is, their bytes, and their row groups. A query's `storageRead`
- * counts the row groups and files it read; these say how many there were to
- * read.
+ * files it is, and their bytes. A query's `storageRead` counts the files it
+ * read; these say how many there were to read.
  *
- * Files and bytes come from the DuckLake catalog (`ducklake_list_files`, data
- * files only, whose sizes the catalog records). Row groups are in no catalog
- * table, so they are read from each file's Parquet footer
- * (`parquet_file_metadata`): one small read per file. An encrypted file's
- * footer cannot be read without its key, so a table with one reports no row
- * groups rather than a count that leaves it out. Inlined rows have no file and
- * count in none of the three.
+ * Read from the DuckLake catalog alone (`ducklake_list_files`), on a session
+ * the build already holds with the destination attached: one catalog query,
+ * no read of a file. `bytes` counts data and delete files, as the table stats
+ * route does (ducklake_table_stats.ts), so the two agree on one table.
+ * Inlined rows have no file and count in neither.
  */
 
 import { escapeSQL } from "../../duckdb_session_setup";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
-import type { ApiConnection } from "../../model";
-import {
-   DEFAULT_DESTINATION_SCHEMA,
-   destinationSchemaOf,
-} from "../domain/storage_table_path";
-import { withDestinationSession } from "./materialization_build_session";
 import type { StoredTableFacts } from "./run_telemetry";
 
 export type { StoredTableFacts };
@@ -40,119 +31,34 @@ function numberOf(value: unknown): number {
    return Number.isFinite(n) ? n : 0;
 }
 
-/** The schema and table a physical name names in its destination. */
-export function storedTableName(
-   physicalTableName: string,
-   destinationConnection: ApiConnection,
-): { schema: string; table: string } {
-   const dot = physicalTableName.indexOf(".");
-   if (dot >= 0) {
-      return {
-         schema: physicalTableName.slice(0, dot) || DEFAULT_DESTINATION_SCHEMA,
-         table: physicalTableName.slice(dot + 1),
-      };
-   }
-   return {
-      schema: destinationSchemaOf(destinationConnection),
-      table: physicalTableName,
-   };
-}
-
 /**
- * The statements, run on a session with the destination attached under its
- * own name. The catalog's own listing names each file whole (its data path
- * joined), so the footer read needs no path of its own.
+ * The facts of `schema.table` in the destination attached as
+ * `destinationName` on `session`. Undefined, logged, when they cannot be
+ * read: a build event without them, never a failed build.
  */
 export async function readStoredTableFactsOn(
    session: { runSQL(sql: string): Promise<unknown> },
    destinationName: string,
    schema: string,
    table: string,
-): Promise<StoredTableFacts> {
+): Promise<StoredTableFacts | undefined> {
    const files =
       `ducklake_list_files('${escapeSQL(destinationName)}', '${escapeSQL(table)}', ` +
       `schema => '${escapeSQL(schema)}')`;
-   // Data columns only: the listing's other columns carry encryption keys.
-   const [listed] = rowsOf(
-      await session.runSQL(
-         "SELECT count(*) AS files, coalesce(sum(data_file_size_bytes), 0) AS bytes, " +
-            "count(*) FILTER (WHERE data_file_encryption_key IS NOT NULL) AS encrypted, " +
-            `list(data_file) AS paths FROM ${files}`,
-      ),
-   );
-   const fileCount = numberOf(listed?.files);
-   const bytes = numberOf(listed?.bytes);
-   if (fileCount === 0) return { files: 0, bytes: 0, rowGroups: 0 };
-   if (numberOf(listed?.encrypted) > 0) {
-      return { files: fileCount, bytes, rowGroups: null };
-   }
-   const paths = Array.isArray(listed?.paths)
-      ? (listed.paths as unknown[]).map(String)
-      : [];
-   if (paths.length !== fileCount) {
-      return { files: fileCount, bytes, rowGroups: null };
-   }
-   const list = paths.map((p) => `'${escapeSQL(p)}'`).join(", ");
-   const [footers] = rowsOf(
-      await session.runSQL(
-         `SELECT coalesce(sum(num_row_groups), 0) AS row_groups, count(*) AS files ` +
-            `FROM parquet_file_metadata([${list}])`,
-      ),
-   );
-   return {
-      files: fileCount,
-      bytes,
-      rowGroups:
-         numberOf(footers?.files) === fileCount
-            ? numberOf(footers?.row_groups)
-            : null,
-   };
-}
-
-/**
- * The facts of `physicalTableName` in its destination, read in a read-only
- * session of its own. Undefined, logged, when they cannot be read: a build
- * event without them, never a failed build.
- */
-export async function readStoredTableFacts(params: {
-   destinationName: string;
-   destinationConnection: ApiConnection;
-   environmentPath: string;
-   physicalTableName: string;
-   /** The build's cancel signal: a cancel interrupts the read. */
-   signal?: AbortSignal;
-}): Promise<StoredTableFacts | undefined> {
-   const { schema, table } = storedTableName(
-      params.physicalTableName,
-      params.destinationConnection,
-   );
    try {
-      return await withDestinationSession(
-         {
-            destinationName: params.destinationName,
-            destinationConnection: params.destinationConnection,
-            environmentPath: params.environmentPath,
-         },
-         {
-            purpose: "view",
-            readOnly: true,
-            ...(params.signal ? { signal: params.signal } : {}),
-         },
-         (session) =>
-            readStoredTableFactsOn(
-               session,
-               params.destinationName,
-               schema,
-               table,
-            ),
+      // Sizes only: the listing's other columns carry encryption keys.
+      const [listed] = rowsOf(
+         await session.runSQL(
+            "SELECT count(*) AS files, " +
+               "coalesce(sum(data_file_size_bytes), 0) + coalesce(sum(delete_file_size_bytes), 0) AS bytes " +
+               `FROM ${files}`,
+         ),
       );
+      return { files: numberOf(listed?.files), bytes: numberOf(listed?.bytes) };
    } catch (error) {
       logger.warn(
-         "Could not read a stored table's files after its build; its build event carries no storedTable",
-         {
-            destinationName: params.destinationName,
-            code: errorCodeOf(error),
-         },
+         "Could not read an extract table's files after its build; its build event carries no storedTable",
+         { destinationName, code: errorCodeOf(error) },
       );
       return undefined;
    }

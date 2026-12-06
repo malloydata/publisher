@@ -58,9 +58,9 @@ export interface StatementTiming {
     * on the session here waits for nothing. The statement's result has
     * already gone back to its caller, which does not wait for it: the next
     * statement on the session does. `inHold` runs its argument as part of
-    * the hold: a statement it runs on the session passes the gate. Only
-    * after a statement that succeeded. Called synchronously by the gate as
-    * the statement resolves. Must not throw.
+    * the hold: a statement it runs on the session passes the gate. Runs
+    * after a statement that failed as well as one that succeeded. Called
+    * synchronously by the gate as the statement settles. Must not throw.
     */
    beforeRelease?: (
       hold: SessionHold,
@@ -92,6 +92,28 @@ function syncClock(): number {
 /** When the offset was last synced, in `performance.now()` time. */
 let clockSyncedAt = 0;
 
+/**
+ * Times the wall clock was seen to step: `Date.now()` moved at least
+ * {@link CLOCK_STEP_MS} from where the monotonic clock put it. An NTP step or
+ * a VM resume does that; the slow drift between the two clocks, which a
+ * resync absorbs, stays far below it. A hold that saw one has no span a log
+ * read can trust.
+ */
+let clockSteps = 0;
+
+/**
+ * How far `Date.now()` must move from the estimate to count as a step. Drift
+ * between two reads of the clock stays under it unless no statement read the
+ * clock for 20 s at NTP's fastest slew (500 ppm); a step smaller than it can
+ * cut that much off the end of a hold's span.
+ */
+const CLOCK_STEP_MS = 10;
+
+/** The count of wall-clock steps seen so far ({@link wallClockMs}). */
+export function clockStepCount(): number {
+   return clockSteps;
+}
+
 /** Synced again this often, so a slow drift between the two clocks stays small. */
 const CLOCK_RESYNC_MS = 60_000;
 
@@ -108,6 +130,7 @@ export function wallClockMs(): number {
    let now = clockOffset === undefined ? NaN : clockOffset + p;
    // The tolerance covers a tick between the two reads. A drift inside the
    // millisecond passes the check, so the offset is also synced each minute.
+   if (Math.abs(now - wall) >= CLOCK_STEP_MS) clockSteps++;
    if (
       !(now >= wall - 0.05 && now < wall + 1.05) ||
       p - clockSyncedAt > CLOCK_RESYNC_MS
@@ -123,6 +146,8 @@ export function wallClockMs(): number {
 export interface SessionHold {
    readonly connection: object;
    readonly grantedAt: number;
+   /** {@link clockStepCount} at the grant. */
+   readonly clockStepsAtGrant: number;
    /** Unset while the gate is held. */
    releasedAt?: number;
 }
@@ -270,7 +295,11 @@ export function gateRequested(connection: object): GateTicket {
          // Only a run that reads its holds back records them: the clock
          // they are timed by costs a sync now and then.
          if (timing.beforeRelease) {
-            hold = { connection, grantedAt: wallClockMs() };
+            hold = {
+               connection,
+               grantedAt: wallClockMs(),
+               clockStepsAtGrant: clockSteps,
+            };
             (timing.holds ??= []).push(hold);
          }
       },

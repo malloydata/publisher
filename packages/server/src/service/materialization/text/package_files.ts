@@ -45,22 +45,29 @@ export function packageFiles(
  * text, not the file on disk now, so a variant compiled over a model the
  * package keeps serving after a failed reload compiles as that model did. A
  * file not recorded, or no record at all, is read from disk; an overlay a
- * caller passes wins over both.
+ * caller passes wins over both. The overlay keys in `written` are read as
+ * written, never re-rooted (createModelRuntime's `written`).
  */
 export function servedPackageFiles(
    packagePath: string,
    modelPath: string,
    config: ModelConnectionInput,
    recorded: ReadonlyMap<string, string> | undefined,
+   written?: ReadonlySet<string>,
 ): GeneratedFiles {
-   if (!recorded) return packageFiles(packagePath, modelPath, config);
-   const base = keyedOverlay(recorded);
+   if (!recorded && !written) {
+      return packageFiles(packagePath, modelPath, config);
+   }
+   const base = keyedOverlay(recorded ?? new Map());
    return GeneratedFiles.over(async (overlay) => {
       const { runtime, importBaseURL, modelURL } = await createModelRuntime(
          packagePath,
          modelPath,
          config,
-         { overlay: new Map([...base, ...overlay]) },
+         {
+            overlay: new Map([...base, ...overlay]),
+            ...(written ? { written } : {}),
+         },
       );
       return { runtime, importBaseURL, modelURL };
    });

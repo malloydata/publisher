@@ -22,15 +22,16 @@ import {
 import { pollFor, TERMINAL_STATUSES } from "../materialization/polling";
 
 /**
- * A query a storage destination answers carries `storageRead` in its access
- * record, through the real server: the destination's DuckDB turns its read
- * log on before it is locked, the query's session reads its own rows back,
- * and the record says what the query read. The build event carries the
- * stored table's files, bytes and row groups.
+ * A query an extract answers carries `storageRead` in its access record,
+ * through the real server: the extract's statements run on sessions of its
+ * storage destination, whose DuckDB turns its read log on before it is
+ * locked; the query's session reads its own rows back, and the record says
+ * what the query read. The extract's build event carries its table's files
+ * and bytes, setting or no setting.
  *
  * The destination's storage is a local directory, so the read makes no HTTP
  * request: `httpRequests` and `bytesFetched` are 0, and the row groups and
- * files are the stored table's own, which the files on disk give.
+ * files are the extract table's own, which the files on disk give.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a server the test may create
  * and drop databases on, e.g. `postgresql://postgres:pw@127.0.0.1:5432/postgres`.
@@ -55,11 +56,15 @@ function logged(server: SpawnedServer, message: string): LogRecord[] {
    return out;
 }
 
-const MODEL = `##! experimental.persistence
-source: orders is pg.table('public.orders')
+const MODEL = `#(extract) into="lake.stored_totals" freshness.window="1h"
+query: stored_totals_extract is pg.table('public.orders') -> {
+  group_by: g
+  aggregate: total is amount.sum()
+}
 
-#@ persist name="stored_totals" storage="credible"
-source: stored_totals is orders -> { group_by: g; aggregate: total is amount.sum() }
+source: stored_totals is lake.table('stored_totals')
+
+source: orders is pg.table('public.orders')
 `;
 
 function parquetFiles(dir: string): string[] {
@@ -107,6 +112,9 @@ describe.skipIf(!url)("storageRead in the access record", () => {
                `INSERT INTO orders VALUES (1, 'a', 10), (2, 'b', 20), (3, 'a', 30)`,
             );
             await wh.close();
+            const catalogOf = (p: typeof pg) => ({
+               postgresConnection: { ...p, databaseName: catalogDb },
+            });
             server = await spawnServer({
                config: {
                   frozenConfig: false,
@@ -123,19 +131,24 @@ describe.skipIf(!url)("storageRead in the access record", () => {
                                  databaseName: warehouse,
                               },
                            },
+                           {
+                              name: "lake",
+                              type: "ducklake",
+                              managed: true,
+                              ducklakeConnection: {
+                                 catalog: catalogOf(pg),
+                                 storage: { bucketUrl: lake.dir },
+                              },
+                           },
                         ],
                         storageDestinations: [
                            {
-                              name: "credible",
+                              name: "lake",
                               type: "ducklake",
                               ducklakeConnection: {
-                                 catalog: {
-                                    postgresConnection: {
-                                       ...pg,
-                                       databaseName: catalogDb,
-                                    },
-                                 },
+                                 catalog: catalogOf(pg),
                                  storage: { bucketUrl: lake.dir },
+                                 destinationSchema: "extracts",
                               },
                            },
                         ],
@@ -198,33 +211,44 @@ describe.skipIf(!url)("storageRead in the access record", () => {
          }
 
          if (enabled) {
-            it("a stored read carries what it read, and the build what it wrote", async () => {
+            it("an extract read carries what it read, and the build what it wrote", async () => {
                const record = await accessRecordOf(
                   "run: stored_totals -> { select: g, total; order_by: g }",
                );
-               expect(record.servedFrom).toBeTruthy();
+               expect(record.servedFrom).toBe("extract");
                const files = parquetFiles(lake.dir);
                expect(files).toHaveLength(1);
                expect(record.storageRead).toEqual({
                   httpRequests: 0,
                   bytesFetched: 0,
-                  cacheBytesMissed: 0,
                   rowGroupsRead: 1,
                   filesRead: 1,
-                  queueWaitMs: expect.any(Number),
-                  coldRead: false,
-                  notMeasured: [],
                });
                const builds = logged(server, "materialization.build.finished");
                expect(builds).toHaveLength(1);
                expect(builds[0].storedTable).toEqual({
                   files: 1,
                   bytes: statSync(files[0]).size,
-                  rowGroups: 1,
                });
             });
 
-            it("a second stored read is measured as well, not lost to the log being emptied", async () => {
+            it("a live read carries no storageRead", async () => {
+               const before = logged(server, "Access record").length;
+               await fetch(`${api()}/models/model.malloy/query`, {
+                  method: "POST",
+                  headers: { "content-type": "application/json" },
+                  body: JSON.stringify({
+                     query: "run: orders -> { aggregate: n is count() }",
+                  }),
+               });
+               await new Promise((resolve) => setTimeout(resolve, 300));
+               const records = logged(server, "Access record").slice(before);
+               expect(records).toHaveLength(1);
+               expect(records[0].storageRead).toBeUndefined();
+               expect(records[0].storageReadUnavailable).toBeUndefined();
+            });
+
+            it("a second extract read is measured as well, not lost to the log being emptied", async () => {
                const record = await accessRecordOf(
                   "run: stored_totals -> { select: g, total; order_by: g }",
                );
@@ -235,16 +259,16 @@ describe.skipIf(!url)("storageRead in the access record", () => {
                expect(record.storageReadUnavailable).toBeUndefined();
             });
          } else {
-            it("off: no storageRead, and no storedTable on the build", async () => {
+            it("off: no storageRead; the build still says what it wrote", async () => {
                const record = await accessRecordOf(
                   "run: stored_totals -> { select: g, total; order_by: g }",
                );
-               expect(record.servedFrom).toBeTruthy();
+               expect(record.servedFrom).toBe("extract");
                expect(record.storageRead).toBeUndefined();
                expect(record.storageReadUnavailable).toBeUndefined();
                const builds = logged(server, "materialization.build.finished");
                expect(builds).toHaveLength(1);
-               expect(builds[0].storedTable).toBeUndefined();
+               expect(builds[0].storedTable).toMatchObject({ files: 1 });
             });
          }
       });
