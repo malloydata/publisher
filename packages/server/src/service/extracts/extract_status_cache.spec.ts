@@ -82,7 +82,7 @@ describe("an extract status cache", () => {
             target: BOUND.target,
             modelPath: BOUND.modelPath,
             address: BOUND.address,
-            state: "not_built",
+            state: "awaiting_build",
             manifestGeneration: 2,
             problem:
                "the bound manifest names generation 2, not yet verified on this replica",

@@ -343,7 +343,7 @@ export function persistedViewRefusalFinding(
    if ("malformed" in outcome) {
       return {
          route: "@",
-         tier: "malformed",
+         outcome: "malformed",
          code: outcome.malformed,
          message: `${on} is invalid: ${refusal.reason}.`,
          subject,
@@ -352,7 +352,7 @@ export function persistedViewRefusalFinding(
    }
    return {
       route: "@",
-      tier: "unservable",
+      outcome: "unservable",
       code: PERSIST_VIEW_NOT_BUILT,
       message: `${on} is not built, so the view is served live: ${refusal.reason}.`,
       subject,
@@ -363,6 +363,19 @@ export function persistedViewRefusalFinding(
          outcome.refused,
       ),
    };
+}
+
+/**
+ * The `sourceID` a refused persisted view's record is keyed by: the build
+ * source it would have had (see {@link persistedViewRefusalFinding}).
+ */
+export function persistedViewRefusalSourceID(
+   refusal: Pick<PersistedViewRefusal, "sourceID" | "sourceName" | "viewName">,
+): string {
+   return resultSourceID(
+      persistedViewBuildName(refusal.sourceName, refusal.viewName),
+      splitSourceID(refusal.sourceID)?.url ?? "",
+   );
 }
 
 /** Why a persisted view or query whose result reads a given is not built. */
@@ -398,6 +411,11 @@ export function persistedQueryReadsGivenRefusal(
    };
 }
 
+/** A persisted result's generated build source's `sourceID`. */
+function resultSourceID(buildSourceName: string, declaringURL: string): string {
+   return `${buildSourceName}@${persistedViewCompanionHref(declaringURL)}`;
+}
+
 /**
  * The refusal record of a persisted view or query: keyed by the generated
  * build source it would have had.
@@ -408,7 +426,7 @@ function resultRefusalKey(
    reason: RefusedReason,
 ): RefusalKey {
    return refusalKey(
-      `${buildSourceName}@${persistedViewCompanionHref(declaringURL)}`,
+      resultSourceID(buildSourceName, declaringURL),
       buildSourceName,
       reason,
       "database",

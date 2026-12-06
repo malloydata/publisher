@@ -661,7 +661,7 @@ function pinned(compiled: FinishedBuildPlan, root: string): Pinned {
       .map((f) => ({
          code: f.code,
          ...(f.subject !== undefined ? { subject: f.subject } : {}),
-         tier: f.tier,
+         tier: f.outcome,
          ...(f.code === DEPRECATION ? {} : { message: label(f.message) }),
       }))
       .sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y)));

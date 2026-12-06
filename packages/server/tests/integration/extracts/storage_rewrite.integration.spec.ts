@@ -7,7 +7,7 @@
  * `storage=` declarations"): each is planned as a generated extract into the
  * managed connection over its destination's catalog (`generatedFrom`), with
  * what it inferred from the origin's describe in its `storage-rewritten`
- * warning; its readers answer 409 EXTRACT_NOT_BUILT before its first
+ * warning; its readers answer 409 EXTRACT_AWAITING_BUILD before its first
  * generation, and from that generation once a host builds and binds it,
  * never live; a chain of rewritten sources is built link by link, each from
  * its upstream's copy; a declaration the rewrite cannot convert fails the
@@ -386,7 +386,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       expect(warnings[0].message).toContain("total is cast to numeric(38,");
    });
 
-   it("answers 409 EXTRACT_NOT_BUILT before its first generation, never live", async () => {
+   it("answers 409 EXTRACT_AWAITING_BUILD before its first generation, never live", async () => {
       for (const malloy of [
          "run: order_rows",
          "run: order_totals -> { aggregate: n }",
@@ -396,7 +396,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
          expect([malloy, answer.status, answer.body.reason]).toEqual([
             malloy,
             409,
-            "EXTRACT_NOT_BUILT",
+            "EXTRACT_AWAITING_BUILD",
          ]);
       }
    });
@@ -572,8 +572,8 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
                   .upstreams,
          ),
       ).toEqual([
-         [{ target: target("step_one"), generation: 1 }],
-         [{ target: target("step_two"), generation: 1 }],
+         [{ kind: "extract", target: target("step_one"), generation: 1 }],
+         [{ kind: "extract", target: target("step_two"), generation: 1 }],
       ]);
       const file = path.join(dirs.chained, "manifest.json");
       fs.writeFileSync(
@@ -681,7 +681,8 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
             .filter(
                (w) =>
                   w.code === "storage-rewritten" ||
-                  w.code === "extract-reader-stored",
+                  (w.code === "rollup-not-built" &&
+                     w.message.includes("reads the extract into")),
             )
             .map((w) => [w.code, w.message.split(", never live.")[0]]),
       ).toEqual([
@@ -693,8 +694,8 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
          ["storage-rewritten", dropped("split", 16)],
          ["storage-rewritten", dropped("split", 18)],
          [
-            "extract-reader-stored",
-            `spellings.malloy:2: [extract-reader-stored] base stores a table over base, which reads the extract into ${into}: an extract's refresh would not rebuild it. Drop the rollup, or drop storage= from base`,
+            "rollup-not-built",
+            `spellings.malloy:2: [rollup-not-built] base stores a table over base, which reads the extract into ${into}: an extract's refresh would not rebuild it. Drop the rollup, or drop storage= from base`,
          ],
       ]);
    });

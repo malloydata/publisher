@@ -73,7 +73,7 @@ const binding = (sourceName: string, extra: Partial<Binding> = {}): Binding =>
       kind: "persist",
       tier: "database",
       sourceName,
-      destinationName: "duckdb",
+      connectionName: "duckdb",
       virtualHandle: `eid-${sourceName}`,
       tablePath: `t_${sourceName}`,
       // The gate column of the author compile below, stored exactly.
@@ -418,7 +418,7 @@ describe("the served copy past an entry-point gate under G3 (gated sources off)"
    const database = binding("c", {
       kind: "materialize",
       tier: "database",
-      destinationName: "duckdb",
+      connectionName: "duckdb",
       tablePath: '"c_tbl"',
    });
    const servedCandidate = (

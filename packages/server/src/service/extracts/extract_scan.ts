@@ -57,11 +57,13 @@ import {
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
 import { identifier, stringLiteral } from "../malloy_text";
-import { parseRouteTag } from "../motly";
+import { parseRouteTag, routeHasKey } from "../motly";
 import {
    MAY_DECLARE_STORAGE,
    rewriteStorage,
    storageSources,
+   extractSources,
+   queryRootedExtracts,
    type GeneratedFrom,
    type SourceRoots,
    type StorageDefinition,
@@ -141,8 +143,8 @@ export interface ExtractDeclaration {
    }[];
    /**
     * A generated extract's gate readers cannot all be read: a notebook in
-    * the package imports models, and its cells are not scanned. Refuses
-    * every column it would infer exact.
+    * the package imports a model, and its cells are not scanned. Refuses
+    * every column it would infer exact, and any hold on a bound generation.
     */
    gateReadersUnreadable?: boolean;
    /**
@@ -160,6 +162,19 @@ export interface ExtractDeclaration {
     * served only while the digest still matches.
     */
    decisionDigest?: string;
+   /**
+    * A hand-written source target built on a name whose compiled root its
+    * origin's state kept the load from reading: copied from its text, and
+    * refused until its origin answers, or held on a generation bound at its
+    * address.
+    */
+   shapeUndecided?: { code: string; message: string };
+   /**
+    * What a hand-written extract's describe at load found of its origin:
+    * the first finding, once its binder described it. The outcome rule
+    * decides it as a generated extract's (extract_origin_state.ts).
+    */
+   originFinding?: { code: string; message: string };
    /**
     * What a generated extract inferred from its origin at load, once its
     * binder derived it: named in its `storage-rewritten` warning.
@@ -270,7 +285,7 @@ export interface ExtractFinding {
 }
 
 /**
- * A stored source over an extract's reader (`extract-reader-stored`): refused
+ * A stored source over an extract's reader (`extract_reader_stored`): refused
  * alone in the build plan, with a load warning; never a load failure.
  */
 export interface ExtractReaderStored {
@@ -1087,7 +1102,7 @@ function windowOfNotes(
 function extractTag(
    file: ParsedFile,
    def: Definition,
-): { tag: Tag; problems: string[] } | undefined {
+): { tag: Tag; problems: string[]; stored?: string } | undefined {
    const note = (n: { text: string; line: number }) => ({
       text: n.text,
       at: {
@@ -1104,11 +1119,19 @@ function extractTag(
    } as unknown as ConstructorParameters<typeof Annotations>[0]);
    if (annotations.forRoute(EXTRACT_ROUTE).length === 0) return undefined;
    const parsed = parseRouteTag(annotations, EXTRACT_ROUTE);
+   // The stored-table annotation its own notes also declare, if any.
+   const stored =
+      annotations.forRoute("materialize").length > 0
+         ? "#(materialize)"
+         : routeHasKey(annotations, "@", "persist")
+           ? "#@ persist"
+           : undefined;
    return {
       tag: parsed.tag,
       problems: parsed.log
          .filter((m) => m.severity === "error")
          .map((m) => m.message),
+      ...(stored ? { stored } : {}),
    };
 }
 
@@ -1244,8 +1267,6 @@ export async function scanExtracts(
    const notebooks: ExtractFinding[] = [];
    /** Whether a notebook's cell imports a model: its readers are not scanned. */
    let notebookImports = false;
-   /** Each such notebook's path and cells, as written: part of every generated extract's decision digest. */
-   const notebookTexts: string[] = [];
    for (const file of tree.filter((f) => f.endsWith(NOTEBOOK_FILE_SUFFIX))) {
       const text = await readIfPresent(root, file);
       if (text === undefined) continue;
@@ -1267,10 +1288,7 @@ export async function scanExtracts(
             await reach(imported);
          }
       }
-      if (imports) {
-         notebookImports = true;
-         notebookTexts.push([modelPath, ...cells].join("\n"));
-      }
+      if (imports) notebookImports = true;
    }
    // Most packages declare none, and pay one read per file. One that does
    // is parsed whole: a refinement of an extract query may be in any
@@ -1297,7 +1315,10 @@ export async function scanExtracts(
 
    // The retired storage= declarations, rewritten into generated extracts
    // in the text the scan reads and the compile reads, never on disk.
+   // A hand-written #(extract) source not written as a query is copied as
+   // one when the compiler roots it on a query or a .sql() read.
    let storage: ReturnType<typeof rewriteStorage> | undefined;
+   let queryRooted: ReturnType<typeof queryRootedExtracts> | undefined;
    if (input.storage) {
       const files = [...parsed.values()]
          .filter((s): s is FileStatements => !!s)
@@ -1306,7 +1327,10 @@ export async function scanExtracts(
          .map((f) => ({
             url: f.url,
             modelPath: f.storage.modelPath,
-            sources: storageSources(f.storage),
+            sources: [
+               ...storageSources(f.storage),
+               ...extractSources(f.storage),
+            ],
          }))
          .filter((f) => f.sources.length > 0);
       // Each source's root is the compiler's answer, from the files as they
@@ -1329,9 +1353,17 @@ export async function scanExtracts(
          input.storage,
          roots,
       );
+      queryRooted = queryRootedExtracts(
+         files.map((f) => f.storage),
+         roots,
+      );
+   }
+   const allEdits = new Map(storage?.edits ?? []);
+   for (const [modelPath, edits] of queryRooted?.edits ?? []) {
+      allEdits.set(modelPath, [...(allEdits.get(modelPath) ?? []), ...edits]);
    }
    const originals = new Map<string, string>();
-   for (const [modelPath, edits] of storage?.edits ?? []) {
+   for (const [modelPath, edits] of allEdits) {
       const abs = path.resolve(root, modelPath);
       const before = parsed.get(abs);
       if (!before) continue;
@@ -1356,18 +1388,22 @@ export async function scanExtracts(
       await packageWindowOf(root),
       generated,
    );
+   for (const u of queryRooted?.undecided ?? []) {
+      const d = scan.declarations.find(
+         (x) =>
+            !x.generatedFrom &&
+            x.modelPath === u.modelPath &&
+            x.targetKind === "source" &&
+            x.sourceName === u.name,
+      );
+      if (d) d.shapeUndecided = { code: u.code, message: u.message };
+   }
    // A notebook cell's gate over a reader of a generated extract's target
-   // is not read here: fail closed.
-   // Its cells are part of each generated extract's decision digest too: a
-   // gate added in one while the origin cannot be read never matches.
+   // is not read here: fail closed. This alone keeps every generated
+   // extract in the package from holding a bound generation.
    if (notebookImports) {
-      const cells = [...notebookTexts].sort();
       for (const d of scan.declarations) {
-         if (!d.generatedFrom) continue;
-         d.gateReadersUnreadable = true;
-         d.decisionDigest = createHash("sha256")
-            .update(JSON.stringify([d.decisionDigest ?? "", cells]))
-            .digest("hex");
+         if (d.generatedFrom) d.gateReadersUnreadable = true;
       }
    }
    // In a stable order, whichever file a load finished reading first: by
@@ -1376,7 +1412,14 @@ export async function scanExtracts(
    const findings = [
       ...notebooks,
       ...(storage?.findings ?? []),
-      ...scan.findings,
+      ...(queryRooted?.findings ?? []),
+      // One finding per source: its query-shape pass already said why.
+      ...scan.findings.filter(
+         (f) =>
+            !queryRooted?.findings.some(
+               (q) => q.modelPath === f.modelPath && q.line === f.line,
+            ),
+      ),
       ...files.flatMap(strayNoteFindings),
    ].sort(
       (x, y) =>
@@ -2546,6 +2589,13 @@ function declarationsOf(
                message,
                line,
             });
+         if (read.stored) {
+            finding(
+               "extract-and-stored",
+               `${def.kind === "view" ? `${def.parent}.${def.name}` : def.name} declares both #(extract) and ${read.stored}: an extract is a copy that replaces its origin, and ${read.stored} stores a table in the source's own database, so keep one`,
+            );
+            continue;
+         }
          const target = targetOf(file.file, def);
          if ("notQuery" in target) {
             finding(
@@ -2906,7 +2956,7 @@ function declarationsOf(
    // A stored table over an extract's reader (a #(materialize), a rollup, a
    // #@ persist or #@ preaggregate source that builds on, derives from or
    // joins a definition reading an extract's target): an extract's refresh
-   // would not rebuild it, so it fails the load (extract-reader-stored),
+   // would not rebuild it, so it is refused alone (extract_reader_stored),
    // decided from the text, before anything reads a catalog.
    const readerStored: ExtractReaderStored[] = [];
    const targetOfDef = new Map<string, ExtractDeclaration>();

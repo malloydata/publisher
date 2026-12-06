@@ -100,6 +100,7 @@
           "sourceName": "orders"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "view",
           "measuredOn": "table",
           "mode": "local",
@@ -175,6 +176,7 @@
           "sourceName": "orders"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "view",
           "measuredOn": "table",
           "mode": "local",
@@ -250,6 +252,7 @@
           "sourceName": "orders"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "view",
           "measuredOn": "table",
           "mode": "local",
@@ -335,6 +338,7 @@
           "sourceName": "orders"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "view",
           "measuredOn": "table",
           "mode": "local",

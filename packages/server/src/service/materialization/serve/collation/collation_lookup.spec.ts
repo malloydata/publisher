@@ -640,7 +640,7 @@ source: s_join is pg.table('public.dsc_base') extend {
       const refusal = async (
          source: string,
          tablePaths: string | readonly string[],
-         destinationName?: string,
+         connectionName?: string,
          kind?: string,
       ) => {
          const paths =
@@ -667,7 +667,7 @@ source: s_join is pg.table('public.dsc_base') extend {
          >();
          for (const [i, p] of paths.entries()) {
             const contract = await captureDatabaseContract({
-               connection: destinationName === "other" ? other : pg,
+               connection: connectionName === "other" ? other : pg,
                tableName: p,
                physicalTableName: p,
             }).catch(() => undefined);
@@ -678,7 +678,7 @@ source: s_join is pg.table('public.dsc_base') extend {
                tier: "database" as const,
                tablePath: p,
                virtualHandle: `t${i}`,
-               ...(destinationName ? { destinationName } : {}),
+               ...(connectionName ? { connectionName } : {}),
                ...(kind ? { kind } : {}),
             })),
             authorRunnable: author as never,
@@ -881,7 +881,7 @@ source: base_join is ids extend { join_one: u is up on u.id = id } -> {
             tier: "database",
             sourceName: options.bindName ?? "up",
             sourceIDs: [upID],
-            destinationName: options.upstreamConnection ?? "pg",
+            connectionName: options.upstreamConnection ?? "pg",
             virtualHandle: "u",
             tablePath: "ew_up",
             schema: [],

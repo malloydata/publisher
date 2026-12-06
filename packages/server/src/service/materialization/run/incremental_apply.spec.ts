@@ -271,7 +271,7 @@ describe("canonicalBoundValue", () => {
 });
 
 describe("deltaSelect", () => {
-   it("wraps the source's own SQL in a half-open range, quoted for the dialect", () => {
+   it("wraps the source's own SQL in a half-open range plus NULL watermarks, quoted for the dialect", () => {
       expect(
          deltaSelect({
             dialect: "postgres",
@@ -282,8 +282,8 @@ describe("deltaSelect", () => {
          }),
       ).toBe(
          `SELECT * FROM (\nSELECT 1 AS amount, DATE '2024-01-01' AS order_date\n) ` +
-            `AS __d WHERE "order_date" >= DATE '2024-06-01' ` +
-            `AND "order_date" < DATE '2024-07-01'`,
+            `AS __d WHERE (("order_date" >= DATE '2024-06-01' ` +
+            `AND "order_date" < DATE '2024-07-01') OR "order_date" IS NULL)`,
       );
    });
 
@@ -790,11 +790,11 @@ describe("deltaStatements: range replace", () => {
          ...RANGE,
       });
 
-   it("deletes exactly the half-open range, then inserts the delta", () => {
+   it("deletes exactly the half-open range and the NULL watermarks, then inserts the delta", () => {
       const [begin, del, ins, commit] = statements("postgres");
       expect(begin).toBe("BEGIN");
       expect(del).toBe(
-         `DELETE FROM "analytics"."daily" WHERE "order_date" >= DATE '2024-06-01' AND "order_date" < DATE '2024-07-01'`,
+         `DELETE FROM "analytics"."daily" WHERE (("order_date" >= DATE '2024-06-01' AND "order_date" < DATE '2024-07-01') OR "order_date" IS NULL)`,
       );
       expect(ins).toContain(
          `INSERT INTO "analytics"."daily" ("order_date", "region", "revenue")`,
@@ -833,7 +833,7 @@ describe("deltaStatements: range replace", () => {
       expect(block.startsWith("EXECUTE IMMEDIATE $$")).toBe(true);
       expect(block).toContain("BEGIN TRANSACTION;");
       expect(block).toContain(
-         `DELETE FROM "analytics"."daily" WHERE "order_date" >= DATE '2024-06-01' AND "order_date" < DATE '2024-07-01';`,
+         `DELETE FROM "analytics"."daily" WHERE (("order_date" >= DATE '2024-06-01' AND "order_date" < DATE '2024-07-01') OR "order_date" IS NULL);`,
       );
       expect(block).toContain(
          `INSERT INTO "analytics"."daily" ("order_date", "region", "revenue") SELECT "order_date", "region", "revenue" FROM (SELECT 1) AS __s;`,

@@ -354,7 +354,7 @@ source: q is base -> { group_by: a }
          expect(
             parts.annotationFindings
                .filter((f) => f.code === "persist-unparseable")
-               .map((f) => f.tier),
+               .map((f) => f.outcome),
          ).toEqual(["malformed"]);
       });
    }

@@ -71,6 +71,7 @@ export { order_facts, c_only }
               mode?: string;
               measuredOn?: string;
               tableSql?: string;
+              dataAsOf?: string;
            }
          | undefined;
    }
@@ -94,6 +95,7 @@ export { order_facts, c_only }
          mode: "local",
          measuredOn: "table",
          tableSql: expect.any(String),
+         dataAsOf: expect.any(String),
       });
    });
 });

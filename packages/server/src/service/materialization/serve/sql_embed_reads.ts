@@ -3,13 +3,14 @@
 
 /**
  * Which stored sources a served copy cannot re-root because a `.sql()`
- * source reads them through `%{ … }` on another connection.
+ * source embeds them bare, `%{ x }`.
  *
  * `conn.sql("""select … from %{ x -> { select: * } }""")` compiles `x`'s
  * query into the SQL text, which runs on `conn`. The served copy re-roots `x`
- * on its table, on `x`'s own connection: when that is `conn`, the embed reads
- * the table; otherwise Malloy refuses a `%{}` whose query is on another connection than its SQL ("Query is on connection
- * …, but this SQL is for …"), which fails the whole copy. So such a source is
+ * on its table, on `x`'s own connection, which is `conn` (Malloy refuses a
+ * `%{}` whose query is on another connection than its SQL when it compiles
+ * the author's file), so that embed reads the table. A bare `%{ x }` compiles
+ * only of a persistable source, which a re-root is not, so such a source is
  * left as written, alone, with its own reason, and the rest of the copy still
  * compiles.
  *
@@ -32,8 +33,6 @@ interface SqlEmbedRead {
    connection: string;
    /** The `.sql()` source's own `sourceID`, when it has one. */
    sourceID?: string;
-   /** Every `sourceID` its query embeds (`%{ x -> { … } }`) read. */
-   reaches: ReadonlySet<string>;
    /**
     * Every `sourceID` its bare embeds (`%{ x }`) read. Malloy embeds a
     * source bare only when it is persistable (a table, SQL or query source),
@@ -41,9 +40,6 @@ interface SqlEmbedRead {
     */
    bareReaches: ReadonlySet<string>;
 }
-
-/** Why a re-root cannot be compiled under a `.sql()` that reads it. */
-type SqlEmbedConflict = "cross_connection" | "bare";
 
 /**
  * Every `.sql()` with a `%{}` in `modelDefs` (a model and the models of the
@@ -71,10 +67,6 @@ export function sqlEmbedReads(modelDefs: readonly unknown[]): SqlEmbedRead[] {
             ...(typeof select.sourceID === "string"
                ? { sourceID: select.sourceID }
                : {}),
-            reaches: reachableSourceIDs(
-               segments.filter(isQuery),
-               modelDef as ModelDef,
-            ),
             bareReaches: reachableSourceIDs(
                segments.filter((s) => !isQuery(s)),
                modelDef as ModelDef,
@@ -84,7 +76,6 @@ export function sqlEmbedReads(modelDefs: readonly unknown[]): SqlEmbedRead[] {
          const key = [
             read.via,
             connection,
-            [...read.reaches].sort().join(","),
             [...read.bareReaches].sort().join(","),
          ].join("\u0000");
          if (!out.has(key)) out.set(key, read);
@@ -95,29 +86,21 @@ export function sqlEmbedReads(modelDefs: readonly unknown[]): SqlEmbedRead[] {
 
 /**
  * The `.sql()` sources whose text the copy cannot compile with `sourceID`
- * re-rooted on a connection `servedOn`, each with why: a bare `%{ x }` of
- * it (`bare`, on any connection), or a `%{ x -> { … } }` whose SQL
- * runs on another connection than `servedOn` (`cross_connection`). Empty
- * when none. A `.sql()` source the copy re-roots itself (`rerooted`, by its
- * `sourceID`, or one it is built from) is replaced by its table, so its text
- * is not compiled and it is not counted.
+ * re-rooted: each that embeds it bare, `%{ x }`. Empty when none. A `.sql()`
+ * source the copy re-roots itself (`rerooted`, by its `sourceID`, or one it
+ * is built from) is replaced by its table, so its text is not compiled and it
+ * is not counted.
  */
 export function conflictingSqlEmbeds(
    reads: readonly SqlEmbedRead[],
    sourceID: string,
-   servedOn: string,
    rerooted: (sqlSourceID: string) => boolean,
-): { read: SqlEmbedRead; conflict: SqlEmbedConflict }[] {
-   const out: { read: SqlEmbedRead; conflict: SqlEmbedConflict }[] = [];
-   for (const read of reads) {
-      if (read.sourceID !== undefined && rerooted(read.sourceID)) continue;
-      if (read.bareReaches.has(sourceID)) {
-         out.push({ read, conflict: "bare" });
-      } else if (read.connection !== servedOn && read.reaches.has(sourceID)) {
-         out.push({ read, conflict: "cross_connection" });
-      }
-   }
-   return out;
+): SqlEmbedRead[] {
+   return reads.filter(
+      (read) =>
+         !(read.sourceID !== undefined && rerooted(read.sourceID)) &&
+         read.bareReaches.has(sourceID),
+   );
 }
 
 /**

@@ -29,7 +29,6 @@
 import { exploreOf } from "../governance/ir/compiled_model";
 import { getDialect } from "@malloydata/malloy";
 import { capabilitiesOf, STORAGE_DIALECT } from "./domain/dialect";
-import { liveRoundsBigIntegersAsPostgres } from "./domain/live_big_integers";
 import { identifier } from "../malloy_text";
 import { quoteIdentifier } from "../quoting";
 import { fromSubselect } from "./subselect";
@@ -451,40 +450,14 @@ interface StoredColumnReadPlan {
 export function storedColumnReadPlan(
    schema: readonly { name: string; type: string }[],
    declared: readonly DeclaredRead[],
-   options: BuildCastOptions &
-      Partial<BigIntegerReadOptions> & {
-         /**
-          * The table is in DuckLake (a `storage=` destination): a 128-bit
-          * integer column holds a DOUBLE's digits
-          * ({@link ducklakeStoresAsDouble}), so it is left out whatever its
-          * field's type, never read or re-aggregated.
-          */
-         ducklake?: boolean;
-      } = {},
+   options: BuildCastOptions & Partial<BigIntegerReadOptions> = {},
 ): StoredColumnReadPlan {
-   const lossy: StoredColumnTypeMismatch[] = [];
-   if (options.ducklake) {
-      for (const column of schema) {
-         if (!ducklakeStoresAsDouble(column.type)) continue;
-         const d = declaredFor(column.name, declared);
-         if (d) {
-            lossy.push({
-               column: d.name,
-               storedType: column.type,
-               declaredType: d.type || "number",
-            });
-         }
-      }
-   }
-   const lost = new Set(lossy.map((m) => m.column));
-   const mismatches = storedColumnTypeMismatches(schema, declared).filter(
-      (m) => !lost.has(m.column),
-   );
+   const mismatches = storedColumnTypeMismatches(schema, declared);
    const { casts, unservable } = serveTypePlan(mismatches, options);
    const refusals: StoredColumnReadPlan["refusals"] = [];
    const cast = new Set(casts.map((c) => c.column));
    for (const d of declared) {
-      if (!("field" in d) || cast.has(d.name) || lost.has(d.name)) continue;
+      if (!("field" in d) || cast.has(d.name)) continue;
       const stored = schema.find((s) => s.name === d.name);
       if (!stored) continue;
       const big = bigIntegerReadOf(d.field, stored, {
@@ -499,12 +472,7 @@ export function storedColumnReadPlan(
          refusals.push({ column: d.name, storedType: stored.type });
       }
    }
-   return {
-      mismatches: [...lossy, ...mismatches],
-      casts,
-      leftOut: [...lossy, ...unservable],
-      refusals,
-   };
+   return { mismatches, casts, leftOut: unservable, refusals };
 }
 
 /**
@@ -512,7 +480,7 @@ export function storedColumnReadPlan(
  * DuckDB spelling a serve binding's schema carries (`VARCHAR`, `BIGINT`,
  * `STRUCT(a VARCHAR)[]`), which the served copy reads back as Malloy types.
  *
- * For a database `#(materialize)` table (no `storage=`), whose build writes
+ * For a database `#(materialize)` table, whose build writes
  * into the source's own warehouse and captures no schema: its columns are the
  * build source's output, a table at one content address holds exactly that
  * build's columns, and Malloy reads each back as the basic type it built.
@@ -792,17 +760,6 @@ export function liveKeepsBigIntegers(dialect: unknown): boolean {
 }
 
 /**
- * Whether a `storage=` table's big-integer columns are read through their
- * native type: where live keeps every digit, or rounds them as Postgres does
- * ({@link liveRoundsBigIntegersAsPostgres}), the answer then rounded.
- */
-function storageReadsBigIntegers(dialect: unknown): boolean {
-   return (
-      liveKeepsBigIntegers(dialect) || liveRoundsBigIntegersAsPostgres(dialect)
-   );
-}
-
-/**
  * How a stored read gives one big-integer column the value live gives: read
  * through `castTo`, a native SQL type of the stored table's dialect that Malloy
  * types as a `bigint` number, so the result keeps every digit; or, with no
@@ -812,13 +769,9 @@ function storageReadsBigIntegers(dialect: unknown): boolean {
 export interface BigIntegerRead {
    /** The stored column, as the schema spells it. */
    column: string;
-   /** The native type it is read as (`HUGEINT` in DuckDB), or none: left out. */
+   /** The native type it is read as, or none: left out. */
    castTo?: string;
 }
-
-/** DuckDB integer types (and a DECIMAL with no scale) HUGEINT holds exactly. */
-const HUGEINT_EXACT =
-   /^(TINYINT|SMALLINT|INTEGER|INT|INT1|INT2|INT4|INT8|BIGINT|HUGEINT|INT128|UTINYINT|USMALLINT|UINTEGER|UBIGINT|SHORT|LONG|SIGNED|(DECIMAL|NUMERIC)\(\s*\d+\s*,\s*0\s*\))$/;
 
 /**
  * The stored columns live answers with more digits than a plain `number`
@@ -835,24 +788,10 @@ const HUGEINT_EXACT =
  * `integer`, and a DECIMAL is `float`, all read through a number live too, so
  * they are not touched. Served must equal live in value and in type, the
  * `bigint` subtype included (it decides that an answer past 2^53 is a JSON
- * string). A database table is read through the warehouse's own bigint
- * type, on live's own data path, which rounds where live rounds. A
- * `storage=` table is read in DuckDB, which keeps every digit, so on
- * Postgres, whose live answer rounds ({@link liveRoundsBigIntegersAsPostgres}),
- * the served answer is rounded as live's is, after it runs
- * (`domain/live_big_integers.ts`): the read itself stays exact, since a sum
- * over rounded values is not live's rounded sum. On another dialect whose
- * live answer rounds (unmeasured) a `storage=` table is not touched, since
- * its plain `number` rounds the same way, though as a JSON number.
+ * string). A stored table is read through the warehouse's own bigint
+ * type, on live's own data path, which rounds where live rounds.
  *
- * - A `storage=` table (`database` false) is in a DuckLake destination and
- *   its schema is what DESCRIBE reported: a 64-bit or narrower integer
- *   column, or a DECIMAL with no scale, is read as HUGEINT, which holds every
- *   value exactly; one stored as a float has lost digits already, and so has
- *   a 128-bit integer, which DuckLake writes to Parquet as a DOUBLE
- *   ({@link ducklakeStoresAsDouble}): both are left out.
- * - A database table is in the source's own warehouse, and its column can
- *   be wider than any type Malloy names for a `bigint` number (Postgres
+ * The table is in the source's own warehouse, and its column can be wider than any type Malloy names for a `bigint` number (Postgres
  *   stores a sum of BIGINTs as `numeric`, SQL Server's `decimal(38,0)` is
  *   typed `bigint`, DuckDB's UHUGEINT holds values past HUGEINT). It is read
  *   through a cast to exactly the type its build captured from the
@@ -868,11 +807,6 @@ export function bigIntegerReads(
    fields: readonly unknown[] | undefined,
    options: BigIntegerReadOptions,
 ): BigIntegerRead[] {
-   // A `storage=` table is read in DuckDB, which keeps every digit: only for
-   // a source whose live answer does too, or whose rounding is measured.
-   if (!options.database && !storageReadsBigIntegers(options.dialect)) {
-      return [];
-   }
    // How a field is matched to its stored column depends on how the table
    // stores it. A v1 query-shaped table stores each column under its
    // query's output name: a field a trailing `extend` renames (`rename:
@@ -938,24 +872,20 @@ export function bigIntegerReadOf(
    column: { name: string; type: string },
    options: BigIntegerReadOptions,
 ): BigIntegerRead | undefined {
-   if (!options.database && !storageReadsBigIntegers(options.dialect)) {
-      return undefined;
-   }
    if (!isBigIntegerField(field)) return undefined;
-   const castTo = options.database
-      ? exactWarehouseCast(options.dialect, options.nativeTypeOf?.(column.name))
-      : duckdbBigIntegerCast(column.type);
+   const castTo = exactWarehouseCast(
+      options.dialect,
+      options.nativeTypeOf?.(column.name),
+   );
    return { column: column.name, ...(castTo ? { castTo } : {}) };
 }
 
-/** Where a stored table is, and what is known of its columns' types. */
+/** What is known of a stored table's columns' types. */
 export interface BigIntegerReadOptions {
    /** The author's source's dialect: the one live answers on. */
    dialect: unknown;
-   /** A database table, in the source's own warehouse (else `storage=`). */
-   database?: boolean;
    /**
-    * For a database table: a stored column's type as the warehouse's catalog
+    * A stored column's type as the warehouse's catalog
     * names it, as its build captured it, or undefined when it did not.
     */
    nativeTypeOf?: (column: string) => string | undefined;
@@ -1034,23 +964,6 @@ export function nativeTypeLookup(
 function isBigIntegerField(field: unknown): boolean {
    const f = (field ?? {}) as { type?: unknown; numberType?: unknown };
    return f.type === "number" && f.numberType === "bigint";
-}
-
-/**
- * The DuckDB type a `storage=` column is read as to keep every digit, or none.
- *
- * A storage destination is a DuckLake catalog, and DuckLake (DuckDB 1.5)
- * writes a 128-bit integer column (`HUGEINT`, `UHUGEINT`) to Parquet as a
- * DOUBLE while its catalog still reports the 128-bit type, so a value past
- * 2^53 comes back rounded (4530000000000225187 as 4530000000000225280). Only
- * rows still inlined in the catalog keep every digit, and a reader cannot
- * tell which it has, so such a column has no exact read: left out, so only a
- * query reading it is answered live ({@link ducklakeStoresAsDouble}).
- */
-function duckdbBigIntegerCast(storedType: string): string | undefined {
-   const base = storedType.trim().toUpperCase();
-   if (ducklakeStoresAsDouble(base)) return undefined;
-   return HUGEINT_EXACT.test(base) ? "HUGEINT" : undefined;
 }
 
 /**

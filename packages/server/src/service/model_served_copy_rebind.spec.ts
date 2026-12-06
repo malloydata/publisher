@@ -51,7 +51,7 @@ const BINDING: Binding = {
    kind: "persist",
    tier: "database",
    sourceName: "X",
-   destinationName: "duckdb",
+   connectionName: "duckdb",
    virtualHandle: "h",
    tablePath: "mz_rebind",
    schema: [{ name: "total", type: "BIGINT" }],

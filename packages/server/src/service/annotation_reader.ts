@@ -505,7 +505,7 @@ export function codesOfLines(text: string): string[] {
    return [...new Set(codes)];
 }
 
-/** One diagnostic about an annotation, with its tier from the outcome rule. */
+/** One diagnostic about an annotation, with its outcome under the outcome rule. */
 export interface AnnotationFinding {
    route: string;
    /**
@@ -514,7 +514,7 @@ export interface AnnotationFinding {
     * honoured here; a coded warning, served live. `deprecated`: still read,
     * with its rewrite.
     */
-   tier: "malformed" | "unservable" | "deprecated";
+   outcome: "malformed" | "unservable" | "deprecated";
    /** Stable, for counting and for clients: `persist-unknown-key`. */
    code: string;
    /**
@@ -562,7 +562,7 @@ export function readRouteTag(
          if (retired !== undefined) {
             findings.push({
                route,
-               tier: "malformed",
+               outcome: "malformed",
                code: `${route === "@" ? "persist" : route}-retired-key`,
                message: `\`${key}=\` is no longer read on \`${spelled}\``,
                rewrite: retired,
@@ -574,7 +574,7 @@ export function readRouteTag(
                route,
                // Every materialization route's key set is closed: a typo
                // (`nmae=`) would otherwise build under a defaulted name.
-               tier: "malformed",
+               outcome: "malformed",
                code: `${codeRouteOf(route)}-unknown-key`,
                message: `\`${key}=\` is not a key \`${spelled}\` reads, so it does nothing${near ? ` (did you mean \`${near}=\`?)` : ""}`,
             });
@@ -593,7 +593,7 @@ export function readRouteTag(
             if (retired !== undefined) {
                findings.push({
                   route,
-                  tier: "malformed",
+                  outcome: "malformed",
                   code: "persist-retired-key",
                   message: `\`${key}=\` is no longer read on \`#@ persist { … }\``,
                   rewrite: retired,
@@ -604,7 +604,7 @@ export function readRouteTag(
                const near = nearestKey(key, nestedKeys);
                findings.push({
                   route,
-                  tier: "malformed",
+                  outcome: "malformed",
                   code: "persist-unknown-key",
                   message: `\`${key}=\` is not a key \`#@ persist { … }\` reads, so it does nothing${near ? ` (did you mean \`${near}=\`?)` : ""}`,
                   nested: true,
@@ -630,7 +630,7 @@ export function readRouteTag(
             if (problem !== undefined) {
                findings.push({
                   route,
-                  tier: "malformed",
+                  outcome: "malformed",
                   code: PERSIST_INVALID_CODE,
                   message: `\`#@ persist\` ${problem}`,
                   nested: true,
@@ -642,7 +642,7 @@ export function readRouteTag(
             const near = nearestKey(key, FRESHNESS_KEYS);
             findings.push({
                route,
-               tier: "malformed",
+               outcome: "malformed",
                code: `${codeRouteOf(route)}-unknown-key`,
                message: `\`freshness.${key}=\` is not a key \`${spelled}\` reads, so it does nothing${near ? ` (did you mean \`freshness.${near}=\`?)` : ""}`,
                nested: true,
@@ -777,7 +777,7 @@ export function persistUnparseableFinding(
         `source it is on cannot be read. Fix the annotation's syntax.`;
    return {
       route: "@",
-      tier: "malformed",
+      outcome: "malformed",
       code: "persist-unparseable",
       message,
       model,
@@ -786,11 +786,11 @@ export function persistUnparseableFinding(
    };
 }
 
-/** A package warning's severity for a finding's tier: malformed is an error. */
+/** A package warning's severity for a finding's outcome: malformed is an error. */
 export function findingSeverity(
-   finding: Pick<AnnotationFinding, "tier">,
+   finding: Pick<AnnotationFinding, "outcome">,
 ): "error" | "warn" {
-   return finding.tier === "malformed" ? "error" : "warn";
+   return finding.outcome === "malformed" ? "error" : "warn";
 }
 
 /**

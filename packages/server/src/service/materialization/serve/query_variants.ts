@@ -55,6 +55,7 @@ import type {
 import type { BuildManifest } from "../domain/types";
 import { viewNoteTexts } from "../text/read_text";
 import { reportedVariantCompile } from "./compile_timing";
+import { runTargetName } from "./run_target";
 import {
    alteredColumnsRefusal,
    callerTextDecline,
@@ -251,13 +252,13 @@ export class PersistedQueryServe {
             prepared.structRef,
             prepared.modelDef ?? this.host.modelDef(),
          );
-         if (
-            typeof prepared.structRef !== "string" ||
-            struct?.sourceID !== plan.sourceID
-         ) {
+         runTarget = runTargetName(
+            prepared.structRef,
+            prepared.modelDef ?? this.host.modelDef(),
+         );
+         if (runTarget === undefined || struct?.sourceID !== plan.sourceID) {
             throw notTheQuery;
          }
-         runTarget = prepared.structRef;
       }
       // An exact call shows in the public result schema; a query that goes
       // on past it shows only in its text.
@@ -307,7 +308,7 @@ export class PersistedQueryServe {
       const key = [
          plan.buildSourceID,
          table.binding
-            ? `${table.binding.destinationName}/${table.binding.virtualHandle}`
+            ? `${table.binding.connectionName}/${table.binding.virtualHandle}`
             : "database",
       ].join("\u0000");
       return this.compiled.get(

@@ -72,7 +72,7 @@ describe("a freshness.window= that is not a positive duration", () => {
          );
          expect(findings).toContainEqual(
             expect.objectContaining({
-               tier: "malformed",
+               outcome: "malformed",
                code: PERSIST_INVALID_CODE,
                message: `\`#@ persist\` ${POSITIVE}`,
             }),

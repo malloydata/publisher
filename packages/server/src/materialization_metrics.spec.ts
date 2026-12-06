@@ -240,8 +240,9 @@ describe("materialization_metrics", () => {
          "view",
          "query",
          "pair",
+         "extract",
       ]);
-      expect([...BUILD_TIERS]).toEqual(["database"]);
+      expect([...BUILD_TIERS]).toEqual(["database", "extract"]);
       expect([...BUILD_METHODS]).toEqual(["full", "delta"]);
       expect([...BUILD_OUTCOMES]).toEqual([
          "built",
@@ -266,18 +267,16 @@ describe("materialization_metrics", () => {
       ]);
       expect(INCREMENTAL_STEP_REASONS).toHaveLength(17);
 
-      // build_total: failure_class is none for the four other outcomes, and
-      // one of the four failure classes when failed: 6 x 1 x (4 + 4) = 48.
+      // Each kind builds in one tier: a stored kind in `database`, an extract
+      // in `extract`. build_total: failure_class is none for the four other
+      // outcomes, and one of the four failure classes when failed:
+      // 7 x (4 + 4) = 56.
       const failedClasses = FAILURE_CLASSES.length - 1;
       const notFailed = BUILD_OUTCOMES.length - 1;
-      expect(
-         BUILD_KINDS.length * BUILD_TIERS.length * (notFailed + failedClasses),
-      ).toBe(48);
-      // build_duration_ms: 6 x 1 x 2 = 12; build_read_bytes: 1.
-      expect(
-         BUILD_KINDS.length * BUILD_TIERS.length * BUILD_METHODS.length,
-      ).toBe(12);
-      expect(BUILD_TIERS.length).toBe(1);
+      expect(BUILD_KINDS.length * (notFailed + failedClasses)).toBe(56);
+      // build_duration_ms: 7 x 2 = 14; build_read_bytes: one per tier.
+      expect(BUILD_KINDS.length * BUILD_METHODS.length).toBe(14);
+      expect([...BUILD_TIERS]).toEqual(["database", "extract"]);
    });
 
    it("labels an incremental step with its closed reason code", async () => {
@@ -307,7 +306,7 @@ describe("materialization_metrics", () => {
    });
 
    it("counts drop-table outcomes by tier and occasion, and connection-digest skips", async () => {
-      recordDropTables("success", "storage", "delete");
+      recordDropTables("success", "extract", "caller");
       recordDropTables("failure", "database", "reclaim");
       recordConnectionDigestSkipped();
 
@@ -320,10 +319,10 @@ describe("materialization_metrics", () => {
       expect(
          await harness.collectCounter(
             "publisher_materialization_drop_tables_total",
-            { outcome: "success", tier: "storage", occasion: "delete" },
+            { outcome: "success", tier: "extract", occasion: "caller" },
          ),
       ).toBe(1);
-      expect(DROP_OCCASIONS).toEqual(["delete", "reclaim", "caller"]);
+      expect(DROP_OCCASIONS).toEqual(["reclaim", "caller"]);
       expect(
          await harness.collectCounter(
             "publisher_materialization_connection_digest_skipped_total",
@@ -566,6 +565,7 @@ describe("the routing and bind label vocabularies", () => {
          "rollup",
          "served",
          "live",
+         "extract",
       ]);
       expect([...ROUTE_OUTCOMES]).toEqual([
          "used",
@@ -610,7 +610,6 @@ describe("the routing and bind label vocabularies", () => {
          "unquotable_name",
          "connection_mismatch",
          "compile_failed",
-         "cross_connection_unbuilt",
          "column_types",
          "no_declaration",
          "definition_not_parsed",
@@ -619,11 +618,9 @@ describe("the routing and bind label vocabularies", () => {
          "pair_not_compiled",
          "fields_not_carried",
          "read_terms_not_kept",
-         "cross_connection_join",
          "inline_join_kept",
          "reroot_not_compiled",
          "classification_not_kept",
-         "sql_embed_cross_connection",
          "sql_embed_bare",
       ]);
    });
@@ -920,9 +917,8 @@ describe("the rebind, read, retry, plan, verdict, compile, pin and simulation si
 });
 
 describe("which source declines still serve the source", () => {
-   it("is exactly the served copy's two partial reasons", () => {
+   it("is exactly the served copy's one partial reason", () => {
       expect(SOURCE_DECLINE_REASONS.filter(servesInPart)).toEqual([
-         "cross_connection_join",
          "inline_join_kept",
       ]);
    });
@@ -930,13 +926,12 @@ describe("which source declines still serve the source", () => {
 
 describe("one served-copy outcome per source per compile", () => {
    const ids = (...xs: string[]) => new Set(xs);
-   it("counts a source with two partial reasons once, while it is re-rooted", () => {
+   it("counts a source with a partial reason twice once, while it is re-rooted", () => {
       expect(
          servedCopyOutcomes(
             [
                { sourceID: "s", reason: "inline_join_kept" },
                { sourceID: "s", reason: "inline_join_kept" },
-               { sourceID: "s", reason: "cross_connection_join" },
             ],
             ids("s"),
          ),
@@ -956,7 +951,7 @@ describe("one served-copy outcome per source per compile", () => {
       expect(
          servedCopyOutcomes(
             [
-               { sourceID: "s", reason: "cross_connection_join" },
+               { sourceID: "s", reason: "inline_join_kept" },
                { sourceID: "s", reason: "classification_not_kept" },
             ],
             ids("s"),
@@ -970,12 +965,12 @@ describe("one served-copy outcome per source per compile", () => {
             [
                { sourceID: "a", reason: "inline_join_kept" },
                { sourceName: "b", reason: "column_types" },
-               { reason: "cross_connection_unbuilt" },
+               { reason: "compile_failed" },
             ],
             ids("a"),
          ),
       ).toEqual([
-         { outcome: "declined", reason: "cross_connection_unbuilt" },
+         { outcome: "declined", reason: "compile_failed" },
          { outcome: "partial", reason: "inline_join_kept" },
          { outcome: "declined", reason: "column_types" },
       ]);

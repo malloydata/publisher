@@ -443,9 +443,11 @@ interface QueryContext {
 /**
  * `servedBy`, unless the query read extracts: then it was answered by them,
  * their tables the only answer its readers get (docs/extracts.md, "The path
- * report"), and the report is theirs alone. No stored table's fields carry
- * over, whether one answered beside them or an attempt at one fell back
- * live; how a mixed answer reports both is not settled yet.
+ * report"), and the report is `kind: extract` with each one listed. A
+ * database table that answered beside them (a mixed answer) is listed too, by
+ * its `tableId`, `origin`, `tier` and how it was read; its `dataAsOf` is left
+ * out, since each extract carries its own. A stored attempt that fell back
+ * live is not a table that answered, so nothing of it carries over.
  */
 export function servedByExtracts(
    servedBy: ApiQueryPath["servedBy"],
@@ -453,9 +455,20 @@ export function servedByExtracts(
    mode: QueryContext["mode"],
 ): ApiQueryPath["servedBy"] {
    if (!extractReads || extractReads.length === 0) return servedBy;
+   const table =
+      servedBy.kind !== "live" && servedBy.measuredOn !== "live"
+         ? {
+              ...(servedBy.tableId ? { tableId: servedBy.tableId } : {}),
+              ...(servedBy.origin ? { origin: servedBy.origin } : {}),
+              ...(servedBy.tier ? { tier: servedBy.tier } : {}),
+              ...(servedBy.via ? { via: servedBy.via } : {}),
+              ...(servedBy.tableSql ? { tableSql: servedBy.tableSql } : {}),
+           }
+         : {};
    return {
       kind: "extract",
       extracts: [...extractReads],
+      ...table,
       ...(mode ? { mode } : {}),
    };
 }
@@ -839,6 +852,100 @@ export class ModelServing {
          { recordMetrics: false, timed: ctx.mode !== "simulated" },
       );
       return answerOf(route);
+   }
+
+   /**
+    * Author text routed over `pinned` and compiled, never run: the SQL of
+    * the leg that answers it, as a query runs it but with no default row
+    * limit, and the stored tables that answer reads, by content
+    * address. When no leg answers, why each was skipped. A build that reads
+    * stored tables in a query's place (an extract over a stored source)
+    * builds from this SQL, so it never reads the origin's raw rows.
+    */
+   async compileStoredRoute(
+      queryString: string,
+      pinned: Pinned,
+      legs: readonly Leg[],
+   ): Promise<
+      | {
+           sql: string;
+           connectionName: string | undefined;
+           columns: string[];
+           reads: ReadonlySet<string>;
+        }
+      | { notAnswered: string }
+   > {
+      this.assertCompiled();
+      const materializer = this.host.modelMaterializer();
+      if (!materializer) return { notAnswered: "its model did not compile" };
+      await this.host.ensureSharedQueryModel(materializer);
+      const route = await routeQuery(
+         variantsOf(
+            legs,
+            {
+               queryString,
+               givens: undefined,
+               // Author text, as the extract's declaration wrote it.
+               authorRunnable: materializer.loadQuery(queryString),
+            },
+            pinned,
+            { modelPath: this.host.modelPath },
+         ),
+         // The copied query reads no gate (extract-caller-dependent).
+         async () => false,
+         { recordMetrics: false, timed: false },
+      );
+      const answer = answerOf(route);
+      if (answer.leg === "live") {
+         const skipped = answer.considered
+            .filter((c) => c.reason !== "not_applicable")
+            .map((c) => `${c.kind}: ${c.code ?? c.reason ?? "skipped"}`);
+         return {
+            notAnswered:
+               skipped.length > 0
+                  ? `no stored table answers its query (${skipped.join("; ")})`
+                  : "no stored table answers its query",
+         };
+      }
+      const buildManifest = pinnedManifest(pinned);
+      const runManifest = runManifestOf(answer, {
+         pinned: buildManifest,
+         withoutRollups: this.host.withoutPreaggregateEntries(buildManifest),
+         live: EMPTY_BUILD_MANIFEST,
+      });
+      const keyed = answer.answer.keyedTable;
+      const keyedTable =
+         keyed && runManifest?.entries[keyed.tableId] ? keyed : undefined;
+      const compilerKeys = pinned.snapshot.compilerKeys;
+      const read = new Set<string>();
+      // As the run stage compiles it, with no default row limit.
+      const compiled = await answer.answer.runnable.getPreparedResult({
+         buildManifest: recordingManifest(
+            manifestUnderCompilerKey(
+               underCompilerKeys(runManifest, compilerKeys),
+               keyedTable,
+            ),
+            read,
+         ),
+         ...(answer.answer.virtualMap
+            ? { virtualMap: answer.answer.virtualMap }
+            : {}),
+         defaultRowLimit: undefined,
+      });
+      const reads = new Set<string>([
+         ...readsUnderCompilerKeys(
+            readsByAddress(read, keyedTable),
+            runManifest,
+            compilerKeys,
+         ),
+         ...(answer.answer.tablesRead ?? []).map((b) => b.virtualHandle),
+      ]);
+      return {
+         sql: compiled.sql,
+         connectionName: compiled.connectionName,
+         columns: compiled.resultExplore.allFields.map((f) => f.name),
+         reads,
+      };
    }
 
    // ---- Stage 4: govern -------------------------------------------------
@@ -1569,20 +1676,22 @@ export class ModelServing {
       // Emitted with this size just before report() returns, once nothing left
       // can fail the answer; runQuery's finally covers every earlier throw.
       const servedBytes = responseBytes(serializedResult);
+      const readExtracts = (ran.extractReads?.length ?? 0) > 0;
+      const servedFrom = servedFromOf(answer, readExtracts);
       const metricAttributes = this.queryMetricAttributes({
          environment: queryMetadataInput?.environment,
          queryName,
          sourceName,
          status: "success",
          connection: queryResults.connectionName,
-         servedFrom: servedFromOf(answer),
+         servedFrom,
          mode: ctx.mode,
       });
       queryExecutionHistogram().record(executionTime, metricAttributes);
       // The query's span (`publisher.query`, model.ts) under the same names.
       trace.getActiveSpan()?.setAttributes(
          querySpanAttributes({
-            servedFrom: servedFromOf(answer),
+            servedFrom,
             mode: ctx.mode,
             measuredOn: ran.measuredOn,
          }),
@@ -1622,6 +1731,7 @@ export class ModelServing {
          recordVariantRouting(
             answer.considered,
             answer.leg !== "live" && answer.runFailed,
+            readExtracts,
          );
       }
       const path = await queryPathFor(
@@ -1647,7 +1757,6 @@ export class ModelServing {
             ctx.mode,
          );
       }
-      const servedFrom = servedFromOf(answer);
       audit.servedFrom = servedFrom ?? null;
       if (servedFrom && ctx.mode === "simulated") audit.mode = "simulated";
       audit.executionTimeMs = Math.round(executionTime);

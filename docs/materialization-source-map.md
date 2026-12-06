@@ -44,8 +44,9 @@ Four identities, each used for one thing:
 | Identity | Key | Used for |
 | --- | --- | --- |
 | A declaration | `sourceID` (`name@<model URL>`) | Every map, gate and lookup about a source |
-| A stored table | its address: the content address (`sourceEntityId`, computed once per plan in `plan/addressing.ts` and held in `PackagePlan.addresses`), its tier, and its place: a binding's `destinationName` is the `storage=` destination for a storage table and the source's own connection for a database one. With `persist.addressIncludesDestination` on, the destination is folded into the content address itself; otherwise it is carried beside it. Where Malloy files the table under another key, the plan records that key in `PackagePlan.compilerKeys` | Bindings, the catalog, verdicts and the path report |
-| A physical table | a name in a place (a connection or a `storage=` destination), compared by the keys in `domain/physical_table.ts`, each named for what it is safe for; a run records one as a `TableRecord` | Builds, claims, uniqueness, the reclaim. Never a binding or a gate |
+| A stored table | its address: the content address (`sourceEntityId`, computed once per plan in `plan/addressing.ts` and held in `PackagePlan.addresses`), its tier, and its place, the source's own connection (a binding's `destinationName`). Where Malloy files the table under another key, the plan records that key in `PackagePlan.compilerKeys` | Bindings, the catalog, verdicts and the path report |
+| An extract | its address, `<target>__x<16 hex>`, which is also its `sourceEntityId`: a hash of the extract query's text and every definition it reads, `into=`, the environment and package, and each read connection's dataset identity, never the emitted SQL ([docs/extracts.md](extracts.md#the-tables-name)); each build is a generation, `<address>__g<N>` | Its plan entry, manifest entry, binding and `/status` row |
+| A physical table | a name in a place (a connection, or for an extract the storage destination over its managed catalog), compared by the keys in `domain/physical_table.ts`, each named for what it is safe for; a run records one as a `TableRecord` | Builds, claims, uniqueness, the reclaim. Never a binding or a gate |
 | A name | the name in one model's namespace | Display and logs only |
 
 The address is not yet one named type: its parts travel together on the
@@ -102,7 +103,7 @@ One node per declaration, keyed by `sourceID`:
   inherited it from its base, and whether the target is on a different origin
   connection.
 - **Annotations:** which annotations apply on this segment, read through the
-  annotation reader (`annotation_reader.ts`): `#@ persist` with `storage=`,
+  annotation reader (`annotation_reader.ts`): `#@ persist`,
   `#@ preaggregate`, `#(authorize)`, `#(access_filter)`, `#(carries)`,
   `#(classification)`. Each records whether the node wrote it or inherited it.
   `#@ persist` is inherited along `extend` and renames, never across a

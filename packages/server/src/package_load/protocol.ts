@@ -191,7 +191,8 @@ export interface LoadPackageRequest {
    extractBound?: { modelPath: string; sha256: string }[];
    /**
     * The stored sources over extract readers the package's extract scan
-    * found (`extract-reader-stored`): the worker's plan refuses each alone.
+    * found (reason `extract_reader_stored`): the worker's plan refuses each
+    * alone, under its own mechanism's `*-not-built` code.
     */
    extractReaderStored?: {
       modelPath: string;

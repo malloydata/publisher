@@ -309,7 +309,7 @@ describe("re-deriving after a connection edit", () => {
             annotationFindings: [
                {
                   route: "@",
-                  tier: "malformed",
+                  outcome: "malformed",
                   code: "persist-unknown-key",
                   message: '#@ persist source "s": `nmae=` is not a key',
                   model: "m.malloy",

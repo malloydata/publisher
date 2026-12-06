@@ -131,7 +131,7 @@ export interface LegAnswer {
     */
    readonly resultTableRead?: TableRead & {
       readonly tablePath?: string;
-      readonly destinationName?: string;
+      readonly connectionName?: string;
    };
 }
 
@@ -352,16 +352,26 @@ export function answeredWith(
 }
 
 /**
- * Which tier answered a query, when a stored table did: `database`, a table in
- * the source's own database (Malloy's substitution, the served copy over a
- * database table, a database rollup or persisted view); `live_fallback`, a
- * routed answer whose stored run failed and degraded to live (a success that
- * must NOT count as a stored hit). Absent means no stored table answered.
+ * Which tier answered a query, when a stored table or an extract did:
+ * `database`, a table in the source's own database (Malloy's substitution,
+ * the served copy over a database table, a database rollup or persisted
+ * view); `extract`, an extract's generation, which its readers are never
+ * answered live from (a database table answering beside it still reports
+ * `extract`); `live_fallback`, a routed answer whose stored run failed and
+ * degraded to live (a success that must NOT count as a stored hit). Absent
+ * means the query was answered live.
  */
-export type ServedFrom = "database" | "live_fallback";
+export type ServedFrom = "database" | "extract" | "live_fallback";
 
-/** `servedFrom` for the answer, the same tier the path report's `servedBy` names. */
-export function servedFromOf(answer: Answer): ServedFrom | undefined {
+/**
+ * `servedFrom` for the answer, the same tier the path report's `servedBy`
+ * names. `readExtracts` is whether the run's statements read an extract.
+ */
+export function servedFromOf(
+   answer: Answer,
+   readExtracts = false,
+): ServedFrom | undefined {
+   if (readExtracts) return "extract";
    if (answer.leg === "live") {
       return answer.databaseRead.size > 0 ? "database" : undefined;
    }

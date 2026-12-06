@@ -65,6 +65,7 @@
           "sourceName": "daily_orders"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",

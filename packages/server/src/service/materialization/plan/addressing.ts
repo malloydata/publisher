@@ -898,7 +898,7 @@ export function foldDistinctTableNames(plan: {
          sourceID,
          // As persistTableTarget compares names: case folded where the
          // destination folds it, so `T` and `t` are one table there.
-         name: tableNamesFoldCase(source.dialectName, false)
+         name: tableNamesFoldCase(source.dialectName)
             ? (declared ?? "").toLowerCase()
             : (declared ?? ""),
          defaulted,

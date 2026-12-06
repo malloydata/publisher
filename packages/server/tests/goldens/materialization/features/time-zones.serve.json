@@ -110,6 +110,7 @@
           "sourceName": "orders"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "rollup",
           "measuredOn": "table",
           "mode": "local",
@@ -578,6 +579,7 @@
           "sourceName": "mat"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
@@ -674,6 +676,7 @@
           "timeZone": "America/Los_Angeles"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",

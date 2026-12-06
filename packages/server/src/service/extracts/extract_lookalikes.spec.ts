@@ -64,7 +64,6 @@ describe("a package with no extract, and text that looks like one", () => {
       ["a comment", '// #(extract into="duckdb.x")'],
       ["a comment naming (extract)", "-- (extract) runs nightly"],
       ["a tag on another route", "#(extract-later)"],
-      ["a malformed tag", '#(extract into="duckdb.x")'],
    ]) {
       it(`queries and compiles a model holding ${what}, as read and as edited since`, async () => {
          const text = `${lookalike}\n${MODEL}`;
@@ -103,4 +102,12 @@ describe("a package with no extract, and text that looks like one", () => {
          ).toEqual([]);
       });
    }
+
+   it("fails the load on a malformed #(extract), a near miss of the route", async () => {
+      await expect(
+         install({ "m.malloy": `#(extract into="duckdb.x")\n${MODEL}` }),
+      ).rejects.toThrow(
+         /did you mean `#\(extract\)`\?.*\[materialization-near-miss\]/,
+      );
+   });
 });

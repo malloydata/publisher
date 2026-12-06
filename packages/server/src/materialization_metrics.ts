@@ -97,8 +97,6 @@ export const ANNOTATION_FINDING_CODES = [
    "materialize-not-built",
    "rollup-not-built",
    "materialization-table-collision",
-   // A stored source over an extract's reader, refused alone.
-   "extract-reader-stored",
    // Advisories, which build.
    "materialize-pair-full-refresh",
    "materialize-inline-column-live",
@@ -131,7 +129,9 @@ export type MaterializationMode = (typeof MATERIALIZATION_MODES)[number];
 /**
  * What a build makes: `materialize` a `#(materialize)` table, `persist` a
  * `#@ persist` table, `rollup` a `#(rollup)` or `#@ preaggregate`
- * rollup, `view` a persisted view, `pair` a pair table (an inlined join_many).
+ * rollup, `view` a persisted view, `pair` a pair table (an inlined join_many),
+ * `extract` an extract's generation (tier `extract`), which is no stored
+ * table's kind.
  */
 export const BUILD_KINDS = [
    "materialize",
@@ -140,10 +140,11 @@ export const BUILD_KINDS = [
    "view",
    "query",
    "pair",
-] as const satisfies readonly TableKind[];
+   "extract",
+] as const satisfies readonly (TableKind | "extract")[];
 export type BuildKind = (typeof BUILD_KINDS)[number];
 
-/** Where a table is built: the source's own warehouse. */
+/** Where a table is built: the source's own warehouse, or an extract's catalog. */
 export const BUILD_TIERS = TIERS;
 export type BuildTier = (typeof BUILD_TIERS)[number];
 
@@ -239,7 +240,8 @@ type ManifestBindOutcome = "success" | "failure" | "timeout" | "unchanged";
 
 /**
  * `publisher_query_route_total{leg}`: the router's legs, named as the router
- * names them (`served` is the served copy), and `live`.
+ * names them (`served` is the served copy), `live`, and `extract`, a query
+ * whose run read an extract's generation (never live).
  */
 export const ROUTE_LEGS = [
    "view",
@@ -247,6 +249,7 @@ export const ROUTE_LEGS = [
    "rollup",
    "served",
    "live",
+   "extract",
 ] as const;
 type RouteLeg = (typeof ROUTE_LEGS)[number];
 /**
@@ -307,13 +310,13 @@ export const BIND_OUTCOMES = [
 export const SERVED_COPY_OUTCOMES = ["partial", "declined"] as const;
 /**
  * Why a table was dropped (`publisher_materialization_drop_tables_total`):
- * `delete`, a caller deleted a storage destination's table; `reclaim`,
- * Publisher dropped a table on its own (a failed run's tables, a table a
- * readable name replaced, an archived or deleted version's tables);
- * `caller`, a caller dropped a package's materialized database table
- * (`drop-materialized-table`), after Publisher's checks passed.
+ * `reclaim`, Publisher dropped a table on its own (a failed run's tables, a
+ * table a readable name replaced, an archived or deleted version's tables);
+ * `caller`, a caller dropped a package's materialized table
+ * (`drop-materialized-table`, or `drop-storage-materialized-table` for an
+ * extract's generation), after Publisher's checks passed.
  */
-export const DROP_OCCASIONS = ["delete", "reclaim", "caller"] as const;
+export const DROP_OCCASIONS = ["reclaim", "caller"] as const;
 export type DropOccasion = (typeof DROP_OCCASIONS)[number];
 
 /**
@@ -348,13 +351,6 @@ export const KEY_CHECK_OUTCOMES = [
 type KeyCheckOutcome = (typeof KEY_CHECK_OUTCOMES)[number];
 
 /**
- * Which tier a table drop ran against (`publisher_materialization_drop_tables_total{tier}`):
- * the source's own database (`database`) or a DuckDB/DuckLake storage
- * destination (`storage`: an extract's generation, or a table an older
- * release recorded there).
- */
-type DropTier = BuildTier | "storage";
-/**
  * Why a valid declaration is not built: its build plan refusal's reason
  * (`RefusedSource.reason`).
  */
@@ -371,8 +367,8 @@ const runDuration = lazyHistogram(
 const buildCounter = lazyCounter(
    "publisher_materialization_build_total",
    "Source builds, one per source per run at its finish or failure. Labels: " +
-      "kind ('materialize'|'persist'|'rollup'|'view'|'query'|'pair'), tier " +
-      "('database'), outcome ('built'|'reused'|'refused'|'failed'|" +
+      "kind ('materialize'|'persist'|'rollup'|'view'|'query'|'pair'|'extract'), " +
+      "tier ('database'; 'extract' for an extract's generation), outcome ('built'|'reused'|'refused'|'failed'|" +
       "'cancelled'), failure_class ('none' unless outcome is 'failed'; then " +
       "'deterministic'|'transient'|'unclassified'|'billed_read_lost'). " +
       "'billed_read_lost' is the expensive one: the warehouse read ran and was " +
@@ -444,11 +440,10 @@ const servedCopyOutcomeCounter = lazyCounter(
    "publisher_served_copy_outcome_total",
    "Sources a model's served copy does not serve whole, once per source per " +
       "model per snapshot it compiles, so a source two models read is " +
-      "counted by each. Labels: outcome ('partial': it serves with a join " +
-      "read as written or left out; 'declined': it does not serve, which " +
+      "counted by each. Labels: outcome ('partial': it serves with an " +
+      "inlined join read as written; 'declined': it does not serve, which " +
       "beats 'partial'), reason (the served copy's reason, as its package " +
-      "warning, 'inline_join_kept' and 'cross_connection_join' being the " +
-      "partial ones). An extension table that falls back to its own blocks " +
+      "warning, 'inline_join_kept' being the partial one). An extension table that falls back to its own blocks " +
       "('compile_failed', 'reroot_not_compiled') may still serve, and is " +
       "counted 'declined'.",
 );
@@ -488,12 +483,12 @@ const notRerootedCounter = lazyCounter(
 const dropTablesCounter = lazyCounter(
    "publisher_materialization_drop_tables_total",
    "Physical tables dropped. Labels: outcome ('success'|'failure'), tier " +
-      "('database'|'storage'), occasion ('delete' when a caller deleted a " +
-      "storage destination's table, since a run's delete is record-only; " +
-      "'reclaim' when Publisher dropped it on its own: " +
+      "('database'; 'extract' for a table in a storage destination: an " +
+      "extract's generation, or a table an older release recorded there), " +
+      "occasion ('reclaim' when Publisher dropped it on its own: " +
       "a table a readable name replaced, an archived " +
       "or deleted version's tables; 'caller' when a caller dropped a " +
-      "package's materialized database table through " +
+      "package's materialized table through " +
       "DELETE .../materializedTables/{tableName}).",
 );
 const scheduledFireCounter = lazyCounter(
@@ -510,8 +505,9 @@ const schedulerFireSkippedCounter = lazyCounter(
 const queryRouteCounter = lazyCounter(
    "publisher_query_route_total",
    "The router's decision on each leg it considered for a query, counted once " +
-      "the query is answered. Labels: leg ('view'|'query'|'rollup'|'served'|'live'; " +
-      "'query' is a persisted named query), " +
+      "the query is answered. Labels: leg ('view'|'query'|'rollup'|'served'|'live'|'extract'; " +
+      "'query' is a persisted named query, 'extract' a query whose run read " +
+      "an extract, counted 'used' in place of 'live'), " +
       "outcome ('used'|'skipped'|'fallback': a chosen leg whose run failed and " +
       "was answered live|'denied': a chosen leg whose answer governance " +
       "refused, so the query was refused), reason ('NONE' when used or " +
@@ -865,7 +861,7 @@ export function recordManifestBindDegraded(): void {
 /** Record a best-effort physical-table drop, and why it was dropped. */
 export function recordDropTables(
    outcome: "success" | "failure",
-   tier: DropTier,
+   tier: BuildTier,
    occasion: DropOccasion,
 ): void {
    dropTablesCounter().add(1, { outcome, tier, occasion });

@@ -493,7 +493,7 @@ function storedSide(
       return bigqueryStored(entry, contract, reads, snapshot);
    }
    // DuckDB: the table's definition, under the instance's default.
-   const name = t.destinationName ?? entry.connectionName ?? "";
+   const name = t.connectionName ?? entry.connectionName ?? "";
    const conn = entry.capabilities?.connections.get(name);
    if (conn?.noDefaultCollation !== true) {
       return UNKNOWN(
@@ -560,7 +560,7 @@ function elsewhereCollations(
       if (upstream === undefined) {
          return "a column from elsewhere whose upstream is not bound";
       }
-      if (upstream.destinationName !== entry.connectionName) {
+      if (upstream.connectionName !== entry.connectionName) {
          return "a column from elsewhere on another connection";
       }
       const contract = snapshot?.contracts?.get(upstream.virtualHandle);
@@ -649,7 +649,7 @@ function databaseRefusal(
    const held = new Map<string, Set<string | null>>();
    for (const t of tables) {
       if (t.tablePath === undefined) return "a table with no path";
-      const storedName = t.destinationName ?? entry.connectionName;
+      const storedName = t.connectionName ?? entry.connectionName;
       if (storedName !== entry.connectionName) {
          const stored = entry.capabilities?.connections.get(storedName ?? "");
          if (stored?.defaultIdentity !== source.defaultIdentity) {

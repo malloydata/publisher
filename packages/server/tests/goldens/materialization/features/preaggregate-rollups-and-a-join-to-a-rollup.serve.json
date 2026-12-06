@@ -87,6 +87,7 @@
           "sourceName": "orders"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "rollup",
           "measuredOn": "table",
           "mode": "local",
@@ -167,6 +168,7 @@
           "sourceName": "orders"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "rollup",
           "measuredOn": "table",
           "mode": "local",
@@ -246,6 +248,7 @@
           "sourceName": "orders"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "rollup",
           "measuredOn": "table",
           "mode": "local",

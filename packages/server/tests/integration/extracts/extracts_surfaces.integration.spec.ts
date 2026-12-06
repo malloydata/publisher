@@ -349,6 +349,7 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
          (answer.body.path as { servedBy?: { kind?: string } } | undefined)
             ?.servedBy?.kind,
       ).toBe("extract");
+      expect(answer.body.servedFrom).toBe("extract");
    }
 
    /** A refusal with `reason`, never a row. */

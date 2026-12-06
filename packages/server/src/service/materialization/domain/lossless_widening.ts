@@ -46,12 +46,17 @@ const INTEGER_DIGITS = {
    unsigned: [0, 3, 5, 10, 20, 39],
 };
 
+/** The digits a decimal holds left of its point: every one, when unconstrained. */
+function integerDigits(d: { precision: number; scale: number }): number {
+   return d.precision === Infinity ? Infinity : d.precision - d.scale;
+}
+
 function parsedType(type: string): ParsedType {
    const t = type.trim().replace(/\s+/g, " ").toLowerCase();
    const width = INTEGER_WIDTHS[t];
    if (width) return { kind: "int", ...width };
    const decimal =
-      /^(decimal|numeric|number|dec)\s*(?:\((\d+)\s*(?:,\s*(\d+))?\))?$/.exec(
+      /^(decimal|numeric|number|dec)\s*(?:\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\))?$/.exec(
          t,
       );
    if (decimal) {
@@ -116,7 +121,7 @@ export function losslessWidening(built: string, now: string): boolean {
       }
       if (to.kind === "decimal") {
          return (
-            to.precision - to.scale >=
+            integerDigits(to) >=
             INTEGER_DIGITS[from.unsigned ? "unsigned" : "signed"][from.rank]
          );
       }
@@ -128,7 +133,7 @@ export function losslessWidening(built: string, now: string): boolean {
       return (
          to.kind === "decimal" &&
          to.scale >= from.scale &&
-         to.precision - to.scale >= from.precision - from.scale
+         integerDigits(to) >= integerDigits(from)
       );
    }
    if (from.kind === "float") {

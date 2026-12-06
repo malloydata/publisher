@@ -678,11 +678,11 @@ describe("the load failure for invalid materialization annotations", () => {
    it("names every malformed finding on any route, and nothing unservable", () => {
       const finding = (
          route: string,
-         tier: PackageAnnotationFinding["tier"],
+         outcome: PackageAnnotationFinding["outcome"],
          code: string,
       ): PackageAnnotationFinding => ({
          route,
-         tier,
+         outcome,
          code,
          message: `${code} on ${route}`,
          subject: "orders",

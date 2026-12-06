@@ -49,7 +49,7 @@ describe("fetchManifestEntries", () => {
          },
       });
 
-      const { tableNameManifest, storageEntries } =
+      const { tableNameManifest, extractEntries } =
          await fetchManifestEntries(file);
 
       expect(tableNameManifest).toEqual({
@@ -58,10 +58,10 @@ describe("fetchManifestEntries", () => {
          // table path for that connection's dialect (Package.quoteBoundTableNames).
          b2: { tableName: "schema.daily_mz", connectionName: "bq" },
       });
-      expect(storageEntries).toEqual({});
+      expect(extractEntries).toEqual({});
    });
 
-   it("routes storage= entries (with storageDestinationName) to storageEntries, not the tableName manifest", async () => {
+   it("routes storage= entries (with storageDestinationName) to extractEntries, not the tableName manifest", async () => {
       const schema = [
          { name: "d", type: "DATE" },
          { name: "n", type: "BIGINT" },
@@ -86,7 +86,7 @@ describe("fetchManifestEntries", () => {
          },
       });
 
-      const { tableNameManifest, storageEntries } =
+      const { tableNameManifest, extractEntries } =
          await fetchManifestEntries(file);
 
       // The storage entry must NOT enter the same-connection tableName manifest.
@@ -94,7 +94,7 @@ describe("fetchManifestEntries", () => {
          wh: { tableName: "orders_v1", connectionName: "bq" },
       });
       // …and is preserved as a full entry (schema + sourceName + destination).
-      expect(storageEntries).toEqual({
+      expect(extractEntries).toEqual({
          lake: {
             sourceEntityId: "lake",
             sourceName: "daily_orders",
@@ -212,7 +212,7 @@ describe("fetchManifestEntries", () => {
       const file = await writeManifest({ entries: {} });
       expect(await fetchManifestEntries(file)).toEqual({
          tableNameManifest: {},
-         storageEntries: {},
+         extractEntries: {},
          digest: createHash("sha256")
             .update(await fs.readFile(file, "utf8"))
             .digest("hex"),
@@ -221,7 +221,7 @@ describe("fetchManifestEntries", () => {
       const file2 = await writeManifest({});
       expect(await fetchManifestEntries(file2)).toMatchObject({
          tableNameManifest: {},
-         storageEntries: {},
+         extractEntries: {},
       });
    });
 
@@ -319,7 +319,7 @@ describe("splitManifestEntries", () => {
 
       expect(Object.keys(split.tableNameManifest)).toEqual(["ok"]);
       expect(
-         split.storageEntries.legacyFailed,
+         split.extractEntries.legacyFailed,
          "a legacy failed entry must not reach a serve binding either",
       ).toBeUndefined();
    });
@@ -346,7 +346,7 @@ describe("splitManifestEntries", () => {
 
       expect(Object.keys(split.tableNameManifest)).toEqual(["ok"]);
       expect(
-         split.storageEntries.nameless,
+         split.extractEntries.nameless,
          "an entry with no table name must not reach a serve binding either",
       ).toBeUndefined();
    });
@@ -402,7 +402,7 @@ describe("splitManifestEntries: table names it cannot read safely", () => {
          "test",
       );
       expect(split.tableNameManifest).toEqual({});
-      expect(split.storageEntries).toEqual({});
+      expect(split.extractEntries).toEqual({});
    });
 
    it("keeps every name a writer sends", () => {

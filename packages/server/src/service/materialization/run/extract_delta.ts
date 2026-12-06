@@ -59,6 +59,8 @@ export interface GenerationWritten {
    watermark?: string;
    schema: { name: string; type: string }[];
    rowCount: number | null;
+   /** Warehouse bytes the origin read scanned, when the warehouse reported them. */
+   readBytes?: number;
 }
 
 /**

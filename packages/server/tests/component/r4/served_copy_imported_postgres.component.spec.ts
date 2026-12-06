@@ -77,8 +77,7 @@ source: crm_current is crm_raw -> {
 #@ persist name="gtmval_crm_unrelated"
 source: crm_unrelated is crm_raw -> { group_by: status; aggregate: n is count() }
 
-// A second cross-connection join, in the imported file: what made the
-// importing models' whole copies fail (cross_connection_unbuilt).
+// A second join of a stored source, in the imported file.
 source: crm_including_deleted is crm_raw extend {
   join_one: cur is crm_current on category = cur.category and region = cur.region
   measure: order_count is count()

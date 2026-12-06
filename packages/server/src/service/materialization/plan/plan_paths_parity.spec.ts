@@ -158,7 +158,7 @@ function judged(outcome: BuildPlanOutcome) {
          .map((r) => `${r.name}:${r.tier}:${r.reason}`)
          .sort(),
       findings: outcome.annotationFindings
-         .map((f) => `${f.tier}:${f.code}:${f.subject ?? ""}`)
+         .map((f) => `${f.outcome}:${f.code}:${f.subject ?? ""}`)
          .sort(),
       databaseSourceEligibility: {
          eligible: sorted(outcome.databaseSourceEligibility.eligibleEntityIds),
@@ -272,7 +272,7 @@ source: d is raw extend {
       // alone changes (`Plain_T`) is planned.
       expect(
          main.annotationFindings
-            .filter((f) => f.tier === "malformed")
+            .filter((f) => f.outcome === "malformed")
             .map((f) => [f.code, f.subject])
             .sort(),
       ).toEqual([
@@ -289,7 +289,7 @@ source: d is raw extend {
       const unversioned = await bothPaths(packages, model, manifest);
       expect(
          unversioned.main.annotationFindings.filter(
-            (f) => f.tier === "malformed",
+            (f) => f.outcome === "malformed",
          ),
       ).toEqual([]);
    });
@@ -316,7 +316,7 @@ source: q is raw -> { group_by: c }
       if (!worker?.ok) return;
       expect(judged(worker.packagePlan)).toEqual(judged(main));
       const malformed = main.annotationFindings
-         .filter((f) => f.tier === "malformed")
+         .filter((f) => f.outcome === "malformed")
          .map((f) => [f.code, f.subject]);
       expect(malformed).toContainEqual(["materialize-invalid", "orders"]);
       expect(

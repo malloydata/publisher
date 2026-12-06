@@ -622,3 +622,126 @@ describe("the storage-rewritten warning", () => {
       );
    });
 });
+
+describe("a hand-written #(extract) source not written as a query", () => {
+   it("copies a .sql() root as a query, by its text alone", async () => {
+      const text = `#(extract) into="credible.raw_orders"
+source: raw_orders is pg.sql("SELECT id, name FROM public.orders") extend {
+  measure: n is count()
+}
+`;
+      const s = await scan({ "m.malloy": text });
+      expect(s.findings).toEqual([]);
+      expect(s.declarations).toHaveLength(1);
+      expect(s.declarations[0]).toMatchObject({
+         queryName: "raw_orders",
+         targetKind: "source",
+         target: "raw_orders",
+      });
+      expect(s.declarations[0].generatedFrom).toBeUndefined();
+      expect(s.texts?.get("m.malloy")?.split("\n")[1]).toBe(
+         `source: raw_orders is pg.sql("SELECT id, name FROM public.orders") -> { select: * } extend {`,
+      );
+      expect(s.originals?.get("m.malloy")).toBe(text);
+   });
+
+   it("copies a source built on a query-rooted name as a query, when its compiled root is one", async () => {
+      const s = await scan(
+         {
+            "m.malloy": `source: q is pg.table('public.orders') -> { select: id, name }
+
+#(extract) into="credible.b"
+source: b is q extend {
+  dimension: upper_name is upper(name)
+}
+`,
+         },
+         { "m.malloy": { b: { query: true } } },
+      );
+      expect(s.findings).toEqual([]);
+      expect(s.declarations.map((d) => d.queryName)).toEqual(["b"]);
+      expect(s.texts?.get("m.malloy")?.split("\n")[3]).toBe(
+         "source: b is q -> { select: * } extend {",
+      );
+      expect(s.declarations[0].shapeUndecided).toBeUndefined();
+   });
+
+   it("still refuses a source built on a table-rooted name (extract-not-query)", async () => {
+      const s = await scan(
+         {
+            "m.malloy": `source: t is pg.table('public.orders')
+
+#(extract) into="credible.b"
+source: b is t extend { dimension: x is 1 }
+`,
+         },
+         {
+            "m.malloy": {
+               b: { connection: "pg", table: "public.orders" },
+            },
+         },
+      );
+      expect(s.declarations).toEqual([]);
+      expect(s.findings.map((f) => [f.code, f.line])).toEqual([
+         ["extract-not-query", 3],
+      ]);
+   });
+
+   it("refuses, once, a source whose query-rooted head holds what a copy cannot carry", async () => {
+      const s = await scan(
+         {
+            "m.malloy": `source: q is pg.table('public.orders') -> { select: id } extend {
+  measure: n is count()
+}
+
+#(extract) into="credible.b"
+source: b is q
+`,
+         },
+         {
+            "m.malloy": {
+               b: { query: true, uncarried: [{ kind: "measures", name: "n" }] },
+            },
+         },
+      );
+      expect(s.declarations).toEqual([]);
+      expect(s.findings).toEqual([
+         {
+            code: "extract-not-query",
+            modelPath: "m.malloy",
+            line: 5,
+            message:
+               "#(extract) on source b: it builds on q, whose measures (n) a copy of its rows cannot carry: write b as a query that selects the columns it needs, then extend it",
+         },
+      ]);
+   });
+
+   it("never fails the load on an origin that could not be reached: copied from its text, undecided", async () => {
+      const s = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `source: q is pg.table('public.orders') -> { select: id }
+
+#(extract) into="credible.b"
+source: b is q
+`,
+         }),
+         storage: {
+            managedOver: () => undefined,
+            sourceRoots: async () =>
+               new Map([
+                  ["m.malloy", { unreachable: "pg: connect ECONNREFUSED" }],
+               ]),
+         },
+      });
+      expect(s.findings).toEqual([]);
+      expect(s.declarations).toHaveLength(1);
+      expect(s.declarations[0].shapeUndecided).toEqual({
+         code: "extract-origin-unreachable",
+         message:
+            "pg: connect ECONNREFUSED: whether b, built on q, is a query could not be decided at load",
+      });
+      expect(s.texts?.get("m.malloy")?.split("\n")[3]).toBe(
+         "source: b is q -> { select: * }",
+      );
+   });
+});

@@ -70,7 +70,7 @@ describe("deriveDatabaseServeBindings", () => {
             tier: "database",
             sourceName: "orders",
             sourceIDs: [ID],
-            destinationName: "pg",
+            connectionName: "pg",
             virtualHandle: "addr1",
             // Canonical for Postgres, as Malloy's manifest pastes it.
             tablePath: '"analytics"."orders_all"',
@@ -189,7 +189,7 @@ describe("deriveDatabaseServeBindings", () => {
    it("puts a database table's path in the virtual map as bound", () => {
       const database = {
          ...derive()[0],
-         destinationName: "bq",
+         connectionName: "bq",
          tablePath: "proj.ds.orders_all",
       };
       expect(buildVirtualMap([database])).toEqual(
@@ -310,7 +310,7 @@ describe("deriveDatabaseServeBindings: v1 database #@ persist (the v1 cutover, G
             tier: "database",
             sourceName: "daily",
             sourceIDs: [V1],
-            destinationName: "duckdb",
+            connectionName: "duckdb",
             virtualHandle: "addr-v1",
             // Canonical for DuckDB, as Malloy's manifest pastes it.
             tablePath: '"daily"',
@@ -555,7 +555,7 @@ describe("applyObservedColumns: each table held to its column contract", () => {
       tier: "database",
       sourceName: "orders",
       sourceIDs: [ID],
-      destinationName: "pg",
+      connectionName: "pg",
       virtualHandle: "addr1",
       tablePath: "orders_t",
       schema: built,

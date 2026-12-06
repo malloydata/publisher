@@ -3064,12 +3064,12 @@ export function materializeRefusalFinding(
       route: MATERIALIZE_ROUTE,
       ...("malformed" in outcome
          ? {
-              tier: "malformed" as const,
+              outcome: "malformed" as const,
               code: outcome.malformed,
               message: `#(materialize) on source "${sourceName}" is invalid: ${refusal.reason}.`,
            }
          : {
-              tier: "unservable" as const,
+              outcome: "unservable" as const,
               code: MATERIALIZE_NOT_BUILT_CODE,
               message: `#(materialize) on source "${sourceName}" is not built, so the source is served live: ${refusal.reason}.`,
            }),
@@ -3093,7 +3093,7 @@ export function pairFullRefreshFinding(
 ): PackageAnnotationFinding {
    return {
       route: MATERIALIZE_ROUTE,
-      tier: "unservable",
+      outcome: "unservable",
       code: MATERIALIZE_PAIR_FULL_REFRESH_CODE,
       message:
          `#(materialize) on source "${plan.sourceName}" declares ` +
@@ -3148,7 +3148,7 @@ export function inlineColumnLiveFinding(
    if (named.length === 0) return undefined;
    return {
       route: MATERIALIZE_ROUTE,
-      tier: "unservable",
+      outcome: "unservable",
       code: MATERIALIZE_INLINE_COLUMN_LIVE_CODE,
       message:
          `#(materialize) on source "${plan.sourceName}" stores ${named.join(", ")} ` +
@@ -3187,7 +3187,7 @@ export function extensionKeepsMovedRowsFinding(
    }
    return {
       route: MATERIALIZE_ROUTE,
-      tier: "unservable",
+      outcome: "unservable",
       code: MATERIALIZE_EXTENSION_KEEPS_MOVED_ROWS_CODE,
       message:
          `#(materialize) on source "${plan.sourceName}" refreshes by range ` +
@@ -3219,7 +3219,7 @@ export function extensionFullRefreshFinding(
    const own = plan.persist.watermark;
    return {
       route: MATERIALIZE_ROUTE,
-      tier: "unservable",
+      outcome: "unservable",
       code: MATERIALIZE_EXTENSION_FULL_REFRESH_CODE,
       message:
          `#(materialize) on source "${plan.sourceName}" declares ` +

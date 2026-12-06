@@ -78,6 +78,7 @@
           "sourceName": "pv_base"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "view",
           "measuredOn": "table",
           "mode": "local",
@@ -154,6 +155,7 @@
           "sourceName": "pv_base"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",

@@ -446,7 +446,7 @@ describe("a storage build's instruments", () => {
             {
                columns: [{ name: "flag", type: "boolean" }],
             },
-         );
+         ).catch(() => undefined);
       } finally {
          await dispose();
       }

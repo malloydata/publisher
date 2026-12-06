@@ -36,6 +36,7 @@ import {
    connectionMismatch,
    connectionsByAddress,
    withoutWithheldKeys,
+   unfinalizedPostgresSQL,
 } from "./materialization";
 import {
    type UpstreamSchemaReadings,
@@ -144,6 +145,10 @@ import {
 import { formatDuration, logger } from "../logger";
 import { errorCodeOf } from "../error_code";
 import { withExtractPlan } from "./extracts/extract_plan";
+import {
+   EXTRACT_UPSTREAM_REFUSED,
+   withStoredUpstreams,
+} from "./extracts/extract_stored_upstreams";
 import { ExtractStatusCache } from "./extracts/extract_status_cache";
 import type { PlannedExtract } from "./materialization/domain/extract_generation";
 import {
@@ -192,6 +197,7 @@ import {
    BuildPlan,
    FreshnessManifest,
    ManifestEntry,
+   entryDestination,
 } from "./materialization/domain/types";
 import type { KeptTable } from "./materialization/domain/types";
 import type {
@@ -2081,6 +2087,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          extractBinderOf(malloyConfig)?.setManifestEntries(() =>
             pkg.mz.boundTables().boundExtractEntries(),
          );
+         // An extract whose stored upstream the build plan refused is
+         // refused alone: its readers answer 409 naming that upstream.
+         extractBinderOf(malloyConfig)?.setUpstreamRefusals((address) =>
+            pkg.storedUpstreamRefusal(address),
+         );
          // What the build plan and `/status` say of each extract.
          await pkg.refreshExtracts();
          void pkg.mz.recordStringCapabilitiesAtLoad();
@@ -2227,7 +2238,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          .filter(
             (e) =>
                (destination === undefined ||
-                  e.storageDestinationName === destination) &&
+                  entryDestination(e) === destination) &&
                e.physicalTableName,
          )
          .map((e) => e.physicalTableName!);
@@ -2308,7 +2319,76 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * BuildPlanRefreshingError (extracts/extract_plan_state.ts).
     */
    public getExtractPlan(): readonly PlannedExtract[] {
-      return this.extractPlan.current();
+      const planned = this.extractPlan.current();
+      const buildPlan = this.mz.getBuildPlan();
+      const memo = this.storedUpstreamsMemo;
+      if (memo?.planned === planned && memo.buildPlan === buildPlan) {
+         return memo.joined;
+      }
+      // Each extract's stored upstreams, from the build plan in force: an
+      // extract waits for them, and is refused when the plan refused one.
+      const joined = withStoredUpstreams(
+         planned,
+         buildPlan,
+         this.mz.getPlanNames(),
+      );
+      this.storedUpstreamsMemo = { planned, buildPlan, joined };
+      return joined;
+   }
+
+   private storedUpstreamsMemo:
+      | {
+           planned: readonly PlannedExtract[];
+           buildPlan: BuildPlan | null;
+           joined: readonly PlannedExtract[];
+        }
+      | undefined;
+
+   /**
+    * What an extract over stored tables builds from (docs/extracts.md, "An
+    * extract over a stored source"): its query routed over the stored
+    * tables `entries` name (the run's own, and those it carries or was
+    * handed), the SQL of the leg that answers and the tables it reads; or
+    * why none answers. Never the origin's raw rows.
+    */
+   public async storedReadOf(
+      planned: PlannedExtract,
+      entries: Record<string, ManifestEntry>,
+   ): ReturnType<Model["routeOverStoredTables"]> {
+      const model = this.getModel(planned.modelPath);
+      if (!model || !planned.queryExpression) {
+         return {
+            notAnswered: `its query cannot be routed: ${planned.modelPath} serves no model it is declared in`,
+         };
+      }
+      const routed = await model.routeOverStoredTables(
+         // malloy-text: the extract's own query, token for token as declared
+         `run: ${planned.queryExpression}`,
+         await this.mz.snapshotOver(entries),
+      );
+      // Its rows, as a persisted query's build SQL reads them: Postgres's
+      // final stage (one JSON column per row) taken off.
+      return "sql" in routed
+         ? { ...routed, sql: unfinalizedPostgresSQL(routed.sql) }
+         : routed;
+   }
+
+   /**
+    * Why the extract at `address` is refused for a stored upstream the
+    * build plan refused (`extract-upstream-refused`); undefined when it is
+    * not, or while the extract plan is still being made.
+    */
+   public storedUpstreamRefusal(
+      address: string,
+   ): PlannedExtract["refusal"] | undefined {
+      let plan: readonly PlannedExtract[];
+      try {
+         plan = this.getExtractPlan();
+      } catch {
+         return undefined;
+      }
+      const refusal = plan.find((p) => p.address === address)?.refusal;
+      return refusal?.code === EXTRACT_UPSTREAM_REFUSED ? refusal : undefined;
    }
 
    /** An extract origin's columns as it describes them now: a staged build's types. */

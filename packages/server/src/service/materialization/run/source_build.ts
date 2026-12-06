@@ -33,6 +33,7 @@ import {
    BuildInstruction,
    isLegacyFailedEntry,
    ManifestEntry,
+   entryDestination,
 } from "../domain/types";
 import { isPersistedResultSourceID } from "../domain/table_plans";
 import type { ExtensionParent } from "./incremental_apply";
@@ -185,7 +186,7 @@ async function movedUpstreams(args: {
       if (tables.has(address) || args.builtThisRun?.has(address)) continue;
       const entry = builtEntries[address];
       if (!entry || !(address in manifest.buildManifest.entries)) continue;
-      if (entry.storageDestinationName) continue;
+      if (entryDestination(entry)) continue;
       tables.set(address, {
          name: driftCheckedUpstreamName({
             sourceID,
@@ -983,7 +984,7 @@ function suppliedAtWrongTier(
 ): boolean {
    return (
       !isLegacyFailedEntry(entry) &&
-      !entry.storageDestinationName &&
+      !entryDestination(entry) &&
       address in manifest.buildManifest.entries &&
       !upstreamEntryIsCurrent(address, entry, planFacts)
    );

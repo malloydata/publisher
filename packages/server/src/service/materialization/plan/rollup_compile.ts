@@ -288,7 +288,7 @@ function rollupBuildCopies(
       for (const plan of of) {
          refused.push({
             plan,
-            tier: "unservable",
+            outcome: "unservable",
             code: ROLLUP_NOT_BUILT_CODE,
             message: `${rollupLabel(plan)} is not built, so its measures are served live: ${made.reason}.`,
             sourceName: plan.baseSourceName,
@@ -353,7 +353,7 @@ function strictRollupRefusals(
       if (why === undefined || reason === undefined) continue;
       out.push({
          plan,
-         tier: "unservable",
+         outcome: "unservable",
          code: ROLLUP_NOT_BUILT_CODE,
          message: `${rollupLabel(plan)} is not built, so its measures are served live: ${why}.`,
          sourceName: plan.baseSourceName,

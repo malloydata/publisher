@@ -397,9 +397,9 @@ source: orders is orders_raw extend {
             const findings = (c.annotationFindings ?? []).filter((f) =>
                f.code.startsWith("materialize-"),
             );
-            expect(findings.map((f) => [f.code, f.tier, f.subject])).toEqual([
-               ["materialize-pair-full-refresh", "unservable", "orders"],
-            ]);
+            expect(findings.map((f) => [f.code, f.outcome, f.subject])).toEqual(
+               [["materialize-pair-full-refresh", "unservable", "orders"]],
+            );
          },
          { timeout: 30000 },
       );
@@ -562,7 +562,7 @@ source: orders is orders_raw
                f.code === "materialize-unknown-key",
          );
          expect(
-            findings.map((f) => [f.subject, f.code, f.tier, f.model]),
+            findings.map((f) => [f.subject, f.code, f.outcome, f.model]),
          ).toEqual([
             ["misspelt", "materialize-unknown-key", "malformed", "m.malloy"],
          ]);
@@ -632,7 +632,7 @@ source: orders is orders_raw
          const findings = (c.annotationFindings ?? []).filter(
             (f) => f.subject === "orders",
          );
-         expect(findings.map((f) => [f.code, f.tier])).toEqual([
+         expect(findings.map((f) => [f.code, f.outcome])).toEqual([
             ["materialize-retired-key", "malformed"],
          ]);
          expect(findings[0].message).toContain(
@@ -656,7 +656,7 @@ source: orders is orders_raw
          expect(findings.map((f) => f.code)).not.toContain(
             "materialize-retired-key",
          );
-         expect(findings.map((f) => [f.code, f.tier])).toContainEqual([
+         expect(findings.map((f) => [f.code, f.outcome])).toContainEqual([
             "materialize-unknown-key",
             "malformed",
          ]);
@@ -867,7 +867,7 @@ source: orders is orders_raw -> { select: * }
          malformed: "materialize-unparseable",
       });
       expect(materializeRefusalFinding(unparseable!, "m.malloy")).toMatchObject(
-         { tier: "malformed", code: "materialize-unparseable" },
+         { outcome: "malformed", code: "materialize-unparseable" },
       );
    });
 

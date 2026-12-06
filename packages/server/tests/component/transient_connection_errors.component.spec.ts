@@ -368,7 +368,7 @@ describe.skipIf(!POSTGRES_URL)(
                await fs.promises.cp(location, stagingPath, { recursive: true });
             },
          });
-         env.setStorageBindingResolver(read);
+         env.setRunStoreBindingResolver(read);
          const source = path.join(storage.root, "sources", "1.0.0");
          writePackageFiles(
             source,

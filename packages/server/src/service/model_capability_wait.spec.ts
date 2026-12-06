@@ -40,7 +40,7 @@ const BINDING: Binding = {
    kind: "persist",
    tier: "database",
    sourceName: "orders",
-   destinationName: "duckdb",
+   connectionName: "duckdb",
    virtualHandle: "orders_h",
    tablePath: "orders_mz",
    schema: [
@@ -53,7 +53,7 @@ const REGIONS: Binding = {
    kind: "persist",
    tier: "database",
    sourceName: "regions",
-   destinationName: "duckdb",
+   connectionName: "duckdb",
    virtualHandle: "regions_h",
    tablePath: "regions_mz",
    schema: [

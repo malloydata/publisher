@@ -2,14 +2,14 @@
   "rollups": [],
   "refused": [],
   "gate": [
-    "m.malloy: #(rollup) on measure \"total\" of source \"orders\" has `colour=`, which it does not read; it reads grain=, storage=, name= and freshness.window= / freshness.fallback=. [rollup-unknown-key]"
+    "m.malloy: #(rollup) on measure \"total\" of source \"orders\" has `colour=`, which it does not read; it reads grain=, name= and freshness.window= / freshness.fallback=. [rollup-unknown-key]"
   ],
   "findings": [
     {
       "code": "rollup-unknown-key",
       "subject": "orders.total",
       "tier": "malformed",
-      "message": "#(rollup) on measure \"total\" of source \"orders\" has `colour=`, which it does not read; it reads grain=, storage=, name= and freshness.window= / freshness.fallback="
+      "message": "#(rollup) on measure \"total\" of source \"orders\" has `colour=`, which it does not read; it reads grain=, name= and freshness.window= / freshness.fallback="
     }
   ]
 }

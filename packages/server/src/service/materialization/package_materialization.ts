@@ -60,7 +60,11 @@ import {
    planCollisions,
 } from "./plan/load_gate_text";
 import { incrementalPolicyAdvisories } from "./plan/incremental_policy";
-import type { PersistNameProblem } from "./domain/package_plan";
+import type {
+   PersistedViewName,
+   PersistNameProblem,
+   RefusedRollup,
+} from "./domain/package_plan";
 import { type Snapshot } from "./domain/binding";
 import { type ServeVerdict } from "./serve/serve_verdict";
 import * as warnings from "./package_warnings";
@@ -84,6 +88,7 @@ import { SourceMap } from "./text/source_map";
 import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
 import type { KeptTable } from "./domain/types";
 import { type UnprovenGeneration } from "./run/incremental_upstream";
+import { splitManifestEntries } from "./run/manifest_loader";
 import { isRollupOrigin } from "./domain/table_plans";
 import type {
    BuildManifest,
@@ -244,6 +249,21 @@ export class PackageMaterialization {
 
    getBuildPlan(): BuildPlan | null {
       return this.plan.buildPlan;
+   }
+
+   /**
+    * The author names the plan records beside {@link getBuildPlan}, by the
+    * sourceID of a plan entry or refusal record: each persisted view's
+    * source and view, and each refused rollup's base.
+    */
+   getPlanNames(): {
+      persistedViews: Readonly<Record<string, PersistedViewName>>;
+      refusedRollups: Readonly<Record<string, RefusedRollup>>;
+   } {
+      return {
+         persistedViews: this.plan.persistedViews,
+         refusedRollups: this.plan.refusedRollups,
+      };
    }
 
    /** Whether the build plan could not be derived, so `getBuildPlan` says nothing. */
@@ -479,6 +499,18 @@ export class PackageMaterialization {
    }
 
    /**
+    * The snapshot a bind of a run's database `entries` would make, without
+    * binding them ({@link BindingLifecycle.snapshotOver}): what a build
+    * over this run's stored tables routes its query through.
+    */
+   snapshotOver(entries: Record<string, ManifestEntry>): Promise<Snapshot> {
+      return this.binding.snapshotOver(
+         splitManifestEntries(entries, "a run's entries", { quiet: true })
+            .tableNameManifest,
+      );
+   }
+
+   /**
     * The `sourceEntityId`s pre-aggregation synthesized, read off the plan's
     * `origin` (never the rollup naming convention, which an author's source
     * could share). Memoized on plan identity; the plan is replaced wholesale.
@@ -668,8 +700,8 @@ export class PackageMaterialization {
 
    /**
     * Give the package the environment's deployment facts its publish warnings
-    * read, read live on every package read, so a destination configured
-    * after the load clears its warning with no reload.
+    * read, read live on every package read, so a connection edited after the
+    * load changes its warning with no reload.
     */
    setDeploymentFacts(facts: DeploymentFacts): void {
       this.deploymentFacts = facts;
@@ -1104,10 +1136,7 @@ export class PackageMaterialization {
    }
 
    servedCopyWarnings(): ApiPackageWarning[] {
-      const materialized = this.plan.materializePlans;
-      return warnings.servedCopyWarnings(this.owner.models(), (sourceID) =>
-         Object.hasOwn(materialized, sourceID),
-      );
+      return warnings.servedCopyWarnings(this.owner.models());
    }
 
    /** See {@link BindingLifecycle.databaseTableUnreadWarnings}. */

@@ -50,7 +50,7 @@ const BINDING: Binding = {
    kind: "persist",
    tier: "database",
    sourceName: "X",
-   destinationName: "duckdb",
+   connectionName: "duckdb",
    virtualHandle: "h",
    tablePath: "mz_real",
    schema: [{ name: "total", type: "BIGINT" }],
@@ -141,7 +141,7 @@ describe("served copy routing (end-to-end)", () => {
       const model = await buildModel();
       // A binding on a connection the model does not have — the serve-shape
       // compile throws, and the query must still succeed, served live.
-      model.setServeBindings([{ ...BINDING, destinationName: "missing_dest" }]);
+      model.setServeBindings([{ ...BINDING, connectionName: "missing_dest" }]);
       expect(await runTotal(model)).toBe(0);
    });
 
@@ -159,7 +159,7 @@ describe("served copy routing (end-to-end)", () => {
             kind: "persist",
             tier: "database",
             sourceName: "OtherModelSource", // not defined in this model
-            destinationName: "duckdb",
+            connectionName: "duckdb",
             virtualHandle: "h2",
             tablePath: "mz_real",
             schema: [{ name: "total", type: "BIGINT" }],

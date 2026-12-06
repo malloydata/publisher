@@ -53,7 +53,7 @@ The history is where cost lives. Each run records its trigger, timing, and per s
 
 Look across several runs, not one: the pattern over the recent history (how often it rebuilds, how long each source takes, what reuses) is the signal.
 
-- **How queries were routed.** `publisher_query_route_total{leg, outcome, reason}` on the metrics endpoint counts each serving leg the router considered: `used` when it answered, `skipped` with the reason, and `fallback` when its stored run failed and live answered, and each query response's `servedFrom` (`database` when a stored table answered) says it per query.
+- **How queries were routed.** `publisher_query_route_total{leg, outcome, reason}` on the metrics endpoint counts each serving leg the router considered: `used` when it answered, `skipped` with the reason, and `fallback` when its stored run failed and live answered, plus `leg="extract"` for a query that read an extract, and each query response's `servedFrom` (`database` when a stored table answered) says it per query.
 
 ## Step 3: Analyze and recommend
 
@@ -85,7 +85,7 @@ Frame each recommendation with the evidence from Step 2 (the run IDs, timings, b
   malloy-pub delete materialization <old-id> --environment <env> --package <pkg>
   ```
 
-  > Deleting a run is **record-only**: it never drops a table. It re-derives the package's serve bindings from the latest remaining ready run (or clears them to serve live), so a delete does not break queries. To drop the old table, read its `physicalTableName` from the old run's manifest, check that no remaining ready run, of any version, names a table with that name in any place (the runs list answers for the latest version only, so list each version's runs with `versionId`; with the stable names an auto-run assigns, a table the new run carried forward is still served, and two destination names can reach one DuckLake), then drop it: a database table through `DELETE …/packages/{pkg}/connections/{connectionName}/materializedTables/{physicalTableName}`, which makes that check itself and refuses a table it cannot prove is the package's and unused (pass `?materializationId=<run>` for a table built before 0.16.0), a `storage=` table through the admin API.
+  > Deleting a run is **record-only**: it never drops a table. It re-derives the package's serve bindings from the latest remaining ready run (or clears them to serve live), so a delete does not break queries. To drop the old table, read its `physicalTableName` from the old run's manifest, check that no remaining ready run, of any version, names a table with that name in any place (the runs list answers for the latest version only, so list each version's runs with `versionId`; with the stable names an auto-run assigns, a table the new run carried forward is still served), then drop it through `DELETE …/packages/{pkg}/connections/{connectionName}/materializedTables/{physicalTableName}`, which makes that check itself and refuses a table it cannot prove is the package's and unused (pass `?materializationId=<run>` for a table built before 0.16.0). An extract's generation is dropped through `DELETE …/packages/{pkg}/storageDestinations/{destinationName}/materializedTables/{tableName}` instead.
 
 - **Change the schedule / cadence:**
 

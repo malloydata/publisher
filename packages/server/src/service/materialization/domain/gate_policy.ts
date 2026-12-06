@@ -51,7 +51,7 @@
  * fails on any change, naming the review.
  */
 
-import { type Leg, type TableKind, TIERS } from "./vocabulary";
+import { type Leg, type TableKind, STORED_TIERS } from "./vocabulary";
 import { isBinary64Type, STORAGE_DIALECT } from "./dialect";
 
 /** What a stored table holds, every kind the policy has a row for. */
@@ -65,7 +65,7 @@ export const GATE_KINDS = [
 type GateKind = (typeof GATE_KINDS)[number];
 
 /** Where a stored table lives. */
-export const GATE_TIERS = TIERS;
+export const GATE_TIERS = STORED_TIERS;
 type GateTier = (typeof GATE_TIERS)[number];
 
 /** A stored table over a gated source, as the policy reads it. */

@@ -45,6 +45,7 @@
 
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
+import { runTargetName } from "./run_target";
 import type {
    ModelDef,
    ModelMaterializer,
@@ -78,7 +79,7 @@ import {
    type PersistedQueryPlan,
    type PersistedViewPlan,
 } from "../domain/table_plans";
-import type { Tier } from "../domain/vocabulary";
+import type { StoredTier } from "../domain/vocabulary";
 import { SourceMap } from "../text/source_map";
 import { compileDeclaringFileVariant } from "./declaring_file_variant";
 import {
@@ -141,7 +142,7 @@ export interface ViewAnswer {
    databaseTableRead?: {
       tier: "database";
       tablePath?: string;
-      destinationName?: string;
+      connectionName?: string;
       /** Its content address, which its column contract is kept under. */
       virtualHandle?: string;
       /** Stored as of its build: see `Binding.asOfBuild`. */
@@ -160,7 +161,7 @@ export interface ViewAnswer {
 export interface ViewTable {
    /** The table's `sourceEntityId`, when the plan knows it. */
    tableId?: string;
-   tier: Tier;
+   tier: StoredTier;
    /** Bound to the package at all. */
    built: boolean;
    /** Bound, but past its freshness window. */
@@ -316,10 +317,11 @@ export class PersistedViewServe {
          prepared.structRef,
          prepared.modelDef ?? this.host.modelDef(),
       );
-      const localName =
-         typeof prepared.structRef === "string"
-            ? prepared.structRef
-            : undefined;
+      const localName = runTargetName(
+         prepared.structRef,
+         prepared.modelDef ?? this.host.modelDef(),
+         plan.sourceName,
+      );
       const offTarget = callTargetDecline(
          call,
          plan,
@@ -423,7 +425,7 @@ export class PersistedViewServe {
             binding: held,
             quotedPath: held.tablePath,
             virtualMap: new Map([
-               [held.destinationName, new Map([[tableId, held.tablePath]])],
+               [held.connectionName, new Map([[tableId, held.tablePath]])],
             ]),
             ...leftOut,
             ...asOfBuild,
@@ -458,7 +460,7 @@ export class PersistedViewServe {
          plan.buildSourceID,
          localName,
          table.binding
-            ? `${table.binding.destinationName}/${table.binding.virtualHandle}`
+            ? `${table.binding.connectionName}/${table.binding.virtualHandle}`
             : "database",
       ].join("\u0000");
       return this.compiled.get(
@@ -761,7 +763,7 @@ export async function readStoredVariant(args: {
               databaseTableRead: {
                  tier: "database" as const,
                  tablePath: binding.tablePath,
-                 destinationName: binding.destinationName,
+                 connectionName: binding.connectionName,
                  virtualHandle: binding.virtualHandle,
                  ...stamp,
               },
@@ -1018,7 +1020,6 @@ export function storedColumnCasts(
    const plan = storedColumnReadPlan(schema, declared, {
       queryTimezone: shape.queryTimezone,
       dialect: shape.dialect,
-      database: true,
       nativeTypeOf,
    });
    const [unservable] = plan.leftOut;

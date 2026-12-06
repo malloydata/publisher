@@ -1150,41 +1150,21 @@ source: joined_many is credible.table('customers') extend {
       // Each refused alone, never a load-failing finding.
       expect(scan.findings).toEqual([]);
       expect(
-         (scan.readerStored ?? []).map((f) => [
-            "extract-reader-stored",
-            f.modelPath,
-            f.message,
-         ]),
+         (scan.readerStored ?? []).map((f) => [f.modelPath, f.message]),
       ).toEqual([
-         ["extract-reader-stored", "b.malloy", message("over", "st_reader")],
-         ["extract-reader-stored", "b.malloy", message("by_table", "by_table")],
-         ["extract-reader-stored", "b.malloy", message("by_conn", "by_conn")],
-         ["extract-reader-stored", "b.malloy", message("by_full", "by_full")],
-         ["extract-reader-stored", "b.malloy", message("joins", "st_reader")],
-         ["extract-reader-stored", "b.malloy", message("rolled", "st_reader")],
-         [
-            "extract-reader-stored",
-            "b.malloy",
-            message("preaggregated", "st_reader"),
-         ],
-         ["extract-reader-stored", "b.malloy", message("viewed", "st_reader")],
+         ["b.malloy", message("over", "st_reader")],
+         ["b.malloy", message("by_table", "by_table")],
+         ["b.malloy", message("by_conn", "by_conn")],
+         ["b.malloy", message("by_full", "by_full")],
+         ["b.malloy", message("joins", "st_reader")],
+         ["b.malloy", message("rolled", "st_reader")],
+         ["b.malloy", message("preaggregated", "st_reader")],
+         ["b.malloy", message("viewed", "st_reader")],
          // A dimension or a join alias named like a target or a reader is no
          // read of it; a join's source is, second in its list included.
-         [
-            "extract-reader-stored",
-            "b.malloy",
-            message("parens_join", "st_reader"),
-         ],
-         [
-            "extract-reader-stored",
-            "b.malloy",
-            message("composed", "st_reader"),
-         ],
-         [
-            "extract-reader-stored",
-            "b.malloy",
-            message("joined_many", "st_reader"),
-         ],
+         ["b.malloy", message("parens_join", "st_reader")],
+         ["b.malloy", message("composed", "st_reader")],
+         ["b.malloy", message("joined_many", "st_reader")],
       ]);
    });
 
@@ -1666,5 +1646,51 @@ describe("a diagnostic's generated query names", () => {
             "undefined '__publisher_extract__credible__odd'",
          ),
       ).toBe(`undefined 'b"$&s.v$1"x'`);
+   });
+});
+
+describe("#(extract) beside a stored-table annotation", () => {
+   it("fails the load for #(extract) with #(materialize) or #@ persist on one definition (extract-and-stored)", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `##! experimental.persistence
+#(extract) into="credible.a"
+#(materialize)
+source: a is pg.table('public.orders') -> { select: id }
+
+#(extract) into="credible.q"
+#@ persist
+query: q is pg.table('public.orders') -> { select: id }
+
+source: s is pg.table('public.orders') extend {
+  #(extract) into="credible.v"
+  #@ persist
+  view: v is { group_by: id }
+}
+
+#(extract) into="credible.ok"
+#@ -persist
+query: ok is pg.table('public.orders') -> { select: id }
+`,
+         }),
+      });
+      expect(scan.findings.map((f) => [f.code, f.line, f.message])).toEqual([
+         [
+            "extract-and-stored",
+            3,
+            "a declares both #(extract) and #(materialize): an extract is a copy that replaces its origin, and #(materialize) stores a table in the source's own database, so keep one",
+         ],
+         [
+            "extract-and-stored",
+            7,
+            "q declares both #(extract) and #@ persist: an extract is a copy that replaces its origin, and #@ persist stores a table in the source's own database, so keep one",
+         ],
+         [
+            "extract-and-stored",
+            12,
+            "s.v declares both #(extract) and #@ persist: an extract is a copy that replaces its origin, and #@ persist stores a table in the source's own database, so keep one",
+         ],
+      ]);
+      expect(scan.declarations.map((d) => d.queryName)).toEqual(["ok"]);
    });
 });

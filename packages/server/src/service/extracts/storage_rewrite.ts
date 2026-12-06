@@ -566,6 +566,125 @@ export function storageSources(
       );
 }
 
+/**
+ * The sources in `file` that carry an `#(extract)` note but are not written
+ * as a query, and start from a name or their own `.sql()` read: whether each
+ * is query-shaped is the compiler's answer (`queryRootedExtracts`).
+ */
+export function extractSources(
+   file: StorageFile,
+): StorageSourceFile["sources"] {
+   return file.definitions
+      .filter(
+         (def) =>
+            def.kind === "source" &&
+            !def.writtenAsQuery &&
+            (def.headEnd !== undefined || def.sqlEnd !== undefined) &&
+            !storageDeclaration(def) &&
+            [...def.blockNotes, ...def.notes].some((n) =>
+               onRoute(n, "extract"),
+            ),
+      )
+      .map((def) =>
+         def.head !== undefined
+            ? { name: def.name, head: def.head }
+            : { name: def.name },
+      );
+}
+
+/** A hand-written extract source whose shape its origin's state left undecided. */
+export interface UndecidedExtract {
+   modelPath: string;
+   name: string;
+   code: "extract-origin-unreachable" | "extract-origin-incompatible";
+   message: string;
+}
+
+/**
+ * A hand-written `#(extract)` source not written as a query, copied as a
+ * query over the name it starts from or its own `.sql()` read when its
+ * compiled root is a query or a `.sql()` read, as a rewritten `storage=`
+ * declaration is: `-> { select: * }` is added after that name or read, so
+ * no line moves. A `.sql()` read with no name before it is a query by its
+ * text. A source built on a name whose root could not be compiled for its
+ * origin's state is copied from its text and undecided: refused until its
+ * origin answers, or held on a generation bound at its address. One built
+ * on a table is left for the scan to refuse (`extract-not-query`).
+ */
+export function queryRootedExtracts(
+   files: readonly StorageFile[],
+   roots: SourceRoots,
+): Pick<StorageRewriteResult, "edits" | "findings"> & {
+   undecided: UndecidedExtract[];
+} {
+   const out = {
+      edits: new Map<string, { start: number; end: number; text: string }[]>(),
+      findings: [] as StorageFinding[],
+      undecided: [] as UndecidedExtract[],
+   };
+   for (const file of files) {
+      const candidates = new Set(extractSources(file).map((s) => s.name));
+      for (const def of file.definitions) {
+         if (!candidates.has(def.name) || def.kind !== "source") continue;
+         const fail = (code: string, message: string) =>
+            out.findings.push({
+               code,
+               modelPath: file.modelPath,
+               line: def.line,
+               message,
+            });
+         const insert = (at: number) => {
+            let list = out.edits.get(file.modelPath);
+            if (!list) out.edits.set(file.modelPath, (list = []));
+            list.push({ start: at, end: at, text: " -> { select: * }" });
+         };
+         if (def.headEnd === undefined) {
+            insert(def.sqlEnd!);
+            continue;
+         }
+         const compiled = roots.get(file.modelPath);
+         if (compiled && "unreachable" in compiled) {
+            insert(def.headEnd);
+            out.undecided.push({
+               modelPath: file.modelPath,
+               name: def.name,
+               code: "extract-origin-unreachable",
+               message: `${compiled.unreachable}: whether ${def.name}, built on ${def.head}, is a query could not be decided at load`,
+            });
+            continue;
+         }
+         if (compiled && "incompatible" in compiled) {
+            insert(def.headEnd);
+            out.undecided.push({
+               modelPath: file.modelPath,
+               name: def.name,
+               code: "extract-origin-incompatible",
+               message: `${compiled.incompatible}${compiled.error ? `; ${file.modelPath} does not compile as written (${compiled.error})` : ""}: whether ${def.name}, built on ${def.head}, is a query could not be decided at load`,
+            });
+            continue;
+         }
+         if (!compiled || "error" in compiled) {
+            fail(
+               "extract-invalid",
+               `#(extract) on source ${def.name}: ${file.modelPath} does not compile as written${compiled ? ` (${compiled.error})` : ""}, so whether ${def.name} is a query cannot be decided: fix the file`,
+            );
+            continue;
+         }
+         const root = compiled.get(def.name);
+         if (!root || !("query" in root)) continue;
+         if (root.uncarried?.length) {
+            fail(
+               "extract-not-query",
+               `#(extract) on source ${def.name}: it builds on ${def.head}, whose ${uncarriedText(root.uncarried)} a copy of its rows cannot carry: write ${def.name} as a query that selects the columns it needs, then extend it`,
+            );
+            continue;
+         }
+         insert(def.headEnd);
+      }
+   }
+   return out;
+}
+
 /** The read an `extract-not-query` message's example starts from. */
 function exampleRead(root: SourceRoot | undefined): string {
    if (root && "table" in root)

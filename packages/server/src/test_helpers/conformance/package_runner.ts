@@ -1014,7 +1014,6 @@ async function buildAll(
                  },
                  label: entry.name,
                  dialect: entry.dialect ?? undefined,
-                 inDestination: false,
               });
       const quoted = `"${table.replace(/"/g, '""')}"`;
       try {

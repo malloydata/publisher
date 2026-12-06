@@ -583,7 +583,7 @@ export async function withReclaimReport<T>(
 /** Record a best-effort table drop, and count it in the reclaim pass it is in. */
 export function recordDropTables(
    outcome: "success" | "failure",
-   tier: BuildTier | "storage",
+   tier: BuildTier,
    occasion: DropOccasion,
 ): void {
    const tally = currentReclaim.getStore();

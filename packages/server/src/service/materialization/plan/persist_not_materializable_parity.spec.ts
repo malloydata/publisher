@@ -4,7 +4,7 @@
 /**
  * `persist-not-materializable`, pinned at its boundary. An OWN `#@ persist`
  * on a table-shaped source is an invalid annotation: the finding's code, its
- * `malformed` tier, its exact message, the load failure it causes and the run's refusal of the package are
+ * `malformed` outcome, its exact message, the load failure it causes and the run's refusal of the package are
  * all fixed here, together with the query-shaped neighbours that persist and
  * the parameterized ones that are refused rather than failed.
  *
@@ -74,7 +74,7 @@ function expectedMessage(name: string): string {
 interface Planned {
    findings: {
       code: string;
-      tier: string;
+      outcome: string;
       subject?: string;
       message: string;
    }[];
@@ -141,7 +141,7 @@ async function plan(text: string): Promise<Planned> {
       return {
          findings: packagePlan.annotationFindings.map((f) => ({
             code: f.code,
-            tier: f.tier,
+            outcome: f.outcome,
             ...(f.subject !== undefined ? { subject: f.subject } : {}),
             message: f.message,
          })),
@@ -209,7 +209,7 @@ describe("persist-not-materializable: the malformed cases", () => {
             expect(findings).toEqual(
                subjects.map((subject) => ({
                   code: "persist-not-materializable",
-                  tier: "malformed",
+                  outcome: "malformed",
                   subject,
                   message: expectedMessage(subject),
                })),

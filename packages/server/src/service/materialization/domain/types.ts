@@ -24,6 +24,8 @@ export type BuildPlan = components["schemas"]["BuildPlan"];
 export type BuildManifestResult = components["schemas"]["BuildManifest"];
 export type ManifestEntry = components["schemas"]["ManifestEntry"];
 
+export { entryDestination } from "./physical_table";
+
 /**
  * What an incremental refresh's late-row check found below one delta's lower
  * bound (run/incremental_apply.ts, `countLateRows`): rows the source holds,

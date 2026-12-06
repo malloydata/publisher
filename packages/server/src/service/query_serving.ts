@@ -45,7 +45,7 @@ import {
    buildQueryPath,
    type MaterializedTableCatalog,
    queryShapeOf,
-   type StorageTable,
+   type ServedCopyTable,
 } from "./materialization/serve/query_path";
 import type { BuildManifest } from "./materialization/domain/types";
 import {
@@ -426,7 +426,7 @@ export async function queryPathFor(
             warnings: [],
          };
       }
-      const toTable = (b: Binding): StorageTable => ({
+      const toTable = (b: Binding): ServedCopyTable => ({
          sourceName: b.sourceName,
          sourceIDs: b.sourceIDs,
          origin: originOfTable(b.kind, b.sourceIDs?.[0] ?? ""),

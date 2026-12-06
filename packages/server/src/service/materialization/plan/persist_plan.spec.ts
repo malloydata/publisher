@@ -127,15 +127,19 @@ describe("selectPersistSources", () => {
       expect(
          findings.map((f) => ({
             code: f.code,
-            tier: f.tier,
+            outcome: f.outcome,
             subject: f.subject,
          })),
       ).toEqual([
          // The unparseable line names no subject: the source is not planned.
-         { code: "persist-unparseable", tier: "malformed", subject: undefined },
+         {
+            code: "persist-unparseable",
+            outcome: "malformed",
+            subject: undefined,
+         },
          {
             code: "persist-not-materializable",
-            tier: "malformed",
+            outcome: "malformed",
             subject: "tb",
          },
       ]);

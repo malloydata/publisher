@@ -24,7 +24,7 @@ import {
    gateReadsOfSource,
    queryFilterReadsOfQuery,
 } from "../materialization/reads/gate_reads";
-import type { describeExtractColumns } from "./describe_extract";
+import { describeExtractColumns } from "./describe_extract";
 import {
    ExtractBinder,
    ExtractBoundConnection,
@@ -112,8 +112,6 @@ function binderFor(
       originDown?: boolean;
       /** The origin connection, in place of the shared one. */
       pg?: Connection;
-      /** What opening the origin connection throws. */
-      originError?: Error;
    } = {},
 ): ExtractBinder {
    const dir = typeof files === "string" ? files : packageDir(files);
@@ -122,7 +120,6 @@ function binderFor(
       env(options.connections, options.describe, options.entriesAtLoad),
       async (n) => {
          if (n === "credible") return managed;
-         if (n === "pg" && options.originError) throw options.originError;
          if (n === "pg" && options.originDown) {
             throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
          }
@@ -132,6 +129,28 @@ function binderFor(
       },
    );
 }
+
+/** An origin that opens, then refuses every read for its login. */
+const refusesLogin = (() => {
+   const refused = () =>
+      Object.assign(new Error('password authentication failed for user "x"'), {
+         code: "28P01",
+      });
+   return {
+      name: "pg",
+      dialectName: "duckdb",
+      getDigest: () => "pg",
+      fetchSchemaForTables: async () => {
+         throw refused();
+      },
+      fetchSchemaForSQLStruct: async () => {
+         throw refused();
+      },
+      runSQL: async () => {
+         throw refused();
+      },
+   } as unknown as Connection;
+})();
 
 const table = (modelPath: string, name: string) =>
    generatedTableName(modelPath, { name });
@@ -435,7 +454,7 @@ describe("a rewritten storage= declaration, bound", () => {
          { describe: unreachable },
       );
       const aloneScan = await alone.scan();
-      const verdicts = (
+      const verdicts = await (
          (await alone.lookup("credible", aloneScan)) as ExtractBoundConnection
       ).loadVerdicts([]);
       expect(
@@ -457,7 +476,7 @@ describe("a rewritten storage= declaration, bound", () => {
       const entries: ExtractManifestEntry[] = [
          {
             physicalTableName: `${address}__g1`,
-            storageDestinationName: "lake",
+            destination: "lake",
             dataAsOf: new Date().toISOString(),
             extract: { target, address, generation: 1, snapshot: 1 },
          },
@@ -713,9 +732,11 @@ source: report is activity extend { }
       expect(finding?.message).toContain("ECONNREFUSED");
       expect(finding?.message).not.toContain("does not compile");
       expect(
-         ((await binder.lookup("credible", scan)) as ExtractBoundConnection)
-            .loadVerdicts([])
-            .map((v) => v.generationBound),
+         (
+            await (
+               (await binder.lookup("credible", scan)) as ExtractBoundConnection
+            ).loadVerdicts([])
+         ).map((v) => v.generationBound),
       ).toEqual([false]);
    });
 
@@ -771,7 +792,7 @@ source: report is activity extend { }
       );
    });
 
-   it("tells an unreachable origin by the transient verdict, never by a word in a message: a missing table named timeout_events and a refused login fail the load", async () => {
+   it("tells an unreachable origin by the transient verdict, never by a word in a message: a missing table named timeout_events and a login its reads refuse fail the load", async () => {
       expect(
          await loadError(
             binderFor({
@@ -794,10 +815,9 @@ source: report is activity extend { }
 `,
                },
                {
-                  originError: Object.assign(
-                     new Error('password authentication failed for user "x"'),
-                     { code: "28P01" },
-                  ),
+                  // Opened, then refused at its first read: the origin
+                  // answered, so it is not unreachable.
+                  pg: refusesLogin,
                },
             ).scan(),
          ),
@@ -817,6 +837,72 @@ source: report is activity extend { dimension: oops is no_such_field }
       expect(message).toContain("m.malloy:4: [extract-origin-incompatible]");
       expect(message).toContain("src_typo");
       expect(message).toContain("no_such_field");
+   });
+
+   it("holds its bound generation on a restart while its origin answers no read or cannot be looked up, standalone and hosted", async () => {
+      const dir = packageDir({ "m.malloy": ORDERS });
+      const healthy = binderFor(dir);
+      const address = [
+         ...(
+            (await healthy.lookup(
+               "credible",
+               await healthy.scan(),
+            )) as ExtractBoundConnection
+         ).addresses,
+      ][0];
+      const target = `credible.${table("m.malloy", "orders")}`;
+      const entries: ExtractManifestEntry[] = [
+         {
+            physicalTableName: `${address}__g1`,
+            destination: "lake",
+            dataAsOf: new Date().toISOString(),
+            extract: { target, address, generation: 1, snapshot: 1 },
+         },
+      ];
+      /** Configured, and every read of it refused, as a server that is down refuses it. */
+      const down = (): never => {
+         throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
+      };
+      const answersNoRead = {
+         name: "pg",
+         dialectName: "duckdb",
+         getDigest: () => "pg",
+         fetchSchemaForTables: async () => down(),
+         fetchSchemaForSQLStruct: async () => down(),
+         runSQL: async () => down(),
+      } as unknown as Connection;
+      const verdictOf = async (
+         mode: "standalone" | "hosted",
+         origin: { pg: Connection } | { originDown: true },
+      ) => {
+         const binder = binderFor(dir, {
+            describe: describeExtractColumns,
+            ...origin,
+            ...(mode === "standalone" ? { entriesAtLoad: entries } : {}),
+         });
+         if (mode === "hosted") binder.setManifestEntries(() => entries);
+         const scan = await binder.scan();
+         const bound = (await binder.lookup(
+            "credible",
+            scan,
+         )) as ExtractBoundConnection;
+         return (await bound.loadVerdicts(entries)).map((v) => [
+            v.finding?.code,
+            v.generationBound,
+         ]);
+      };
+      for (const mode of ["standalone", "hosted"] as const) {
+         expect([mode, await verdictOf(mode, { pg: answersNoRead })]).toEqual([
+            mode,
+            [["extract-origin-unreachable", true]],
+         ]);
+         // Its address comes from the connection's configuration, so a
+         // lookup that fails (an outage) leaves it the same address.
+         expect([mode, await verdictOf(mode, { originDown: true })]).toEqual([
+            mode,
+            [["extract-origin-unreachable", true]],
+         ]);
+      }
    });
 
    it("keeps serving a bound generation of a source over a head, on a restart after its origin lost the table it reads", async () => {
@@ -851,7 +937,7 @@ source: report is activity extend { }
          entriesAtLoad: [
             {
                physicalTableName: `${address}__g1`,
-               storageDestinationName: "lake",
+               destination: "lake",
                dataAsOf: new Date().toISOString(),
                extract: { target, address, generation: 1, snapshot: 1 },
             },
@@ -1005,12 +1091,12 @@ source: report is activity extend { }
       const entries: ExtractManifestEntry[] = [
          {
             physicalTableName: `${address}__g1`,
-            storageDestinationName: "lake",
+            destination: "lake",
             dataAsOf: new Date().toISOString(),
             extract: { target, address, generation: 1, snapshot },
          },
       ];
-      const stateOf = async (written: string) => {
+      const stateOf = async (written: string, message = false) => {
          fs.writeFileSync(path.join(dir, "m.malloy"), written);
          const restarted = binderFor(dir, {
             pg: fresh(),
@@ -1028,32 +1114,48 @@ source: report is activity extend { }
             .admit(`SELECT * FROM lake.extracts.${address}`, destination)
             .then(
                () => "served",
-               (e: unknown) =>
-                  /EXTRACT_[A-Z_]+/.exec(
-                     String((e as Error).message ?? e),
-                  )?.[0] ?? String(e),
+               (e: unknown) => {
+                  const said = String((e as Error).message ?? e);
+                  if (message) return said;
+                  return /EXTRACT_[A-Z_]+/.exec(said)?.[0] ?? said;
+               },
             );
       };
       expect(await stateOf(text())).toBe("served");
-      // A notebook that imports the model, with a gate over the target: its
-      // cells are part of the digest, and a hold is never kept beside one.
+      // A notebook that imports any model, the target's or another, with a
+      // gate or none: its cells are not read, so no generated extract in
+      // the package keeps a hold beside it. The guard is the notebook
+      // itself, not the decision digest, which it leaves as it was.
       fs.writeFileSync(
-         path.join(dir, "n.malloynb"),
-         `>>>malloy
-import "m.malloy"
-#(access_filter) tenant != 'blocked'
-source: nb is report extend { }
-`,
+         path.join(dir, "other.malloy"),
+         "source: o is pg.table('x')\n",
       );
-      const withNotebook = binderFor(dir, {
-         pg: fresh(),
-         entriesAtLoad: entries,
-      });
-      expect(
-         (await withNotebook.scan()).declarations[0].decisionDigest,
-      ).not.toBe(decided.declarations[0].decisionDigest);
-      expect(await stateOf(text())).toBe("EXTRACT_REFUSED");
+      for (const [label, cells] of [
+         [
+            "a gate over the target",
+            `import "m.malloy"\n#(access_filter) tenant != 'blocked'\nsource: nb is report extend { }\n`,
+         ],
+         ["another model, and no gate", `import "other.malloy"\n`],
+      ] as const) {
+         fs.writeFileSync(path.join(dir, "n.malloynb"), `>>>malloy\n${cells}`);
+         const withNotebook = binderFor(dir, {
+            pg: fresh(),
+            entriesAtLoad: entries,
+         });
+         expect([
+            label,
+            (await withNotebook.scan()).declarations[0].decisionDigest,
+         ]).toEqual([label, decided.declarations[0].decisionDigest]);
+         expect([label, await stateOf(text(), true)]).toEqual([
+            label,
+            expect.stringContaining(
+               "is not held: a notebook in the package imports a model, whose cells are not read, so no generated extract in the package keeps its bound generation",
+            ),
+         ]);
+      }
       fs.rmSync(path.join(dir, "n.malloynb"));
+      fs.rmSync(path.join(dir, "other.malloy"));
+      expect(await stateOf(text())).toBe("served");
       for (const [label, written] of [
          [
             "a #(classification) added upstream",
@@ -1130,7 +1232,7 @@ query: report is patients -> { select: id, full_name }
       const entries: ExtractManifestEntry[] = [
          {
             physicalTableName: `${address}__g1`,
-            storageDestinationName: "lake",
+            destination: "lake",
             dataAsOf: new Date().toISOString(),
             extract: { target, address, generation: 1, snapshot: 1 },
          },
@@ -1318,7 +1420,9 @@ source: orders is bq.table('sales.orders') -> { select: id }
       const scan = await binder.scan();
       await binder.adopt(scan);
       const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
-      expect(bound.loadVerdicts([]).map((v) => v.refusal)).toEqual([undefined]);
+      expect((await bound.loadVerdicts([])).map((v) => v.finding)).toEqual([
+         undefined,
+      ]);
       expect(binder.noticeWarnings()[0].message).toContain(
          "sales.orders is read in project acme-data, the connection's default.",
       );
@@ -1642,5 +1746,82 @@ source: activity_columns is activity include { except: window_count }
       ).toContain(
          "m.malloy:2: [extract-destination-unconfigured] lake has no managed DuckLake connection over its catalog: add one",
       );
+   });
+});
+
+describe("a hand-written #(extract) source not written as a query, bound", () => {
+   it("plans a .sql() root and a source built on a query-rooted name as extracts copied as queries", async () => {
+      const binder = binderFor({
+         "m.malloy": `#(extract) into="credible.raw_rows"
+source: raw_rows is pg.sql("SELECT id, name FROM main.src_orders_r") extend {
+  measure: n is count()
+}
+
+source: q is pg.table('main.src_orders_r') -> { select: id, name }
+
+#(extract) into="credible.named_rows"
+source: named_rows is q extend { dimension: upper_name is upper(name) }
+`,
+      });
+      await binder.adopt(await binder.scan());
+      const planned = (await binder.planExtracts()).sort((a, b) =>
+         a.queryName < b.queryName ? -1 : 1,
+      );
+      expect(
+         planned.map((p) => [p.queryName, p.generatedFrom, p.refusal?.code]),
+      ).toEqual([
+         ["named_rows", undefined, undefined],
+         ["raw_rows", undefined, undefined],
+      ]);
+      expect(planned.map((p) => p.columns.map((c) => c.name))).toEqual([
+         ["id", "name"],
+         ["id", "name"],
+      ]);
+   });
+
+   it("fails the load for a source built on a table-rooted name (extract-not-query)", async () => {
+      expect(
+         await loadError(
+            binderFor({
+               "m.malloy": `source: t is pg.table('main.src_orders_r')
+
+#(extract) into="credible.b"
+source: b is t extend { dimension: x is 1 }
+`,
+            }).scan(),
+         ),
+      ).toContain("m.malloy:4: [extract-not-query] #(extract) on source b");
+   });
+
+   it("never fails the load when its origin cannot be reached: copied from its text and refused alone", async () => {
+      const binder = binderFor(
+         {
+            "m.malloy": `source: q is pg.table('main.src_orders_r') -> { select: id }
+
+#(extract) into="credible.b"
+source: b is q
+`,
+         },
+         { originDown: true },
+      );
+      const scan = await binder.scan();
+      expect(scan.declarations.map((d) => d.shapeUndecided?.code)).toEqual([
+         "extract-origin-unreachable",
+      ]);
+      const bound = (await binder.lookup(
+         "credible",
+         scan,
+      )) as ExtractBoundConnection;
+      // Its address is its text's and its connection's configuration, so the
+      // outage is the origin's state: with nothing bound, refused alone.
+      expect(
+         (await bound.loadVerdicts([])).map((v) => [
+            v.finding?.code,
+            v.generationBound,
+         ]),
+      ).toEqual([["extract-origin-unreachable", false]]);
+      expect(
+         (await bound.statuses()).map((st) => [st.state, st.finding?.code]),
+      ).toEqual([["refused", "extract-origin-unreachable"]]);
    });
 });

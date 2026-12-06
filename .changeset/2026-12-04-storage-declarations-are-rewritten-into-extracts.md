@@ -28,7 +28,7 @@ only `a`'s columns, so when `a` defines anything else, `b` fails to load (below)
   a `storage=` names. Otherwise the package fails to load with
   `[extract-destination-unconfigured] <dest> has no managed DuckLake connection over its catalog: add one`.
 - Build each extract once. An extract cannot adopt a `storage=` table, so every rewritten
-  declaration answers 409 `EXTRACT_NOT_BUILT` until its first generation binds. A host builds it once
+  declaration answers 409 `EXTRACT_AWAITING_BUILD` until its first generation binds. A host builds it once
   it plans the release; a standalone server's first run builds it.
 - Some declarations fail the whole package's load, one `<file>:<line>: [<code>] <message>` line
   each, until you edit the source or drop `storage=`:

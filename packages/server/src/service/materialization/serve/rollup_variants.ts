@@ -210,6 +210,7 @@ import {
 import type { MaterializedTableCatalog } from "./query_path";
 import { queryShapeOf } from "./query_path";
 import { reportQueryWalk } from "./query_walks";
+import { runTargetName } from "./run_target";
 
 import { reportedVariantCompile } from "./compile_timing";
 
@@ -577,13 +578,10 @@ export class RollupVariantServe {
       const prepared = await readPreparedQuery(args.authorRunnable);
       // The run target must be a source this model names, by name: an inline
       // extension (`orders extend { … } -> …`) adds fields a rollup lacks.
-      const localName =
-         typeof prepared.structRef === "string"
-            ? prepared.structRef
-            : importedSourceName(
-                 prepared.structRef,
-                 prepared.modelDef ?? (modelDef as never),
-              );
+      const localName = runTargetName(
+         prepared.structRef,
+         prepared.modelDef ?? (modelDef as never),
+      );
       const struct = resolveStructRefSource<{ sourceID?: unknown }>(
          prepared.structRef,
          prepared.modelDef ?? (modelDef as never),
@@ -1585,7 +1583,7 @@ export class RollupVariantServe {
             sourceEntityId: planned.sourceEntityId,
             virtualMap: new Map([
                [
-                  held.destinationName,
+                  held.connectionName,
                   new Map([[held.virtualHandle, held.tablePath]]),
                ],
             ]),
@@ -1634,7 +1632,7 @@ export class RollupVariantServe {
             ? `join:${use.branch.join.name}${use.gated ? "\u0000gated" : ""}`
             : "base",
          table.binding
-            ? `${table.binding.destinationName}/${table.binding.virtualHandle}`
+            ? `${table.binding.connectionName}/${table.binding.virtualHandle}`
             : `database${(table.leftOut ?? []).map((c) => `\u0001${c}`).join("")}`,
          // The views and derived measures vary by query; an extension's
          // dimensions follow from its name and the plan.
@@ -3567,39 +3565,6 @@ function checkCoverage(
       }
    };
    visit(levels, new Set());
-}
-
-/**
- * The name a model gives the source `structRef` holds inline, when it is that
- * named source unchanged: Malloy inlines a source a model imports without
- * exporting it (preaggregation_seams.spec.ts), so the query's struct is an
- * object, not a name. It is the named source only when the model's entry of
- * the struct's `as` has the same `sourceID`, fields and filters; an inline
- * extension (`orders extend { … } -> …`) changes one of them and stays
- * unnamed.
- */
-function importedSourceName(
-   structRef: unknown,
-   modelDef: { contents?: Record<string, unknown> } | undefined,
-): string | undefined {
-   if (structRef === null || typeof structRef !== "object") return undefined;
-   const struct = structRef as {
-      as?: unknown;
-      sourceID?: unknown;
-      fields?: unknown;
-      filterList?: unknown;
-   };
-   if (typeof struct.as !== "string" || typeof struct.sourceID !== "string") {
-      return undefined;
-   }
-   const named = modelDef?.contents?.[struct.as] as typeof struct | undefined;
-   if (!named || named.sourceID !== struct.sourceID) return undefined;
-   const same = (a: unknown, b: unknown) =>
-      JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-   return same(named.fields, struct.fields) &&
-      same(named.filterList, struct.filterList)
-      ? struct.as
-      : undefined;
 }
 
 /** The joined source's compiled declaration, as the join branch reads it. */

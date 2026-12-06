@@ -96,6 +96,7 @@ import {
 } from "../text/generated_files";
 import type { RollupPlan } from "../domain/rollup_measures";
 import {
+   isPersistedQuerySourceID,
    isPersistedResultSourceID,
    materializeKindOf,
    isRollupOrigin,
@@ -138,6 +139,7 @@ import {
    persistedQueryRefusalFinding,
    persistedViewReadsGivenRefusal,
    persistedViewRefusalFinding,
+   persistedViewRefusalSourceID,
 } from "./persisted_view";
 import {
    PERSIST_QUERY_NOT_BUILT,
@@ -1041,13 +1043,42 @@ async function collectGeneratedPersistedViews(
       omitted,
       { failure, modelPath: args.modelPath },
    );
-   if (!generated) return;
-   for (const plan of generated.plans) {
-      parts.persistedViews[plan.buildSourceID] = {
+   // Each view's author names by its record's sourceID, refused ones
+   // included, so no reader splits a build source's name back into them.
+   // Two views whose build sources share a name (`a__b -> c` and
+   // `a -> b__c`) share one record: it names neither, and every reader
+   // treats it as unresolved.
+   const names = new Map<string, PersistedViewName | "ambiguous">();
+   const name = (sourceID: string, view: PersistedViewName) => {
+      const known = names.get(sourceID);
+      names.set(
+         sourceID,
+         known === undefined ||
+            (known !== "ambiguous" &&
+               known.sourceName === view.sourceName &&
+               known.viewName === view.viewName)
+            ? view
+            : "ambiguous",
+      );
+   };
+   for (const r of refused) {
+      if (!("refused" in r.outcome)) continue;
+      name(persistedViewRefusalSourceID(r), {
+         sourceName: r.sourceName,
+         viewName: r.viewName,
+      });
+   }
+   for (const plan of generated?.plans ?? []) {
+      name(plan.buildSourceID, {
          sourceName: plan.sourceName,
          viewName: plan.viewName,
-      };
+      });
    }
+   for (const [sourceID, view] of names) {
+      if (view === "ambiguous") delete parts.persistedViews[sourceID];
+      else parts.persistedViews[sourceID] = view;
+   }
+   if (!generated) return;
    const planByName = new Map(
       generated.plans.map((p) => [p.buildSourceName, p]),
    );
@@ -1426,7 +1457,7 @@ function invalidIncrementalFindings(
       ]).map(
          (message): PackageAnnotationFinding => ({
             route: "@",
-            tier: "malformed",
+            outcome: "malformed",
             code,
             message,
             subject: table.source.name,
@@ -1803,7 +1834,7 @@ function addPersistLineFindings(
       for (const problem of persistDeclarationProblems(source.annotations)) {
          addAnnotationFinding(parts, {
             route: "@",
-            tier: "malformed",
+            outcome: "malformed",
             code: PERSIST_INVALID_CODE,
             message: `#@ persist source "${source.name}" is invalid: ${problem}`,
             subject: source.name,
@@ -2279,7 +2310,7 @@ export function projectRefusals(
    let moved = false;
    for (const finding of findings) {
       const key = finding.refused;
-      if (finding.tier !== "unservable" || key === undefined) {
+      if (finding.outcome !== "unservable" || key === undefined) {
          kept.push(finding);
          continue;
       }
@@ -2299,7 +2330,7 @@ export function projectRefusals(
          code: finding.code,
          ...(finding.subject !== undefined ? { subject: finding.subject } : {}),
          // Its warning line names where, as an extract finding's does.
-         ...(finding.code === EXTRACT_READER_STORED_CODE && finding.at
+         ...(key.reason === "extract_reader_stored" && finding.at
             ? { line: finding.at.range.start.line + 1 }
             : {}),
          ...(key.origin ? { origin: key.origin } : {}),
@@ -3025,7 +3056,7 @@ function refuseIncrementalUnbuildable<
    for (const [sourceID, declaration] of Object.entries(declarations)) {
       const source = compiled.tables[sourceID]?.source;
       if (!source || shared.has(sourceID)) continue;
-      const view = persistedViewOf(source);
+      const view = persistedViewOf(compiled, source);
       const reason = incrementalUnbuildableReason({
          sourceName: view?.sourceName ?? source.name,
          ...(view ? { viewName: view.viewName } : {}),
@@ -3073,11 +3104,12 @@ function refuseIncrementalUnbuildable<
 
 /**
  * The compiled plan less every stored source the package's extract scan
- * found over an extract's reader (`extract-reader-stored`): an extract's
- * refresh would not rebuild its table, so it is refused alone, under reason
- * `extract_reader_stored`, with a load warning line `<file>:<line>:
- * [extract-reader-stored] <message>`. It is not stored: a query on it runs
- * over the extract's copy, never the origin. The package keeps loading.
+ * found over an extract's reader: an extract's refresh would not rebuild its
+ * table, so it is refused alone, under reason `extract_reader_stored`, with
+ * its own mechanism's `*-not-built` warning and route
+ * ({@link notBuiltOfMechanism}) on a load warning line `<file>:<line>:
+ * [<code>] <message>`. It is not stored: a query on it runs over the
+ * extract's copy, never the origin. The package keeps loading.
  */
 function refuseExtractReaderStored<
    T extends Omit<FinishedBuildPlan, "connections">,
@@ -3091,7 +3123,7 @@ function refuseExtractReaderStored<
    const dropped = new Set<string>();
    for (const [sourceID, table] of Object.entries(compiled.tables)) {
       const { source, modelPath } = table;
-      const view = persistedViewOf(source);
+      const view = persistedViewOf(compiled, source);
       // The stored source's declared name: its own, its #(materialize)'s,
       // its rollup's base's, its persisted view's source's, or its
       // persisted query's.
@@ -3099,22 +3131,32 @@ function refuseExtractReaderStored<
       const query = isPersistedResultSourceID(source.sourceID)
          ? /^(.+)__query$/.exec(source.name)?.[1]
          : undefined;
-      const entry = [
-         source.name,
-         table.materialize?.sourceName,
-         table.rollup?.baseSourceName,
-         view?.sourceName,
-         query,
-      ]
-         .filter((n): n is string => n !== undefined)
-         .map((n) => byDeclaration.get(`${modelPath}\u0000${n}`))
-         .find((f) => f !== undefined);
+      const entry =
+         [
+            source.name,
+            table.materialize?.sourceName,
+            table.rollup?.baseSourceName,
+            view?.sourceName,
+            query,
+         ]
+            .filter((n): n is string => n !== undefined)
+            .map((n) => byDeclaration.get(`${modelPath}\u0000${n}`))
+            .find((f) => f !== undefined) ??
+         // A persisted view the plan holds no names for may be one over a
+         // reader: refused when its build source starts with that reader's
+         // name, never left to build.
+         (isPersistedViewSource(source) && !view
+            ? found.find(
+                 (f) =>
+                    f.modelPath === modelPath &&
+                    source.name.startsWith(`${f.sourceName}__`),
+              )
+            : undefined);
       if (!entry) continue;
       dropped.add(sourceID);
       findings.push({
-         route: "@",
-         tier: "unservable",
-         code: EXTRACT_READER_STORED_CODE,
+         ...notBuiltOfMechanism(table, query !== undefined),
+         outcome: "unservable",
          reason: "extract_reader_stored",
          message: entry.message,
          subject: entry.sourceName,
@@ -3141,8 +3183,28 @@ function refuseExtractReaderStored<
    return withoutSources(compiled, findings, dropped);
 }
 
-/** The code of a stored source refused over an extract's reader. */
-export const EXTRACT_READER_STORED_CODE = "extract-reader-stored";
+/**
+ * A stored table's own refusal warning code and the route it was declared
+ * on: `materialize-not-built` on `materialize`, `rollup-not-built` on
+ * `rollup`, `persist-view-not-built` or `persist-query-not-built` on `@` for
+ * a persisted view or query, else `persist-not-built` on `@`.
+ */
+export function notBuiltOfMechanism(
+   table: Pick<TablePlan, "kind" | "materialize" | "source">,
+   persistedQuery: boolean,
+): { route: string; code: string } {
+   if (table.materialize) {
+      return { route: "materialize", code: MATERIALIZE_NOT_BUILT_CODE };
+   }
+   if (table.kind === "rollup") {
+      return { route: "rollup", code: ROLLUP_NOT_BUILT_CODE };
+   }
+   if (persistedQuery) return { route: "@", code: PERSIST_QUERY_NOT_BUILT };
+   if (isPersistedViewSource(table.source)) {
+      return { route: "@", code: PERSIST_VIEW_NOT_BUILT };
+   }
+   return { route: "@", code: PERSIST_NOT_BUILT_CODE };
+}
 
 /**
  * An extract's address (`<target>__x<16 hex>`, or `<target>__xrefused` for
@@ -3160,8 +3222,11 @@ const EXTRACT_TABLE = /__x(?:[0-9a-f]{16}|refused)"?$/i;
  * schema, which a later successful read moves, so it is neither built nor
  * served: it answers live, no run builds it, and a host's instruction for it
  * is refused, until a reload or a plan refresh reads the catalog and plans it
- * at its address. A reading of what the catalog holds (`no_catalog`,
- * `not_found`, `ambiguous`) is a stable fold and refuses nothing.
+ * at its address. A table that is an extract's address is never read, since
+ * no build writes it (a reader reads the extract's bound generation): a
+ * source over it is never built, and is answered from the extract it reads.
+ * A reading of what the catalog holds (`no_catalog`, `not_found`,
+ * `ambiguous`) is a stable fold and refuses nothing.
  */
 function refuseUpstreamUnread<T extends Omit<FinishedBuildPlan, "connections">>(
    compiled: T,
@@ -3182,20 +3247,27 @@ function refuseUpstreamUnread<T extends Omit<FinishedBuildPlan, "connections">>(
       const tables = unread
          .map((t) => `"${t.table}" on connection "${t.connectionName}"`)
          .join(", ");
+      const overExtract = unread.some((t) => EXTRACT_TABLE.test(t.table));
       const finding = notBuiltFinding(
          compiled,
          sourceID,
          "upstream_unread",
-         `the columns of ${tables}, which its build reads, could not be ` +
-            "read from the warehouse's catalog, so its table's address is " +
-            "not known; it is planned once a reload, or a plan refresh, " +
-            "reads them",
+         overExtract
+            ? `its build reads ${tables}, an extract's address, which no ` +
+                 "build writes (a reader reads the extract's bound " +
+                 "generation), so its table is never built: read it " +
+                 "without storing it, or store over the extract query's " +
+                 "own source"
+            : `the columns of ${tables}, which its build reads, could not ` +
+                 "be read from the warehouse's catalog, so its table's " +
+                 "address is not known; it is planned once a reload, or a " +
+                 "plan refresh, reads them",
       );
       // A source over an extract's reader is answered from its author's
       // model, which reads the extract's own table and never its origin, so
       // "live" would mislead: say what answers it instead.
       findings.push(
-         unread.some((t) => EXTRACT_TABLE.test(t.table))
+         overExtract
             ? {
                  ...finding,
                  message: finding.message.replace(
@@ -3284,7 +3356,20 @@ function notBuiltFinding(
          model,
       );
    }
-   const view = persistedViewOf(source);
+   const view = persistedViewOf(compiled, source);
+   if (!view && isPersistedViewSource(source)) {
+      // A persisted view the plan holds no names for: its own code, named
+      // by its build source.
+      return {
+         route: "@",
+         outcome: "unservable",
+         code: PERSIST_VIEW_NOT_BUILT,
+         message: `The persisted view built as "${source.name}" is not built, so it is served live: ${why}.`,
+         subject: source.name,
+         model,
+         refused,
+      };
+   }
    if (view) {
       return {
          ...persistedViewRefusalFinding(
@@ -3297,7 +3382,7 @@ function notBuiltFinding(
    }
    return {
       route: "@",
-      tier: "unservable",
+      outcome: "unservable",
       ...(table.kind === "rollup"
          ? {
               code: ROLLUP_NOT_BUILT_CODE,
@@ -3313,13 +3398,29 @@ function notBuiltFinding(
    };
 }
 
-/** A persisted view's generated build source, read back to the author's names. */
+/**
+ * Whether `source` is a persisted view's generated build source: a persisted
+ * result's that is not a named query's (`<query>__query`).
+ */
+function isPersistedViewSource(source: PersistSource): boolean {
+   return (
+      isPersistedResultSourceID(source.sourceID) &&
+      !isPersistedQuerySourceID(source.sourceID)
+   );
+}
+
+/**
+ * A persisted view's author names, as the plan recorded them for its
+ * generated build source ({@link CompiledBuildPlan.persistedViews}), never
+ * split back out of that source's name: undefined for a source that is not
+ * a persisted view's, or a view the plan holds no record of.
+ */
 function persistedViewOf(
+   compiled: Pick<CompiledBuildPlan, "persistedViews">,
    source: PersistSource,
 ): { sourceName: string; viewName: string } | undefined {
-   if (!isPersistedResultSourceID(source.sourceID)) return undefined;
-   const match = /^(.+)__(.+)__view$/.exec(source.name);
-   return match ? { sourceName: match[1], viewName: match[2] } : undefined;
+   if (!isPersistedViewSource(source)) return undefined;
+   return compiled.persistedViews?.[source.sourceID];
 }
 
 /** The mechanism a refusal's `*-not-built` warning code names. */
