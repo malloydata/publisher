@@ -513,6 +513,8 @@ export class ManifestCommitter {
                // over it (incremental_upstream.ts).
                ...(e.builtAt ? { builtAt: e.builtAt } : {}),
                ...(e.ledger ? { ledger: e.ledger } : {}),
+               // How old its rows are, for an extract built over it.
+               ...(e.dataAsOf ? { dataAsOf: e.dataAsOf } : {}),
             };
          }
       }

@@ -256,6 +256,41 @@ describe("a package's extracts in its build plan", () => {
       ]);
    });
 
+   it("places an extract over a stored table one level after it, depending on it", () => {
+      const plan = withExtractPlan(
+         {
+            graphs: [
+               {
+                  connectionName: "pg",
+                  nodes: [
+                     [{ sourceID: "base@a.malloy" }],
+                     [{ sourceID: "m@a.malloy", dependsOn: ["base@a.malloy"] }],
+                  ],
+               },
+            ],
+            sources: {},
+            refusedSources: {},
+         },
+         [
+            planned("e", {
+               storedUpstreams: [
+                  {
+                     sourceEntityId: "abc",
+                     sourceID: "m@a.malloy",
+                     label: "m",
+                     origin: "materialize",
+                  },
+               ],
+            }),
+         ],
+      );
+      expect(plan.graphs[0].nodes).toEqual([
+         [{ sourceID: "base@a.malloy" }],
+         [{ sourceID: "m@a.malloy", dependsOn: ["base@a.malloy"] }],
+         [{ sourceID: "e_extract@a.malloy", dependsOn: ["m@a.malloy"] }],
+      ]);
+   });
+
    it("orders a chain upstream first, whatever order it is declared in", () => {
       const order = extractsInBuildOrder([
          { target: "c.c", upstreams: ["c.b"] },

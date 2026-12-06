@@ -916,31 +916,6 @@ async function packageFilesIdentity(
    return { identity: JSON.stringify(out) };
 }
 
-/**
- * Every input of a declaration's address but connection `without`'s
- * identity: what an address remembered for an unreachable `without` must
- * still match.
- */
-function addressInputsKey(
-   d: ExtractDeclaration,
-   identities: Readonly<Record<string, string>>,
-   files: readonly string[],
-   without: string,
-): string {
-   return JSON.stringify([
-      d.modelPath,
-      d.connection,
-      d.target.toLowerCase(),
-      d.queryText,
-      d.ancestors.map((a) => [a.modelPath, a.name, a.text]),
-      without,
-      Object.entries(identities)
-         .filter(([c]) => c !== without)
-         .sort(([a], [b]) => (a < b ? -1 : 1)),
-      [...files].sort(),
-   ]);
-}
-
 /** A SQL string literal. */
 const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
@@ -978,8 +953,15 @@ export interface ExtractManifestEntry {
       snapshot?: number;
       /** The high-water mark an incremental extract reached. */
       watermark?: string;
-      /** For a chained extract, each upstream generation it read. */
-      upstreams?: { target?: string; generation?: number }[];
+      /** Each upstream it read: another extract's generation, or a stored table. */
+      upstreams?: {
+         kind?: string;
+         target?: string;
+         generation?: number;
+         sourceEntityId?: string;
+         physicalTableName?: string;
+         builtAt?: string;
+      }[];
       /** For an incremental generation, the generation it extends. */
       base?: { generation?: number };
    };
@@ -1180,6 +1162,11 @@ export class ExtractBoundConnection implements Connection {
          notices: (d: ExtractDeclaration, notices: ExtractNotice[]) => void;
          /** Report an origin-state finding a declaration's bound generation outlasts, or none. */
          outlasted: (d: ExtractDeclaration, finding?: ExtractRefusal) => void;
+         /**
+          * Why the extract at an address is refused for a stored upstream
+          * the build plan refused, whatever generation is bound.
+          */
+         upstreamRefusal: (address: string) => ExtractRefusal | undefined;
       },
    ) {
       recordExtractBoundConnection(this, args.managed, () => this.scope());
@@ -1323,15 +1310,25 @@ export class ExtractBoundConnection implements Connection {
             fix: found.fix ?? [],
          });
          const state = states?.get(target.address);
-         // A finding of the origin's state a bound generation outlasts
-         // leaves it bound, its finding set.
-         const held = refusal ?? target.originState;
-         const outlasted = held && state?.state === "bound" ? held : undefined;
-         if (refusal && !outlasted) {
+         const upstream = this.args.upstreamRefusal(target.address);
+         if (upstream) {
             return {
                ...base,
                state: "refused" as const,
-               finding: finding(refusal),
+               finding: finding(upstream),
+               ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
+            };
+         }
+         // A finding of the origin's state a bound generation outlasts
+         // leaves it bound, its finding set.
+         // One no bound generation outlasts is refused, as its readers are.
+         const held = refusal ?? target.originState;
+         const outlasted = held && state?.state === "bound" ? held : undefined;
+         if (held && !outlasted) {
+            return {
+               ...base,
+               state: "refused" as const,
+               finding: finding(held),
                ...(max !== undefined ? { freshnessMaxSeconds: max } : {}),
             };
          }
@@ -1846,6 +1843,11 @@ export class ExtractBoundConnection implements Connection {
          outlasted?: ExtractRefusal;
       }[] = [];
       for (const target of targets) {
+         const upstream = this.args.upstreamRefusal(target.address);
+         if (upstream) {
+            states.set(target.address, { state: "refused", refusal: upstream });
+            continue;
+         }
          const refusal =
             target.unaddressable ??
             target.originState ??
@@ -2727,9 +2729,6 @@ export class ExtractBinder {
       );
    }
 
-   /** The address each declaration last had here, by its file and query text. */
-   private readonly lastAddresses = new Map<string, string>();
-
    /** Each declaration's describe notices, by its file and line. */
    private readonly noticed = new Map<
       string,
@@ -3210,6 +3209,20 @@ export class ExtractBinder {
       this.boundEntries = read;
    }
 
+   /**
+    * Why an extract is refused for a stored upstream the build plan
+    * refused (extract_stored_upstreams.ts): set by the package once its
+    * build plan is made, read per statement and by `/status`.
+    */
+   private upstreamRefusals: (address: string) => ExtractRefusal | undefined =
+      () => undefined;
+
+   setUpstreamRefusals(
+      read: (address: string) => ExtractRefusal | undefined,
+   ): void {
+      this.upstreamRefusals = read;
+   }
+
    /** Bind `config`'s lookups through this binder. */
    register(config: MalloyConfig): this {
       registerExtractRerooter(config, this);
@@ -3256,7 +3269,9 @@ export class ExtractBinder {
       if (findings.length > 0) {
          throw new ExtractDeclarationError(findings);
       }
-      const derived = await this.deriveGenerated(scan);
+      const derived = await this.describeHandWritten(
+         await this.deriveGenerated(scan),
+      );
       await this.assertLoadOutcomes(derived);
       return derived;
    }
@@ -3495,7 +3510,7 @@ export class ExtractBinder {
          const annotated = (outputs === "unreadable" ? [] : outputs)
             .filter((o) => annotationTexts(o.annotations).length > 0)
             .map((o) => o.name);
-         const described = await this.describeGenerated(d, scan, into);
+         const described = await this.describeAtOrigin(d, scan, into);
          const inferred = described
             ? inferFromDescribe(
                  described,
@@ -3542,6 +3557,36 @@ export class ExtractBinder {
       return {
          ...scan,
          declarations: scan.declarations.map((d) => derived.get(d) ?? d),
+      };
+   }
+
+   /**
+    * `scan` with each hand-written extract described at its origin, as a
+    * generated one is (docs/extracts.md, "Findings"): its describe's first
+    * finding, an author's ahead of the origin's state, is recorded for the
+    * outcome rule ({@link assertLoadOutcomes}), which fails the load, holds
+    * a bound generation, or refuses it alone.
+    */
+   private async describeHandWritten(scan: ExtractScan): Promise<ExtractScan> {
+      const into = new Set(scan.declarations.map((d) => d.connection));
+      const described = new Map<ExtractDeclaration, ExtractDeclaration>();
+      for (const d of scan.declarations) {
+         if (d.generatedFrom || d.shapeUndecided) continue;
+         const found = (await this.describeAtOrigin(d, scan, into))?.findings;
+         if (!found || found.length === 0) continue;
+         const first =
+            found.find(
+               (f) => !ORIGIN_STATE_CODES.has(f.code as ExtractFindingCode),
+            ) ?? found[0];
+         described.set(d, {
+            ...d,
+            originFinding: { code: first.code, message: first.message },
+         });
+      }
+      if (described.size === 0) return scan;
+      return {
+         ...scan,
+         declarations: scan.declarations.map((d) => described.get(d) ?? d),
       };
    }
 
@@ -3754,12 +3799,11 @@ export class ExtractBinder {
    }
 
    /**
-    * A generated extract's describe at its origin, or undefined when it has
-    * none: a chained extract, read from a copy, which compares exactly; or
-    * a query that does not compile on its own, which its readers' compile
-    * reports.
+    * An extract's describe at its origin, hand-written or generated, or
+    * undefined when it has none: a chained extract, read from a copy, which
+    * compares exactly, or a binding with no describe.
     */
-   private async describeGenerated(
+   private async describeAtOrigin(
       d: ExtractDeclaration,
       scan: ExtractScan,
       into: ReadonlySet<string>,
@@ -4092,10 +4136,6 @@ export class ExtractBinder {
                });
             }
          }
-         // A connection that cannot be looked up is an origin that cannot be
-         // reached: a finding of the origin's state, never of the author's
-         // configuration. With the address this declaration last had here,
-         // a bound generation outlasts it (settled 29).
          // Built for no caller: a query that reads a given or a gated
          // source is refused before its identity is asked.
          if (
@@ -4183,47 +4223,27 @@ export class ExtractBinder {
                }
             }
          }
-         // An unreachable origin: with every other input of its address what
-         // it was when this declaration last had one here (its text, its
-         // ancestors, into=, the other connections' identities, its files),
-         // that address; a bound generation at it outlasts the finding
-         // (settled 29). Per process: a restart remembers none, and refuses.
+         // A connection that cannot be looked up leaves its dataset identity
+         // unknown, so no address can be computed: refused alone, whatever
+         // is bound, on a fresh process and a long-lived one alike. An origin
+         // that is looked up but does not answer is decided below, at the
+         // address its text and identities give.
          // Hashed with each URL in its normalized form: a credential in a
          // URL's userinfo never reaches the address.
          const hashed = withUrlsNormalized(d, urls);
          if (refusals.length === 0 && unreachable) {
-            const lastAddress =
-               failed.size === 1
-                  ? this.lastAddresses.get(
-                       addressInputsKey(
-                          hashed,
-                          identities,
-                          files,
-                          [...failed][0],
-                       ),
-                    )
-                  : undefined;
-            if (lastAddress) {
-               targets.set(d.target.toLowerCase(), {
-                  declaration: d,
-                  declared: `${name}.${d.target}`,
-                  address: lastAddress,
-                  qualified: `${destination?.name ?? name}.${destination?.schema ?? "main"}.${lastAddress}`,
-                  originState: unreachable,
-               });
-               continue;
-            }
             refusals.push(unreachable);
          }
-         // A generated extract's describe found something of the origin's
-         // state, or a hand-written source's shape could not be read: its
-         // bound generation outlasts it, or it is refused.
-         const originFinding = d.rewrite?.originFinding ?? d.shapeUndecided;
+         // An extract's describe at load found something of its origin
+         // (its state, or that it cannot be reached), or a hand-written
+         // source's shape could not be read: the outcome rule decides it.
+         const originFinding =
+            d.rewrite?.originFinding ?? d.originFinding ?? d.shapeUndecided;
          if (refusals.length === 0 && originFinding) {
             const address = extractPhysicalName({
                environmentName: this.env.environmentName,
                packageName: this.pkg.packageName,
-               declaration: d,
+               declaration: hashed,
                connectionIdentities: identities,
                files,
             });
@@ -4248,16 +4268,6 @@ export class ExtractBinder {
                     connectionIdentities: identities,
                     files,
                  });
-         if (refusals.length === 0) {
-            // Kept once per connection, without that connection's identity,
-            // for the compile at which it cannot be reached.
-            for (const c of d.readsConnections) {
-               this.lastAddresses.set(
-                  addressInputsKey(hashed, identities, files, c),
-                  address,
-               );
-            }
-         }
          targets.set(d.target.toLowerCase(), {
             declaration: d,
             declared: `${name}.${d.target}`,
@@ -4329,6 +4339,7 @@ export class ExtractBinder {
          manifestEntries: () => this.manifestEntries(),
          notices: (d, notices) => this.notice(d, notices),
          outlasted: (d, finding) => this.outlast(d, finding),
+         upstreamRefusal: (address) => this.upstreamRefusals(address),
       });
       byKey.set(key, bound);
       // Addresses are computable from the model, so naming them leaks
@@ -4528,6 +4539,14 @@ export class ExtractBinder {
                   u.target.address,
                ]),
             ),
+            reads: d.ancestors.map((a) => ({
+               name: a.name,
+               modelPath: a.modelPath,
+               text: a.text,
+            })),
+            ...(queryExpressionOf(d)
+               ? { queryExpression: queryExpressionOf(d) }
+               : {}),
             ...(d.incrementalBuild
                ? {
                     incremental: plannedIncremental(
@@ -4703,6 +4722,19 @@ export class ExtractBinder {
       }
       return text + "\n".repeat(breaks - (text.match(/\n/g) ?? []).length);
    }
+}
+
+/**
+ * An extract query's expression, as a query statement runs it: its
+ * definition's text (`<name> is <expression>`, token for token) without its
+ * name. Undefined when the text does not start that way.
+ */
+export function queryExpressionOf(
+   d: Pick<ExtractDeclaration, "queryText">,
+): string | undefined {
+   const named = /^(?:`(?:[^`]|``)*`|[^\s`]+)\s+is\s+/.exec(d.queryText);
+   const expression = named ? d.queryText.slice(named[0].length).trim() : "";
+   return expression.length > 0 ? expression : undefined;
 }
 
 /** The source an extract's build SQL is compiled from, over its query. */

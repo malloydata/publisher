@@ -129,7 +129,9 @@ function withoutFreshness(entry: ManifestEntry): ManifestEntry {
  * anchor) anchors it at the epoch, so it is past any window: a standalone
  * run rebuilds such an upstream rather than read it for a windowed table
  * (run_instructions.ts), so this is a guard, not a path. An entry
- * whose table declares nothing carries no facts, so it is never stale.
+ * whose table declares nothing carries no facts, so it is never stale;
+ * one in `anchored` (a stored table an extract reads, whose age the
+ * extract's `dataAsOf` is measured from) still carries its `dataAsOf`.
  */
 export function stampDeclaredFreshness(
    entries: Readonly<Record<string, ManifestEntry>>,
@@ -138,6 +140,8 @@ export function stampDeclaredFreshness(
    runStartedAt: Date,
    /** Stored tables a build read that the plan's edges do not name. */
    readFrom?: ReadonlyMap<string, readonly string[]>,
+   /** Tables whose entry carries its anchor whether or not it declares a window. */
+   anchored: ReadonlySet<string> = new Set(),
 ): Record<string, ManifestEntry> {
    const stamped: Record<string, ManifestEntry> = {};
    const anchors = new Map<string, string | undefined>();
@@ -180,7 +184,9 @@ export function stampDeclaredFreshness(
       const facts = index.factsAt(address);
       const bare = withoutFreshness(entry);
       if (facts === undefined) {
-         stamped[address] = bare;
+         const dataAsOf = anchored.has(address) ? anchorOf(address) : undefined;
+         stamped[address] =
+            dataAsOf !== undefined ? { ...bare, dataAsOf } : bare;
          continue;
       }
       const dataAsOf = anchorOf(address);

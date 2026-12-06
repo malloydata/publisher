@@ -85,6 +85,7 @@ import { SourceMap } from "./text/source_map";
 import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
 import type { KeptTable } from "./domain/types";
 import { type UnprovenGeneration } from "./run/incremental_upstream";
+import { splitManifestEntries } from "./run/manifest_loader";
 import { isRollupOrigin } from "./domain/table_plans";
 import type {
    BuildManifest,
@@ -510,6 +511,18 @@ export class PackageMaterialization {
    /** See {@link BindingLifecycle.snapshot}. */
    snapshot(): Snapshot {
       return this.binding.snapshot();
+   }
+
+   /**
+    * The snapshot a bind of a run's database `entries` would make, without
+    * binding them ({@link BindingLifecycle.snapshotOver}): what a build
+    * over this run's stored tables routes its query through.
+    */
+   snapshotOver(entries: Record<string, ManifestEntry>): Promise<Snapshot> {
+      return this.binding.snapshotOver(
+         splitManifestEntries(entries, "a run's entries", { quiet: true })
+            .tableNameManifest,
+      );
    }
 
    /**

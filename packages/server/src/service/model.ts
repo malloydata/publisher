@@ -2980,8 +2980,10 @@ export class Model {
       return this.getNotebookModel();
    }
 
-   /** The served copy reading this model's state. */
-   private newServedCopy(): ServedCopyServe {
+   /** The served copy reading this model's state, over the tables `pinned` gives. */
+   private newServedCopy(
+      pinned: () => Pinned = () => this.pinNow(),
+   ): ServedCopyServe {
       return new ServedCopyServe({
          // The author's compile of a query, reading no table: what a query
          // over a table with a column left out is checked against.
@@ -3008,7 +3010,7 @@ export class Model {
          modelPath: () => this.modelPath,
          modelDef: () => this.modelDef,
          siblingModelDef: (url) => this.siblingModelDefResolver?.(url),
-         pinned: () => this.pinNow(),
+         pinned,
          // Off this thread when a load worker is free; inline otherwise.
          compileElsewhere: (args) =>
             compileServedCopyOnWorker(currentPackageLoadPool(), args),
@@ -3468,6 +3470,45 @@ export class Model {
          chainDeclined: copy.chainDeclinedSourceIDs(),
          problems: copy.problems(),
       };
+   }
+
+   /**
+    * Author query text routed over `snapshot`'s tables and compiled, never
+    * run (ModelServing.compileStoredRoute): the SQL a build that reads
+    * stored tables in the query's place runs, or why no leg answers. Its
+    * served copy is compiled over that snapshot alone and discarded.
+    */
+   public async routeOverStoredTables(
+      queryString: string,
+      snapshot: Snapshot,
+   ): ReturnType<ModelServing["compileStoredRoute"]> {
+      if (
+         this.modelType !== "model" ||
+         this.isNotebook() ||
+         !this.servedCopyContext
+      ) {
+         return { notAnswered: `${this.modelPath} has no served model` };
+      }
+      const pinned = pin(snapshot, new Date());
+      const copy = this.newServedCopy(() => pinned);
+      copy.setContext(...this.servedCopyContext);
+      await copy.prepare();
+      // Every leg, the served copy included even in a file that declares an
+      // extract: the text routed is the extract's own query, which reads
+      // stored tables and no extract target.
+      const legs = makeLegs(pinned, {
+         servedCopy: copy,
+         ...(this.rollupVariantsEnabled()
+            ? { rollupVariants: this.rollupVariants }
+            : {}),
+         ...(this.persistedViewsEnabled()
+            ? { persistedViews: this.persistedViews }
+            : {}),
+         ...(this.persistedQueriesEnabled()
+            ? { persistedQueries: this.persistedQueries }
+            : {}),
+      });
+      return this.serving.compileStoredRoute(queryString, pinned, legs);
    }
 
    /**

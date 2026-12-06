@@ -55,6 +55,7 @@ import type { UpstreamSchemaReadings } from "./domain/upstream_schemas";
 import type { PlannedExtract } from "./domain/extract_generation";
 import { ExtractPlanState } from "./extract_plan_state";
 import { withExtractPlan } from "./plan/extract_plan";
+import { withStoredUpstreams } from "../extracts/extract_stored_upstreams";
 
 // A worker load that failed or timed out never returns its plan; the
 // findings it sent as it collected them are logged here, as a returned
@@ -241,12 +242,30 @@ export class PlanLifecycle {
 
    /**
     * The extracts the package declares (`PlannedExtract`), as its load
-    * planned them; while that planning outlasts its bound, a
-    * BuildPlanRefreshingError (extract_plan_state.ts).
+    * planned them, each joined to its stored upstreams from the build plan
+    * in force: an extract waits for them, and is refused when the plan
+    * refused one (extract_stored_upstreams.ts). While that planning outlasts
+    * its bound, a BuildPlanRefreshingError (extract_plan_state.ts).
     */
    get extractPlan(): readonly PlannedExtract[] {
-      return this.extracts.current();
+      const planned = this.extracts.current();
+      const buildPlan = this.buildPlan;
+      const memo = this.storedUpstreamsMemo;
+      if (memo?.planned === planned && memo.buildPlan === buildPlan) {
+         return memo.joined;
+      }
+      const joined = withStoredUpstreams(planned, buildPlan);
+      this.storedUpstreamsMemo = { planned, buildPlan, joined };
+      return joined;
    }
+
+   private storedUpstreamsMemo:
+      | {
+           planned: readonly PlannedExtract[];
+           buildPlan: BuildPlan | null;
+           joined: readonly PlannedExtract[];
+        }
+      | undefined;
 
    /** Plan the package's extracts again with `plan` (extract_plan_state.ts). */
    refreshExtractPlan(

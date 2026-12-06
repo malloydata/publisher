@@ -865,6 +865,100 @@ export class ModelServing {
       return answerOf(route);
    }
 
+   /**
+    * Author text routed over `pinned` and compiled, never run: the SQL of
+    * the leg that answers it, as a query runs it but with no default row
+    * limit, and the stored tables that answer reads, by content
+    * address. When no leg answers, why each was skipped. A build that reads
+    * stored tables in a query's place (an extract over a stored source)
+    * builds from this SQL, so it never reads the origin's raw rows.
+    */
+   async compileStoredRoute(
+      queryString: string,
+      pinned: Pinned,
+      legs: readonly Leg[],
+   ): Promise<
+      | {
+           sql: string;
+           connectionName: string | undefined;
+           columns: string[];
+           reads: ReadonlySet<string>;
+        }
+      | { notAnswered: string }
+   > {
+      this.assertCompiled();
+      const materializer = this.host.modelMaterializer();
+      if (!materializer) return { notAnswered: "its model did not compile" };
+      await this.host.ensureSharedQueryModel(materializer);
+      const route = await routeQuery(
+         variantsOf(
+            legs,
+            {
+               queryString,
+               givens: undefined,
+               // Author text, as the extract's declaration wrote it.
+               authorRunnable: materializer.loadQuery(queryString),
+            },
+            pinned,
+            { modelPath: this.host.modelPath },
+         ),
+         // The copied query reads no gate (extract-caller-dependent).
+         async () => false,
+         { recordMetrics: false, timed: false },
+      );
+      const answer = answerOf(route);
+      if (answer.leg === "live") {
+         const skipped = answer.considered
+            .filter((c) => c.reason !== "not_applicable")
+            .map((c) => `${c.kind}: ${c.code ?? c.reason ?? "skipped"}`);
+         return {
+            notAnswered:
+               skipped.length > 0
+                  ? `no stored table answers its query (${skipped.join("; ")})`
+                  : "no stored table answers its query",
+         };
+      }
+      const buildManifest = pinnedManifest(pinned);
+      const runManifest = runManifestOf(answer, {
+         pinned: buildManifest,
+         withoutRollups: this.host.withoutPreaggregateEntries(buildManifest),
+         live: EMPTY_BUILD_MANIFEST,
+      });
+      const keyed = answer.answer.keyedTable;
+      const keyedTable =
+         keyed && runManifest?.entries[keyed.tableId] ? keyed : undefined;
+      const compilerKeys = pinned.snapshot.compilerKeys;
+      const read = new Set<string>();
+      // As the run stage compiles it, with no default row limit.
+      const compiled = await answer.answer.runnable.getPreparedResult({
+         buildManifest: recordingManifest(
+            manifestUnderCompilerKey(
+               underCompilerKeys(runManifest, compilerKeys),
+               keyedTable,
+            ),
+            read,
+         ),
+         ...(answer.answer.virtualMap
+            ? { virtualMap: answer.answer.virtualMap }
+            : {}),
+         defaultRowLimit: undefined,
+      });
+      const reads = new Set<string>([
+         ...readsUnderCompilerKeys(
+            readsByAddress(read, keyedTable),
+            runManifest,
+            compilerKeys,
+         ),
+         ...(answer.answer.tablesRead ?? []).map((b) => b.virtualHandle),
+      ]);
+      return {
+         sql: compiled.sql,
+         connectionName: compiled.connectionName,
+         columns: compiled.resultExplore.allFields.map((f) => f.name),
+         reads,
+      };
+   }
+
    // ---- Stage 4: govern -------------------------------------------------
 
    /**

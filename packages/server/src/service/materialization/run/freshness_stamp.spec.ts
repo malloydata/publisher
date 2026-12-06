@@ -272,6 +272,29 @@ describe("stampDeclaredFreshness", () => {
       );
       expect(stamped.A).toEqual(entry("A"));
    });
+
+   it("anchors a table an extract reads whether or not it declares a window, keeping a carried one's anchor", () => {
+      const index = declaredFreshnessIndex(
+         planOf({ a: { address: "A" }, b: { address: "B" } }),
+      );
+      const stamped = stampDeclaredFreshness(
+         {
+            A: entry("A"),
+            B: entry("B", { dataAsOf: "2026-11-16T10:00:00.000Z" }),
+         },
+         index,
+         new Set(["B"]),
+         STARTED,
+         undefined,
+         new Set(["A", "B"]),
+      );
+      expect(stamped.A).toEqual(
+         entry("A", { dataAsOf: STARTED.toISOString() }),
+      );
+      expect(stamped.B).toEqual(
+         entry("B", { dataAsOf: "2026-11-16T10:00:00.000Z" }),
+      );
+   });
 });
 
 describe("a standalone run's carry-forward", () => {

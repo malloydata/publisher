@@ -6515,20 +6515,69 @@ components:
         upstreams:
           type: array
           description: >-
-            For a chained extract, each upstream extract generation it read.
-            It is due once a newer upstream generation binds, and its
-            `dataAsOf` is the oldest of its upstreams'.
+            Each upstream an extract's build read, by `kind`: `extract`, a
+            generation of another of the package's extracts (a chained
+            extract); `stored`, a stored table of the package's own (a
+            `#(materialize)` source, a `#(rollup)` rollup, a `#@ persist` view
+            or query) its query reads, which the build read in place of its
+            definition, never the origin's raw rows. An extract reads one
+            kind or the other: a stored table is on the origin's connection,
+            an extract's generation on the managed one. It is due once a
+            newer upstream binds (a newer generation, or a newer build of the
+            stored table), and its `dataAsOf` is the oldest of its upstreams'.
           items:
-            type: object
-            required: [target, generation]
-            properties:
-              target:
-                type: string
-                description: The upstream's target.
-              generation:
-                type: integer
-                format: int64
-                description: The upstream generation read.
+            oneOf:
+              - $ref: "#/components/schemas/ExtractUpstreamGeneration"
+              - $ref: "#/components/schemas/ExtractUpstreamStoredTable"
+            discriminator:
+              propertyName: kind
+              mapping:
+                extract: "#/components/schemas/ExtractUpstreamGeneration"
+                stored: "#/components/schemas/ExtractUpstreamStoredTable"
+
+    ExtractUpstreamGeneration:
+      type: object
+      description: >-
+        An `extract.upstreams` entry of kind `extract`: the generation of
+        another extract a chained extract's build read.
+      required: [kind, target, generation]
+      properties:
+        kind:
+          type: string
+          enum: [extract]
+        target:
+          type: string
+          description: The upstream's target.
+        generation:
+          type: integer
+          format: int64
+          description: The upstream generation read.
+
+    ExtractUpstreamStoredTable:
+      type: object
+      description: >-
+        An `extract.upstreams` entry of kind `stored`: a stored table an
+        extract's build read in place of the definition it stores, under
+        the strict upstream rule. Its build is the one named, and the
+        extract's `dataAsOf` is no newer than the start of the run (or
+        incremental refresh) that built it.
+      required: [kind, sourceEntityId, physicalTableName, builtAt]
+      properties:
+        kind:
+          type: string
+          enum: [stored]
+        sourceEntityId:
+          type: string
+          description: The stored table's content address, its plan entry's `sourceEntityId`.
+        physicalTableName:
+          type: string
+          description: The stored table the build read, as its manifest entry names it.
+        builtAt:
+          type: string
+          format: date-time
+          description: >-
+            Its manifest entry's `builtAt`: which build of the table the
+            extract read.
 
     ExtractStatus:
       type: object
@@ -6684,6 +6733,7 @@ components:
         - extract-origin-unsupported
         - extract-key-not-output
         - extract-watermark-unsupported
+        - extract-upstream-refused
       description: |
         The code of a
         finding that refuses one extract alone, as an `ExtractFinding`
@@ -6703,7 +6753,13 @@ components:
         `extract-origin-unreachable` never fails the load: with nothing bound
         the extract alone is refused (`error`), its readers failing
         `EXTRACT_REFUSED` while the rest of the package serves; with a
-        generation bound it keeps serving. One exception:
+        generation bound it keeps serving. `extract-upstream-refused` never
+        fails the load either: the build plan refused a stored table the
+        extract's query reads (a `#(materialize)` or `#@ persist` source, a
+        rollup's base, a persisted view or query), and an extract is built
+        over that table, never from its origin's raw rows, so the extract
+        alone is refused, whatever generation is bound, its readers failing
+        `EXTRACT_REFUSED` with a message naming that upstream. One exception:
         `extract-precision-lost` appears only on a build failure, as that
         build's `SourceFailure` (with `extractFinding`), never at load.
 

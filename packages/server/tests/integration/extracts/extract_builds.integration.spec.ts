@@ -1067,7 +1067,7 @@ describe.skipIf(!url)("extract builds", () => {
       const downEntry = first.entries[down.sourceEntityId];
       const upEntry = first.entries[up.sourceEntityId];
       expect(downEntry.extract?.upstreams).toEqual([
-         { target: "credible.up", generation: 1 },
+         { kind: "extract", target: "credible.up", generation: 1 },
       ]);
       expect(downEntry.dataAsOf).toBe(upEntry.dataAsOf);
       expect(await idsAt(`${down.address}__g1`)).toEqual([1, 2]);
@@ -1084,7 +1084,7 @@ describe.skipIf(!url)("extract builds", () => {
       });
       expect(down2.failure).toBeUndefined();
       expect(down2.entry.extract?.upstreams).toEqual([
-         { target: "credible.up", generation: 2 },
+         { kind: "extract", target: "credible.up", generation: 2 },
       ]);
       expect(
          await idsAt(`${down.address}__g1`, down2.entry.extract!.snapshot!),

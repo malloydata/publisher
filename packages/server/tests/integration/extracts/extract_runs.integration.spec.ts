@@ -720,7 +720,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       // never from the origin.
       for (const target of ["credible.duck_totals", "credible.duck_named"]) {
          expect(byTarget[target].extract.upstreams).toEqual([
-            { target: "credible.duck_orders", generation: 1 },
+            { kind: "extract", target: "credible.duck_orders", generation: 1 },
          ]);
          expect(byTarget[target].dataAsOf).toBe(up.dataAsOf);
          expect(byTarget[target].connectionName).toBe("credible");
@@ -729,7 +729,11 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       // served, and the extract chains to the view's copy.
       const view = byTarget["credible.duck_view"];
       expect(byTarget["credible.duck_view_down"].extract.upstreams).toEqual([
-         { target: "credible.duck_view", generation: view.extract.generation },
+         {
+            kind: "extract",
+            target: "credible.duck_view",
+            generation: view.extract.generation,
+         },
       ]);
       expect(byTarget["credible.duck_view_down"].dataAsOf).toBe(view.dataAsOf);
       await until(

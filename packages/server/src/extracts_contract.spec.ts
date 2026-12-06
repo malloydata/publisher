@@ -267,9 +267,33 @@ describe("the extracts contract", () => {
                "upstreams",
             ]),
          );
+         // Each upstream is one of two kinds, told apart by `kind`.
+         const items = fields.properties?.upstreams?.items as Schema & {
+            oneOf?: Schema[];
+            discriminator?: {
+               propertyName?: string;
+               mapping?: Record<string, string>;
+            };
+         };
+         expect(items.discriminator).toEqual({
+            propertyName: "kind",
+            mapping: {
+               extract: ref("ExtractUpstreamGeneration"),
+               stored: ref("ExtractUpstreamStoredTable"),
+            },
+         });
+         expect(items.oneOf?.map((o) => o.$ref)).toEqual([
+            ref("ExtractUpstreamGeneration"),
+            ref("ExtractUpstreamStoredTable"),
+         ]);
          expect(
-            sorted(fields.properties?.upstreams?.items?.required ?? []),
-         ).toEqual(sorted(["target", "generation"]));
+            sorted(schemas.ExtractUpstreamGeneration.required ?? []),
+         ).toEqual(sorted(["kind", "target", "generation"]));
+         expect(
+            sorted(schemas.ExtractUpstreamStoredTable.required ?? []),
+         ).toEqual(
+            sorted(["kind", "sourceEntityId", "physicalTableName", "builtAt"]),
+         );
          expect(fields.properties?.base?.required).toEqual(["generation"]);
          expect(flat(fields.properties?.base?.description)).toContain(
             "Present exactly on an incremental generation.",
@@ -633,8 +657,9 @@ describe("the extracts contract", () => {
       expect(flat(docs)).toContain(
          "MySQL, Trino and Databricks have no describer, so each is refused as `extract-origin-unsupported`",
       );
+      expect(flat(docs)).not.toContain("is pending");
       expect(flat(docs)).toContain(
-         "**An extract over a stored source is pending.**",
+         "is built over that stored table, never from the origin's raw rows",
       );
    });
 
@@ -1170,13 +1195,11 @@ describe("the extracts contract", () => {
       expect(d).toContain(
          "A 400 (v0 `reason` `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its `InvalidRequestDetails` naming the field)",
       );
-      // upstreams on the manifest entry stay {target, generation}.
+      // An extract upstream on the manifest entry is {kind, target, generation}.
       for (const schemas of [v0, v1]) {
-         expect(
-            keys(
-               schemas.ExtractManifestFields.properties?.upstreams?.items ?? {},
-            ),
-         ).toEqual(sorted(["target", "generation"]));
+         expect(keys(schemas.ExtractUpstreamGeneration)).toEqual(
+            sorted(["kind", "target", "generation"]),
+         );
       }
    });
 

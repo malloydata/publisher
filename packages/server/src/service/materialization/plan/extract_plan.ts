@@ -8,9 +8,9 @@
  * output columns, its resolved freshness window and its `freshness.max=`;
  * one refused at load is a `refusedSources` entry with reason
  * `extract_finding` and its `extractFinding`. Each is a node of its origin
- * connection's build graph, depending on the package's extracts it reads,
- * in a level after every level of that graph holding one of them, so a host
- * builds an upstream before a chained extract over it.
+ * connection's build graph, depending on the package's extracts and stored
+ * tables it reads, in a level after every level of that graph holding one
+ * of them, so a host builds an upstream before an extract over it.
  *
  * Pure.
  */
@@ -90,16 +90,17 @@ export function withExtractPlan(
          ...neverLiveField(true),
       };
       sources[p.sourceID] = entry;
+      // It waits for each extract and each stored table it reads.
+      const dependsOn = [
+         ...p.upstreams.flatMap((u) => {
+            const id = sourceIdOf.get(u);
+            return id ? [id] : [];
+         }),
+         ...(p.storedUpstreams ?? []).map((u) => u.sourceID),
+      ];
       const node = {
          sourceID: p.sourceID,
-         ...(p.upstreams.length > 0
-            ? {
-                 dependsOn: p.upstreams.flatMap((u) => {
-                    const id = sourceIdOf.get(u);
-                    return id ? [id] : [];
-                 }),
-              }
-            : {}),
+         ...(dependsOn.length > 0 ? { dependsOn } : {}),
       };
       let graph = graphs.find((g) => g.connectionName === p.originConnection);
       if (!graph) {

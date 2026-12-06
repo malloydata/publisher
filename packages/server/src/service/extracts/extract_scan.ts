@@ -175,6 +175,12 @@ export interface ExtractDeclaration {
     */
    shapeUndecided?: { code: string; message: string };
    /**
+    * What a hand-written extract's describe at load found of its origin:
+    * the first finding, once its binder described it. The outcome rule
+    * decides it as a generated extract's (extract_origin_state.ts).
+    */
+   originFinding?: { code: string; message: string };
+   /**
     * What a generated extract inferred from its origin at load, once its
     * binder derived it: named in its `storage-rewritten` warning.
     */
