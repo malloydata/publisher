@@ -40,7 +40,7 @@ is built from `daily`'s stored table.
 
 source: orders is orders_pg.table('public.cfl_orders')
 
-#@ persist name="cfl_daily" storage=lake
+#@ persist name="cfl_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -53,7 +53,7 @@ source: daily_public is daily -> { select: * } include {
     total_amount
 }
 
-#@ persist name="cfl_rollup" storage=lake
+#@ persist name="cfl_rollup"
 source: rollup is daily_public -> {
   aggregate: grand_total is total_amount.sum()
 }
@@ -61,8 +61,8 @@ source: rollup is daily_public -> {
 
 ## Publish
 
-expect binding: daily -> lake
-expect binding: rollup -> lake
+expect binding: daily -> orders_pg
+expect binding: rollup -> orders_pg
 expect upstreams: rollup -> reused
 
 ## Query rollup
@@ -85,7 +85,7 @@ Expect:
 
 ## Build (orchestrated, pkg=cfl)
 
-- rollup -> cfl_rollup__g2 @ lake (reused)
+- rollup -> cfl_rollup__g2 (reused)
   reference: daily
 
 ## Bind cfl

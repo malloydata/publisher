@@ -54,8 +54,8 @@ describe("annotationNearMisses", () => {
          // only warns.
          expect(finding).toMatchObject(
             meant.startsWith("#@ ")
-               ? { code: MATERIALIZATION_NEAR_MISS_CODE, tier: "malformed" }
-               : { code: ANNOTATION_NEAR_MISS_CODE, tier: "unservable" },
+               ? { code: MATERIALIZATION_NEAR_MISS_CODE, outcome: "malformed" }
+               : { code: ANNOTATION_NEAR_MISS_CODE, outcome: "unservable" },
          );
          expect(finding?.message).toContain(`did you mean \`${meant}\`?`);
          expect(finding?.rewrite).toBe(`write \`${meant}\``);
@@ -85,7 +85,7 @@ describe("annotationNearMisses", () => {
          const [finding] = scan(text);
          expect(finding).toMatchObject({
             code: MATERIALIZATION_NEAR_MISS_CODE,
-            tier: "malformed",
+            outcome: "malformed",
          });
          expect(finding?.message).toContain("`#@ persist`");
       }
@@ -143,7 +143,7 @@ describe("annotationNearMisses", () => {
             const [finding] = scan(text);
             expect(finding).toMatchObject({
                code: MATERIALIZATION_NEAR_MISS_CODE,
-               tier: "malformed",
+               outcome: "malformed",
             });
             expect(finding?.message).toContain(`did you mean \`${meant}\`?`);
          }
@@ -154,11 +154,32 @@ describe("annotationNearMisses", () => {
       });
    });
 
+   it("fails the load on a near miss of #(extract), within one edit only", () => {
+      for (const text of [
+         '#(extrct) into="lake"',
+         '#(Extract) into="lake"',
+         '# (extract) into="lake"',
+         '#(extracts) into="lake"',
+      ]) {
+         const [finding] = scan(text);
+         expect(finding).toMatchObject({
+            code: MATERIALIZATION_NEAR_MISS_CODE,
+            outcome: "malformed",
+         });
+         expect(finding?.message).toContain("did you mean `#(extract)`?");
+      }
+      expect(scan('#(extract) into="lake"')).toEqual([]);
+      // Two edits from extract, and words another app may route on: not ours.
+      for (const text of ["#(exact)", "#(extra)", "#(retract)", "#(attract)"]) {
+         expect(scan(text)).toEqual([]);
+      }
+   });
+
    it("reports a prefix Malloy cannot route", () => {
       const [finding] = scan("#percent");
       expect(finding).toMatchObject({
          code: ANNOTATION_MALFORMED_ROUTE_CODE,
-         tier: "unservable",
+         outcome: "unservable",
       });
       expect(finding?.rewrite).toContain("`# …`");
    });

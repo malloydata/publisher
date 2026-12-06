@@ -31,11 +31,11 @@ source: scoped is base extend {
   where: region ~ $REGION
 }
 
-                                        
+                           
 source: scoped_rollup is scoped -> {
   group_by: order_date
   aggregate: t is amount.sum()
 }
 
-#@ persist name="f1_scoped" storage=lake
+#@ persist name="f1_scoped"
 source: scoped_rollup__persist is scoped_rollup

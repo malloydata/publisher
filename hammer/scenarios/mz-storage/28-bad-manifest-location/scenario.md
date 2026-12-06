@@ -44,7 +44,7 @@ load, because of a manifest the host cannot reach.
 
 source: orders is orders_pg.table('public.bml_orders')
 
-#@ persist name="bml_daily" storage=lake
+#@ persist name="bml_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -53,7 +53,7 @@ source: daily is orders -> {
 
 ## Publish
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Query rollup
 
@@ -76,7 +76,7 @@ Expect:
 
 ## Query rollup (again)
 
-Stale ⇒ served from the storage snapshot (the publisher's local-store rebind).
+Stale ⇒ served from the stored snapshot (the publisher's local-store rebind).
 
 Expect:
 

@@ -37,7 +37,7 @@ ORDER BY 1 desc NULLS LAST
 
 source: orders is orders_pg.table('public.pn_orders')
 
-                                          
+                             
 source: mixed is orders -> {
   group_by: order_date
   aggregate: total is amount.sum()
@@ -49,7 +49,7 @@ source: reserved is orders -> {
   aggregate: total is amount.sum(), n is count()
 }
 
-#@ persist name="OrdersDaily" storage=lake
+#@ persist name="OrdersDaily"
 source: mixed__persist is mixed
 
 #@ persist name="order"

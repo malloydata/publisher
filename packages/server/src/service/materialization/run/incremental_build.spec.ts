@@ -48,18 +48,14 @@ function lineage(
    overrides: {
       declaration?: IncrementalDeclaration | undefined;
       dialect?: string;
-      targetDialect?: string;
-      storageDestinationName?: string;
    } = {},
 ) {
    return incrementalLineage({
       declaration:
          "declaration" in overrides ? overrides.declaration : declaration(),
       dialect: overrides.dialect ?? "postgres",
-      targetDialect: overrides.targetDialect ?? overrides.dialect ?? "postgres",
       physicalTableName: "orders_v1",
       connectionName: "wh",
-      storageDestinationName: overrides.storageDestinationName,
       sourceEntityId: "addr-1",
    });
 }
@@ -119,43 +115,11 @@ describe("incrementalLineage", () => {
    });
 
    it("declines a dialect off the allowlist", () => {
-      expect(lineage({ dialect: "duckdb" })).toBeUndefined();
-   });
-
-   it("describes a storage= build, whose table lives in the destination", () => {
-      // The destination is part of the boundary's table identity, so the same
-      // source materialized in the database tier and stored yields two distinct lineages.
-      const stored = lineage({
-         targetDialect: "duckdb",
-         storageDestinationName: "lake",
-      });
-      expect(stored?.storageDestinationName).toBe("lake");
-      expect(lineage()?.storageDestinationName).toBeUndefined();
-   });
-
-   it("describes a pair table, replaced by its parent key in DuckDB", () => {
-      const pair = declaration({
-         declaredMergeKey: true,
-         mergeKeys: [{ name: "id", ...DIMENSION, malloyType: "number" }],
-         strategy: "merge",
-         pair: { parentKey: "id", parentRow: "__parent_row" },
-      });
-      expect(
-         lineage({ declaration: pair, targetDialect: "duckdb" })?.pair,
-      ).toEqual({ parentKey: "id", parentRow: "__parent_row" });
-      // Anywhere else, or keyed on anything but the parent, it seeds.
-      expect(lineage({ declaration: pair })).toBeUndefined();
-      expect(
-         lineage({
-            declaration: { ...pair, mergeKeys: [] },
-            targetDialect: "duckdb",
-         }),
-      ).toBeUndefined();
-      expect(lineage()).not.toHaveProperty("pair");
+      expect(lineage({ dialect: "trino" })).toBeUndefined();
    });
 
    it("declines a target engine whose transactional apply is unproven", () => {
-      expect(lineage({ targetDialect: "mysql" })).toBeUndefined();
+      expect(lineage({ dialect: "mysql" })).toBeUndefined();
    });
 
    it("declines a watermark that is not a materialized dimension", () => {
@@ -216,7 +180,6 @@ describe("planSourceRefresh: a boundary measured under a partition= address", ()
    const lineage = {
       physicalTableName: "daily",
       connectionName: "wh",
-      storageDestinationName: "lake",
       sourceEntityId: makeDigest("conn-digest", SQL),
       watermarkName: "d",
       watermarkType: "date",
@@ -233,7 +196,6 @@ describe("planSourceRefresh: a boundary measured under a partition= address", ()
       derivedStrategy: "range_replace" as const,
       physicalTableName: "daily",
       connectionName: "wh",
-      storageDestinationName: "lake",
    };
    const context = (overrides: Partial<IncrementalRunContext> = {}) =>
       ({
@@ -249,9 +211,9 @@ describe("planSourceRefresh: a boundary measured under a partition= address", ()
          ...overrides,
       }) as unknown as IncrementalRunContext;
    const target = {
-      dialect: "duckdb",
-      quotedTablePath: '"lake"."daily"',
-      logicalTablePath: "lake.daily",
+      dialect: "postgres",
+      quotedTablePath: '"public"."daily"',
+      logicalTablePath: "public.daily",
    } as unknown as DeltaTarget;
 
    it("seeds a standalone run, as a changed definition", async () => {
@@ -278,7 +240,6 @@ describe("planSourceRefresh: a boundary measured under a partition= address", ()
             strategy: measured.derivedStrategy,
             physicalTableName: measured.physicalTableName,
             connectionName: measured.connectionName,
-            storageDestinationName: measured.storageDestinationName,
          } as never,
       ]);
       await expect(

@@ -119,9 +119,7 @@ describe("publisher_materialization_eligibility_refused_total", () => {
    it("counts one refused source once per plan", async () => {
       const pkg = await packages.create(NOW_SOURCE);
       const outcome = await computePackageBuildPlan(pkg);
-      expect(
-         Object.keys(outcome.sourceEligibility?.refused ?? {}),
-      ).toHaveLength(1);
+      expect(Object.keys(outcome.plan?.refusedSources ?? {})).toHaveLength(1);
       // Deriving counts; it records nothing until the plan is adopted.
       expect(
          await harness.collectCounter(
@@ -162,9 +160,7 @@ describe("publisher_materialization_eligibility_refused_total", () => {
    }, 30_000);
 
    it("counts no source the plan does not refuse", async () => {
-      // Database and buildable on the package's DuckDB sandbox, which a
-      // `storage=` build cannot pass through: the storage gate's verdict
-      // (only whether it may be served from a stored table) is not a refusal.
+      // Database and buildable on the package's DuckDB sandbox.
       const pkg = await packages.create(ONE_PERSIST_SOURCE);
       const compiled = await compilePackageBuildPlan(pkg);
       const outcome = derivePackagePlan(
@@ -173,9 +169,6 @@ describe("publisher_materialization_eligibility_refused_total", () => {
       );
       recordEligibilityRefusals(outcome.eligibilityRefused);
       expect(outcome.plan?.refusedSources ?? {}).toEqual({});
-      expect(Object.values(outcome.sourceEligibility.refused)).toEqual([
-         expect.stringContaining("cannot be passed through"),
-      ]);
       expect(
          await harness.collectCounter(
             "publisher_materialization_eligibility_refused_total",
@@ -453,7 +446,7 @@ describe("a storage build's instruments", () => {
             {
                columns: [{ name: "flag", type: "boolean" }],
             },
-         );
+         ).catch(() => undefined);
       } finally {
          await dispose();
       }

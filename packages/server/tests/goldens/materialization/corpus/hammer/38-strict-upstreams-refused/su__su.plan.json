@@ -64,8 +64,7 @@
     "sources": {
       "daily@<hammer>/su/su.malloy": {
         "annotationFields": {
-          "name": "su_daily",
-          "storage": "lake"
+          "name": "su_daily"
         },
         "columns": [
           {
@@ -98,8 +97,7 @@
       },
       "rollup@<hammer>/su/su.malloy": {
         "annotationFields": {
-          "name": "su_rollup",
-          "storage": "lake"
+          "name": "su_rollup"
         },
         "columns": [
           {

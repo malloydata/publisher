@@ -27,8 +27,8 @@ given:
 
 source: raw is orders_pg.sql('SELECT order_id, org_id, amount FROM public.gbb_orders')
 
-                                         
+                              
 source: orders is raw -> { where: org_id = $ORG_ID; select: * }
 
-#@ persist name="gbb_orders" storage=lake
+#@ persist name="gbb_orders_t"
 source: orders__persist is orders

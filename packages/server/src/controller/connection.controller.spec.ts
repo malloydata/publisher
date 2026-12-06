@@ -7,9 +7,14 @@ import type {
    RunSQLOptions,
    StreamingConnection,
 } from "@malloydata/malloy";
+import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import * as net from "net";
+import * as util from "util";
 import sinon from "sinon";
 
 import {
@@ -18,6 +23,9 @@ import {
    ConnectionFailedError,
    ConnectionNotFoundError,
    ConnectionPoolExhaustedError,
+   DuckDBInstanceReplacingError,
+   DuckDBInstanceUnrecoverableError,
+   DuckLakeCatalogUnavailableError,
    internalErrorToHttpError,
    InvalidArgumentError,
    PackageNotFoundError,
@@ -551,6 +559,70 @@ describe("ConnectionController.getConnectionQueryData pool exhaustion", () => {
       expect(thrown).toBe(error);
    });
 
+   it("passes a DuckDBInstanceReplacingError from runSQL through unwrapped", async () => {
+      const error = new DuckDBInstanceReplacingError();
+      const runSQL = sinon.stub().rejects(error);
+      const { controller } = buildController(runSQL);
+
+      const thrown = await controller
+         .getConnectionQueryData(
+            "env",
+            "conn",
+            "SELECT 1",
+            "",
+            undefined,
+            undefined,
+            undefined,
+            {},
+         )
+         .catch((e: unknown) => e);
+
+      expect(thrown).toBe(error);
+   });
+
+   it("passes a DuckDBInstanceReplacingError from runSQLStream through unwrapped", async () => {
+      const error = new DuckDBInstanceReplacingError();
+      const fakeConnection = {
+         canStream(): true {
+            return true;
+         },
+         // eslint-disable-next-line require-yield -- the stream fails before its first row
+         async *runSQLStream(): AsyncIterableIterator<QueryRecord> {
+            throw error;
+         },
+      } as unknown as Connection;
+      const fakeStore = fakeOf<ConnectionAdmin>({
+         getEnvironment: sinon.stub().resolves({
+            assertCanAdmitQuery: sinon.stub().returns(undefined),
+            getApiConnection: unmanagedConnection,
+         }),
+      });
+      const controller = new ConnectionController(fakeStore);
+      sinon
+         .stub(
+            controller as unknown as {
+               getMalloyConnection: (...args: unknown[]) => Promise<Connection>;
+            },
+            "getMalloyConnection",
+         )
+         .resolves(fakeConnection);
+
+      const thrown = await controller
+         .getConnectionQueryData(
+            "env",
+            "conn",
+            "SELECT 1",
+            "",
+            undefined,
+            undefined,
+            undefined,
+            {},
+         )
+         .catch((e: unknown) => e);
+
+      expect(thrown).toBe(error);
+   });
+
    it("passes a ConnectionPoolExhaustedError from runSQLStream through unwrapped", async () => {
       const error = exhausted();
       const fakeConnection = {
@@ -609,12 +681,14 @@ describe("ConnectionController.getConnectionQueryData streaming", () => {
    function buildStreamingController(opts: {
       rows: QueryRecord[];
       honorRowLimit?: boolean;
+      /** Stats the fake driver reports through `onRunStats`. */
+      runStats?: { queryCostBytes?: number };
    }): {
       controller: ConnectionController;
       seenSql: { value: string | undefined };
       seenOptions: { value: RunSQLOptions | undefined };
    } {
-      const { rows, honorRowLimit = true } = opts;
+      const { rows, honorRowLimit = true, runStats } = opts;
       const seenSql = { value: undefined as string | undefined };
       const seenOptions = { value: undefined as RunSQLOptions | undefined };
       const fakeConnection = {
@@ -633,6 +707,9 @@ describe("ConnectionController.getConnectionQueryData streaming", () => {
                   : rows.length;
             for (let i = 0; i < Math.min(rows.length, limit); i += 1) {
                yield rows[i];
+            }
+            if (runStats) {
+               options?.onRunStats?.(runStats);
             }
          },
       } as unknown as StreamingConnection;
@@ -654,6 +731,33 @@ describe("ConnectionController.getConnectionQueryData streaming", () => {
          .resolves(fakeConnection as unknown as Connection);
       return { controller, seenSql, seenOptions };
    }
+
+   it("answers with the bytes the query scanned, which a publisher proxy reads from data", async () => {
+      const { controller, seenOptions } = buildStreamingController({
+         rows: [{ a: 1 }],
+         runStats: { queryCostBytes: 1234 },
+      });
+      const result = await controller.getConnectionQueryData(
+         "env",
+         "conn",
+         "SELECT a FROM t",
+         // A caller-sent onRunStats must not reach the driver.
+         JSON.stringify({ onRunStats: "x" }),
+         undefined,
+         undefined,
+         undefined,
+         {},
+      );
+      const parsed = JSON.parse(result.data ?? "") as {
+         runStats?: { queryCostBytes?: number };
+      };
+      expect(parsed.runStats).toEqual({ queryCostBytes: 1234 });
+      // The driver is handed the server's callback, not the caller's value.
+      expect(
+         typeof (seenOptions.value as { onRunStats?: unknown } | undefined)
+            ?.onRunStats,
+      ).toBe("function");
+   });
 
    it("routes through runSQLStream and asks the driver for cap+1 rows", async () => {
       setEnv({ PUBLISHER_MAX_QUERY_ROWS: "5" });
@@ -1667,6 +1771,190 @@ describe("ConnectionController getTable not-found mapping", () => {
    });
 });
 
+describe("ConnectionController getTable quotes the table path", () => {
+   afterEach(() => sinon.restore());
+
+   /**
+    * A controller over `malloyConnection` for a connection of `type`, and
+    * the paths its driver was handed.
+    */
+   function tableController(
+      type: string,
+      malloyConnection: Connection,
+   ): ConnectionController {
+      const fakeStore = fakeOf<ConnectionAdmin>({
+         getEnvironment: sinon.stub().resolves({
+            getApiConnection: sinon.stub().returns({ name: "warehouse", type }),
+         }),
+      });
+      const controller = new ConnectionController(fakeStore);
+      sinon
+         .stub(
+            controller as unknown as {
+               getMalloyConnection: (...args: unknown[]) => Promise<Connection>;
+            },
+            "getMalloyConnection",
+         )
+         .resolves(malloyConnection);
+      return controller;
+   }
+
+   /** A driver of `dialectName` that echoes the path it reads, as Malloy's do. */
+   function echoingDriver(dialectName: string): {
+      connection: Connection;
+      paths: string[];
+   } {
+      const paths: string[] = [];
+      const connection = {
+         dialectName,
+         fetchTableSchema: async (name: string, tablePath: string) => {
+            paths.push(tablePath);
+            return {
+               type: "table",
+               name,
+               tablePath,
+               fields: [{ name: "id", type: "number" }],
+            };
+         },
+      } as unknown as Connection;
+      return { connection, paths };
+   }
+
+   // [connection type, dialect, path as given, path the driver reads]
+   const cases: [string, string, string, string][] = [
+      ["duckdb", "duckdb", "main.orders", '"main"."orders"'],
+      ["duckdb", "duckdb", "orders LIMIT 0", '"orders LIMIT 0"'],
+      ["duckdb", "duckdb", "orders;", '"orders;"'],
+      ["duckdb", "duckdb", '"Odd Name"', '"Odd Name"'],
+      ["duckdb", "duckdb", "main.Odd Name", '"main"."Odd Name"'],
+      ["duckdb", "duckdb", 'main."a""b"', '"main"."a""b"'],
+      ["mysql", "mysql", "db.orders", "`db`.`orders`"],
+      ["mysql", "mysql", "orders; DROP TABLE t", "`orders; DROP TABLE t`"],
+      ["mysql", "mysql", "db.`a``b`", "`db`.`a``b`"],
+      ["snowflake", "snowflake", "db.s.orders", '"DB"."S"."ORDERS"'],
+      ["snowflake", "snowflake", 'db.s."Mixed"', '"DB"."S"."Mixed"'],
+      ["snowflake", "snowflake", "s.t WHERE 1=1", '"S"."T WHERE 1=1"'],
+      ["trino", "trino", "cat.s.orders", '"cat"."s"."orders"'],
+      ["trino", "trino", "s.t; SELECT 1", '"s"."t; SELECT 1"'],
+      ["databricks", "databricks", "cat.s.orders", "`cat`.`s`.`orders`"],
+      ["databricks", "databricks", "s.t x", "`s`.`t x`"],
+      ["databricks", "databricks", "s.`a``b`", "`s`.`a``b`"],
+      ["postgres", "postgres", "public.Orders", '"public"."orders"'],
+      ["postgres", "postgres", 'public."Orders"', '"public"."Orders"'],
+      ["sqlserver", "tsql", "dbo.orders", '"dbo"."orders"'],
+   ];
+
+   for (const [type, dialect, given, read] of cases) {
+      it(`${dialect} reads ${JSON.stringify(given)} as ${read}, and answers it as given`, async () => {
+         const { connection, paths } = echoingDriver(dialect);
+         const table = await tableController(type, connection).getTable(
+            "env",
+            "warehouse",
+            "s",
+            given,
+         );
+         expect(paths).toEqual([read]);
+         expect(table.resource).toBe(given);
+         expect(JSON.parse(table.source ?? "{}").tablePath).toBe(given);
+      });
+   }
+
+   it("refuses a path that does not parse, before the driver reads it", async () => {
+      for (const given of ['a"b', "s.", "`unclosed", 's."t', "s.t` x"]) {
+         const { connection, paths } = echoingDriver("duckdb");
+         await expect(
+            tableController("duckdb", connection).getTable(
+               "env",
+               "warehouse",
+               "s",
+               given,
+            ),
+         ).rejects.toBeInstanceOf(BadRequestError);
+         expect(paths).toEqual([]);
+      }
+   });
+
+   it("hands BigQuery's driver, which reads through its tables API, the path as given", async () => {
+      const { connection, paths } = echoingDriver("standardsql");
+      await tableController("bigquery", connection).getTable(
+         "env",
+         "warehouse",
+         "ds",
+         "my-proj.ds.orders",
+      );
+      expect(paths).toEqual(["my-proj.ds.orders"]);
+   });
+
+   it("hands a publisher connection's remote, which quotes it there, the path as given", async () => {
+      const { connection, paths } = echoingDriver("duckdb");
+      await tableController("publisher", connection).getTable(
+         "env",
+         "warehouse",
+         "main",
+         "main.orders",
+      );
+      expect(paths).toEqual(["main.orders"]);
+   });
+
+   describe("on DuckDB", () => {
+      // A database file of its own: an in-memory DuckDB instance is shared
+      // with every other spec in the process that opens one.
+      let dir: string;
+      let duckdb: DuckDBConnection;
+
+      beforeAll(async () => {
+         dir = mkdtempSync(join(tmpdir(), "table-path-quoting-"));
+         duckdb = new DuckDBConnection(
+            "warehouse",
+            join(dir, "warehouse.duckdb"),
+         );
+         await duckdb.runSQL(
+            `CREATE TABLE orders AS SELECT 1 AS id; CREATE TABLE "Odd Name" AS SELECT 2 AS x`,
+         );
+      });
+
+      afterAll(async () => {
+         await duckdb.close();
+         rmSync(dir, { recursive: true, force: true });
+      });
+
+      const getTable = async (tablePath: string) => {
+         return tableController("duckdb", duckdb).getTable(
+            "env",
+            "warehouse",
+            "main",
+            tablePath,
+         );
+      };
+
+      it("reads an ordinary, a qualified and a quoted name", async () => {
+         expect((await getTable("orders")).columns).toEqual([
+            { name: "id", type: "number" },
+         ]);
+         expect((await getTable("main.orders")).resource).toBe("main.orders");
+         expect((await getTable('"Odd Name"')).columns).toEqual([
+            { name: "x", type: "number" },
+         ]);
+         expect((await getTable("main.Odd Name")).columns).toEqual([
+            { name: "x", type: "number" },
+         ]);
+      });
+
+      it("reads SQL after the name as part of the name, so no such table", async () => {
+         for (const tablePath of [
+            "orders LIMIT 0",
+            "orders;",
+            "orders, (SELECT 1 AS y)",
+            "(SELECT 1 AS y)",
+         ]) {
+            await expect(getTable(tablePath)).rejects.toBeInstanceOf(
+               TableNotFoundError,
+            );
+         }
+      });
+   });
+});
+
 /**
  * getConnectionSqlSource runs the same classification as getTable. It had no
  * tests before, so the behavior below was unverified in either direction.
@@ -1775,6 +2063,138 @@ describe("ConnectionController getConnectionSqlSource error mapping", () => {
       await expect(getSqlSource(controller)).rejects.toThrow(
          "plain string failure",
       );
+   });
+});
+
+/**
+ * A refusal the connection raises on purpose, with a message written for the
+ * caller (an instance being replaced, a pool with no free session), is the
+ * answer on the table and SQL-source routes too, not a generic 502, and its
+ * cause chain, which can hold a DuckDB message, is never logged.
+ */
+describe("ConnectionController table and SQL-source routes pass a refusal through", () => {
+   afterEach(() => sinon.restore());
+
+   const refusals: Array<[string, () => Error]> = [
+      [
+         "DuckDBInstanceReplacingError",
+         () =>
+            new DuckDBInstanceReplacingError({
+               cause: new Error("INTERNAL Error: a quoted 'value'"),
+            }),
+      ],
+      [
+         "DuckDBInstanceUnrecoverableError",
+         () => new DuckDBInstanceUnrecoverableError(),
+      ],
+      [
+         "DuckLakeCatalogUnavailableError",
+         () => new DuckLakeCatalogUnavailableError("lake"),
+      ],
+      [
+         "ConnectionPoolExhaustedError",
+         () => new ConnectionPoolExhaustedError("no free database session"),
+      ],
+   ];
+
+   /** A lookup that throws `outcome`, or returns it as text, as BigQuery, Postgres, Databricks and SQL Server do. */
+   function buildController(outcome: Error | string): ConnectionController {
+      const lookup = () =>
+         typeof outcome === "string"
+            ? sinon.stub().resolves(outcome)
+            : sinon.stub().rejects(outcome);
+      const fakeConnection = {
+         fetchTableSchema: lookup(),
+         fetchSelectSchema: lookup(),
+      } as unknown as Connection;
+      const fakeStore = fakeOf<ConnectionAdmin>({
+         getEnvironment: sinon.stub().resolves({
+            getApiConnection: sinon
+               .stub()
+               .returns({ name: "warehouse", type: "duckdb" }),
+         }),
+      });
+      const controller = new ConnectionController(fakeStore);
+      sinon
+         .stub(
+            controller as unknown as {
+               getMalloyConnection: (...args: unknown[]) => Promise<Connection>;
+            },
+            "getMalloyConnection",
+         )
+         .resolves(fakeConnection);
+      return controller;
+   }
+
+   it.each(refusals)(
+      "getTable answers %s unchanged and logs nothing at error",
+      async (_name, make) => {
+         const error = make();
+         const logError = sinon.stub(logger, "error");
+         const thrown = await buildController(error)
+            .getTable("env", "warehouse", "main", "main.orders")
+            .catch((e: unknown) => e);
+         expect(thrown).toBe(error);
+         expect(logError.called).toBe(false);
+      },
+   );
+
+   it.each(refusals)(
+      "getConnectionSqlSource answers %s unchanged",
+      async (_name, make) => {
+         const error = make();
+         const thrown = await buildController(error)
+            .getConnectionSqlSource("env", "warehouse", "SELECT 1")
+            .catch((e: unknown) => e);
+         expect(thrown).toBe(error);
+      },
+   );
+
+   it.each(refusals)(
+      "neither route logs the cause's DuckDB text for %s",
+      async (_name, make) => {
+         const spies = (["error", "warn", "info", "debug"] as const).map(
+            (level) => sinon.stub(logger, level),
+         );
+         const controller = buildController(make());
+         await controller
+            .getTable("env", "warehouse", "main", "main.orders")
+            .catch(() => undefined);
+         await controller
+            .getConnectionSqlSource("env", "warehouse", "SELECT 1")
+            .catch(() => undefined);
+         expect(
+            util.inspect(
+               spies.map((spy) => spy.getCalls().map((call) => call.args)),
+               { depth: null },
+            ),
+         ).not.toContain("a quoted 'value'");
+      },
+   );
+
+   it("getTable still classifies a failure the driver returned as text, and logs it at error", async () => {
+      const logError = sinon.stub(logger, "error");
+      const unreachable = await buildController(
+         "connect ECONNREFUSED 10.0.0.1:5432",
+      )
+         .getTable("env", "warehouse", "main", "main.orders")
+         .catch((e: unknown) => e);
+      expect(unreachable).toBeInstanceOf(ConnectionFailedError);
+      expect(
+         internalErrorToHttpError(unreachable as Error, { log: false }),
+      ).toMatchObject({ status: 502, json: { reason: "CONNECTION_FAILED" } });
+
+      const other = await buildController(
+         "Error fetching schema for main.orders: some driver failure",
+      )
+         .getTable("env", "warehouse", "main", "main.orders")
+         .catch((e: unknown) => e);
+      expect(other).toBeInstanceOf(ConnectionError);
+      expect(logError.calledOnce).toBe(true);
+      expect((logError.firstCall.args as unknown[])[1]).toMatchObject({
+         tableKey: expect.anything(),
+         tablePath: "main.orders",
+      });
    });
 });
 
@@ -2253,22 +2673,24 @@ describe("ConnectionController getTable DuckLake paths", () => {
    }
 
    it("reads a bare name the remote connection sends from the default schema", async () => {
-      expect(await describedPath("orders", "orders")).toBe("lake.orders");
+      expect(await describedPath("orders", "orders")).toBe('"lake"."orders"');
    });
 
    it("reads a bare name under a schema the route names", async () => {
-      expect(await describedPath("main", "orders")).toBe("lake.main.orders");
+      expect(await describedPath("main", "orders")).toBe(
+         '"lake"."main"."orders"',
+      );
    });
 
    it("prefixes a schema-qualified path with the catalog", async () => {
       expect(await describedPath("main", "main.orders")).toBe(
-         "lake.main.orders",
+         '"lake"."main"."orders"',
       );
    });
 
    it("leaves a path already naming the catalog as it is", async () => {
       expect(await describedPath("lake", "lake.main.orders")).toBe(
-         "lake.main.orders",
+         '"lake"."main"."orders"',
       );
    });
 });

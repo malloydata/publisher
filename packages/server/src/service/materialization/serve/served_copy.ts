@@ -26,11 +26,6 @@
  * location comes from the compiled model (a top-level source's range starts
  * after `source: ` and covers `<name> is <definition>`), and every emitted name
  * and string goes through `malloy_text.ts`.
- *
- * `<alias>` is a connection name only the server knows (see
- * served_copy_config.ts), so an author's file can never name a storage
- * destination: the served copy reaches the destination only through
- * `virtual()` handles the server mapped.
  */
 
 import {
@@ -41,8 +36,6 @@ import {
 } from "../../malloy_text";
 import { noteSource } from "../text/field_notes";
 import type { MaterializeReadTimeTerm } from "../domain/read_time_terms";
-import type { MaterializePlan } from "../domain/table_plans";
-import { pairRerootBase, pairRerootJoins } from "../text/pair_reroot";
 import { storedMalloyType } from "../stored_column_types";
 
 export { storedMalloyType };
@@ -96,7 +89,7 @@ export interface Reroot {
    range: ServedCopyRange;
    /** The source's name in its declaring file. */
    sourceName: string;
-   /** The connection name the served copy reaches the destination by. */
+   /** The connection the stored table is read on: its source's own. */
    connectionAlias: string;
    /** The virtualMap handle for the stored table. */
    virtualHandle: string;
@@ -206,15 +199,6 @@ export interface Reroot {
     * ({@link PairReroot}).
     */
    pair?: PairReroot;
-   /**
-    * With {@link pair}, in a chained `storage=` build's text only: the plan
-    * the pair table was built from, so its source is re-rooted with its join
-    * put back (text/pair_reroot.ts), one row per parent and a join_many per
-    * level, rather than read flat as the served copy reads it. A downstream
-    * built over it then aggregates as live does whatever its view writes, as
-    * a database view over a pair table is built. Never set on a served copy.
-    */
-   pairJoinedBack?: MaterializePlan;
    /**
     * For a `#(materialize)` re-root: the join_ones it inlines (`inline=`),
     * each answered from its stored `<join>__<field>` columns with no join at
@@ -754,8 +738,8 @@ export function buildServedCopy(
             continue;
          }
          // A kept `include { … }` that hides a column the table does not
-         // hold (a v1 `storage=` table that does not hold every column its
-         // source declares) cannot compile on it: refused before the
+         // hold (a v1 table that does not hold every column its source
+         // declares) cannot compile on it: refused before the
          // re-root, saying why.
          const hiddenUnstored =
             r.keepsIncludes && spans?.extendStart !== undefined
@@ -946,7 +930,6 @@ export function rerootDeclaration(
       | "readTimeTerms"
       | "keptBlocks"
       | "pair"
-      | "pairJoinedBack"
       | "inlinedJoins"
       | "computedAtRead"
       | "keepsIncludes"
@@ -959,11 +942,9 @@ export function rerootDeclaration(
       throughIncludes: r.keepsIncludes === true,
    });
    if (!spans) return undefined;
-   const joinedBack = r.pair ? r.pairJoinedBack : undefined;
-   const base = rerootBase(r, joinedBack);
-   if (base === undefined) return undefined;
    const virtual =
-      base + (r.zone ? ` extend { timezone: ${stringLiteral(r.zone)} }` : "");
+      rerootBase(r) +
+      (r.zone ? ` extend { timezone: ${stringLiteral(r.zone)} }` : "");
    const name = declaration.slice(0, spans.nameEnd).trimEnd();
    const inlined = r.inlinedJoins ?? [];
    // No stored timeframe column is renamed to an inlined join's column.
@@ -1052,19 +1033,7 @@ export function rerootDeclaration(
       extend = opened;
    }
    let pairHead = "";
-   if (joinedBack) {
-      // The base declares each path's first join: the author's own
-      // definitions of them go.
-      const dropped = pairRerootJoins(joinedBack).reduce<string | undefined>(
-         (text, join) =>
-            text === undefined
-               ? undefined
-               : dropJoinDefinition(text, join, "join_many"),
-         extend,
-      );
-      if (dropped === undefined) return undefined;
-      extend = dropped;
-   } else if (r.pair) {
+   if (r.pair) {
       // A hidden join_many's statement is replaced from its access label
       // on, since its record is declared under the join's compiled modifier.
       let replaced: string | undefined = replacePairJoin(
@@ -1128,34 +1097,14 @@ export function rerootDeclaration(
    return `${name} is ${virtual}${reread}${hide}${pairHead}${castAhead}${renames}${extend ? ` ${extend}` : ""}`;
 }
 
-/**
- * The stored table a re-root reads, as a virtual source of its `type:`; for
- * a pair table with its join put back (`joinedBack`), the source re-rooted
- * over it (text/pair_reroot.ts): one row per parent over the stored columns
- * the `type:` declares (the source's own, an inlined join_one's), each level
- * of the path a join_many over the same table. Undefined when the join
- * cannot be put back.
- */
+/** The stored table a re-root reads, as a virtual source of its `type:`. */
 function rerootBase(
-   r: Pick<
-      Reroot,
-      "connectionAlias" | "virtualHandle" | "typeName" | "inlinedJoins"
-   > & { columns?: Reroot["columns"] },
-   joinedBack: MaterializePlan | undefined,
-): string | undefined {
-   const table =
+   r: Pick<Reroot, "connectionAlias" | "virtualHandle" | "typeName">,
+): string {
+   return (
       `${identifier(r.connectionAlias)}.virtual(${stringLiteral(r.virtualHandle)})` +
-      `::${identifier(r.typeName)}`;
-   if (!joinedBack) return table;
-   return pairRerootBase(joinedBack, {
-      from: table,
-      columns: new Set([
-         ...(r.columns ?? []).map((c) => c.name),
-         ...(r.inlinedJoins ?? []).flatMap((j) =>
-            j.columns.map((c) => c.column),
-         ),
-      ]),
-   });
+      `::${identifier(r.typeName)}`
+   );
 }
 
 /**

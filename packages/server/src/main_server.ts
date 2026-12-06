@@ -66,6 +66,9 @@ import {
    resolveClientHost,
 } from "./mcp_config";
 import { observePackageStates } from "./package_state_metrics";
+import { observeDuckDBAbandonedInstances } from "./duckdb_instance_metrics";
+import { abandonedDuckDBInstanceCount } from "./service/duckdb_hard_close";
+import { removeRetiredSharedSecretDirectory } from "./service/duckdb_lockdown";
 import { EnvironmentStore } from "./service/environment_store";
 import { removeStaleBuildDirs } from "./service/materialization";
 import { MaterializationScheduler } from "./service/materialization/run/materialization_scheduler";
@@ -255,6 +258,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // reporting ready while every query failed. `SET temp_directory` accepts a
    // missing directory and fails only at the first spill.
    assertDuckDBResourceConfig();
+   removeRetiredSharedSecretDirectory();
    const duckDBMemoryLimit = getDuckDBMemoryLimit();
    if (duckDBMemoryLimit === undefined && !isDuckDBMemoryLimitDisabled()) {
       // Warned rather than defaulted: no flat value suits every container size,
@@ -333,6 +337,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    memoryGovernor?.start();
    environmentStore.setMemoryGovernor(memoryGovernor);
    observePackageStates(environmentStore);
+   observeDuckDBAbandonedInstances(abandonedDuckDBInstanceCount);
    // The one query-slot pool: every gated REST route, the MCP tools that take a
    // slot, the query use case and retrieval's value lookups share it, so the
    // cap bounds the process's aggregate query load.
@@ -499,8 +504,12 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const adminApp =
       ADMIN_PORT === null
          ? null
-         : createAdminApp(ADMIN_CATALOGS, watchModeController, undefined, () =>
-              environmentStore.getLoadProblems(),
+         : createAdminApp(
+              ADMIN_CATALOGS,
+              watchModeController,
+              undefined,
+              () => environmentStore.getLoadProblems(),
+              () => environmentStore.getUnrecoverable(),
            );
    // Persist builds and storage cleanup open build sessions too, so sweep whether or not the admin listener is on.
    removeStaleBuildDirs();

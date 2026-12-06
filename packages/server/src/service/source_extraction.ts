@@ -45,7 +45,8 @@ import {
 } from "./authorize_routes";
 import { modelInfoOf } from "./model_info";
 import {
-   parseFilters,
+   parseFilterNotes,
+   servedFilters,
    sourceFilterNotes,
    type FilterDefinition,
 } from "./filter";
@@ -200,11 +201,14 @@ export function collectSourceInfos(modelDef: ModelDef): Malloy.SourceInfo[] {
  * authorize gates.
  *
  * Filters: the `annotations.inherits` chain is collected child-first then
- * reversed, so `parseFilters`' last-wins dedup lets a child override its
- * base. A filter parse error goes to `onParseError` and extraction
- * continues. The filter walk reads `blockNotes` only, so a block-form
- * `#(filter) ... required` is dropped; reading both note keys would start
- * rejecting requests live models serve, so that is a known limitation.
+ * reversed, so `parseFilterNotes`' last-wins dedup lets a child override its
+ * base. A malformed note goes to `onParseError` and is dropped alone; the
+ * source keeps its well-formed filters, and a malformed `required` note
+ * makes the source refuse its queries. The filter walk reads `blockNotes`
+ * only, so a `#(filter)` Malloy files under `notes` is not applied; reading
+ * both note keys would start rejecting requests live models serve, so that
+ * is a known limitation, and the package carries a
+ * `filter-annotation-not-read` warning for each such note.
  *
  * Authorize: per route, the source's own gate, else the nearest ancestor's
  * via {@link effectiveAncestorGateExprs}. An extension that declares its own
@@ -412,9 +416,19 @@ export function extractSourcesFromModelDef(
          let filters: ExtractedFilter[] | undefined;
          if (allAnnotations.length > 0) {
             try {
-               const parsed = parseFilters(allAnnotations);
+               // One malformed note is dropped alone; the well-formed notes
+               // beside it still apply, and a malformed required one makes
+               // the source refuse its queries (see servedFilters).
+               const notes = parseFilterNotes(allAnnotations);
+               for (const note of notes.invalid) {
+                  onParseError?.(sourceName, new Error(note.message));
+               }
+               const served = servedFilters(notes);
+               if (served.length > 0) {
+                  filterMap.set(sourceName, served);
+               }
+               const parsed = notes.filters;
                if (parsed.length > 0) {
-                  filterMap.set(sourceName, parsed);
                   const fields = struct.fields;
                   filters = parsed.map((f) => {
                      const field = fields.find(

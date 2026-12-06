@@ -60,9 +60,7 @@
             },
             "url": "<hammer>/mpd/base.malloy"
           },
-          "mode": {
-            "tier": "same"
-          },
+          "mode": {},
           "path": [
             {
               "range": {
@@ -190,9 +188,7 @@
             },
             "url": "<hammer>/mpd/base.malloy"
           },
-          "mode": {
-            "tier": "same"
-          },
+          "mode": {},
           "path": [
             {
               "range": {

@@ -47,7 +47,7 @@ path from `report` down to `daily` — the walk has to travel through it to find
 ```malloy
 source: orders is orders_pg.table('public.ipr_orders')
 
-#@ persist name="ipr_daily" storage=lake
+#@ persist name="ipr_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -58,7 +58,7 @@ source: daily_route is daily extend {
   dimension: doubled is total_amount * 2
 }
 
-#@ persist name="ipr_report" storage=lake
+#@ persist name="ipr_report"
 source: report is daily_route -> {
   aggregate:
     day_count is count()
@@ -87,8 +87,8 @@ import "base.malloy"
 
 Both of the flagless model's sources are build targets.
 
-expect binding: daily -> lake
-expect binding: report -> lake
+expect binding: daily -> orders_pg
+expect binding: report -> orders_pg
 
 ## Query daily
 
@@ -148,7 +148,7 @@ Expect:
 
 ## Query report (again)
 
-STALE — served from its own lake snapshot, reached through the `#@ -persist`
+STALE — served from its own stored snapshot, reached through the `#@ -persist`
 route. A live recompute would total 1350.
 
 Expect:

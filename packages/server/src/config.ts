@@ -902,15 +902,6 @@ export const getS3CredentialChainPolicy = (): S3CredentialChainPolicy =>
    settings.get("allow.s3CredentialChain");
 
 /**
- * Whether a `storage=` source's destination is folded into its content
- * address (materialization v2's P12), from
- * `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` (default `false`). Turning
- * it on re-addresses every `storage=` table once, so it is a scheduled rollout.
- */
-export const getPersistAddressIncludesDestination = (): boolean =>
-   settings.get("persist.addressIncludesDestination");
-
-/**
  * Which origins may read a cross-origin response from the MCP endpoint, from
  * `MCP_CORS_ORIGINS` (comma-separated; `*` allows any).
  *

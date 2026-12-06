@@ -50,15 +50,22 @@ import {
    DatabaseBusyError,
    databaseBusyMarker,
    databaseRefusedRead,
+   duckDBRefusalOfMessage,
+   isLoadRefusal,
+   type LoadRefusal,
 } from "../errors";
 import { logger } from "../logger";
 import { recordUnhandledRejection } from "../process_safety";
-import { isTransientDatabaseMessage } from "../transient_database_errors";
+import {
+   databaseFailureClass,
+   isTransientDatabaseMessage,
+} from "../transient_database_errors";
 import { withMetrics } from "../telemetry";
 import type { PlanDiagnostic } from "../service/materialization/domain/plan_diagnostic";
 import { reportUnreturnedPlanFindings } from "./unreturned_plan_findings";
 import { ImportOutsidePackageError, errMessage } from "../utils";
 import { Settings, settings } from "../settings";
+import { plansProxiesAsHost } from "../service/simulation";
 import type {
    PackageMaterializationConfig,
    PackageScope,
@@ -96,6 +103,11 @@ import {
    checkCompileServedCopyResult,
    checkLoadPackageResult,
 } from "./protocol_decode";
+import { extractBinderOf } from "../service/extracts/extract_binding";
+import {
+   boundExtractFiles,
+   withGeneratedNamesMapped,
+} from "../service/extracts/extract_scan";
 import {
    connectionTypeOf,
    managedSchemasOf,
@@ -169,14 +181,24 @@ interface JobContext {
    /** A package load, or a served copy's pass (which a busy database never stops early). */
    kind: "load" | "served-copy";
    /**
-    * Set once a schema read found a load's database busy: every later request
+    * Set once a lookup or schema read for a load was refused (its database
+    * busy, or its DuckDB instance being replaced or lost): every later request
     * the worker makes for the job is answered with this at once, so its
     * compile ends in moments instead of waiting on each table, and the job
     * then settles with this 503 rather than its result. The caller hears only
     * then, so its cleanup (closing the package's connections, removing its
     * directory) never runs while the worker is still reading through them.
+    * The worker boundary keeps no error class, so only this keeps the type.
     */
-   databaseBusy?: DatabaseBusyError;
+   refusal?: LoadRefusal;
+   /**
+    * Set once a read of the load failed with a fatal error that killed the
+    * DuckDB instance (not its invalidation answer): the load's own read is
+    * the cause, so it ends as its compile error. The refusals its siblings
+    * meet on the dead instance never settle it, so a package that kills
+    * DuckDB is not rerun elsewhere as a transient outage.
+    */
+   killedInstance?: boolean;
    /**
     * A served copy's pass only: each connection a schema read found busy,
     * with the database's words. A later read on it is answered with those
@@ -240,6 +262,8 @@ type QueuedJob =
    | {
         kind: "load";
         request: LoadPackageJob;
+        /** The job's connections: the package's, its extracts bound for this compile. */
+        connections: LookupConnection<InfoConnection>;
         /** See JobContext.refreshRequestedAt. */
         refreshRequestedAt?: number;
         /** When it was queued, for {@link nextQueuedJobIndex}'s aging. */
@@ -307,10 +331,22 @@ export interface LoadPackageJob {
    targetContainers?: TargetContainerReader;
    /** Optional buildManifest passed through to Malloy Runtime. */
    buildManifest?: unknown;
+   /**
+    * The package installs what this compile produces (a load, a reload), so
+    * the extract binding it compiled under serves the package's queries once
+    * it settles (extracts/extract_binding.ts).
+    */
+   adoptExtracts?: boolean;
    /** Optional in-memory model replacement for a package compile dry-run. */
    replacement?: { modelPath: string; source: string };
    /** More in-memory files for a package compile dry-run (a request's `files` overlay). */
    overlay?: { modelPath: string; source: string }[];
+   /** See {@link LoadPackageRequest.rewrites}. */
+   rewrites?: { modelPath: string; source: string }[];
+   /** See {@link LoadPackageRequest.extractReaderStored}. */
+   extractReaderStored?: LoadPackageRequest["extractReaderStored"];
+   /** See {@link LoadPackageRequest.extractBound}. */
+   extractBound?: LoadPackageRequest["extractBound"];
    /** Return non-fatal compiler diagnostics for dry-run reporting. */
    collectProblems?: boolean;
    /** See {@link LoadPackageRequest.computeBuildPlan}. */
@@ -351,6 +387,8 @@ export interface CompileServedCopyJob {
    files: ReadonlyMap<string, string>;
    /** See {@link CompileServedCopyRequest.virtualMap}. */
    virtualMap?: ReadonlyMap<string, ReadonlyMap<string, string>>;
+   /** See {@link LoadPackageRequest.extractBound}. */
+   extractBound?: LoadPackageRequest["extractBound"];
    /** Never background work: a query may be waiting on it. */
    background?: undefined;
 }
@@ -393,6 +431,8 @@ export interface LoadPackageOutcome {
    timings: LoadPackageResult["timings"];
    /** See {@link LoadPackageResult.buildPlan}. */
    buildPlan?: LoadPackageResult["buildPlan"];
+   /** See {@link LoadPackageResult.indexReach}. */
+   indexReach?: LoadPackageResult["indexReach"];
    /** See {@link LoadPackageResult.fileDigests}. */
    fileDigests?: Readonly<Record<string, string>>;
    /** See {@link LoadPackageResult.sourceContentSha}. */
@@ -503,21 +543,31 @@ export class PackageLoadPool {
       if (this.shuttingDown) {
          throw new Error("PackageLoadPool is shutting down");
       }
-      return new Promise<LoadPackageOutcome>((resolve, reject) => {
-         this.queue.push({
-            kind: "load",
-            request,
-            resolve,
-            reject,
-            enqueuedAt: Date.now(),
-            // When it is asked for, not when a worker takes it, so loads
-            // queued behind one worker share each other's refetches.
-            ...(request.refreshSchemas
-               ? { refreshRequestedAt: performance.now() }
-               : {}),
-         });
-         this.tryDispatch();
+      const compiled = await compileConnections(request);
+      const { connections, adopt, mapNames } = compiled;
+      request = compiled.request;
+      const outcome = await new Promise<LoadPackageOutcome>(
+         (resolve, reject) => {
+            this.queue.push({
+               kind: "load",
+               request,
+               connections,
+               resolve,
+               reject,
+               enqueuedAt: Date.now(),
+               // When it is asked for, not when a worker takes it, so loads
+               // queued behind one worker share each other's refetches.
+               ...(request.refreshSchemas
+                  ? { refreshRequestedAt: performance.now() }
+                  : {}),
+            });
+            this.tryDispatch();
+         },
+      ).catch((error: unknown) => {
+         throw mapNames ? withNamesMapped(error, mapNames) : error;
       });
+      await adopt?.();
+      return mapNames ? withDiagnosticNamesMapped(outcome, mapNames) : outcome;
    }
 
    /**
@@ -659,6 +709,9 @@ export class PackageLoadPool {
             modelPath: qj.request.modelPath,
             defaultConnectionName: qj.request.defaultConnectionName,
             files: [...qj.request.files],
+            ...(qj.request.extractBound
+               ? { extractBound: qj.request.extractBound }
+               : {}),
             ...(qj.request.virtualMap
                ? {
                     virtualMap: [...qj.request.virtualMap].map(
@@ -677,7 +730,7 @@ export class PackageLoadPool {
       this.jobs.set(jobId, {
          jobId,
          pw,
-         connections: qj.request.malloyConfig.connections,
+         connections: qj.connections,
          urlReader: qj.request.urlReader ?? defaultUrlReader,
          ...(qj.request.upstreamSchemas
             ? { upstreamSchemas: qj.request.upstreamSchemas }
@@ -713,9 +766,23 @@ export class PackageLoadPool {
          buildManifest: qj.request.buildManifest,
          replacement: qj.request.replacement,
          overlay: qj.request.overlay,
+         ...(qj.request.rewrites ? { rewrites: qj.request.rewrites } : {}),
+         ...(qj.request.extractReaderStored
+            ? { extractReaderStored: qj.request.extractReaderStored }
+            : {}),
+         ...(qj.request.extractBound
+            ? { extractBound: qj.request.extractBound }
+            : {}),
          collectProblems: qj.request.collectProblems,
          computeBuildPlan: qj.request.computeBuildPlan,
          ...(qj.request.publishedVersion ? { publishedVersion: true } : {}),
+         // Decided here, for every load that plans, so no caller can miss it.
+         ...(qj.request.computeBuildPlan &&
+         plansProxiesAsHost({
+            publishedVersion: qj.request.publishedVersion === true,
+         })
+            ? { planProxiesAsHost: true }
+            : {}),
          withEntities: qj.request.withEntities,
          ...(qj.request.readWorkflows
             ? { readWorkflows: qj.request.readWorkflows }
@@ -960,10 +1027,10 @@ export class PackageLoadPool {
       if (!ctx) return;
       this.jobs.delete(msg.requestId);
       pw.inFlight.delete(msg.requestId);
-      if (ctx.databaseBusy) {
+      if (ctx.refusal) {
          // The compile drained; its result is incomplete, so the load is the 503.
          handOnPlanFindings(ctx);
-         ctx.reject(ctx.databaseBusy);
+         ctx.reject(ctx.refusal);
          this.tryDispatch();
          return;
       }
@@ -994,7 +1061,7 @@ export class PackageLoadPool {
       pw.inFlight.delete(msg.requestId);
       handOnPlanFindings(ctx);
       // A compile the busy answers broke is still the 503.
-      ctx.reject(ctx.databaseBusy ?? deserializeError(msg.error));
+      ctx.reject(ctx.refusal ?? deserializeError(msg.error));
       this.tryDispatch();
    }
 
@@ -1043,27 +1110,72 @@ export class PackageLoadPool {
       this.jobs.delete(jobId);
       ctx.pw.inFlight.delete(jobId);
       handOnPlanFindings(ctx);
-      ctx.reject(ctx.databaseBusy ?? error);
+      ctx.reject(ctx.refusal ?? error);
    }
 
    /**
-    * When one of `messages`, a schema read's errors for a load, says its
-    * database is busy: mark the job so every later request for it is answered
-    * at once, and so it settles with a 503 once the worker is done with it.
-    * Without this the compile waits on each of the package's tables in turn
-    * (each up to a session wait, then a compile error), holding the worker for
-    * many minutes, and the load ends as a compile error that reads as a broken
-    * package. A served copy's pass is never marked, since a rejected pass is
-    * compiled again on this thread against the same database: it records the
-    * connection instead ({@link JobContext.busyConnections}). Returns whether
-    * the job is (now) marked.
+    * When one of `failures`, a lookup's or schema read's errors for a load,
+    * is a refusal (the typed error this thread caught, or the text a read
+    * reports: a busy database's words, or a DuckDB refusal's own): mark the
+    * job so every later request for it is answered at once, and so it settles
+    * with that 503 once the worker is done with it, unless one of the reads
+    * killed the instance ({@link JobContext.killedInstance}), which takes
+    * back every refusal and takes none, or one reports the instance lost
+    * until a restart, which replaces any other refusal
+    * ({@link databaseFailureClass} is the order). Without this the compile
+    * waits on each of the package's tables in turn (each up to a session
+    * wait, then a compile error), holding the worker for many minutes, and the
+    * load ends as a compile error that reads as a broken package. A served
+    * copy's pass is never marked, since a rejected pass is compiled again on
+    * this thread against the same database: it records a busy connection
+    * instead ({@link JobContext.busyConnections}). Returns whether the job is
+    * (now) marked.
     */
-   private noteDatabaseBusy(
+   private noteRefusal(
       ctx: JobContext,
       connectionName: string,
-      messages: readonly (string | undefined)[],
+      failures: readonly unknown[],
    ): boolean {
-      if (ctx.databaseBusy) return true;
+      // A read that lands after its job settled marks nothing.
+      if (this.jobs.get(ctx.jobId) !== ctx) return false;
+      const messages = failures.map((failure) =>
+         failure === undefined || typeof failure === "string"
+            ? failure
+            : errMessage(failure),
+      );
+      const classes = failures.map(databaseFailureClass);
+      if (ctx.kind === "load" && classes.includes("fatal")) {
+         ctx.killedInstance = true;
+         ctx.refusal = undefined;
+      }
+      if (ctx.killedInstance) return false;
+      const lost =
+         classes.includes("unrecoverable") &&
+         databaseFailureClass(ctx.refusal) !== "unrecoverable";
+      if (ctx.refusal && !lost) return true;
+      if (ctx.kind === "load") {
+         const refusals = [
+            ...failures.filter(isLoadRefusal),
+            ...messages.map(duckDBRefusalOfMessage),
+         ].filter((found): found is LoadRefusal => found !== undefined);
+         const refusal =
+            refusals.find((r) => databaseFailureClass(r) === "unrecoverable") ??
+            refusals[0];
+         if (refusal) {
+            ctx.refusal = refusal;
+            logger.warn(
+               "PackageLoadPool: stopping a load early, its connection refused a read",
+               {
+                  jobId: ctx.jobId,
+                  workerId: ctx.pw.id,
+                  connection: connectionName,
+                  refusal: refusal.kind,
+               },
+            );
+            return true;
+         }
+         if (ctx.refusal) return true;
+      }
       // Busy, or any other transient failure (a session lost, a connect
       // refused or timed out): the load stops with a 503 its caller retries,
       // rather than compiling every model against a missing schema.
@@ -1077,8 +1189,7 @@ export class PackageLoadPool {
          }
          return false;
       }
-      const error = new DatabaseBusyError(connectionName, detail);
-      ctx.databaseBusy = error;
+      ctx.refusal = new DatabaseBusyError(connectionName, detail);
       logger.warn(
          "PackageLoadPool: stopping a load early, its database is busy",
          {
@@ -1091,13 +1202,13 @@ export class PackageLoadPool {
       return true;
    }
 
-   /** The answer to any request for a job already marked by {@link noteDatabaseBusy}. */
-   private busyReply(ctx: JobContext, requestId: string): RpcErrorResponse {
+   /** The answer to any request for a job already marked by {@link noteRefusal}. */
+   private refusalReply(ctx: JobContext, requestId: string): RpcErrorResponse {
       return {
          type: "rpc-error",
          requestId,
          ok: false,
-         error: serializeError(ctx.databaseBusy),
+         error: serializeError(ctx.refusal),
       };
    }
 
@@ -1136,7 +1247,7 @@ export class PackageLoadPool {
       // does, so its answer never depends on whether a worker was idle.
       if (ctx.kind !== "load") return result;
       const running = () =>
-         this.jobs.get(ctx.jobId) === ctx && ctx.databaseBusy === undefined;
+         this.jobs.get(ctx.jobId) === ctx && ctx.refusal === undefined;
       const policy = this.refusedReadRetry;
       for (let n = 1; n < policy.maxAttempts; n++) {
          const refused = Object.keys(result.errors).filter((key) =>
@@ -1193,8 +1304,8 @@ export class PackageLoadPool {
          });
          return;
       }
-      if (ctx.databaseBusy) {
-         reply(this.busyReply(ctx, msg.requestId));
+      if (ctx.refusal) {
+         reply(this.refusalReply(ctx, msg.requestId));
          return;
       }
       try {
@@ -1221,6 +1332,9 @@ export class PackageLoadPool {
             },
          });
       } catch (error) {
+         // Only a typed refusal: any other lookup failure stays the compile's own.
+         if (isLoadRefusal(error))
+            this.noteRefusal(ctx, msg.connectionName, [error]);
          reply({
             type: "rpc-error",
             requestId: msg.requestId,
@@ -1253,8 +1367,8 @@ export class PackageLoadPool {
          });
          return;
       }
-      if (ctx.databaseBusy) {
-         reply(this.busyReply(ctx, msg.requestId));
+      if (ctx.refusal) {
+         reply(this.refusalReply(ctx, msg.requestId));
          return;
       }
       try {
@@ -1306,8 +1420,8 @@ export class PackageLoadPool {
          });
          return;
       }
-      if (ctx.databaseBusy) {
-         reply(this.busyReply(ctx, msg.requestId));
+      if (ctx.refusal) {
+         reply(this.refusalReply(ctx, msg.requestId));
          return;
       }
       try {
@@ -1374,8 +1488,8 @@ export class PackageLoadPool {
             Object.keys(msg.tables).map((key) => [key, detail]),
          ),
       });
-      if (ctx.databaseBusy) {
-         reply(this.busyReply(ctx, msg.requestId));
+      if (ctx.refusal) {
+         reply(this.refusalReply(ctx, msg.requestId));
          return;
       }
       const knownBusy = ctx.busyConnections?.get(msg.connectionName);
@@ -1388,8 +1502,8 @@ export class PackageLoadPool {
             msg.connectionName,
          );
          // Marked busy while the lookup was pending: do not open a session.
-         if (ctx.databaseBusy) {
-            reply(this.busyReply(ctx, msg.requestId));
+         if (ctx.refusal) {
+            reply(this.refusalReply(ctx, msg.requestId));
             return;
          }
          const busyNow = ctx.busyConnections?.get(msg.connectionName);
@@ -1413,7 +1527,7 @@ export class PackageLoadPool {
                     )
                   : conn.fetchSchemaForTables(tables, options),
          );
-         this.noteDatabaseBusy(
+         this.noteRefusal(
             ctx,
             msg.connectionName,
             Object.values(result.errors),
@@ -1426,7 +1540,7 @@ export class PackageLoadPool {
             errors: result.errors,
          });
       } catch (error) {
-         this.noteDatabaseBusy(ctx, msg.connectionName, [errMessage(error)]);
+         this.noteRefusal(ctx, msg.connectionName, [error]);
          reply({
             type: "rpc-error",
             requestId: msg.requestId,
@@ -1512,8 +1626,8 @@ export class PackageLoadPool {
          ok: true,
          error: detail,
       });
-      if (ctx.databaseBusy) {
-         reply(this.busyReply(ctx, msg.requestId));
+      if (ctx.refusal) {
+         reply(this.refusalReply(ctx, msg.requestId));
          return;
       }
       const knownBusy = ctx.busyConnections?.get(msg.connectionName);
@@ -1526,8 +1640,8 @@ export class PackageLoadPool {
             msg.connectionName,
          );
          // Marked busy while the lookup was pending: do not open a session.
-         if (ctx.databaseBusy) {
-            reply(this.busyReply(ctx, msg.requestId));
+         if (ctx.refusal) {
+            reply(this.refusalReply(ctx, msg.requestId));
             return;
          }
          const busyNow = ctx.busyConnections?.get(msg.connectionName);
@@ -1596,7 +1710,7 @@ export class PackageLoadPool {
             read.errors.sql !== undefined
                ? { error: read.errors.sql }
                : { structDef: read.schemas.sql };
-         this.noteDatabaseBusy(ctx, msg.connectionName, [result.error]);
+         this.noteRefusal(ctx, msg.connectionName, [result.error]);
          if (result.error !== undefined) {
             reply({
                type: "schema-for-sql-response",
@@ -1613,7 +1727,7 @@ export class PackageLoadPool {
             });
          }
       } catch (error) {
-         this.noteDatabaseBusy(ctx, msg.connectionName, [errMessage(error)]);
+         this.noteRefusal(ctx, msg.connectionName, [error]);
          reply({
             type: "rpc-error",
             requestId: msg.requestId,
@@ -1640,8 +1754,8 @@ export class PackageLoadPool {
          });
          return;
       }
-      if (ctx.databaseBusy) {
-         reply(this.busyReply(ctx, msg.requestId));
+      if (ctx.refusal) {
+         reply(this.refusalReply(ctx, msg.requestId));
          return;
       }
       try {
@@ -1707,6 +1821,114 @@ function buildFetchOptions(options: {
    return out;
 }
 
+/**
+ * The connections a load compiles against: the package's own, with the
+ * extracts it declares bound as its files say now. Every compile reads the
+ * targets again (extracts/extract_binding.ts), so a reload or a what-if after
+ * an edit binds the edit's targets, never the first load's. A compile of the
+ * files on disk that installs what it compiled (`adoptExtracts`) is what
+ * the package then serves, so its binding is adopted for the package's
+ * queries once it compiled; any other compile's (a what-if, a build-plan
+ * refresh) is its own. A declaration that cannot be bound fails the load.
+ */
+async function compileConnections(request: LoadPackageJob): Promise<{
+   connections: LookupConnection<InfoConnection>;
+   adopt?: () => Promise<void>;
+   /** A diagnostic's text with the re-roots' generated query names mapped to the views they stand for. */
+   mapNames?: (text: string) => string;
+   /** The request, with each extract target it declares re-rooted on its table. */
+   request: LoadPackageJob;
+}> {
+   const binder = extractBinderOf(request.malloyConfig);
+   if (!binder) {
+      return { connections: request.malloyConfig.connections, request };
+   }
+   const overlay = new Map<string, string>();
+   for (const file of request.overlay ?? []) {
+      overlay.set(file.modelPath, file.source);
+   }
+   if (request.replacement) {
+      overlay.set(request.replacement.modelPath, request.replacement.source);
+   }
+   const scan = await binder.scan(overlay);
+   // Running an extract's target answers from its stored copy, never live:
+   // the compile reads each declaring file with its targets re-rooted on
+   // their tables (extracts/extract_binding.ts, rerootedFiles).
+   // Applied below the text a compile records (`rewrites`), so a model's
+   // source text and file digests stay the file's own.
+   const rewrites = await binder.rerootedFiles(scan);
+   const readerStored = scan.readerStored ?? [];
+   return {
+      request: {
+         ...request,
+         ...(rewrites.length > 0 ? { rewrites } : {}),
+         extractBound: boundExtractFiles(scan),
+         ...(readerStored.length > 0
+            ? { extractReaderStored: readerStored }
+            : {}),
+      },
+      connections: binder.connectionsFor(scan),
+      mapNames: (text) => withGeneratedNamesMapped(scan, text),
+      ...(request.adoptExtracts && overlay.size === 0
+         ? { adopt: () => binder.adopt(scan) }
+         : {}),
+   };
+}
+
+/**
+ * `value` with every string in it, at any depth, read through `mapNames`;
+ * its structure, and every other value, as they were.
+ */
+function stringsMapped<T>(value: T, mapNames: (text: string) => string): T {
+   if (typeof value === "string") return mapNames(value) as T;
+   if (Array.isArray(value)) {
+      return value.map((v) => stringsMapped(v, mapNames)) as T;
+   }
+   if (value !== null && typeof value === "object") {
+      return Object.fromEntries(
+         Object.entries(value).map(([k, v]) => [k, stringsMapped(v, mapNames)]),
+      ) as T;
+   }
+   return value;
+}
+
+/**
+ * `outcome` with every model's diagnostics (its problems and compile
+ * error) read through `mapNames`, string by string: a load error never
+ * names the query a view target's call is re-rooted on. The compiled
+ * models are unchanged.
+ */
+export function withDiagnosticNamesMapped(
+   outcome: LoadPackageOutcome,
+   mapNames: (text: string) => string,
+): LoadPackageOutcome {
+   const mapped = <T>(value: T): T => stringsMapped(value, mapNames);
+   return {
+      ...outcome,
+      models: outcome.models.map((m) => ({
+         ...m,
+         ...(m.problems !== undefined ? { problems: mapped(m.problems) } : {}),
+         ...(m.compilationError !== undefined
+            ? { compilationError: mapped(m.compilationError) }
+            : {}),
+      })),
+   };
+}
+
+/** `error`, a whole-package failure, with its message and problems read through `mapNames`. */
+function withNamesMapped(
+   error: unknown,
+   mapNames: (text: string) => string,
+): unknown {
+   if (!(error instanceof Error)) return error;
+   error.message = mapNames(error.message);
+   const problems = (error as { problems?: { message?: string }[] }).problems;
+   for (const p of problems ?? []) {
+      if (typeof p?.message === "string") p.message = mapNames(p.message);
+   }
+   return error;
+}
+
 const connectionGenerations = new WeakMap<object, number>();
 let lastConnectionGeneration = 0;
 
@@ -1760,6 +1982,7 @@ function adaptResult(result: LoadPackageResult): LoadPackageOutcome {
       loadDurationMs: result.loadDurationMs,
       timings: result.timings,
       buildPlan: result.buildPlan,
+      ...(result.indexReach ? { indexReach: result.indexReach } : {}),
       ...(result.fileDigests ? { fileDigests: result.fileDigests } : {}),
       ...(result.sourceContentSha !== undefined
          ? { sourceContentSha: result.sourceContentSha }

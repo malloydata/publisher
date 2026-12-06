@@ -90,7 +90,7 @@ import { orders_wide__mat__unique__customers__source is customers } from 'm.mall
 import { orders_wide_local__mat__base is orders_wide_local } from 'm.malloy'
 import { orders_wide_local__mat__unique__customers__source is customers } from 'm.malloy'
 
-#@ persist name="orders_wide" storage="lake"
+#@ persist name="orders_wide"
 source: orders_wide__mat is orders_wide__mat__base -> {
   select:
     id,

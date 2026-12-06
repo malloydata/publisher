@@ -1,7 +1,6 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as sinon from "sinon";
 import { logger } from "../../../logger";
@@ -10,14 +9,11 @@ import {
    type PersistedResultFixture,
    pinnedOf,
 } from "../../../test_helpers/persisted_result_fixture";
-import type { Binding } from "../domain/binding";
 import {
    contractWithoutPassedKeys,
    keyUniquenessOfContract,
 } from "../domain/column_contract";
 import { LegDecline } from "../domain/leg_decline";
-import { splitSourceID } from "../domain/table_plans";
-import { rollupCompanionURLOf } from "../text/read_text";
 
 /**
  * The rollup leg against a real compile: which queries a rollup reproduces
@@ -244,132 +240,93 @@ describe("RollupVariantServe (database)", () => {
    });
 });
 
-const STORAGE_MODEL = `##! experimental { persistence composite_sources }
+const HELD_MODEL = `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A', 'east'), (20, 'B', 'west')) AS t(amount, category, region)
 """) extend {
-  #(rollup) grain=["category"] storage="lake"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;
 
-describe("RollupVariantServe (storage=)", () => {
+/**
+ * A database rollup altered outside its build: read through a typed source
+ * over the columns its table holds now, on its own connection.
+ */
+describe("RollupVariantServe (a table altered outside its build)", () => {
    let f: PersistedResultFixture;
-   let noDestination: PersistedResultFixture;
+   let tableId: string;
    const query = "run: orders -> { group_by: category; aggregate: total }";
+   const STORED = [
+      { name: "category", type: "VARCHAR" },
+      { name: "total__partial", type: "DOUBLE" },
+   ];
 
-   function bindingFor(
-      fixture: PersistedResultFixture,
-      over: Partial<Binding> = {},
-   ): Binding {
-      const [rollup] = fixture.rollups.rollups();
-      const declared = splitSourceID(rollup.baseSourceID);
-      const companion = rollupCompanionURLOf(declared!.url);
-      return {
-         kind: "rollup",
-         tier: "storage",
-         sourceName: rollup.rollupSourceName,
-         sourceIDs: [`${rollup.rollupSourceName}@${companion!.href}`],
-         destinationName: "lake",
-         virtualHandle: "vh_rollup",
-         tablePath: "main.rollup_t",
-         schema: [
-            { name: "category", type: "VARCHAR" },
-            { name: "total__partial", type: "DOUBLE" },
-         ],
-         ...over,
-      };
-   }
-
-   beforeAll(async () => {
-      f = await persistedResultFixture(STORAGE_MODEL, {
-         noBuildPlan: true,
-         destinations: { lake: new DuckDBConnection("lake", ":memory:") },
-      });
-      noDestination = await persistedResultFixture(STORAGE_MODEL, {
-         noBuildPlan: true,
-      });
-   });
-   afterAll(async () => {
-      await f?.cleanup();
-      await noDestination?.cleanup();
-   });
-
-   it("lists only the storage rollup bindings of a pin", () => {
-      const mine = bindingFor(f);
-      const pinned = pinnedOf([
-         mine,
-         { ...mine, kind: "persist" },
-         { ...mine, tier: "database" },
-      ]);
-      expect(f.rollups.rollupBindings(pinned, "bound")).toEqual([mine]);
-      expect(f.rollups.rollupBindings(pinned, "fresh")).toEqual([mine]);
-   });
-
-   it("answers from the stored table through its destination", async () => {
-      const binding = bindingFor(f);
-      const answer = await f.rollups.attempt({
+   function attempt(
+      columns: { name: string; type: string }[] = STORED,
+      pinned = pinnedHeld(columns),
+   ) {
+      return f.rollups.attempt({
          queryString: query,
          givens: undefined,
          authorRunnable: f.materializer.loadQuery(query),
-         pinned: pinnedOf([binding]),
+         pinned,
       });
-      expect(answer.binding).toBe(binding);
+   }
+
+   function pinnedHeld(columns: { name: string; type: string }[]) {
+      return pinnedOf([], {
+         [tableId]: {
+            tableName: "main.rollup_t",
+            heldRead: { connectionName: "duckdb", columns },
+         },
+      } as never);
+   }
+
+   beforeAll(async () => {
+      f = await persistedResultFixture(HELD_MODEL);
+      const planned = [...f.catalog.planned.values()].find(
+         (t) => t.origin === "rollup",
+      );
+      if (!planned) throw new Error("no rollup planned");
+      tableId = planned.sourceEntityId;
+   });
+   afterAll(async () => {
+      await f?.cleanup();
+   });
+
+   it("answers from the stored table through its typed source", async () => {
+      const answer = await attempt();
+      expect(answer.binding).toMatchObject({
+         tier: "database",
+         connectionName: "duckdb",
+         tablePath: "main.rollup_t",
+      });
       const { sql } = await answer.runnable.getPreparedResult({
          virtualMap: answer.virtualMap,
       } as never);
-      expect(sql).toContain('"main"."rollup_t"');
+      expect(sql).toContain("rollup_t");
    });
 
    // P3-06..09: a table a Snowflake session stored with its aliases folded
    // upper-case is matched by a unique case fold, as the served copy matches.
    it("P3-07: answers from a stored table whose columns a warehouse upper-cased", async () => {
-      const binding = bindingFor(f, {
-         schema: [
-            { name: "CATEGORY", type: "VARCHAR" },
-            { name: "TOTAL__PARTIAL", type: "DOUBLE" },
-         ],
-      });
-      const answer = await f.rollups.attempt({
-         queryString: query,
-         givens: undefined,
-         authorRunnable: f.materializer.loadQuery(query),
-         pinned: pinnedOf([binding]),
-      });
-      expect(answer.binding).toBe(binding);
-   });
-
-   it("declines a fresh binding with no destination to read it as not built", async () => {
-      expect(
-         await outcomeOf(
-            noDestination.rollups.attempt({
-               queryString: query,
-               givens: undefined,
-               authorRunnable: noDestination.materializer.loadQuery(query),
-               pinned: pinnedOf([bindingFor(noDestination)]),
-            }),
-         ),
-      ).toMatchObject({ code: "rollup_not_built" });
+      const answer = await attempt([
+         { name: "CATEGORY", type: "VARCHAR" },
+         { name: "TOTAL__PARTIAL", type: "DOUBLE" },
+      ]);
+      expect(answer.binding?.tablePath).toBe("main.rollup_t");
    });
 
    it("refuses, as a stored column live's type cannot read, a stored partial whose type the measure cannot merge, without a warning", async () => {
       const warn = sinon.stub(logger, "warn");
       try {
-         const binding = bindingFor(f, {
-            virtualHandle: "vh_text",
-            schema: [
-               { name: "category", type: "VARCHAR" },
-               { name: "total__partial", type: "VARCHAR" },
-            ],
-         });
          expect(
             await outcomeOf(
-               f.rollups.attempt({
-                  queryString: query,
-                  givens: undefined,
-                  authorRunnable: f.materializer.loadQuery(query),
-                  pinned: pinnedOf([binding]),
-               }),
+               attempt([
+                  { name: "category", type: "VARCHAR" },
+                  { name: "total__partial", type: "VARCHAR" },
+               ]),
             ),
          ).toMatchObject({
             code: "rollup_missing_field",
@@ -385,23 +342,11 @@ describe("RollupVariantServe (storage=)", () => {
    it("warns once for a variant that does not compile, however many queries it declines", async () => {
       const warn = sinon.stub(logger, "warn");
       try {
-         const binding = bindingFor(f, {
-            virtualHandle: "vh_missing_partial",
-            schema: [{ name: "category", type: "VARCHAR" }],
-         });
          // One snapshot of the bindings, as every query until they change reads.
-         const pinned = pinnedOf([binding]);
+         const columns = [{ name: "category", type: "VARCHAR" }];
+         const pinned = pinnedHeld(columns);
          for (let i = 0; i < 3; i++) {
-            expect(
-               await outcomeOf(
-                  f.rollups.attempt({
-                     queryString: query,
-                     givens: undefined,
-                     authorRunnable: f.materializer.loadQuery(query),
-                     pinned,
-                  }),
-               ),
-            ).toMatchObject({
+            expect(await outcomeOf(attempt(columns, pinned))).toMatchObject({
                code: "rollup_missing_field",
                detail: "the query does not compile against the rollup",
             });
@@ -441,65 +386,6 @@ source: flights is duckdb.sql("select * from (values (1, 'AA', 100)) as t(id, ca
   measure: flight_count is count()
 }
 `;
-
-/**
- * P4-03 (F-14): a rollup with no `storage=` that a host instructed into a
- * storage destination (a database origin) is bound as a storage table, and
- * the binding decides the tier: it is read from the destination exactly as a
- * `storage=` rollup's is, never looked for in the database manifest.
- */
-describe("RollupVariantServe (a host-chosen destination, no storage=)", () => {
-   let f: PersistedResultFixture;
-   const query = "run: orders -> { group_by: category; aggregate: total }";
-   beforeAll(async () => {
-      f = await persistedResultFixture(
-         STORAGE_MODEL.replace(' storage="lake"', ""),
-         {
-            noBuildPlan: true,
-            destinations: {
-               lake: new DuckDBConnection("lake_f14r", ":memory:"),
-            },
-         },
-      );
-   });
-   afterAll(async () => {
-      await f?.cleanup();
-   });
-
-   it("P4-03: answers from the storage binding through its destination", async () => {
-      const [rollup] = f.rollups.rollups();
-      const declared = splitSourceID(rollup.baseSourceID);
-      const companion = rollupCompanionURLOf(declared!.url);
-      const binding: Binding = {
-         kind: "rollup",
-         tier: "storage",
-         sourceName: rollup.rollupSourceName,
-         sourceIDs: [`${rollup.rollupSourceName}@${companion!.href}`],
-         destinationName: "lake",
-         virtualHandle: "vh_rollup",
-         tablePath: "main.rollup_t",
-         schema: [
-            { name: "category", type: "VARCHAR" },
-            { name: "total__partial", type: "DOUBLE" },
-         ],
-      };
-      const answer = await f.rollups.attempt({
-         queryString: query,
-         givens: undefined,
-         authorRunnable: f.materializer.loadQuery(query),
-         pinned: pinnedOf([binding]),
-      });
-      expect(answer.binding).toBe(binding);
-      expect(answer.virtualMap).toBeDefined();
-      // The leg reports this binding as the table it read, so the gate
-      // policy judges the answer as a storage= rollup's (F-14).
-      expect(answer.binding?.tier).toBe("storage");
-      const { sql } = await answer.runnable.getPreparedResult({
-         virtualMap: answer.virtualMap,
-      } as never);
-      expect(sql).toContain('"main"."rollup_t"');
-   });
-});
 
 describe("RollupVariantServe (a joined source's rollup, read through the join)", () => {
    let f: PersistedResultFixture;

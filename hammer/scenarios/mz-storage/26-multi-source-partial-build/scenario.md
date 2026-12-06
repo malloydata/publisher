@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT
 
 # Partial build: `sources=` builds one persist source, leaves the others live
 
-A package with two `#@ persist storage=lake` sources. Building with the
+A package with two `#@ persist` sources. Building with the
 `sourceNames` filter (`## Publish (sources=…)`) materializes ONLY the named
 source; the other is untouched and continues to serve live. The staleness probe
 tells them apart: after the build we mutate the shared source table, then the
@@ -33,13 +33,13 @@ built source stays stale (snapshot) while the unbuilt one reflects the mutation.
 
 source: orders is orders_pg.table('public.mspb_orders')
 
-#@ persist name="mspb_by_date" storage=lake
+#@ persist name="mspb_by_date"
 source: by_date is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="mspb_by_region" storage=lake
+#@ persist name="mspb_by_region"
 source: by_region is orders -> {
   group_by: region
   aggregate: total_amount is amount.sum()
@@ -50,11 +50,11 @@ source: by_region is orders -> {
 
 Build ONLY `by_date`. `by_region` is left unbuilt.
 
-expect binding: by_date -> lake
+expect binding: by_date -> orders_pg
 
 ## Query date rollup
 
-Served from storage (the built source).
+Served from its table (the built source).
 
 ```malloy
 run: by_date -> { select: order_date, total_amount; order_by: order_date asc }

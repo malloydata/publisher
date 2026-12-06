@@ -64,8 +64,7 @@
     "sources": {
       "daily@<hammer>/rmr/rmr.malloy": {
         "annotationFields": {
-          "name": "rmr_daily",
-          "storage": "lake"
+          "name": "rmr_daily"
         },
         "columns": [
           {
@@ -98,8 +97,7 @@
       },
       "rollup@<hammer>/rmr/rmr.malloy": {
         "annotationFields": {
-          "name": "rmr_rollup",
-          "storage": "lake"
+          "name": "rmr_rollup"
         },
         "columns": [
           {

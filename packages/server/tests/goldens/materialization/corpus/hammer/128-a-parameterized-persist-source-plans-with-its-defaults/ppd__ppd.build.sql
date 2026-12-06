@@ -18,7 +18,7 @@ ORDER BY 2 desc NULLS LAST
 -- ==== source by_region_lake
 -- sourceID: by_region_lake@<hammer>/ppd/ppd.malloy
 -- connection: orders_pg
--- sourceEntityId: f6384e21435f4c83f3fb3b47e8ba6c92366627d2b6d796f63c7e670923dff47d
+-- sourceEntityId: 22ade7cfc28d62953e008ba3e028be94029151144772f7ad39523dd43e659133
 -- compiler key: 3f5d3cd9fc79562ac7317ed4c68839393fcd29554b09f073592a974c16747eb9
 -- build SQL:
 SELECT 
@@ -31,7 +31,7 @@ ORDER BY 2 desc NULLS LAST
 -- ==== source by_region_unbound
 -- sourceID: by_region_unbound@<hammer>/ppd/ppd.malloy
 -- connection: orders_pg
--- sourceEntityId: 0732fba106b93e360af4e2fe5bed75360c5fd9cfe5cf63bf5f22af7fee48e3d1
+-- sourceEntityId: 4c27cea745ce115b914bbef87f1989c711a90b6cc709d65a127257d977556c35
 -- compiler key: 3f5d3cd9fc79562ac7317ed4c68839393fcd29554b09f073592a974c16747eb9
 -- build SQL:
 SELECT 
@@ -55,13 +55,13 @@ source: by_region(since::date is @2026-01-01, at::timestamp is @2026-01-01 00:00
   aggregate: total is amount.sum()
 }
 
-                                       
+                          
 source: by_region_lake(since::date is @2026-01-01) is orders -> {
   group_by: region
   aggregate: total is amount.sum()
 }
 
-                                          
+                             
 source: by_region_unbound(tenant::string) is orders -> {
   group_by: region
   aggregate: total is amount.sum()
@@ -70,8 +70,8 @@ source: by_region_unbound(tenant::string) is orders -> {
 #@ persist name="ppd_by_region"
 source: by_region__persist is by_region
 
-#@ persist name="ppd_lake" storage=lake
+#@ persist name="ppd_lake"
 source: by_region_lake__persist is by_region_lake
 
-#@ persist name="ppd_unbound" storage=lake
+#@ persist name="ppd_unbound"
 source: by_region_unbound__persist(tenant::string) is by_region_unbound(tenant is tenant)

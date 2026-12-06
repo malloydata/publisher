@@ -58,7 +58,7 @@ import {
    type QueryabilityGuard,
    splitSourcePath,
 } from "./explore_walk";
-import { sourceFilters } from "./filters";
+import { sourceFilterParse } from "./filters";
 import type { Filter } from "./internal_types";
 import { type MalloyGiven, malloyGivenToApi } from "../given";
 
@@ -527,15 +527,13 @@ const extractFiltersFromExplore = (
    const fieldsByName = new Map(
       (explore.allFields ?? []).map((f) => [f.name, f] as const),
    );
-   let declared: Filter[];
-   try {
-      declared = sourceFilters(explore);
-   } catch (err) {
-      // The query path refuses the same annotation, so the source has no filters.
+   // A malformed note is dropped alone, as the query path drops it: the
+   // well-formed filters still apply there, so they are listed here.
+   const { filters: declared, invalid } = sourceFilterParse(explore);
+   for (const note of invalid) {
       logger.warn(
-         `[filters] Failed to parse a filter annotation on source '${explore.name}' in ${relativePath}: ${errMessage(err)}`,
+         `[filters] Failed to parse a filter annotation on source '${explore.name}' in ${relativePath}: ${note.message}`,
       );
-      return [];
    }
    const filters: Filter[] = [];
    for (const parsed of declared) {

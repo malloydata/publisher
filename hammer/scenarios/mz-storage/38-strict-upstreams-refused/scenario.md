@@ -46,13 +46,13 @@ Contrast with `cross-worker-reference-isolation`, which refuses a build whose
 
 source: orders is orders_pg.table('public.su_orders')
 
-#@ persist name="su_daily" storage=lake
+#@ persist name="su_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="su_rollup" storage=lake
+#@ persist name="su_rollup"
 source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
@@ -64,7 +64,7 @@ Build `rollup` alone under `strictUpstreams`, with `daily` neither built nor
 referenced. The upstream has no table to read, so the build refuses
 (runtime-manifest-strict-miss) instead of silently recomputing.
 
-- rollup -> su_rollup__g1 @ lake
+- rollup -> su_rollup__g1
 
 cites: manifest
 
@@ -73,7 +73,7 @@ cites: manifest
 The SAME build without strict: refused the same way, since no build
 recomputes an upstream from raw.
 
-- rollup -> su_rollup__g1 @ lake
+- rollup -> su_rollup__g1
 
 cites: manifest
 
@@ -82,8 +82,8 @@ cites: manifest
 `daily` and `rollup` together: `rollup` is built over the `daily` table this
 run writes, and says so.
 
-- daily -> su_daily__g1 @ lake
-- rollup -> su_rollup__g1 @ lake (reused)
+- daily -> su_daily__g1
+- rollup -> su_rollup__g1 (reused)
 
 ## Bind su
 
@@ -92,7 +92,7 @@ materialized table.
 
 ## Query rollup
 
-The stacked build produced the right rollup, served from storage.
+The chained build produced the right rollup, served from its table.
 
 ```malloy
 run: rollup -> { select: grand_total }

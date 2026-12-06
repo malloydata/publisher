@@ -22,7 +22,6 @@ export function autoRunTableName(
       container?: string;
       /** A `name=`'s last segment, under `scope: version`. */
       prefix?: string;
-      inDestination?: boolean;
       /** What the name reads, when it is not the source's name (a rollup). */
       label?: string;
    },
@@ -37,7 +36,6 @@ export function autoRunTableName(
       },
       label: options.label ?? sourceName,
       dialect: options.dialect ?? "duckdb",
-      inDestination: options.inDestination ?? false,
       ...(options.container ? { container: options.container } : {}),
       ...(options.prefix !== undefined ? { prefix: options.prefix } : {}),
    });

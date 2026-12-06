@@ -5,15 +5,15 @@
         "code": "materialize-not-built",
         "message": "#(materialize) on source \"orders_day_filtered\" is not built, so the source is served live: inline= names `d`, whose condition has a term that is not an equality between a field of `d` and a field of this source (reading `d.day_orders`), so its uniqueness cannot be checked; the join answers live. Move a filter on the joined source into a `where:` of its own, or reference the join instead of inlining it.",
         "model": "m.malloy",
+        "outcome": "unservable",
         "refused": {
           "name": "orders_day_filtered",
           "reason": "inline_unsupported",
           "sourceID": "orders_day_filtered@<pkg>/m.malloy",
-          "tier": "storage"
+          "tier": "database"
         },
         "route": "materialize",
-        "subject": "orders_day_filtered",
-        "tier": "unservable"
+        "subject": "orders_day_filtered"
       }
     ],
     "builds": [
@@ -109,8 +109,7 @@
         ],
         "nameDefaulted": true,
         "persist": {
-          "name": "orders_day",
-          "storage": "lake"
+          "name": "orders_day"
         },
         "sourceID": "orders_day@<pkg>/m.malloy",
         "sourceName": "orders_day",
@@ -235,14 +234,13 @@
         "origin": "materialize",
         "reason": "inline_unsupported",
         "sourceID": "orders_day_filtered@<pkg>/m.malloy",
-        "tier": "storage"
+        "tier": "database"
       }
     },
     "sources": {
       "orders_day@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "orders_day",
-          "storage": "lake"
+          "name": "orders_day"
         },
         "columns": [
           {

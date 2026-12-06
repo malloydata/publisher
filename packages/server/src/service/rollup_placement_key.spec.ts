@@ -139,7 +139,7 @@ describe("a rollup's name= places its table", () => {
          const warning = (spaced.compiled.annotationFindings ?? []).find(
             (f) => f.code === "deprecated-rollup-namespace",
          );
-         expect(warning?.tier).toBe("deprecated");
+         expect(warning?.outcome).toBe("deprecated");
          expect(warning?.message).toContain('name="analytics.<table>"');
          expect(
             findingsOf(named.compiled).filter(
@@ -162,7 +162,6 @@ describe("a rollup's name= places its table", () => {
          'name="a.t"\n  #(rollup) grain=["category"] name="a.u"',
       ],
       ["both name= and namespace=", 'name="a.t" namespace="a"'],
-      ["both name= and storage=", 'name="a.t" storage="lake"'],
    ] as const) {
       it(`fails the load for ${label}`, async () => {
          const { compiled } = await compile(
@@ -175,7 +174,7 @@ describe("a rollup's name= places its table", () => {
          const invalid = (compiled.annotationFindings ?? []).filter(
             (f) => f.code === "rollup-invalid",
          );
-         expect(invalid.map((f) => f.tier)).toEqual(["malformed"]);
+         expect(invalid.map((f) => f.outcome)).toEqual(["malformed"]);
       });
    }
 });
@@ -238,26 +237,6 @@ source: orders is ${ROWS} -> { select: * } extend {
          ]);
       });
    }
-
-   it("refuses a database rollup over a storage= base, which takes nothing from its name=", async () => {
-      const { compiled, packagePath } = await compile(
-         `#(materialize) name="analytics.orders_t" storage="lake"
-source: orders is ${ROWS} extend {
-  #(rollup) grain=["category"]
-  measure: total is amount.sum()
-}
-`,
-      );
-      const rollups = tablesOf(compiled, packagePath)
-         .map((t) => t.table)
-         .filter((t) => t.includes("_by_"));
-      // Refused at plan: its base's table lives in a storage destination a
-      // build in the warehouse cannot read.
-      expect(rollups).toEqual([]);
-      expect(
-         (compiled.annotationFindings ?? []).map((f) => f.refused?.reason),
-      ).toContain("upstream_table_unusable");
-   });
 });
 
 describe("a rollup's name= never takes another table (#1794)", () => {

@@ -24,9 +24,21 @@ export const TABLE_KINDS = [
 ] as const;
 export type TableKind = (typeof TABLE_KINDS)[number];
 
-/** Where a stored table lives: the source's own warehouse, or a `storage=` destination. */
-export const TIERS = ["database", "storage"] as const;
+/**
+ * Where a table lives: `database`, the source's own warehouse, where every
+ * stored table is built; `extract`, a managed DuckLake catalog, where an
+ * extract's generations are written. One word on every wire field and metric
+ * label that names the place.
+ */
+export const TIERS = ["database", "extract"] as const;
 export type Tier = (typeof TIERS)[number];
+
+/**
+ * Where a stored table lives: the source's own warehouse. An extract is not a
+ * stored table, so a binding, a gate row or a serve verdict names this tier.
+ */
+export const STORED_TIERS = ["database"] as const satisfies readonly Tier[];
+export type StoredTier = (typeof STORED_TIERS)[number];
 
 /** The legs a query is routed over, in the router's order. */
 export const LEGS = ["view", "query", "rollup", "served"] as const;

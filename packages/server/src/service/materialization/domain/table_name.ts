@@ -25,9 +25,6 @@
 import { createHash } from "crypto";
 import { capabilitiesOf } from "./dialect";
 
-/** A storage destination's budget. */
-const DESTINATION_LEAF_BUDGET = 120;
-
 /** The floors of the truncation steps (see {@link fitReadable}). */
 const PKG_FILE_FLOOR = 6;
 const SOURCE_FLOOR = 8;
@@ -60,14 +57,9 @@ const QUERY_BUILD_SUFFIX = "__query";
 
 /**
  * The leaf budget of a table built with `dialect` (its `leafBudget`
- * capability, matched whatever its case), or in a storage destination (120,
- * whatever its source's dialect).
+ * capability, matched whatever its case).
  */
-export function leafBudget(
-   dialect: string | undefined,
-   inDestination: boolean,
-): number {
-   if (inDestination) return DESTINATION_LEAF_BUDGET;
+export function leafBudget(dialect: string | undefined): number {
    return capabilitiesOf((dialect ?? "").toLowerCase()).leafBudget;
 }
 
@@ -272,7 +264,6 @@ export function readableTableName(args: {
    container?: string;
    prefix?: string;
    dialect: string | undefined;
-   inDestination: boolean;
 }): string {
    const { identity } = args;
    const hash = createHash("sha256")
@@ -292,10 +283,7 @@ export function readableTableName(args: {
       (identity.version !== undefined
          ? `__${readableVersion(identity.version)}`
          : "") + `__p${hash}`;
-   const room = Math.max(
-      1,
-      leafBudget(args.dialect, args.inDestination) - tail.length,
-   );
+   const room = Math.max(1, leafBudget(args.dialect) - tail.length);
    const readable =
       args.prefix !== undefined
          ? fitPrefix(args.prefix, room)

@@ -9,8 +9,7 @@
  * One fixture per shape the design names: the motivating extension of a
  * persisted source, a persisted source itself, joins at depth 1 and 2,
  * query stages (#2187's inline extension under a stage among them), `%{}`
- * embeds, `#(materialize)` and `storage=` tables reached only through a
- * join, rollups, and every shape that must fail closed: a composite
+ * embeds, `#(materialize)` tables reached only through a join, rollups, and every shape that must fail closed: a composite
  * anywhere, a given-reading persisted upstream, an upstream the plan
  * refuses.
  */
@@ -28,8 +27,7 @@ import { indexReaches } from "./materialization/plan/index_upstreams";
 type BuildPlan = components["schemas"]["BuildPlan"];
 type IndexUpstreams = components["schemas"]["IndexUpstreams"];
 
-// The package sandbox stands in for a warehouse, as in the other plan specs:
-// a `storage=` build cannot read the sandbox, and the plan refuses one on it.
+// The package sandbox stands in for a warehouse, as in the other plan specs.
 let restoreConnectionTypes: () => void;
 beforeAll(() => {
    restoreConnectionTypes = recordConnectionsAsForTests({ duckdb: "postgres" });
@@ -257,35 +255,6 @@ source: orders_deep is ${ROWS} extend {
       ).toContain(idOf(plan, "tiers"));
    });
 
-   it("lists a storage= table reached only through a join, at depth 1 and 2", async () => {
-      const plan = await load(`${FLAG}
-#@ persist name="accounts_t" storage="lake"
-source: accounts is ${ACCOUNTS} -> { select: * }
-#@ persist name="tiers_t" storage="lake"
-source: tiers is ${TIERS} -> { select: * }
-
-source: accounts_live is ${ACCOUNTS} extend {
-   join_one: tiers on tier_id = tiers.tier_id
-}
-source: orders is ${ROWS} extend {
-   join_one: accounts on account_id = accounts.account_id
-   #(index)
-   dimension: region_label is concat('r-', region)
-}
-source: orders_deep is ${ROWS} extend {
-   join_one: accounts_live on account_id = accounts_live.account_id
-   #(index)
-   dimension: region_label is concat('r-', region)
-}
-`);
-      expect(
-         entry(plan, "orders", "region_label").readsSourceEntityIds,
-      ).toEqual([idOf(plan, "accounts")]);
-      expect(
-         entry(plan, "orders_deep", "region_label").readsSourceEntityIds,
-      ).toEqual([idOf(plan, "tiers")]);
-   });
-
    it("lists a rollup over the indexed source", async () => {
       const plan = await load(`${FLAG}
 source: orders is ${ROWS} extend {
@@ -335,6 +304,7 @@ source: orders is ${ROWS} extend {
             compilerKeys: planState().compilerKeys,
             connectionDigests: planState().connectionDigests,
             declaredSource: (id) => loaded!.pkg["mz"]["declaredSource"](id),
+            storesNothing: false,
          },
       );
       expect(walked.reach).toMatchObject({
@@ -438,6 +408,7 @@ source: orders_live is orders extend {
          compilerKeys: planState().compilerKeys,
          connectionDigests: {},
          declaredSource: (id) => loaded!.pkg["mz"]["declaredSource"](id),
+         storesNothing: false,
       });
       expect(reach.reach).toEqual({ unknown: "digest_missing" });
    });
@@ -459,7 +430,7 @@ source: orders_live is orders extend {
  * declared reach must follow each source in its own declaring file, and
  * Malloy's lookups never see a `#(materialize)` table (it is not
  * `persistent`). The served copy answers these sources' index reads from
- * `ord_m`'s table, so `ord_m` must be listed, on either tier.
+ * `ord_m`'s table, so `ord_m` must be listed.
  */
 describe("BuildPlan.indexes through an import of an import", () => {
    usePackageLoadPool();
@@ -472,7 +443,7 @@ ${ordTier}
 source: ord_m is duckdb.table('orders.csv') extend {
    ${rollup ? `${rollup}\n   measure: total is amount.sum()` : ""}
 }
-#(materialize) storage="lake"
+#(materialize)
 source: acc_ms is duckdb.table('accounts.csv')
 `,
       "mid.malloy": `${FLAG}
@@ -501,11 +472,6 @@ source: i_join is ${ACCOUNTS} extend {
 
    for (const [tier, annotation, rollupLine] of [
       ["database", "#(materialize)", '#(rollup) grain=["region"]'],
-      [
-         "storage=",
-         '#(materialize) storage="lake"',
-         '#(rollup) grain=["region"] storage="lake"',
-      ],
    ] as const) {
       it(`lists ord_m (${tier}) for an extension, a query stage and a join in the importing file`, async () => {
          const plan = await load(files(annotation));

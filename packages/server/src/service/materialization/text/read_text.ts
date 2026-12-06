@@ -217,9 +217,6 @@ export function rollupBaseAlias(baseDeclaredName: string): string {
 
 /** One rollup's `#@ persist` line. */
 function persistLine(plan: RollupVariantPlan): string {
-   if (plan.storage !== undefined) {
-      return `#@ persist storage=${annotationValue(plan.storage)}`;
-   }
    if (plan.namespace !== undefined) {
       return `#@ persist name=${annotationValue(`${plan.namespace}.${plan.rollupSourceName}`)}`;
    }
@@ -525,6 +522,10 @@ export function emitMeasureExpr(e: MeasureExpr): string {
          return `(${emitMeasureExpr(e.expr)})`;
       case "partial":
          return `${identifier(e.column)}.${reaggregateText(e.reaggregate)}()`;
+      case "distinct_partial":
+         // The grain column holds each value of the counted field; a group
+         // whose partial is 0 had no row the leaf's filters kept.
+         return `count(${identifier(e.counted)}) { where: ${identifier(e.column)} > 0 }`;
    }
 }
 

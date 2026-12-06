@@ -64,8 +64,7 @@
     "sources": {
       "daily@<hammer>/sim/orders.malloy": {
         "annotationFields": {
-          "name": "sim_daily",
-          "storage": "lake"
+          "name": "sim_daily"
         },
         "columns": [
           {
@@ -98,8 +97,7 @@
       },
       "weekly@<hammer>/sim/orders.malloy": {
         "annotationFields": {
-          "name": "sim_weekly",
-          "storage": "lake"
+          "name": "sim_weekly"
         },
         "columns": [
           {

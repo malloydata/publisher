@@ -28,7 +28,6 @@ import { compilePackageBuildPlan } from "./build_plan_compile";
 const KEEP_INCREMENTAL = { keepIncrementalUnbuildable: true };
 import { collectIncrementalDeclarations } from "./build_plan";
 import { incrementalLineage } from "../run/incremental_build";
-import { incrementalPolicyRejections } from "./incremental_policy";
 import {
    assertInlinedJoinsUnique,
    pairLeafKeyChecksOf,
@@ -50,9 +49,6 @@ import {
    generatedPlans,
    JOINED,
    PAIRED,
-   pairSource,
-   pathSource,
-   PICKED,
 } from "../../../test_helpers/materialize_spec_models";
 
 /**
@@ -60,8 +56,7 @@ import {
  * materialization v2, phase 3, PR 2b): the generated companion's text for
  * each shape (level files, carried keys, pair tables and their key checks,
  * incremental pair watermarks), and that it compiles and builds what the
- * source computes. What is planned or refused is `materialize_plan.spec.ts`'s;
- * a chained `storage=` extension's text is `materialize_stored_chain.spec.ts`'s.
+ * source computes. What is planned or refused is `materialize_plan.spec.ts`'s.
  */
 
 const packages = planPackages({}, { keepIncrementalUnbuildable: true });
@@ -143,7 +138,7 @@ source: ext is stored extend {
          buildsOver: {
             sourceID: parent.sourceID,
             sourceName: "stored",
-            mode: { tier: "same" },
+            mode: {},
             declaration: at("stored", 7),
             path: [at("ext", 11)],
          },
@@ -259,7 +254,7 @@ describe("the generated companion, compiled into the build plan", () => {
          const c = await compiled(`${BASE}
 source: regions is duckdb.sql("""select 'east' as code""")
 
-#(materialize) storage="lake"
+#(materialize)
 source: nested is orders_raw -> {
   group_by: region
   aggregate: total is amount.sum()
@@ -295,7 +290,7 @@ source: nested is orders_raw -> {
   ) as t(id, ts)
 """)
 
-#(materialize) refresh="incremental" watermark="ts" storage="lake"
+#(materialize) refresh="incremental" watermark="ts"
 source: recent is events_raw extend {
   where: ts >= now - 30 days
 }
@@ -324,10 +319,9 @@ source: recent is events_raw extend {
          expect(
             incrementalLineage({
                declaration,
-               // As stored from a Postgres origin: a DuckDB origin has no
-               // incremental range to read.
+               // From a Postgres origin: a DuckDB origin has no incremental
+               // range to read.
                dialect: "postgres",
-               targetDialect: "duckdb",
                physicalTableName: "recent_events",
                connectionName: "duckdb",
                sourceEntityId: "sid",
@@ -349,7 +343,7 @@ source: recent is events_raw extend {
       "builds exactly what the source computes",
       async () => {
          const pkg = await packages.create(`${BASE}
-#(materialize) storage="lake"
+#(materialize)
 source: orders is orders_raw extend { dimension: big is amount > 10 }
 `);
          const c = await compilePackageBuildPlan(
@@ -383,10 +377,10 @@ source: orders is orders_raw extend { dimension: big is amount > 10 }
    );
 
    it(
-      "carries incremental and storage keys onto the generated #@ persist",
+      "carries incremental keys onto the generated #@ persist",
       async () => {
          const c = await compiled(`${BASE}
-#(materialize) refresh="incremental" watermark="order_date" storage="lake"
+#(materialize) refresh="incremental" watermark="order_date"
 source: orders is orders_raw
 `);
          const [p] = generatedPlans(c);
@@ -394,7 +388,6 @@ source: orders is orders_raw
             name: "orders",
             refresh: "incremental",
             watermark: "order_date",
-            storage: "lake",
          });
          expect(
             Object.values(sourcesIn(c)).some((s) => s.name === "orders"),
@@ -407,19 +400,19 @@ source: orders is orders_raw
       "builds a materialized extension from its parent's build source, after it (P10)",
       async () => {
          const pkg = await packages.create(`${BASE}
-#(materialize) storage="lake"
+#(materialize)
 source: orders is orders_raw extend {
   dimension: big is amount > 10
   measure: total is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: orders_ext is orders extend {
   where: region = 'east'
   dimension: east_big is big and region = 'east'
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: orders_ext2 is orders_ext extend { where: east_big }
 `);
          const c = await compilePackageBuildPlan(
@@ -478,7 +471,7 @@ source: orders_ext2 is orders_ext extend { where: east_big }
       async () => {
          const c = await compiled({
             "sub/m.malloy": `${BASE}
-#(materialize) storage="lake"
+#(materialize)
 source: orders is orders_raw
 `,
          });
@@ -495,7 +488,7 @@ source: orders is orders_raw
       "inlines a join_one: stores what reads through it and the joined source's dimensions, with a uniqueness check",
       async () => {
          const c = await compiled(`${JOINED}
-#(materialize) inline=["regions"] storage="lake"
+#(materialize) inline=["regions"]
 source: orders is orders_raw extend {
   join_one: regions with region
   dimension: region_label is regions.label
@@ -543,7 +536,7 @@ source: orders is orders_raw extend {
 source: regions is duckdb.sql("""
   select * from (values ('east', 'East'), ('east', 'Also east'), ('west', 'West')) as t(code, label)
 """) extend { primary_key: code }
-#(materialize) inline=["regions"] storage="lake"
+#(materialize) inline=["regions"]
 source: orders is orders_raw extend {
   join_one: regions with region
 }
@@ -579,7 +572,7 @@ source: orders is orders_raw extend {
       "inlines a join_many as a pair table: parent and child columns, and a parent-row flag written at build",
       async () => {
          const pkg = await packages.create(`${PAIRED}
-#(materialize) storage="lake" inline=["lines"]
+#(materialize) inline=["lines"]
 source: orders is orders_raw extend {
   primary_key: id
   join_many: lines on lines.order_id = id
@@ -663,54 +656,47 @@ source: orders is orders_raw extend {
       { timeout: 30000 },
    );
 
-   for (const [tier, route] of [
-      ["database", ""],
-      ["storage", 'storage="lake" '],
-   ]) {
-      it(
-         `builds an extension over a pair table with its join put back, relying on its leaf check (${tier})`,
-         async () => {
-            const ext = route.trim();
-            const pkg = await packages.create(`${PAIRED}
-#(materialize) ${route}inline=["lines"]
+   it(
+      "builds an extension over a pair table with its join put back, relying on its leaf check",
+      async () => {
+         const pkg = await packages.create(`${PAIRED}
+#(materialize) inline=["lines"]
 source: orders is orders_raw extend {
   primary_key: id
   join_many: lines on lines.order_id = id
   measure: order_count is count()
 }
 
-#(materialize)${ext ? ` ${ext}` : ""}
+#(materialize)
 source: orders_ext is orders extend {
   measure: twice is order_count * 2
 }
 `);
-            const c = await compilePackageBuildPlan(
-               pkg,
-               undefined,
-               KEEP_INCREMENTAL,
-            );
-            expect(
-               generatedPlans(c).find((p) => p.sourceName === "orders")?.pair
-                  ?.join,
-            ).toBe("lines");
-            // Linked over the pair table, read back one row per parent,
-            // never built over the raw chain.
-            expect(
-               generatedPlans(c).find((p) => p.sourceName === "orders_ext")
-                  ?.buildsOver?.mode,
-            ).toEqual({
-               tier: "same",
-               pair: { leafKeys: ["leaf:lines.line_id"] },
-            });
-            expect(
-               (c.annotationFindings ?? []).filter(
-                  (f) => f.code === "materialize-not-built",
-               ),
-            ).toEqual([]);
-         },
-         { timeout: 30000 },
-      );
-   }
+         const c = await compilePackageBuildPlan(
+            pkg,
+            undefined,
+            KEEP_INCREMENTAL,
+         );
+         expect(
+            generatedPlans(c).find((p) => p.sourceName === "orders")?.pair
+               ?.join,
+         ).toBe("lines");
+         // Linked over the pair table, read back one row per parent,
+         // never built over the raw chain.
+         expect(
+            generatedPlans(c).find((p) => p.sourceName === "orders_ext")
+               ?.buildsOver?.mode,
+         ).toEqual({
+            pair: { leafKeys: ["leaf:lines.line_id"] },
+         });
+         expect(
+            (c.annotationFindings ?? []).filter(
+               (f) => f.code === "materialize-not-built",
+            ),
+         ).toEqual([]);
+      },
+      { timeout: 30000 },
+   );
 
    it(
       "proves a middle level one parent per row only down joins keyed on each parent level's primary key",
@@ -732,13 +718,13 @@ source: lines_by_qty is lines extend {
   dimension: qty_key is qty::"INTEGER"
   join_many: picks is picks_binned on picks.line_id = qty_key
 }
-#(materialize) storage="lake" inline=["lp.picks"]
+#(materialize) inline=["lp.picks"]
 source: by_key is orders_raw extend {
   primary_key: id
   dimension: id2 is id
   join_many: lp is lines_picked on lp.order_id = id2
 }
-#(materialize) storage="lake" inline=["lq.picks.bins"]
+#(materialize) inline=["lq.picks.bins"]
 source: by_qty is orders_raw extend {
   primary_key: id
   join_many: lq is lines_by_qty on lq.order_id = id
@@ -771,7 +757,7 @@ source: picks is duckdb.sql("""
 source: lines_picked is lines extend {
   join_many: picks on picks.line_id = line_id
 }
-#(materialize) storage="lake" inline=["lp", "lp.picks"]
+#(materialize) inline=["lp", "lp.picks"]
 source: orders is orders_raw extend {
   primary_key: id
   join_many: lp is lines_picked on lp.order_id = id
@@ -874,7 +860,7 @@ source: orders is orders_raw extend {
 source: notes is duckdb.sql("""
   select * from (values (7, 1, 'late'), (8, 2, 'gift'), (9, 2, 'late')) as t(note_id, order_id, topic)
 """) extend { primary_key: note_id }
-#(materialize) storage="lake" inline=["lines", "notes"]
+#(materialize) inline=["lines", "notes"]
 source: orders is orders_raw extend {
   primary_key: id
   join_many: lines on lines.order_id = id
@@ -964,18 +950,18 @@ source: lines_picked is lines extend {
 source: notes is duckdb.sql("""
   select * from (values (7, 1, 'late'), (8, 2, 'gift')) as t(note_id, order_id, topic)
 """) extend { primary_key: note_id }
-#(materialize) storage="lake" inline=["lp.picks"]
+#(materialize) inline=["lp.picks"]
 source: orders_hop is ${orders} extend {
   primary_key: id
   join_many: lp is lines_picked on lp.order_id = id
 }
-#(materialize) storage="lake" inline=["lines", "notes"]
+#(materialize) inline=["lines", "notes"]
 source: orders_blocks is ${orders} extend {
   primary_key: id
   join_many: lines on lines.order_id = id
   join_many: notes on notes.order_id = id
 }
-#(materialize) storage="lake" inline=["lines"]
+#(materialize) inline=["lines"]
 source: orders_one is ${orders} extend {
   primary_key: id
   join_many: lines on lines.order_id = id
@@ -1101,7 +1087,7 @@ source: raw is duckdb.sql("""
 source: lines is duckdb.sql("""
   select * from (values (1, 1, 2.0), (2, 2, 3.0)) as t(line_id, order_id, qty)
 """) extend { primary_key: line_id }
-#(materialize) storage="lake" inline=["lines"]
+#(materialize) inline=["lines"]
 source: orders is raw extend {
   primary_key: id
   where: ${where.replace(" DEFAULT", "")}
@@ -1171,7 +1157,7 @@ source: orders is raw extend {
 source: notes is duckdb.sql("""
   select * from (values (1, 'east'), (2, 'east'), (3, 'north')) as t(note_id, region)
 """) extend { primary_key: note_id }
-#(materialize) storage="lake" inline=["notes"]
+#(materialize) inline=["notes"]
 source: orders is orders_raw extend {
   primary_key: id
   join_many: notes on notes.region = region
@@ -1219,270 +1205,20 @@ source: orders is orders_raw extend {
    );
 
    it(
-      "plans an incremental pair table: a per-parent watermark over both sides, replaced by the parent key",
-      async () => {
-         const c = await compiled(
-            pairSource('watermark=["order_date", "lines.loaded_on"]'),
-         );
-         const [plan] = generatedPlans(c);
-         expect(plan.pairFullRefresh).toBeUndefined();
-         expect(plan.pair?.watermark).toEqual({
-            column: "__pair_watermark",
-            parts: ["order_date", "lines__loaded_on"],
-         });
-         // v1's machinery reads the generated watermark and merges by the
-         // parent key, which the delta turns into whole-parent replacement.
-         expect(plan.persist).toMatchObject({
-            refresh: "incremental",
-            watermark: "__pair_watermark",
-            merge_key: "id",
-         });
-         // The parent key check runs before each build, a refresh included:
-         // a delta that brings a repeated or null key fails as a full build
-         // would, and the plan stays incremental. The leaf's never fails it.
-         expect(
-            plan.uniquenessChecks?.map((x) => [
-               x.pairLevel,
-               singleKeyColumn(x),
-               x.recordOnly ?? false,
-            ]),
-         ).toEqual([
-            [0, "id", false],
-            [1, "line_id", true],
-         ]);
-         expect(
-            (c.annotationFindings ?? []).filter((f) =>
-               f.code.startsWith("materialize-"),
-            ),
-         ).toEqual([]);
-         // Each parent's rows carry one watermark: the greatest over the
-         // parent and its children; a childless parent its own.
-         const [sourceID, source] = Object.entries(sourcesIn(c)).find(
-            ([, s]) => s.name === "orders",
-         )!;
-         const sql = buildSQLOf(
-            source,
-            { entries: {} },
-            targetsIn(c)?.[sourceID],
-         );
-         const pkg = await packages.create(DATED);
-         const duckdb = await pkg.getMalloyConnection("duckdb");
-         const rows = (
-            await duckdb.runSQL(
-               `SELECT id, count(*) AS n, count(DISTINCT __pair_watermark) AS w,
-                       max(__pair_watermark) AS wm,
-                       count(*) FILTER (WHERE __parent_row) AS flags
-                  FROM (${sql}) t GROUP BY id ORDER BY id`,
-            )
-         ).rows.map((r) => [
-            Number(r.id),
-            Number(r.n),
-            Number(r.w),
-            new Date(String(r.wm)).toISOString().slice(0, 10),
-            Number(r.flags),
-         ]);
-         expect(rows).toEqual([
-            [1, 2, 1, "2026-01-05", 1],
-            [2, 1, 1, "2026-01-02", 1],
-            [3, 1, 1, "2026-01-03", 1],
-         ]);
-         // The two generated windows are partitioned by the parent key, so
-         // the window gate does not apply to them; nothing else changes.
-         const declaration = collectIncrementalDeclarations(c.tables)[
-            plan.sourceID
-         ];
-         expect(declaration.calculateFields).toEqual([]);
-         expect(declaration.pair).toEqual({
-            parentKey: "id",
-            parentRow: "__parent_row",
-         });
-         expect(declaration.strategy).toBe("merge");
-         // The publish gate admits it on an allowlisted origin, the window
-         // rule included.
-         expect(
-            incrementalPolicyRejections([
-               { sourceName: "orders", dialect: "postgres", declaration },
-            ]),
-         ).toEqual([]);
-         const lineage = (targetDialect: string) =>
-            incrementalLineage({
-               declaration,
-               dialect: "postgres",
-               targetDialect,
-               physicalTableName: "orders_all",
-               connectionName: "duckdb",
-               sourceEntityId: "sid",
-            });
-         expect(lineage("duckdb")).toMatchObject({
-            watermarkName: "__pair_watermark",
-            mergeKeys: ["id"],
-            pair: { parentKey: "id", parentRow: "__parent_row" },
-         });
-         // A pair delta is proven in DuckDB only: anything else seeds.
-         expect(lineage("postgres")).toBeUndefined();
-      },
-      { timeout: 30000 },
-   );
-
-   it(
-      "plans an incremental pair table of a path: a field at every level, each level's flag checked after the delta",
-      async () => {
-         const c = await compiled(
-            pathSource(
-               'watermark=["order_date", "lp.loaded_on", "lp.picks.picked_on"]',
-            ),
-         );
-         const [plan] = generatedPlans(c);
-         expect(plan.pairFullRefresh).toBeUndefined();
-         expect(plan.pair?.watermark).toEqual({
-            column: "__pair_watermark",
-            parts: ["order_date", "lp__loaded_on", "lp__picks__picked_on"],
-         });
-         expect(plan.persist).toMatchObject({
-            refresh: "incremental",
-            watermark: "__pair_watermark",
-            merge_key: "id",
-         });
-         const declaration = collectIncrementalDeclarations(c.tables)[
-            plan.sourceID
-         ];
-         // Every generated window is partitioned within a parent.
-         expect(declaration.calculateFields).toEqual([]);
-         expect(declaration.pair).toEqual({
-            parentKey: "id",
-            parentRow: "__parent_row",
-            checks: [
-               { flag: "__parent_row", keys: ["id"] },
-               { flag: "__child_row", keys: ["id", "lp__line_id"] },
-            ],
-         });
-         expect(
-            incrementalPolicyRejections([
-               { sourceName: "orders", dialect: "postgres", declaration },
-            ]),
-         ).toEqual([]);
-         expect(
-            incrementalLineage({
-               declaration,
-               dialect: "postgres",
-               targetDialect: "duckdb",
-               physicalTableName: "orders_all",
-               connectionName: "duckdb",
-               sourceEntityId: "sid",
-            }),
-         ).toMatchObject({ pair: declaration.pair });
-      },
-      { timeout: 30000 },
-   );
-
-   it(
-      "plans an incremental table of several blocks: one watermark per parent across every block, each block's flags checked",
-      async () => {
-         const pkg = await packages.create(`${PICKED}
-source: pays is duckdb.sql("""
-  select * from (values (50, 1, date '2026-01-04'), (51, 3, date '2026-01-09')) as t(pay_id, order_id, paid_on)
-""") extend { primary_key: pay_id }
-#(materialize) storage="lake" inline=["lp.picks", "pays"] refresh="incremental" watermark=["order_date", "lp.loaded_on", "lp.picks.picked_on", "pays.paid_on"]
-source: orders is orders_raw extend {
-  primary_key: id
-  join_many: lp is lines_picked on lp.order_id = id
-  join_many: pays on pays.order_id = id
-}
-`);
-         const c = await compilePackageBuildPlan(
-            pkg,
-            undefined,
-            KEEP_INCREMENTAL,
-         );
-         const [plan] = generatedPlans(c);
-         expect(plan.pairFullRefresh).toBeUndefined();
-         expect(plan.pairBlocks?.watermark).toEqual({
-            column: "__pair_watermark",
-            parts: [
-               "order_date",
-               "lp__loaded_on",
-               "lp__picks__picked_on",
-               "pays__paid_on",
-            ],
-         });
-         expect(plan.persist).toMatchObject({
-            refresh: "incremental",
-            watermark: "__pair_watermark",
-            merge_key: "id",
-         });
-         const declaration = collectIncrementalDeclarations(c.tables)[
-            plan.sourceID
-         ];
-         expect(declaration.calculateFields).toEqual([]);
-         expect(declaration.pair).toEqual({
-            parentKey: "id",
-            parentRow: "__parent_row",
-            laneColumn: "__pair_lane",
-            lanes: 2,
-            checks: [
-               { flag: "__parent_row", keys: ["id"], lane: 0 },
-               { flag: "__child_row", keys: ["id", "lp__line_id"], lane: 0 },
-               { flag: "__parent_row", keys: ["id"], lane: 1 },
-               // Past the payments block's leaf: every key it has.
-               { flag: "__child_row", keys: ["id", "pays__pay_id"], lane: 1 },
-            ],
-         });
-         expect(
-            incrementalPolicyRejections([
-               { sourceName: "orders", dialect: "postgres", declaration },
-            ]),
-         ).toEqual([]);
-         // Built: each parent carries one watermark across both blocks, the
-         // greatest over all of its rows.
-         const [sourceID, source] = Object.entries(sourcesIn(c)).find(
-            ([, s]) => s.name === "orders",
-         )!;
-         const sql = buildSQLOf(
-            source,
-            { entries: {} },
-            targetsIn(c)?.[sourceID],
-         );
-         const duckdb = await pkg.getMalloyConnection("duckdb");
-         const rows = (
-            await duckdb.runSQL(
-               `SELECT id, count(DISTINCT __pair_watermark) AS w, max(__pair_watermark) AS wm,
-                       count(DISTINCT __pair_lane) AS lanes
-                  FROM (${sql}) t GROUP BY id ORDER BY id`,
-            )
-         ).rows.map((r) => [
-            Number(r.id),
-            Number(r.w),
-            new Date(String(r.wm)).toISOString().slice(0, 10),
-            Number(r.lanes),
-         ]);
-         expect(rows).toEqual([
-            // Order 1: its line 1's pick; order 2: its line 3's pick; order
-            // 3, with no line: its payment.
-            [1, 1, "2026-01-07", 2],
-            [2, 1, "2026-01-08", 2],
-            [3, 1, "2026-01-09", 2],
-         ]);
-      },
-      { timeout: 30000 },
-   );
-
-   it(
       "leaves the window gate in force on a pair table that is not incremental",
       async () => {
          const c = await compiled(`${DATED}
-#(materialize) storage="lake" inline=["lines"]
+#(materialize) inline=["lines"]
 source: orders is orders_raw extend {
   primary_key: id
   join_many: lines on lines.order_id = id
 }
 `);
          const [plan] = generatedPlans(c);
-         expect(plan.pair?.watermark).toBeUndefined();
          expect(plan.persist.refresh).toBeUndefined();
          const declaration = collectIncrementalDeclarations(c.tables)[
             plan.sourceID
          ];
-         expect(declaration.pair).toBeUndefined();
          expect(declaration.calculateFields).toEqual(["__parent_row"]);
       },
       { timeout: 30000 },
@@ -1492,13 +1228,12 @@ source: orders is orders_raw extend {
       "carries freshness onto the generated source, where the plan reads it",
       async () => {
          const c = await compiled(`${BASE}
-#(materialize) freshness.window="24h" freshness.fallback="stale_ok" storage="lake"
+#(materialize) freshness.window="24h" freshness.fallback="stale_ok"
 source: orders is orders_raw
 `);
          const [p] = generatedPlans(c);
          expect(p.persist).toEqual({
             name: "orders",
-            storage: "lake",
             "freshness.window": "24h",
             "freshness.fallback": "stale_ok",
          });
@@ -1519,7 +1254,7 @@ ${BASE}
 #@ persist name="by_region"
 source: by_region is orders_raw -> { group_by: region }
 
-#(materialize) storage="lake"
+#(materialize)
 source: orders is orders_raw extend { dimension: big is amount > 10 }
 `);
          const [p] = generatedPlans(c);

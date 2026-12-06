@@ -2,24 +2,26 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * One tier word on the wire: a table in the source's own connection is
- * `database`, wherever a tier is produced. `colocated`, the word releases
- * before this one produced, stays an accepted value of the API enums that
- * carried it, so a client or a stored record holding it still validates.
+ * One word per place, on every wire field and metric label: a table in the
+ * source's own connection is `database`, and an extract's table, in a managed
+ * DuckLake catalog, is `extract`, wherever a tier is produced. `colocated`,
+ * the word releases before this one produced, stays an accepted value of
+ * `ServeVerdict.tier`, and is deleted from `RefusedSource.tier`.
  */
 
 import { describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as path from "path";
 import { BUILD_TIERS } from "../../materialization_metrics";
-import { tierOf } from "./plan/refusal_key";
 import {
    DEPRECATED_PREAGGREGATE_ANNOTATION_CODE,
    ROLLUP_NAMESPACE_DEPRECATED_CODE,
    ROLLUP_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
 } from "../annotation_reader";
+import { GATE_TIERS } from "./domain/gate_policy";
 import { isRollupOrigin, originOf, originOfTable } from "./domain/table_plans";
+import { STORED_TIERS, TIERS } from "./domain/vocabulary";
 
 // Line endings normalized: a Windows checkout reads the file with CRLF.
 const API_DOC = fs
@@ -40,18 +42,21 @@ function enumOf(schema: string, property: string): string[] {
 }
 
 describe("the tier vocabulary", () => {
-   it("produces database, never colocated", () => {
-      expect(tierOf(undefined)).toBe("database");
-      expect(tierOf("lake")).toBe("storage");
-      expect([...BUILD_TIERS]).toEqual(["database", "storage"]);
+   it("produces database and extract, never colocated or storage", () => {
+      expect([...BUILD_TIERS]).toEqual(["database", "extract"]);
+      expect([...TIERS]).toEqual(["database", "extract"]);
    });
 
-   it("keeps colocated an accepted value of RefusedSource.tier", () => {
+   it("keeps stored tables, their gates and their serve verdicts in database alone", () => {
+      expect([...STORED_TIERS]).toEqual(["database"]);
+      expect([...GATE_TIERS]).toEqual(["database"]);
+   });
+
+   it("lists database and extract on RefusedSource.tier, with preaggregate retained and colocated deleted", () => {
       expect(enumOf("RefusedSource", "tier")).toEqual([
-         "storage",
          "database",
+         "extract",
          "preaggregate",
-         "colocated",
       ]);
    });
 
@@ -84,11 +89,7 @@ describe("the rollup vocabulary", () => {
    });
 
    it("keeps preaggregate an accepted origin where releases wrote it, and produces none on new fields", () => {
-      for (const schema of [
-         "PersistSourcePlan",
-         "ManifestEntry",
-         "StorageServeBinding",
-      ]) {
+      for (const schema of ["PersistSourcePlan", "ManifestEntry"]) {
          expect(enumOf(schema, "origin")).toEqual([
             "persist",
             "materialize",

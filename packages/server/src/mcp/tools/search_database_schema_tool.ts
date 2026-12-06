@@ -21,7 +21,7 @@ import type { RetrievalService } from "../../retrieval/service";
 import { parseEnvironmentName } from "../../service/identity";
 import {
    BadRequestError,
-   ServiceUnavailableError,
+   isRaisedRefusal,
    TableNotFoundError,
 } from "../../errors";
 import type { QuerySlotHandle, QuerySlots } from "../../query_concurrency";
@@ -68,7 +68,7 @@ const searchDatabaseSchemaShape = {
       .max(MAX_ARG_CHARS)
       .optional()
       .describe(
-         'Required only for the per-package "duckdb" sandbox connection, which exists once per package.',
+         'Required for the per-package "duckdb" sandbox connection, which exists once per package. On a managed database a package extracts into, it scopes the read to that package: its declared extract targets are left out, and reading one is refused.',
       ),
    schemaName: z
       .string()
@@ -367,7 +367,11 @@ export function registerSearchDatabaseSchemaTool(
          });
 
          const tier = resolveTier(params);
-         const warnings = ignoredArgsWarning(params, tier.tier);
+         const warnings = ignoredArgsWarning(
+            params,
+            tier.tier,
+            await isManagedDatabase(deps.environmentStore, params),
+         );
          switch (tier.tier) {
             case "environments":
                return await listEnvironmentsTier(deps, uri, warnings);
@@ -457,6 +461,7 @@ function resolveTier(params: SearchDatabaseSchemaParams): Tier {
 function ignoredArgsWarning(
    params: SearchDatabaseSchemaParams,
    tier: Tier["tier"],
+   managedDatabase = false,
 ): string[] {
    const {
       connectionName,
@@ -520,9 +525,14 @@ function ignoredArgsWarning(
          if (searchQuery !== undefined) noteIgnored([["offset", offset]]);
          break;
    }
-   // packageName only selects anything for the per-package sandbox; on any
-   // other connection the controller drops it.
-   if (connectionName && connectionName !== SANDBOX_CONNECTION) {
+   // packageName selects the per-package sandbox, and scopes a managed
+   // database to the package's extracts (extracts/extract_route_policy.ts);
+   // on any other connection the controller drops it.
+   if (
+      connectionName &&
+      connectionName !== SANDBOX_CONNECTION &&
+      !managedDatabase
+   ) {
       noteIgnored([["packageName", packageName]]);
    }
    return ignored.length > 0
@@ -542,6 +552,23 @@ function withWarnings(warnings: string[]): { warnings?: string[] } {
  * other MCP tools. Every warehouse-reaching tier calls this: introspection can
  * pull 100k rows, and the memory governor otherwise cannot see this traffic.
  */
+/** Whether the call names a managed database, where packageName scopes the read; false when it cannot tell. */
+async function isManagedDatabase(
+   environmentStore: EnvironmentCatalog,
+   { environmentName, connectionName }: SearchDatabaseSchemaParams,
+): Promise<boolean> {
+   if (!environmentName || !connectionName) return false;
+   try {
+      const environment = await environmentStore.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
+      return environment.getApiConnection(connectionName).managed === true;
+   } catch {
+      return false;
+   }
+}
+
 async function assertCanAdmit(
    environmentStore: EnvironmentCatalog,
    environmentName: string,
@@ -863,11 +890,11 @@ const MAX_FAILURE_CHARS = 160;
  * refusal or a not-found Publisher wrote, its first line, near-name
  * suggestions taken out and cut short; any other failure by its class only.
  */
-function metadataFailure(error: unknown): string {
+export function metadataFailure(error: unknown): string {
    const callerSafe =
       error instanceof BadRequestError ||
       error instanceof TableNotFoundError ||
-      error instanceof ServiceUnavailableError;
+      isRaisedRefusal(error);
    if (!callerSafe) return "the catalog read failed";
    const firstLine = withoutCatalogSuggestions(error.message).split("\n")[0];
    return firstLine.length > MAX_FAILURE_CHARS

@@ -3,14 +3,14 @@
 
 /**
  * Regressions for the question-14 review of PR #1854 (g-mixed): three ways
- * a gated entry point over an ungated `storage=` table answered rows live
- * does not, each closed by #1855's gate checks, which g-mixed reads.
+ * a gated entry point over an ungated stored table answered rows live does
+ * not, each closed by #1855's gate checks, which g-mixed reads.
  *
- * - H1: a lock-only composite over an ungated `storage=` member (`D …`):
+ * - H1: a lock-only composite over an ungated stored member (`D …`):
  *   served only from the member live resolves to.
- * - H2: a `DECIMAL` (or `BIGINT`) gate column stored as a `DOUBLE` (`A …`,
- *   `B …`, with the table altered after its build): never read past the
- *   gate.
+ * - H2: a `DECIMAL` (or `BIGINT`) gate column held as a `DOUBLE` (`A …`,
+ *   `B …`, with the table altered in its warehouse after its build): never
+ *   read past the gate.
  * - H3: a stage computed in an inline zoned base (`C …`), and a stored day
  *   under a caller's zone (`C2 …`): never read past the gate.
  *
@@ -22,7 +22,6 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    freshLoadPool,
-   LAKE,
    type LoadedFixture,
    loadFixture,
    type Outcome,
@@ -71,40 +70,40 @@ source: ev is duckdb.sql("""
 """) extend { primary_key: id }
 
 // A: DECIMAL gate column, stored DOUBLE (the unconstrained-numeric gap).
-#(materialize) name="u_dec" storage="${LAKE}"
+#(materialize) name="u_dec"
 source: u_dec is accounts -> { where: id > -1; select: id, acct, region, amount } extend { measure: n is count() }
 #(access_filter) acct = $ACCT
 source: g_dec is u_dec extend {}
 
 // B: BIGINT gate column stored DOUBLE, read under a rename (interim misses),
 // and the plain control (interim catches).
-#(materialize) name="u_big" storage="${LAKE}"
+#(materialize) name="u_big"
 source: u_big is accounts -> { where: id > -2; select: id, acct_i, region, amount } extend { measure: n is count() }
 #(access_filter) acct_i = $ACCT
 source: g_big is u_big extend {}
 
 // C: a stage computed in an inline base's zone; gated extension; no query zone.
-#@ persist name="u_srctz" storage="${LAKE}"
+#@ persist name="u_srctz"
 source: u_srctz is ev extend { timezone: 'America/Los_Angeles' } -> { where: id > -7; select: id, tenant, amount, ts, dday is ts.day }
 #(access_filter) dday = $ON_DAY
 source: g_srctz is u_srctz extend {}
-#(materialize) name="u_srctz_mz" storage="${LAKE}"
+#(materialize) name="u_srctz_mz"
 source: u_srctz_mz is ev extend { timezone: 'America/Los_Angeles' } -> { where: id > -9; select: id, tenant, amount, ts, dday is ts.day }
 #(access_filter) dday = $ON_DAY
 source: g_srctz_mz is u_srctz_mz extend {}
-#(materialize) name="u_day_mz" storage="${LAKE}"
+#(materialize) name="u_day_mz"
 source: u_day_mz is ev -> { where: id > -10; select: id, tenant, amount, ts, dday is ts.day }
 #(access_filter) dday = $ON_DAY
 source: g_day_mz is u_day_mz extend {}
 // C2: plain stage day, gated extension (zoned query covered by interim).
-#@ persist name="u_day" storage="${LAKE}"
+#@ persist name="u_day"
 source: u_day is ev -> { where: id > -8; select: id, tenant, amount, ts, dday is ts.day }
 #(access_filter) dday = $ON_DAY
 source: g_day is u_day extend {}
 
-// D: composite (L4) over an ungated storage= member, gated by a row filter.
+// D: composite (L4) over an ungated stored member, gated by a row filter.
 source: trips is duckdb.table('data/trips.csv')
-#(materialize) name="u_y" storage="${LAKE}"
+#(materialize) name="u_y"
 source: y is trips extend { where: amt > 0 }
 #(authorize) 'analyst' = $ROLE
 source: comp_gate_org is compose(y extend { where: org = $ORG }, y)
@@ -266,17 +265,14 @@ for (const alter of [false, true])
                );
          fixture = await loader.bind();
          if (alter) {
-            for (const entry of Object.values(fixture.stored)) {
-               const name = String(entry.sourceName);
-               const col = ALTER[name];
-               if (!col) continue;
-               const table = `"${String(entry.physicalTableName).replace(/"/g, '""')}"`;
-               await loader.lake.runSQL(
-                  `ALTER TABLE ${table} ALTER COLUMN ${col} TYPE DOUBLE`,
+            // Each table is named as its source (`name=`).
+            const warehouse = (await loader.pkg.getMalloyConnection(
+               loader.origin,
+            )) as unknown as { runSQL(sql: string): Promise<unknown> };
+            for (const [table, col] of Object.entries(ALTER)) {
+               await warehouse.runSQL(
+                  `ALTER TABLE "${table}" ALTER COLUMN ${col} TYPE DOUBLE`,
                );
-               entry.schema = (
-                  entry.schema as { name: string; type: string }[]
-               ).map((c) => (c.name === col ? { ...c, type: "DOUBLE" } : c));
             }
             await fixture.rebind();
          }

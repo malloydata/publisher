@@ -152,7 +152,7 @@ describe("a host's rebind of the manifest a version serves", () => {
             await fs.promises.cp(location, stagingPath, { recursive: true });
          },
       });
-      env.setStorageBindingResolver(async () => ({}));
+      env.setRunStoreBindingResolver(async () => ({}));
    });
 
    afterEach(async () => {
@@ -222,8 +222,7 @@ describe("a host's rebind of the manifest a version serves", () => {
     * Bind `location`, then count each later rebind's table reads, commits
     * and full binds (each records its manifest; a skipped rebind records
     * none). A rebind of unchanged database entries already read and
-    * committed nothing (`Package.reloadAllModels`); a `storage=` entry's
-    * reads are what a skip saves (environment.ts).
+    * committed nothing (`Package.reloadAllModels`).
     */
    async function boundTo(location: string) {
       await versions().setManifest(PKG, "1.0.0", location);
@@ -235,17 +234,15 @@ describe("a host's rebind of the manifest a version serves", () => {
       expect(pkg.materialization().hasUnreadDatabaseTables()).toBe(false);
       const mz = pkg.materialization();
       const reads = spyOn(mz, "readDatabaseColumns");
-      const storageReads = spyOn(mz, "readStorageColumns");
       const commits = spyOn(mz, "bindCompiled");
       const fullBinds = spyOn(mz, "recordManifestBound");
-      return { pkg, reads, storageReads, commits, fullBinds };
+      return { pkg, reads, commits, fullBinds };
    }
 
    it("reads and commits nothing, and answers as the bind before it", async () => {
       const id = await publish();
       const host = writeManifest("host.json", id, "2026-12-01T00:00:00Z");
-      const { pkg, reads, storageReads, commits, fullBinds } =
-         await boundTo(host);
+      const { pkg, reads, commits, fullBinds } = await boundTo(host);
       const before = JSON.stringify(await env.describePackage(pkg));
 
       const again = await versions().setManifest(PKG, "1.0.0", host);
@@ -253,7 +250,6 @@ describe("a host's rebind of the manifest a version serves", () => {
       expect(again).toBe(pkg);
       expect(fullBinds).toHaveBeenCalledTimes(0);
       expect(reads).toHaveBeenCalledTimes(0);
-      expect(storageReads).toHaveBeenCalledTimes(0);
       expect(commits).toHaveBeenCalledTimes(0);
       expect(JSON.stringify(await env.describePackage(again))).toBe(before);
       expect(pkg.materialization().bindingState()).toMatchObject({

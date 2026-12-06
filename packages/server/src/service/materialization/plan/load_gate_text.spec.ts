@@ -38,7 +38,7 @@ function planOf(
 
 const COLLISION: PackageAnnotationFinding = {
    route: "materialize",
-   tier: "malformed",
+   outcome: "malformed",
    code: "materialization-table-collision",
    message: '#(materialize) on source "x" is invalid: its name= `t` is a table',
    subject: "x",
@@ -66,7 +66,7 @@ describe("loadGateText", () => {
                COLLISION,
                {
                   route: "@",
-                  tier: "unservable",
+                  outcome: "unservable",
                   code: "persist-not-built",
                   message: "valid, refused alone",
                },

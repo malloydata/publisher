@@ -1,3 +1,0 @@
-{
-  "loadError": "m.malloy: #(rollup) on measure \"v1_empty\" of source \"v1_rollups\" has a storage= that is not a destination name. [rollup-invalid]"
-}

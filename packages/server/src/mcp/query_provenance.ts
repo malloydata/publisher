@@ -4,7 +4,7 @@
 import type { components } from "../api";
 
 type ApiQueryPath = components["schemas"]["QueryPath"];
-/** REST's `QueryResult.servedFrom`: `database`, `storage`, `live_fallback` or null. */
+/** REST's `QueryResult.servedFrom`: `database`, `extract`, `live_fallback` or null. */
 type ServedFrom = components["schemas"]["QueryResult"]["servedFrom"];
 
 type SkipReason = components["schemas"]["SkipReason"];
@@ -13,7 +13,7 @@ type MaterializationMode = components["schemas"]["MaterializationMode"];
 /**
  * execute_query's copy of the REST path report (`QueryPath`): what answered,
  * and, for a live answer, the first table that could not and why. Nothing
- * else: no candidate list, no SQL, no storage path. Derived only from the
+ * else: no candidate list, no SQL, no table path. Derived only from the
  * report REST returns to the same request, so it says nothing that caller
  * could not already read there.
  */
@@ -22,12 +22,17 @@ export interface McpQueryPath {
       kind: string;
       /** `served_copy` when the served copy answered; absent otherwise. */
       via?: string;
-      /** `database` or `storage`; absent for a live answer. */
-      tier?: "database" | "storage";
+      /** `database`; absent for a live answer. */
+      tier?: "database";
       /** The table that answered (its content address); absent for a live answer. */
       tableId?: string;
       /** The package's materialization mode (`MaterializationMode`), e.g. `local` or `published`. */
       mode?: MaterializationMode;
+      /**
+       * On an extract answer only: the oldest `dataAsOf` among the extracts
+       * the query read, so the answer is no fresher than this.
+       */
+      dataAsOf?: string;
    };
    /**
     * A live answer's one skipped table, and why it could not answer: the
@@ -84,6 +89,21 @@ function shortened(text: string): string {
       : `${text.slice(0, MAX_SKIP_MESSAGE - 1).trimEnd()}…`;
 }
 
+/** The earliest instant among `extracts`' `dataAsOf`, as written; absent when none parses. */
+function oldestDataAsOf(
+   extracts: readonly { dataAsOf?: string }[],
+): string | undefined {
+   let oldest: { text: string; at: number } | undefined;
+   for (const { dataAsOf } of extracts) {
+      if (dataAsOf === undefined) continue;
+      const at = Date.parse(dataAsOf);
+      if (Number.isNaN(at)) continue;
+      if (oldest === undefined || at < oldest.at)
+         oldest = { text: dataAsOf, at };
+   }
+   return oldest?.text;
+}
+
 /**
  * The compact path from the REST path report. `mode` is the answering
  * package's materialization mode, read by the caller.
@@ -108,14 +128,35 @@ export function compactQueryPath(
          ...(mode !== undefined ? { mode } : {}),
       },
    };
+   if (servedBy.kind === "extract") {
+      const dataAsOf = oldestDataAsOf(servedBy.extracts ?? []);
+      if (dataAsOf !== undefined) compact.servedBy.dataAsOf = dataAsOf;
+   }
    if (servedBy.kind !== "live") return compact;
-   // REST lists `storage=` tables, then rollups, then database tables, and
+   // REST lists rollups, then database tables, and
    // appends every `NOT_BUILT` table last, so its first skip can be a rollup
    // beside the queried source's own unbuilt table. The source's own table
-   // (or the persisted view or query it calls) says more: the first skip
-   // that is not a rollup, else the first.
-   const skips = report.considered.filter((c) => c.outcome === "skipped");
-   const skip = skips.find((c) => c.kind !== "rollup") ?? skips[0];
+   // (or the persisted view or query it calls) says more. Among rollups, one
+   // skipped for MISSING_FIELD comes first: the one reason that implies the
+   // rollup's grain covered the query and a field it asks for is missing.
+   // Then any other rollup skip (NOT_BUILT, STALE, a gate, decided before any
+   // shape check), then GRAIN_TOO_COARSE. The first of the best, in the
+   // report's order. Credible's MCP ranks the same.
+   const skips = report.considered.filter(
+      (c) => c.outcome === "skipped" && c.reason !== undefined,
+   );
+   const rank = (c: (typeof skips)[number]) =>
+      c.kind !== "rollup"
+         ? 0
+         : c.reason === "MISSING_FIELD"
+           ? 1
+           : c.reason === "GRAIN_TOO_COARSE"
+             ? 3
+             : 2;
+   const skip = skips.reduce<(typeof skips)[number] | undefined>(
+      (best, c) => (best === undefined || rank(c) < rank(best) ? c : best),
+      undefined,
+   );
    if (!skip?.reason) return compact;
    const warning = report.warnings?.find(
       (w) => w.tableId === skip.tableId && w.code === skip.code,

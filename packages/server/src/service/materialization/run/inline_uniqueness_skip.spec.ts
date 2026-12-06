@@ -18,7 +18,6 @@ import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_ha
 import { createMocks } from "../../../test_helpers/materialization_service_harness";
 import {
    makeMaterialization,
-   materializePlansIn,
    sourcesIn,
 } from "../../../test_helpers/materialization_test_fixtures";
 import { planAddresses } from "../plan/addressing";
@@ -53,14 +52,14 @@ source: regions_raw is duckdb.table('regions_src')
 source: regions is regions_raw -> { select: code, label } extend {
   primary_key: code
 }
-#(materialize) storage="lake" name="orders_t" inline=["regions"]
+#(materialize) name="orders_t" inline=["regions"]
 source: orders is duckdb.table('orders_src') extend {
   join_one: regions with region
 }
 `;
 
 /**
- * `regions` beside a `storage=` twin of the same SQL: its `name=` folds into
+ * `regions` beside a twin of the same SQL: its `name=` folds into
  * its address, which is then not the key the compiler looks its table up by.
  */
 const FOLDED_JOIN = `##! experimental.persistence
@@ -69,11 +68,11 @@ source: regions_raw is duckdb.table('regions_src')
 source: regions is regions_raw -> { select: code, label } extend {
   primary_key: code
 }
-#@ persist storage="lake"
+#@ persist
 source: regions_twin is regions_raw -> { select: code, label } extend {
   primary_key: code
 }
-#(materialize) storage="lake" name="orders_t" inline=["regions"]
+#(materialize) name="orders_t" inline=["regions"]
 source: orders is duckdb.table('orders_src') extend {
   join_one: regions with region
 }
@@ -83,7 +82,7 @@ source: orders is duckdb.table('orders_src') extend {
 const RAW_JOIN = `source: regions is duckdb.table('regions_src') extend {
   primary_key: code
 }
-#(materialize) storage="lake" name="orders_t" inline=["regions"]
+#(materialize) name="orders_t" inline=["regions"]
 source: orders is duckdb.table('orders_src') extend {
   join_one: regions with region
 }
@@ -97,9 +96,9 @@ source: orders is duckdb.table('orders_src') extend {
 const MATERIALIZED_JOIN = `source: regions is duckdb.table('regions_src') extend {
   primary_key: code
 }
-#(materialize) storage="lake" name="regions_view"
+#(materialize) name="regions_view"
 source: regions_m is regions extend {}
-#(materialize) storage="lake" name="orders_t" inline=["regions_m"]
+#(materialize) name="orders_t" inline=["regions_m"]
 source: orders is duckdb.table('orders_src') extend {
   join_one: regions_m with region
 }
@@ -109,7 +108,7 @@ source: orders is duckdb.table('orders_src') extend {
 const PAIR = `source: regions is duckdb.table('regions_src') extend {
   primary_key: code
 }
-#(materialize) storage="lake" name="orders_t" inline=["regions"]
+#(materialize) name="orders_t" inline=["regions"]
 source: orders is duckdb.table('orders_src') extend {
   primary_key: id
   join_many: regions on regions.code = region
@@ -135,47 +134,19 @@ async function scenario(model: string) {
    );
    const environment = {
       getApiConnection: () => ({ name: "duckdb", type: "duckdb" }),
-      getStorageDestination: () => {
-         throw new Error("no storage in this spec");
-      },
       getEnvironmentName: () => "env",
       getEnvironmentPath: () => pkg.getPackagePath(),
    } as unknown as BuildEnvironment;
-   // The storage tier, stood in for by the scenario's own database: the
-   // build SQL it is handed (the warehouse recompute a `storage=` build
-   // copies) is written to the table there, so the stored rows can be read.
-   const storage: Parameters<typeof buildSource>[1] = async (request) => {
-      const table = request.instruction.physicalTableName;
-      await duckdb.runSQL(
-         `CREATE OR REPLACE TABLE ${table} AS ${request.storedBuildSQL}`,
-      );
-      return {
-         sourceEntityId: request.contentSourceEntityId ?? "",
-         sourceName: request.persistSource.name,
-         physicalTableName: table,
-         connectionName: "duckdb",
-         storageDestinationName: "lake",
-      } as ManifestEntry;
-   };
    const build = new InstructedBuild({
-      buildOneSource: (options) => buildSource(options, storage),
+      buildOneSource: (options) => buildSource(options),
       tableNotOwned: async () => undefined,
-      reclaimStorageTablesFromFailedRun: async () => {},
    });
-   const sourceIdOf = (name: string) =>
-      Object.entries(sourcesIn(compiled)).find(
-         ([, s]) => s.name === name,
-      )?.[0] ?? "";
    const instruction = (name: string): BuildInstruction =>
       ({
          sourceEntityId: addresses.get(name),
          materializedTableId: `mt-${name}`,
          physicalTableName: `${name}_t`,
          realization: "COPY",
-         // A `#(materialize)` source is built only into a destination.
-         ...(materializePlansIn(compiled)?.[sourceIdOf(name)]
-            ? { destination: "lake" }
-            : {}),
       }) as BuildInstruction;
 
    let previous: {
@@ -510,7 +481,7 @@ describe("the inline uniqueness check, skipped only when its table is unchanged"
 source: regions_raw is duckdb.table('regions2_src')
 #@ persist name="regions_t"
 source: regions is regions_raw -> { select: code, kind, label }
-#(materialize) storage="lake" name="orders_t" inline=["regions"]
+#(materialize) name="orders_t" inline=["regions"]
 source: orders is duckdb.table('orders2_src') extend {
   join_one: regions on
     region = regions.code

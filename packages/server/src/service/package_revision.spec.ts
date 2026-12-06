@@ -128,6 +128,7 @@ describe("Package serving identity", () => {
                   getDeclaredQueryMetadata: () => [],
                   getDeclaredSourceQueryMetadata: () => [],
                   declaredFilterSourceNames: () => [],
+                  declaredFilterNoteFindings: () => [],
                   declaredDeprecatedPersistAnnotations: () => [],
                   persistedViewBuilds: () => [],
                   servedCopyProblems: () => [],

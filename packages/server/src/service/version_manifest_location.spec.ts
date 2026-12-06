@@ -37,6 +37,8 @@ import { Environment } from "./environment";
 import type { EnvironmentStore } from "./environment_store";
 import { MaterializationService } from "./materialization/run/materialization_service";
 import {
+   DuckDBInstanceReplacingError,
+   DuckDBInstanceUnrecoverableError,
    internalErrorToHttpError,
    ManifestBindFailedError,
    MaterializationConflictError,
@@ -44,6 +46,7 @@ import {
 import { parsePackageName, VersionRef } from "./identity";
 import { QueryPrivileges } from "./model_query_request";
 import type { Package } from "./package";
+import { setTransientRetryPolicyForTesting } from "./transient_retry";
 
 const ENV = "testEnv";
 const ENV_ID = "env-1";
@@ -96,7 +99,7 @@ async function bootEnvironment(): Promise<Environment> {
          await fs.promises.cp(location, stagingPath, { recursive: true });
       },
    });
-   env.setStorageBindingResolver(async () => localStore);
+   env.setRunStoreBindingResolver(async () => localStore);
    return env;
 }
 
@@ -379,9 +382,9 @@ describe("a version's manifestLocation is its registry row's", () => {
       await versions().setManifest(PKG, "1.0.0", host);
       const resolver = spyOn(
          env as unknown as {
-            storageBindingResolver: () => Promise<unknown>;
+            runStoreBindingResolver: () => Promise<unknown>;
          },
-         "storageBindingResolver",
+         "runStoreBindingResolver",
       );
 
       // A load bound to the host manifest.
@@ -479,9 +482,9 @@ describe("a version's manifestLocation is its registry row's", () => {
 
       const resolver = spyOn(
          env as unknown as {
-            storageBindingResolver: () => Promise<unknown>;
+            runStoreBindingResolver: () => Promise<unknown>;
          },
-         "storageBindingResolver",
+         "runStoreBindingResolver",
       );
       // A rebind from the store leaves it live.
       await env.rebindVersionFromStore(PKG, "1.0.0", async () => localStore);
@@ -789,6 +792,72 @@ describe("a local run of a host-bound package or version", () => {
       expect(await total(pkg)).toBe(1);
    });
 
+   it("retries a replacing DuckDB refusal of the store read, and unloads on an unrecoverable one", async () => {
+      await publish("1.0.0");
+      await loadedVersion("1.0.0");
+      const cache = versions().cache;
+
+      let retried = 0;
+      expect(
+         await env.rebindVersionFromStore(PKG, "1.0.0", async () => {
+            retried += 1;
+            if (retried === 1) throw new DuckDBInstanceReplacingError();
+            return {};
+         }),
+      ).toBe(false);
+      expect([retried, cache.isLoaded(PKG, "1.0.0")]).toEqual([2, true]);
+
+      // Only a restart heals an invalidated instance: not retried.
+      let calls = 0;
+      expect(
+         await env.rebindVersionFromStore(PKG, "1.0.0", async () => {
+            calls += 1;
+            throw new DuckDBInstanceUnrecoverableError();
+         }),
+      ).toBe(true);
+      expect([calls, cache.isLoaded(PKG, "1.0.0")]).toEqual([1, false]);
+   });
+
+   it("keeps a version serving when a replacing refusal outlasts the retries under keepServingOnTransient, and unloads it on an unrecoverable one", async () => {
+      // No background retry outlives the test.
+      setTransientRetryPolicyForTesting({ windowMs: 0 });
+      try {
+         await publish("1.0.0");
+         await loadedVersion("1.0.0");
+         const cache = versions().cache;
+
+         let replacing = 0;
+         expect(
+            await env.rebindVersionFromStore(
+               PKG,
+               "1.0.0",
+               async () => {
+                  replacing += 1;
+                  throw new DuckDBInstanceReplacingError();
+               },
+               { keepServingOnTransient: true },
+            ),
+         ).toBe(true);
+         expect([replacing, cache.isLoaded(PKG, "1.0.0")]).toEqual([3, true]);
+
+         let lost = 0;
+         expect(
+            await env.rebindVersionFromStore(
+               PKG,
+               "1.0.0",
+               async () => {
+                  lost += 1;
+                  throw new DuckDBInstanceUnrecoverableError();
+               },
+               { keepServingOnTransient: true },
+            ),
+         ).toBe(true);
+         expect([lost, cache.isLoaded(PKG, "1.0.0")]).toEqual([1, false]);
+      } finally {
+         setTransientRetryPolicyForTesting(undefined);
+      }
+   }, 30_000);
+
    it("does not make a version host-owned when its manifest never binds", async () => {
       const id = await publishLive("1.0.0");
       localStore = { [id]: entryFor(id, "summary_local") };
@@ -829,7 +898,7 @@ describe("a local run of a host-bound package or version", () => {
          packageName: PKG,
          versionId: "1.0.0",
          database: {},
-         storage: {},
+         extracts: {},
          commit: async () => undefined,
       });
       expect(outcome).toMatchObject({ loaded: false, step: "bind" });
@@ -912,9 +981,9 @@ describe("a local run of a host-bound package or version", () => {
       localStore = { [soloId]: entryFor(soloId, "summary_local") };
       const resolver = spyOn(
          env as unknown as {
-            storageBindingResolver: () => Promise<unknown>;
+            runStoreBindingResolver: () => Promise<unknown>;
          },
-         "storageBindingResolver",
+         "runStoreBindingResolver",
       );
       // Not unread: its host table is another definition's: no source here reads it.
       await storeTables(solo, false);

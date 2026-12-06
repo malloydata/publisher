@@ -48,15 +48,9 @@ const ALLOWED: Record<string, Record<string, string>> = {
       "const plan = planByName.get(source.name);":
          "generated #(materialize) build sources by name within one generated companion, where each name is unique; migrate with the rollup plans",
    },
-   "run/storage_build_strategy.ts": {
-      "names[b.sourceName] = b.sourceIDs;":
-         "the names that read one stored table, each with its own sourceIDs, for the chained build's request",
-   },
    "run/run_instructions.ts": {
       "if (include && !include.has(persistSource.name)) continue;":
          "a scoped run's sourceNames filter is a caller request by name",
-      "!plannedNames.has(prior.sourceName) &&":
-         "a manifest entry carries only its source's name beside its address: whether the plan still holds that name decides whether a carry re-stamps the entry under the address's holder",
    },
    "domain/source_aliases.ts": {
       "const named = byName.get(source.name) ?? [];":
@@ -66,29 +60,9 @@ const ALLOWED: Record<string, Record<string, string>> = {
       "else if (!group.includes(source.name)) group.push(source.name);":
          "aliases grouped per address for rebinding by name in Malloy text",
    },
-   "domain/binding.ts": {
-      "const sourceID = contents?.[binding.sourceName]?.sourceID;":
-         "the model's own namespace, resolving a name to its sourceID",
-      "...(aliasesBySourceName[entry.sourceName] ?? []).filter(":
-         "aliases grouped per address for rebinding by name in Malloy text",
-   },
-   "serve/serve_verdict.ts": {
-      "const storageBound = facts.boundStorageNames.has(source.name);":
-         "phase 3: storage bindings are emitted by name; migrate verdict facts to sourceID with the catalog",
-      "!facts.servedStorageNames.has(source.name)":
-         "phase 3: storage bindings are emitted by name; migrate verdict facts to sourceID with the catalog",
-      "!facts.freshStorageNames.has(source.name)":
-         "phase 3: storage bindings are emitted by name; migrate verdict facts to sourceID with the catalog",
-   },
    "serve_verdicts.ts": {
       ": [...ids].some((id) => id.startsWith(`${sourceName}@`));":
          "a verdict fact with no sourceID, matched by the name its sourceIDs start with; migrate with the verdict facts to sourceID",
-   },
-   "serve/storage_bindings.ts": {
-      "const def = contents?.[binding.sourceName] as":
-         "the model's own namespace",
-      "const def = contents?.[binding.sourceName];":
-         "the model's own namespace",
    },
 };
 

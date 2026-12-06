@@ -19,7 +19,8 @@
    },
    "files": [
       "skills",
-      "dist"
+      "dist",
+      "CHANGELOG.md"
    ],
    "keywords": [
       "malloy",

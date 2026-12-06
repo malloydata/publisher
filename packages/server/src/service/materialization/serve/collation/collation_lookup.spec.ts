@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { equalityOnlyExpr, gateReadsOfQuery } from "../../reads/gate_reads";
 import { resultReadsOfQuery } from "../../reads/result_reads";
 import { catalogIO } from "./catalog_io";
-import { lookupSourceDecline, lookupStoredRefusal } from "../admission_lookup";
+import { lookupStoredRefusal } from "../admission_lookup";
 import {
    readStringCapabilities,
    recordStringCapabilities,
@@ -18,13 +18,6 @@ import { captureDatabaseContract } from "../../run/column_contract_capture";
 import { type Binding, makeSnapshot } from "../../domain/binding";
 import { DUCKDB_COLLATION } from "./duckdb";
 import { POSTGRES_COLLATION, unfinalizedPostgresSQL } from "./postgres";
-
-/** The source side's refusal, as text (`lookupSourceDecline`'s). */
-async function lookupSourceRefusal(
-   args: Parameters<typeof lookupSourceDecline>[0],
-): Promise<string | undefined> {
-   return (await lookupSourceDecline(args))?.refusal;
-}
 
 /** The reads over a connection, through the I/O `collation/catalog_io.ts` builds. */
 const duckdbCollation = (c: Connection, sql: string) =>
@@ -342,11 +335,15 @@ describe.skipIf(!url)("a Postgres column's collation", () => {
 
 /**
  * A gate over a dimension computed from a string column compares that
- * column, so its collation is probed though the gate names only the
- * dimension: through a rename of it, a nested dimension, and a join.
+ * column, so the bind records the column's collation for the dimension
+ * (`postgresFields`), though the gate names only the dimension: through a
+ * rename of it, a nested dimension, and a join. A database table built in
+ * the source's warehouse keeps that collation, so it is kept while it holds
+ * the column under the source's own collation, and refused once the column
+ * is altered to another; under the database's default and under a C one.
  */
 describe.skipIf(!url)(
-   "a Postgres gate over a dimension computed from a string",
+   "a Postgres gate over a dimension computed from a string, over a database table",
    () => {
       const MODEL = (
          table: string,
@@ -378,6 +375,14 @@ source: c_nested is comp extend {
   where: l2
 }
 `;
+      const TABLES = [
+         "gate_der_ci",
+         "gate_der_c",
+         "gate_der_ci_st",
+         "gate_der_ci_alt",
+         "gate_der_ci_join",
+         "gate_der_ci_join_alt",
+      ];
       const conns: PostgresConnection[] = [];
       const connect = (db: string | undefined) => {
          const c = new PostgresConnection(
@@ -406,11 +411,12 @@ source: c_nested is comp extend {
             await pg.runSQL(
                `DO $$ BEGIN CREATE COLLATION IF NOT EXISTS gate_ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false); EXCEPTION WHEN others THEN NULL; END $$`,
             );
+            for (const t of TABLES)
+               await pg.runSQL(`DROP TABLE IF EXISTS ${t}`);
             for (const [t, collate] of [
                ["gate_der_ci", "gate_ci"],
                ["gate_der_c", '"C"'],
             ]) {
-               await pg.runSQL(`DROP TABLE IF EXISTS ${t}`);
                await pg.runSQL(
                   `CREATE TABLE ${t} (id int, region text COLLATE ${collate})`,
                );
@@ -418,29 +424,52 @@ source: c_nested is comp extend {
                   `INSERT INTO ${t} VALUES (1,'a'),(2,'B'),(3,'m'),(4,'N'),(5,'z')`,
                );
             }
+            // As a build writes them: CREATE TABLE AS keeps each column's
+            // collation, and a join's column is flattened under its path.
+            await pg.runSQL(
+               `CREATE TABLE gate_der_ci_st AS SELECT * FROM gate_der_ci`,
+            );
+            await pg.runSQL(
+               `CREATE TABLE gate_der_ci_join AS SELECT g.id, r.region AS r__region FROM gate_der_ci g JOIN gate_der_ci r ON r.id = g.id`,
+            );
+            // Altered after the build to another collation.
+            await pg.runSQL(
+               `CREATE TABLE gate_der_ci_alt AS SELECT * FROM gate_der_ci`,
+            );
+            await pg.runSQL(
+               `ALTER TABLE gate_der_ci_alt ALTER COLUMN region TYPE text COLLATE "C"`,
+            );
+            await pg.runSQL(
+               `CREATE TABLE gate_der_ci_join_alt AS SELECT * FROM gate_der_ci_join`,
+            );
+            await pg.runSQL(
+               `ALTER TABLE gate_der_ci_join_alt ALTER COLUMN r__region TYPE text COLLATE "C"`,
+            );
          }
       });
       afterAll(async () => {
          for (const c of conns) {
-            for (const t of ["gate_der_ci", "gate_der_c"]) {
+            for (const t of TABLES) {
                await c.runSQL(`DROP TABLE IF EXISTS ${t}`).catch(() => {});
             }
             await c.close();
          }
       });
 
+      /** The stored side's refusal of `stored`, a database table of `source`. */
       const refusal = async (
          pg: PostgresConnection,
-         table: string,
          source: string,
+         stored: string,
       ) => {
          const runtime = new SingleConnectionRuntime({ connection: pg });
-         const materializer = runtime.loadModel(MODEL(table));
+         const materializer = runtime.loadModel(MODEL("gate_der_ci"));
          const q = materializer.loadQuery(
             `run: ${source} -> { group_by: id; order_by: id }`,
          );
          const reads = await gateReadsOfQuery(q as never);
-         // Looked up over what a bind records of the model.
+         // Looked up over what a bind records of the model, and the contract
+         // a build captures of the table.
          recordStringCapabilities(
             runtime,
             await readStringCapabilities({
@@ -450,34 +479,59 @@ source: c_nested is comp extend {
                givens: { FLAG: true },
             }),
          );
-         return lookupSourceRefusal({ authorRunnable: q as never, reads });
+         const contract = await captureDatabaseContract({
+            connection: pg,
+            tableName: stored,
+            physicalTableName: stored,
+         });
+         return lookupStoredRefusal({
+            tables: [
+               { tier: "database", tablePath: stored, virtualHandle: "t" },
+            ],
+            authorRunnable: q as never,
+            reads,
+            bind: makeSnapshot(
+               [],
+               {},
+               undefined,
+               undefined,
+               new Map([["t", contract]]),
+            ),
+         });
       };
 
-      it("refuses an equality through a dimension over a nondeterministic column", async () => {
-         for (const s of ["g_is_n", "g_nested", "g_join"]) {
-            expect(await refusal(def, "gate_der_ci", s), s).toBeDefined();
+      it("keeps a table holding the column under the source's own nondeterministic collation, through each dimension", async () => {
+         for (const pg of [def, cdb]) {
+            for (const s of ["g_late", "g_is_n", "g_nested"]) {
+               expect(
+                  await refusal(pg, s, "gate_der_ci_st"),
+                  s,
+               ).toBeUndefined();
+            }
+            expect(
+               await refusal(pg, "g_join", "gate_der_ci_join"),
+            ).toBeUndefined();
          }
       });
 
-      it("refuses an ordering through a dimension over a nondeterministic column, under a C default", async () => {
-         for (const s of ["g_late", "g_nested", "g_join"]) {
-            expect(await refusal(cdb, "gate_der_ci", s), s).toBeDefined();
+      it("refuses a table whose column was altered to another collation, through each dimension", async () => {
+         for (const pg of [def, cdb]) {
+            for (const s of ["g_late", "g_is_n", "g_nested"]) {
+               expect(await refusal(pg, s, "gate_der_ci_alt"), s).toBeDefined();
+            }
+            expect(
+               await refusal(pg, "g_join", "gate_der_ci_join_alt"),
+            ).toBeDefined();
          }
       });
 
-      it("refuses a scope through a composite's dimension, under a C default", async () => {
-         // A composite's field is resolved per member when the query compiles,
-
-         // so its expression names no column a probe could read.
-
-         for (const s of ["c_late", "c_is_n", "c_nested"]) {
-            expect(await refusal(cdb, "gate_der_ci", s), s).toBeDefined();
-         }
-      });
-
-      it("still admits every one over a C column under a C default", async () => {
-         for (const s of ["g_late", "g_is_n", "g_nested", "g_join"]) {
-            expect(await refusal(cdb, "gate_der_c", s), s).toBeUndefined();
+      it("refuses a scope through a composite's dimension, which names no column a bind could read", async () => {
+         // A composite's field is resolved per member when the query
+         // compiles, so its expression names no column a probe could read.
+         for (const pg of [def, cdb]) {
+            for (const s of ["c_late", "c_is_n", "c_nested"]) {
+               expect(await refusal(pg, s, "gate_der_ci_st"), s).toBeDefined();
+            }
          }
       });
    },
@@ -586,7 +640,7 @@ source: s_join is pg.table('public.dsc_base') extend {
       const refusal = async (
          source: string,
          tablePaths: string | readonly string[],
-         destinationName?: string,
+         connectionName?: string,
          kind?: string,
       ) => {
          const paths =
@@ -613,7 +667,7 @@ source: s_join is pg.table('public.dsc_base') extend {
          >();
          for (const [i, p] of paths.entries()) {
             const contract = await captureDatabaseContract({
-               connection: destinationName === "other" ? other : pg,
+               connection: connectionName === "other" ? other : pg,
                tableName: p,
                physicalTableName: p,
             }).catch(() => undefined);
@@ -624,7 +678,7 @@ source: s_join is pg.table('public.dsc_base') extend {
                tier: "database" as const,
                tablePath: p,
                virtualHandle: `t${i}`,
-               ...(destinationName ? { destinationName } : {}),
+               ...(connectionName ? { connectionName } : {}),
                ...(kind ? { kind } : {}),
             })),
             authorRunnable: author as never,
@@ -827,7 +881,7 @@ source: base_join is ids extend { join_one: u is up on u.id = id } -> {
             tier: "database",
             sourceName: options.bindName ?? "up",
             sourceIDs: [upID],
-            destinationName: options.upstreamConnection ?? "pg",
+            connectionName: options.upstreamConnection ?? "pg",
             virtualHandle: "u",
             tablePath: "ew_up",
             schema: [],

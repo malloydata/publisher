@@ -53,7 +53,7 @@ function invalidFindings(
    c: Awaited<ReturnType<typeof compiled>>,
 ): [string, string][] {
    return (c.annotationFindings ?? [])
-      .filter((f) => f.tier === "malformed")
+      .filter((f) => f.outcome === "malformed")
       .map((f) => [f.code, f.message]);
 }
 
@@ -264,12 +264,10 @@ source: ops is ${TABLE} extend {
       expect(invalidFindings(c).map(([c]) => c)).toEqual([code]);
    });
 
-   it("refuses a nested view on either tier: no read could use its table", async () => {
+   it("refuses a nested view: no read could use its table", async () => {
       const c = await compiled(`##! experimental.persistence
 source: ops is ${TABLE} extend {
   measure: n is count()
-  #@ persist storage="lake"
-  view: stored is { group_by: carrier; nest: t is { group_by: tenant; aggregate: n } }
   #@ persist name="database_nest"
   view: database is { group_by: carrier; nest: t is { group_by: tenant; aggregate: n } }
 }
@@ -278,10 +276,7 @@ source: ops is ${TABLE} extend {
       const nested = (c.annotationFindings ?? []).filter(
          (f) => f.code === PERSIST_VIEW_NOT_BUILT,
       );
-      expect(nested.map((f) => f.subject).sort()).toEqual([
-         "ops -> database",
-         "ops -> stored",
-      ]);
+      expect(nested.map((f) => f.subject)).toEqual(["ops -> database"]);
       for (const f of nested) {
          expect(f.refused?.reason).toBe("nested_result");
          expect(f.message).toContain("nests");

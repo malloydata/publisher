@@ -3,8 +3,7 @@
 
 // The path report (materialization v2, D1) over a real compiled package with
 // a real bound database manifest: which table answered, which could not and
-// why, and the nearby tables the query could not use. The `storage=` tier is
-// covered over the R4 harness in r4/path_report.component.spec.ts.
+// why, and the nearby tables the query could not use.
 import {
    recordedNativeSchema,
    withNativeSchema,
@@ -218,6 +217,7 @@ describe("the path report over database #@ persist", () => {
             tableId: entityIdOf(pkg, "daily"),
             kind: "materialized",
             origin: "persist",
+            sourceName: "daily",
             outcome: "skipped",
             reason: "NOT_BUILT",
          },
@@ -255,6 +255,7 @@ describe("the path report over database #@ persist", () => {
             tableId: entityIdOf(pkg, "daily"),
             kind: "materialized",
             origin: "persist",
+            sourceName: "daily",
             outcome: "used",
          },
       ]);
@@ -282,6 +283,7 @@ describe("the path report over database #@ persist", () => {
             tableId: entityIdOf(pkg, "daily"),
             kind: "materialized",
             origin: "persist",
+            sourceName: "daily",
             outcome: "used",
          },
       ]);
@@ -307,6 +309,7 @@ describe("the path report over database #@ persist", () => {
             tableId: entityIdOf(pkg, "daily"),
             kind: "materialized",
             origin: "persist",
+            sourceName: "daily",
             outcome: "skipped",
             reason: "STALE",
          },
@@ -411,6 +414,7 @@ describe("the path report reading the serve verdicts", () => {
             tableId: entityIdOf(pkg, "by_region"),
             kind: "materialized",
             origin: "persist",
+            sourceName: "by_region",
             outcome: "skipped",
             reason: "NOT_SERVED",
             code: "unreachable",
@@ -482,6 +486,8 @@ describe("the path report over a database rollup", () => {
             tableId: rollupId,
             kind: "rollup",
             origin: "rollup",
+            sourceName: "orders",
+            grain: ["category"],
             outcome: "used",
          },
       ]);
@@ -499,6 +505,8 @@ describe("the path report over a database rollup", () => {
             tableId: rollupId,
             kind: "rollup",
             origin: "rollup",
+            sourceName: "orders",
+            grain: ["category"],
             outcome: "skipped",
             reason: "COUNT_SEMANTICS",
             // The rollup leg's reason: the count reads the rollup's rows.
@@ -521,6 +529,8 @@ describe("the path report over a database rollup", () => {
             tableId: rollupId,
             kind: "rollup",
             origin: "rollup",
+            sourceName: "orders",
+            grain: ["category"],
             outcome: "skipped",
             reason: "GRAIN_TOO_COARSE",
             detail: expect.stringContaining("`amount`"),
@@ -631,6 +641,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
             tableId: staleId,
             kind: "materialized",
             origin: "persist",
+            sourceName: expect.any(String),
             outcome: "skipped",
             reason: "STALE",
          });

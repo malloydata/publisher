@@ -33,12 +33,7 @@ import {
 import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 import { SourceMap, sourceChain } from "./materialization/text/source_map";
-import {
-   type Binding,
-   isDatabase,
-   type Pinned,
-   type Snapshot,
-} from "./materialization/domain/binding";
+import { type Binding, type Pinned } from "./materialization/domain/binding";
 import type { ServedCopyServe } from "./materialization/serve/served_copy_serve";
 import {
    explanationOfDecline,
@@ -50,10 +45,13 @@ import {
    buildQueryPath,
    type MaterializedTableCatalog,
    queryShapeOf,
-   type StorageTable,
+   type ServedCopyTable,
 } from "./materialization/serve/query_path";
 import type { BuildManifest } from "./materialization/domain/types";
-import type { RollupVariantServe } from "./materialization/serve/rollup_variants";
+import {
+   liveEntryPointGates,
+   type RollupVariantServe,
+} from "./materialization/serve/rollup_variants";
 import type { PersistedViewServe } from "./materialization/serve/view_variants";
 import {
    type Answer,
@@ -327,8 +325,6 @@ export function recordingManifest(
 /** What serving reads from the model that owns the query. */
 export interface QueryServingHost {
    readonly modelPath: string;
-   /** The model's own `#@ persist` `storage=` tables in a snapshot, for the path report. */
-   storageTables(snapshot: Snapshot): readonly Binding[];
    /** The served copy on `virtual` (materialization v2), the `served` candidate. */
    readonly servedCopy: ServedCopyServe;
    modelDef(): ModelDef | undefined;
@@ -389,8 +385,18 @@ export async function queryPathFor(
          ...planned,
          bound: pinned.snapshot.entries,
       };
+      // Past an entry point with a gate, no rollup names its grain: a gate's
+      // fields are grain dimensions, and the report never names what a gate
+      // reads. A gated base's rollups carry none already.
+      const entryGated =
+         struct !== undefined &&
+         liveEntryPointGates(struct, modelDef) !== undefined;
       const variantRollups = host.rollupVariants.hasRollups()
-         ? host.rollupVariants.rollups()
+         ? host.rollupVariants
+              .rollups()
+              .map(({ grain, ...r }) =>
+                 entryGated || grain === undefined ? r : { ...r, grain },
+              )
          : [];
       // The persisted view or named query the query calls, if any: its table
       // is the first candidate (R1), whatever the router decided about it.
@@ -407,7 +413,6 @@ export async function queryPathFor(
       // nothing to name, so skip the chain walks and the catalog reads.
       if (
          (catalog?.planned.size ?? 0) === 0 &&
-         host.storageTables(pinned.snapshot).length === 0 &&
          servedBound.length === 0 &&
          variantRollups.length === 0 &&
          viewTable === undefined &&
@@ -421,15 +426,13 @@ export async function queryPathFor(
             warnings: [],
          };
       }
-      const toTable = (b: Binding): StorageTable => ({
+      const toTable = (b: Binding): ServedCopyTable => ({
          sourceName: b.sourceName,
          sourceIDs: b.sourceIDs,
          origin: originOfTable(b.kind, b.sourceIDs?.[0] ?? ""),
          tablePath: b.tablePath,
          freshAsOf: b.freshAsOf,
-         ...(isDatabase(b) ? { database: true as const } : {}),
       });
-      const storageTables = host.storageTables(pinned.snapshot);
       const published = args.includeHidden ? undefined : host.publishedNames();
       return buildQueryPath({
          shape,
@@ -442,20 +445,13 @@ export async function queryPathFor(
          ...(pinned.snapshot.withdrawnUnread
             ? { withdrawnUnread: pinned.snapshot.withdrawnUnread }
             : {}),
-         // The `storage=` tables, the `#(materialize)` tables the served copy
-         // reads and the rollup tables, so a table on the chain is named
-         // whichever candidate answered.
+         // The `#(materialize)` tables the served copy reads, so a table on
+         // the chain is named whichever candidate answered.
          storage: {
-            all: [
-               ...storageTables,
-               ...servedBound,
-               ...host.rollupVariants.rollupBindings(pinned, "bound"),
-            ].map(toTable),
-            fresh: [
-               ...storageTables.filter((b) => pinned.serves(b)),
-               ...host.servedCopy.materializeBindings(pinned, "fresh"),
-               ...host.rollupVariants.rollupBindings(pinned, "fresh"),
-            ].map(toTable),
+            all: servedBound.map(toTable),
+            fresh: host.servedCopy
+               .materializeBindings(pinned, "fresh")
+               .map(toTable),
          },
          rollups: variantRollups.map((r) => ({ ...r, variant: true })),
          considered: answer.considered,

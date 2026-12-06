@@ -25,7 +25,6 @@ import {
    getMcpCorsOrigins,
    getMemoryGovernorConfig,
    getModelPageMode,
-   getPersistAddressIncludesDestination,
    getPostgresPoolMax,
    getSnowflakeApplicationName,
    getPublisherConfig,
@@ -171,8 +170,6 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       assertDuckDBResourceConfig();
       return getDuckLakeTargetFileSizeBytes();
    },
-   "persist.addressIncludesDestination": () =>
-      getPersistAddressIncludesDestination(),
    "materialize.simulate": () => settings.get("materialize.simulate"),
    "materialization.schedulerEnabled": () =>
       getMaterializationSchedulerConfig() !== null,
@@ -193,6 +190,10 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "authorize.bypassSecret": () =>
       readBypassAuthorize({
          headers: { [BYPASS_AUTHORIZE_HEADER]: "s3cret" },
+      }) === true,
+   "authorize.bypassSecretPrevious": () =>
+      readBypassAuthorize({
+         headers: { [BYPASS_AUTHORIZE_HEADER]: "old" },
       }) === true,
    "logging.level": () => settings.get("logging.level"),
    "logging.responseBodiesEnabled": () =>

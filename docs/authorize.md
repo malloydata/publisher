@@ -291,16 +291,13 @@ above — a materialized entry point is not served frozen with respect to who ma
 stale between rebuilds is the row DATA the gate filters on: a row whose access decision changed (say,
 it changed owner) keeps serving to its former owner until the source rebuilds. See
 [materialization.md](materialization.md#the-freshness-contract-for-a-gated-database-table)
-for the full contract and how to bound that staleness. The same bar admits the source on every tier:
-a `#(materialize)` source (or a legacy `#@ persist` one), database or
-`storage=`, whose own gate is a row filter, an `#(authorize)` lock (its own or one it inherits from a
-source it derives from or extends), or both. Its table holds every caller's rows, and the gate is grafted and proven
-on each read through Publisher, exactly as on live. A database table stays in the author's warehouse;
-a `storage=` table puts those rows, ungated, at rest in the destination, readable by anyone with
-direct access to it. This is allowed ahead of the managed tier's security review, so the two
-tiers behave the same. A row filter the source inherits, a gate reached only
-through a join, and a gate over a source whose build would substitute a given stay refused on every
-tier. A rollup over a gated source, database or `storage=`, follows the rule below.
+for the full contract and how to bound that staleness. The same bar admits
+a `#(materialize)` source (or a legacy `#@ persist` one) whose own gate is a row filter, an
+`#(authorize)` lock (its own or one it inherits from a source it derives from or extends), or both.
+Its table, in the author's warehouse, holds every caller's rows, and the gate is grafted and proven
+on each read through Publisher, exactly as on live. A row filter the source inherits, a gate reached
+only through a join, and a gate over a source whose build would substitute a given stay refused. A
+rollup over a gated source follows the rule below.
 
 **`#(rollup)` rollups.** A materialization v2 `#(rollup)` rollup over a source whose every
 gate is its own (or a lock that reads no row field) is built in the source's own warehouse and read
@@ -311,9 +308,7 @@ a gate that cannot be grafted denies. It is built only when every field the gate
 rollup's grain dimensions (so filtering the rollup's groups admits exactly the rows live admits), and
 read only when the gates on the rollup equal the live entry point's; otherwise the rollup is not built,
 or the query is answered live. One table holds every caller's groups, filtered per caller at read, so the
-staleness contract above applies to it as to any database table. A rollup in a `storage=` destination
-is built and read on the same terms, when every column the gate reads is stored exactly and compared
-as its source compares it. (A legacy `#@ preaggregate` line is read as the `#(rollup)` it means, on the same terms.) See [preaggregation.md](preaggregation.md#rollup-materialization-v2).
+staleness contract above applies to it as to any database table. (A legacy `#@ preaggregate` line is read as the `#(rollup)` it means, on the same terms.) See [preaggregation.md](preaggregation.md#rollup-materialization-v2).
 
 Declare the gate the same way as on any other source — directly above the `source:` line, whether or
 not the source is also tagged `#(materialize)`:
@@ -705,7 +700,7 @@ as it strips the authorize-bypass header below.
 
 ### Authorize bypass, for trusted data-management callers
 
-A `POST /…/query` request carrying the header `x-publisher-bypass-authorize` with the value of the server's `PUBLISHER_AUTHORIZE_BYPASS_SECRET` runs with gate evaluation **skipped**. The bypass is unavailable unless that variable is set: with it unset the header is ignored and gates are enforced. It exists for data management: an indexer or similar back-office caller is a machine identity with no givens, so a gated source returns 403 and is never scanned — an author who tags a dimension `#(index)` on a gated source otherwise gets an empty index, the tag having opted in and the gate having silently revoked it.
+A `POST /…/query` request carrying the header `x-publisher-bypass-authorize` with the value of the server's `PUBLISHER_AUTHORIZE_BYPASS_SECRET` (or, during a rotation, of `PUBLISHER_AUTHORIZE_BYPASS_SECRET_PREVIOUS`) runs with gate evaluation **skipped**. The bypass is unavailable unless that variable is set: with it unset the header is ignored and gates are enforced. It exists for data management: an indexer or similar back-office caller is a machine identity with no givens, so a gated source returns 403 and is never scanned — an author who tags a dimension `#(index)` on a gated source otherwise gets an empty index, the tag having opted in and the gate having silently revoked it.
 
 What it does and does not touch:
 
@@ -717,7 +712,7 @@ What it does and does not touch:
 
 Note what the residual case is if the strip is missing. Publisher has no tenant boundary of its own, so a fronting application's own authorization still decides which packages a caller reaches; what the header removes is the **in-model** gating — role- or row-level policy _within_ data that caller is otherwise entitled to reach.
 
-Every use is counted (`publisher_authorize_bypass_total`, labelled `entry_point`) and logged (`authorize bypass`, with source / model / package). The counter is the rate signal; the log line is what an investigation reads. Read the two carefully: `runnable` fires once per bypassed query; `source` fires once for the run target resolved before compile, locked or not, plus once for each additional locked name. Alert on the sum.
+Every use is counted (`publisher_authorize_bypass_total`, labelled `entry_point`) and logged (`authorize bypass`, with source / model / package). The counter is the rate signal; the log line is what an investigation reads. Read the two carefully: `runnable` fires once per bypassed query; `source` fires once for the run target resolved before compile, locked or not, plus once for each additional locked name. Alert on the sum. A request admitted by the previous secret during a rotation also counts in `publisher_authorize_bypass_previous_secret_total`; see [rotating the secret](authorize-bypass-deployment.md#rotating-the-secret).
 
 ### Gate metrics
 

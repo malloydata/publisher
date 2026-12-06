@@ -47,6 +47,89 @@ export function payloadOfNote(text: string): string {
 }
 
 /**
+ * Whether one of `notes` is on `route`, as Malloy routes it: a line or a
+ * block note, a malformed prefix on none. Every reader that asks "is this a
+ * `#(materialize)` (or `#(rollup)`, `#(extract)`) note" asks it here, never
+ * with a regex of its own (the annotation ratchet, `layer_rules.spec.ts`).
+ */
+export function declaresRoute(
+   notes: Iterable<string | { text?: unknown }>,
+   route: string,
+): boolean {
+   for (const note of notes) {
+      const text = typeof note === "string" ? note : note?.text;
+      if (typeof text === "string" && routeOfNote(text) === route) return true;
+   }
+   return false;
+}
+
+/**
+ * Whether `text` is a line written with `#` and the sigil `sigil` (`"@"`
+ * for `#@`) and, given `key`, opening with that key after them:
+ * `sigilLineOpens(text, "@", "persist")` holds for `#@ persist name="t"`.
+ * Read from the text, as Publisher's `#@` readers always have, so it holds
+ * for a line the tag parser refuses, and for one Malloy routes nowhere or
+ * elsewhere because the key is glued to the sigil (`#@persist`, malformed;
+ * `#@-persist`, Malloy's route `@-`). `spaced` asks for whitespace between
+ * the sigil and the key. A key written `-name` is the clearing line
+ * (`#@ -persist`, `#@-persist`); written `- name`, a space may follow its
+ * `-`. A key written after another (`#@ name="t" persist`) does not open
+ * the line. Every reader that asks "is this a `#@ persist` (or
+ * `#@ preaggregate`, `#@ -persist`) line" asks it here (the annotation
+ * ratchet, `layer_rules.spec.ts`).
+ */
+export function sigilLineOpens(
+   text: string,
+   sigil: string,
+   key?: string,
+   spaced = false,
+): boolean {
+   const line = text.trimStart();
+   const prefix = `#${sigil}`;
+   if (!line.startsWith(prefix)) return false;
+   const rest = line.slice(prefix.length);
+   if (spaced && !/^\s/.test(rest)) return false;
+   return key === undefined || opensWith(rest, key);
+}
+
+/**
+ * Whether `text` is a line written with `#` and the sigil `sigil` that names
+ * `word` as a word among its keys, anywhere after the sigil (`#@ name="t"
+ * preaggregate`, `#@ {preaggregate}`), not only first ({@link
+ * sigilLineOpens}). Read from the text, so it holds for a line the tag
+ * parser refuses.
+ */
+export function sigilLineNames(
+   text: string,
+   sigil: string,
+   word: string,
+): boolean {
+   if (!sigilLineOpens(text, sigil)) return false;
+   const rest = text.trimStart().slice(`#${sigil}`.length);
+   return new RegExp(`^[^\\n]*[\\s{]${word}\\b`).test(rest);
+}
+
+/**
+ * Whether `payload` opens with `key`, after any whitespace: a word that ends
+ * where a name does. `-name` asks for `-` then the name, `- name` lets
+ * whitespace come between them.
+ */
+function opensWith(payload: string, key: string): boolean {
+   let head = payload.trimStart();
+   let name = key;
+   if (key.startsWith("-")) {
+      if (!head.startsWith("-")) return false;
+      head = head.slice(1);
+      name = key.slice(1);
+      if (name.startsWith(" ")) {
+         head = head.trimStart();
+         name = name.trimStart();
+      }
+   }
+   return head.startsWith(name) && !/^\w/.test(head.slice(name.length));
+}
+
+/**
  * A prefix glued to its payload on a route Publisher reads: `#(carries)["x"]`,
  * `#"Orders`. Malloy calls these malformed and declares nothing, but
  * Publisher's readers have always read them, and a `#(carries)` that silently
@@ -322,6 +405,22 @@ export const ROLLUP_ROUTE_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * `#(extract)`'s keys: the target it builds into (`into=`), its `freshness`
+ * group (`window`, `max`), and the incremental build's keys (`refresh=`,
+ * `watermark=`, `merge_key=`, `lookback=`). A closed set: any other key is a
+ * finding that fails the load (service/extracts/extract_scan.ts). How an
+ * output column compares is declared on the column (`#(column) compare=`).
+ */
+export const EXTRACT_KEYS: ReadonlySet<string> = new Set([
+   "into",
+   "freshness",
+   "refresh",
+   "watermark",
+   "merge_key",
+   "lookback",
+]);
+
+/**
  * The rewrite for a `partition=` on `#@ persist` or `#(materialize)`, both of
  * which once laid a storage table out by the named columns. Partitioning was a
  * layout choice only, never isolation, so dropping the key costs scan time and
@@ -397,6 +496,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    rollup: { payload: "tag", keys: ROLLUP_ROUTE_KEYS },
    // `#(rollup)`'s deprecated spelling, read the same for one release.
    preaggregate: { payload: "tag", keys: ROLLUP_ROUTE_KEYS },
+   extract: { payload: "tag", keys: EXTRACT_KEYS },
    "!": { payload: "tag" },
    "": { payload: "tag" },
 };
@@ -488,7 +588,7 @@ export function codesOfLines(text: string): string[] {
    return [...new Set(codes)];
 }
 
-/** One diagnostic about an annotation, with its tier from the outcome rule. */
+/** One diagnostic about an annotation, with its outcome under the outcome rule. */
 export interface AnnotationFinding {
    route: string;
    /**
@@ -497,7 +597,7 @@ export interface AnnotationFinding {
     * honoured here; a coded warning, served live. `deprecated`: still read,
     * with its rewrite.
     */
-   tier: "malformed" | "unservable" | "deprecated";
+   outcome: "malformed" | "unservable" | "deprecated";
    /** Stable, for counting and for clients: `persist-unknown-key`. */
    code: string;
    /**
@@ -545,7 +645,7 @@ export function readRouteTag(
          if (retired !== undefined) {
             findings.push({
                route,
-               tier: "malformed",
+               outcome: "malformed",
                code: `${route === "@" ? "persist" : route}-retired-key`,
                message: `\`${key}=\` is no longer read on \`${spelled}\``,
                rewrite: retired,
@@ -557,7 +657,7 @@ export function readRouteTag(
                route,
                // Every materialization route's key set is closed: a typo
                // (`nmae=`) would otherwise build under a defaulted name.
-               tier: "malformed",
+               outcome: "malformed",
                code: `${codeRouteOf(route)}-unknown-key`,
                message: `\`${key}=\` is not a key \`${spelled}\` reads, so it does nothing${near ? ` (did you mean \`${near}=\`?)` : ""}`,
             });
@@ -576,7 +676,7 @@ export function readRouteTag(
             if (retired !== undefined) {
                findings.push({
                   route,
-                  tier: "malformed",
+                  outcome: "malformed",
                   code: "persist-retired-key",
                   message: `\`${key}=\` is no longer read on \`#@ persist { … }\``,
                   rewrite: retired,
@@ -587,7 +687,7 @@ export function readRouteTag(
                const near = nearestKey(key, nestedKeys);
                findings.push({
                   route,
-                  tier: "malformed",
+                  outcome: "malformed",
                   code: "persist-unknown-key",
                   message: `\`${key}=\` is not a key \`#@ persist { … }\` reads, so it does nothing${near ? ` (did you mean \`${near}=\`?)` : ""}`,
                   nested: true,
@@ -613,7 +713,7 @@ export function readRouteTag(
             if (problem !== undefined) {
                findings.push({
                   route,
-                  tier: "malformed",
+                  outcome: "malformed",
                   code: PERSIST_INVALID_CODE,
                   message: `\`#@ persist\` ${problem}`,
                   nested: true,
@@ -625,7 +725,7 @@ export function readRouteTag(
             const near = nearestKey(key, FRESHNESS_KEYS);
             findings.push({
                route,
-               tier: "malformed",
+               outcome: "malformed",
                code: `${codeRouteOf(route)}-unknown-key`,
                message: `\`freshness.${key}=\` is not a key \`${spelled}\` reads, so it does nothing${near ? ` (did you mean \`freshness.${near}=\`?)` : ""}`,
                nested: true,
@@ -733,6 +833,8 @@ export interface RefusalKey {
    name: string;
    tier: RefusedSource["tier"];
    reason: RefusedSource["reason"];
+   /** The mechanism that declared it, when the planner dropped its table before origins are read. */
+   origin?: RefusedSource["origin"];
 }
 
 /**
@@ -758,7 +860,7 @@ export function persistUnparseableFinding(
         `source it is on cannot be read. Fix the annotation's syntax.`;
    return {
       route: "@",
-      tier: "malformed",
+      outcome: "malformed",
       code: "persist-unparseable",
       message,
       model,
@@ -767,11 +869,11 @@ export function persistUnparseableFinding(
    };
 }
 
-/** A package warning's severity for a finding's tier: malformed is an error. */
+/** A package warning's severity for a finding's outcome: malformed is an error. */
 export function findingSeverity(
-   finding: Pick<AnnotationFinding, "tier">,
+   finding: Pick<AnnotationFinding, "outcome">,
 ): "error" | "warn" {
-   return finding.tier === "malformed" ? "error" : "warn";
+   return finding.outcome === "malformed" ? "error" : "warn";
 }
 
 /**
