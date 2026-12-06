@@ -35,17 +35,17 @@ The script needs `uv`, or Python 3.11 or newer with `dlt==1.33.0` and `pyarrow==
 uv run <skill>/scripts/dlt_sync.py check example_source.py:shop   # no server; prints each stream's spec, columns, rows, sample and load body
 uv run <skill>/scripts/dlt_sync.py run example_source.py:shop     # extract, then load each stream
 uv run <skill>/scripts/dlt_sync.py run example_source.py:shop     # again: every stream reports "no change"
-uv run <skill>/scripts/dlt_sync.py reset shop                     # drop the sync's tables and history, to start over
+uv run <skill>/scripts/dlt_sync.py reset shop                     # drop the sync's tables and kept staged files, to start over
 ```
 
 `<file.py>:<source>` names your file and the `@dlt.source` in it. `check` and `run` take `--sync` (the sync name, default the source's name), `--streams a,b`, `--start` and `--end`. `run` and `reset` take `--admin` (default `http://127.0.0.1:4050/api/v0`) and `--catalog` (default `dlt_sync`).
 
 - A sync is a dlt source and lands as one DuckLake schema. A stream is one resource and lands as one table, `<sync>.<stream>`.
 - The tool keeps no state. The table and its newest load in Publisher are the only record. A merge stream's next run starts one hour before the newest load's `cursorMax`, as Credible does, so the window always contains Credible's. The rows it reads twice load idempotently.
-- After a `--end` backfill the next run starts from the backfill's end. `reset` and run again to pull everything.
+- After a `--end` backfill the next run starts one hour before the newest load's `cursorMax`, which is the backfill's newest row; a backfill that changed nothing leaves the old start. `reset` and run again to pull everything.
 - A first run, a renamed cursor, or a table with no load starts at 2000-01-01, and the run says why. A run that changes nothing records no load, so the next one starts from the same point.
 - A second `run` while one is loading gets `LOAD_BUSY`. Wait and run again.
-- A failure prints `error:` and a `fix:` line. Staged Parquet files are deleted after a successful load and kept after a failure that follows staging; the run prints where. A failure in one stream does not stop the others, and the exit code is 1 if any failed.
+- A failure prints `error:` and a `fix:` line. Staged Parquet files are deleted after a successful load and kept after a failure that follows staging, for you to inspect; the run prints where, a later run stages fresh files, and `reset` removes the sync's kept files. A failure in one stream does not stop the others, and the exit code is 1 if any failed.
 
 ## Writing a stream the dlt way
 
@@ -54,9 +54,9 @@ Write ordinary dlt. `example_source.py` is a credential-free template with a mer
 - A **merge** stream needs a `primary_key` and a `dlt.sources.incremental` cursor, with `write_disposition="merge"`. A **replace** stream takes no cursor and an optional key, with `write_disposition="replace"`.
 - The tool sets the incremental's window on every run. Read `start_value` and `end_value` in the resource and pass them to your API. dlt drops rows outside the window, `[start_value, end_value)`.
 - The cursor's values must be datetimes or ints. dlt refuses a text cursor, so turn it into a datetime in an `add_map`. Use `add_map` as well to lift a nested cursor into a top-level field.
-- An int cursor is unix seconds. A first run with an int cursor needs `initial_value=0` on the incremental, or `--start` as digits.
+- An int cursor is unix seconds. A first run with an int cursor needs `initial_value=0` on the incremental, or `--start` as digits. `initial_value=0` only picks the cursor's type: the window still starts at 2000-01-01.
 - Give each field one type. A field that is a bigint in one row and `"ten"` in another is refused. Column type hints are ignored, as in Credible: the type comes from the values.
-- Nested values land as a JSON column. An Arrow struct, list or map column is refused: yield dict rows, or turn the column into JSON text with `json.dumps`.
+- Nested values land as a JSON column. An Arrow struct, list or map column becomes one JSON column too, as Credible's runner makes it, and a dictionary-encoded column is stored as its plain values.
 - Settings and secrets come from dlt: `.dlt/config.toml` and `.dlt/secrets.toml` next to the source file, or environment variables. Git-ignore `secrets.toml`.
 - Not supported: `merge_key`, the `scd2` and `insert-only` strategies, a dynamic table name, and a dlt transformer. A source with a transformer runs with `--streams` naming the other streams.
 
@@ -70,11 +70,13 @@ The shipped config declares a `ducklake` connection `lake` and a `models` packag
 source: orders is lake.table('shop.orders')
 ```
 
-An ad-hoc `run: lake.table(...)` is refused by the query route, so a source must be declared in the model. Then query it like any source, with `get_context` and `execute_query`, or in the Console at http://localhost:4000. Query a moment after the save, not in the same instant, so the recompile has finished.
+An ad-hoc `run: lake.table(...)` is refused by the query route, so a source must be declared in the model. Then query it like any source, with `get_context` and `execute_query`, or in the Console at http://localhost:4000. A query that names the new source before the recompile finishes answers that the source is undefined: run it again, or call `reload_package`, which answers when it has compiled.
+
+A recompile on save reuses the columns the model already read. After a run that adds or widens a column, call `reload_package` for the `models` package in the `dlt-sync` environment (or `GET /api/v0/environments/dlt-sync/packages/models?reload=true`), which re-reads the table's columns.
 
 ## Porting into Credible
 
-What carries over unchanged is the output: the columns, types, keys, cursor and load behavior you tested here. The source does not. Adopting a stream means rewriting it as a source in Credible's sync runner plus a catalog entry for the sync, with the same stream names, keys and cursor. `references/contract.md` lists the rules both sides share and the two places they differ.
+What carries over unchanged is the output: the columns, types, keys, cursor and load behavior you tested here. The source does not. Adopting a stream means rewriting it as a source in Credible's sync runner plus a catalog entry for the sync, with the same stream names, keys and cursor. `references/contract.md` lists the rules both sides share and the places they differ.
 
 ## Why not dlt's `ducklake` destination
 

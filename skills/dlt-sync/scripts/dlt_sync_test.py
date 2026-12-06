@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for dlt_sync's rules and Publisher client. Stdlib only, no dlt or pyarrow: python3 dlt_sync_test.py"""
+import contextlib
 import http.server
+import io
 import json
 import os
 import socket
@@ -8,9 +10,11 @@ import subprocess
 import sys
 import tempfile
 import threading
+import types
 import unittest
 import unittest.mock
 from datetime import datetime, timezone
+from pathlib import Path
 
 import dlt_sync
 from dlt_sync import (
@@ -189,9 +193,9 @@ class CursorKindTests(unittest.TestCase):
 class ColumnTests(unittest.TestCase):
     spec = Spec("orders", "merge", ("id",), "updated_at")
 
-    def test_clean_columns_return_the_cursor_kind(self):
+    def test_clean_columns_pass(self):
         columns = {"id": "int64", "updated_at": "timestamp[us, tz=UTC]", "lines": "json"}
-        self.assertEqual(check_columns(columns, [], self.spec), "timestamp")
+        self.assertIsNone(check_columns(columns, [], self.spec))
 
     def test_a_variant_column_is_refused(self):
         with self.assertRaises(Refusal):
@@ -303,6 +307,12 @@ class WindowTests(unittest.TestCase):
             bound_kind("garbage", None)
         with self.assertRaises(Refusal):
             bound_kind(None, "2026-02-01")
+
+    def test_an_empty_bound_and_reversed_bounds_are_refused_before_anything_else(self):
+        for start, end in (("", None), (None, ""), ("2026-02-01T00:00:00Z", "2026-01-01T00:00:00Z"), ("1767225600", "1767225600")):
+            with self.assertRaises(Refusal, msg=(start, end)):
+                bound_kind(start, end)
+        self.assertEqual(bound_kind("1767225600", "1767225601"), "unix_seconds")
 
     def test_settle_cursor_kind_order(self):
         self.assertEqual(settle_cursor_kind("timestamp", None, 0), "timestamp")
@@ -430,10 +440,198 @@ class FixTests(unittest.TestCase):
             self.assertTrue(fix_for(self.error("LOAD_COLUMN_MISMATCH", {"violation": violation})), violation)
         self.assertTrue(fix_for(self.error("LOAD_COLUMN_MISMATCH")))
 
+    def test_a_null_in_a_not_null_column_and_a_missing_column_have_their_own_fixes(self):
+        fixes = {v: fix_for(self.error("LOAD_COLUMN_MISMATCH", {"violation": v})) for v in ("not_null", "missing_column")}
+        self.assertNotEqual(fixes["not_null"], fixes["missing_column"])
+        self.assertIn("every row a value", fixes["not_null"])
+        self.assertIn("add it back", fixes["missing_column"])
+
+    def test_a_type_change_against_a_null_table_type_does_not_say_none(self):
+        fix = fix_for(self.error("LOAD_COLUMN_MISMATCH", {"column": "doc", "tableType": None, "loadType": "JSON", "violation": "type_change"}))
+        self.assertNotIn("None", fix)
+        self.assertIn("`doc`", fix)
+
+    def test_the_lost_files_conflict_destination_and_key_refusals_say_what_to_do(self):
+        expected = {
+            "LOAD_FILES_LOST": "reset",
+            "LOAD_CONFLICT": "run again",
+            "SCHEMA_IS_DESTINATION": "another sync name",
+            "IDEMPOTENCY_KEY_REUSED": "new run gets new keys",
+        }
+        for reason, words in expected.items():
+            self.assertIn(words, fix_for(self.error(reason)), reason)
+
     def test_each_documented_refusal_has_a_fix(self):
         for reason in ("LOAD_DELETE_LIMIT_EXCEEDED", "OBJECT_UNREADABLE", "OBJECT_OUTSIDE_DATA_PATH", "LOAD_TOO_LARGE", "LOAD_BUSY", "CATALOG_DATABASE_NOT_CONFIGURED"):
             self.assertTrue(fix_for(self.error(reason)), reason)
         self.assertIsNone(fix_for(self.error("SOMETHING_ELSE")))
+
+
+class SinkTests(unittest.TestCase):
+    def test_files_come_back_in_the_order_dlt_wrote_them_not_the_order_they_finished(self):
+        sink = dlt_sync.Sink(Path("/lake"), "t")
+        first, second = sink.next_path(), sink.next_path()
+        self.assertEqual((first[0], first[1].name, second[1].name), (1, "t.1.parquet", "t.2.parquet"))
+        sink.files.append(dlt_sync.Staged(second[1], 1, {}, second[0]))
+        sink.files.append(dlt_sync.Staged(first[1], 1, {}, first[0]))
+        self.assertEqual([staged.path.name for staged in sink.in_write_order()], ["t.1.parquet", "t.2.parquet"])
+
+
+class SettingsTests(unittest.TestCase):
+    def test_the_environment_pins_failed_jobs_to_raise_and_the_load_timeout_clears_publishers(self):
+        self.assertEqual(dlt_sync.DLT_ENV["LOAD__RAISE_ON_FAILED_JOBS"], "true")
+        self.assertGreater(dlt_sync.LOAD_TIMEOUT, 600)
+
+
+class SelectStreamsTests(unittest.TestCase):
+    @staticmethod
+    def source(*names):
+        return types.SimpleNamespace(selected_resources={name: types.SimpleNamespace(name=name) for name in names})
+
+    def names(self, source, wanted):
+        return [resource.name for resource in dlt_sync.select_streams(source, wanted, snake)]
+
+    def test_every_selected_resource_or_the_named_ones_in_order(self):
+        source = self.source("orders", "products")
+        self.assertEqual(self.names(source, None), ["orders", "products"])
+        self.assertEqual(self.names(source, "products, orders"), ["products", "orders"])
+
+    def test_a_repeated_streams_entry_runs_once(self):
+        self.assertEqual(self.names(self.source("orders", "products"), "orders,Orders,orders"), ["orders"])
+
+    def test_two_resources_with_one_normalized_name_are_refused_naming_both(self):
+        with self.assertRaises(Refusal) as refused:
+            self.names(self.source("Order Items", "order_items"), None)
+        self.assertIn("'Order Items'", str(refused.exception))
+        self.assertIn("'order_items'", str(refused.exception))
+        with self.assertRaises(Refusal):
+            self.names(self.source("Order Items", "order_items"), "order_items")
+
+    def test_an_unknown_stream_is_refused_naming_the_ones_the_source_has(self):
+        with self.assertRaises(Refusal) as refused:
+            self.names(self.source("orders"), "nope")
+        self.assertIn("orders", refused.exception.fix)
+
+
+class ReportLoadTests(unittest.TestCase):
+    base = {"rowsInserted": 1, "rowsReplaced": 0, "rowsUnchanged": 0, "rowsDeleted": 0, "rowCount": 1}
+
+    def report(self, status, load, said):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            dlt_sync.report_load(status, {**self.base, **load}, said)
+        return out.getvalue()
+
+    def test_the_widening_report_unavailable_note_prints_once_per_run(self):
+        said = set()
+        first = self.report(201, {}, said)
+        second = self.report(201, {}, said)
+        self.assertEqual(first.count("widening report unavailable"), 1)
+        self.assertNotIn("widening report unavailable", second)
+
+    def test_a_widened_column_is_reported_every_time(self):
+        said = set()
+        for _ in range(2):
+            self.assertIn("it widened qty", self.report(201, {"columnsWidened": ["qty"]}, said))
+        self.assertNotIn("Credible may refuse", self.report(201, {"columnsWidened": []}, said))
+
+    def test_a_replace_prints_no_cursor_max(self):
+        self.assertNotIn("cursorMax", self.report(201, {"cursorMax": None, "columnsWidened": []}, set()))
+        self.assertIn("cursorMax 2026-01-01", self.report(201, {"cursorMax": "2026-01-01", "columnsWidened": []}, set()))
+
+    def test_a_200_is_no_change(self):
+        self.assertIn("no change", self.report(200, {}, set()))
+
+
+class RunGuardedTests(unittest.TestCase):
+    def guarded(self, step):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            return dlt_sync.run_guarded("orders", step), err.getvalue()
+
+    def test_a_clean_step_does_not_fail(self):
+        self.assertEqual(self.guarded(lambda: None), (False, ""))
+
+    def test_a_lost_reply_reading_a_tables_state_fails_that_stream_with_its_fix(self):
+        with FakeAdmin(["drop"]) as admin:
+            failed, err = self.guarded(lambda: dlt_sync.read_state(admin, "c", "s", "orders"))
+        self.assertTrue(failed)
+        self.assertIn("stream orders: no reply from Publisher", err)
+        self.assertIn("fix: run again", err)
+
+    def test_a_filesystem_error_fails_that_stream(self):
+        def step():
+            raise PermissionError("denied")
+
+        failed, err = self.guarded(step)
+        self.assertTrue(failed)
+        self.assertIn("stream orders: denied", err)
+
+    def test_a_refusal_and_a_publisher_error_still_fail_with_their_fixes(self):
+        def refuse():
+            raise Refusal("no", "do this")
+
+        def api():
+            raise ApiError(409, "LOAD_CONFLICT", "m", {"k": 1})
+
+        self.assertIn("fix: do this", self.guarded(refuse)[1])
+        failed, err = self.guarded(api)
+        self.assertTrue(failed)
+        self.assertIn("409 LOAD_CONFLICT", err)
+        self.assertIn("detail", err)
+
+    def test_the_streams_after_a_failed_one_still_run(self):
+        ran = []
+
+        def lose():
+            raise dlt_sync.LostReply("x")
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            outcomes = [dlt_sync.run_guarded(name, step) for name, step in (("a", lose), ("b", lambda: ran.append("b")))]
+        self.assertEqual((outcomes, ran), ([True, False], ["b"]))
+
+
+class SyncStreamTests(unittest.TestCase):
+    def test_a_replace_over_a_table_that_lists_no_load_is_refused_before_extracting(self):
+        replies = [(200, {"columns": [{"name": "id", "type": "BIGINT"}]}), (200, {"items": []})]
+        args = types.SimpleNamespace(catalog="c", start=None, end=None)
+        spec = Spec("tags", "replace", (), None)
+        with FakeAdmin(replies) as admin, contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(Refusal) as refused:
+                dlt_sync.sync_stream(None, spec, None, args, admin, "s", "r1", Path("/x"), Path("/y"), snake, set())
+        self.assertIn("lists no load", str(refused.exception))
+        self.assertIn("reset s", refused.exception.fix)
+
+
+class ResetTests(unittest.TestCase):
+    def test_reset_drops_the_sync_and_its_staging_directory_only(self):
+        with tempfile.TemporaryDirectory() as lake:
+            mine, other = Path(lake, "staging", "shop", "run1"), Path(lake, "staging", "keep")
+            mine.mkdir(parents=True)
+            other.mkdir(parents=True)
+            Path(mine, "orders.1.parquet").write_text("x")
+            fake = FakeAdmin([(200, {}), (200, {"dataPath": lake + "/"})])
+            out = io.StringIO()
+            with fake as admin, contextlib.redirect_stdout(out):
+                code = dlt_sync.main(["reset", "shop", "--admin", admin.base])
+            self.assertEqual(code, 0)
+            self.assertEqual([r[0] for r in fake.requests], ["DELETE", "GET"])
+            self.assertFalse(Path(lake, "staging", "shop").exists())
+            self.assertTrue(other.exists())
+            self.assertEqual(out.getvalue().strip(), "dropped sync shop: its tables are gone; the next run starts from scratch")
+
+    def test_reset_on_a_remote_catalog_just_drops_the_sync(self):
+        with FakeAdmin([(200, {}), (200, {"dataPath": "s3://b/p"})]) as admin, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(dlt_sync.main(["reset", "shop", "--admin", admin.base]), 0)
+
+
+class MainTests(unittest.TestCase):
+    def test_stdout_is_line_buffered_so_errors_do_not_print_before_their_headers(self):
+        stdout = unittest.mock.Mock()
+        with unittest.mock.patch.object(sys, "stdout", stdout), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(dlt_sync.main(["check", "x.py:y", "--start", ""]), 1)
+        stdout.reconfigure.assert_called_once_with(line_buffering=True)
+        self.assertIn("is not a bound", err.getvalue())
 
 
 class DataPathTests(unittest.TestCase):

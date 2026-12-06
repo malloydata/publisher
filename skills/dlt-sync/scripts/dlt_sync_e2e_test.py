@@ -3,7 +3,7 @@
 
 The dlt checks need only dlt and pyarrow at their pins. The end-to-end flow also needs a Publisher whose admin
 API is at DLT_SYNC_ADMIN, started with the shipped assets/publisher.config.json (REST at DLT_SYNC_REST, default
-http://127.0.0.1:4000), and it uses the default catalog, so it drops the syncs `shop`, `widen` and `keyless`.
+http://127.0.0.1:4000), and it uses the default catalog, so it drops, and clears the staging of, the syncs `shop`, `widen` and `keyless`.
 
     DLT_SYNC_ADMIN=http://127.0.0.1:4050/api/v0 uv run --with dlt==1.33.0 --with pyarrow==26.0.1 \\
         python -m unittest dlt_sync_e2e_test
@@ -40,6 +40,7 @@ EXAMPLE = SCRIPTS.parent / "assets" / "example_source.py"
 UTC = timezone.utc
 BASE = datetime(2025, 1, 1, tzinfo=UTC)
 CATALOG = "dlt_sync"
+SYNCS = ("shop", "widen", "keyless")
 
 WIDEN_SOURCE = '''
 import os
@@ -90,9 +91,17 @@ class DltBehaviorTests(unittest.TestCase):
 
         self.dlt = dlt
         self.work = Path(tempfile.mkdtemp(prefix="dlt-sync-test-"))
+        self.addCleanup(os.environ.update, dict(os.environ))  # load_source and main() set DLT_PROJECT_DIR and sys.path
+        self.addCleanup(self.restore_environ, set(os.environ))
+        self.addCleanup(setattr, sys, "path", list(sys.path))
         os.environ.update(dlt_sync.DLT_ENV)
         os.environ["DLT_DATA_DIR"] = str(self.work / "dlt-data")
         self.addCleanup(shutil.rmtree, self.work, True)
+
+    @staticmethod
+    def restore_environ(keep):
+        for name in set(os.environ) - keep:
+            del os.environ[name]
 
     def arg_declared(self, rows=None):
         dlt = self.dlt
@@ -220,21 +229,135 @@ class DltBehaviorTests(unittest.TestCase):
 
         return docs
 
-    def test_an_arrow_struct_column_is_refused_once_with_the_fix_and_leaves_no_files(self):
+    def staged_text(self, name, **columns):
+        import pyarrow.parquet as pq
+
+        files = self.stage(self.arrow_resource(**columns), BASE, BASE + timedelta(days=1), name)
+        table = pq.read_table(files[0].path)
+        return files[0].columns, {column: table[column].to_pylist() for column in columns}
+
+    def test_arrow_struct_list_and_map_columns_are_staged_as_json_text_like_credibles_runner(self):
         import pyarrow as pa
 
-        docs = self.arrow_resource(meta=pa.array([{"a": i} for i in range(3)]))
-        calls = []
+        kinds, text = self.staged_text(
+            "nested",
+            meta=pa.array([{"a": i} for i in range(3)]),
+            tags=pa.array([[i, i + 1] for i in range(3)]),
+            attrs=pa.array([[("k", i)] for i in range(3)], pa.map_(pa.string(), pa.int64())),
+        )
+        self.assertEqual([kinds[c] for c in ("meta", "tags", "attrs")], ["json", "json", "json"])
+        self.assertEqual((text["meta"][0], text["tags"][1], text["attrs"][2]), ('{"a":0}', "[1,2]", '{"k":2}'))
+
+    def test_nested_json_text_follows_the_runners_fallbacks(self):
+        import pyarrow as pa
+
+        _, text = self.staged_text(
+            "fallbacks",
+            nan=pa.array([{"x": float("nan")}, None, {"x": 1.5}]),
+            blob=pa.array([{"b": b"\x01\x02"}, None, None]),
+            keys=pa.array([[(1, "v")], None, []], pa.map_(pa.int64(), pa.string())),
+            accent=pa.array([{"s": "é"}, None, None]),
+        )
+        self.assertEqual(text["nan"], ['{"x":null}', None, '{"x":1.5}'])
+        self.assertEqual(text["blob"][0], '{"b":"AQI="}')
+        self.assertEqual(text["keys"], ['{"1":"v"}', None, "{}"])
+        self.assertEqual(text["accent"][0], '{"s":"é"}')
+
+    def test_a_dictionary_column_is_staged_as_its_plain_values_even_inside_a_struct(self):
+        import pyarrow as pa
+
+        words = pa.array(["a", "b", "a"]).dictionary_encode()
+        box = pa.StructArray.from_arrays([words], names=["w"])
+        kinds, text = self.staged_text("dictionary", word=words, box=box)
+        self.assertEqual(kinds["word"], "string")
+        self.assertEqual(text["word"], ["a", "b", "a"])
+        self.assertEqual(text["box"], ['{"w":"a"}', '{"w":"b"}', '{"w":"a"}'])
+
+    def rotating(self, count=2):
+        import pyarrow as pa
+
+        dlt = self.dlt
+        os.environ["DATA_WRITER__FILE_MAX_ITEMS"] = "1"
+        self.addCleanup(os.environ.pop, "DATA_WRITER__FILE_MAX_ITEMS", None)
+
+        @dlt.resource(name="rot", write_disposition="append")
+        def rot():
+            for i in range(count):
+                yield pa.table({"n": pa.array([i], pa.int64())})
+
+        return rot
+
+    def patch_rewrite(self, replacement):
         real = dlt_sync.rewrite_file
-        dlt_sync.rewrite_file = lambda *a: calls.append(a) or real(*a)
+        dlt_sync.rewrite_file = replacement(real)
         self.addCleanup(setattr, dlt_sync, "rewrite_file", real)
+
+    def test_staged_files_come_back_in_the_order_dlt_wrote_them_when_a_later_one_finishes_first(self):
+        import threading
+
+        first_started, second_done, calls = threading.Event(), threading.Event(), []
+
+        def hold_first(real):
+            def rewrite(path, json_columns, target):
+                calls.append(target)
+                mine = len(calls)
+                if mine == 1:
+                    first_started.set()
+                    second_done.wait(10)
+                else:
+                    first_started.wait(10)
+                try:
+                    return real(path, json_columns, target)
+                finally:
+                    if mine == 2:
+                        second_done.set()
+
+            return rewrite
+
+        self.patch_rewrite(hold_first)
+        files, _ = dlt_sync.extract_stream(self.rotating(), "rot", self.work / "rot", self.work)
+        self.assertEqual([f.path.name for f in files], ["rot.1.parquet", "rot.2.parquet"])
+
+    def refuse_second_file(self):
+        calls = []
+
+        def refuse(real):
+            def rewrite(path, json_columns, target):
+                calls.append(target)
+                if len(calls) == 2:
+                    raise dlt_sync.Refusal("a bad file", "fix it")
+                return real(path, json_columns, target)
+
+            return rewrite
+
+        self.patch_rewrite(refuse)
+
+    def test_a_refused_file_fails_the_stream_and_leaves_no_staged_files(self):
+        self.refuse_second_file()
         with self.assertRaises(dlt_sync.Refusal) as refused:
-            self.stage(docs, BASE, BASE + timedelta(days=1), "struct")
-        self.assertEqual(len(calls), 1)
-        self.assertIn("meta", str(refused.exception))
-        self.assertIn("struct", str(refused.exception))
-        self.assertIn("yield dict rows", refused.exception.fix)
-        self.assertEqual(list((self.work / "struct").glob("*.parquet")), [])
+            dlt_sync.extract_stream(self.rotating(), "rot", self.work / "refused", self.work)
+        self.assertIn("a bad file", str(refused.exception))
+        self.assertEqual(list((self.work / "refused").glob("*.parquet")), [])
+
+    def test_a_failed_job_that_does_not_raise_still_fails_the_stream(self):
+        os.environ["LOAD__RAISE_ON_FAILED_JOBS"] = "false"
+        self.refuse_second_file()
+        with self.assertRaises(dlt_sync.Refusal):
+            dlt_sync.extract_stream(self.rotating(), "rot", self.work / "quiet", self.work)
+        self.assertEqual(list((self.work / "quiet").glob("*.parquet")), [])
+
+    def test_arrow_column_names_that_snake_case_changes_are_reported(self):
+        import pyarrow as pa
+
+        dlt = self.dlt
+
+        @dlt.resource(name="renamed", write_disposition="append")
+        def renamed():
+            yield pa.table({"Order Id": pa.array([1], pa.int64())})
+
+        files, seen = dlt_sync.extract_stream(renamed, "renamed", self.work / "renamed", self.work)
+        self.assertEqual(dlt_sync.renamed_fields(seen, dlt_sync.snake_case()), {"Order Id": "order_id"})
+        self.assertEqual(list(files[0].columns), ["order_id"])
 
     def test_an_arrow_json_column_is_staged_as_json(self):
         import pyarrow as pa
@@ -315,8 +438,6 @@ class EndToEndTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="dlt-sync-e2e-"))
-        cls.home = cls.tmp / "home"
-        cls.home.mkdir()
         example = EXAMPLE.read_text()
         sources = {
             "renamed_cursor.py": example.replace("updated_at", "modified_at"),
@@ -330,15 +451,12 @@ class EndToEndTests(unittest.TestCase):
         cls.package.mkdir()
         (cls.package / "publisher.json").write_text(json.dumps({"name": "e2e_read", "version": "1.0.0"}))
         (cls.package / "m.malloy").write_text("source: orders is lake.table('shop.orders')\n")
-        for sync in ("shop", "widen", "keyless"):
-            cls.cli("reset", sync)
-        recorded = cls.catalog().get("dataPath")
-        if recorded:  # files an earlier failed run kept
-            shutil.rmtree(Path(recorded) / "staging", ignore_errors=True)
+        for sync in SYNCS:
+            cls.cli("reset", sync)  # also clears the staging an earlier failed run kept
 
     @classmethod
     def tearDownClass(cls):
-        for sync in ("shop", "widen", "keyless"):
+        for sync in SYNCS:
             cls.cli("reset", sync)
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
@@ -346,7 +464,7 @@ class EndToEndTests(unittest.TestCase):
     def cli(cls, *args, **env):
         done = subprocess.run(
             [sys.executable, str(SCRIPTS / "dlt_sync.py"), *args, *(["--admin", ADMIN] if args[0] in ("run", "reset") else [])],
-            env={**os.environ, "HOME": str(cls.home), **env},
+            env={**os.environ, **env},
             capture_output=True,
             text=True,
             cwd=str(cls.tmp),
@@ -475,6 +593,10 @@ class EndToEndTests(unittest.TestCase):
         err = self.refused("run", str(self.tmp / "keyless.py") + ":keyless", COUNT="10")
         self.assertIn("ROW_DROP_GUARD: the table would shrink from 120 to 10 rows", err)
         self.assertIn("staged files kept in", err)
+        staging = Path(self.catalog()["dataPath"]) / "staging" / "keyless"
+        self.assertTrue(any(staging.rglob("*.parquet")))
+        self.ok("reset", "keyless")
+        self.assertFalse(staging.exists(), "reset clears the sync's kept files")
 
 
 if __name__ == "__main__":

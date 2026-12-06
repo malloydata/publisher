@@ -15,10 +15,13 @@ The pure rules come first and need only the standard library; dlt and pyarrow lo
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
+import functools
 import http.client
 import importlib.util
 import json
+import math
 import os
 import re
 import shutil
@@ -47,6 +50,7 @@ DLT_ENV = {
     "EXTRACT__WORKERS": "1",
     "NORMALIZE__WORKERS": "1",
     "LOAD__WORKERS": "2",
+    "LOAD__RAISE_ON_FAILED_JOBS": "true",  # env outranks the author's config.toml; false would let a refused file become a partial load
     "LOAD__DELETE_COMPLETED_JOBS": "true",
 }
 DESTINATION = {
@@ -63,6 +67,8 @@ LOOKBACK = timedelta(hours=1)
 FLOOR = datetime(2000, 1, 1, tzinfo=UTC)
 GUARD_FLOOR = 100
 IDENTIFIER = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
+IDENTIFIER_TEXT = "lowercase letters, digits and underscores, at most 63"
+ADD_MAP_EXAMPLE = "resource.add_map(lambda row: {**row, 'updated_at': datetime.fromisoformat(row['updated_at'])})"
 SYNC_IDENTIFIER = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 RESERVED_SYNCS = frozenset(
     {"main", "memory", "system", "temp", "information_schema", "pg_catalog", "materialized", "staging"}
@@ -76,7 +82,7 @@ DEFAULT_CATALOG = "dlt_sync"
 REWRITE_BATCH_ROWS = 65_536
 RENAME_SAMPLE_ROWS = 1000
 READ_TIMEOUT = 60
-LOAD_TIMEOUT = 600
+LOAD_TIMEOUT = 660  # above Publisher's 600 s admin.requestTimeoutMs, whose doc says the caller's timeout stays above it
 
 
 class Refusal(Exception):
@@ -187,7 +193,7 @@ def spec_from_hints(table: Mapping[str, Any], normalize: Callable[[str], str], h
     for identifier in (stream, *key, *([cursor] if cursor else [])):
         if not IDENTIFIER.fullmatch(identifier):
             raise Refusal(
-                f"{name}: {identifier!r} is not a Credible identifier (lowercase letters, digits and underscores, at most 63)",
+                f"{name}: {identifier!r} is not a Credible identifier ({IDENTIFIER_TEXT})",
                 "rename it in the source",
             )
     return Spec(stream, mode, key, cursor)
@@ -210,17 +216,15 @@ def cursor_kind(arrow_type: str) -> str:
         return "unix_seconds"
     raise Refusal(
         f"the cursor's values are {arrow_type}, not a datetime or an int",
-        "convert the cursor column in an add_map, like resource.add_map(lambda row: {**row, 'updated_at': datetime.fromisoformat(row['updated_at'])})",
+        f"convert the cursor column in an add_map, like {ADD_MAP_EXAMPLE}",
     )
 
 
-def check_columns(
-    columns: Mapping[str, str], stored: Iterable[str], spec: Spec, limit: int = MAX_COLUMNS
-) -> str | None:
-    """Rules on a run's staged columns (name to Arrow type); returns the cursor's Credible type when the cursor is among them."""
+def check_columns(columns: Mapping[str, str], stored: Iterable[str], spec: Spec, limit: int = MAX_COLUMNS) -> None:
+    """Rules on a run's staged columns (name to Arrow type), the cursor's type among them."""
     for name in columns:
         if not IDENTIFIER.fullmatch(name):
-            raise Refusal(f"column {name!r} is not a Credible identifier (lowercase letters, digits and underscores, at most 63)", "rename the field in the source")
+            raise Refusal(f"column {name!r} is not a Credible identifier ({IDENTIFIER_TEXT})", "rename the field in the source")
         if "__v_" in name:
             raise Refusal(
                 f"column {name!r} is a variant: a field changed type within this run",
@@ -232,7 +236,8 @@ def check_columns(
             f"stream {spec.stream} would have {total} columns, over the limit of {limit}",
             "drop fields in an add_map, or keep nested records in one JSON column",
         )
-    return cursor_kind(columns[spec.cursor]) if spec.cursor in columns else None
+    if spec.cursor in columns:
+        cursor_kind(columns[spec.cursor])
 
 
 @dataclass(frozen=True)
@@ -266,11 +271,11 @@ def parse_cursor_max(text: str, cursor_type: str | None) -> tuple[datetime, str]
 
 def bound_kind(start_flag: str | None, end_flag: str | None) -> str | None:
     """The cursor type the `--start`/`--end` bounds are written in, validating each; None when neither is given."""
-    forms = {
-        "unix_seconds" if re.fullmatch(r"\d+", text) else "timestamp"
-        for text in (start_flag, end_flag)
-        if text and parse_bound(text)
-    }
+    given = [text for text in (start_flag, end_flag) if text is not None]
+    parsed = [parse_bound(text) for text in given]
+    if len(parsed) == 2 and parsed[0] >= parsed[1]:
+        raise Refusal(f"--start {start_flag} is not before --end {end_flag}", "give a --start earlier than --end")
+    forms = {"unix_seconds" if re.fullmatch(r"\d+", text) else "timestamp" for text in given}
     if len(forms) > 1:
         raise Refusal("--start and --end are in different forms: one is unix seconds, the other ISO 8601", "give both as digits or both as ISO 8601")
     return next(iter(forms), None)
@@ -375,7 +380,7 @@ def explain_failure(chain: Sequence[tuple[str, str]]) -> Refusal:
         # dlt compares bound > cursor, so the second type in the TypeError is the cursor's.
         compared = re.search(r"instances of '[\w.]+' and '([\w.]+)'", innermost)
         cursor_type = compared.group(1) if compared else None
-        fix = "make the cursor a datetime or an int in an add_map, like resource.add_map(lambda row: {**row, 'updated_at': datetime.fromisoformat(row['updated_at'])})"
+        fix = f"make the cursor a datetime or an int in an add_map, like {ADD_MAP_EXAMPLE}"
         if cursor_type == "int":
             fix = "an int cursor is unix seconds: give the incremental an int initial_value, like initial_value=0, or pass --start as digits"
         elif cursor_type == "datetime.datetime":
@@ -394,17 +399,21 @@ def fix_for(error: ApiError) -> str | None:
         column, table_type, load_type = detail.get("column"), detail.get("tableType"), detail.get("loadType")
         violation = detail.get("violation")
         if violation == "type_change":
-            return (
-                f"`{column}` is {table_type} in the table and {load_type} in this run: cast it back in an add_map, "
-                "or `reset` the sync to rebuild its tables with the new type"
+            was = (
+                f"is {table_type} in the table and {load_type} in this run"
+                if table_type
+                else f"is {load_type} in this run, a type the table's column does not have"
             )
+            return f"`{column}` {was}: cast it back in an add_map, or `reset` the sync to rebuild its tables with the new type"
         if violation in ("null_key", "missing_key"):
             return "a primary_key column is missing or NULL in the rows: fix the source or the primary_key"
         if violation in ("missing_cursor", "cursor_type"):
             return "the cursor column is missing from the rows, or is not an integer or a timestamp: fix it in an add_map"
         if violation in ("reserved_name", "case_collision", "no_columns"):
             return "rename the offending field in the source"
-        if violation in ("not_null", "missing_column"):
+        if violation == "not_null":
+            return "a NOT NULL column has a NULL or no value in the rows: give every row a value for it in an add_map, or `reset` the sync"
+        if violation == "missing_column":
             return "the table has a column these rows lack: add it back in an add_map, or `reset` the sync"
         return "change the rows to match the table, or `reset` the sync to rebuild it"
     if error.reason == "LOAD_DELETE_LIMIT_EXCEEDED":
@@ -417,6 +426,14 @@ def fix_for(error: ApiError) -> str | None:
         return "give the stream a primary_key, narrow the window with --start/--end, or raise PUBLISHER_ADMIN_MEMORY_LIMIT and PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE"
     if error.reason == "LOAD_BUSY":
         return "another load is running: wait for it, then run again"
+    if error.reason == "LOAD_FILES_LOST":
+        return "the table's files are missing from storage: `reset` the sync and run again"
+    if error.reason == "LOAD_CONFLICT":
+        return "another request changed the table while this load ran, and nothing was written: run again"
+    if error.reason == "SCHEMA_IS_DESTINATION":
+        return "a storage destination builds into this schema: use another sync name or catalog"
+    if error.reason == "IDEMPOTENCY_KEY_REUSED":
+        return "the load's key was used for a different request: run again, a new run gets new keys"
     if error.reason == "CATALOG_DATABASE_NOT_CONFIGURED":
         return "start Publisher with PUBLISHER_ADMIN_CATALOG_DATABASE set to the Postgres connection string"
     return None
@@ -634,6 +651,7 @@ class Staged:
     path: Path
     rows: int
     columns: dict[str, str]
+    seq: int = 0  # the order dlt wrote the file in
 
 
 @dataclass
@@ -645,10 +663,14 @@ class Sink:
     _count: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
-    def next_path(self) -> Path:
+    def next_path(self) -> tuple[int, Path]:
         with self._lock:  # dlt runs two load workers
             self._count += 1
-            return self.out_dir / f"{self.stream}.{self._count}.parquet"
+            return self._count, self.out_dir / f"{self.stream}.{self._count}.parquet"
+
+    def in_write_order(self) -> list[Staged]:
+        """The files as dlt wrote them: the workers finish in any order, and a load's later object wins a repeated key."""
+        return sorted(self.files, key=lambda staged: staged.seq)
 
 
 def describe_type(arrow_type: Any) -> str:
@@ -665,13 +687,7 @@ def rewrite_file(path: str, json_columns: set[str], target: Path) -> Staged:
     source = pq.ParquetFile(path)
     schema = source.schema_arrow
     keep = [name for name in schema.names if name not in DLT_COLUMNS]
-    for name in keep:
-        if pa.types.is_nested(schema.field(name).type):
-            raise Refusal(
-                f"column {name!r} holds {schema.field(name).type} values, a nested Arrow type Credible's runner refuses",
-                "yield dict rows so dlt stores nested values as JSON, or turn the column into JSON text (json.dumps) before yielding it",
-            )
-    fields =[pa.field(n, pa.json_(), schema.field(n).nullable) if n in json_columns else schema.field(n) for n in keep]
+    fields = [pa.field(n, pa.json_(), schema.field(n).nullable) if n in json_columns else schema.field(n) for n in keep]
     out_schema = pa.schema(fields)
     with pq.ParquetWriter(target, out_schema) as writer:
         for batch in source.iter_batches(batch_size=REWRITE_BATCH_ROWS, columns=keep):
@@ -689,10 +705,12 @@ def make_destination(sink: Sink) -> Any:
 
     @dlt.destination(name="dlt_sync", **DESTINATION)
     def stage(path: str, table: Any) -> None:
-        target = sink.next_path()
+        seq, target = sink.next_path()
         try:
             json_columns = {name for name, column in table["columns"].items() if column.get("data_type") == "json"}
-            sink.files.append(rewrite_file(path, json_columns, target))
+            staged = rewrite_file(path, json_columns, target)
+            staged.seq = seq
+            sink.files.append(staged)
         except Exception as error:  # noqa: BLE001 - dlt retries any other exception five times
             target.unlink(missing_ok=True)
             if isinstance(error, Refusal):
@@ -702,13 +720,84 @@ def make_destination(sink: Sink) -> Any:
     return stage
 
 
+def _dense_type(kind: Any) -> Any:
+    import pyarrow as pa
+
+    if pa.types.is_dictionary(kind):
+        return _dense_type(kind.value_type)
+    if pa.types.is_struct(kind):
+        return pa.struct([field_.with_type(_dense_type(field_.type)) for field_ in kind])
+    if pa.types.is_map(kind):
+        return pa.map_(_dense_type(kind.key_type), _dense_type(kind.item_type))
+    if pa.types.is_fixed_size_list(kind):
+        return pa.list_(kind.value_field.with_type(_dense_type(kind.value_type)), kind.list_size)
+    if pa.types.is_large_list(kind):
+        return pa.large_list(kind.value_field.with_type(_dense_type(kind.value_type)))
+    if pa.types.is_list(kind):
+        return pa.list_(kind.value_field.with_type(_dense_type(kind.value_type)))
+    return kind
+
+
+def _dense(item: Any) -> Any:
+    """The item with every dictionary decoded to its values, as the runner's url source does."""
+    kinds = [_dense_type(column.type) for column in item.columns]
+    columns = [c if c.type == kind else c.cast(kind) for c, kind in zip(item.columns, kinds, strict=True)]
+    return type(item).from_arrays(columns, names=item.schema.names)
+
+
+def _scalar(value: Any) -> str:
+    return base64.b64encode(value).decode("ascii") if isinstance(value, (bytes, bytearray)) else str(value)
+
+
+def _key(key: Any) -> str:
+    if isinstance(key, str):
+        return key
+    return json.dumps(key) if key is None or isinstance(key, (bool, int, float)) else _scalar(key)
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {_key(k): _jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    return value
+
+
+def _dumps(value: Any) -> str:
+    kwargs: dict[str, Any] = {"separators": (",", ":"), "default": _scalar, "ensure_ascii": False, "allow_nan": False}
+    try:
+        return json.dumps(value, **kwargs)
+    except (ValueError, TypeError):
+        return json.dumps(_jsonable(value), **kwargs)
+
+
+def _json_text(values: list[Any], map_type: bool = False) -> Any:
+    import pyarrow as pa
+
+    text = [None if v is None else _dumps({_key(k): x for k, x in v} if map_type else v) for v in values]
+    return pa.ExtensionArray.from_storage(pa.json_(), pa.array(text, type=pa.string()))
+
+
+def _nested_to_json(item: Any) -> Any:
+    """The item with each struct, list and map column as one compact JSON text column typed json, as the runner's url source writes it."""
+    import pyarrow as pa
+
+    columns = [
+        _json_text(c.to_pylist(), map_type=pa.types.is_map(c.type)) if pa.types.is_nested(c.type) else c for c in item.columns
+    ]
+    return type(item).from_arrays(columns, names=item.schema.names)
+
+
 def json_hinted(item: Any) -> Any:
-    """An Arrow table or batch with its pa.json_() columns as their plain strings, hinted json so the staged column is typed JSON."""
+    """An Arrow table or batch with nested columns made JSON text, then its pa.json_() columns as plain strings hinted json so the staged column is typed JSON."""
     import dlt
     import pyarrow as pa
 
     if not isinstance(item, (pa.Table, pa.RecordBatch)):
         return item
+    item = _nested_to_json(_dense(item))
     names = [field_.name for field_ in item.schema if field_.type == pa.json_()]
     if not names:
         return item
@@ -726,6 +815,7 @@ def json_hinted(item: Any) -> Any:
 def extract_stream(resource: Any, stream: str, out_dir: Path, workdir: Path) -> tuple[list[Staged], set[str]]:
     """Run the resource's items through a bare append resource and the destination; the staged files and the field names seen."""
     import dlt
+    import pyarrow as pa
 
     out_dir.mkdir(parents=True, exist_ok=True)
     sink = Sink(out_dir, stream)
@@ -735,8 +825,8 @@ def extract_stream(resource: Any, stream: str, out_dir: Path, workdir: Path) -> 
     def rows() -> Iterator[Any]:
         nonlocal counted
         for item in resource:
-            if counted < RENAME_SAMPLE_ROWS and isinstance(item, dict):
-                seen.update(item)
+            if counted < RENAME_SAMPLE_ROWS and isinstance(item, (dict, pa.Table, pa.RecordBatch)):
+                seen.update(item.schema.names if isinstance(item, (pa.Table, pa.RecordBatch)) else item)
                 counted += 1
             yield json_hinted(item)
 
@@ -748,11 +838,15 @@ def extract_stream(resource: Any, stream: str, out_dir: Path, workdir: Path) -> 
         dev_mode=False,
     )
     pipeline.config.restore_from_destination = False
-    try:
-        pipeline.run(dlt.resource(rows(), name=stream, write_disposition="append"), schema_contract=CONTRACT)
-    except Exception as error:  # noqa: BLE001 - dlt wraps every failure; the chain says which
+
+    def discard() -> None:
         for staged in sink.files:
             staged.path.unlink(missing_ok=True)
+
+    try:
+        info = pipeline.run(dlt.resource(rows(), name=stream, write_disposition="append"), schema_contract=CONTRACT)
+    except Exception as error:  # noqa: BLE001 - dlt wraps every failure; the chain says which
+        discard()
         if sink.refusal:
             raise sink.refusal from None
         chain: list[tuple[str, str]] = []
@@ -761,7 +855,10 @@ def extract_stream(resource: Any, stream: str, out_dir: Path, workdir: Path) -> 
             chain.append((type(cause).__name__, str(cause)))
             cause = cause.__cause__
         raise explain_failure(chain) from None
-    return sink.files, seen
+    if sink.refusal or info.has_failed_jobs:  # a run that did not raise can still have lost a file
+        discard()
+        raise sink.refusal or Refusal(f"dlt could not stage every file of {stream}, so the rows are partial", "run again; if it repeats, check the source's rows")
+    return sink.in_write_order(), seen
 
 
 def sample_rows(path: Path, count: int = 3) -> list[dict[str, Any]]:
@@ -792,14 +889,60 @@ def short(value: Any, limit: int = 200) -> str:
 
 def select_streams(source: Any, wanted: str | None, normalize: Callable[[str], str]) -> list[Any]:
     available = list(source.selected_resources.values())
-    if not wanted:
-        return available
-    by_name = {normalize(resource.name): resource for resource in available}
-    names = [normalize(name.strip()) for name in wanted.split(",") if name.strip()]
-    unknown = [name for name in names if name not in by_name]
-    if unknown:
-        raise Refusal(f"no stream named {', '.join(unknown)}", f"the source has: {', '.join(sorted(by_name))}")
-    return [by_name[name] for name in names]
+    if wanted:
+        names = list(dict.fromkeys(normalize(name.strip()) for name in wanted.split(",") if name.strip()))
+        present = {normalize(resource.name) for resource in available}
+        unknown = [name for name in names if name not in present]
+        if unknown:
+            raise Refusal(f"no stream named {', '.join(unknown)}", f"the source has: {', '.join(sorted(present))}")
+        available = [resource for name in names for resource in available if normalize(resource.name) == name]
+    originals: dict[str, str] = {}
+    for resource in available:
+        stream = normalize(resource.name)
+        if stream in originals:
+            raise Refusal(
+                f"resources {originals[stream]!r} and {resource.name!r} are both the stream {stream}",
+                "rename one in the source: two streams cannot share a table",
+            )
+        originals[stream] = resource.name
+    return available
+
+
+def report_load(status: int, load: Mapping[str, Any], said: set[str]) -> None:
+    """Print what a load did; `said` holds the once-per-run notes already printed."""
+    counts = (
+        f"{load['rowsInserted']} inserted, {load['rowsReplaced']} replaced, {load['rowsUnchanged']} unchanged, {load['rowsDeleted']} deleted"
+    )
+    tail = f"rowCount {load['rowCount']}" + (f", cursorMax {load['cursorMax']}" if load.get("cursorMax") is not None else "")
+    if status == 200:
+        print(f"  no change ({counts}); {tail}")
+        return
+    print(f"  loaded {counts}; {tail}")
+    if "columnsWidened" not in load:
+        if "widening" not in said:
+            said.add("widening")
+            print("  widening report unavailable on this Publisher: a column a run widens would not be listed")
+    elif load["columnsWidened"]:
+        print(f"  Credible may refuse this run: it widened {', '.join(load['columnsWidened'])}, and Credible's runner freezes a column's type")
+
+
+def run_guarded(stream: str, step: Callable[[], None]) -> bool:
+    """Run one stream's step, printing its failure; True when it failed, so the other streams still run."""
+    try:
+        step()
+    except Refusal as refusal:
+        fail(f"stream {stream}: {refusal}", refusal.fix)
+    except ApiError as error:
+        fail(f"stream {stream}: Publisher refused it: {error.status} {error.reason}: {error}", fix_for(error))
+        if error.detail:
+            print(f"  detail {short(error.detail, 400)}", file=sys.stderr)
+    except LostReply as error:
+        fail(f"stream {stream}: no reply from Publisher ({error})", "run again")
+    except OSError as error:
+        fail(f"stream {stream}: {error}", "check the staging directory's permissions and free space, then run again")
+    else:
+        return False
+    return True
 
 
 def sync_stream(
@@ -813,6 +956,7 @@ def sync_stream(
     stage_dir: Path,
     workdir: Path,
     normalize: Callable[[str], str],
+    said: set[str],
 ) -> None:
     print(f"stream {spec.stream}: {spec.mode}" + (f", key {','.join(spec.key)}" if spec.key else ", keyless") + (f", cursor {spec.cursor}" if spec.cursor else ""))
     state = State(False, (), None, "check keeps no state") if admin is None else read_state(admin, args.catalog, sync, spec.stream)
@@ -862,18 +1006,7 @@ def sync_stream(
         return
 
     status, load = admin.load(f"{table_path(args.catalog, sync, spec.stream)}/loads", body, idempotency_key(run, spec))
-    counts = (
-        f"{load['rowsInserted']} inserted, {load['rowsReplaced']} replaced, {load['rowsUnchanged']} unchanged, {load['rowsDeleted']} deleted"
-    )
-    tail = f"rowCount {load['rowCount']}, cursorMax {load.get('cursorMax')}"
-    if status == 200:
-        print(f"  no change ({counts}); {tail}")
-    else:
-        print(f"  loaded {counts}; {tail}")
-        if "columnsWidened" not in load:
-            print("  widening report unavailable on this Publisher: a column this run widened would not be listed")
-        elif load["columnsWidened"]:
-            print(f"  Credible may refuse this run: it widened {', '.join(load['columnsWidened'])}, and Credible's runner freezes a column's type")
+    report_load(status, load, said)
     for staged in files:
         staged.path.unlink(missing_ok=True)
 
@@ -915,16 +1048,10 @@ def sync_command(args: argparse.Namespace, serve: bool) -> int:
         print(f"sync {sync}, run {run}" + (f", catalog {args.catalog}" if admin else ""))
 
         failed = False
+        said: set[str] = set()
         for resource, spec, facts in planned:
-            try:
-                sync_stream(resource, spec, facts, args, admin, sync, run, stage_root, workdir, normalize)
-            except Refusal as refusal:
-                fail(f"stream {spec.stream}: {refusal}", refusal.fix)
-            except ApiError as error:
-                fail(f"stream {spec.stream}: Publisher refused it: {error.status} {error.reason}: {error}", fix_for(error))
-                if error.detail:
-                    print(f"  detail {short(error.detail, 400)}", file=sys.stderr)
-            else:
+            step = functools.partial(sync_stream, resource, spec, facts, args, admin, sync, run, stage_root, workdir, normalize, said)
+            if not run_guarded(spec.stream, step):
                 continue
             failed = True
             if admin and any(stage_root.glob(f"{spec.stream}.*.parquet")):
@@ -938,8 +1065,12 @@ def sync_command(args: argparse.Namespace, serve: bool) -> int:
 
 def reset_command(args: argparse.Namespace) -> int:
     check_sync_name(args.sync, args.catalog)
-    Admin(args.admin).call("DELETE", f"/catalogs/{_segment(args.catalog)}/schemas/{_segment(args.sync)}")
-    print(f"dropped sync {args.sync} from catalog {args.catalog}: its tables and their load history are gone")
+    admin = Admin(args.admin)
+    admin.call("DELETE", f"/catalogs/{_segment(args.catalog)}/schemas/{_segment(args.sync)}")
+    with contextlib.suppress(Refusal):  # a catalog on remote storage has no staging directory here
+        staging = Path(local_data_path(admin.get(f"/catalogs/{_segment(args.catalog)}")["dataPath"])) / "staging" / args.sync
+        shutil.rmtree(staging, ignore_errors=True)
+    print(f"dropped sync {args.sync}: its tables are gone; the next run starts from scratch")
     return 0
 
 
@@ -970,6 +1101,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)  # captured stdout is block-buffered, which prints each error: before its stream header
     try:
         if args.command == "reset":
             return reset_command(args)
