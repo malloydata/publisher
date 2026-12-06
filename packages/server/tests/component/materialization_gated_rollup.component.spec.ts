@@ -431,4 +431,49 @@ source: x_r2 is redef extend {
          }
       });
    }
+   it("a rollup over an imported gated base re-applies the base's gate for every caller, as live", async () => {
+      // x.malloy runs on by_region imported from m.malloy: Malloy inlines the
+      // imported source, and the rollup leg reads it under its declared name.
+      const IMPORTING = `##! experimental { persistence givens }
+import { by_region, REGION, CAT, ROLES } from "m.malloy"
+`;
+      await setUp({ "m.malloy": MODEL, "x.malloy": IMPORTING });
+      const queries = [
+         `x.malloy:${byCategory("by_region")}`,
+         "x.malloy:run: by_region -> { aggregate: total }",
+         "x.malloy:run: by_region -> { group_by: region; aggregate: total }",
+      ];
+      const live = new Map<string, Answer>();
+      for (const q of queries) {
+         for (const [caller, givens] of Object.entries(CALLERS)) {
+            live.set(`${caller}|${q}`, await answer(q, givens));
+         }
+      }
+      const m = await build();
+      expect(m.status).toBe("MANIFEST_FILE_READY");
+      for (const q of queries) {
+         for (const [caller, givens] of Object.entries(CALLERS)) {
+            const key = `${caller}|${q}`;
+            const before = live.get(key)!;
+            const served = await answer(q, givens);
+            expect(
+               served.error === undefined
+                  ? { rows: served.rows }
+                  : { error: served.error },
+               key,
+            ).toEqual(
+               before.error === undefined
+                  ? { rows: before.rows }
+                  : { error: before.error },
+            );
+            if (caller === "missing given") {
+               expect(served.servedBy, key).not.toBe("rollup");
+            } else if (caller !== "the lock refuses") {
+               // An admitted caller's answer comes from the rollup, filtered
+               // to that caller's region.
+               expect(served.servedBy, key).toBe("rollup");
+            }
+         }
+      }
+   });
 });

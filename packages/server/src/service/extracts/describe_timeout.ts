@@ -21,7 +21,9 @@ export const WHAT_IF_DESCRIBE_TIMEOUT_MS = 5_000;
 
 /**
  * How many extracts a load (or a compile check) describes at once. Each
- * describe's deadline starts when it starts, never while it waits its turn.
+ * describe's deadline starts when it starts, never while it waits its turn,
+ * so a compile check against N origins that all hang takes about
+ * ceil(N / 4) × {@link WHAT_IF_DESCRIBE_TIMEOUT_MS} of wall time.
  */
 export const LOAD_DESCRIBE_CONCURRENCY = 4;
 

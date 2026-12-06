@@ -102,7 +102,10 @@ export function withStoredUpstreams(
  * refused.
  */
 export function storedUpstreamsOf(
-   p: Pick<PlannedExtract, "reads" | "queryExpression" | "target">,
+   p: Pick<
+      PlannedExtract,
+      "reads" | "queryExpression" | "target" | "viewReads"
+   >,
    buildPlan: Pick<BuildPlan, "sources" | "refusedSources"> | null | undefined,
    names: PlanNames = {},
 ): { upstreams: StoredUpstreamPlan[]; refused?: PlannedExtract["refusal"] } {
@@ -110,24 +113,83 @@ export function storedUpstreamsOf(
    const read = new Set(reads.map((r) => keyOf(r.modelPath, r.name)));
    const readsName = (modelPath: string | undefined, name: string) =>
       read.has(keyOf(modelPath ?? "", name));
-   // The view calls the query makes: its own head, and the head of each
-   // query or query-shaped source that head names, in turn. A view is read
-   // only when one of them calls it on its declaring source.
-   const heads = headCallsOf(p.queryExpression ?? "", reads);
-   const calls = (source: string, view: string) =>
-      heads.some((c) => c.head === source && c.view === view);
-   // A call of a stored view through another name (an extension, an import
-   // alias): no stored table answers it, so the extract is refused.
-   const misdirected: { label: string; through: string }[] = [];
-   const noteMisdirected = (s: Stored) => {
-      if (s.origin !== "view") return;
-      for (const c of heads) {
-         if (c.view !== s.view || c.head === s.source) continue;
-         const own = reads.find((r) => r.name === c.head)?.text ?? "";
-         if (declaresView(own, s.view)) continue;
-         misdirected.push({ label: labelOf(s), through: c.head });
+   // The calls the query makes at its head: its own, and that of each query
+   // or query-shaped source its head names, in turn. They decide only which
+   // of the views it reads a stored table can answer.
+   const steps = headCallsOf(p.queryExpression ?? "", reads);
+   const texts = [p.queryExpression ?? "", ...reads.map((r) => r.text)];
+   // A stored query at the head, called as written: its table answers what
+   // its own text reads, so the views it reaches at the head are its own.
+   const storedQueryAtHead = (q: string) =>
+      steps[0]?.head === q && !steps[0].refined && steps[0].view === undefined;
+   const heldByStoredQuery = new Set<string>();
+   for (const source of Object.values(buildPlan?.sources ?? {})) {
+      if (source.origin !== "query") continue;
+      const q = queryOf(source.name);
+      if (readsName(source.modelPath, q) && storedQueryAtHead(q)) {
+         heldByStoredQuery.add(q);
       }
+   }
+   /**
+    * How the query reads a stored view `s`: not at all, by a call at its head
+    * a stored table answers, or another way no stored table answers (why).
+    * Decided from the compiled query (`viewReads`) where it was read, and
+    * from the text where it was not: every mention of the view anywhere the
+    * query reads, its declaration aside, is a read, so a miss refuses.
+    */
+   const viewRead = (
+      modelPath: string | undefined,
+      s: Extract<Stored, { origin: "view" }>,
+   ): "none" | "call" | { refuse: Refusal } => {
+      if (!readsName(modelPath, s.source)) return "none";
+      const ir = p.viewReads?.find(
+         (r) =>
+            r.modelPath === (modelPath ?? "") &&
+            r.source === s.source &&
+            r.view === s.view,
+      );
+      const calls = steps.filter((c) => c.view === s.view);
+      // A call the compiled query reads as another source's view of the same
+      // name (an inherited `by_id` of another base) is not this view's.
+      const theirs = calls.filter((c) =>
+         p.viewReads?.some(
+            (r) =>
+               r.head &&
+               r.view === s.view &&
+               r.source !== s.source &&
+               c.head !== s.source,
+         ),
+      );
+      let head = ir?.head ?? false;
+      let other = ir?.other ?? false;
+      if (ir?.unlocated || !p.viewReads) {
+         // Not read from the compiled query, or a view whose copied stages
+         // carry no location there: every mention of it anywhere the query
+         // reads, its declaration aside, is a read.
+         const mentions =
+            texts.reduce((n, t) => n + mentionsOf(t, s.view), 0) -
+            theirs.length;
+         const own = calls.filter((c) => !theirs.includes(c));
+         head = own.length > 0;
+         other = mentions > own.length;
+      } else if (!ir) {
+         // Located in the compiled query and reached nowhere there: only an
+         // explicit call at the head the query does not give to another
+         // source's view of the same name is still a read.
+         head = calls.some((c) => !theirs.includes(c));
+      }
+      if (!head && !other) return "none";
+      if (head && !other && heldByStoredQuery.size > 0) return "none";
+      const call = calls.find((c) => c.head === s.source);
+      if (head && !other && call && !call.refined) return "call";
+      if (call?.refined) return { refuse: { kind: "refined" } };
+      const through = calls.find(
+         (c) => c.head !== s.source && !theirs.includes(c),
+      );
+      if (through) return { refuse: { kind: "through", name: through.head } };
+      return { refuse: { kind: "other" } };
    };
+   const refusedViews: { label: string; why: Refusal }[] = [];
    const readsStored = (modelPath: string | undefined, s: Stored): boolean => {
       switch (s.origin) {
          case "persist":
@@ -137,21 +199,24 @@ export function storedUpstreamsOf(
             return readsName(modelPath, s.base);
          case "query":
             return readsName(modelPath, s.query);
-         case "view":
-            return readsName(modelPath, s.source) && calls(s.source, s.view);
+         case "view": {
+            const read = viewRead(modelPath, s);
+            if (typeof read === "object") {
+               refusedViews.push({ label: labelOf(s), why: read.refuse });
+            }
+            return read === "call";
+         }
       }
    };
-   // A refined call of a stored view (`v -> by_id + { … }`): the view leg
-   // answers only the view as written, so no stored table answers it.
-   const refinedViews: string[] = [];
+   // A refined call of a stored query (`q + { … }`): the query leg answers
+   // only the query as written.
+   const refinedQueries: string[] = [];
    const noteRefined = (s: Stored) => {
       if (
-         s.origin === "view" &&
-         heads.some(
-            (c) => c.refined && c.head === s.source && c.view === s.view,
-         )
+         s.origin === "query" &&
+         steps.some((c) => c.head === s.query && c.refined && !c.view)
       ) {
-         refinedViews.push(labelOf(s));
+         refinedQueries.push(s.query);
       }
    };
    const upstreams: StoredUpstreamPlan[] = [];
@@ -180,12 +245,7 @@ export function storedUpstreamsOf(
          continue;
       }
       if (!stored) continue;
-      if (!readsStored(source.modelPath, stored)) {
-         if (readsName(source.modelPath, viewSourceOf(stored))) {
-            noteMisdirected(stored);
-         }
-         continue;
-      }
+      if (!readsStored(source.modelPath, stored)) continue;
       if (stored.origin === "rollup") {
          rollupBases.add(keyOf(source.modelPath ?? "", stored.base));
       }
@@ -214,12 +274,7 @@ export function storedUpstreamsOf(
          continue;
       }
       if (!stored) continue;
-      if (!readsStored(refused.modelPath, stored)) {
-         if (readsName(refused.modelPath, viewSourceOf(stored))) {
-            noteMisdirected(stored);
-         }
-         continue;
-      }
+      if (!readsStored(refused.modelPath, stored)) continue;
       // A rollup base with a rollup the plan stores is answered by it.
       if (
          stored.origin === "rollup" &&
@@ -249,31 +304,22 @@ export function storedUpstreamsOf(
          },
       };
    }
-   misdirected.sort((a, b) =>
+   refusedViews.sort((a, b) =>
       a.label < b.label ? -1 : a.label > b.label ? 1 : 0,
    );
-   if (misdirected.length > 0) {
-      const { label, through } = misdirected[0];
-      const declaring = label.slice(0, label.lastIndexOf("."));
-      return {
-         upstreams,
-         refused: {
-            code: EXTRACT_UPSTREAM_REFUSED,
-            message: `${p.target} calls the stored view ${label} through ${through}, and a persisted view's table answers only a call on its declaring source: call the view on ${declaring}. An extract is built over the stored table its query reads, never from the origin's raw rows, so it is not built`,
-            why: `no stored table answers ${through}'s call of ${label}`,
-            fix: [],
-         },
-      };
+   if (refusedViews.length > 0) {
+      const { label, why } = refusedViews[0];
+      return { upstreams, refused: viewRefusal(p.target, label, why) };
    }
-   refinedViews.sort();
-   if (refinedViews.length > 0) {
-      const label = refinedViews[0];
+   refinedQueries.sort();
+   if (refinedQueries.length > 0) {
+      const query = refinedQueries[0];
       return {
          upstreams,
          refused: {
             code: EXTRACT_UPSTREAM_REFUSED,
-            message: `${p.target} refines the stored view ${label} (\`+ { … }\`), and a persisted view's table answers only the view as written: call the view without a refinement, or refine the result in a later stage (\`-> { … }\`). An extract is built over the stored table its query reads, never from the origin's raw rows, so it is not built`,
-            why: `no stored table answers a refined call of ${label}`,
+            message: `${p.target} refines the stored query ${query} (\`+ { … }\`), and a persisted query's table answers only the query as written: refine its result in a later stage (\`-> { … }\`). An extract is built over the stored table its query reads, never from the origin's raw rows, so it is not built`,
+            why: `no stored table answers a refined call of ${query}`,
             fix: [],
          },
       };
@@ -392,20 +438,6 @@ function labelOf(s: Stored): string {
    }
 }
 
-/** The name a view is declared on, or a stored source's own name. */
-function viewSourceOf(s: Stored): string {
-   switch (s.origin) {
-      case "persist":
-      case "materialize":
-      case "view":
-         return s.source;
-      case "rollup":
-         return s.base;
-      case "query":
-         return s.query;
-   }
-}
-
 const IDENTIFIER = "(`(?:[^`]|``)*`|[A-Za-z_][A-Za-z0-9_]*)";
 const HEAD = new RegExp(`^\\s*${IDENTIFIER}\\s*(?:->\\s*${IDENTIFIER})?`);
 /** A `+ { … }` refinement right after a view call. */
@@ -419,28 +451,27 @@ function unquoted(name: string): string {
 }
 
 /**
- * The calls an extract's query makes at its head: `<head>` or
- * `<head> -> <view>` (and whether a `+ { … }` refines the view), then the same of the definition its head names when
- * that is one it reads (a query, or a query-shaped source), in turn.
+ * The calls an extract's query makes at its head, one per definition its
+ * head names: `<head>`, `<head> -> <view>`, and whether a `+ { … }` refines
+ * what it calls; then the same of the definition its head names when that is
+ * one it reads (a query, or a query-shaped source), in turn.
  */
 function headCallsOf(
    expression: string,
    reads: readonly { name: string; text: string }[],
-): { head: string; view: string; refined: boolean }[] {
-   const out: { head: string; view: string; refined: boolean }[] = [];
+): { head: string; view?: string; refined: boolean }[] {
+   const out: { head: string; view?: string; refined: boolean }[] = [];
    const seen = new Set<string>();
    let text: string | undefined = expression;
    while (text !== undefined) {
       const m = HEAD.exec(text);
       if (!m) break;
       const head = unquoted(m[1]);
-      if (m[2]) {
-         out.push({
-            head,
-            view: unquoted(m[2]),
-            refined: REFINED.test(text.slice(m[0].length)),
-         });
-      }
+      out.push({
+         head,
+         ...(m[2] ? { view: unquoted(m[2]) } : {}),
+         refined: REFINED.test(text.slice(m[0].length)),
+      });
       if (seen.has(head)) break;
       seen.add(head);
       const def = reads.find((r) => r.name === head)?.text;
@@ -450,10 +481,56 @@ function headCallsOf(
    return out;
 }
 
-/** Whether a definition's text declares a view named `view` of its own. */
-function declaresView(text: string, view: string): boolean {
+/**
+ * How many times `text` names `view`, its own declarations
+ * (`view: <view> is`) aside: a call, a nest, a field path through it, a view
+ * built on it.
+ */
+function mentionsOf(text: string, view: string): number {
    const name = view.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-   return new RegExp(`\\bview\\s*:\\s*(?:\`${name}\`|${name})\\s+is\\b`).test(
-      text,
-   );
+   const token = `(?:\`${name}\`|(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_]))`;
+   const all = text.match(new RegExp(token, "g"))?.length ?? 0;
+   const declared =
+      text.match(new RegExp(`\\bview\\s*:\\s*${token}\\s+is\\b`, "g"))
+         ?.length ?? 0;
+   return all - declared;
+}
+
+/** Why no stored table answers a read of a stored view. */
+type Refusal =
+   | { kind: "refined" }
+   | { kind: "through"; name: string }
+   | { kind: "other" };
+
+function viewRefusal(
+   target: string,
+   label: string,
+   why: Refusal,
+): NonNullable<PlannedExtract["refusal"]> {
+   const declaring = label.slice(0, label.lastIndexOf("."));
+   const notBuilt =
+      "An extract is built over the stored table its query reads, never from the origin's raw rows, so it is not built";
+   switch (why.kind) {
+      case "refined":
+         return {
+            code: EXTRACT_UPSTREAM_REFUSED,
+            message: `${target} refines the stored view ${label} (\`+ { … }\`), and a persisted view's table answers only the view as written: call the view without a refinement, or refine the result in a later stage (\`-> { … }\`). ${notBuilt}`,
+            why: `no stored table answers a refined call of ${label}`,
+            fix: [],
+         };
+      case "through":
+         return {
+            code: EXTRACT_UPSTREAM_REFUSED,
+            message: `${target} calls the stored view ${label} through ${why.name}, and a persisted view's table answers only a call on its declaring source: call the view on ${declaring}. ${notBuilt}`,
+            why: `no stored table answers ${why.name}'s call of ${label}`,
+            fix: [],
+         };
+      case "other":
+         return {
+            code: EXTRACT_UPSTREAM_REFUSED,
+            message: `${target} reads the stored view ${label} other than by calling it at the head of its query (a nest, a join, an extension, a query-shaped source over it, or another view built on it), and a persisted view's table answers only \`${declaring} -> ${label.slice(declaring.length + 1)}\` at a query's head, before any later stage: call it there. ${notBuilt}`,
+            why: `no stored table answers ${target}'s read of ${label}`,
+            fix: [],
+         };
+   }
 }

@@ -48,7 +48,10 @@ const ENV = "e";
 const H = "##! experimental.persistence\n";
 
 /** Each package, and the reader of its extract when it builds one. */
-const PKGS: Record<string, { text: string; reader?: string }> = {
+const PKGS: Record<
+   string,
+   { text: string; reader?: string; files?: Record<string, string> }
+> = {
    over_mat: {
       reader: "e_mat",
       text: `${H}#(materialize)
@@ -96,6 +99,45 @@ query: pq is pg.table('public.orders') -> { group_by: id; aggregate: total is am
 query: e_pq_extract is pq
 
 source: e_pq is credible.table('e_pq') extend { measure: n is count() }
+`,
+   },
+   // A rollup base declared in a file the model imports, and a persisted
+   // query over a source its own file imports: Malloy inlines an imported
+   // source, which each leg reads under its declared name.
+   imp_rollup: {
+      reader: "e_iroll",
+      files: {
+         "f.malloy": `${H}source: r is pg.table('public.orders') extend {
+  #(rollup) grain=[id]
+  measure: total is amount.sum()
+}
+`,
+      },
+      text: `${H}import "f.malloy"
+
+#(extract) into="credible.e_iroll" freshness.window="1h"
+query: e_iroll_extract is r -> { group_by: id; aggregate: total }
+
+source: e_iroll is credible.table('e_iroll') extend { measure: n is count() }
+`,
+   },
+   imp_pq: {
+      reader: "e_ipq",
+      files: {
+         "g.malloy": `${H}source: s is pg.table('public.orders') extend { measure: total is amount.sum() }
+`,
+         "f.malloy": `${H}import "g.malloy"
+
+#@ persist
+query: pq is s -> { group_by: id; aggregate: total }
+`,
+      },
+      text: `${H}import "f.malloy"
+
+#(extract) into="credible.e_ipq" freshness.window="1h"
+query: e_ipq_extract is pq
+
+source: e_ipq is credible.table('e_ipq') extend { measure: n is count() }
 `,
    },
    // Names holding `__`: a view, a query and a source.
@@ -210,6 +252,37 @@ query: e_coll_extract is a -> b__c
 source: e_coll is credible.table('e_coll') extend { measure: n is count() }
 `,
    },
+   // Two files whose persisted views' build sources share a name
+   // (`a__b -> c` in f1, `a -> b__c` in f2): each extract reads its own
+   // file's stored table.
+   coll_files: {
+      files: {
+         "f1.malloy": `${H}source: a__b is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: c is { where: id = 1; group_by: id; aggregate: total }
+}
+`,
+         "f2.malloy": `${H}source: a is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: b__c is { where: id = 2; group_by: id; aggregate: total }
+}
+`,
+      },
+      text: `${H}import "f1.malloy"
+import "f2.malloy"
+
+#(extract) into="credible.e_cf1" freshness.window="1h"
+query: e_cf1_extract is a__b -> c
+
+#(extract) into="credible.e_cf2" freshness.window="1h"
+query: e_cf2_extract is a -> b__c
+
+source: e_cf1 is credible.table('e_cf1') extend { measure: n is count() }
+source: e_cf2 is credible.table('e_cf2') extend { measure: n is count() }
+`,
+   },
    // A stored view called through an extension: no stored table answers it.
    via_extend: {
       text: `${H}source: v is pg.table('public.orders') extend {
@@ -224,6 +297,169 @@ source: ve is v extend {}
 query: e_ve_extract is ve -> by_id
 
 source: e_ve is credible.table('e_ve') extend { measure: n is count() }
+`,
+   },
+   // Reads of a stored view no stored table answers: each is refused at
+   // plan time, never built from the origin.
+   u_inline_ext: {
+      text: `${H}source: v is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by__id is { group_by: id; aggregate: total }
+  view: w is by__id -> { group_by: id }
+}
+
+
+#(extract) into="credible.e_u_inline_ext" freshness.window="1h"
+query: e_u_inline_ext_extract is v extend { measure: z is count() } -> by__id
+
+source: e_u_inline_ext is credible.table('e_u_inline_ext') extend { measure: n is count() }
+`,
+   },
+   u_src_ext: {
+      text: `${H}source: v is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by__id is { group_by: id; aggregate: total }
+  view: w is by__id -> { group_by: id }
+}
+source: s is v extend { measure: z is count() } -> by__id
+
+#(extract) into="credible.e_u_src_ext" freshness.window="1h"
+query: e_u_src_ext_extract is s -> { group_by: id }
+
+source: e_u_src_ext is credible.table('e_u_src_ext') extend { measure: n is count() }
+`,
+   },
+   u_nest: {
+      text: `${H}source: v is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by__id is { group_by: id; aggregate: total }
+  view: w is by__id -> { group_by: id }
+}
+
+
+#(extract) into="credible.e_u_nest" freshness.window="1h"
+query: e_u_nest_extract is v -> { nest: by__id } -> { group_by: id is by__id.id }
+
+source: e_u_nest is credible.table('e_u_nest') extend { measure: n is count() }
+`,
+   },
+   u_join_inline: {
+      text: `${H}source: v is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by__id is { group_by: id; aggregate: total }
+  view: w is by__id -> { group_by: id }
+}
+
+
+#(extract) into="credible.e_u_join_inline" freshness.window="1h"
+query: e_u_join_inline_extract is v -> { extend: { join_one: j is v -> by__id on id = j.id } group_by: id, jid is j.id }
+
+source: e_u_join_inline is credible.table('e_u_join_inline') extend { measure: n is count() }
+`,
+   },
+   u_join_src: {
+      text: `${H}source: v is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by__id is { group_by: id; aggregate: total }
+  view: w is by__id -> { group_by: id }
+}
+source: s2 is pg.table('public.orders') extend { join_one: j is v -> by__id on id = j.id }
+
+#(extract) into="credible.e_u_join_src" freshness.window="1h"
+query: e_u_join_src_extract is s2 -> { group_by: id, jid is j.id }
+
+source: e_u_join_src is credible.table('e_u_join_src') extend { measure: n is count() }
+`,
+   },
+   u_view_in_view: {
+      text: `${H}source: v is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by__id is { group_by: id; aggregate: total }
+  view: w is by__id -> { group_by: id }
+}
+
+
+#(extract) into="credible.e_u_view_in_view" freshness.window="1h"
+query: e_u_view_in_view_extract is v -> w
+
+source: e_u_view_in_view is credible.table('e_u_view_in_view') extend { measure: n is count() }
+`,
+   },
+   u_src_query: {
+      text: `${H}source: v is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by__id is { group_by: id; aggregate: total }
+  view: w is by__id -> { group_by: id }
+}
+source: s is v -> by__id
+
+#(extract) into="credible.e_u_src_query" freshness.window="1h"
+query: e_u_src_query_extract is s -> { group_by: id }
+
+source: e_u_src_query is credible.table('e_u_src_query') extend { measure: n is count() }
+`,
+   },
+   u_star_nest: {
+      text: `${H}source: st is pg.table('public.orders') extend {
+  #@ persist
+  view: all_rows is { select: * }
+}
+
+
+#(extract) into="credible.e_u_star_nest" freshness.window="1h"
+query: e_u_star_nest_extract is st -> { nest: all_rows } -> { group_by: id is all_rows.id }
+
+source: e_u_star_nest is credible.table('e_u_star_nest') extend { measure: n is count() }
+`,
+   },
+   u_star_join: {
+      text: `${H}source: st is pg.table('public.orders') extend {
+  #@ persist
+  view: all_rows is { select: * }
+}
+source: s3 is pg.table('public.orders') extend { join_one: j is st -> all_rows on id = j.id }
+
+#(extract) into="credible.e_u_star_join" freshness.window="1h"
+query: e_u_star_join_extract is s3 -> { group_by: id, jid is j.id }
+
+source: e_u_star_join is credible.table('e_u_star_join') extend { measure: n is count() }
+`,
+   },
+   // A same-named view of another base, beside a source that stores one:
+   // not the stored view, so neither refused nor read from it.
+   u_inherits: {
+      text: `${H}source: v is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by__id is { group_by: id; aggregate: total }
+}
+source: other_base is pg.table('public.orders') extend {
+  view: by__id is { group_by: id }
+}
+source: inh is other_base extend { join_one: vv is v on id = vv.id }
+
+#(extract) into="credible.e_u_inherits" freshness.window="1h"
+query: e_u_inherits_extract is inh -> by__id
+
+source: e_u_inherits is credible.table('e_u_inherits') extend { measure: n is count() }
+`,
+   },
+   // A refined call of a stored query: its table answers only the query.
+   u_pq_refine: {
+      text: `${H}#@ persist
+query: pq is pg.table('public.orders') -> { group_by: id; aggregate: total is amount.sum() }
+
+#(extract) into="credible.e_u_pq_refine" freshness.window="1h"
+query: e_u_pq_refine_extract is pq + { limit: 10 }
+
+source: e_u_pq_refine is credible.table('e_u_pq_refine') extend { measure: n is count() }
 `,
    },
    // No stored table answers: it groups finer than the rollup's grain.
@@ -363,10 +599,13 @@ describe.skipIf(!url)("an extract over a stored source", () => {
       await w.run("CREATE SCHEMA credible.extracts");
       w.closeSync();
       instance.closeSync();
-      for (const [name, { text }] of Object.entries(PKGS)) {
+      for (const [name, { text, files }] of Object.entries(PKGS)) {
          const dir = tempDir(`xos-${name}-`);
          cleanups.push(dir.cleanup);
          fs.writeFileSync(path.join(dir.dir, `${name}.malloy`), text);
+         for (const [file, body] of Object.entries(files ?? {})) {
+            fs.writeFileSync(path.join(dir.dir, file), body);
+         }
          fs.writeFileSync(
             path.join(dir.dir, "publisher.json"),
             JSON.stringify({ name, version: "0.0.1" }),
@@ -440,6 +679,8 @@ describe.skipIf(!url)("an extract over a stored source", () => {
       "over_view_dunder",
       "over_pq_dunder",
       "over_mat_dunder",
+      "imp_rollup",
+      "imp_pq",
    ];
    const firstRuns: Record<string, Run> = {};
 
@@ -542,6 +783,25 @@ describe.skipIf(!url)("an extract over a stored source", () => {
       }
    });
 
+   it("answers a live query on an imported rollup base or persisted query from its table", async () => {
+      // After the shift above, the stored tables hold ids 101 and 102 while
+      // the origin holds 1, 2 and 9: only a stored answer gives [101, 102].
+      for (const [pkg, malloy] of [
+         [
+            "imp_rollup",
+            "run: r -> { group_by: id; aggregate: total; order_by: id }",
+         ],
+         ["imp_pq", "run: pq -> { select: id; order_by: id }"],
+      ] as const) {
+         const answer = await query(pkg, malloy);
+         const ids =
+            answer.status === 200
+               ? (answer.rows as { id: number }[]).map((r) => Number(r.id))
+               : [];
+         expect([pkg, ids]).toEqual([pkg, [101, 102]]);
+      }
+   });
+
    it("builds a retired storage= over each stored shape from the stored table", async () => {
       const STORAGE = [
          "storage_over_mat",
@@ -600,6 +860,49 @@ describe.skipIf(!url)("an extract over a stored source", () => {
       }
    });
 
+   it("builds each of two files' same-named view tables into its own extract", async () => {
+      const p = await plan("coll_files");
+      const nodes = p.graphs.flatMap((g) => g.nodes.flat());
+      const extracts = Object.entries(p.sources).filter(([, s]) => s.extract);
+      expect(extracts.length).toBe(2);
+      const deps = extracts.map(
+         ([id]) => nodes.find((n) => n.sourceID === id)?.dependsOn ?? [],
+      );
+      for (const d of deps) expect(d.length).toBe(1);
+      expect(deps[0][0]).not.toBe(deps[1][0]);
+      const built = await run("coll_files");
+      expect([built.status, built.manifest?.failures ?? {}]).toEqual([
+         "MANIFEST_FILE_READY",
+         {},
+      ]);
+      const entries = Object.values(built.manifest!.entries!);
+      const read = entries
+         .filter((e) => e.extract)
+         .map((e) => e.extract!.upstreams!.map((u) => u.sourceEntityId));
+      expect(read.length).toBe(2);
+      expect(read[0]).toHaveLength(1);
+      expect(read[1]).toHaveLength(1);
+      expect(read[0][0]).not.toBe(read[1][0]);
+      for (const [reader, id] of [
+         ["e_cf1", 1],
+         ["e_cf2", 2],
+      ] as const) {
+         let ids: number[] = [];
+         await pollUntil(async () => {
+            const answer = await query(
+               "coll_files",
+               `run: ${reader} -> { group_by: id; order_by: id }`,
+            );
+            ids =
+               answer.status === 200
+                  ? (answer.rows as { id: number }[]).map((r) => Number(r.id))
+                  : [];
+            return ids.length > 0;
+         }, 60_000).catch(() => undefined);
+         expect([reader, ids]).toEqual([reader, [id]]);
+      }
+   });
+
    it("refuses an extract whose stored upstream the plan refused, alone, naming it", async () => {
       const p = await plan("refused");
       const refusal = Object.values(p.refusedSources ?? {}).find(
@@ -643,6 +946,46 @@ describe.skipIf(!url)("an extract over a stored source", () => {
       expect(
          String((answer as { body: Record<string, unknown> }).body.message),
       ).toContain("call the view on v");
+   });
+
+   it("refuses at plan time every read of a stored view or query no stored table answers, never reading the origin", async () => {
+      for (const pkg of [
+         "u_inline_ext",
+         "u_src_ext",
+         "u_nest",
+         "u_join_inline",
+         "u_join_src",
+         "u_view_in_view",
+         "u_src_query",
+         "u_star_nest",
+         "u_star_join",
+         "u_pq_refine",
+      ]) {
+         const p = await plan(pkg);
+         const refusal = Object.values(p.refusedSources ?? {}).find(
+            (r) => r.extractFinding,
+         );
+         expect([pkg, refusal?.extractFinding?.code]).toEqual([
+            pkg,
+            "extract-upstream-refused",
+         ]);
+         const built = await run(pkg);
+         const entries = Object.values(built.manifest?.entries ?? {});
+         expect([pkg, entries.some((e) => e.extract)]).toEqual([pkg, false]);
+         const answer = await query(pkg, `run: e_${pkg} -> { aggregate: n }`);
+         expect([pkg, answer.status]).toEqual([pkg, 409]);
+      }
+   });
+
+   it("leaves alone a call of a same-named view another base declares", async () => {
+      const p = await plan("u_inherits");
+      expect(
+         Object.values(p.refusedSources ?? {}).filter((r) => r.extractFinding),
+      ).toEqual([]);
+      const built = await run("u_inherits");
+      expect(
+         Object.values(built.manifest?.entries ?? {}).some((e) => e.extract),
+      ).toBe(true);
    });
 
    it("fails the build of an extract no stored table answers, never reading the origin", async () => {

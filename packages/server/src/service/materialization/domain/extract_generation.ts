@@ -110,6 +110,21 @@ export interface PlannedExtract {
     */
    queryExpression?: string;
    /**
+    * The views its compiled query reaches, each by its declaring source and
+    * file, and whether as a call at its head or any other way
+    * (extract_view_reads.ts): what decides whether a stored view's table can
+    * answer it. Absent when its model could not be read. Never on the wire.
+    */
+   viewReads?: {
+      modelPath: string;
+      source: string;
+      view: string;
+      head: boolean;
+      other: boolean;
+      /** The compiled query cannot locate it: decided from the text instead. */
+      unlocated?: boolean;
+   }[];
+   /**
     * The package's stored tables its query reads (a `#(materialize)` or
     * `#@ persist` source, a `#(rollup)` rollup's base, a `#@ persist` view it
     * calls or query it reads): its build reads their tables, never its
