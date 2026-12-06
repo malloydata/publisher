@@ -13213,9 +13213,12 @@ components:
             `#@ preaggregate`) that builds on, derives from or joins a definition
             reading an extract's target, whose table an extract's refresh would
             not rebuild. Only that source is refused, never the package's load;
-            the package also gets a `warn` load warning
-            `[extract-reader-stored]` with the same message, and a query on the
-            source runs over the extract's copy, never the origin.
+            the package also gets a `warn` load warning with the same message,
+            under the stored source's own mechanism's code
+            (`materialize-not-built`, `rollup-not-built`,
+            `persist-view-not-built`, `persist-query-not-built` or
+            `persist-not-built`), and a query on the source runs over the
+            extract's copy, never the origin.
 
 
             On every mechanism: `free_parameter` (the source declares a

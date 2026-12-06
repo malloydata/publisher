@@ -3317,7 +3317,7 @@ export class ExtractBinder {
    }
 
    /**
-    * The stored sources over extract readers (`extract-reader-stored`) the
+    * The stored sources over extract readers (`extract_reader_stored`) the
     * scan a plan on this thread compiles under found: a what-if's own when
     * one is running, else the current one. Throws when the package's
     * declarations cannot be read, so no plan builds a reader's table.

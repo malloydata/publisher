@@ -2299,7 +2299,7 @@ export function projectRefusals(
          code: finding.code,
          ...(finding.subject !== undefined ? { subject: finding.subject } : {}),
          // Its warning line names where, as an extract finding's does.
-         ...(finding.code === EXTRACT_READER_STORED_CODE && finding.at
+         ...(key.reason === "extract_reader_stored" && finding.at
             ? { line: finding.at.range.start.line + 1 }
             : {}),
          ...(key.origin ? { origin: key.origin } : {}),
@@ -3073,11 +3073,12 @@ function refuseIncrementalUnbuildable<
 
 /**
  * The compiled plan less every stored source the package's extract scan
- * found over an extract's reader (`extract-reader-stored`): an extract's
- * refresh would not rebuild its table, so it is refused alone, under reason
- * `extract_reader_stored`, with a load warning line `<file>:<line>:
- * [extract-reader-stored] <message>`. It is not stored: a query on it runs
- * over the extract's copy, never the origin. The package keeps loading.
+ * found over an extract's reader: an extract's refresh would not rebuild its
+ * table, so it is refused alone, under reason `extract_reader_stored`, with
+ * its own mechanism's `*-not-built` warning and route
+ * ({@link notBuiltOfMechanism}) on a load warning line `<file>:<line>:
+ * [<code>] <message>`. It is not stored: a query on it runs over the
+ * extract's copy, never the origin. The package keeps loading.
  */
 function refuseExtractReaderStored<
    T extends Omit<FinishedBuildPlan, "connections">,
@@ -3112,9 +3113,8 @@ function refuseExtractReaderStored<
       if (!entry) continue;
       dropped.add(sourceID);
       findings.push({
-         route: "@",
+         ...notBuiltOfMechanism(table, query !== undefined),
          outcome: "unservable",
-         code: EXTRACT_READER_STORED_CODE,
          reason: "extract_reader_stored",
          message: entry.message,
          subject: entry.sourceName,
@@ -3141,8 +3141,28 @@ function refuseExtractReaderStored<
    return withoutSources(compiled, findings, dropped);
 }
 
-/** The code of a stored source refused over an extract's reader. */
-export const EXTRACT_READER_STORED_CODE = "extract-reader-stored";
+/**
+ * A stored table's own refusal warning code and the route it was declared
+ * on: `materialize-not-built` on `materialize`, `rollup-not-built` on
+ * `rollup`, `persist-view-not-built` or `persist-query-not-built` on `@` for
+ * a persisted view or query, else `persist-not-built` on `@`.
+ */
+export function notBuiltOfMechanism(
+   table: Pick<TablePlan, "kind" | "materialize" | "source">,
+   persistedQuery: boolean,
+): { route: string; code: string } {
+   if (table.materialize) {
+      return { route: "materialize", code: MATERIALIZE_NOT_BUILT_CODE };
+   }
+   if (table.kind === "rollup") {
+      return { route: "rollup", code: ROLLUP_NOT_BUILT_CODE };
+   }
+   if (persistedQuery) return { route: "@", code: PERSIST_QUERY_NOT_BUILT };
+   if (persistedViewOf(table.source)) {
+      return { route: "@", code: PERSIST_VIEW_NOT_BUILT };
+   }
+   return { route: "@", code: PERSIST_NOT_BUILT_CODE };
+}
 
 /**
  * An extract's address (`<target>__x<16 hex>`, or `<target>__xrefused` for

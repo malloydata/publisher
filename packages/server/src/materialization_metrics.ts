@@ -97,8 +97,6 @@ export const ANNOTATION_FINDING_CODES = [
    "materialize-not-built",
    "rollup-not-built",
    "materialization-table-collision",
-   // A stored source over an extract's reader, refused alone.
-   "extract-reader-stored",
    // Advisories, which build.
    "materialize-pair-full-refresh",
    "materialize-inline-column-live",

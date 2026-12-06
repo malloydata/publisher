@@ -279,7 +279,7 @@ export interface ExtractFinding {
 }
 
 /**
- * A stored source over an extract's reader (`extract-reader-stored`): refused
+ * A stored source over an extract's reader (`extract_reader_stored`): refused
  * alone in the build plan, with a load warning; never a load failure.
  */
 export interface ExtractReaderStored {
@@ -2950,7 +2950,7 @@ function declarationsOf(
    // A stored table over an extract's reader (a #(materialize), a rollup, a
    // #@ persist or #@ preaggregate source that builds on, derives from or
    // joins a definition reading an extract's target): an extract's refresh
-   // would not rebuild it, so it fails the load (extract-reader-stored),
+   // would not rebuild it, so it is refused alone (extract_reader_stored),
    // decided from the text, before anything reads a catalog.
    const readerStored: ExtractReaderStored[] = [];
    const targetOfDef = new Map<string, ExtractDeclaration>();

@@ -4,7 +4,8 @@
 /**
  * Stored sources chained over an extract's reader, on a real server: a
  * `#@ persist` base over the reader and an extension that persists by its
- * own `persist` are refused as `extract-reader-stored`; an extension that
+ * own `persist` are refused as `persist-not-built` (reason
+ * `extract_reader_stored`); an extension that
  * writes only `#@ name=` over that base is refused as `upstream_unread`,
  * since its build would read the base's generation-less extract address,
  * which no build writes. None is ever built, a reload plans none of them,
@@ -264,8 +265,8 @@ describe.skipIf(!url)("stored sources chained over an extract's reader", () => {
    it("refuses each stored source alone, builds only the extract, and answers every source from its current generation", async () => {
       const expected = {
          warnings: [
-            ["pbase", "extract-reader-stored", "extract_reader_stored"],
-            ["pctl", "extract-reader-stored", "extract_reader_stored"],
+            ["pbase", "persist-not-built", "extract_reader_stored"],
+            ["pctl", "persist-not-built", "extract_reader_stored"],
             ["pext", "persist-not-built", "upstream_unread"],
          ],
          planned: ["st_q@m.malloy"],
