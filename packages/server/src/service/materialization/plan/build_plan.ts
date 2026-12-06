@@ -96,6 +96,7 @@ import {
 } from "../text/generated_files";
 import type { RollupPlan } from "../domain/rollup_measures";
 import {
+   isPersistedQuerySourceID,
    isPersistedResultSourceID,
    materializeKindOf,
    isRollupOrigin,
@@ -3035,7 +3036,7 @@ function refuseIncrementalUnbuildable<
    for (const [sourceID, declaration] of Object.entries(declarations)) {
       const source = compiled.tables[sourceID]?.source;
       if (!source || shared.has(sourceID)) continue;
-      const view = persistedViewOf(source);
+      const view = persistedViewOf(compiled, source);
       const reason = incrementalUnbuildableReason({
          sourceName: view?.sourceName ?? source.name,
          ...(view ? { viewName: view.viewName } : {}),
@@ -3102,7 +3103,7 @@ function refuseExtractReaderStored<
    const dropped = new Set<string>();
    for (const [sourceID, table] of Object.entries(compiled.tables)) {
       const { source, modelPath } = table;
-      const view = persistedViewOf(source);
+      const view = persistedViewOf(compiled, source);
       // The stored source's declared name: its own, its #(materialize)'s,
       // its rollup's base's, its persisted view's source's, or its
       // persisted query's.
@@ -3110,16 +3111,27 @@ function refuseExtractReaderStored<
       const query = isPersistedResultSourceID(source.sourceID)
          ? /^(.+)__query$/.exec(source.name)?.[1]
          : undefined;
-      const entry = [
-         source.name,
-         table.materialize?.sourceName,
-         table.rollup?.baseSourceName,
-         view?.sourceName,
-         query,
-      ]
-         .filter((n): n is string => n !== undefined)
-         .map((n) => byDeclaration.get(`${modelPath}\u0000${n}`))
-         .find((f) => f !== undefined);
+      const entry =
+         [
+            source.name,
+            table.materialize?.sourceName,
+            table.rollup?.baseSourceName,
+            view?.sourceName,
+            query,
+         ]
+            .filter((n): n is string => n !== undefined)
+            .map((n) => byDeclaration.get(`${modelPath}\u0000${n}`))
+            .find((f) => f !== undefined) ??
+         // A persisted view the plan holds no names for may be one over a
+         // reader: refused when its build source starts with that reader's
+         // name, never left to build.
+         (isPersistedViewSource(source) && !view
+            ? found.find(
+                 (f) =>
+                    f.modelPath === modelPath &&
+                    source.name.startsWith(`${f.sourceName}__`),
+              )
+            : undefined);
       if (!entry) continue;
       dropped.add(sourceID);
       findings.push({
@@ -3168,7 +3180,7 @@ export function notBuiltOfMechanism(
       return { route: "rollup", code: ROLLUP_NOT_BUILT_CODE };
    }
    if (persistedQuery) return { route: "@", code: PERSIST_QUERY_NOT_BUILT };
-   if (persistedViewOf(table.source)) {
+   if (isPersistedViewSource(table.source)) {
       return { route: "@", code: PERSIST_VIEW_NOT_BUILT };
    }
    return { route: "@", code: PERSIST_NOT_BUILT_CODE };
@@ -3324,7 +3336,20 @@ function notBuiltFinding(
          model,
       );
    }
-   const view = persistedViewOf(source);
+   const view = persistedViewOf(compiled, source);
+   if (!view && isPersistedViewSource(source)) {
+      // A persisted view the plan holds no names for: its own code, named
+      // by its build source.
+      return {
+         route: "@",
+         outcome: "unservable",
+         code: PERSIST_VIEW_NOT_BUILT,
+         message: `The persisted view built as "${source.name}" is not built, so it is served live: ${why}.`,
+         subject: source.name,
+         model,
+         refused,
+      };
+   }
    if (view) {
       return {
          ...persistedViewRefusalFinding(
@@ -3353,13 +3378,29 @@ function notBuiltFinding(
    };
 }
 
-/** A persisted view's generated build source, read back to the author's names. */
+/**
+ * Whether `source` is a persisted view's generated build source: a persisted
+ * result's that is not a named query's (`<query>__query`).
+ */
+function isPersistedViewSource(source: PersistSource): boolean {
+   return (
+      isPersistedResultSourceID(source.sourceID) &&
+      !isPersistedQuerySourceID(source.sourceID)
+   );
+}
+
+/**
+ * A persisted view's author names, as the plan recorded them for its
+ * generated build source ({@link CompiledBuildPlan.persistedViews}), never
+ * split back out of that source's name: undefined for a source that is not
+ * a persisted view's, or a view the plan holds no record of.
+ */
 function persistedViewOf(
+   compiled: Pick<CompiledBuildPlan, "persistedViews">,
    source: PersistSource,
 ): { sourceName: string; viewName: string } | undefined {
-   if (!isPersistedResultSourceID(source.sourceID)) return undefined;
-   const match = /^(.+)__(.+)__view$/.exec(source.name);
-   return match ? { sourceName: match[1], viewName: match[2] } : undefined;
+   if (!isPersistedViewSource(source)) return undefined;
+   return compiled.persistedViews?.[source.sourceID];
 }
 
 /** The mechanism a refusal's `*-not-built` warning code names. */
