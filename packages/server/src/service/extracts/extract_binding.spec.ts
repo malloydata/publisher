@@ -3064,6 +3064,58 @@ query: pool_${n} is pg.table('main.src_orders') -> { select: id }
       for (const t of waited) expect(t).toBeGreaterThan(29_000);
    });
 
+   it("describes a compile check's new extracts at most four at once", async () => {
+      const names = ["a", "b", "c", "d", "e", "f"];
+      const file = (
+         n: string,
+         select: string,
+      ) => `#(extract) into="credible.cpool_${n}"
+query: cpool_${n} is pg.table('main.src_orders') -> { select: ${select} }
+`;
+      const dir = writePackage(
+         "whatif_pool",
+         Object.fromEntries(names.map((n) => [`${n}.malloy`, file(n, "id")])),
+      );
+      let running = 0;
+      let most = 0;
+      let counting = false;
+      const binder = new ExtractBinder(
+         { packageName: "whatif_pool", packagePath: dir },
+         {
+            ...env,
+            describe: async (connection, query, options) => {
+               if (counting) {
+                  running++;
+                  most = Math.max(most, running);
+                  await new Promise((r) => setTimeout(r, 30));
+               }
+               try {
+                  return await describeExtractColumns(
+                     connection,
+                     query,
+                     options,
+                  );
+               } finally {
+                  if (counting) running--;
+               }
+            },
+         },
+         async (n) => {
+            if (n === "credible") return managed;
+            if (n === "pg") return origin;
+            throw new UnconfiguredConnectionError(n ?? "");
+         },
+      );
+      await binder.adopt(await binder.scan());
+      counting = true;
+      // Every file's query changed: each extract is described again.
+      await binder.scan(
+         new Map(names.map((n) => [`${n}.malloy`, file(n, "id, name")])),
+         true,
+      );
+      expect(most).toBe(LOAD_DESCRIBE_CONCURRENCY);
+   });
+
    it("reuses the load's describe for an extract its text leaves unchanged, and describes one it changes, with the short timeout", async () => {
       const text = (select: string) => `#(extract) into="credible.w_ok"
 query: w_ok is pg.table('main.src_orders') -> { select: ${select} }

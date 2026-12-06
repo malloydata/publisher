@@ -3430,15 +3430,11 @@ export class ExtractBinder {
          memo: new Map(),
          opened: new Map(),
       };
-      // A compile check describes every extract it must at once, so the
-      // ones its text adds or changes wait on their origins together.
+      // A compile check describes the extracts its text adds or changes
+      // before deriving, as many at once as a load does.
       if (whatIf) {
          const into = new Set(scan.declarations.map((d) => d.connection));
-         await Promise.all(
-            scan.declarations.map((d) =>
-               this.describeAtOrigin(d, scan, into, describes),
-            ),
-         );
+         await this.describeEach(scan.declarations, scan, into, describes);
       }
       const derived = await this.describeHandWritten(
          await this.deriveGenerated(scan, describes),
@@ -3755,26 +3751,11 @@ export class ExtractBinder {
       const handWritten = scan.declarations.filter(
          (d) => !d.generatedFrom && !d.shapeUndecided,
       );
-      // At most LOAD_DESCRIBE_CONCURRENCY at once, each timed from when it
-      // starts, so one waiting its turn is never timed out by the wait.
-      const results: (GeneratedDescription | undefined)[] = [];
-      let next = 0;
-      const worker = async () => {
-         while (next < handWritten.length) {
-            const i = next++;
-            results[i] = await this.describeAtOrigin(
-               handWritten[i],
-               scan,
-               into,
-               describes,
-            );
-         }
-      };
-      await Promise.all(
-         Array.from(
-            { length: Math.min(LOAD_DESCRIBE_CONCURRENCY, handWritten.length) },
-            worker,
-         ),
+      const results = await this.describeEach(
+         handWritten,
+         scan,
+         into,
+         describes,
       );
       for (const [i, d] of handWritten.entries()) {
          const found = results[i]?.findings;
@@ -4001,6 +3982,41 @@ export class ExtractBinder {
       } catch {
          return undefined;
       }
+   }
+
+   /**
+    * Each of `declarations` described at its origin, at most
+    * LOAD_DESCRIBE_CONCURRENCY at once, each timed from when it starts, so
+    * one waiting its turn is never timed out by the wait.
+    */
+   private async describeEach(
+      declarations: readonly ExtractDeclaration[],
+      scan: ExtractScan,
+      into: ReadonlySet<string>,
+      describes: Describes,
+   ): Promise<(GeneratedDescription | undefined)[]> {
+      const results: (GeneratedDescription | undefined)[] = [];
+      let next = 0;
+      const worker = async () => {
+         while (next < declarations.length) {
+            const i = next++;
+            results[i] = await this.describeAtOrigin(
+               declarations[i],
+               scan,
+               into,
+               describes,
+            );
+         }
+      };
+      await Promise.all(
+         Array.from(
+            {
+               length: Math.min(LOAD_DESCRIBE_CONCURRENCY, declarations.length),
+            },
+            worker,
+         ),
+      );
+      return results;
    }
 
    /**
