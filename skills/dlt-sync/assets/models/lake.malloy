@@ -1,0 +1,4 @@
+// A source over a table dlt-sync loaded, once its first run has created the table. Replace
+// <sync> and <stream> with the dlt source's name and a resource's name, then reload the package.
+//
+//   source: orders is lake.table('<sync>.<stream>')
