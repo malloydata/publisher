@@ -26,7 +26,6 @@
  */
 
 import { tableNamesMeet } from "./table_name";
-import { entryDestination } from "./types";
 
 /** Where a physical table lives: on a connection, or in a destination. */
 interface TablePlace {
@@ -144,4 +143,18 @@ export function mayBeSameTable(a: string, b: string): boolean {
  */
 function foldedSegments(name: string): string[] {
    return name.split(".").map((s) => s.replace(/["`[\]]/g, "").toLowerCase());
+}
+
+/**
+ * The storage destination an entry's table lives in: an extract's
+ * `destination`, or the place an earlier release's storage build recorded
+ * (`storageDestinationName`, retained; this release also accepts it on an
+ * extract's entry, as an input alias for `destination`). Absent on a database
+ * entry, whose table lives in its `connectionName`.
+ */
+export function entryDestination(entry: {
+   destination?: string | null;
+   storageDestinationName?: string | null;
+}): string | undefined {
+   return entry.destination ?? entry.storageDestinationName ?? undefined;
 }

@@ -24,18 +24,7 @@ export type BuildPlan = components["schemas"]["BuildPlan"];
 export type BuildManifestResult = components["schemas"]["BuildManifest"];
 export type ManifestEntry = components["schemas"]["ManifestEntry"];
 
-/**
- * The storage destination an entry's table lives in: an extract's
- * `destination`, or the place an earlier release's storage build recorded
- * (`storageDestinationName`, retained, never bound). Absent on a database
- * entry, whose table lives in its `connectionName`.
- */
-export function entryDestination(entry: {
-   destination?: string | null;
-   storageDestinationName?: string | null;
-}): string | undefined {
-   return entry.destination ?? entry.storageDestinationName ?? undefined;
-}
+export { entryDestination } from "./physical_table";
 
 /**
  * What an incremental refresh's late-row check found below one delta's lower
