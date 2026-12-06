@@ -91,6 +91,7 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "./test_helpers/metrics_harness";
+import { parseCodes, placementCodes } from "./service/annotation_placement";
 import { withoutMetrics } from "./telemetry";
 
 describe("materialization_metrics", () => {
@@ -1028,9 +1029,13 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
 const TEMPLATED: Readonly<Record<string, readonly string[]>> = {
    'service/annotation_reader.ts: `${route === "@" ? "persist" : route}-retired-key`':
       ["persist-retired-key"],
-   "service/annotation_reader.ts: `${codeRouteOf(route)}-unknown-key`": [
+   "service/annotation_reader.ts: `${routeCodeWord(route)}-unknown-key`": [
       "persist-unknown-key",
    ],
+   "service/annotation_placement.ts: `${routeCodeWord(route)}-invalid`":
+      placementCodes(),
+   "service/annotation_placement.ts: `${routeCodeWord(route)}-unparseable`":
+      parseCodes(),
 };
 
 /** The words after a listed code's family, for a template outside the producers. */

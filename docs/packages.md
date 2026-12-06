@@ -358,6 +358,12 @@ save. A capitalized directive (`#@ Persist`, `# Persist`) is a materialization
 near miss too: Malloy reads only the lower-case `persist`. They are
 counted in `publisher_annotation_findings_total` with the other annotation findings.
 
+A note on a route Publisher reads also fails the load when it sits where its route does not
+attach (`#(secure)` on a source, `#(materialize)` on a view, `#(index)` on a given), with the
+route's `-invalid` code, and when a tag route's payload does not parse (`#(dbmeta)`,
+`#(index)`), with its `-unparseable` code. [annotation-reference.md](annotation-reference.md)
+lists where each route attaches, generated from the route registry.
+
 ## Lifecycle: what is served
 
 When an environment is first created, Publisher publishes each configured package as the version

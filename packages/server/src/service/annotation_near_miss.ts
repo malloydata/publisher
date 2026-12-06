@@ -23,10 +23,19 @@
  *
  * Glued prefixes Publisher reads (`#(carries)["x"]`, `#"Orders`) are on their
  * route, so they are never reported as doing nothing.
+ *
+ * The same scan carries the registry's placement and parse checks
+ * (`annotation_placement.ts`): a note on an owned route where the route does
+ * not attach, or whose tag does not parse, fails the load.
  */
 
-import type { DocumentLocation, ModelDef, StructDef } from "@malloydata/malloy";
-import { isSourceDef } from "@malloydata/malloy";
+import type {
+   DocumentLocation,
+   FieldDef,
+   ModelDef,
+   StructDef,
+} from "@malloydata/malloy";
+import { expressionIsAggregate, isSourceDef } from "@malloydata/malloy";
 import {
    editDistance,
    foldRouteName,
@@ -37,7 +46,13 @@ import {
    publisherRouteOf,
    routeOfNote,
    type AnnotationFinding,
+   type Placement,
 } from "./annotation_reader";
+import {
+   misplacedRouteFindings,
+   unparseableRouteFindings,
+   type PlacedNote,
+} from "./annotation_placement";
 import {
    isReservedRoute,
    notePositionKey,
@@ -59,9 +74,14 @@ export const ANNOTATION_MALFORMED_ROUTE_CODE = "annotation-malformed-route";
  */
 export const ANNOTATION_GATE_NEAR_MISS_CODE = "annotation-gate-near-miss";
 
-/** The bracketed app routes Publisher owns, as `#(name)`, v2's included. */
-const OWNED_ROUTES: readonly string[] = Object.keys(PUBLISHER_ROUTES)
-   .filter((route) => !isReservedRoute(route))
+/**
+ * The bracketed app routes Publisher owns, as `#(name)`, v2's and the
+ * reserved ones included. An alias is never suggested: `#(text)` is read as
+ * itself, and must not be what a near miss of `#(test)` is pointed at.
+ */
+const OWNED_ROUTES: readonly string[] = Object.entries(PUBLISHER_ROUTES)
+   .filter(([route, spec]) => !isReservedRoute(route) && !spec.aliasOf)
+   .map(([route]) => route)
    .sort();
 
 /** Whether Publisher reads `route`. */
@@ -87,7 +107,7 @@ const ONE_EDIT_ROUTES: ReadonlySet<string> = new Set(["extract"]);
 const PERSIST_DIRECTIVES: readonly string[] = ["persist", "preaggregate"];
 
 /** One annotation as the scan reads it. */
-export interface ScannedNote {
+export interface ScannedNote extends PlacedNote {
    text: string;
    at?: DocumentLocation;
    /** The source, or `source.field`, the note is on, when known. */
@@ -227,12 +247,14 @@ function shown(text: string): string {
 }
 
 /**
- * The near-miss and malformed-route findings among `notes`, one per note.
- * The gate spellings the load refuses are skipped: that refusal names them.
+ * The near-miss and malformed-route findings among `notes`, one per note,
+ * then the registry's placement and parse findings. The gate spellings the
+ * load refuses are skipped: that refusal names them.
  */
 export function annotationNearMisses(
-   notes: Iterable<ScannedNote>,
+   scanned: Iterable<ScannedNote>,
 ): AnnotationFinding[] {
+   const notes = [...scanned];
    const findings: AnnotationFinding[] = [];
    for (const note of notes) {
       if (collectAuthorizeNearMissesAllRoutes([note.text]).length > 0) continue;
@@ -277,15 +299,33 @@ export function annotationNearMisses(
          ...where,
       });
    }
-   return findings;
+   return [
+      ...findings,
+      ...misplacedRouteFindings(notes),
+      ...unparseableRouteFindings(notes),
+   ];
+}
+
+/** Where a field of a source sits: a view, a join, a measure or a dimension. */
+function fieldPlacement(field: FieldDef): Placement {
+   if (field.type === "turtle") return "view";
+   // A record or array column is a join in the IR, and a dimension to its author.
+   if ("join" in field && field.type !== "record" && field.type !== "array") {
+      return "join";
+   }
+   return "expressionType" in field &&
+      expressionIsAggregate(field.expressionType)
+      ? "measure"
+      : "dimension";
 }
 
 /**
- * Every annotation a model file wrote itself, once each: its `##` notes, and
- * the notes on each source, field, view, join and named query it declares.
- * A note from an imported file is that file's to report (every `.malloy` file
- * in a package is a model), so it is left out; a notebook's cells compile as
- * `internal://` documents and are kept.
+ * Every annotation a model file wrote itself, once each, with each place it
+ * is found: its `##` notes, and the notes on each source, field, view, join,
+ * named query and given it declares. A note from an imported file is that
+ * file's to report (every `.malloy` file in a package is a model), so it is
+ * left out; a notebook's cells compile as `internal://` documents and are
+ * kept.
  */
 export function authoredNotes(modelDef: ModelDef): ScannedNote[] {
    const own = (note: AnnotationNote): boolean => {
@@ -296,30 +336,45 @@ export function authoredNotes(modelDef: ModelDef): ScannedNote[] {
          url.startsWith("internal://")
       );
    };
-   const seen = new Set<string>();
+   const seen = new Map<string, ScannedNote & { placements: Placement[] }>();
    const out: ScannedNote[] = [];
-   const add = (notes: readonly AnnotationNote[], subject?: string) => {
+   const add = (
+      notes: readonly AnnotationNote[],
+      placement: Placement,
+      subject?: string,
+   ) => {
       for (const note of notes) {
          if (!own(note)) continue;
          const key = note.at
             ? notePositionKey(note.at)
             : `${subject ?? ""}#${note.text}`;
-         if (seen.has(key)) continue;
-         seen.add(key);
-         out.push({
+         const found = seen.get(key);
+         if (found) {
+            if (!found.placements.includes(placement)) {
+               found.placements.push(placement);
+            }
+            continue;
+         }
+         const scanned = {
             text: note.text,
             ...(note.at ? { at: note.at } : {}),
             ...(subject ? { subject } : {}),
-         });
+            placements: [placement],
+         };
+         seen.set(key, scanned);
+         out.push(scanned);
       }
    };
-   add(ownModelNoteObjects(modelDef));
+   add(ownModelNoteObjects(modelDef), "model");
+   for (const given of Object.values(modelDef.givens ?? {})) {
+      add(ownLevelNotes(given.annotations), "given", given.name);
+   }
    const structs: { name: string; struct: StructDef }[] = [];
    for (const [name, obj] of Object.entries(modelDef.contents)) {
       if (isSourceDef(obj)) {
          structs.push({ name, struct: obj as StructDef });
       } else if (obj.type === "query") {
-         add(ownLevelNotes(obj.annotations), name);
+         add(ownLevelNotes(obj.annotations), "query", name);
       }
    }
    for (const value of Object.values(modelDef.sourceRegistry ?? {})) {
@@ -329,11 +384,16 @@ export function authoredNotes(modelDef: ModelDef): ScannedNote[] {
       const struct = entry as StructDef;
       structs.push({ name: struct.as ?? struct.name, struct });
    }
+   // Every source before any field, so a note a join copies from its source
+   // is reported against the source it was written on.
    for (const { name, struct } of structs) {
-      add(ownLevelNotes(struct.annotations), name);
+      add(ownLevelNotes(struct.annotations), "source", name);
+   }
+   for (const { name, struct } of structs) {
       for (const field of struct.fields) {
          add(
             ownLevelNotes(field.annotations),
+            fieldPlacement(field),
             `${name}.${field.as ?? field.name}`,
          );
       }

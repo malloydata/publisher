@@ -128,6 +128,35 @@ source: daily is raw -> { group_by: category; aggregate: total is amount.sum() }
    );
 
    it(
+      "fails the load on a note where its route does not attach, and on an owned tag that does not parse",
+      async () => {
+         let error: unknown;
+         try {
+            await loadPackage({
+               "model.malloy": `${BASE}
+#(secure)
+source: orders is raw extend {
+  #(dbmeta) description="unclosed
+  dimension: cat is category
+}
+`,
+            });
+         } catch (e) {
+            error = e;
+         }
+         expect(error).toBeInstanceOf(BadRequestError);
+         const message = (error as Error).message;
+         expect(message).toContain(
+            "model.malloy: `#(secure)` on a source is read by nothing",
+         );
+         expect(message).toContain("(line 4)");
+         expect(message).toContain("[secure-invalid]");
+         expect(message).toContain("[dbmeta-unparseable]");
+      },
+      { timeout: 30000 },
+   );
+
+   it(
       "warns on a prefix Malloy cannot route",
       async () => {
          const pkg = await loadPackage({

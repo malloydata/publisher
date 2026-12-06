@@ -312,12 +312,60 @@ export type RoutePayload =
    /** No payload: the route alone says it, `#(secure)`. */
    | "none";
 
+/** Where in a model a note sits: the object it annotates. */
+export type Placement =
+   /** The model file itself, a `##` note. */
+   | "model"
+   | "source"
+   /** A top-level `query:`. */
+   | "query"
+   | "given"
+   | "dimension"
+   | "measure"
+   | "view"
+   | "join";
+
+/** Every field placement. */
+export const FIELD_PLACEMENTS: readonly Placement[] = [
+   "dimension",
+   "measure",
+   "view",
+   "join",
+];
+
+/** Every placement, for a route that may be written anywhere. */
+export const EVERY_PLACEMENT: readonly Placement[] = [
+   "model",
+   "source",
+   "query",
+   "given",
+   ...FIELD_PLACEMENTS,
+];
+
 export interface RouteSpec {
    payload: RoutePayload;
+   /**
+    * Where the route may be written: the placements its reader reads it on.
+    * A note on the route anywhere else does nothing, and fails the load as
+    * `<route>-invalid` (`annotation_placement.ts`).
+    */
+   attachesTo: readonly Placement[];
+   /** What the payload holds, in a sentence: the reference page shows it. */
+   grammar: string;
    /** For a `tag` payload: every top-level key the route accepts. */
    keys?: ReadonlySet<string>;
    /** Keys the route no longer accepts, each with what to write instead. */
    retiredKeys?: Readonly<Record<string, string>>;
+   /**
+    * Owned but not built yet: no reader, so nothing on it is checked. The
+    * name is held so the near-miss scan and ownership work before it is.
+    */
+   reserved?: true;
+   /**
+    * An older spelling of this route, read as it is. The near-miss scan
+    * never suggests an alias, and a note spelled as one is no near miss.
+    */
+   aliasOf?: string;
 }
 
 /**
@@ -450,19 +498,63 @@ export const MATERIALIZE_V2_ROUTES: ReadonlySet<string> = new Set([
    "preaggregate",
 ]);
 
+/** A reserved route: owned, not read yet, so never checked. */
+const RESERVED: RouteSpec = {
+   payload: "tag",
+   attachesTo: [],
+   grammar: "Reserved: nothing reads it yet, so nothing on it is checked.",
+   reserved: true,
+};
+
+/** A gate's payload. */
+const GATE_GRAMMAR =
+   "An unquoted Malloy expression over the source's fields and declared givens (`$NAME`).";
+
+/** A prose route's payload. */
+const PROSE_GRAMMAR = "Free text for a person.";
+
 /**
  * The routes Publisher reads, keyed by route: the bracketed app routes it
- * owns, and the Malloy routes it reads directives from (`@`, `!`, and `""`
- * for MOTLY tags).
+ * owns, the routes it reserves for what is not built yet, and the Malloy
+ * routes it reads directives from (`@`, `!`, and `""` for MOTLY tags).
+ * `docs/annotation-reference.md` is generated from this table
+ * (`bun run generate-annotation-reference`).
  */
 export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
-   authorize: { payload: "expression" },
-   access_filter: { payload: "expression" },
-   classification: { payload: "list" },
-   carries: { payload: "list" },
-   secure: { payload: "none" },
+   // A gate on a query, a field or the model is refused by the gate check
+   // itself (`assertNoMisplacedAuthorizeAnnotations`).
+   authorize: {
+      payload: "expression",
+      attachesTo: ["source"],
+      grammar: GATE_GRAMMAR,
+   },
+   access_filter: {
+      payload: "expression",
+      attachesTo: ["source"],
+      grammar: GATE_GRAMMAR,
+   },
+   classification: {
+      payload: "list",
+      attachesTo: FIELD_PLACEMENTS,
+      grammar:
+         'A quoted class or a quoted, comma-separated list of classes: `"phi.direct_identifier"`, `["phi.direct_identifier", "gdpr.personal"]`.',
+   },
+   carries: {
+      payload: "list",
+      attachesTo: ["source", "join"],
+      grammar:
+         'A quoted, comma-separated list of the classes the source may expose: `["phi.clinical", "none"]`.',
+   },
+   secure: {
+      payload: "none",
+      attachesTo: ["given"],
+      grammar: "None: the route alone marks the given secure.",
+   },
    index: {
       payload: "tag",
+      attachesTo: ["dimension"],
+      grammar:
+         "MOTLY tag properties. The keys are open, but for the retired ones below.",
       // Package-level knobs a dimension may not set: refused at load
       // (`findForbiddenIndexPolicyKeys`). The route's other keys are open.
       retiredKeys: {
@@ -470,11 +562,37 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          schedule: "set materialization.schedule in publisher.json",
       },
    },
-   dbmeta: { payload: "tag" },
-   doc: { payload: "prose" },
-   markdown: { payload: "prose" },
+   dbmeta: {
+      payload: "tag",
+      attachesTo: ["source", "query", ...FIELD_PLACEMENTS],
+      grammar:
+         'MOTLY tag properties, open; `description="…"` is the database\'s description of the table or column.',
+   },
+   doc: {
+      payload: "prose",
+      attachesTo: EVERY_PLACEMENT,
+      grammar: PROSE_GRAMMAR,
+   },
+   markdown: {
+      payload: "prose",
+      attachesTo: ["model", "source", "query", "given"],
+      grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose.`,
+   },
+   // The report prose spelling `(markdown)` replaced, read only as a
+   // floating `##(text)` note.
+   text: {
+      payload: "prose",
+      attachesTo: ["model"],
+      grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose.`,
+      aliasOf: "markdown",
+   },
    "@": {
       payload: "tag",
+      // `#@ persist` on a source, a view or a named query; `#@ preaggregate`
+      // on a measure.
+      attachesTo: ["source", "query", "view", "measure"],
+      grammar:
+         "MOTLY tag properties: the `persist` or `preaggregate` directive and its keys. Values as on `#(materialize)` and `#(rollup)`.",
       keys: new Set([...PERSIST_KEYS, ...PREAGGREGATE_KEYS]),
       retiredKeys: {
          sharing: SHARING_RETIRED,
@@ -486,6 +604,9 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    },
    materialize: {
       payload: "tag",
+      attachesTo: ["source"],
+      grammar:
+         'MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2 days"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.fallback` `live`, `stale_ok` or `fail`; `inline` a list of the source\'s joins; `storage` a destination name, rewritten to an extract.',
       keys: MATERIALIZE_KEYS,
       retiredKeys: {
          sharing: SHARING_RETIRED,
@@ -493,13 +614,66 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          partition: PARTITION_RETIRED,
       },
    },
-   rollup: { payload: "tag", keys: ROLLUP_ROUTE_KEYS },
+   // A rollup on the source or on a field that is not a measure is refused
+   // by the rollup planner itself (`rollup-not-a-measure`).
+   rollup: {
+      payload: "tag",
+      attachesTo: ["measure"],
+      grammar:
+         "MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`.",
+      keys: ROLLUP_ROUTE_KEYS,
+   },
    // `#(rollup)`'s deprecated spelling, read the same for one release.
-   preaggregate: { payload: "tag", keys: ROLLUP_ROUTE_KEYS },
-   extract: { payload: "tag", keys: EXTRACT_KEYS },
-   "!": { payload: "tag" },
-   "": { payload: "tag" },
+   preaggregate: {
+      payload: "tag",
+      attachesTo: ["measure"],
+      grammar: "As `#(rollup)`, whose deprecated spelling it is.",
+      keys: ROLLUP_ROUTE_KEYS,
+   },
+   // An extract anywhere else is refused by the extract scan itself
+   // (`extract-invalid`).
+   extract: {
+      payload: "tag",
+      attachesTo: ["source", "query", "view"],
+      grammar:
+         "MOTLY tag properties. `into` the quoted target table; `freshness.window` and `freshness.max` durations; `refresh`, `watermark`, `merge_key` and `lookback` as on `#(materialize)`.",
+      keys: EXTRACT_KEYS,
+   },
+   test: RESERVED,
+   dbt: RESERVED,
+   ingest: RESERVED,
+   contract: RESERVED,
+   "!": {
+      payload: "tag",
+      attachesTo: EVERY_PLACEMENT,
+      grammar: "Malloy's compiler flags, MOTLY tag properties.",
+   },
+   "": {
+      payload: "tag",
+      attachesTo: EVERY_PLACEMENT,
+      grammar: "Malloy's MOTLY tags, read by the renderer and by Publisher.",
+   },
 };
+
+/**
+ * The word a route's codes are spelled with: `persist` for `#@`, the route
+ * an alias spells for an alias, `rollup` for `#(rollup)`'s deprecated
+ * spelling `#(preaggregate)`, and the route's own name otherwise, its `_`
+ * written `-`.
+ */
+export function routeCodeWord(route: string): string {
+   if (route === "@") return "persist";
+   if (route === "preaggregate") return "rollup";
+   // A code is kebab-case: `access-filter-invalid`.
+   return (PUBLISHER_ROUTES[route]?.aliasOf ?? route).replaceAll("_", "-");
+}
+
+/** How a route is written: `#@` for a sigil route, `#(name)` for an app route. */
+export function routeSpelling(route: string): string {
+   return route === "@" || route === "!" || route === ""
+      ? `#${route}`
+      : `#(${route})`;
+}
 
 /**
  * Every key a `#@ persist` line may carry, retired ones included so they get
@@ -514,16 +688,6 @@ export const RECOGNIZED_PERSIST_KEYS: ReadonlySet<string> = new Set([
    ...PERSIST_KEYS,
    ...Object.keys(PUBLISHER_ROUTES["@"]?.retiredKeys ?? {}),
 ]);
-
-/**
- * The word a route's codes are spelled with: `persist` for `#@`, `rollup`
- * for `#(rollup)` and its deprecated spelling `#(preaggregate)`, and the
- * route's own name otherwise.
- */
-function codeRouteOf(route: string): string {
-   if (route === "@") return "persist";
-   return route === "preaggregate" ? "rollup" : route;
-}
 
 /**
  * The materialization warning-code taxonomy. The suffix tells the outcome:
@@ -634,11 +798,7 @@ export function readRouteTag(
    const spec = PUBLISHER_ROUTES[route];
    const accepted = keys ?? spec?.keys;
    const findings: AnnotationFinding[] = [];
-   // `#@`, `#!` and `#` are sigil routes; an app route is written `#(name)`.
-   const spelled =
-      route === "@" || route === "!" || route === ""
-         ? `#${route}`
-         : `#(${route})`;
+   const spelled = routeSpelling(route);
    if (accepted) {
       for (const [key] of tag.entries()) {
          const retired = retiredRewrite(spec, key);
@@ -658,7 +818,7 @@ export function readRouteTag(
                // Every materialization route's key set is closed: a typo
                // (`nmae=`) would otherwise build under a defaulted name.
                outcome: "malformed",
-               code: `${codeRouteOf(route)}-unknown-key`,
+               code: `${routeCodeWord(route)}-unknown-key`,
                message: `\`${key}=\` is not a key \`${spelled}\` reads, so it does nothing${near ? ` (did you mean \`${near}=\`?)` : ""}`,
             });
          }
@@ -726,7 +886,7 @@ export function readRouteTag(
             findings.push({
                route,
                outcome: "malformed",
-               code: `${codeRouteOf(route)}-unknown-key`,
+               code: `${routeCodeWord(route)}-unknown-key`,
                message: `\`freshness.${key}=\` is not a key \`${spelled}\` reads, so it does nothing${near ? ` (did you mean \`freshness.${near}=\`?)` : ""}`,
                nested: true,
             });

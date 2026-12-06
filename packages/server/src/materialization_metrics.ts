@@ -90,6 +90,18 @@ export const ANNOTATION_FINDING_CODES = [
    "rollup-not-mergeable",
    "rollup-not-a-measure",
    "materialization-near-miss",
+   // A note on an owned route where it does not attach, or that does not
+   // parse (annotation_placement.ts).
+   "access-filter-invalid",
+   "authorize-invalid",
+   "carries-invalid",
+   "classification-invalid",
+   "dbmeta-invalid",
+   "dbmeta-unparseable",
+   "index-invalid",
+   "index-unparseable",
+   "markdown-invalid",
+   "secure-invalid",
    // A valid annotation not built here.
    "persist-not-built",
    "persist-view-not-built",
