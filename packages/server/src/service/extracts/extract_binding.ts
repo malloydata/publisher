@@ -3489,14 +3489,13 @@ export class ExtractBinder {
                            reads,
                         );
                      } catch (error) {
-                        // A connection that cannot be opened for a network
-                        // failure is unreachable; one refused for its
-                        // credentials or configuration is not.
+                        // A connection that cannot be opened now (its lookup
+                        // failing, a DuckDB attach failing) is an outage,
+                        // whatever its error says: unreachable.
                         if (!isUnknownConnection(error)) {
-                           (unreachableError(error)
-                              ? reads.unreachable
-                              : reads.incompatible
-                           ).push(`${name}: ${firstLineOf(error)}`);
+                           reads.unreachable.push(
+                              `${name}: ${firstLineOf(error)}`,
+                           );
                         }
                         throw error;
                      }
@@ -3992,6 +3991,29 @@ export class ExtractBinder {
       if (!this.env.describe || d.readsConnections.some((c) => into.has(c))) {
          return undefined;
       }
+      // A connection that cannot be opened now (its lookup failing, a DuckDB
+      // attach failing) is an outage: unreachable, whatever its error says.
+      for (const c of d.readsConnections) {
+         const opened = await this.base(c).then(
+            () => undefined,
+            (error: unknown) => error,
+         );
+         if (opened !== undefined && !isUnknownConnection(opened)) {
+            return {
+               columns: [],
+               notices: [],
+               findings: [
+                  {
+                     code: "extract-origin-unreachable",
+                     message: `${c} could not describe ${d.queryName}: ${firstLineOf(opened) || String(opened)}`,
+                     why: "an extract's types and collations are read from its origin; it never falls back to Malloy's own types",
+                     location: {},
+                     fix: [],
+                  },
+               ],
+            };
+         }
+      }
       const describe = this.env.describe;
       try {
          const query = await this.compileGenerated(d, scan);
@@ -4047,6 +4069,32 @@ export class ExtractBinder {
       }
    }
 
+   /**
+    * Connection `name`'s configuration, as its dataset identity is read
+    * from: the environment's own configuration of it, never the connection
+    * opened, so an origin that is down keeps its identity. A connection the
+    * environment does not list (the package's sandbox) is looked up for the
+    * configuration it records; when that lookup fails for anything but an
+    * unknown name, the configuration is unknown (`outage`), and its identity
+    * is an unrecorded connection's, which is the sandbox's either way.
+    */
+   private async connectionConfig(
+      name: string,
+   ): Promise<{ config?: ApiConnection; outage?: string } | { unknown: true }> {
+      const configured = this.env.connections?.().find((c) => c.name === name);
+      if (configured) return { config: configured };
+      try {
+         return {
+            config: connectionConfigOf(await this.base(name)) as
+               | ApiConnection
+               | undefined,
+         };
+      } catch (error) {
+         if (isUnknownConnection(error)) return { unknown: true };
+         return { outage: firstLineOf(error) || String(error) };
+      }
+   }
+
    /** Each BigQuery table `d` reads that names no project, and the connection's own project. */
    private async defaultProjects(
       d: ExtractDeclaration,
@@ -4056,9 +4104,8 @@ export class ExtractBinder {
          if (read.path === undefined || read.path.split(".").length !== 2) {
             continue;
          }
-         const config = connectionConfigOf(
-            await this.base(read.connection).catch(() => undefined),
-         ) as ApiConnection | undefined;
+         const found = await this.connectionConfig(read.connection);
+         const config = "config" in found ? found.config : undefined;
          if (config?.type !== "bigquery") continue;
          const project = bigQueryDataProject(config);
          if (project) {
@@ -4260,35 +4307,28 @@ export class ExtractBinder {
             string,
             { config?: ApiConnection } | undefined
          >();
-         /** A connection whose lookup threw: why, an origin that cannot be reached. */
-         let unreachable: ExtractRefusal | undefined;
-         /** The connections whose lookup threw. */
-         const failed = new Set<string>();
+         /** A connection the environment does not configure: refused alone. */
+         let unconfigured: ExtractRefusal | undefined;
+         /** A connection whose lookup failed (an outage): the origin's state. */
+         let outage: ExtractRefusal | undefined;
          for (const c of d.readsConnections) {
-            configs.set(
-               c,
-               await this.base(c).then(
-                  (conn) => ({
-                     config: connectionConfigOf(conn) as
-                        | ApiConnection
-                        | undefined,
-                  }),
-                  (error: unknown) => {
-                     failed.add(c);
-                     unreachable ??= {
-                        // A generated extract's origin refused for its
-                        // credentials or configuration is not unreachable:
-                        // it fails the load with nothing bound.
-                        code:
-                           d.generatedFrom && !unreachableError(error)
-                              ? "extract-origin-incompatible"
-                              : "extract-origin-unreachable",
-                        message: `${c} could not describe ${d.queryName}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`,
-                     };
-                     return undefined;
-                  },
-               ),
-            );
+            const looked = await this.connectionConfig(c);
+            if ("unknown" in looked) {
+               unconfigured ??= {
+                  code: "extract-origin-unreachable",
+                  message: `${d.queryName} reads ${c}, which is not a connection this environment configures`,
+               };
+               configs.set(c, undefined);
+               continue;
+            }
+            if (looked.outage !== undefined) {
+               outage ??= {
+                  code: "extract-origin-unreachable",
+                  message: `${c} could not describe ${d.queryName}: ${looked.outage}`,
+                  why: "an extract's types and collations are read from its origin; it never falls back to Malloy's own types",
+               };
+            }
+            configs.set(c, { config: looked.config });
          }
          // An origin it cannot read from at all refuses it first, and alone:
          // one code, never an identity's beside it.
@@ -4342,8 +4382,8 @@ export class ExtractBinder {
             // key keeps the extract's table (extract_connection_identity.ts).
             // One that does not resolve, or has none, is never hashed: the
             // address would move when it did.
-            // One whose lookup threw is unreachable: decided below.
-            if (failed.has(c)) continue;
+            // One the environment does not configure is refused below.
+            if (!configs.get(c)) continue;
             const config = configs.get(c);
             const found = config
                ? connectionIdentityOf(c, config.config)
@@ -4412,22 +4452,26 @@ export class ExtractBinder {
                }
             }
          }
-         // A connection that cannot be looked up leaves its dataset identity
-         // unknown, so no address can be computed: refused alone, whatever
-         // is bound, on a fresh process and a long-lived one alike. An origin
-         // that is looked up but does not answer is decided below, at the
-         // address its text and identities give.
+         // A connection the environment does not configure leaves its dataset
+         // identity unknown, so no address can be computed: refused alone,
+         // whatever is bound. An identity comes from the connection's
+         // configuration, never from opening it, so an origin that is down
+         // (its lookup failing, a DuckDB attach failing) still has its
+         // address, and is decided below by what is bound there.
          // Hashed with each URL in its normalized form: a credential in a
          // URL's userinfo never reaches the address.
          const hashed = withUrlsNormalized(d, urls);
-         if (refusals.length === 0 && unreachable) {
-            refusals.push(unreachable);
+         if (refusals.length === 0 && unconfigured) {
+            refusals.push(unconfigured);
          }
          // An extract's describe at load found something of its origin
          // (its state, or that it cannot be reached), or a hand-written
          // source's shape could not be read: the outcome rule decides it.
          const originFinding =
-            d.rewrite?.originFinding ?? d.originFinding ?? d.shapeUndecided;
+            d.rewrite?.originFinding ??
+            d.originFinding ??
+            d.shapeUndecided ??
+            outage;
          if (refusals.length === 0 && originFinding) {
             const address = extractPhysicalName({
                environmentName: this.env.environmentName,

@@ -112,8 +112,6 @@ function binderFor(
       originDown?: boolean;
       /** The origin connection, in place of the shared one. */
       pg?: Connection;
-      /** What opening the origin connection throws. */
-      originError?: Error;
    } = {},
 ): ExtractBinder {
    const dir = typeof files === "string" ? files : packageDir(files);
@@ -122,7 +120,6 @@ function binderFor(
       env(options.connections, options.describe, options.entriesAtLoad),
       async (n) => {
          if (n === "credible") return managed;
-         if (n === "pg" && options.originError) throw options.originError;
          if (n === "pg" && options.originDown) {
             throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
          }
@@ -132,6 +129,28 @@ function binderFor(
       },
    );
 }
+
+/** An origin that opens, then refuses every read for its login. */
+const refusesLogin = (() => {
+   const refused = () =>
+      Object.assign(new Error('password authentication failed for user "x"'), {
+         code: "28P01",
+      });
+   return {
+      name: "pg",
+      dialectName: "duckdb",
+      getDigest: () => "pg",
+      fetchSchemaForTables: async () => {
+         throw refused();
+      },
+      fetchSchemaForSQLStruct: async () => {
+         throw refused();
+      },
+      runSQL: async () => {
+         throw refused();
+      },
+   } as unknown as Connection;
+})();
 
 const table = (modelPath: string, name: string) =>
    generatedTableName(modelPath, { name });
@@ -773,7 +792,7 @@ source: report is activity extend { }
       );
    });
 
-   it("tells an unreachable origin by the transient verdict, never by a word in a message: a missing table named timeout_events and a refused login fail the load", async () => {
+   it("tells an unreachable origin by the transient verdict, never by a word in a message: a missing table named timeout_events and a login its reads refuse fail the load", async () => {
       expect(
          await loadError(
             binderFor({
@@ -796,10 +815,9 @@ source: report is activity extend { }
 `,
                },
                {
-                  originError: Object.assign(
-                     new Error('password authentication failed for user "x"'),
-                     { code: "28P01" },
-                  ),
+                  // Opened, then refused at its first read: the origin
+                  // answered, so it is not unreachable.
+                  pg: refusesLogin,
                },
             ).scan(),
          ),
@@ -821,7 +839,7 @@ source: report is activity extend { dimension: oops is no_such_field }
       expect(message).toContain("no_such_field");
    });
 
-   it("holds its bound generation on a restart while its origin answers no read, standalone and hosted, and refuses it alone when its connection cannot be looked up", async () => {
+   it("holds its bound generation on a restart while its origin answers no read or cannot be looked up, standalone and hosted", async () => {
       const dir = packageDir({ "m.malloy": ORDERS });
       const healthy = binderFor(dir);
       const address = [
@@ -878,9 +896,11 @@ source: report is activity extend { dimension: oops is no_such_field }
             mode,
             [["extract-origin-unreachable", true]],
          ]);
+         // Its address comes from the connection's configuration, so a
+         // lookup that fails (an outage) leaves it the same address.
          expect([mode, await verdictOf(mode, { originDown: true })]).toEqual([
             mode,
-            [["extract-origin-unreachable", false]],
+            [["extract-origin-unreachable", true]],
          ]);
       }
    });
@@ -1792,8 +1812,16 @@ source: b is q
          "credible",
          scan,
       )) as ExtractBoundConnection;
-      expect((await bound.boundTargets()).map((t) => t.refusal?.code)).toEqual([
-         "extract-origin-unreachable",
-      ]);
+      // Its address is its text's and its connection's configuration, so the
+      // outage is the origin's state: with nothing bound, refused alone.
+      expect(
+         (await bound.loadVerdicts([])).map((v) => [
+            v.finding?.code,
+            v.generationBound,
+         ]),
+      ).toEqual([["extract-origin-unreachable", false]]);
+      expect(
+         (await bound.statuses()).map((st) => [st.state, st.finding?.code]),
+      ).toEqual([["refused", "extract-origin-unreachable"]]);
    });
 });

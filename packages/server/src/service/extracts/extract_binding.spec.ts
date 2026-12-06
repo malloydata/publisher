@@ -1740,7 +1740,7 @@ query: n_extract is gone.table('main.t') -> { select: * }
       );
    });
 
-   it("refuses alone, whatever is bound, an extract whose origin connection can no longer be looked up: its dataset identity, and so its address, is unknown", async () => {
+   it("keeps the address of an extract whose origin connection can no longer be looked up, and holds the generation bound there", async () => {
       let reachable = true;
       const dir = writePackage("flaky", {
          "f.malloy": `#(extract) into="credible.flaky"
@@ -1764,14 +1764,18 @@ query: flaky_extract is pg.table('main.src_orders') -> { select: id }
       reachable = false;
       await binder.adopt(await binder.scan());
       const later = (await binder.lookup("credible")) as ExtractBoundConnection;
-      expect([...later.addresses]).not.toEqual([address]);
-      const error = await failureOf(
-         later.runSQL(
-            `SELECT 1 FROM credible.extracts.${[...later.addresses][0]}`,
-         ),
-      );
-      expect(errorReason(error)).toBe("EXTRACT_REFUSED");
-      expect((error as Error).message).toContain("extract-origin-unreachable");
+      // Its identity is its configuration's, never the connection opened.
+      expect([...later.addresses]).toEqual([address]);
+      const [verdict] = await later.loadVerdicts(manifest);
+      expect([verdict.finding?.code, verdict.generationBound]).toEqual([
+         "extract-origin-unreachable",
+         true,
+      ]);
+      const [status] = await later.statuses();
+      expect([status.state, status.finding?.code]).toEqual([
+         "bound",
+         "extract-origin-unreachable",
+      ]);
    });
 });
 
@@ -2542,16 +2546,24 @@ describe("the extract outcome rule, standalone and hosted alike", () => {
       dir: string,
       entries: ExtractManifestEntry[],
       /**
-       * `lookup`: the connection itself cannot be looked up; `queries`: it
-       * is looked up, and every read of its origin is refused.
+       * `lookup`: the connection itself cannot be looked up (an outage);
+       * `queries`: it is looked up, and every read of its origin is refused;
+       * `unconfigured`: the environment has no connection of that name.
        */
-      originDown: false | "lookup" | "queries" = false,
+      originDown: false | "lookup" | "queries" | "unconfigured" = false,
       /** Described at load, as a server describes it. */
       describing = false,
+      /** The environment's configured connections, when it lists them. */
+      configured?: object[],
+      /** What looking the origin up throws, for `lookup`. */
+      lookupError: Error = new Error("connect ECONNREFUSED 127.0.0.1:5432"),
    ): Promise<string> {
-      const base = describing
-         ? { ...env, describe: describeExtractColumns }
+      const listed = configured
+         ? { ...env, connections: () => configured as never }
          : env;
+      const base = describing
+         ? { ...listed, describe: describeExtractColumns }
+         : listed;
       const binder = new ExtractBinder(
          { packageName: name, packagePath: dir },
          mode === "standalone"
@@ -2559,8 +2571,9 @@ describe("the extract outcome rule, standalone and hosted alike", () => {
             : base,
          async (n) => {
             if (n === "credible") return managed;
-            if (n === "pg" && originDown === "lookup") {
-               throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
+            if (n === "pg" && originDown === "lookup") throw lookupError;
+            if (n === "pg" && originDown === "unconfigured") {
+               throw new UnconfiguredConnectionError("pg");
             }
             if (n === "pg" && originDown === "queries") return refusesReads;
             if (n === "pg") return origin;
@@ -2791,49 +2804,143 @@ query: p_plain is pg.table('main.src_orders') -> { select: id }
       }
    });
 
-   it("holds an unreachable origin's extract on a generation bound at its address on a fresh process, and refuses one whose connection cannot be looked up", async () => {
-      const dir = writePackage("parity_unreachable_bound", {
+   it("computes an extract's address from its connection's configuration: an outage holds what is bound there, a connection the environment lacks is refused alone, and one whose configuration names no dataset fails the load", async () => {
+      const dir = writePackage("parity_outage", {
          "p.malloy": `#(extract) into="credible.p_down"
 query: p_down is pg.table('main.src_orders') -> { select: id }
 `,
       });
+      // A DuckDB origin whose configuration attaches a remote database: its
+      // identity is the attachment's target, read from the configuration.
+      const attaching = [
+         {
+            name: "pg",
+            type: "duckdb",
+            duckdbConnection: {
+               attachedDatabases: [
+                  {
+                     name: "remote",
+                     type: "postgres",
+                     postgresConnection: {
+                        host: "db.internal",
+                        port: 5432,
+                        databaseName: "sales",
+                        userName: "reader",
+                     },
+                  },
+               ],
+            },
+         },
+      ];
+      const healthy = new ExtractBinder(
+         { packageName: "parity_outage", packagePath: dir },
+         { ...env, connections: () => attaching as never },
+         async (n) => {
+            if (n === "credible") return managed;
+            if (n === "pg") return origin;
+            throw new UnconfiguredConnectionError(n ?? "");
+         },
+      );
       const address = [
-         ...(
-            (await mappingBinderFor("parity_unreachable_bound", dir).lookup(
-               "credible",
-            )) as ExtractBoundConnection
-         ).addresses,
+         ...((await healthy.lookup("credible")) as ExtractBoundConnection)
+            .addresses,
       ][0];
       await generation(address, 1, "SELECT 1::BIGINT AS id");
-      const entries = [entryOf("credible.p_down", address, 1)];
-      for (const mode of ["standalone", "hosted"] as const) {
-         // A fresh process: its address is computed from its text and its
-         // connection's identity, with no origin call.
-         expect(
-            await outcome(
-               mode,
-               "parity_unreachable_bound",
-               dir,
-               entries,
-               "queries",
-               true,
-            ),
-         ).toBe(
+      const bound = [entryOf("credible.p_down", address, 1)];
+      const attachFailed = new Error(
+         'IO Error: Unable to connect to Postgres at "host=db.internal port=5432 dbname=sales": connection refused',
+      );
+      const rows: [
+         string,
+         ExtractManifestEntry[],
+         "lookup" | "queries" | "unconfigured",
+         object[],
+         string,
+      ][] = [
+         [
+            "its attach fails at lookup, a generation bound",
+            bound,
+            "lookup",
+            attaching,
             "bound finding extract-origin-unreachable warns extract-origin-unreachable",
-         );
-         // A connection that cannot be looked up gives no dataset identity,
-         // so no address: refused alone, whatever is bound.
-         expect(
-            await outcome(
+         ],
+         [
+            "its attach fails at lookup, nothing bound",
+            [],
+            "lookup",
+            attaching,
+            "refused extract-origin-unreachable",
+         ],
+         [
+            "it answers no read, a generation bound",
+            bound,
+            "queries",
+            attaching,
+            "bound finding extract-origin-unreachable warns extract-origin-unreachable",
+         ],
+         [
+            "the environment has no such connection, an entry at its address",
+            bound,
+            "unconfigured",
+            [],
+            "refused extract-origin-unreachable",
+         ],
+         [
+            "its configuration names no dataset, a generation bound",
+            bound,
+            "queries",
+            [{ name: "pg", type: "postgres", postgresConnection: {} }],
+            "fails_load extract-connection-identity-incomplete",
+         ],
+      ];
+      for (const [row, entries, down, configured, expected] of rows) {
+         for (const mode of ["standalone", "hosted"] as const) {
+            // A fresh process each time: nothing is remembered between loads.
+            expect([
+               row,
                mode,
-               "parity_unreachable_bound",
-               dir,
-               entries,
-               "lookup",
-               true,
-            ),
-         ).toBe("refused extract-origin-unreachable");
+               await outcome(
+                  mode,
+                  "parity_outage",
+                  dir,
+                  entries,
+                  down,
+                  true,
+                  configured,
+                  attachFailed,
+               ),
+            ]).toEqual([row, mode, expected]);
+         }
       }
+      // A running server whose origin goes down keeps the address too.
+      let up = true;
+      const running = new ExtractBinder(
+         { packageName: "parity_outage", packagePath: dir },
+         {
+            ...env,
+            connections: () => attaching as never,
+            describe: describeExtractColumns,
+         },
+         async (n) => {
+            if (n === "credible") return managed;
+            if (n === "pg" && !up) throw attachFailed;
+            if (n === "pg") return origin;
+            throw new UnconfiguredConnectionError(n ?? "");
+         },
+      );
+      running.setManifestEntries(() => bound);
+      await running.adopt(await running.scan());
+      up = false;
+      await running.adopt(await running.scan());
+      const later = (await running.lookup(
+         "credible",
+      )) as ExtractBoundConnection;
+      expect([...later.addresses]).toEqual([address]);
+      const [status] = await later.statuses();
+      expect([status.state, status.finding?.code]).toEqual([
+         "bound",
+         "extract-origin-unreachable",
+      ]);
    });
 });
 

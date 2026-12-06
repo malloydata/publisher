@@ -1002,13 +1002,22 @@ hand-written extract and a generated one alike:
 | `extract-origin-unreachable` | that extract alone is refused: its readers fail `EXTRACT_REFUSED`, and the rest of the package serves | it holds, as above |
 | `extract-upstream-refused` | that extract alone is refused, as above | that extract alone is refused: it reads a stored table the build plan refused, and is never built from the origin's raw rows |
 
-An extract's address is computed from its text and its connections' dataset identities, never
-from an answer of its origin, so an origin that is down still leaves the extract its address: on
-any load, a server's first after a restart included, a generation bound there holds, as above. A
-generated extract's hold also needs its decision digest to match. One limit: when the origin's
-connection cannot be looked up at all, its dataset identity is unknown and no address can be
-computed, so that extract is refused alone (`extract-origin-unreachable`) whatever is bound,
-until the connection resolves again.
+An extract's address is computed from its text and its connections' dataset identities, and a
+connection's dataset identity is read from the environment's configuration of it, never from the
+connection opened or from an answer of its origin. So an origin that is down still leaves the
+extract its address: a lookup of the connection that fails, a DuckDB connection whose `ATTACH` of
+a remote database fails, or an origin that refuses every read. On any load, a server's first
+after a restart included, and on a running server alike, a generation bound there holds, as
+above; with nothing bound, that extract alone is refused and the load succeeds. A generated
+extract's hold also needs its decision digest to match. Two cases give no address:
+
+- a connection the environment's configuration does not have: that extract is refused alone
+  (`extract-origin-unreachable`, 409 `EXTRACT_REFUSED`) whatever is bound, and the load succeeds;
+- a configuration that does not say which dataset it reaches (`extract-connection-identity-incomplete`):
+  an author's or configuration's finding, which fails the load.
+
+The package's sandbox (`duckdb`), which the environment's configuration does not list, has no
+configured dataset either way, so its identity does not depend on opening it.
 
 A compile check (`compile_model`, or a what-if compile of edited text) describes only the extracts
 its text adds or changes, all at once, and waits on each origin at most 5 seconds, past which that
