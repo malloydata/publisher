@@ -2327,7 +2327,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       }
       // Each extract's stored upstreams, from the build plan in force: an
       // extract waits for them, and is refused when the plan refused one.
-      const joined = withStoredUpstreams(planned, buildPlan);
+      const joined = withStoredUpstreams(
+         planned,
+         buildPlan,
+         this.mz.getPlanNames(),
+      );
       this.storedUpstreamsMemo = { planned, buildPlan, joined };
       return joined;
    }

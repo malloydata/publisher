@@ -74,6 +74,7 @@ const FACADE_SURFACE = [
    "getBuildManifestEntries",
    "getBuildPlan",
    "getFreshCompilerManifest",
+   "getPlanNames",
    "hasBoundExtractEntries",
    "hasBoundTableNameManifest",
    "hasUnreadDatabaseTables",

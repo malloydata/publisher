@@ -365,6 +365,19 @@ export function persistedViewRefusalFinding(
    };
 }
 
+/**
+ * The `sourceID` a refused persisted view's record is keyed by: the build
+ * source it would have had (see {@link persistedViewRefusalFinding}).
+ */
+export function persistedViewRefusalSourceID(
+   refusal: Pick<PersistedViewRefusal, "sourceID" | "sourceName" | "viewName">,
+): string {
+   return resultSourceID(
+      persistedViewBuildName(refusal.sourceName, refusal.viewName),
+      splitSourceID(refusal.sourceID)?.url ?? "",
+   );
+}
+
 /** Why a persisted view or query whose result reads a given is not built. */
 export const READS_A_GIVEN =
    "its result reads a given, so it differs per caller and a table holds one caller's result";
@@ -398,6 +411,11 @@ export function persistedQueryReadsGivenRefusal(
    };
 }
 
+/** A persisted result's generated build source's `sourceID`. */
+function resultSourceID(buildSourceName: string, declaringURL: string): string {
+   return `${buildSourceName}@${persistedViewCompanionHref(declaringURL)}`;
+}
+
 /**
  * The refusal record of a persisted view or query: keyed by the generated
  * build source it would have had.
@@ -408,7 +426,7 @@ function resultRefusalKey(
    reason: RefusedReason,
 ): RefusalKey {
    return refusalKey(
-      `${buildSourceName}@${persistedViewCompanionHref(declaringURL)}`,
+      resultSourceID(buildSourceName, declaringURL),
       buildSourceName,
       reason,
       "database",

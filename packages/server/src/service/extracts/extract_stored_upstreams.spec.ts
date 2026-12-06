@@ -104,8 +104,13 @@ describe("an extract's stored upstreams", () => {
          source({ name: "pq__query", origin: "query" }),
          source({ name: "v__by_id__view", origin: "view" }),
       ]);
+      const names = {
+         persistedViews: {
+            "v__by_id__view@m.malloy": { sourceName: "v", viewName: "by_id" },
+         },
+      };
       expect(
-         storedUpstreamsOf(extract([{ name: "pq" }]), p).upstreams.map(
+         storedUpstreamsOf(extract([{ name: "pq" }]), p, names).upstreams.map(
             (u) => u.label,
          ),
       ).toEqual(["pq"]);
@@ -115,12 +120,14 @@ describe("an extract's stored upstreams", () => {
          storedUpstreamsOf(
             extract([{ name: "v", text: viewDef }], "v -> { select: * }"),
             p,
+            names,
          ).upstreams,
       ).toEqual([]);
       expect(
          storedUpstreamsOf(
             extract([{ name: "v", text: viewDef }], "v -> by_id"),
             p,
+            names,
          ).upstreams.map((u) => u.label),
       ).toEqual(["v.by_id"]);
       // A query it reads that calls the view reads its table too.
@@ -134,6 +141,7 @@ describe("an extract's stored upstreams", () => {
                "q -> { select: * }",
             ),
             p,
+            names,
          ).upstreams.map((u) => u.label),
       ).toEqual(["v.by_id"]);
    });
@@ -154,9 +162,17 @@ describe("an extract's stored upstreams", () => {
          sourceID: "r.total[id]@m.malloy.preaggregate.malloy",
          origin: "rollup",
       });
+      const names = {
+         refusedRollups: {
+            "r.total[id]@m.malloy.preaggregate.malloy": { baseSourceName: "r" },
+         },
+      };
       expect(
-         storedUpstreamsOf(extract([{ name: "r" }]), plan([], [refusedRollup]))
-            .refused?.message,
+         storedUpstreamsOf(
+            extract([{ name: "r" }]),
+            plan([], [refusedRollup]),
+            names,
+         ).refused?.message,
       ).toContain("reads the rollups of r, a stored rollup");
       const planned = source({
          name: "r__rollup__id__1",
@@ -171,6 +187,7 @@ describe("an extract's stored upstreams", () => {
          storedUpstreamsOf(
             extract([{ name: "r" }]),
             plan([planned], [refusedRollup]),
+            names,
          ).refused,
       ).toBeUndefined();
    });
@@ -190,5 +207,99 @@ describe("an extract's stored upstreams", () => {
          plan([], [refused({ name: "m" })]),
       );
       expect(out.refusal?.code).toBe("extract-caller-dependent");
+   });
+
+   it("names a view, a query and a source by the plan's records, whatever `__` their names hold", () => {
+      // source v, view by__id: its build source is v__by__id__view, which a
+      // split of the name would read as source v__by, view id.
+      const p = plan([
+         source({ name: "v__by__id__view", origin: "view" }),
+         source({ name: "p__q__query", origin: "query" }),
+         source({ name: "my__src", origin: "materialize" }),
+      ]);
+      const names = {
+         persistedViews: {
+            "v__by__id__view@m.malloy": { sourceName: "v", viewName: "by__id" },
+         },
+      };
+      const viewDef = "source: v is pg.table('public.orders') extend {}";
+      expect(
+         storedUpstreamsOf(
+            extract([{ name: "v", text: viewDef }], "v -> by__id"),
+            p,
+            names,
+         ).upstreams.map((u) => [u.label, u.origin]),
+      ).toEqual([["v.by__id", "view"]]);
+      expect(
+         storedUpstreamsOf(extract([{ name: "p__q" }]), p, names).upstreams.map(
+            (u) => [u.label, u.origin],
+         ),
+      ).toEqual([["p__q", "query"]]);
+      expect(
+         storedUpstreamsOf(
+            extract([{ name: "my__src" }]),
+            p,
+            names,
+         ).upstreams.map((u) => [u.label, u.origin]),
+      ).toEqual([["my__src", "materialize"]]);
+   });
+
+   it("names a refused view by the plan's records, whatever `__` its names hold", () => {
+      const found = storedUpstreamsOf(
+         extract([{ name: "v" }], "v -> by__id"),
+         plan(
+            [],
+            [
+               refused({
+                  name: "v__by__id__view",
+                  sourceID: "v__by__id__view@m.malloy",
+                  origin: "view",
+               }),
+            ],
+         ),
+         {
+            persistedViews: {
+               "v__by__id__view@m.malloy": {
+                  sourceName: "v",
+                  viewName: "by__id",
+               },
+            },
+         },
+      );
+      expect(found.refused?.message).toContain("reads v.by__id, a stored view");
+   });
+
+   it("refuses an extract that may read a stored table the plan does not name, and only then", () => {
+      // A view whose names the plan does not record: it may be the one read.
+      const p = plan([source({ name: "v__by__id__view", origin: "view" })]);
+      const found = storedUpstreamsOf(
+         extract([{ name: "v" }], "v -> by__id"),
+         p,
+      );
+      expect(found.refused?.code).toBe(EXTRACT_UPSTREAM_REFUSED);
+      expect(found.refused?.message).toContain("v__by__id__view");
+      // Nothing it reads could own it.
+      expect(
+         storedUpstreamsOf(extract([{ name: "w", modelPath: "n.malloy" }]), p)
+            .refused,
+      ).toBeUndefined();
+      expect(
+         storedUpstreamsOf(extract([{ name: "w" }]), p).refused,
+      ).toBeUndefined();
+      // A rollup refused before it was planned, with no recorded base: its
+      // record's name starts with the base the extract reads.
+      expect(
+         storedUpstreamsOf(
+            extract([{ name: "r" }]),
+            plan([], [refused({ name: "r.total", origin: "rollup" })]),
+         ).refused?.message,
+      ).toContain("reads the rollups of r, a stored rollup");
+      // One it does not read, beside it in the file, decides nothing.
+      expect(
+         storedUpstreamsOf(
+            extract([{ name: "rr" }]),
+            plan([], [refused({ name: "r.total", origin: "rollup" })]),
+         ).refused,
+      ).toBeUndefined();
    });
 });

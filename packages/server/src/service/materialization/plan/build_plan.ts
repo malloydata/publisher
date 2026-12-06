@@ -138,6 +138,7 @@ import {
    persistedQueryRefusalFinding,
    persistedViewReadsGivenRefusal,
    persistedViewRefusalFinding,
+   persistedViewRefusalSourceID,
 } from "./persisted_view";
 import {
    PERSIST_QUERY_NOT_BUILT,
@@ -1041,6 +1042,15 @@ async function collectGeneratedPersistedViews(
       omitted,
       { failure, modelPath: args.modelPath },
    );
+   // Each view's author names by its record's sourceID, refused ones
+   // included, so no reader splits a build source's name back into them.
+   for (const r of refused) {
+      if (!("refused" in r.outcome)) continue;
+      parts.persistedViews[persistedViewRefusalSourceID(r)] = {
+         sourceName: r.sourceName,
+         viewName: r.viewName,
+      };
+   }
    if (!generated) return;
    for (const plan of generated.plans) {
       parts.persistedViews[plan.buildSourceID] = {
