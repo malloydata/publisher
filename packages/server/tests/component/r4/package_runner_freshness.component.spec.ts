@@ -89,10 +89,7 @@ describe("the package runner stamps declared freshness", () => {
       expect(byName.plain).toBeDefined();
       // Every database entry carries the start of the run that built it.
       expect(Date.parse(String(byName.plain.dataAsOf))).toBe(anchor);
-      for (const key of [
-         "freshnessWindowSeconds",
-         "freshnessFallback",
-      ]) {
+      for (const key of ["freshnessWindowSeconds", "freshnessFallback"]) {
          expect(byName.plain).not.toHaveProperty(key);
       }
    });
