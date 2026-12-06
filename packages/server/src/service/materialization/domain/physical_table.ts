@@ -105,9 +105,19 @@ export function tableKey(t: PhysicalTable, foldsCase: boolean): string {
 export function recordedTableKey(row: TableRecord): string {
    return JSON.stringify([
       row.connectionName ?? "",
-      row.storageDestinationName ?? "",
+      entryDestination(row) ?? "",
       row.physicalTableName,
    ]);
+}
+
+/**
+ * The key a reclaim holds a table a committed run still references under, in
+ * its place: case-folded in a destination (DuckDB folds), exactly as written
+ * on a connection, whose dialect is not known there. A case variant on a
+ * folding warehouse is still kept, by its table segment ({@link leafKey}).
+ */
+export function referencedTableKey(entry: TableRecord): string {
+   return tableKey(entryTable(entry), !!entryDestination(entry));
 }
 
 /**
