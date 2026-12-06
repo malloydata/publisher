@@ -115,7 +115,7 @@ function writePackage(name: string, files: Record<string, string>): string {
 
 let destination: DuckDBConnection;
 let origin: DuckDBConnection;
-let managed: Connection;
+let managed: DuckDBConnection;
 /** How many times a statement looked the destination up. */
 let destinationLookups = 0;
 let destinations: MalloyConfig;
@@ -319,18 +319,24 @@ beforeAll(async () => {
    );
    // The managed connection: a separate session on the same catalog, scoped
    // to `main` (its own reads never matter here; its identity does).
-   const own = new DuckDBConnection("credible", ":memory:");
-   managed = recordConnectionType(own, "ducklake", {
-      managed: true,
-      schemas: managedSchemas(),
-      config: managedConfig,
-   });
+   managed = recordConnectionType(
+      new DuckDBConnection("credible", ":memory:"),
+      "ducklake",
+      {
+         managed: true,
+         schemas: managedSchemas(),
+         config: managedConfig,
+      },
+   );
    recordManagedScope(managed, "credible", [`${lake}main/`]);
 });
 
 afterAll(async () => {
+   // All three share one :memory: instance, which outlives this file into
+   // the next spec in the process until the last of them closes.
    await destination?.close();
    await origin?.close();
+   await managed?.close();
    fs.rmSync(tmp, { recursive: true, force: true });
 });
 
