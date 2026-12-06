@@ -41,10 +41,12 @@ function orderedRoutes(): [string, RouteSpec][] {
 
 /** How a route is named in the reference: `#@`, `#` for MOTLY tags. */
 function heading(route: string): string {
-   return route === "" ? "`#` (a MOTLY tag)" : `\`${routeSpelling(route)}\``;
+   return route === "" ? "`#` (a MOTLY tag)" : code(routeSpelling(route));
 }
 
+/** A Markdown code span. */
 function code(text: string): string {
+   // malloy-text: a Markdown code span in the reference page, not Malloy.
    return `\`${text}\``;
 }
 
