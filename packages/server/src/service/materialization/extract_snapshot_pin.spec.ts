@@ -231,4 +231,35 @@ describe("extract generations in the snapshot", () => {
       await done.promise;
       expect(seen).toEqual([2]);
    });
+
+   it("compiles a publish a query starts over the generations bound, not its pin", async () => {
+      let armed = false;
+      let seen: (number | undefined)[] | undefined;
+      const read: { statement?: () => (number | undefined)[] } = {};
+      const done = deferred();
+      const models = new Map<string, unknown>([
+         [
+            "m.malloy",
+            fakeModel({
+               prepare: async () => {
+                  if (!armed) return;
+                  armed = false;
+                  seen = read.statement!();
+                  done.resolve();
+               },
+            }),
+         ],
+      ]);
+      const binding = await lifecycle(models);
+      read.statement = binderOver(binding);
+      await binding.bindCompiled({ extracts: generation(1) });
+      armed = true;
+      await withPinnedExtracts(binding.servedSnapshot().extracts, async () => {
+         binding.publish("installed");
+         // A bind lands before the publish's compile runs.
+         binding.bind({ extracts: generation(2) });
+      });
+      await done.promise;
+      expect(seen).toEqual([2]);
+   });
 });
