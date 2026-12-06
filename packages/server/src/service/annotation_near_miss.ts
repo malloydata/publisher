@@ -228,7 +228,12 @@ function intendedRoute(text: string): Intended | "malformed" | undefined {
       }
       // `#( doc )`, `#(doc)X`, `#doc`: the first word after the prefix.
       const attempt = /^##?\|?\s*[([{<]?\s*([A-Za-z_][\w-]*)/.exec(trimmed);
-      if (attempt?.[1] !== undefined) {
+      // A reserved route spelled exactly but glued (`#(test)x`) is a
+      // malformed prefix, as it was before the name was reserved.
+      if (
+         attempt?.[1] !== undefined &&
+         !PUBLISHER_ROUTES[attempt[1]]?.reserved
+      ) {
          const intended = misspelledOwnedRoute(attempt[1]);
          if (intended) return intended;
       }
@@ -306,6 +311,12 @@ export function annotationNearMisses(
    ];
 }
 
+/** How many joins deep the walk reads a join's own fields. */
+const MAX_JOIN_DEPTH = 3;
+
+/** How many fields one model's walk reads at most. */
+const MAX_WALKED_FIELDS = 50_000;
+
 /** Where a field of a source sits: a view, a join, a measure or a dimension. */
 function fieldPlacement(field: FieldDef): Placement {
    if (field.type === "turtle") return "view";
@@ -320,12 +331,20 @@ function fieldPlacement(field: FieldDef): Placement {
 }
 
 /**
- * Every annotation a model file wrote itself, once each, with each place it
- * is found: its `##` notes, and the notes on each source, field, view, join,
- * named query and given it declares. A note from an imported file is that
- * file's to report (every `.malloy` file in a package is a model), so it is
- * left out; a notebook's cells compile as `internal://` documents and are
- * kept.
+ * Every annotation a model file wrote itself, once each, with the place it
+ * was written: its `##` notes, and the notes on each source, field, view,
+ * join, named query and given it declares, and on the fields a join's
+ * `extend {}` or an inline query source (`t extend { … } -> …`) declares. A
+ * note from an imported file is that file's to report (every `.malloy` file
+ * in a package is a model), so it is left out; a notebook's cells compile as
+ * `internal://` documents and are kept.
+ *
+ * Malloy copies a note by reference onto what derives from its object (an
+ * unannotated join of a source, an extension, a query's output), so the walk
+ * reads every declaration before what can copy it, and a note is placed
+ * where it is first found: the model, givens, named queries and sources,
+ * then their own fields, then the fields inside joins and inline query
+ * sources, which are `nested`.
  */
 export function authoredNotes(modelDef: ModelDef): ScannedNote[] {
    const own = (note: AnnotationNote): boolean => {
@@ -336,33 +355,28 @@ export function authoredNotes(modelDef: ModelDef): ScannedNote[] {
          url.startsWith("internal://")
       );
    };
-   const seen = new Map<string, ScannedNote & { placements: Placement[] }>();
+   const seen = new Set<string>();
    const out: ScannedNote[] = [];
    const add = (
       notes: readonly AnnotationNote[],
       placement: Placement,
       subject?: string,
+      nested?: true,
    ) => {
       for (const note of notes) {
          if (!own(note)) continue;
          const key = note.at
             ? notePositionKey(note.at)
             : `${subject ?? ""}#${note.text}`;
-         const found = seen.get(key);
-         if (found) {
-            if (!found.placements.includes(placement)) {
-               found.placements.push(placement);
-            }
-            continue;
-         }
-         const scanned = {
+         if (seen.has(key)) continue;
+         seen.add(key);
+         out.push({
             text: note.text,
             ...(note.at ? { at: note.at } : {}),
             ...(subject ? { subject } : {}),
-            placements: [placement],
-         };
-         seen.set(key, scanned);
-         out.push(scanned);
+            placement,
+            ...(nested ? { nested } : {}),
+         });
       }
    };
    add(ownModelNoteObjects(modelDef), "model");
@@ -370,11 +384,22 @@ export function authoredNotes(modelDef: ModelDef): ScannedNote[] {
       add(ownLevelNotes(given.annotations), "given", given.name);
    }
    const structs: { name: string; struct: StructDef }[] = [];
+   // The source an inline `t extend { … } -> …` query runs on, whose fields
+   // a query source or a named query declares in that extension.
+   const queryBases: { name: string; struct: StructDef }[] = [];
+   const baseOf = (structRef: unknown): StructDef | undefined =>
+      structRef &&
+      typeof structRef === "object" &&
+      isSourceDef(structRef as StructDef)
+         ? (structRef as StructDef)
+         : undefined;
    for (const [name, obj] of Object.entries(modelDef.contents)) {
       if (isSourceDef(obj)) {
          structs.push({ name, struct: obj as StructDef });
       } else if (obj.type === "query") {
          add(ownLevelNotes(obj.annotations), "query", name);
+         const base = baseOf(obj.structRef);
+         if (base) queryBases.push({ name, struct: base });
       }
    }
    for (const value of Object.values(modelDef.sourceRegistry ?? {})) {
@@ -384,19 +409,45 @@ export function authoredNotes(modelDef: ModelDef): ScannedNote[] {
       const struct = entry as StructDef;
       structs.push({ name: struct.as ?? struct.name, struct });
    }
-   // Every source before any field, so a note a join copies from its source
-   // is reported against the source it was written on.
    for (const { name, struct } of structs) {
       add(ownLevelNotes(struct.annotations), "source", name);
+      const base =
+         "query" in struct ? baseOf(struct.query.structRef) : undefined;
+      if (base) queryBases.push({ name, struct: base });
    }
-   for (const { name, struct } of structs) {
-      for (const field of struct.fields) {
-         add(
-            ownLevelNotes(field.annotations),
-            fieldPlacement(field),
-            `${name}.${field.as ?? field.name}`,
+   // Breadth first: every source's own fields before any join's, so a join's
+   // copy of a field is never where that field's note is placed. Bounded,
+   // since a join to a named source repeats that source's fields.
+   let level: { owner: string; fields: readonly FieldDef[] }[] = structs.map(
+      ({ name, struct }) => ({ owner: name, fields: struct.fields }),
+   );
+   let budget = MAX_WALKED_FIELDS;
+   for (let depth = 0; depth <= MAX_JOIN_DEPTH && level.length > 0; depth++) {
+      if (depth === 1) {
+         level.push(
+            ...queryBases.map(({ name, struct }) => ({
+               owner: name,
+               fields: struct.fields,
+            })),
          );
       }
+      const next: typeof level = [];
+      for (const { owner, fields } of level) {
+         for (const field of fields) {
+            if (budget-- <= 0) return out;
+            const subject = `${owner}.${field.as ?? field.name}`;
+            add(
+               ownLevelNotes(field.annotations),
+               fieldPlacement(field),
+               subject,
+               depth > 0 ? true : undefined,
+            );
+            if ("join" in field && "fields" in field) {
+               next.push({ owner: subject, fields: field.fields });
+            }
+         }
+      }
+      level = next;
    }
    return out;
 }

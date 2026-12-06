@@ -56,11 +56,21 @@ function attachesLine(route: string, spec: RouteSpec): string {
    if (EVERY_PLACEMENT.every((p) => spec.attachesTo.includes(p))) {
       return "Anywhere.";
    }
-   const where = `${capitalize(listed(spec.attachesTo))}.`;
+   const directives = Object.entries(spec.directives ?? {}).map(
+      ([directive, placements]) =>
+         `${code(`${routeSpelling(route)} ${directive}`)} attaches to ${listed(placements)}`,
+   );
+   const where =
+      directives.length > 0
+         ? `${capitalize(directives.join("; "))}.`
+         : `${capitalize(listed(spec.attachesTo))}.`;
    const own = OWN_PLACEMENT_CHECKS[route];
    const generic = placementCodes().includes(invalidCode(route));
+   const ownWhere = own
+      ? `${capitalize(listed(own.covers))}${own.topLevel ? ", among a source's own fields" : ""}`
+      : "";
    const elsewhere = [
-      ...(own ? [`${capitalize(listed(own.covers))}: ${own.reports}`] : []),
+      ...(own ? [`${ownWhere}: ${own.reports}`] : []),
       ...(generic
          ? [`Anywhere else: ${code(invalidCode(route))}, which fails the load`]
          : []),

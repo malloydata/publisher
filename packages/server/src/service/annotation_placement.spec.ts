@@ -9,6 +9,7 @@ import {
 } from "@malloydata/malloy";
 import { afterAll, describe, expect, it } from "bun:test";
 import {
+   ANNOTATION_MALFORMED_ROUTE_CODE,
    ANNOTATION_NEAR_MISS_CODE,
    annotationNearMisses,
    authoredNotes,
@@ -97,8 +98,8 @@ source: s is raw
       });
       const findings = misplacedRouteFindings(authoredNotes(modelDef));
       expect(findings.map((f) => f.message)).toEqual([
-         "`##(secure)` on the model file (`##`) is read by nothing, so it does nothing: `#(secure)` attaches to a given",
-         "`#(secure)` on a source is read by nothing, so it does nothing: `#(secure)` attaches to a given",
+         "`##(secure)` is misplaced: it is on the model file (`##`), where nothing reads it, and it attaches to a given",
+         "`#(secure)` is misplaced: it is on a source, where nothing reads it, and it attaches to a given",
       ]);
       expect(findings[0]?.rewrite).toBe("move it onto a given, or remove it");
       expect(findings.every((f) => f.at)).toBe(true);
@@ -144,21 +145,105 @@ source: other is raw extend {
       ).toEqual([]);
    });
 
+   it("judges a note where it was written, whether or not a join copies it", async () => {
+      // A copy on a join never rescues a misplaced original.
+      expect(
+         await failures(`#(classification) "phi.x"
+source: base is raw
+`),
+      ).toEqual([["classification-invalid", "base"]]);
+      expect(
+         await failures(`#(classification) "phi.x"
+source: base is raw
+source: other is raw extend {
+  join_one: base on a = base.a
+}
+`),
+      ).toEqual([["classification-invalid", "base"]]);
+   });
+
+   it("places `#@ persist` and `#@ preaggregate` by their directive", async () => {
+      expect(
+         await failures(`source: s is raw extend {
+  #@ persist name="m"
+  measure: total is b.sum()
+  #@ preaggregate grain=["a"]
+  measure: total2 is b.sum()
+}
+#@ preaggregate grain=["a"]
+query: q is raw -> { group_by: a }
+`),
+      ).toEqual([
+         ["persist-invalid", "q"],
+         ["persist-invalid", "s.total"],
+      ]);
+      const [finding] = misplacedRouteFindings([
+         { text: '#@ persist name="m"', placement: "measure" },
+      ]);
+      expect(finding?.message).toBe(
+         "`#@ persist` is misplaced: it is on a measure, where nothing reads it, and it attaches to a source, a named query or a view",
+      );
+   });
+
+   it("reads the fields a join's extend {} and an inline query source declare", async () => {
+      expect(
+         await failures(`source: s is raw extend {
+  join_one: j is raw extend {
+    #(access_filter) $ORG = 'x'
+    dimension: jd is a + 1
+    #(authorize) $ORG = 'x'
+    dimension: je is a + 2
+  } on a = j.a
+}
+given: ORG :: string
+query: q is raw extend {
+  #(secure)
+  dimension: qd is a + 2
+} -> { group_by: qd }
+source: qs is raw extend {
+  #(materialize)
+  dimension: sd is a + 3
+} -> { group_by: sd }
+`),
+      ).toEqual([
+         ["access-filter-invalid", "s.j.jd"],
+         ["authorize-invalid", "s.j.je"],
+         ["secure-invalid", "q.qd"],
+         ["materialize-invalid", "qs.sd"],
+      ]);
+      // A misspelling there is a near miss too.
+      const modelDef = await compile({
+         "m.malloy": `${HEAD}source: s is raw extend {
+  join_one: j is raw extend {
+    #(clasification) "x"
+    dimension: jd is a + 1
+  } on a = j.a
+}
+`,
+      });
+      expect(
+         annotationNearMisses(authoredNotes(modelDef)).map((f) => [
+            f.code,
+            f.subject,
+         ]),
+      ).toEqual([[ANNOTATION_NEAR_MISS_CODE, "s.j.jd"]]);
+   });
+
    it("leaves a placement a route's own reader refuses to that reader", async () => {
       // The rollup planner refuses a rollup on a dimension (rollup-not-a-measure),
       // and the gate check a gate on a field; neither gets a second finding here.
       const notes = [
-         { text: '#@ preaggregate grain=["a"]', placements: ["dimension"] },
-         { text: "#(rollup) grain=[a]", placements: ["dimension"] },
-         { text: "#(authorize) $ORG = 'x'", placements: ["measure"] },
-         { text: '#(extract) into="t"', placements: ["dimension"] },
-         { text: "#(index) n=1", placements: ["measure"] },
+         { text: '#@ preaggregate grain=["a"]', placement: "dimension" },
+         { text: "#(rollup) grain=[a]", placement: "dimension" },
+         { text: "#(authorize) $ORG = 'x'", placement: "measure" },
+         { text: '#(extract) into="t"', placement: "dimension" },
+         { text: "#(index) n=1", placement: "measure" },
       ] as const;
       expect(misplacedRouteFindings(notes)).toEqual([]);
       // A `#@ persist` on a dimension is no rollup: nothing else reads it.
       expect(
          misplacedRouteFindings([
-            { text: '#@ persist name="t"', placements: ["dimension"] },
+            { text: '#@ persist name="t"', placement: "dimension" },
          ]).map((f) => f.code),
       ).toEqual(["persist-invalid"]);
    });
@@ -215,7 +300,7 @@ describe("the reserved routes", () => {
          ).toEqual([]);
          expect(
             misplacedRouteFindings([
-               { text: `#(${route}) x`, placements: ["model"] },
+               { text: `#(${route}) x`, placement: "model" },
             ]),
          ).toEqual([]);
       }
@@ -243,6 +328,14 @@ source: s is raw extend {
             outcome: "unservable",
          });
          expect(finding?.message).toContain(`did you mean \`${meant}\`?`);
+      }
+   });
+
+   it("glued, stay the malformed prefix they were, a warning", () => {
+      for (const route of ["test", "dbt", "ingest", "contract"]) {
+         expect(scan(`#(${route})x`).map((f) => [f.code, f.outcome])).toEqual([
+            [ANNOTATION_MALFORMED_ROUTE_CODE, "unservable"],
+         ]);
       }
    });
 

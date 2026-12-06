@@ -16,8 +16,14 @@ while this page is stale.
 **Placement.** A route attaches to the objects its reader reads it on: the model file (a `##`
 note), a source, a named query, a given, or a field of a source (a dimension, a measure, a view or
 a join). A note on a route anywhere else is read by nothing, so it fails the load with the route's
-`-invalid` code, or with the refusal its own reader already makes there. A note Malloy copies onto
-another object (an unannotated join of an annotated source, for one) counts where it was written.
+`-invalid` code, or with the refusal its own reader already makes there. A note is judged where it
+was written: Malloy copies a note onto what derives from its object (an unannotated join of an
+annotated source, for one), and a copy never changes the verdict. The fields a join's `extend {}`
+declares, and those of an inline query source (`t extend { … } -> { … }`), are checked like a
+source's own; a route's own reader that reads only a source's own fields leaves them to the
+`-invalid` code. A note in a view's or query's stages (`group_by:`, `nest:`) or on a `run:`
+statement is not checked. In a `.malloynb` notebook, only code cells are read, and a finding names
+its line in the file.
 
 **Parsing.** A route whose payload is a tag fails the load with its `-unparseable` code when the
 tag does not parse, rather than being dropped. A note that reads the server's environment (`@env.`)
@@ -56,13 +62,13 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 
 ### `#(access_filter)`
 
-- **Attaches to:** A source. The model file (`##`), a named query, a dimension, a measure, a view or a join: the gate check's refusal (`assertNoMisplacedAuthorizeAnnotations`). Anywhere else: `access-filter-invalid`, which fails the load.
+- **Attaches to:** A source. The model file (`##`), a named query, a dimension, a measure, a view or a join, among a source's own fields: the gate check's refusal (`assertNoMisplacedAuthorizeAnnotations`). Anywhere else: `access-filter-invalid`, which fails the load.
 - **Payload:** An unquoted Malloy expression over the source's fields and declared givens (`$NAME`).
 - **Keys:** None: the payload is not a tag.
 
 ### `#(authorize)`
 
-- **Attaches to:** A source. The model file (`##`), a named query, a dimension, a measure, a view or a join: the gate check's refusal (`assertNoMisplacedAuthorizeAnnotations`). Anywhere else: `authorize-invalid`, which fails the load.
+- **Attaches to:** A source. The model file (`##`), a named query, a dimension, a measure, a view or a join, among a source's own fields: the gate check's refusal (`assertNoMisplacedAuthorizeAnnotations`). Anywhere else: `authorize-invalid`, which fails the load.
 - **Payload:** An unquoted Malloy expression over the source's fields and declared givens (`$NAME`).
 - **Keys:** None: the payload is not a tag.
 
@@ -145,14 +151,14 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 
 ### `#(preaggregate)`
 
-- **Attaches to:** A measure. A source, a dimension, a view or a join: `rollup-not-a-measure`. Anywhere else: `rollup-invalid`, which fails the load.
+- **Attaches to:** A measure. A source, a dimension, a view or a join, among a source's own fields: `rollup-not-a-measure`. Anywhere else: `rollup-invalid`, which fails the load.
 - **Payload:** As `#(rollup)`, whose deprecated spelling it is.
 - **Keys:** `freshness`, `grain`, `name`, `namespace`, `storage`. Closed: any other key is `rollup-unknown-key`, which fails the load.
 - **Does not parse:** `rollup-unparseable`, which fails the load.
 
 ### `#(rollup)`
 
-- **Attaches to:** A measure. A source, a dimension, a view or a join: `rollup-not-a-measure`. Anywhere else: `rollup-invalid`, which fails the load.
+- **Attaches to:** A measure. A source, a dimension, a view or a join, among a source's own fields: `rollup-not-a-measure`. Anywhere else: `rollup-invalid`, which fails the load.
 - **Payload:** MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`.
 - **Keys:** `freshness`, `grain`, `name`, `namespace`, `storage`. Closed: any other key is `rollup-unknown-key`, which fails the load.
 - **Does not parse:** `rollup-unparseable`, which fails the load.
@@ -193,7 +199,7 @@ An older spelling of `#(markdown)`, read as it is. Its codes are spelled `markdo
 
 ### `#@`
 
-- **Attaches to:** A source, a named query, a view or a measure. A dimension or a join: `rollup-not-a-measure` for a `#@ preaggregate` line. Anywhere else: `persist-invalid`, which fails the load.
+- **Attaches to:** `#@ persist` attaches to a source, a named query or a view; `#@ preaggregate` attaches to a measure. A dimension or a join, among a source's own fields: `rollup-not-a-measure` for a `#@ preaggregate` line. Anywhere else: `persist-invalid`, which fails the load.
 - **Payload:** MOTLY tag properties: the `persist` or `preaggregate` directive and its keys. Values as on `#(materialize)` and `#(rollup)`.
 - **Keys:** `freshness`, `grain`, `lookback`, `merge_key`, `name`, `namespace`, `persist`, `preaggregate`, `queryMetadata`, `refresh`, `storage`, `watermark`. Closed: any other key is `persist-unknown-key`, which fails the load.
 - **Retired keys** (`persist-retired-key`, which fails the load):

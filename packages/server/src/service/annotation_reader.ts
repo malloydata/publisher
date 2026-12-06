@@ -149,11 +149,14 @@ function readNote(
    // Only the routes that were always read glued: a v2 route's reader is
    // Malloy's `routeOf`, so a glued `#(materialize)…` declares nothing and
    // must stay visible to the near-miss scan.
+   // A reserved route is read by nothing, so a glued one stays the
+   // malformed prefix it always was.
    if (
       glued &&
       glued[1] !== undefined &&
       glued[1] in PUBLISHER_ROUTES &&
-      !MATERIALIZE_V2_ROUTES.has(glued[1])
+      !MATERIALIZE_V2_ROUTES.has(glued[1]) &&
+      !PUBLISHER_ROUTES[glued[1]]?.reserved
    ) {
       return { route: glued[1], payload: glued[2] ?? "" };
    }
@@ -350,6 +353,11 @@ export interface RouteSpec {
     * `<route>-invalid` (`annotation_placement.ts`).
     */
    attachesTo: readonly Placement[];
+   /**
+    * Where each directive on the route attaches, when they differ: a note
+    * naming one attaches where it does (`#@ persist`, `#@ preaggregate`).
+    */
+   directives?: Readonly<Record<string, readonly Placement[]>>;
    /** What the payload holds, in a sentence: the reference page shows it. */
    grammar: string;
    /** For a `tag` payload: every top-level key the route accepts. */
@@ -588,9 +596,11 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
    },
    "@": {
       payload: "tag",
-      // `#@ persist` on a source, a view or a named query; `#@ preaggregate`
-      // on a measure.
       attachesTo: ["source", "query", "view", "measure"],
+      directives: {
+         persist: ["source", "query", "view"],
+         preaggregate: ["measure"],
+      },
       grammar:
          "MOTLY tag properties: the `persist` or `preaggregate` directive and its keys. Values as on `#(materialize)` and `#(rollup)`.",
       keys: new Set([...PERSIST_KEYS, ...PREAGGREGATE_KEYS]),
@@ -666,6 +676,25 @@ export function routeCodeWord(route: string): string {
    if (route === "preaggregate") return "rollup";
    // A code is kebab-case: `access-filter-invalid`.
    return (PUBLISHER_ROUTES[route]?.aliasOf ?? route).replaceAll("_", "-");
+}
+
+/**
+ * Where a note on `route` attaches: where each directive it names attaches
+ * (`#@ persist`, `#@ preaggregate`), else where the route does.
+ */
+export function attachesToOf(
+   route: string,
+   text: string,
+): { placements: readonly Placement[]; directive?: string } {
+   const spec = PUBLISHER_ROUTES[route];
+   const named = Object.entries(spec?.directives ?? {}).filter(([directive]) =>
+      sigilLineNames(text, route, directive),
+   );
+   if (named.length === 0) return { placements: spec?.attachesTo ?? [] };
+   return {
+      placements: [...new Set(named.flatMap(([, placements]) => placements))],
+      directive: named.map(([directive]) => directive).join(" "),
+   };
 }
 
 /** How a route is written: `#@` for a sigil route, `#(name)` for an app route. */

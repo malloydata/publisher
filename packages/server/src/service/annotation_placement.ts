@@ -25,24 +25,25 @@ import {
    publisherRouteOf,
    routeCodeWord,
    routeSpelling,
+   attachesToOf,
    sigilLineNames,
    type AnnotationFinding,
    type Placement,
 } from "./annotation_reader";
 import { hasEnvReference, parseBounded } from "./motly";
 
-/** A note with every placement it was found at. */
+/** A note and the place it was written. */
 export interface PlacedNote {
    text: string;
    at?: DocumentLocation;
    subject?: string;
+   /** Where the note was written; unknown, it is not checked. */
+   placement?: Placement;
    /**
-    * Every place the note is found. Malloy copies a note by reference onto
-    * what derives from its object (an unannotated join of a source, the
-    * output of a measure), so one note can sit in several; it is misplaced
-    * only when none of them is a placement its route attaches to.
+    * Written on a field inside a join or an inline query source, which a
+    * route's own reader of a source's fields does not read.
     */
-   placements?: readonly Placement[];
+   nested?: true;
 }
 
 /** A check a route's own reader makes, which this module leaves to it. */
@@ -51,6 +52,8 @@ export interface OwnCheck<T> {
    covers: T;
    /** The notes it reads, when not every note on the route. */
    reads?: (text: string) => boolean;
+   /** It reads a source's own fields only, never those inside a join. */
+   topLevel?: true;
    /** What it reports, as the reference page names it. */
    reports: string;
 }
@@ -66,24 +69,29 @@ export const OWN_PLACEMENT_CHECKS: Readonly<
       covers: ["model", "query", "dimension", "measure", "view", "join"],
       reports:
          "the gate check's refusal (`assertNoMisplacedAuthorizeAnnotations`)",
+      topLevel: true,
    },
    access_filter: {
       covers: ["model", "query", "dimension", "measure", "view", "join"],
       reports:
          "the gate check's refusal (`assertNoMisplacedAuthorizeAnnotations`)",
+      topLevel: true,
    },
    "@": {
-      covers: ["dimension", "join"],
+      covers: ["source", "dimension", "view", "join"],
       reads: (text) => sigilLineNames(text, "@", "preaggregate"),
       reports: "`rollup-not-a-measure` for a `#@ preaggregate` line",
+      topLevel: true,
    },
    rollup: {
       covers: ["source", "dimension", "view", "join"],
       reports: "`rollup-not-a-measure`",
+      topLevel: true,
    },
    preaggregate: {
       covers: ["source", "dimension", "view", "join"],
       reports: "`rollup-not-a-measure`",
+      topLevel: true,
    },
    index: {
       covers: ["measure", "view", "join"],
@@ -162,8 +170,23 @@ function whereOf(note: PlacedNote) {
 }
 
 /**
- * A `<route>-invalid` finding for each note on an owned route found only
- * where the route does not attach.
+ * Whether `route`'s own reader refuses `note` where it was written, so this
+ * check leaves it alone.
+ */
+function ownCheckCovers(route: string, note: PlacedNote): boolean {
+   const own = OWN_PLACEMENT_CHECKS[route];
+   return (
+      own !== undefined &&
+      note.placement !== undefined &&
+      own.covers.includes(note.placement) &&
+      (own.reads?.(note.text) ?? true) &&
+      !(own.topLevel && note.nested)
+   );
+}
+
+/**
+ * A `<route>-invalid` finding for each note on an owned route written where
+ * the route, or the directive the note names, does not attach.
  */
 export function misplacedRouteFindings(
    notes: Iterable<PlacedNote>,
@@ -171,26 +194,23 @@ export function misplacedRouteFindings(
    const findings: AnnotationFinding[] = [];
    for (const note of notes) {
       const owned = ownedRoute(note.text);
-      if (!owned || !note.placements || note.placements.length === 0) {
-         continue;
-      }
-      const { route, spec } = owned;
-      if (note.placements.some((p) => spec.attachesTo.includes(p))) continue;
-      const own = OWN_PLACEMENT_CHECKS[route];
-      const ownCheck =
-         own && (own.reads?.(note.text) ?? true) ? own.covers : [];
-      const unchecked = note.placements.filter((p) => !ownCheck.includes(p));
-      if (unchecked.length === 0) continue;
-      const spelled = spellingOf(note, route);
+      if (!owned || note.placement === undefined) continue;
+      const { route } = owned;
+      const attaches = attachesToOf(route, note.text);
+      if (attaches.placements.includes(note.placement)) continue;
+      if (ownCheckCovers(route, note)) continue;
+      const spelled = attaches.directive
+         ? `#${route} ${attaches.directive}`
+         : spellingOf(note, route);
       findings.push({
          route,
          outcome: "malformed",
          code: invalidCode(route),
          message:
-            `\`${spelled}\` on ${PLACEMENT_WORDS[unchecked[0]!]} is read by ` +
-            `nothing, so it does nothing: \`${routeSpelling(route)}\` attaches to ` +
-            listed(spec.attachesTo),
-         rewrite: `move it onto ${listed(spec.attachesTo)}, or remove it`,
+            `\`${spelled}\` is misplaced: it is on ` +
+            `${PLACEMENT_WORDS[note.placement]}, where nothing reads it, and ` +
+            `it attaches to ${listed(attaches.placements)}`,
+         rewrite: `move it onto ${listed(attaches.placements)}, or remove it`,
          ...whereOf(note),
       });
    }
