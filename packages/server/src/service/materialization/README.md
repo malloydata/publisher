@@ -1,17 +1,88 @@
 # Materialization
 
-Builds stored tables from a package's declarations (`#@ persist`,
-`#(materialize)`, `#(rollup)`, persisted views) and answers queries from
-them when, and only when, the answer equals live. The design and its
-decisions are in [`docs/materialization-v2-plan.md`](../../../../../docs/materialization-v2-plan.md);
-this file is the map.
+Builds the tables a package's declarations ask for and answers queries from
+them. Two mechanisms do that over one set of concepts: a **stored table**
+(`#@ persist`, `#(materialize)`, `#(rollup)`, persisted views and named
+queries), answered when, and only when, the answer equals live; and an
+**extract** (`#(extract)`), a copy that replaces its origin and never answers
+live. The contract is [`docs/materialization.md`](../../../../../docs/materialization.md)
+for stored tables and [`docs/extracts.md`](../../../../../docs/extracts.md)
+for extracts. This file is the domain model of record and the map; the
+materialization v2 plan is historical.
+
+## The domain model
+
+**Mechanism** is one of `stored` or `extract`.
+
+- **Stored:** a cache in the source's own warehouse. It must equal live (R4
+  checks it), and anything it cannot answer is answered live.
+- **Extract:** a copy in a managed DuckLake catalog that replaces its origin.
+  It never answers live.
+
+**Tier** is where a table lives: `database` (the source's own warehouse, the
+only place a stored table builds) or `extract` (an extract's catalog). It is
+one word on every wire field and metric label (`domain/vocabulary.ts`).
+
+### Shared concepts, one implementation each
+
+| Concept | One place |
+| ------- | --------- |
+| The declaration reader (every route, `#(extract)` included) | `annotation_reader.ts` (`declaresRoute`, `sigilLineOpens`, over Malloy's route reader), with `plan/declaration.ts` reading what a declaration says; the ratchet counts every other tag parse or route regex, in materialization and `service/extracts` alike. A misspelled `#(extract)` is not yet a near-miss route |
+| Ownership: whether a source stores a table | `plan/declaration.ts` (`tableOwnerOf`) |
+| Query shape | the compiler's answer (`domain/query_shaped.ts`) |
+| Placement (`name=`, the nested form winning) | `plan/declaration.ts` |
+| The plan | `PlanLifecycle` holds the package's `PackagePlan` (stored tables) and its planned extracts side by side, and the facade serves both (`getBuildPlan`, `getServedBuildPlan`, `getExtractPlan`). The extracts are not in `PackagePlan` itself: it crosses the load worker before extracts are planned, and is re-derived without them |
+| Connection identity | not unified: a stored address folds the connection's digest, an extract address the connection's identity (`service/extracts/extract_connection_identity.ts`). One function for both would move every stored address or every extract address |
+| The binding pin | `Snapshot` holds stored bindings and extract generations, pinned once per query |
+| The exact-view-call predicate and the view call's spans | `service/view_call.ts`, with two targets (the view leg's persisted view by sourceID, an extract's view by its IR location); each keeps its own outcome. The declaration spans and chain walks themselves are still two: the served copy's over lexer tokens (`text/declaration_text.ts`), the extract re-root's over the parse tree (`service/extracts/extract_scan.ts`) |
+| Lossless widening | one rule, `domain/lossless_widening.ts` |
+| The watermark and lookback rule | one module, `domain/watermark.ts` |
+| Build telemetry | `publisher_materialization_build_total` and its duration and read-cost series, `kind="extract"` among the kinds |
+| The refusal record | `RefusedSource` (`plan/refusal_key.ts`), its `tier` saying which mechanism refused |
+| Gate policy | `domain/gate_policy.ts`, with a row for extracts; a gate refusal's name is `domain/gate_refusal.ts`'s |
+
+### Per-mechanism variations
+
+Each concept above is one implementation. What differs between the two
+mechanisms is written down here, and nowhere left implicit.
+
+| Concept | Stored | Extract |
+| ------- | ------ | ------- |
+| Address inputs | the connection's identity, the compiled SQL, the table fold and the upstream schemas; the same in every package that compiles it | the extract query's Malloy text and the definitions it reads, `into=`, the environment and package, and each read connection's identity; never the emitted SQL, so a Malloy upgrade alone does not re-address it |
+| Build protocol and generations | pre-build key checks, a staging table, the contract capture, a swap onto a stable name, the ownership mark, the post-build key checks, the ledger; no generation | a claim on the per-address head row, a write-once generation `<address>__g<N>`, the origin findings checked in the transaction, a tagged commit; the echoed manifest entry is the binding |
+| Freshness consequence | `window` passed means stale, and a stale table falls back to live | `window` passed means stale, which is a signal; `max` is the hard expiry, past which readers are refused |
+| Outcome fallback | a valid declaration this deployment cannot build is refused alone and answered live | refused alone, and readers are answered 409 |
+| Correctness invariant | equals live (R4) | equals the origin at its `dataAsOf`, under its declared comparisons |
+
+### Principles
+
+- **P1, text only.** A model is read and served through Malloy text, never by
+  grafting `_modelDef`. This covers how a model is read and served. An
+  extract build moves data at the SQL level by design. Its binder's IR reads
+  go through `governance/ir`.
+- **P3, the outcome rule.** A malformed declaration fails the load. A valid
+  one that cannot be served is refused alone and answered by its mechanism's
+  fallback: stored answers live, extract answers 409. A skip is a reason in
+  the path report. Two named exceptions remain: an extract's origin-state hold
+  (a bound generation keeps serving, with a warning) and the `storage=`
+  rewrite's load failure.
+- **P4, caller-dependent values are computed at read.** It has one named
+  exception: an extract refuses a query's `timezone:` (400), since its
+  zone-dependent values were computed when it was built.
+- **P7, served equals live, with bindings content-addressed.** A stored
+  table equals live, which the R4 harness proves. An extract equals its
+  origin at `dataAsOf` under its declared comparisons, which the extract
+  differential harness proves.
 
 ## Layers
 
 Six layers, one direction. An arrow is "may import", type-only imports
 included. `plan/`, `run/` and `serve/` are siblings over the pure layers
 and never import one another; only the facade composes them. Outside this
-directory, code imports only `index.ts` and `domain/`.
+directory, code imports only `index.ts` and `domain/`. That includes
+`service/extracts`, which holds the extract scan, plan, bind and re-root. In
+the other direction, this module reaches `service/extracts` only through an
+allowlisted set of modules. Rule R12 checks both directions.
 
 ```mermaid
 flowchart BT
@@ -97,23 +168,24 @@ still bypass `index.ts` are listed there too.
 | Term               | Meaning                                                                                                                                                                                                           |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Declaration        | What an author wrote on one source to ask for a table                                                                                                                                                             |
-| Tier               | Where a table lives: `database` (the source's own warehouse), the only tier a stored table builds in; or `extract` (an extract's copy, in a managed DuckLake catalog through a storage destination over it)       |
+| Mechanism          | How a declaration is answered: `stored` (a cache that equals live and falls back to it) or `extract` (a copy that replaces its origin, never live)                                                              |
+| Tier               | Where a table lives: `database` (the source's own warehouse), the only tier a stored table builds in; or `extract` (an extract's copy, in a managed DuckLake catalog through a storage destination over it)                                                           |
 | Kind               | What a table holds: `persist`, `materialize`, `pair`, `rollup`, `view` (a persisted view's or named query's table); `query` names a named query's table where a binding, a metric or the wire needs the two apart |
-| Address            | A stored table's identity: its content address (`sourceEntityId`) and its connection; Malloy's own key for it, where that differs, is the compiler key. A physical name is never part of it                       |
+| Address            | A table's identity, of two kinds. A stored table's is its content address (`sourceEntityId`) and its connection; Malloy's own key for it, where that differs, is the compiler key, and a physical name is never part of it. An extract's is `<target>__x<16 hex>`, also its `sourceEntityId` and the prefix of its generations' names |
 | Refusal            | Plan decided not to build a declaration (wire: `refusedSources`)                                                                                                                                                  |
 | Omission           | Plan could not plan a declaration or file: it did not compile (wire: `omittedSources`, `omittedFiles`)                                                                                                            |
 | Run manifest       | What a run committed. "Manifest" alone is not used                                                                                                                                                                |
 | Manifest entry     | What a run committed about one table; the wire type                                                                                                                                                               |
 | Compiler manifest  | Malloy's `BuildManifest`, what a compile reads stored tables through                                                                                                                                              |
-| Binding            | One stored table as serving sees it                                                                                                                                                                               |
+| Binding            | One table as serving sees it: a stored table, or an extract's bound generation; a query pins every binding once (`Snapshot`)                                                                                     |
 | Leg                | A way to answer from stored tables: `view`, `query`, `rollup` or `served`                                                                                                                                         |
 | Served copy        | The `served` leg: the author's source re-rooted on its stored table, gates and all                                                                                                                                |
-| Re-root            | The text rewrite that points a source at its stored table                                                                                                                                                         |
+| Re-root            | The text rewrite that points a source at its stored table or its extract's generation: two span finders and chain walks (lexer and parse tree), one exact-view-call predicate                                                                              |
 | Leg decline        | A leg that does not answer one query; public form: the path report's `SkipReason`                                                                                                                                 |
 | Source decline     | A planned table not served for a source; public form: a serve verdict and a package warning                                                                                                                       |
 | Keeps gates        | A table, read, still enforces its source's gates, which `govern()` proves                                                                                                                                         |
 | Run store          | The catalog database's run, ledger and claim records                                                                                                                                                              |
-| Package plan       | A package's plan as plain data (`PackagePlan`), the one shape that crosses the load worker and the one the facade holds                                                                                           |
+| Package plan       | A package's plan as plain data (`PackagePlan`): the one shape that crosses the load worker; the plan lifecycle holds the planned extracts beside it                                                        |
 | Run plan           | The run's compiled view of the package plan (`RunPlan`): its build data beside each table's live source, the connections and the key-check compilers                                                              |
 | Physical table     | A name in a place (a connection or a destination), compared by the keys of `domain/physical_table.ts`, each named for what it is safe for                                                                         |
 | Table record       | A built table as a run records it: name as written, connection, destination (`TableRecord`)                                                                                                                       |
