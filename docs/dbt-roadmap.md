@@ -289,40 +289,12 @@ CI: dbt build → malloy-pub dbt check → publisher --check → reconcile (mf q
 
 Every front end that answers "is this right?" reports the same way: `publisher --check`,
 `malloy-pub check` (with `malloy-pub dbt check` as its narrow form), the findings of
-`malloy-pub dbt import`, and the verdicts of `malloy-pub dbt refresh`.
-
-| Exit    | Meaning                                                                                                                                                          |
-| ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`     | checked, and nothing fails                                                                                                                                       |
-| `1`     | checked, and at least one finding fails: an `error`, or a `warn` under `--fail-on-warnings`                                                                      |
-| `2`     | could not check (a bad manifest, an unsupported selector, an empty selection, a bad config): the answer is unknown, never "clean", and a finding never exits `2` |
-| `128+n` | interrupted by signal `n`                                                                                                                                        |
-
-The table covers check commands only; `malloy-pub materialize --wait` keeps its own `2` ("built, not
-served").
-
-- **`--format text|github|json`.** The default is `github` when `GITHUB_ACTIONS=true`, otherwise
-  `text`. `text` prints one finding per line on stdout,
-  `<file>:<line>:<col>: error|warning: <message> (<code>) [<scope>]`, where `<scope>` is `env/pkg`
-  for the server and the dbt `unique_id` for the offline commands; logs, summaries and diffs go to
-  stderr, so stdout stays parseable. `github` adds an `::error`/`::warning` annotation after each
-  line. The server spells the flags `--check-format` / `PUBLISHER_CHECK_FORMAT` and
-  `--check-fail-on-warnings`, because its settings are prefixed.
-- **JSON** is one document on stdout on every exit path, `2` included: `formatVersion` (1), `tool`,
-  `status` (`ok` | `failed` | `error`, matching exit 0 | 1 | 2), `summary` (`errors`, `warnings`),
-  `problems[]` and `error` (`{ code, message }` when it could not check). Each problem carries
-  `severity` (`error` | `warn`, the API's spelling), a required `code`, `message`, an optional
-  position (`file`, `line`, `column`, `endLine`, `endColumn`, 1-based), `environment` and `package`
-  (server only), `model` and `subject` (as on a package warning), `upstream` (`{ tool, id }`, for
-  example `{ "tool": "dbt", "id": "model.jaffle.fct_orders" }`) and a per-code `detail` object.
-- **Codes** share one kebab-case namespace with the package warning codes: compiler and package
-  warning codes pass through unchanged, except that a dbt binding maps Malloy's `user-type-*` codes
-  onto `dbt-column-*`; `package-load-failed`, `check-config-missing`, `check-config-invalid`,
-  `check-storage-failed` and `check-interrupted` are the check's own; and the dbt family is `dbt-*`
-  (listed under [the names](#the-names)). `--allow <code>` demotes a code to `warn`; v1 accepts only
-  `dbt-doc-changed`.
-- **Drift is an `error` in a check and a `warn` as a package warning at serve time,** so it never
-  blocks serving on its own.
+`malloy-pub dbt import`, and the verdicts of `malloy-pub dbt refresh`. The format (exit codes,
+`text`, `github` and JSON output, a problem's fields including the optional `why` and `fix`, and the
+code namespace) is defined once, in [the check format](check-format.md). The dbt family's codes
+are `dbt-*` (listed under [the names](#the-names)); a dbt binding maps Malloy's `user-type-*` codes
+onto `dbt-column-*`, and `--allow` accepts only `dbt-doc-changed` in v1. Drift is an `error` in a
+check and a `warn` as a package warning at serve time, so it never blocks serving on its own.
 
 ## The open-source primitives
 
@@ -735,9 +707,8 @@ P4 follows. The Snowflake track follows P2b.
 
 **P0, decisions and housekeeping.** No code.
 
-1. The shared check result format and the new public names: settled (above). What remains is
-   moving the format into a shared `docs/check-format.md` that `publisher --check` and the CLI both
-   cite.
+1. The shared check result format and the new public names: settled. The format lives in
+   [`docs/check-format.md`](check-format.md), which `publisher --check` and the CLI both cite.
 2. Publish the CLI as `@malloy-publisher/cli`, binary `malloy-pub`, released in lockstep with the
    server by the release workflow.
 3. Ask dbt Labs to merge jaffle-shop's license; until then, clone at setup.
