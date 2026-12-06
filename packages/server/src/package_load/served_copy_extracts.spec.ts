@@ -19,6 +19,7 @@ import { snapshotsChanging } from "../service/materialization/run/extract_catalo
 import { servedCopyConfig } from "../service/materialization/serve/served_copy_config";
 import { packageFiles } from "../service/materialization/text/package_files";
 import { overlayKeyOfPath } from "../service/overlay_key";
+import { testImportOf } from "../test_helpers/test_file_url";
 import { PackageLoadPool } from "./package_load_pool";
 import { compileServedCopyOnWorker } from "./served_copy_compile";
 
@@ -44,7 +45,7 @@ describe("a served copy's pass over a file holding an unbound extract note", () 
          path.join(realDir, "i.txt"),
          `#(extract) into="credible.x"\nquery: q is duckdb.sql("SELECT 1 AS a") -> { select: * }\n`,
       );
-      const model = `import "${path.join(realDir, "i.txt")}"\nsource: t is q\n`;
+      const model = `${testImportOf(path.join(realDir, "i.txt"))}\nsource: t is q\n`;
       fs.writeFileSync(path.join(realDir, "m.malloy"), model);
       files = new Map([
          [overlayKeyOfPath(path.join(linkDir, "m.malloy")), model],

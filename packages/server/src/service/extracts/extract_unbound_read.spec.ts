@@ -18,6 +18,7 @@ import {
    UnconfiguredConnectionError,
 } from "../../errors";
 import { writePackageFiles } from "../../test_helpers/temp_package";
+import { testImportOf } from "../../test_helpers/test_file_url";
 import { Environment } from "../environment";
 import { snapshotsChanging } from "../materialization/run/extract_catalog";
 import { createModelRuntime, makeHydrationRuntime } from "../model_runtime";
@@ -74,7 +75,7 @@ describe("a file holding an extract note the load did not bind", () => {
 
    it("fails the load when a model imports it through the package's realpath", async () => {
       const answer = await refusalOf({
-         "m.malloy": `import "${path.join(realDir, "env", "pkg", "i.txt")}"\nsource: t is q\n`,
+         "m.malloy": `${testImportOf(path.join(realDir, "env", "pkg", "i.txt"))}\nsource: t is q\n`,
          "i.txt": DECLARING,
       });
       expect(answer.status).toBe(424);
@@ -100,7 +101,7 @@ describe("a file holding an extract note the load did not bind", () => {
    it("refuses it in a model compiled on the main thread, reached through the package's realpath", async () => {
       const pkgDir = path.join(linkDir, "pkg");
       writePackageFiles(pkgDir, {
-         "m.malloy": `import "${path.join(realDir, "pkg", "i.txt")}"\nsource: t is q\n`,
+         "m.malloy": `${testImportOf(path.join(realDir, "pkg", "i.txt"))}\nsource: t is q\n`,
          "i.txt": DECLARING,
       });
       const config = new MalloyConfig({ connections: {} });
