@@ -6,7 +6,7 @@
  * session a build runs in, the native passthrough read that lets the source
  * warehouse compute the rows ({@link wrapPassthrough},
  * {@link issuePassthroughRead}), the CTAS that writes an extract's table with
- * its declared types ({@link buildSourceIntoStorage},
+ * its declared types ({@link buildGeneration},
  * {@link createTableWithDeclaredTypes}), and the destination sessions the
  * destination's admin operations (storage_admin.ts) run on. Each source
  * type's part in the read is its passthrough build's (passthrough_build.ts).
@@ -89,8 +89,7 @@ import {
    applySessionResourceLimits,
    escapeSQL,
 } from "../../duckdb_session_setup";
-import { NO_TRANSACTION, type WatermarkBound } from "./incremental_apply";
-import type { LateRows } from "../domain/types";
+import { NO_TRANSACTION } from "./incremental_apply";
 import {
    storageDestinationFile,
    storageDestinationRoot,
@@ -870,8 +869,8 @@ export function interruptOnAbort(
    return release;
 }
 
-/** Result of building one source into a storage destination. */
-export interface StorageBuildResult {
+/** What building one extract generation wrote. */
+export interface GenerationBuildResult {
    /** The connection the physical table now lives in (the destination). */
    storageDestinationName: string;
    /** Authoritative DuckDB column schema, captured post-build via DESCRIBE. */
@@ -883,87 +882,32 @@ export interface StorageBuildResult {
     */
    collations?: TableCollations;
    /**
-    * The addresses of the stored tables a build stacked on read in place of
-    * its source: what its entry's `builtFrom` names, and whose contracts
-    * bound how its strings compare. Absent for a build that read its
-    * source's warehouse.
-    */
-   readFrom?: string[];
-   /**
     * Rows in the table after the build, counted in the destination (cheap in
-    * DuckDB and DuckLake, which keep row counts with their files), and
-    * recorded as the manifest entry's `rowCount`. Null when the count could
-    * not be read; the build stands either way.
+    * DuckDB and DuckLake, which keep row counts with their files). Null when
+    * the count could not be read; the build stands either way.
     */
    rowCount: number | null;
    /**
     * What the source warehouse charged for the read, when its shape reported it.
-    * Null means unknown, not free (except on a chained build, which reads no
-    * warehouse).
+    * Null means unknown, not free.
     */
    readCost: BuildReadCost | null;
-   /** Present only when the table was advanced IN PLACE rather than rebuilt. */
-   refresh?: StorageRefreshOutcome;
-   /**
-    * For an incremental source that was rebuilt: where the new table reaches,
-    * the boundary that lets the NEXT refresh be a delta.
-    */
-   seededThrough?: WatermarkBound;
-   /**
-    * For a source that reads a persisted upstream: its rows were computed
-    * from the upstream's STORED table in the destination (`reused`). Absent
-    * for a source with no persisted upstream, whose only build reads the
-    * warehouse.
-    */
-   upstreamReuse?: "reused";
-}
-
-/** What an in-place refresh did, for the manifest entry to report. */
-interface StorageRefreshOutcome {
-   /** Absent for a refresh that applied nothing (the watermark had not moved). */
-   durationMs?: number;
-   /** The boundary now in force — where the next refresh starts. */
-   coveredThrough?: WatermarkBound;
-   /** `delta` advanced the table; `none` found nothing to apply. */
-   refresh: "delta" | "none";
-   /** What the delta's own warehouse read cost, when its shape reported it. */
-   readCost: BuildReadCost | null;
-   /** What the late-row check found below the delta (domain/types.ts). */
-   lateRows?: LateRows;
 }
 
 /**
- * A caller's chance to advance the table IN PLACE instead of rebuilding it,
- * handed a session that already holds the destination read-write and the source
- * federated. A callback because the decision is the caller's but the session
- * (whose credentials must not outlive this build) is owned here. Returning
- * undefined means "rebuild", which then runs on the same session.
+ * An incremental extract's delta (extract_delta.ts, `commitDelta`), run on
+ * the build's session once it holds the destination read-write and the
+ * source federated under `handle`, in place of the full CTAS. The session's
+ * credentials must not outlive the build, so the delta runs here rather
+ * than on a session of its caller's.
  */
-export interface StorageIncrementalRefresh {
-   /**
-    * Advance the table in place, or return undefined to have it rebuilt. Runs
-    * after the attach and the federation, before the CTAS.
-    */
-   plan: (deps: {
-      session: IsolatedSessionConnection;
-      sourceType: FederatedSourceType;
-      handle: string;
-      /** The destination-qualified, quoted path the DML must name. */
-      quotedTablePath: string;
-   }) => Promise<StorageRefreshOutcome | undefined>;
-   /**
-    * Record where the table a REBUILD just wrote reaches, so the next refresh can
-    * be a delta, and return that boundary. Runs on the same session after the
-    * CTAS, since the boundary is probed from the table. Undefined when there is
-    * no boundary (an empty source), so the next refresh rebuilds again.
-    */
-   afterSeed: (deps: {
-      session: DuckDBConnection;
-      quotedTablePath: string;
-   }) => Promise<WatermarkBound | undefined>;
-}
+export type GenerationDelta = (deps: {
+   session: IsolatedSessionConnection;
+   sourceType: FederatedSourceType;
+   handle: string;
+}) => Promise<void>;
 
-/** See `buildSourceIntoStorage`'s `deps`. */
+/** See `buildGeneration`'s `deps`. */
 export interface BuildSessionDeps {
    federate?: typeof federateSourceForPassthrough;
    read?: typeof issuePassthroughRead;
@@ -973,58 +917,8 @@ export interface BuildSessionDeps {
    bigQueryJobs?: PassthroughDeps["bigQueryJobs"];
 }
 
-/**
- * Advance an incremental table in place when its plan can: the result, or
- * undefined for a full build.
- */
-async function refreshInPlace(
-   incremental: StorageIncrementalRefresh,
-   session: IsolatedSessionConnection,
-   sourceType: ReturnType<typeof passthroughSourceType>,
-   handle: string,
-   target: string,
-   destinationName: string,
-): Promise<StorageBuildResult | undefined> {
-   const refreshed = await incremental.plan({
-      session,
-      sourceType,
-      handle,
-      quotedTablePath: target,
-   });
-   if (refreshed) {
-      return {
-         storageDestinationName: destinationName,
-         // A delta cannot change the shape, but the manifest entry
-         // declares the schema on every publication; omitting it would
-         // leave the source unservable until its next full build.
-         schema: await describeTable(session, target),
-         rowCount: await countStoredRows(session, target),
-         // A delta wrote in place, outside any transaction, and never
-         // changes the column set: read again, a failure fails the source
-         // after the write (its previous entry understates the table's
-         // freshness, never its rows).
-         collations: await readCollationsOrFail(session, target),
-         readCost: refreshed.readCost,
-         refresh: refreshed,
-      };
-   }
-   return undefined;
-}
-
-/**
- * Build one extract into a storage destination via native
- * query-passthrough CTAS, on a build-scoped DuckDB session created and disposed
- * here — so the read-write destination attach and the source credentials exist
- * only for the build and NEVER on the serve connection (least privilege).
- *
- * Attach destination read-write → federate source → `CREATE OR REPLACE TABLE`
- * from the passthrough → DESCRIBE the result → dispose. DuckLake's catalog swap
- * is transactional, so the replace is atomic.
- *
- * @returns the destination name and the captured schema, recorded on the
- *   manifest entry for the serve transform.
- */
-export async function buildSourceIntoStorage(params: {
+/** What {@link buildGeneration} builds, and where. */
+export interface GenerationBuildParams {
    destinationName: string;
    destinationConnection: ApiConnection;
    sourceConnection: ApiConnection;
@@ -1046,10 +940,10 @@ export async function buildSourceIntoStorage(params: {
     */
    queryMetadata?: QueryMetadata;
    /**
-    * Offered the chance to advance this table in place before the CTAS runs.
-    * Absent for a non-incremental source, which always builds in full.
+    * An incremental generation's delta, run in place of the CTAS. Absent
+    * for a full build.
     */
-   incremental?: StorageIncrementalRefresh;
+   delta?: GenerationDelta;
    /**
     * An extract's generation (run/extract_build.ts): the table is written
     * once, `CREATE TABLE` (an existing one fails the build, never replaced),
@@ -1069,7 +963,34 @@ export async function buildSourceIntoStorage(params: {
     * without a live warehouse.
     */
    deps?: BuildSessionDeps;
-}): Promise<StorageBuildResult> {
+}
+
+/**
+ * Build one extract generation into its destination via native
+ * query-passthrough CTAS, or run its incremental delta, on a build-scoped
+ * DuckDB session created and disposed here — so the read-write destination
+ * attach and the source credentials exist only for the build and NEVER on
+ * the serve connection (least privilege).
+ *
+ * Attach destination read-write → federate source → the delta, or the CTAS
+ * from the passthrough → DESCRIBE the result → dispose.
+ *
+ * @returns for a full build, the destination name and the captured schema,
+ *   recorded on the manifest entry for the serve transform; nothing for a
+ *   delta, which reports its own generation.
+ */
+export function buildGeneration(
+   params: GenerationBuildParams & { delta: GenerationDelta },
+): Promise<undefined>;
+export function buildGeneration(
+   params: GenerationBuildParams & { delta?: undefined },
+): Promise<GenerationBuildResult>;
+export function buildGeneration(
+   params: GenerationBuildParams,
+): Promise<GenerationBuildResult | undefined>;
+export async function buildGeneration(
+   params: GenerationBuildParams,
+): Promise<GenerationBuildResult | undefined> {
    const { destinationName, destinationConnection, sourceConnection } = params;
    const federate = params.deps?.federate ?? federateSourceForPassthrough;
 
@@ -1155,16 +1076,16 @@ export async function buildSourceIntoStorage(params: {
 }
 
 /**
- * {@link buildSourceIntoStorage}'s build on its session, once the source is
- * federated under `handle`: an in-place refresh when the plan can, else the
+ * {@link buildGeneration}'s build on its session, once the source is
+ * federated under `handle`: the delta when one is given, else the
  * passthrough CTAS.
  */
 async function buildOnFederatedSession(
-   params: Parameters<typeof buildSourceIntoStorage>[0],
+   params: GenerationBuildParams,
    session: IsolatedSessionConnection,
    sourceType: FederatedSourceType,
    handle: string,
-): Promise<StorageBuildResult> {
+): Promise<GenerationBuildResult | undefined> {
    const {
       destinationName,
       destinationConnection,
@@ -1191,19 +1112,12 @@ async function buildOnFederatedSession(
       STORAGE_DIALECT,
    );
 
-   // After the attach and federation, because the plan probes this
-   // destination to decide; a seed then continues on the same session.
-   const refreshed = params.incremental
-      ? await refreshInPlace(
-           params.incremental,
-           session,
-           sourceType,
-           handle,
-           target,
-           destinationName,
-        )
-      : undefined;
-   if (refreshed) return refreshed;
+   // After the attach and federation: the delta reads the origin through
+   // the passthrough and writes the destination.
+   if (params.delta) {
+      await params.delta({ session, sourceType, handle });
+      return undefined;
+   }
 
    // A Postgres numeric DuckDB would read as DOUBLE is read as its exact
    // text instead, staged, and stored as the DECIMAL that holds it
@@ -1257,15 +1171,7 @@ async function buildOnFederatedSession(
    } finally {
       await staged?.drop();
    }
-   // Record where the new snapshot reaches, so the next refresh can be a
-   // delta. On this session: the attach does not outlive this function.
-   const seededThrough = await params.incremental?.afterSeed({
-      session,
-      quotedTablePath: target,
-   });
-
    return {
-      seededThrough,
       storageDestinationName: destinationName,
       schema,
       rowCount: await countStoredRows(session, target),
@@ -1466,7 +1372,7 @@ function sourceFederationConfig(sourceConnection: ApiConnection): {
       bigqueryConnection: sourceConnection.bigqueryConnection,
       snowflakeConnection: sourceConnection.snowflakeConnection,
       postgresConnection: sourceConnection.postgresConnection,
-      // federatePostgres opens the tunnel; buildSourceIntoStorage closes it.
+      // federatePostgres opens the tunnel; buildGeneration closes it.
       proxy: sourceConnection.proxy,
    };
 }

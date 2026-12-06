@@ -7,7 +7,7 @@ import {
    markSql,
    watermarkLookback,
    watermarkType,
-} from "./extract_watermark";
+} from "./watermark";
 import {
    bytewiseWatermarkSql,
    extractDeltaSql as deltaSql,

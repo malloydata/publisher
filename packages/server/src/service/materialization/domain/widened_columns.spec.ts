@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { widenedColumns } from "./delta_type_widening";
+import { widenedColumns } from "./lossless_widening";
 
 /** Whether a column stored as `stored` is judged unable to hold `delta`. */
 const widened = (stored: string, delta: string) =>

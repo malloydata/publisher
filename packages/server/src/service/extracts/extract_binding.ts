@@ -118,7 +118,7 @@ import { freshnessWindowSeconds } from "../materialization/domain/freshness";
 import {
    watermarkLookback,
    watermarkType,
-} from "../materialization/domain/extract_watermark";
+} from "../materialization/domain/watermark";
 import { capabilitiesOf } from "../materialization/domain/dialect";
 import { isSameCatalog } from "../materialization/domain/same_catalog_build";
 import { destinationSchemaOf } from "../materialization/domain/storage_table_path";

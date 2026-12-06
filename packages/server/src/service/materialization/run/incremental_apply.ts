@@ -44,7 +44,7 @@ import {
    watermarkTextSql,
    withStatementTimeout,
 } from "./warehouse_sql";
-import { widenedColumns } from "./delta_type_widening";
+import { widenedColumns } from "../domain/lossless_widening";
 import { fromSubselect } from "../subselect";
 import type { LateRows } from "../domain/types";
 import {
@@ -61,13 +61,6 @@ import {
 export interface WatermarkBound {
    malloyType: string;
    value: string;
-}
-
-/** Malloy types a bound can be rendered for; the gate rejects everything else. */
-const RENDERABLE_TYPES = new Set(["date", "timestamp", "number", "string"]);
-
-export function isRenderableWatermarkType(malloyType: string): boolean {
-   return RENDERABLE_TYPES.has(malloyType);
 }
 
 /**
@@ -1488,7 +1481,7 @@ export interface DeltaTarget {
     * Each column of a delta's rows (`deltaSQL`, from {@link deltaRows}) with
     * its type as the TARGET's catalog would spell it, read without reading a
     * row. Absent where it cannot be read: the delta's types are then not
-    * judged (see delta_type_widening.ts).
+    * judged (see domain/lossless_widening.ts).
     */
    deltaColumnTypes?(
       deltaSQL: string,
@@ -1827,7 +1820,7 @@ export async function planIncrementalStep(inputs: {
  * Why the stored table cannot hold the delta's values as they are, or
  * undefined when it can: a column whose stored type is narrower than the
  * delta's (an upstream widened after the table was built, which Malloy's
- * types do not show; see delta_type_widening.ts), or a delta whose types
+ * types do not show; see domain/lossless_widening.ts), or a delta whose types
  * could not be read, which is not proven to fit (`failedCheck`, which the
  * package warns of). Either rebuilds the table in full, at the source's
  * types. Not judged when the target reads no types.

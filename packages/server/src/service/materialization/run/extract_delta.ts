@@ -22,7 +22,7 @@ import {
    markSql,
    watermarkType,
    type DeltaBound,
-} from "../domain/extract_watermark";
+} from "../domain/watermark";
 import { fromSubselect, subselectFor } from "../subselect";
 import {
    claimGeneration,

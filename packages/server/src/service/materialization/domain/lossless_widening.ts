@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Whether a column may move from one type to another without changing any value
- * it holds: the rule a keyed load judges an object's type against its table's by. No I/O.
+ * Whether a column may move from one type to another without changing any
+ * value it holds: the one rule for it. A keyed load judges an object's type
+ * against its table's by it (run/storage_table_load.ts), and an incremental
+ * refresh judges a delta's column types against its stored table's
+ * ({@link widenedColumns}). No I/O.
  */
 
 /** A stored type, parsed as far as {@link losslessWidening} compares one. */
@@ -51,7 +54,7 @@ function parsedType(type: string): ParsedType {
    const width = INTEGER_WIDTHS[t];
    if (width) return { kind: "int", ...width };
    const decimal =
-      /^(decimal|numeric|number|dec)\s*(?:\((\d+)\s*(?:,\s*(\d+))?\))?$/.exec(
+      /^(decimal|numeric|number|dec)\s*(?:\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\))?$/.exec(
          t,
       );
    if (decimal) {
@@ -96,6 +99,14 @@ function parsedType(type: string): ParsedType {
 }
 
 /**
+ * The integer digits a decimal holds in full: unbounded for an unconstrained
+ * one, whose precision and scale are both unbounded.
+ */
+function integerDigitsOf(d: { precision: number; scale: number }): number {
+   return d.precision === Infinity ? Infinity : d.precision - d.scale;
+}
+
+/**
  * Whether a column moved from `built` to `now` holds every value it held
  * exactly as before: the same type, or a widening that loses nothing (a
  * wider integer, a decimal with no fewer integer or fraction digits, an
@@ -116,7 +127,7 @@ export function losslessWidening(built: string, now: string): boolean {
       }
       if (to.kind === "decimal") {
          return (
-            to.precision - to.scale >=
+            integerDigitsOf(to) >=
             INTEGER_DIGITS[from.unsigned ? "unsigned" : "signed"][from.rank]
          );
       }
@@ -128,7 +139,7 @@ export function losslessWidening(built: string, now: string): boolean {
       return (
          to.kind === "decimal" &&
          to.scale >= from.scale &&
-         to.precision - to.scale >= from.precision - from.scale
+         integerDigitsOf(to) >= integerDigitsOf(from)
       );
    }
    if (from.kind === "float") {
@@ -142,4 +153,42 @@ export function losslessWidening(built: string, now: string): boolean {
       return to.kind === "char" && to.length === from.length;
    }
    return to.kind === "other" && to.spelling === from.spelling;
+}
+
+/**
+ * Each column whose stored type does not hold its delta type losslessly
+ * ({@link losslessWidening}), as `"name" (stored → delta)` text for a seed's
+ * reason, or an empty list.
+ *
+ * Malloy reads an INTEGER and a BIGINT, a FLOAT and a DOUBLE, all as
+ * `number`, so an upstream column widened after a table was built changes
+ * nothing the plan sees. A delta then writes the wider values into the
+ * narrower stored column: a BIGINT past 2^31 fails the delta on every run,
+ * and a DOUBLE is rounded into a FLOAT with no error, a wrong answer. Such a
+ * column makes the planner rebuild the table in full instead
+ * (`shape_mismatch`).
+ *
+ * Only numbers are judged: a pair either side of which is not an integer,
+ * float or decimal (two strings, a timestamp, an unknown type) is left to the
+ * delta, as are columns either side lacks.
+ */
+export function widenedColumns(
+   stored: ReadonlyMap<string, string>,
+   delta: ReadonlyMap<string, string>,
+): string[] {
+   const widened: string[] = [];
+   for (const [column, deltaType] of delta) {
+      const storedType = stored.get(column);
+      if (storedType === undefined) continue;
+      if (!isNumber(storedType) || !isNumber(deltaType)) continue;
+      if (losslessWidening(deltaType, storedType)) continue;
+      widened.push(`"${column}" (${storedType} → ${deltaType})`);
+   }
+   return widened;
+}
+
+/** Whether `type` is an integer, float or decimal type this rule reads. */
+function isNumber(type: string): boolean {
+   const { kind } = parsedType(type);
+   return kind === "int" || kind === "float" || kind === "decimal";
 }

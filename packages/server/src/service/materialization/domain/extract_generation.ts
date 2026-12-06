@@ -121,14 +121,6 @@ export interface PlannedExtract {
 }
 
 /**
- * Whether `table` is named as some extract's generation table:
- * `<target>__x<16 hex>__g<n>`, any case.
- */
-export function isGenerationTableName(table: string | undefined): boolean {
-   return /__x[0-9a-f]{16}__g[1-9][0-9]*$/i.test(table ?? "");
-}
-
-/**
  * Whether `table` (a path as a build reads it) names an extract's address:
  * `<target>__x<16 hex>`, or `<target>__xrefused` for one refused at load,
  * any case. A reader compiles to it and no build writes it. Told by the name

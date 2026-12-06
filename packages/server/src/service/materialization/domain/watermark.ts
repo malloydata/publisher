@@ -2,10 +2,24 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * An incremental extract's watermark (docs/extracts.md, "Incremental
- * extracts"): which output column types may be one, the high-water mark a
- * build derives from the data at its base snapshot (less `lookback=`), and
- * that mark as a literal in each dialect a delta is bounded in.
+ * The watermark and lookback rule of an incremental table, for both
+ * mechanisms: which column types may be a watermark, which `lookback=` each
+ * takes, and which rows a delta reads.
+ *
+ * The two mechanisms share the declaration (`refresh="incremental"`,
+ * `watermark=`, `merge_key=`, `lookback=`) and one NULL rule: a row whose
+ * watermark is NULL falls in no range, so it is in every delta, and a range
+ * replace deletes the same. They differ, by design, in what follows from a
+ * table's being stored live-equal or being a write-once generation:
+ *
+ * | | stored table | extract |
+ * |---|---|---|
+ * | watermark types | {@link STORED_WATERMARK_TYPES} | a date, timestamp or timestamptz, a number, or a `compare="exact"` string ({@link watermarkLookback}) |
+ * | `lookback=` | a duration, on a date or timestamp watermark, with a `merge_key=` ({@link STORED_LOOKBACK_TYPES}, at most {@link MAX_LOOKBACK_SECONDS}; the planner's rule 13, plan/incremental_policy.ts) | a duration on a temporal watermark, a number in the column's own units on a numeric one, none on a string; no `merge_key=` needed |
+ * | delta range | half-open `[start, end)`, `end` the run's clock, recorded in the run store's ledger (run/incremental_apply.ts), plus the NULL rows | `wm IS NULL OR wm >= <mark>` with no upper bound ({@link deltaPredicate}); NaN and ±Infinity are in it as NULL is |
+ * | mark | the ledger's recorded boundary, capped by the newest stored value | derived from the data at the base snapshot, less `lookback=` ({@link markSql}) |
+ *
+ * For an extract:
  *
  * - The mark is computed in DuckDB over the stored copy and read back as
  *   text, so a number never passes through a JavaScript `Number` and a
@@ -13,8 +27,6 @@
  * - A `timestamptz` mark is a UTC instant, and its literal names its zone in
  *   every dialect, so no session zone at the origin decides what it means.
  *   A naive `timestamp` literal is compared with a naive column as written.
- * - A row whose watermark is NULL is in every delta: the delta reads
- *   `wm IS NULL OR wm >= <mark>`, and a range replace deletes the same.
  *
  * Pure.
  */
@@ -22,7 +34,37 @@
 import { duckdbIdent } from "./duckdb_sql";
 import { freshnessWindowSeconds } from "./freshness";
 
-/** The temporal Malloy types a watermark may be. */
+/**
+ * The Malloy types a stored table's watermark may be: a `<`/`>=` range is
+ * built over it and its bound rendered as a literal in every dialect.
+ * Struct and array columns never reach the output schema, so they fail name
+ * resolution instead.
+ */
+export const STORED_WATERMARK_TYPES: ReadonlySet<string> = new Set([
+   "number",
+   "string",
+   "date",
+   "timestamp",
+]);
+
+/** Whether a stored table's watermark of Malloy type `malloyType` can be bounded. */
+export function isRenderableWatermarkType(malloyType: string): boolean {
+   return STORED_WATERMARK_TYPES.has(malloyType);
+}
+
+/**
+ * The watermark types a stored table's `lookback=` may move back: a
+ * duration is time.
+ */
+export const STORED_LOOKBACK_TYPES: ReadonlySet<string> = new Set([
+   "date",
+   "timestamp",
+]);
+
+/** The longest `lookback=` a stored table may declare: 365 days. */
+export const MAX_LOOKBACK_SECONDS = 365 * 86_400;
+
+/** The temporal Malloy types an extract's watermark may be. */
 const TEMPORAL = new Set(["date", "timestamp", "timestamptz"]);
 
 /** A `lookback=` written as a number, in the column's own units. */
@@ -48,7 +90,7 @@ export function watermarkType(
 export type Lookback = { seconds?: number; number?: string };
 
 /**
- * What a column of Malloy type `type` takes as a watermark with `lookback`
+ * What an extract's column of Malloy type `type` takes as a watermark with `lookback`
  * (as written), or why it cannot be one (`extract-watermark-unsupported`):
  *
  * - `type`: a date, a timestamp or a timestamptz, a number, or a string

@@ -12,7 +12,7 @@
  *   (`CREATE TABLE`, never replaced) in one transaction that claims the
  *   generation (extract_catalog.ts). An origin that is a passthrough
  *   warehouse is read through the build session's passthrough
- *   (`buildSourceIntoStorage`), with its exact read (extract_origin_read.ts).
+ *   (`buildGeneration`), with its exact read (extract_origin_read.ts).
  *   A chained extract (its origin is DuckLake: it reads the package's own
  *   extracts) is computed in the destination's session, from the upstream
  *   generations this run wrote or the host echoed, each read at its own
@@ -86,7 +86,7 @@ import type { OriginDescribe } from "../host";
 import type { OriginRowStream } from "../../extracts/staged_origin_read";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import {
-   buildSourceIntoStorage,
+   buildGeneration,
    createTableAndDescribe,
    issuePassthroughRead,
    withDestinationSession,
@@ -123,7 +123,7 @@ export interface ExtractBuildContext {
    upstreamGeneration?(target: string): EchoedGeneration | undefined;
    signal?: AbortSignal;
    now?: () => Date;
-   /** Test seam for the passthrough (`buildSourceIntoStorage`). */
+   /** Test seam for the passthrough (`buildGeneration`). */
    deps?: BuildSessionDeps;
    /** Test seam for the origins' exact reads. */
    originReads?: ExtractOriginReads;
@@ -428,29 +428,25 @@ async function buildFromOrigin(
    };
    if (order.mode === "incremental") {
       let applied: GenerationWritten | undefined;
-      await buildSourceIntoStorage({
+      await buildGeneration({
          ...common,
-         incremental: {
-            plan: async ({ session, sourceType, handle }) => {
-               applied = await commitDelta(
-                  order,
-                  site,
-                  session,
-                  planned.sql,
-                  read,
-                  (deltaSQL) =>
-                     readThrough(
-                        session,
-                        sourceType,
-                        handle,
-                        deltaSQL,
-                        undefined,
-                     ).then((r) => r.selectSQL),
-                  nonce,
-               );
-               return { refresh: "delta", readCost: null };
-            },
-            afterSeed: async () => undefined,
+         delta: async ({ session, sourceType, handle }) => {
+            applied = await commitDelta(
+               order,
+               site,
+               session,
+               planned.sql,
+               read,
+               (deltaSQL) =>
+                  readThrough(
+                     session,
+                     sourceType,
+                     handle,
+                     deltaSQL,
+                     undefined,
+                  ).then((r) => r.selectSQL),
+               nonce,
+            );
          },
       }).catch((error: unknown) => {
          // The delta committed and was confirmed; a step after it failed.
@@ -461,7 +457,7 @@ async function buildFromOrigin(
    }
    let claimed = false;
    let committed = false;
-   const built = await buildSourceIntoStorage({
+   const built = await buildGeneration({
       ...common,
       declaredColumns: planned.columns,
       extract: {

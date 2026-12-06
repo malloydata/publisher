@@ -18,6 +18,9 @@
 import { errorCodeOf } from "../../../error_code";
 import {
    dropVerdict,
+   expirableSnapshots,
+   generationKept,
+   isExtractGeneration,
    isTransientGuard,
    keptReasonOf,
    renameVerdict,
@@ -97,7 +100,6 @@ import {
    type TableSiteContext,
 } from "./table_site";
 import { capabilitiesOf } from "../domain/dialect";
-import { isGenerationTableName } from "../domain/extract_generation";
 import { type RunLifecycle } from "./run_lifecycle";
 import {
    entryTable,
@@ -242,17 +244,6 @@ function committedAt(m: Materialization): number {
 }
 
 /**
- * Whether an entry is an extract's generation: its `extract`, or a table
- * named as one, as a run's write targets name it without the entry.
- */
-function isExtractTableEntry(entry: ManifestEntry): boolean {
-   return (
-      entry.extract !== undefined ||
-      isGenerationTableName(entry.physicalTableName)
-   );
-}
-
-/**
  * Expire the snapshots of the extract generations a reclaim dropped
  * (`dropped`), per destination, but each snapshot a run in `others` still
  * names: a drop alone frees no files (docs/extracts.md, "Garbage
@@ -264,22 +255,10 @@ async function expireDroppedGenerations(
    dropped: readonly ManifestEntry[],
    others: readonly Materialization[],
 ): Promise<void> {
-   const keep = new Set<number>();
-   for (const m of others) {
-      for (const e of Object.values(m.manifest?.entries ?? {})) {
-         if (typeof e.extract?.snapshot === "number")
-            keep.add(e.extract.snapshot);
-      }
-   }
-   const byDestination = new Map<string, number[]>();
-   for (const e of dropped) {
-      const snapshot = e.extract?.snapshot;
-      const destination = entryDestination(e);
-      if (!destination || typeof snapshot !== "number") continue;
-      const list = byDestination.get(destination) ?? [];
-      list.push(snapshot);
-      byDestination.set(destination, list);
-   }
+   const { byDestination, keep } = expirableSnapshots(
+      dropped,
+      others.map((m) => Object.values(m.manifest?.entries ?? {})),
+   );
    for (const [destinationName, snapshots] of byDestination) {
       const destinationConnection = destinationForCleanup(
          environment,
@@ -1752,19 +1731,17 @@ export class Reclaimer {
       // referenced, another package's now, or in an unloaded version's
       // in-memory duckdb), for a caller that must not read them as dropped.
       skipped?: ManifestEntry[],
-      // Whether an extract's generation may be dropped: only an archived or
-      // deleted version's own auto-run tables (docs/extracts.md, "Garbage
-      // collection"). Every other reclaim keeps them: deleting a run is
-      // record-only for an extract, a host's generations are the host's,
-      // and an incremental generation's table is an earlier one's.
+      // Whether this reclaims an archived or deleted version's own auto-run
+      // tables, the only reclaim that may drop an extract's generation
+      // (generationKept; docs/extracts.md, "Garbage collection").
       dropsExtracts = false,
    ): Promise<ManifestEntry[]> {
       const m = { id: materializationId };
       const owed: ManifestEntry[] = [];
-      if (!dropsExtracts) {
-         const kept = entries.filter(isExtractTableEntry);
+      if (generationKept({ versionReclaimed: dropsExtracts })) {
+         const kept = entries.filter(isExtractGeneration);
          skipped?.push(...kept);
-         entries = entries.filter((e) => !isExtractTableEntry(e));
+         entries = entries.filter((e) => !isExtractGeneration(e));
       }
       const reach = dropReach(
          environment,
@@ -2615,7 +2592,7 @@ export class Reclaimer {
          droppedGenerations.push(
             ...entries.filter(
                (e) =>
-                  isExtractTableEntry(e) &&
+                  isExtractGeneration(e) &&
                   !skipped.includes(e) &&
                   !owed.includes(e),
             ),
