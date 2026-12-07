@@ -71,7 +71,7 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 | `#(classification)` | dimension, measure, view, join | list | none |
 | `#(column)` | dimension, measure, view, join | tag | closed |
 | `#(contract)` | reserved | tag | none |
-| `#(dbmeta)` | source, query, dimension, measure, view, join | tag | open |
+| `#(dbmeta)` | source, query, dimension, measure, view, join | tag | closed |
 | `#(dbt)` | reserved | tag | none |
 | `#(doc)` | anywhere | prose | none |
 | `#(extract)` | source, query, view | tag | closed |
@@ -134,8 +134,8 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 ### `#(dbmeta)`
 
 - **Attaches to:** A source, a named query, a dimension, a measure, a view or a join. Anywhere else: `dbmeta-invalid`, which fails the load.
-- **Payload:** MOTLY tag properties, open; `description="…"` is the database's description of the table or column.
-- **Keys:** Open: any key is read as written.
+- **Payload:** MOTLY tag properties. `description` a quoted string, the database's description of the table or column. A connection with `dbmeta` on writes it.
+- **Keys:** `description`. Closed: any other key is `dbmeta-unknown-key`, which fails the load.
 - **Does not parse:** `dbmeta-unparseable`, which fails the load.
 - **Before a statement that declares two or more fields:** `dbmeta-invalid`, which fails the load.
 

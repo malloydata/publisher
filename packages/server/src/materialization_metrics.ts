@@ -102,6 +102,7 @@ export const ANNOTATION_FINDING_CODES = [
    "classification-invalid",
    "dbmeta-invalid",
    "dbmeta-unparseable",
+   "dbmeta-unknown-key",
    "doc-invalid",
    "extract-invalid",
    "index-invalid",

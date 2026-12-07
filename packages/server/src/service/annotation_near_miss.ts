@@ -26,6 +26,9 @@
  * (service/index_note.ts): only `#(index)`, with its own keys, is read, and
  * anything else fails the load.
  *
+ * A note on the `#(dbmeta)` route is held to its one key, `description=`
+ * (service/dbmeta_note.ts): any other key fails the load.
+ *
  * A note whose prefix Malloy cannot route at all (`#percent`) is reported too
  * (`annotation-malformed-route`): Malloy warns at compile, but nothing carried
  * that warning to the package until now.
@@ -84,6 +87,7 @@ import {
 } from "./annotations";
 import { collectAuthorizeNearMissesAllRoutes } from "./authorize";
 import { readColumnNote } from "./column_note";
+import { dbmetaNoteFindings } from "./dbmeta_note";
 import {
    ANNOTATION_OLD_KEY_FORM_CODE,
    oldKeyFormMessage,
@@ -518,9 +522,20 @@ export function annotationNearMisses(
       ...findings,
       ...misplacedRouteFindings(declared),
       ...unparseableRouteFindings(declared),
+      ...dbmetaKeyFindings(declared),
       ...statementRouteFindings(notes.filter((note) => !note.unread)),
       ...oldKeyFormFindings(notes.filter((note) => !note.unread)),
    ];
+}
+
+/** The `#(dbmeta)` key check (dbmeta_note.ts) on each note on that route. */
+function dbmetaKeyFindings(notes: readonly ScannedNote[]): AnnotationFinding[] {
+   return notes.flatMap((note) =>
+      dbmetaNoteFindings(note.text, note.at).map((f) => ({
+         ...f,
+         ...(note.subject ? { subject: note.subject } : {}),
+      })),
+   );
 }
 
 /**
