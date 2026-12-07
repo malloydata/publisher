@@ -26,12 +26,13 @@ import dlt_sync
 from dlt_sync_test import FakeAdmin
 
 try:
-    import dlt  # noqa: F401
-    import pyarrow  # noqa: F401
+    import dlt
+    import pyarrow
 
-    HAVE_DLT = True
+    # Another version runs the 1.33.0-specific assertions and fails them, so it skips instead.
+    DLT_AT_PINS = {"dlt": dlt.__version__, "pyarrow": pyarrow.__version__} == dlt_sync.PINS
 except ImportError:
-    HAVE_DLT = False
+    DLT_AT_PINS = False
 
 ADMIN = os.environ.get("DLT_SYNC_ADMIN")
 REST = os.environ.get("DLT_SYNC_REST", "http://127.0.0.1:4000").rstrip("/")
@@ -82,7 +83,7 @@ def utc_rows(count):
     return [{"id": i, "updated_at": BASE + timedelta(hours=i), "meta": {"a": i}} for i in range(count)]
 
 
-@unittest.skipUnless(HAVE_DLT, "needs dlt and pyarrow at their pins")
+@unittest.skipUnless(DLT_AT_PINS, "needs dlt and pyarrow at their pins")
 class DltBehaviorTests(unittest.TestCase):
     """What dlt 1.33.0 does that dlt-sync leans on."""
 
@@ -453,7 +454,7 @@ class DltBehaviorTests(unittest.TestCase):
         self.assertNotIn("staged files kept", err)
 
 
-@unittest.skipUnless(HAVE_DLT and ADMIN, "needs dlt and DLT_SYNC_ADMIN (a Publisher admin API)")
+@unittest.skipUnless(DLT_AT_PINS and ADMIN, "needs dlt and pyarrow at their pins, and DLT_SYNC_ADMIN (a Publisher admin API)")
 class EndToEndTests(unittest.TestCase):
     """One lifecycle in order, against the default catalog; each step builds on the one before."""
 

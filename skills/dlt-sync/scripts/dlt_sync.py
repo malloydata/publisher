@@ -40,7 +40,7 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 UTC = timezone.utc
 
 RERUN_FIX = "fix the error above in the source, or run again if it was transient"
-# Credible's runner: pins, destination, env, limits; see references/contract.md for the pinned commits.
+# Credible's runner: pins, destination, env, limits; references/contract.md states them.
 PINS = {"dlt": "1.33.0", "pyarrow": "26.0.1"}
 MIN_PYARROW_MAJOR = 19  # pa.json_ arrives in pyarrow 19
 DLT_COLUMNS = frozenset({"_dlt_id", "_dlt_load_id"})

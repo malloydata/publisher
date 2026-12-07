@@ -1,6 +1,6 @@
 ---
 name: dlt-sync
-description: Use to build a dlt sync, test its output the way Credible loads it, and load it into a local DuckLake through Publisher to read it in Malloy.
+description: Use to build a dlt sync, check its output against a hosted sync runner's load rules, and load it into a local DuckLake through Publisher to read it in Malloy.
 ---
 <!--
 Copyright (c) Credible Data Inc.
