@@ -314,6 +314,39 @@ describe("an `#(index)` note", () => {
       ).toEqual(["index-invalid", "index-invalid", "index-invalid"]);
    });
 
+   it("fails on a property nested under a key, which takes none", () => {
+      expect(indexNoteFindings('#(index) refresh="full" { x=1 }')).toEqual([
+         expect.objectContaining({
+            code: "index-unknown-key",
+            message:
+               '`#(index) refresh="full" { x=1 }`: `refresh.x=` is not a key #(index) reads, so it does nothing',
+            rewrite:
+               "remove it: #(index) reads only refresh=, freshness.window= and freshness.fallback=",
+         }),
+      ]);
+      for (const text of [
+         '#(index) freshness.window="24h" { unit="h" }',
+         '#(index) freshness { window="6h" fallback="live" { why="x" } }',
+         '#(index) refresh="full" { x }',
+      ]) {
+         expect([text, codes(text)]).toEqual([text, ["index-unknown-key"]]);
+      }
+      expect(codes('#(index) refresh="nightly" { a=1 b=2 }')).toEqual([
+         "index-invalid",
+         "index-unknown-key",
+         "index-unknown-key",
+      ]);
+   });
+
+   it("reads the last of a repeated key", () => {
+      expect(
+         codes('#(index) freshness.window="24h" freshness.window="bad"'),
+      ).toEqual(["index-invalid"]);
+      expect(
+         codes('#(index) freshness.window="bad" freshness.window="24h"'),
+      ).toEqual([]);
+   });
+
    it("fails on a retired key, with its rewrite", () => {
       expect(indexNoteFindings("#(index) sharing=private")[0]).toMatchObject({
          code: "index-retired-key",

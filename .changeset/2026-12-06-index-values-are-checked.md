@@ -11,4 +11,6 @@
 - A `freshness.window=` that is not a whole number greater than zero and one unit (`s`, `m`, `h`, `d` or `w`), such as `"24H"`, `"0h"`, `"1.5h"` or `"24 hours"`.
 - A `refresh=` other than `"full"` or `"incremental"` (case-sensitive).
 
+**[breaking] A property nested under an `#(index)` key, such as `refresh="full" { x=1 }`, now fails as `index-unknown-key`.** A key's value takes no properties of its own; before, they were never read.
+
 **Who is affected:** a package with such a value on an `#(index)` note, which loaded before because only the key names were checked. **What to do:** apply the fix the error names. See [annotation-reference.md](../docs/annotation-reference.md#index).

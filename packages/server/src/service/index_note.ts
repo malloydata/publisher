@@ -293,6 +293,17 @@ function keyFindings(
                malformed(INDEX_INVALID_CODE, problem.why, problem.fix),
             );
          }
+         // A key's value takes no properties of its own.
+         for (const [nested] of value.entries()) {
+            if (!value.has(nested)) continue;
+            findings.push(
+               malformed(
+                  INDEX_UNKNOWN_KEY_CODE,
+                  `\`${path}.${nested}=\` is not a key #(index) reads, so it does nothing`,
+                  REMOVE_IT,
+               ),
+            );
+         }
          continue;
       }
       if (INDEX_KEY_PATHS.some((known) => known.startsWith(`${path}.`))) {
