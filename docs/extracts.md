@@ -340,6 +340,9 @@ Origin rules the type mapping and the collation reads carry:
   as exact text at the origin. SQL Server has no session time zone, so a `datetime2` watermark's
   naive bound compares as written.
 - **Local DuckDB and DuckLake origins** are described by Publisher's lockdown single-SELECT parse (`assertDuckdbOneSelect`), then `DESCRIBE <sql>` on the environment's shared connection; nothing is prepared. A describe past its budget (`timeoutMs`) waits for the statement to finish, with no upper bound, then reports the timeout: it is never interrupted, since the shared connection may be running another caller's statement.
+- **Nested results.** A `nest:` in the target's output is refused (`extract-type-unmapped`).
+  An origin column that is an array or a record is copied as a list or a struct, under the rules
+  above.
 - **Package-file globs.** A file read by a package-relative path may use three glob forms, `*`,
   `**` and `?`, each matched within the package over the package listing, never by the filesystem,
   so a glob reaches no file outside the package. Any other glob syntax (`[…]`, `{…}`) is refused as
@@ -728,6 +731,46 @@ caller is the reader's gates' business. Not compute or billing (a warehouse, a b
 BigQuery location), and not `setupSQL`, which can carry a secret. Pointing a connection at another
 host, database or project changes the address, and the next build writes a new one.
 
+## Conformance
+
+The conformance fixture's extract variant
+(`packages/server/tests/component/r4/extract_conformance.component.spec.ts`) checks that an
+extract answers as its origin does live. Every fixture shape that declares a stored source or view
+is rendered as a hand-written `#(extract)`, and the variant's own shapes
+(`tests/component/r4/conformance/extract_shapes.ts`) cover type mapping and its refusals,
+collations with and without `compare="exact"`, views, named queries and refinements, gates and
+givens, incremental generations and chains. Each is built by a standalone run over a managed
+DuckLake whose catalog is in Postgres, and each query is compared with the same shape with its
+declarations dropped, under each column's declared comparison. Where the contract says the
+extract must not answer, the variant checks that it refuses. A known bug is recorded with its
+shape, and its test asserts the wrong output it gives today, so it turns red when the bug is fixed.
+
+It runs in CI on a DuckDB and a Postgres origin, in the `Postgres-gated extract conformance` job.
+Locally, from `packages/server`, with a throwaway Postgres for the catalog:
+
+```bash
+PUBLISHER_TEST_POSTGRES_URL=postgres://… bun test --timeout 600000 \
+  tests/component/r4/extract_conformance.component.spec.ts
+```
+
+`CONFORMANCE_REPORT=1` prints every case's outcome. `UPDATE_GOLDENS=1` rewrites each unit's
+golden (its extract plan and answers) under `tests/goldens/materialization/extract_conformance/`.
+
+**Real warehouses.** BigQuery, Snowflake and SQL Server origins are run by hand. These variables
+add a run of the fixture's shapes on that origin, beside the two above (the variant's own shapes
+stay on DuckDB and Postgres):
+
+| Variable | |
+|---|---|
+| `EXTRACT_CONFORMANCE_WAREHOUSE` | `bigquery`, `snowflake` or `sqlserver` |
+| `EXTRACT_CONFORMANCE_CONNECTION` | the origin's Publisher connection, as JSON or a path to a JSON file (its `name` is replaced) |
+| `EXTRACT_CONFORMANCE_SCHEMA` | the schema (BigQuery: dataset) to create the fixture's tables in |
+| `EXTRACT_CONFORMANCE_CREATE_TABLES` | must be `1`: the run creates `xconf_<run>_orders`, `_customers` and `_lines` there, and drops them after |
+
+`PUBLISHER_TEST_POSTGRES_URL` is still needed for the catalog. On a real warehouse, a shape that
+the DuckDB or Postgres run expects refused must be refused, with any message. On SQL Server every
+text column needs `compare="exact"` (above), so most shapes are refused there by design.
+
 ## The contract
 
 Every field, state, code and reason below is emitted by the release that brings extracts. `api-doc.yaml`
@@ -814,12 +857,14 @@ still-loaded version's table are kept.
 
 ### Incremental extracts
 
-`#(extract) … refresh="incremental" watermark="<col>" [merge_key="<col>"] [lookback="<duration>"]`
+`#(extract) … refresh="incremental" watermark="<col>" [merge_key=["<col>"]] [lookback="<duration>"]`
 builds each refresh as a generation of its own, never an append to one. Its rules are its own, not
 a stored table's incremental ones ([docs/materialization.md](materialization.md)): it runs on
 every origin, `lookback=` needs no `merge_key=` and takes a number on a number watermark, a NULL
 or non-finite watermark is in every delta, and each refresh is a new generation, so a host never
-keeps one table name across refreshes as it must for a stored table. Two load refusals are its
+keeps one table name across refreshes as it must for a stored table. `merge_key=` names one
+column, as a one-item list or a plain string (`merge_key="<col>"`); a list of more than one column
+fails the load (`extract-merge-key-invalid`): compound keys are not supported on extracts yet. Two load refusals are its
 own: a `watermark=` or `merge_key=` that is not an output column of the target
 (`extract-key-not-output`), and a watermark of a type below (`extract-watermark-unsupported`).
 
@@ -861,7 +906,7 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
     bound is always written as an explicit UTC instant literal in each dialect's syntax. A naive
     `timestamp` bound is read in UTC at the origin: the build pins the origin session's time zone
     to UTC, and a naive `timestamp` watermark on a dialect whose session zone Publisher cannot pin refuses the extract at load. On BigQuery a Malloy `timestamp` is a BigQuery `TIMESTAMP`, its bound `TIMESTAMP '…+00'`, and a `DATETIME`, which arrives as `sql native` with rawType `datetime`, takes a `DATETIME '…'` bound; any other BigQuery type is refused by its type;
-  - a Malloy `number` column, its bound rendered from the exact text of the value, never through a JavaScript `Number` (Malloy types Postgres `numeric` and a double alike, so the exact text keeps a decimal exact), with `lookback=` a number in the column's own units (`lookback="100"`);
+  - a Malloy `number` column, its bound rendered from the exact text of the value, never through a JavaScript `Number` (Malloy types Postgres `numeric` and a double alike, so the exact text keeps a decimal exact), with `lookback=` a number in the column's own units (`lookback=100`; a number written as a string, `lookback="100"`, fails the load with that rewrite);
   - a string, only when the column is declared `#(column) compare="exact"` and the origin compares it bytewise, so the origin and the copy order it alike, with no `lookback=`. The bound is compared bytewise at the origin: Postgres `COLLATE "C"`, BigQuery and Snowflake `COLLATE(<col>, '')`, DuckDB as it is. On Postgres this holds only when the server's `server_encoding` is UTF8, since only then does `COLLATE "C"` byte order match DuckDB's code-point order; on any other encoding a string watermark refuses the extract at load. On a dialect where Publisher cannot force a bytewise comparison, a string watermark refuses the extract at load.
 
   Any other type, a `lookback=` that does not fit the watermark's type, a naive `timestamp` on a dialect whose zone cannot be pinned, a string on a dialect whose comparison cannot be made bytewise, and a string on a Postgres server whose `server_encoding` is not UTF8 each refuse the extract at load

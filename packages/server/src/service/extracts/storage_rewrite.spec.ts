@@ -211,9 +211,22 @@ source: t is pg.table('public.t') extend { measure: n is count() }
       );
    });
 
+   it("writes the extract in the style rule's forms: a list, a number unquoted", async () => {
+      const text = `source: raw is pg.table('public.orders')
+
+#(materialize) storage="lake" refresh="incremental" watermark="seq" merge_key=["id"] lookback=100
+source: orders is raw -> { select: id, seq }
+`;
+      const s = await scan({ "m.malloy": text });
+      const rewritten = s.texts?.get("m.malloy") ?? "";
+      expect(rewritten.split("\n")[2]).toBe(
+         `#(extract) into="credible.m__orders__${hex("m.malloy")}" refresh="incremental" watermark="seq" merge_key=["id"] lookback=100`,
+      );
+   });
+
    it("carries the incremental keys, and names what it does not apply", async () => {
       const s = await scan({
-         "m.malloy": `#(materialize) storage="lake" refresh="incremental" watermark="updated_at" freshness.window="1h" freshness.fallback="live" queryMetadata.team="x"
+         "m.malloy": `#(materialize) storage="lake" refresh="incremental" watermark="updated_at" freshness.window="1h" freshness.fallback="live" query_metadata.team="x"
 source: orders is pg.table('public.orders') -> { select: id, updated_at }
 
 #@ -persist
@@ -227,7 +240,7 @@ source: fresh is orders extend { dimension: two is id * 2 }
       });
       expect(s.storageRewritten?.[0].notApplied).toEqual([
          'freshness.fallback="live" is not applied: an extract is never answered live',
-         "queryMetadata= is not applied: an extract's build carries none",
+         "query_metadata= is not applied: an extract's build carries none",
          "#@ -persist on fresh is not applied: fresh reads the copy",
       ]);
    });

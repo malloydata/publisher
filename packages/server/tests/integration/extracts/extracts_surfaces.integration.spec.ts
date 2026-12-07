@@ -176,7 +176,7 @@ const REFINED_VIEW_AGG = `source: va is pg.table('public.orders') extend {
 query: y2 is va -> va_by_acct + { aggregate: c2 is count() }
 `;
 
-const REPORT = `##| artifact { layout=grid title="Surfaces"
+const REPORT = `##| artifact { layout="grid" title="Surfaces"
   tiles=[ "s_reader -> { group_by: name; aggregate: c }" ]
 }
 |##

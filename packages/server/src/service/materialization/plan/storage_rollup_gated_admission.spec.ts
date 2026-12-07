@@ -70,7 +70,7 @@ source: k is raw extend {
       `#(access_filter) tenant in $TENANTS
 source: k is raw extend {
   join_one: t is tenants on tenant = t.tid
-  #@ preaggregate grain="tenant, t.tier"
+  #@ preaggregate grain=["tenant", "t.tier"]
   measure: total is amount.sum()
 }`,
    ],

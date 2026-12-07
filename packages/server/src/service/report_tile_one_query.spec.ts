@@ -20,7 +20,7 @@ const MODEL = `source: t is duckdb.sql("SELECT 1 AS a") extend { view: v is { se
 
 /** A linear report over `m.malloy` whose one tile is `tile`, as MOTLY quotes it. */
 const report = (tile: string) =>
-   `## artifact { layout=linear title="x" tiles=[${JSON.stringify(tile)}] }\nimport "m.malloy"\n`;
+   `## artifact { layout="linear" title="x" tiles=[${JSON.stringify(tile)}] }\nimport "m.malloy"\n`;
 
 describe("a linear report's tile", () => {
    let rootDir: string;

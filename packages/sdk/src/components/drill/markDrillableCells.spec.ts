@@ -41,7 +41,7 @@ describe("drillableFieldNames", () => {
       // column and paint it as a link that does nothing.
       const names = drillableFieldNames(
          viz([
-            field("category", ['# drill { to=overview } label="Category"\n']),
+            field("category", ['# drill { to="overview" } label="Category"\n']),
             field("total_sales", ["# currency\n"]),
          ]),
          navigateOnly,
@@ -55,7 +55,7 @@ describe("drillableFieldNames", () => {
       // controls to write to stays plain text rather than promising a click it
       // would then swallow.
       const names = drillableFieldNames(
-         viz([field("region", ["# drill { to=self }\n"])]),
+         viz([field("region", ['# drill { to="self" }\n'])]),
          navigateOnly,
       );
       expect(names.size).toBe(0);
@@ -85,7 +85,7 @@ describe("drillableFieldNames", () => {
       // nothing. The affordance is given up instead, on both columns.
       const names = drillableFieldNames(
          viz([
-            field("region", ['# drill { to=overview } label="Region"\n']),
+            field("region", ['# drill { to="overview" } label="Region"\n']),
             field("ship_from", ['# label="Region"\n']),
          ]),
          navigateOnly,
@@ -99,7 +99,7 @@ describe("drillableFieldNames", () => {
    it("still marks a label no other field renders", () => {
       const names = drillableFieldNames(
          viz([
-            field("region", ['# drill { to=overview } label="Region"\n']),
+            field("region", ['# drill { to="overview" } label="Region"\n']),
             field("ship_from", ['# label="Origin"\n']),
          ]),
          navigateOnly,
