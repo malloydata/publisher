@@ -54,7 +54,10 @@ import { errMessage } from "../../../utils";
 import {
    applyDeltaScript,
    countLateRows,
+   deltaHoldsNullKey,
    isMergeKeyGuardFailure,
+   isMergeKeyNullFailure,
+   MergeKeyNullError,
    mergeGuardedInStatement,
    planIncrementalStep,
    probeRepeatedKey,
@@ -1017,6 +1020,12 @@ export async function applyIncrementalStep(params: {
       };
    }
 
+   if (
+      step.nullKeyProbe &&
+      (await deltaHoldsNullKey(target.runner, step.nullKeyProbe))
+   ) {
+      throw new MergeKeyNullError(params.sourceName, lineage.mergeKeys);
+   }
    const startTime = performance.now();
    // One call, so the range replace's DELETE and INSERT commit or roll back
    // together (see deltaScript). A failure leaves the table and the boundary
@@ -1029,6 +1038,9 @@ export async function applyIncrementalStep(params: {
          target.abortSignal,
       );
    } catch (err) {
+      if (lineage.strategy === "merge" && isMergeKeyNullFailure(err)) {
+         throw new MergeKeyNullError(params.sourceName, lineage.mergeKeys);
+      }
       const rolledBack = guardedSeed(err, lineage);
       if (!rolledBack) throw err;
       reportIncrementalStep({

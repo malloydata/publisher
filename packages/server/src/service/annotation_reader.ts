@@ -1136,8 +1136,9 @@ const PERSIST_KEYS_DEPRECATED_CODE = "deprecated-persist-keys";
  * {@link PERSIST_KEYS_DEPRECATED_CODE}, a warning: the source builds and
  * serves as before, and rebuilds once when moved to `#(materialize)`. A bare
  * `#@ persist` stays valid, and so does every `#@ persist` line Publisher
- * generates itself: only an author's notes are read here. `storage=` has its
- * own finding.
+ * generates itself: only an author's notes are read here. `storage=` on a
+ * view or a named query is `persist-retired-key` too, its rewrite an
+ * `#(extract)` line; on a source it is rewritten (extracts/storage_rewrite.ts).
  */
 export function persistKeysRetiredFindings(
    annotations: Annotations,
@@ -1151,6 +1152,21 @@ export function persistKeysRetiredFindings(
    }
    if (!tag.has("persist")) return [];
    const nested = tag.tag("persist");
+   // `storage=` on a result is retired, as on `#(materialize)` there.
+   const storage: AnnotationFinding[] =
+      position !== "source" && (tag.has("storage") || !!nested?.has("storage"))
+         ? [
+              {
+                 route: "@",
+                 outcome: "malformed",
+                 code: "persist-retired-key",
+                 message: `\`storage=\` is not read on \`#@ persist\` on a ${position === "view" ? "view" : "named query"}`,
+                 rewrite:
+                    'write `#(extract) into="<connection>.<table>"` in place of the `#@ persist` line to copy the result into a managed database: storage= is retired, and a view or named query never stores into a destination',
+                 key: "storage",
+              },
+           ]
+         : [];
    const carried = new Tag({});
    for (const from of [tag, nested]) {
       for (const [key, value] of from?.entries() ?? []) {
@@ -1160,7 +1176,7 @@ export function persistKeysRetiredFindings(
       }
    }
    const keys = Object.keys(carried.properties ?? {});
-   if (keys.length === 0) return [];
+   if (keys.length === 0) return storage;
    // malloy-text: key names and a rewrite shown in a finding's message, never compiled
    const named = keys.map((k) => `\`${k}\``).join(", ");
    const line = `#(materialize) ${motlyAssignments(carried).join(" ")}`;
@@ -1189,6 +1205,7 @@ export function persistKeysRetiredFindings(
       ];
    }
    return [
+      ...storage,
       {
          route: "@",
          outcome: "malformed",

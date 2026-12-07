@@ -44,7 +44,7 @@ import {
    watermarkTextSql,
    withStatementTimeout,
 } from "./warehouse_sql";
-import { widenedColumns } from "../domain/lossless_widening";
+import { changedColumns, widenedColumns } from "../domain/lossless_widening";
 import { fromSubselect } from "../subselect";
 import type { LateRows } from "../domain/types";
 import {
@@ -770,6 +770,39 @@ export function lineageMatchColumns(lineage: {
 export const MERGE_KEY_GUARD_MESSAGE = "incremental-merge-key-not-unique";
 
 /**
+ * The text a merge's key guard fails with for a NULL merge key, and the
+ * code of the build failure it becomes ({@link MergeKeyNullError}).
+ */
+export const MERGE_KEY_NULL_MESSAGE = "incremental-merge-key-null";
+
+/** Whether an error is a merge's key guard failing on a NULL merge key. */
+export function isMergeKeyNullFailure(err: unknown): boolean {
+   return errMessage(err).includes(MERGE_KEY_NULL_MESSAGE);
+}
+
+/**
+ * A merge's delta holds a NULL merge key: a NULL key has no identity, so no
+ * merge can say which stored row it replaces. The delta rolled back and the
+ * build fails, as an extract's does (`extract-merge-key-invalid`); it is
+ * never rebuilt in full, which would copy the NULL keys a next delta cannot
+ * merge.
+ */
+export class MergeKeyNullError extends Error {
+   /** The SourceFailure `code`. */
+   readonly code = MERGE_KEY_NULL_MESSAGE;
+
+   constructor(sourceName: string, mergeKeys: readonly string[]) {
+      super(
+         `${sourceName}'s merge_key="${mergeKeys.join(",")}" is null in its delta: ` +
+            `a merge needs a key that is non-null and unique within each delta, ` +
+            `so the delta was not written. Filter the rows with a NULL key out ` +
+            `of the source, or merge on a key that is never null`,
+      );
+      this.name = "MergeKeyNullError";
+   }
+}
+
+/**
  * The errors an engine raises itself when a merge's source holds one key on
  * more than one row that matches a stored row: where there is no guard
  * ({@link mergeKeyGuard}), they are how a repeated key is known. Matched by
@@ -833,20 +866,59 @@ function mergeKeyGuard(
    dialect: string,
    deltaSQL: string,
    matchNames: readonly string[],
+   mergeKeys: readonly string[],
 ): string {
-   const passes = passesUnless(
+   const nullKey = mergeKeyNullSql(dialect, mergeKeys);
+   const unique = passesUnless(
       dialect,
-      "__merge_key_rows > 1",
+      `__merge_key_rows > 1 AND NOT (${nullKey})`,
       MERGE_KEY_GUARD_MESSAGE,
    );
-   if (passes === undefined) return deltaSQL;
+   const nonNull = passesUnless(dialect, nullKey, MERGE_KEY_NULL_MESSAGE);
+   if (unique === undefined || nonNull === undefined) return deltaSQL;
    const partition = matchNames
       .map((k) => quoteIdentifier(k, dialect))
       .join(", ");
    return (
       `SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY ${partition}) ` +
       `AS __merge_key_rows FROM (${deltaSQL}) AS __g) AS __k ` +
-      `WHERE ${passes}`
+      `WHERE ${nonNull} AND ${unique}`
+   );
+}
+
+/** True for a row whose merge key (any of `mergeKeys`) is NULL. */
+function mergeKeyNullSql(dialect: string, mergeKeys: readonly string[]) {
+   return mergeKeys
+      .map((k) => `${quoteIdentifier(k, dialect)} IS NULL`)
+      .join(" OR ");
+}
+
+/**
+ * Whether a delta holds a NULL merge key, read by `probe`
+ * ({@link mergeKeyNullProbeSql}), for a dialect whose merge statement carries
+ * no guard ({@link mergeGuardedInStatement}): run before the merge, so a NULL
+ * key fails the build ({@link MergeKeyNullError}) before anything is written.
+ */
+export async function deltaHoldsNullKey(
+   runner: SqlRunner,
+   probe: string,
+): Promise<boolean> {
+   return probeRows((await runner(probe)).rows).length > 0;
+}
+
+/** {@link deltaHoldsNullKey}'s read; undefined where the statement guards it. */
+export function mergeKeyNullProbeSql(
+   dialect: string,
+   deltaSQL: string,
+   mergeKeys: readonly string[],
+): string | undefined {
+   if (mergeKeys.length === 0 || mergeGuardedInStatement(dialect)) {
+      return undefined;
+   }
+   return probeSelect(
+      dialect,
+      `SELECT 1 AS ${probeAlias("null_key", dialect)} FROM (${deltaSQL}) AS __n ` +
+         `WHERE ${mergeKeyNullSql(dialect, mergeKeys)} LIMIT 1`,
    );
 }
 
@@ -927,7 +999,7 @@ export function deltaStatements(params: {
          .map((c) => `${q(c)} = __s.${q(c)}`);
       const clauses = [
          `MERGE INTO ${quotedTablePath} AS __t`,
-         `USING (${mergeKeyGuard(dialect, deltaSQL, matchNames)}) AS __s`,
+         `USING (${mergeKeyGuard(dialect, deltaSQL, matchNames, mergeKeys)}) AS __s`,
          `ON ${on}`,
       ];
       // When every column is an identity column there is nothing to SET, and an
@@ -1297,6 +1369,8 @@ export type IncrementalStep =
         /** The boundary to record once the DML commits (always `end`). */
         coveredThrough: WatermarkBound;
         statements: string[];
+        /** A merge's NULL-key read, run before its statements ({@link mergeKeyNullProbeSql}). */
+        nullKeyProbe?: string;
      };
 
 /**
@@ -1754,12 +1828,18 @@ export async function planIncrementalStep(inputs: {
          ),
       })),
    });
+   const nullKeyProbe = mergeKeyNullProbeSql(
+      dialect,
+      deltaSQL,
+      (lineage.mergeKeys ?? []).map(column),
+   );
    return {
       mode: "delta",
       start,
       end: end.bound,
       coveredThrough: end.bound,
       statements,
+      ...(nullKeyProbe ? { nullKeyProbe } : {}),
    };
 }
 
@@ -1767,9 +1847,10 @@ export async function planIncrementalStep(inputs: {
  * Why the stored table cannot hold the delta's values as they are, or
  * undefined when it can: a column whose stored type is narrower than the
  * delta's (an upstream widened after the table was built, which Malloy's
- * types do not show; see domain/lossless_widening.ts), or a delta whose types
- * could not be read, which is not proven to fit (`failedCheck`, which the
- * package warns of). Either rebuilds the table in full, at the source's
+ * types do not show; see domain/lossless_widening.ts), a column of any other
+ * type than the delta's (narrowed, or another type altogether), or a delta
+ * whose types could not be read, which is not proven to fit (`failedCheck`,
+ * which the package warns of). Either rebuilds the table in full, at the source's
  * types. Not judged when the target reads no types.
  */
 async function storedColumnsNarrower(
@@ -1799,12 +1880,21 @@ async function storedColumnsNarrower(
    }
    if (!delta.types) return undefined;
    const widened = widenedColumns(storedTypes, delta.types);
-   if (widened.length === 0) return undefined;
+   if (widened.length > 0) {
+      return {
+         reason:
+            `the table's columns cannot hold the delta's values exactly: ` +
+            `${widened.join(", ")} (stored → source). The source's column was ` +
+            `widened after the table was built, so the table is rebuilt at its type`,
+      };
+   }
+   const changed = changedColumns(storedTypes, delta.types);
+   if (changed.length === 0) return undefined;
    return {
       reason:
-         `the table's columns cannot hold the delta's values exactly: ` +
-         `${widened.join(", ")} (stored → source). The source's column was ` +
-         `widened after the table was built, so the table is rebuilt at its type`,
+         `the delta's column types differ from the table's: ` +
+         `${changed.join(", ")} (stored → source). A delta would change its ` +
+         `values to fit, so the table is rebuilt at the source's types`,
    };
 }
 

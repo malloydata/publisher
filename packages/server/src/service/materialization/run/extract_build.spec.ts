@@ -23,6 +23,7 @@ import { buildExtracts, type ExtractBuildContext } from "./extract_build";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
 import type { BuildSessionDeps } from "./materialization_build_session";
 import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
+import { withQueryMetadataOn } from "../../../test_helpers/materialization_service_harness";
 import { startMetricsHarness } from "../../../test_helpers/metrics_harness";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
@@ -832,6 +833,60 @@ describe("a chained full generation, and a cancel after COMMIT", () => {
             spy.mockRestore();
          }
       }
+   });
+});
+
+describe("an extract build's origin reads", () => {
+   withQueryMetadataOn();
+
+   /** A context whose origin read records the metadata each read carries. */
+   function tagged(bags: unknown[]): ExtractBuildContext {
+      return context(() => ROWS, {
+         environment: {
+            getApiConnection: () =>
+               ({
+                  name: "pg",
+                  type: "postgres",
+                  queryMetadata: { deployment: "eu", billing: "self" },
+                  queryMetadataEnforced: { billing: "cc-1" },
+               }) as never,
+            getStorageDestination: () => lake.destination,
+            getEnvironmentPath: () => lake.environmentPath,
+         },
+         buildMetadata: {
+            packageMaterialization: {
+               queryMetadata: { team: "finance", billing: "team" },
+            } as never,
+            context: { queryClass: "materialize", runId: "run-7" },
+         },
+         deps: {
+            ...deps(() => ROWS),
+            read: async (_s, _t, _h, _sql, queryMetadata) => {
+               bags.push(queryMetadata);
+               return { selectSQL: ROWS, jobId: null, cost: null };
+            },
+         },
+      });
+   }
+
+   const expected = {
+      deployment: "eu",
+      team: "finance",
+      // The connection's enforced layer wins over every declared one.
+      billing: "cc-1",
+      class: "materialize",
+      run_id: "run-7",
+      source: "orders_extract",
+   };
+
+   it("carry the run's query metadata, full and incremental, the enforced layer winning", async () => {
+      const bags: unknown[] = [];
+      const p = planned({ incremental: { watermark: "updated_at" } });
+      const first = await build(p, 1, tagged(bags));
+      expect(first.failure).toBeUndefined();
+      const second = await build(p, 2, tagged(bags), first.entry);
+      expect(second.failure).toBeUndefined();
+      expect(bags).toEqual([expected, expected]);
    });
 });
 

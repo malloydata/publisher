@@ -1300,11 +1300,20 @@ export class Reclaimer {
       const copies = await this.loadedCopies(
          environment,
          environmentId,
-         (pkg) => pkg.boundTableNames?.() ?? [],
+         (pkg) => boundNames(pkg, "boundTableNames"),
       );
-      const bound = copies.find((c) =>
-         c.names.some((name) => leafKey(name) === identity),
+      const bound = copies.find(
+         (c) =>
+            c.names === undefined ||
+            c.names.some((name) => leafKey(name) === identity),
       );
+      if (bound?.names === undefined && bound) {
+         throw unknownBindings(
+            `Table '${physicalTableName}' on connection '${connectionName}'`,
+            bound.label,
+            "boundTableNames",
+         );
+      }
       if (bound) {
          throw new MaterializedTableDropRefusedError(
             "TABLE_IN_USE",
@@ -1324,9 +1333,9 @@ export class Reclaimer {
    private async loadedCopies(
       environment: MaterializationEnvironment,
       environmentId: string,
-      names: (pkg: MaterializationPackage) => string[],
-   ): Promise<{ label: string; names: string[] }[]> {
-      const copies: { label: string; names: string[] }[] = [];
+      names: (pkg: MaterializationPackage) => string[] | undefined,
+   ): Promise<LoadedCopy[]> {
+      const copies: LoadedCopy[] = [];
       for (const pkg of environment.getLoadedPackages()) {
          copies.push({
             label: `package '${pkg.getPackageName()}'`,
@@ -1408,13 +1417,26 @@ export class Reclaimer {
                         environment,
                         environmentId,
                         (pkg) =>
-                           pkg.boundStorageTableNames?.(
+                           boundNames(
+                              pkg,
+                              "boundStorageTableNames",
                               request.destinationName,
-                           ) ?? [],
+                           ),
                      )
-                  ).find((c) =>
-                     c.names.some((n) => mayBeSameTable(n, physicalTableName)),
+                  ).find(
+                     (c) =>
+                        c.names === undefined ||
+                        c.names.some((n) =>
+                           mayBeSameTable(n, physicalTableName),
+                        ),
                   );
+                  if (bound?.names === undefined && bound) {
+                     throw unknownBindings(
+                        `Table ${where}`,
+                        bound.label,
+                        "boundStorageTableNames",
+                     );
+                  }
                   if (bound) {
                      throw new MaterializedTableDropRefusedError(
                         "TABLE_IN_USE",
@@ -2549,12 +2571,22 @@ export class Reclaimer {
       );
       // A table a loaded copy is bound to (a host's manifest, an extract
       // generation it serves) is kept as a run's reference is.
-      for (const copy of await this.loadedCopies(
+      const copies = await this.loadedCopies(
          environment,
          environmentId,
-         (pkg) => pkg.boundStorageTableNames?.() ?? [],
-      )) {
-         for (const name of copy.names) {
+         (pkg) => boundNames(pkg, "boundStorageTableNames"),
+      );
+      const unknown = copies.find((c) => c.names === undefined);
+      if (unknown) {
+         // Which tables it serves cannot be told: nothing is reclaimed.
+         logger.warn(
+            "A retired version's tables are kept: a loaded copy cannot say which tables it is bound to",
+            { environmentId, packageName, copy: unknown.label },
+         );
+         return;
+      }
+      for (const copy of copies) {
+         for (const name of copy.names!) {
             stillReferenced.add(leafReferenceKey(name));
          }
       }
@@ -2691,4 +2723,41 @@ export class Reclaimer {
          }
       });
    }
+}
+
+/** A loaded copy of a package, and the tables it is bound to: undefined when it cannot say. */
+interface LoadedCopy {
+   label: string;
+   names: string[] | undefined;
+}
+
+/**
+ * The tables `pkg` is bound to, by host method `method`; undefined for a
+ * host object without it (one built against older types, or plain JS),
+ * which is then taken to be bound to every table.
+ */
+function boundNames(
+   pkg: MaterializationPackage,
+   method: "boundTableNames" | "boundStorageTableNames",
+   destination?: string,
+): string[] | undefined {
+   const read = (pkg as Partial<MaterializationPackage>)[method];
+   if (typeof read !== "function") return undefined;
+   return method === "boundStorageTableNames"
+      ? pkg.boundStorageTableNames(destination)
+      : pkg.boundTableNames();
+}
+
+/** A drop refused because `label`'s host cannot say which tables it is bound to. */
+function unknownBindings(
+   table: string,
+   label: string,
+   method: string,
+): MaterializedTableDropRefusedError {
+   return new MaterializedTableDropRefusedError(
+      "TABLE_IN_USE",
+      `${table} is not dropped (TABLE_IN_USE): ${label} cannot say which ` +
+         `tables it is bound to (its host does not implement ${method}), so ` +
+         `it may be serving it.`,
+   );
 }

@@ -67,6 +67,7 @@ query: q is s -> {
   limit: 10
 }
 query: z is s -> { select: id, name, ts, d_month, c is ts::date }
+query: zny is s -> { timezone: 'America/New_York'; select: id, d_month }
 `;
 
 /** The served model: each target re-rooted on its copy. */
@@ -85,6 +86,8 @@ query: q_alias is q
 query: v_alias is __publisher_x_by_name
 source: zoned is z extend { timezone: 'America/New_York' }
 source: zoned_stage is z -> { timezone: 'America/New_York'; group_by: d_month }
+query: zny is credible.table('qc_zny_copy') -> { select: id, d_month; where: 'publisher-extract-reroot credible.qc_zny_copy' = 'publisher-extract-reroot credible.qc_zny_copy' }
+source: zny_stage is zny -> { timezone: 'Europe/Paris'; group_by: d_month }
 source: joins_zoned_stage is credible.table('qc_base_copy') extend {
   join_cross: zs is zoned_stage
 }
@@ -105,7 +108,8 @@ beforeAll(async () => {
       "CREATE OR REPLACE TABLE qc_base_copy AS SELECT 1 AS id; " +
          "CREATE OR REPLACE TABLE qc_q_copy AS SELECT 'a' AS name, 7 AS account_id, 10.0 AS dbl, 'a' AS renamed, DATE '2024-01-01' AS dt_month, 5.0 AS total, 1 AS n, 1 AS r; " +
          "CREATE OR REPLACE TABLE qc_z_copy AS SELECT 1 AS id, 'a' AS name, TIMESTAMP '2024-01-01 03:00:00' AS ts, TIMESTAMP '2024-01-01' AS d_month, DATE '2024-01-01' AS c; " +
-         "CREATE OR REPLACE TABLE qc_v_copy AS SELECT 'a' AS name, TIMESTAMP '2024-01-01' AS d, 5.0 AS total",
+         "CREATE OR REPLACE TABLE qc_v_copy AS SELECT 'a' AS name, TIMESTAMP '2024-01-01' AS d, 5.0 AS total; " +
+         "CREATE OR REPLACE TABLE qc_zny_copy AS SELECT 1 AS id, TIMESTAMP '2024-01-01' AS d_month",
    );
    runtime = new Runtime({
       urlReader: new InMemoryURLReader(new Map([[SERVED_URL, SERVED]])),
@@ -159,6 +163,17 @@ beforeAll(async () => {
          table: "qc_v_copy",
          kind: "view",
          shape: shapeOf(view, "vq"),
+      },
+      {
+         declaredBy: {
+            target: "credible.qc_zny_copy",
+            queryName: "zny",
+            modelPath: "m.malloy",
+         },
+         connection: "credible",
+         table: "qc_zny_copy",
+         kind: "query",
+         shape: shapeOf(original, "zny"),
       },
    ];
 });
@@ -406,7 +421,7 @@ describe("a timezone: query over a stored truncation", () => {
    it("refuses one that reads a zone-dependent output, by any route", async () => {
       for (const [query, field] of [
          ["run: z + { timezone: 'America/New_York' }", "d_month"],
-         ["run: z -> { timezone: 'UTC'; group_by: c }", "c"],
+         ["run: z -> { timezone: 'Europe/Paris'; group_by: c }", "c"],
          [
             "run: reader -> { timezone: 'America/New_York'; group_by: m2 }",
             "d_month",
@@ -432,8 +447,10 @@ describe("a timezone: query over a stored truncation", () => {
       }
    });
 
-   it("admits one that reads no zone-dependent output, and any query without timezone:", async () => {
+   it("admits one that reads no zone-dependent output, one in the zone the copy was built in, and any query without timezone:", async () => {
       for (const query of [
+         // Built with no timezone:, in UTC.
+         "run: z -> { timezone: 'UTC'; group_by: c, d_month }",
          "run: z -> { timezone: 'America/New_York'; group_by: id, name, ts }",
          "run: z -> { group_by: d_month }",
          "run: reader -> { group_by: m2 }",
@@ -446,9 +463,32 @@ describe("a timezone: query over a stored truncation", () => {
       }
    });
 
+   it("admits a query in the zone the copy was built in, and refuses another, through a source built on a stage too", async () => {
+      expect(targets[3].shape!.buildZone).toEqual({
+         zone: "America/New_York",
+      });
+      expect(targets[1].shape!.buildZone).toEqual({ zone: undefined });
+      expect(
+         await refusalOf(
+            "run: zny -> { timezone: 'America/New_York'; group_by: d_month }",
+            assertTimezoneReads,
+         ),
+      ).toBeUndefined();
+      for (const query of [
+         "run: zny -> { timezone: 'UTC'; group_by: d_month }",
+         "run: zny_stage -> { group_by: d_month }",
+      ]) {
+         const refusal = await refusalOf(query, assertTimezoneReads);
+         expect([query, refusal?.constructor]).toEqual([
+            query,
+            ExtractTimezoneRefusedError,
+         ]);
+      }
+   });
+
    it("answers in the contract's words, with extract.field", async () => {
       const refusal = (await refusalOf(
-         "run: z -> { timezone: 'UTC'; group_by: c }",
+         "run: z -> { timezone: 'Europe/Paris'; group_by: c }",
          assertTimezoneReads,
       )) as ExtractTimezoneRefusedError;
       expect(refusal.message).toBe(

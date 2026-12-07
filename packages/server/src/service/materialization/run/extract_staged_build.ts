@@ -21,6 +21,7 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
+import type { QueryMetadata } from "../../query_metadata";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import {
    stageOriginRead,
@@ -77,6 +78,8 @@ export async function buildStagedGeneration(
    describe: OriginDescribe,
    options: {
       signal?: AbortSignal;
+      /** The query metadata each origin read carries (extract_build.ts). */
+      queryMetadata?: QueryMetadata;
       originReads?: ExtractOriginReads;
       /** Test seam: the registered row streamers. */
       originStreams?: ReadonlyMap<string, OriginRowStream>;
@@ -98,6 +101,9 @@ export async function buildStagedGeneration(
       stageOriginRead(origin, sql, columns, staging.dir, {
          subselect: subselectFor(order.planned.originDialect),
          ...(options.signal ? { signal: options.signal } : {}),
+         ...(options.queryMetadata
+            ? { queryMetadata: options.queryMetadata }
+            : {}),
          ...(options.originStreams ? { streams: options.originStreams } : {}),
       }).catch((error: unknown) => {
          // The stream, not the data, ended early: a retry is not the fix.

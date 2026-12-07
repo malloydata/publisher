@@ -263,18 +263,17 @@ describe("#@ persist on a named query", () => {
          "materialize-query-invalid",
       ],
       [
-         // The load rewrites a named `storage=` into an extract first; one
-         // that reaches the planner is refused, named or empty.
+         // Retired on a named query, named or empty: never rewritten.
          "a storage=",
          "#@ persist storage=lake",
-         "`storage=` places no table",
-         "persist-query-invalid",
+         "`storage=` is not read on `#@ persist` on a named query",
+         "persist-retired-key",
       ],
       [
          "an empty storage=",
          '#@ persist storage=""',
-         "`storage=` places no table",
-         "persist-query-invalid",
+         "`storage=` is not read on `#@ persist` on a named query",
+         "persist-retired-key",
       ],
       [
          "a line that does not parse",

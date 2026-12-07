@@ -339,7 +339,9 @@ function storageDeclaration(def: StorageDefinition):
          };
       }
    }
-   const persist = routeTag(notes, "@");
+   // `#@ persist storage=` on a view or named query fails the load
+   // (persist-retired-key, annotation_reader.ts): never rewritten.
+   const persist = def.kind === "source" ? routeTag(notes, "@") : undefined;
    if (persist?.has("persist")) {
       const destination = storageOf(persist, "persist");
       if (destination) {

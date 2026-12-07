@@ -28,6 +28,11 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
+import { mergeQueryMetadata, type QueryMetadata } from "../../query_metadata";
+import {
+   connectionMetadataLayers,
+   type BuildQueryMetadata,
+} from "./build_query_tag";
 import { randomUUID } from "node:crypto";
 import { logger } from "../../../logger";
 import { connectionTypeOf } from "../../connection_type";
@@ -141,6 +146,13 @@ export interface ExtractBuildContext {
    originReads?: ExtractOriginReads;
    /** Test seam for the staged origins' row streamers. */
    originStreams?: ReadonlyMap<string, OriginRowStream>;
+   /**
+    * The run's query-metadata layers: each origin read carries the origin
+    * connection's default and enforced metadata, the package's declared
+    * bag, and the run's context naming the extract, as a stored build's
+    * warehouse statements do. Absent: none is attached.
+    */
+   buildMetadata?: BuildQueryMetadata;
    /**
     * A standalone run: an incremental build that cannot extend its base
     * ({@link ExtractReseedError}) is built in full, in the same run, rather
@@ -427,6 +439,38 @@ async function describedAtBuild(
    return describedColumns(order, connection, context.describeOrigin);
 }
 
+/**
+ * The query metadata `order`'s origin reads carry: the origin connection's
+ * default and enforced layers, the package's declared bag and the run's
+ * context naming the extract. Fails open, as a stored build's does: a
+ * dropped property is logged, never a failed build.
+ */
+function originQueryMetadata(
+   order: ExtractBuildOrder,
+   context: ExtractBuildContext,
+): QueryMetadata | undefined {
+   const meta = context.buildMetadata;
+   if (!meta) return undefined;
+   const { planned } = order;
+   const layers = connectionMetadataLayers(
+      context.environment,
+      planned.originConnection,
+   );
+   const resolved = mergeQueryMetadata({
+      connection: layers.default,
+      enforced: layers.enforced,
+      model: meta.packageMaterialization?.queryMetadata ?? null,
+      context: { ...meta.context, source: planned.queryName },
+   });
+   if (resolved.drops.length > 0) {
+      logger.warn("Dropped query-metadata properties for an extract build", {
+         target: planned.target,
+         drops: resolved.drops,
+      });
+   }
+   return resolved.metadata;
+}
+
 /** A generation read from the extract query's origin. */
 async function buildFromOrigin(
    order: ExtractBuildOrder,
@@ -454,6 +498,7 @@ async function buildFromOrigin(
             `its origin ${planned.originConnection} is described at build, which this run cannot`,
          );
       }
+      const queryMetadata = originQueryMetadata(order, context);
       return buildStagedGeneration(
          order,
          site,
@@ -463,6 +508,7 @@ async function buildFromOrigin(
          context.describeOrigin,
          {
             ...(context.signal ? { signal: context.signal } : {}),
+            ...(queryMetadata ? { queryMetadata } : {}),
             ...(context.originReads
                ? { originReads: context.originReads }
                : {}),
@@ -488,6 +534,7 @@ async function buildFromOrigin(
       const r = await passthrough(...args);
       return read.select ? { ...r, selectSQL: read.select(r.selectSQL) } : r;
    };
+   const queryMetadata = originQueryMetadata(order, context);
    const common = {
       destinationName: site.destinationName,
       destinationConnection: site.destinationConnection,
@@ -496,6 +543,7 @@ async function buildFromOrigin(
       physicalTableName: order.table,
       environmentPath: site.environmentPath,
       ...(context.signal ? { signal: context.signal } : {}),
+      ...(queryMetadata ? { queryMetadata } : {}),
       deps: { ...context.deps, read: readThrough },
    };
    if (order.mode === "incremental") {
@@ -515,7 +563,7 @@ async function buildFromOrigin(
                      sourceType,
                      handle,
                      deltaSQL,
-                     undefined,
+                     queryMetadata,
                   ).then((r) => r.selectSQL),
                nonce,
             );

@@ -109,7 +109,7 @@ source: orders is raw -> { select: id, name } extend {
       ]);
    });
 
-   it("takes name='s leaf as the table, and rewrites #@ persist storage= on a view and a named query", async () => {
+   it("never rewrites #@ persist storage= on a view or a named query: the plan fails the load there (persist-retired-key)", async () => {
       const s = await scan({
          "sub/m.malloy": `source: raw is pg.table('public.orders') extend {
   #@ persist storage="lake"
@@ -121,29 +121,8 @@ query: names is raw -> { group_by: name }
 `,
       });
       expect(s.findings).toEqual([]);
-      expect(
-         s.declarations.map((d) => [d.queryName, d.target, d.generatedFrom]),
-      ).toEqual([
-         [
-            "names",
-            "order_names",
-            {
-               modelPath: "sub/m.malloy",
-               annotation: "persist",
-               queryName: "names",
-            },
-         ],
-         [
-            "raw.by_name",
-            `m__raw__by_name__${hex("sub/m.malloy")}`,
-            {
-               modelPath: "sub/m.malloy",
-               annotation: "persist",
-               sourceName: "raw",
-               viewName: "by_name",
-            },
-         ],
-      ]);
+      expect(s.declarations).toEqual([]);
+      expect(s.storageRewritten ?? []).toEqual([]);
    });
 
    it("copies a source rooted on a query as a query over the name it starts from, or over its own .sql() read", async () => {
@@ -248,7 +227,7 @@ source: fresh is orders extend { dimension: two is id * 2 }
    it("fails the load, on its own route, for a fallback outside live and stale_ok, before the rewrite", async () => {
       const s = await scan({
          "m.malloy": `#@ persist storage="lake" freshness.fallback="fail"
-query: retired_rows is pg.table('public.orders') -> { select: id }
+source: retired_rows is pg.table('public.orders') -> { select: id }
 
 #(materialize) storage="lake" freshness.fallback="bogus"
 source: bogus_rows is pg.table('public.orders') -> { select: id }
