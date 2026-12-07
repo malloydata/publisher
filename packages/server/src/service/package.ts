@@ -3277,7 +3277,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       };
       for (const [modelPath, model] of this.models) {
          lines.push(
-            ...(await authorSqlRefusals(modelPath, model.getModelDef(), {
+            ...(await authorSqlRefusals(modelPath, model.authorSqlInventory(), {
                managedSchemas: schemasOf,
                extractScope,
                modelPathOf,

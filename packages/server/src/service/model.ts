@@ -202,6 +202,10 @@ import {
 } from "./model_policy";
 import { QueryPrivileges, type QueryRequest } from "./model_query_request";
 import { modelAnnotationFindings } from "./model_annotation_findings";
+import {
+   authorSqlInventory,
+   type AuthorSqlInventory,
+} from "./author_sql_inventory";
 import { extractBinderOf } from "./extracts/extract_binding";
 import { GENERATED_PREFIX } from "./extracts/extract_scan";
 import {
@@ -1168,6 +1172,7 @@ export class Model {
       model.workerAnnotationFindings = data.annotationFindings as
          | AnnotationFinding[]
          | undefined;
+      model.authorSql = data.authorSql as AuthorSqlInventory | undefined;
       return model;
    }
 
@@ -1415,6 +1420,15 @@ export class Model {
          );
       }
       return this.nearMissFindings;
+   }
+
+   /** {@link authorSqlInventory}'s memo, or `SerializedModel.authorSql`: the worker's read of this IR. */
+   private authorSql: AuthorSqlInventory | undefined;
+
+   /** The author SQL this model holds (author_sql_inventory.ts); none when it did not compile. */
+   public authorSqlInventory(): AuthorSqlInventory {
+      this.authorSql ??= authorSqlInventory(this.modelDef ?? {});
+      return this.authorSql;
    }
 
    /**

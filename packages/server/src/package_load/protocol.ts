@@ -36,6 +36,7 @@
  */
 
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
+import type { AuthorSqlInventory } from "../service/author_sql_inventory";
 import type {
    AnnotationFinding,
    PackageAnnotationFinding,
@@ -114,8 +115,10 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  * computed here so the main thread only matches and renders it.
  *
  * 14: `SerializedModel.annotationFindings`.
+ *
+ * 15: `SerializedModel.authorSql`.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 14;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 15;
 
 // ──────────────────────────────────────────────────────────────────────
 // Direction: main ──▶ worker (load-package job)
@@ -354,6 +357,13 @@ export interface SerializedModel {
     * did not compile.
     */
    annotationFindings?: AnnotationFinding[];
+   /**
+    * The model's author SQL (`authorSqlInventory` in
+    * service/author_sql_inventory.ts), read here so the main thread never
+    * walks the IR for it; it only parses what this lists. Absent when the
+    * model did not compile.
+    */
+   authorSql?: AuthorSqlInventory;
 }
 
 export type { SerializedNotebookCell } from "./notebook_cell_wire";
