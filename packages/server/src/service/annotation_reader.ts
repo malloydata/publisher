@@ -519,7 +519,8 @@ export const MATERIALIZE_V2_ROUTES: ReadonlySet<string> = new Set([
 const RESERVED: RouteSpec = {
    payload: "tag",
    attachesTo: [],
-   grammar: "Reserved: nothing reads it yet, so nothing on it is checked.",
+   grammar:
+      "Reserved: nothing reads it yet, so nothing on a bracketed note is checked. A bare `#` or `##` tag opening with the route word fails the load.",
    reserved: true,
 };
 

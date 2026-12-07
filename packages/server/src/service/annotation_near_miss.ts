@@ -413,6 +413,19 @@ export function annotationNearMisses(
       if (intended !== "malformed" && intended.bare) {
          const level = note.text.trimStart().startsWith("##") ? "##" : "#";
          const spelled = `${level}(${intended.route})`;
+         // A reserved route is read by nothing yet: the message says so, and
+         // offers renaming the tag beside the route.
+         if (PUBLISHER_ROUTES[intended.route]?.reserved) {
+            findings.push({
+               route: intended.route,
+               outcome: "malformed",
+               code: invalidCode(intended.route),
+               message: `\`${written}\` uses the reserved route word \`${intended.route}\``,
+               rewrite: `write \`${spelled}\` (reserved: Publisher does not read it yet) or rename your tag`,
+               ...where,
+            });
+            continue;
+         }
          findings.push({
             route: intended.route,
             outcome: "malformed",

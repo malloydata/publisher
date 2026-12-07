@@ -94,7 +94,6 @@ describe("annotationNearMisses", () => {
          ["# secure", "secure-invalid", "#(secure)"],
          ["## markdown prose", "markdown-invalid", "##(markdown) prose"],
          ["## text prose", "markdown-invalid", "##(text) prose"],
-         ["# test unique", "test-invalid", "#(test) unique"],
          ["# index=false", "index-invalid", null],
          ['# doc="Revenue, net"', "doc-invalid", '#(doc) "Revenue, net"'],
          [
@@ -113,6 +112,19 @@ describe("annotationNearMisses", () => {
                ? `write the route as \`${text.startsWith("##") ? "##" : "#"}(${code.replace(/-invalid$/, "")})\` on its own line`
                : `write \`${rewrite}\``,
          );
+      }
+   });
+
+   it("fails a bare tag opening with a reserved route word, saying the route is reserved", () => {
+      for (const word of ["test", "dbt", "ingest", "contract"]) {
+         const [finding, ...rest] = scan(`# ${word} unique`);
+         expect(rest).toEqual([]);
+         expect(finding).toMatchObject({
+            code: `${word}-invalid`,
+            outcome: "malformed",
+            message: `\`# ${word} unique\` uses the reserved route word \`${word}\``,
+            rewrite: `write \`#(${word})\` (reserved: Publisher does not read it yet) or rename your tag`,
+         });
       }
    });
 
