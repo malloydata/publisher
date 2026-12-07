@@ -182,6 +182,21 @@ source: mz is raw -> {
          expect(declaration.calculateFields).toEqual(["prev"]);
       });
 
+      it("enumerates calculate: fields of a query-shaped source the query reads", async () => {
+         // A `#(materialize)` build is this shape: a select over the
+         // author's source, whose own query computes the window.
+         const declaration = await resolve(
+            `${RAW}source: windowed is raw -> {
+  group_by: order_date
+  aggregate: revenue is amount.sum()
+  calculate: prev is lag(revenue)
+}
+#@ persist name="t" refresh="incremental" watermark="order_date"
+source: mz is windowed -> { select: * }`,
+         );
+         expect(declaration.calculateFields).toEqual(["prev"]);
+      });
+
       it("reports no calculate: fields for a plain aggregating source", async () => {
          // Includes a non-additive aggregate, which is deliberately NOT gated:
          // the delta recomputes whole output rows from full input.
