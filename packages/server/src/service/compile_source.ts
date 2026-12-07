@@ -59,6 +59,7 @@ import {
    ANNOTATION_GATE_NEAR_MISS_CODE,
    ANNOTATION_MALFORMED_ROUTE_CODE,
    annotationNearMisses,
+   indexRuleFindings,
    authoredNotes,
 } from "./annotation_near_miss";
 import { findingSeverity } from "./annotation_reader";
@@ -1574,7 +1575,9 @@ async function compileVirtualFile(
       // whole file only, like the lint. Malloy's own `malformed-route` is
       // already in `model.problems`.
       const nearMissProblems: LogMessage[] =
-         scope === "append" ? [] : nearMissLogMessages(model._modelDef);
+         scope === "append"
+            ? appendedIndexProblems(model._modelDef, ctx.callerRegion)
+            : nearMissLogMessages(model._modelDef);
       // A parameter default publish refuses (a 424 on load), reported as the
       // compile error it is, at every scope: a saved model with one never
       // loaded, so at "append" it is the caller's new text's.
@@ -1941,6 +1944,31 @@ function warningAsProblem(
          : warning.message,
       code,
    } as LogMessage;
+}
+
+/**
+ * The index rule's findings on the caller's appended text only, as errors:
+ * the saved model's own notes are its load's to report.
+ */
+function appendedIndexProblems(
+   modelDef: ModelDef,
+   region: CallerRegion | undefined,
+): LogMessage[] {
+   if (region?.kind !== "span") return [];
+   const appended = authoredNotes(modelDef).filter(
+      (note) =>
+         note.at?.url === region.url &&
+         note.at.range.start.line >= region.fromLine,
+   );
+   return indexRuleFindings(appended).map(
+      (finding) =>
+         ({
+            message: `${finding.message}; ${finding.rewrite}`,
+            severity: findingSeverity(finding),
+            code: finding.code,
+            ...(finding.at ? { at: finding.at } : {}),
+         }) as LogMessage,
+   );
 }
 
 /**

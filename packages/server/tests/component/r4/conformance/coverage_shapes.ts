@@ -11,6 +11,13 @@
  */
 
 import type { Shape } from "./shapes";
+import {
+   CROSS_CONNECTION,
+   EXTRACT_ANNOTATIONS_DROPPED,
+   EXTRACT_ARRAY_COLUMN_UNMAPPED,
+   EXTRACT_CLASSIFICATION_DROPPED,
+   NOT_QUERY,
+} from "./extract_expectations";
 
 const HEADER = "##! experimental { persistence }";
 
@@ -203,6 +210,12 @@ source: bestellungen is orders_raw extend {
    },
    {
       name: "array queries under persist",
+      extract: {
+         bug: {
+            bug: EXTRACT_ARRAY_COLUMN_UNMAPPED,
+            today: String.raw`[extract-type-unmapped] cart_rows.items is array on duckdb`,
+         },
+      },
       about: "##! experimental.array_queries: a persisted query that stores an array query's result, and a persisted source that stores the array a caller's array query reads",
       files: {
          "m.malloy": `##! experimental { persistence array_queries }
@@ -234,6 +247,8 @@ source: cart_rows is carts -> { select: id, g, items }
          },
          {
             name: "a caller's array query over a stored array",
+            // The copy types it bigint where live says integer.
+            extractTolerate: ["number-subtype"],
             malloy:
                "run: cart_rows -> { select: id, s is items -> { aggregate: t is price.sum() }; order_by: id }",
          },
@@ -241,6 +256,12 @@ source: cart_rows is carts -> { select: id, g, items }
    },
    {
       name: "a classified persisted source",
+      extract: {
+         bug: {
+            bug: EXTRACT_CLASSIFICATION_DROPPED,
+            today: String.raw`carries [none, pii] but exposes customer_id, which has no class`,
+         },
+      },
       about: "#(classification) on a persisted query's output fields, under a #(carries) ceiling on the source",
       files: {
          "m.malloy": `${HEADER}
@@ -313,6 +334,7 @@ source: recent_read is orders_raw -> {
    },
    {
       name: "persist over a zoned base",
+      extract: { refusal: "[extract-not-query]", reason: NOT_QUERY },
       about: "A persisted refinement of a base that sets only timezone: (it inherits the zone), a persisted query stage that sets the zone itself, and a warehouse source reading both through joins",
       files: {
          "m.malloy": `${HEADER}
@@ -372,6 +394,14 @@ source: reader is orders_raw extend {
    },
    {
       name: "joins under persist",
+      extract: {
+         refusal: {
+            duckdb:
+               "Cannot join 'l', which is on connection 'duckdb', into a source on connection 'credible'",
+            postgres: "[extract-numeric-unconstrained]",
+         },
+         reason: `${CROSS_CONNECTION}; on Postgres the extract is refused first: Malloy sums through a join_cross as an unconstrained numeric, which no DECIMAL is sure to hold (docs/extracts.md, extract-numeric-unconstrained)`,
+      },
       about: "A persisted query reading through a join_many and through a join_cross, and a persisted source that declares a join_many to a warehouse source",
       files: {
          "m.malloy": `${HEADER}
@@ -444,6 +474,11 @@ source: pv_base is orders_raw -> {
       queries: [
          {
             name: "the view called",
+            extractTolerate: ["drill-metadata"],
+            extractBug: {
+               bug: EXTRACT_ANNOTATIONS_DROPPED,
+               today: String.raw`fields: total.annotations: [{"calculation":{}}] against [{}]`,
+            },
             malloy: "run: pv_base -> by_region",
             // Over a `#(materialize)` source the view builds from the
             // source's table, re-rooted, and the view leg answers.

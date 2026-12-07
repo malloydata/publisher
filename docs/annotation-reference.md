@@ -48,7 +48,8 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 | `#(dbt)` | reserved | tag | none |
 | `#(doc)` | anywhere | prose | none |
 | `#(extract)` | source, query, view | tag | closed |
-| `#(index)` | dimension | tag | open |
+| `#(index)` | dimension | tag | closed |
+| `#(index_values)` | retired | tag | none |
 | `#(ingest)` | reserved | tag | none |
 | `#(markdown)` | model, source, query, given | prose | none |
 | `#(materialize)` | source, query, view | tag | closed |
@@ -126,13 +127,17 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 
 ### `#(index)`
 
-- **Attaches to:** A dimension. A measure, a view or a join: `entities-not-a-dimension`, a warning. Anywhere else: `index-invalid`, which fails the load.
-- **Payload:** MOTLY tag properties. The keys are open, but for the retired ones below.
-- **Keys:** Open: any key is read as written.
-- **Retired keys** (`entities-sharing-not-allowed-on-dimension` or `entities-schedule-not-allowed-on-dimension`, a warning):
+- **Attaches to:** A dimension. Anywhere else: `index-invalid`, which fails the load.
+- **Payload:** MOTLY tag properties, written `#(index)` exactly, on a line of its own. `refresh` as the hosted indexer reads it; `freshness.window` and `freshness.fallback` as on `#(materialize)`. A bare word (`#(index) primary_key`) or another note on the same line fails the load as `index-invalid`.
+- **Keys:** `freshness`, `refresh`. Closed: any other key is `index-unknown-key`, which fails the load.
+- **Retired keys** (`index-retired-key`, which fails the load):
   - `sharing=`: set materialization.scope in publisher.json.
   - `schedule=`: set materialization.schedule in publisher.json.
-- **Does not parse:** `index-unparseable`, which fails the load.
+- **Does not parse:** `index-unparseable`, or `index-invalid` for a value list, which fails the load.
+
+### `#(index_values)`
+
+A retired spelling of `#(index)`, no longer read: any note on it fails the load as `index-invalid`, with the rewrite to `#(index)`.
 
 ### `#(ingest)`
 

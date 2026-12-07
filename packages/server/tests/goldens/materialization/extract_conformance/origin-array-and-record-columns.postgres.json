@@ -1,0 +1,7 @@
+{
+  "loadError": [
+    "The package's #(extract) declarations cannot be bound:",
+    "m.malloy:4: [extract-type-unmapped] arrs.nums is array on pg; no DuckDB type holds it exactly"
+  ],
+  "rounds": []
+}

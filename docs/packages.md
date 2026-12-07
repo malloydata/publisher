@@ -333,7 +333,7 @@ with the line and the spelling it meant:
 
 - `annotation-near-miss` (a `warn` in the package's `warnings`): an annotation that reads as an
   attempt at a route Publisher reads (`#(doc)`, `#(markdown)`, `#(classification)`, `#(carries)`,
-  `#(secure)`, `#(index)`, `#(dbmeta)`) but does not reach it.
+  `#(secure)`, `#(dbmeta)`) but does not reach it.
 - `materialization-near-miss` (a load failure): a near miss of a materialization route or directive,
   `#@ persist`, `#@ preaggregate`, `#(materialize)`, `#(rollup)`, `#(extract)` and `#(column)`, so `#(materialise)`, `#(Materialize)`, `#(preaggregates)` and `#(colum)` are caught, and so is one of these routes with its payload glued on (`#(extract)into="…"`), which Malloy routes nowhere: put a space after the route. A
   declaration that silently builds nothing is a mistake in the model, so it fails the publish and
@@ -342,6 +342,17 @@ with the line and the spelling it meant:
   note on any field, a query's or view's output included, that does not parse, sets a key other than
   `compare=`, or sets a `compare=` other than `"exact"` ([extracts.md](extracts.md#declaring-how-a-column-compares)).
   On a query's or view's output, `#(column)` is the only route this check reads.
+- `index-invalid`, `index-unparseable`, `index-unknown-key` and `index-retired-key` (load
+  failures): the index rule. The only spelling the dimension index reads is `#(index)`, on a line of
+  its own, and its keys are `refresh=`, `freshness.window=` and `freshness.fallback=`. Each of these
+  fails the load, with the file, the line, the text and the fix: `#(index_values)` in any form
+  (write `#(index)`), `#(index)` spelled another way (`#( index )`, `#(index)n=1`, `#[index]`), a
+  near miss of either (`#(Index)`, `#(indexed)`, `#(idnex)`, `#(index_value)`), text after it on its
+  line (`#(index) #(doc) "…"`: move `#(doc)` to its own line; `#(index) # …`, `-- …` or `// …`:
+  remove the text after `#(index)` and write a comment as `// …` on the line above), a bare word or a value list (`#(index) primary_key`: remove it; a
+  primary key is declared with `primary_key:` on the source), a payload that does not parse, an
+  unknown key (`n=`), and `sharing=` or `schedule=`. `#(index)` on a measure, a view or a join,
+  public or not, is `index-invalid` too: it attaches to dimensions only.
 - `annotation-malformed-route`: a prefix Malloy cannot route at all, such as `#percent` (write
   `# percent` for a tag, or `#(name)` for an app route). Malloy warns about these when it compiles,
   and the package now carries the warning.
@@ -363,9 +374,9 @@ near miss too: Malloy reads only the lower-case `persist`. They are
 counted in `publisher_annotation_findings_total` with the other annotation findings.
 
 A note on a route Publisher reads also fails the load when it sits where its route does not
-attach (`#(secure)` on a source, `#(materialize)` on a view, `#(index)` on a given), with the
-route's `-invalid` code, and when a tag route's payload does not parse (`#(dbmeta)`,
-`#(index)`), with its `-unparseable` code. [annotation-reference.md](annotation-reference.md)
+attach (`#(secure)` on a source, `#(materialize)` on a view, `#(index)` on a measure), with the
+route's `-invalid` code, and when a tag route's payload does not parse (`#(dbmeta)`), with its
+`-unparseable` code. [annotation-reference.md](annotation-reference.md)
 lists where each route attaches, generated from the route registry.
 
 <a id="old-key-forms"></a>

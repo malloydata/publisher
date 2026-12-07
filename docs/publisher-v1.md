@@ -78,7 +78,7 @@ A package is a directory with a `publisher.json` manifest and Malloy models whos
 
 - **Two homes for one key.** `scope` is read from the manifest root and from `materialization.scope`, `queryMetadata` from the root and from `materialization.queryMetadata`, and the server writes both homes on every package `PATCH` so an older Publisher still finds one. `manifestLocation`, a server-side binding, lives inside the author's `publisher.json` because `PATCH` writes it there.
 - **Keys with a replacement that still work.** `explores` and `queryableSources` are superseded by a root `index.malloy`; the retired `retrieval` keys (`representation`, `keyphrases`, `refine`, `rerank`, `sourceMatch` and their prompts) are accepted, ignored and named in the package's warnings.
-- **Annotations with a replacement that still work.** `#(filter)` for `given:`, the model-level `##(filters)`, `#(index_values …)` for `#(index)`, the query-level `# artifact` for a model-level `## artifact { layout="grid" }`, `dashboard_columns=` in the artifact tag, a `"` note below the tag, `#(description=…)` on a given, and the `.malloynb` notebook format for `.malloy` with `## artifact { layout="linear" }`. Two are counted (`filter_annotation`, `malloynb`); the rest warn nowhere.
+- **Annotations with a replacement that still work.** `#(filter)` for `given:`, the model-level `##(filters)`, the query-level `# artifact` for a model-level `## artifact { layout="grid" }`, `dashboard_columns=` in the artifact tag, a `"` note below the tag, `#(description=…)` on a given, and the `.malloynb` notebook format for `.malloy` with `## artifact { layout="linear" }`. Two are counted (`filter_annotation`, `malloynb`); the rest warn nowhere.
 - **Invalid annotations that load anyway.** A malformed `#(filter)` drops every filter on its source, required ones included, with no log line; a block-form `#|(filter)` is ignored without a word; a render tag malformed for its field, an `## artifact` that does not parse (the file silently stops being a report), a tile that does not resolve, a `#@ persist` key misspelled so merge becomes range-replace, a `#@ persist` tag that fails to parse, a given control that does not parse: each is a warning, a log line, or nothing, and the package loads. Malloy's own tag-parse warnings reach `POST …/compile` and are dropped at load.
 - **Guards that must stay.** Four refusals exist because Malloy still parses the form and the package would otherwise load clean with its access control missing: file-level `##(authorize)` and `##(access_filter)`, the string-form gates, `#(partition)`, and `#(authorize)` misplaced on a query or a field.
 
@@ -861,7 +861,7 @@ These are not ours to move, but they are known, so they are tracked here and coo
 
 #### Users' files
 
-- [ ] One PR gives every row in the first table a coded warning and a usage label; `##(filters)` and `#(index_values)` first, since they have neither.
+- [ ] One PR gives every row in the first table a coded warning and a usage label; `##(filters)` first, since it has neither.
 - [ ] `docs/migration.md` (or a section of `docs/api-migration.md`) maps each old manifest key and annotation to its new form, linked from each warning's message.
 - [ ] A `malloy-pub migrate` command, or a skill, that rewrites a package's `publisher.json` and models mechanically where the rewrite is mechanical (`#(filter)` to `given:` is not; the rest mostly are), so the window is spent on the hard cases.
 
@@ -1064,7 +1064,7 @@ Two facts shape it:
 | A given in an artifact or tile that is not imported | Warning (`report_manifest.ts:1370,1384`) | Refuse at publish |
 
 #### H5: index and entities
-All `warn`, with codes `entities-…`, counted by `publisher_package_entities_findings_total{reason}`, and left out of `/entities`: `not-a-dimension`, `parameterized-source`, `multiple-required-filters`, `sharing-`/`schedule-not-allowed-on-dimension`, `required-filter-missing-dimension`/`required-filter-non-public-dimension`. Credible's control plane already refuses a publish on these codes; for a server that does not index, they stay warnings. Refuse at the Publisher's own publish once `#(index)` is a documented Publisher annotation rather than a hosted one. An optional `#(filter)` on an unknown dimension is logged only (`entities/source_extraction.ts:426`); give it a code.
+All `warn`, with codes `entities-…`, counted by `publisher_package_entities_findings_total{reason}`, and left out of `/entities`: `parameterized-source`, `multiple-required-filters`, `required-filter-missing-dimension`/`required-filter-non-public-dimension`. Credible's control plane already refuses a publish on these codes (`#(index)` off a dimension, and `sharing=`/`schedule=` on it, now fail the load as `index-invalid` and `index-retired-key`); for a server that does not index, they stay warnings. Refuse at the Publisher's own publish once `#(index)` is a documented Publisher annotation rather than a hosted one. An optional `#(filter)` on an unknown dimension is logged only (`entities/source_extraction.ts:426`); give it a code.
 
 #### H6: classification and manifest
 - [ ] `classification-malformed` is `warn` with no metric (`classification.ts:519`). Add a metric, then refuse at publish (a `#(carries)` leak is already refused).
@@ -1123,7 +1123,7 @@ The 1.0.0 release (step 8) is one release whose breaking changeset carries the m
 
 Steps 4 and 6 add what is missing, so that every deprecated thing is counted before the clock starts:
 - [ ] `v0_route{operation}`: every v0 operation, including the 42 `/projects` aliases, the admin routes on the public API (`watch-mode/*`, `storageDestinations/*`), and the responses served with inline package fields on.
-- [ ] One label per deprecated manifest key and annotation in the inventory below that has none (`manifest_location`, `retrieval_ignored_keys`, `index_values`, `filters_model_annotation`, `query_artifact`, …).
+- [ ] One label per deprecated manifest key and annotation in the inventory below that has none (`manifest_location`, `retrieval_ignored_keys`, `filters_model_annotation`, `query_artifact`, …).
 - [ ] `legacy_package_name`, for the combined-name reading; its removal is in #2142.
 
 **Fix the `bypass_filters` count first.** The SDK sends `bypassFilters: true` on every range query (`useDimensionalFilterRangeData.ts:688`) and `filter_deprecation.ts` counts any `bypassFilters !== undefined`, so the label is inflated by our own client. step 6's move of the SDK to v1 removes the source; until then, read the label as an upper bound. Also check whether a proxy's generated client defaults `bypassFilters` to `false` and forwards it, which would count every routed query.
@@ -1180,7 +1180,7 @@ Annotations live in users' model files, so each gets the same treatment: in step
 |---|---|---|
 | `#(filter)` (source) | `given:` | Warned (`deprecated-filter-annotation`), counted (`filter_annotation`) |
 | `##(filters)` (model; configured a notebook's filter panel) | givens | The panel is gone (`docs/givens.md`). Reader in `annotations.ts`. No warning. |
-| `#(index_values …)` | `#(index)` | Undocumented legacy spelling, accepted by entities extraction only. No warning. Settle with #1541 (one `#(index)` matcher). |
+| `#(index_values …)` | `#(index)` | Fails the load (`index-invalid`), as does any spelling of `#(index)` but the exact one, a bare word, an unknown key and another note on its line. |
 | `# artifact` on a `query:` (the original dashboard form) | `## artifact { layout="grid" tiles=["<query>"] }` | Read as a grid report; the spec calls it deprecated. No warning or metric. |
 | `dashboard_columns=N` in the artifact tag | `## artifact { … } dashboard { columns=N }` | Read with a hint. Goes with the query-level form. |
 | A `"` note below the `## artifact` tag | Move it above the tag | Read as a fallback; the lint flags it. |
