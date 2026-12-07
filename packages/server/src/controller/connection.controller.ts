@@ -1546,6 +1546,11 @@ export class ConnectionController {
             options.signal,
             read,
          );
+      } catch (error) {
+         // A table in a database the role cannot see: Snowflake answers its
+         // information_schema read as it answers an absent one, so a 404, as
+         // on getTable, not a 500.
+         throw snowflakeObjectMissing(error) ?? error;
       } finally {
          slot?.release();
       }

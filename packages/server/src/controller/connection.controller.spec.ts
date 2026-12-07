@@ -2541,6 +2541,16 @@ describe("ConnectionController on a Snowflake object the role cannot see", () =>
             c.listTables("env", "warehouse", "SALES_DB.FINANCE"),
       ],
       [
+         "a table's stats",
+         (c: ConnectionController) =>
+            c.getTableStats(
+               "env",
+               "warehouse",
+               "SALES_DB.FINANCE",
+               "SALES_DB.FINANCE.ORDERS",
+            ),
+      ],
+      [
          "a SQL source",
          (c: ConnectionController) =>
             c.getConnectionSqlSource(

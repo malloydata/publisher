@@ -480,9 +480,11 @@ const SNOWFLAKE_OBJECT_MISSING_NAME =
  * does not exist or the connection's role may not see it. Undefined for
  * anything else.
  *
- * The message is rebuilt from the object's kind and name, which the caller
- * sent, rather than passed on: Snowflake can add text about the connection's
- * own role, which is not the caller's to read.
+ * The message is rebuilt from the object's kind and name, rather than passed
+ * on: Snowflake can add text about the connection's own role, which is not the
+ * caller's to read. The name is usually one the caller sent, but not always:
+ * an object a view reads, when Snowflake fails while expanding the view, is
+ * named too.
  */
 export function snowflakeObjectMissing(
    error: unknown,
