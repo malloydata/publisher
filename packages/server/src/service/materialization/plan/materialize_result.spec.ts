@@ -55,12 +55,8 @@ query: top is ops -> { group_by: carrier; aggregate: n }
 
 describe("#(materialize) on a view or named query", () => {
    it("plans exactly what #@ persist plans there: the same build sources, tables and SQL", async () => {
-      const spelled = await compiled(
-         declared('#(materialize) name="ops_by_carrier"', "#(materialize)"),
-      );
-      const persisted = await compiled(
-         declared('#@ persist name="ops_by_carrier"', "#@ persist"),
-      );
+      const spelled = await compiled(declared("#(materialize)"));
+      const persisted = await compiled(declared("#@ persist"));
       expect(built(spelled)).toEqual(["ops__by_carrier__view", "top__query"]);
       expect(findings(spelled)).toEqual([]);
       const plan = (c: Compiled) => {
@@ -73,21 +69,29 @@ describe("#(materialize) on a view or named query", () => {
       expect(sql(spelled)).toEqual(sql(persisted));
    });
 
-   it("carries freshness and refresh onto the build as #@ persist does", async () => {
-      const spelled = await compiled(
+   it("carries name= and freshness onto the build", async () => {
+      const c = await compiled(
          declared(
-            '#(materialize) name="t" freshness.window="6h" freshness.fallback="stale_ok"',
+            '#(materialize) name="t1" freshness.window="6h" freshness.fallback="stale_ok"',
+            '#(materialize) name="t2" freshness.window="6h"',
          ),
       );
-      const persisted = await compiled(
-         declared(
-            '#@ persist name="t" freshness.window="6h" freshness.fallback="stale_ok"',
-         ),
+      expect(findings(c)).toEqual([]);
+      const sources = Object.values(
+         derivePackagePlan(c, null).plan?.sources ?? {},
       );
-      expect(findings(spelled)).toEqual([]);
-      expect(portable(derivePackagePlan(spelled, null).plan)).toEqual(
-         portable(derivePackagePlan(persisted, null).plan),
-      );
+      expect(
+         sources
+            .map((s) => [s.name, s.annotationFields?.name, s.freshness])
+            .sort(),
+      ).toEqual([
+         [
+            "ops__by_carrier__view",
+            "t1",
+            expect.objectContaining({ fallback: "stale_ok" }),
+         ],
+         ["top__query", "t2", expect.anything()],
+      ]);
    });
 
    it("refuses storage= as a retired key, pointing at #(extract) into=", async () => {
@@ -192,11 +196,11 @@ query: q is ops -> { where: carrier = $CARRIER; group_by: carrier; aggregate: n 
    });
 
    it("keeps #@ persist on a view and query under its own codes", async () => {
-      const c = await compiled(declared('#@ persist name="t" watermark="id"'));
+      const c = await compiled(declared('#@ persist name="t'));
       expect(
          findings(c)
             .map(([, code]) => code)
             .sort(),
-      ).toEqual(["persist-query-invalid", "persist-view-invalid"]);
+      ).toEqual(["persist-query-unparseable", "persist-view-unparseable"]);
    });
 });

@@ -15,7 +15,18 @@
       "dim_c:serves",
       "fact_s:serves"
     ],
-    "warnings": []
+    "warnings": [
+      {
+        "code": "deprecated-persist-keys",
+        "message": "#@ persist source \"dim_c\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load; write `#(materialize) name=\"dim_database\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "subject": "dim_c"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "message": "#@ persist source \"fact_s\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load; write `#(materialize) name=\"fact_database\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "subject": "fact_s"
+      }
+    ]
   },
   "queries": [
     {

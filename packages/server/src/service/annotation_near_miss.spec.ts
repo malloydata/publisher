@@ -133,10 +133,10 @@ describe("annotationNearMisses", () => {
          "# column { width=3 }",
          '# label="Revenue"',
          "# documentation",
+         "##| markdown\nProse under a mistyped opener.\n|##",
          "# Doc",
          "# bar_chart",
          '## artifact layout="grid"',
-         "##| markdown\nProse under a mistyped opener.",
       ]) {
          expect(scan(text)).toEqual([]);
       }

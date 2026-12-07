@@ -134,6 +134,7 @@ describe.skipIf(!url)("stored sources chained over an extract's reader", () => {
 
    async function refusals(): Promise<{
       warnings: [string?, string?, string?][];
+      deprecated: string[];
       planned: string[];
       pext: string;
    }> {
@@ -148,18 +149,27 @@ describe.skipIf(!url)("stored sources chained over an extract's reader", () => {
       const plan = (await (await fetch(`${api()}/build-plan`)).json()) as {
          sources?: Record<string, unknown>;
       };
+      // A keyed `#@ persist` on a source warns for one release; it is
+      // read apart from the refusals.
+      const deprecated = (pkg.warnings ?? [])
+         .filter((w) => w.code === "deprecated-persist-keys")
+         .map((w) => w.subject ?? "")
+         .sort();
       const warnings = (pkg.warnings ?? [])
          .filter((w) => w.subject && SOURCES.includes(w.subject as never))
+         .filter((w) => w.code !== "deprecated-persist-keys")
          .map(
             (w) => [w.subject, w.code, w.reason] as [string?, string?, string?],
          )
          .sort();
       return {
          warnings,
+         deprecated,
          planned: Object.keys(plan.sources ?? {}).sort(),
          pext:
-            (pkg.warnings ?? []).find((w) => w.subject === "pext")?.message ??
-            "",
+            (pkg.warnings ?? []).find(
+               (w) => w.subject === "pext" && w.code === "persist-not-built",
+            )?.message ?? "",
       };
    }
 
@@ -269,6 +279,7 @@ describe.skipIf(!url)("stored sources chained over an extract's reader", () => {
             ["pctl", "persist-not-built", "extract_reader_stored"],
             ["pext", "persist-not-built", "upstream_unread"],
          ],
+         deprecated: ["pctl", "pext"],
          planned: ["st_q@m.malloy"],
       };
       const atLoad = await refusals();

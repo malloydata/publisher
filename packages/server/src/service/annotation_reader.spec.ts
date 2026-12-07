@@ -353,7 +353,7 @@ describe("persist annotation findings", () => {
 
    it("checks a persist source against the persist keys, not the preaggregate ones", () => {
       const findings = persistAnnotationFindings(
-         annotationsOf(['#@ persist name="t" grain="x"']),
+         annotationsOf(['#@ persist grain="x"']),
          "daily",
          "m.malloy",
       );

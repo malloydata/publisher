@@ -40,7 +40,7 @@ const model = `source: flights is duckdb.table('fl') extend {
   view: by_month is { group_by: m is ts.month; aggregate: n }
   #@ persist
   view: two_stage is { group_by: carrier; aggregate: n } -> { select: carrier, n; where: n > 1 }
-  #@ persist name="flights_nested"
+  #(materialize) name="flights_nested"
   view: nested is { group_by: carrier; nest: by_tenant is { group_by: tenant; aggregate: n } }
   #@ persist
   view: recent is { where: ts > now - 30 days; group_by: carrier; aggregate: n }
@@ -212,9 +212,9 @@ given: TENANT :: string is ""
 #(access_filter) tenant = $TENANT
 source: ops is duckdb.table('fl') extend {
   measure: n is count()
-  #@ persist name="ops_by_tenant"
+  #(materialize) name="ops_by_tenant"
   view: by_tenant is { group_by: tenant, carrier; aggregate: n }
-  #@ persist name="ops_by_carrier"
+  #(materialize) name="ops_by_carrier"
   view: by_carrier is { group_by: carrier; aggregate: n }
 }
 `;
@@ -375,7 +375,7 @@ source: tenants is duckdb.sql("select distinct tenant from fl") extend {
 source: ops is duckdb.table('fl') extend {
   join_one: t is tenants on tenant = t.tenant
   measure: n is count()
-  #@ persist name="ops_by_joined_tenant"
+  #(materialize) name="ops_by_joined_tenant"
   view: by_joined_tenant is { group_by: t.tenant; aggregate: n }
 }
 `;

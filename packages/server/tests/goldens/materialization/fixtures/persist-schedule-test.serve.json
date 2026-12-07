@@ -12,6 +12,11 @@
     ],
     "warnings": [
       {
+        "code": "deprecated-persist-keys",
+        "message": "#@ persist source \"order_summary\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load; write `#(materialize) name=\"order_summary\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "subject": "order_summary"
+      },
+      {
         "message": "\"scope\" at the manifest root is deprecated: declare it as \"materialization\": { \"scope\": ... } alongside the other build knobs. The root form still works and will be removed in a future release; until then the server keeps both homes in sync when it writes the manifest, so an older publisher still reads the right value."
       }
     ]

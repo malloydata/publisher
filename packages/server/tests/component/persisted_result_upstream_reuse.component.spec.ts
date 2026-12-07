@@ -46,11 +46,11 @@ source: raw is warehouse.sql("""
 source: a is raw -> { select: cat, amt }
 
 source: s is a extend {
-  #@ persist name="pr_v"
+  #(materialize) name="pr_v"
   view: by_cat is { group_by: cat; aggregate: total is amt.sum() }
 }
 
-#@ persist name="pr_q"
+#(materialize) name="pr_q"
 query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
 
 source: live is raw -> { group_by: cat; aggregate: total is amt.sum() }

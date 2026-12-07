@@ -263,8 +263,12 @@ describe("persist-not-materializable: parameterized sources are never malformed"
    const QUERY_PARAM = (placement: string) =>
       `${FLAGS}${T}#@ persist ${placement}\nsource: s(x::number) is t -> { group_by: a, b }\n`;
 
+   // A source's `#@ persist name=` warns `deprecated-persist-keys` for this
+   // release; what is pinned here is whether it is malformed or refused.
    const outcome = (out: Planned) => ({
-      findings: out.findings.map((f) => f.code),
+      findings: out.findings
+         .filter((f) => f.code !== "deprecated-persist-keys")
+         .map((f) => f.code),
       gate: out.gate,
       planned: out.planned,
       refused: out.refused,
