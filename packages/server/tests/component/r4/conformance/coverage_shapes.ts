@@ -11,13 +11,7 @@
  */
 
 import type { Shape } from "./shapes";
-import {
-   CROSS_CONNECTION,
-   EXTRACT_ANNOTATIONS_DROPPED,
-   EXTRACT_ARRAY_COLUMN_UNMAPPED,
-   EXTRACT_CLASSIFICATION_DROPPED,
-   NOT_QUERY,
-} from "./extract_expectations";
+import { CROSS_CONNECTION, NOT_QUERY } from "./extract_expectations";
 
 const HEADER = "##! experimental { persistence }";
 
@@ -210,12 +204,6 @@ source: bestellungen is orders_raw extend {
    },
    {
       name: "array queries under persist",
-      extract: {
-         bug: {
-            bug: EXTRACT_ARRAY_COLUMN_UNMAPPED,
-            today: String.raw`[extract-type-unmapped] cart_rows.items is array on duckdb`,
-         },
-      },
       about: "##! experimental.array_queries: a persisted query that stores an array query's result, and a persisted source that stores the array a caller's array query reads",
       files: {
          "m.malloy": `##! experimental { persistence array_queries }
@@ -256,12 +244,6 @@ source: cart_rows is carts -> { select: id, g, items }
    },
    {
       name: "a classified persisted source",
-      extract: {
-         bug: {
-            bug: EXTRACT_CLASSIFICATION_DROPPED,
-            today: String.raw`carries [none, pii] but exposes customer_id, which has no class`,
-         },
-      },
       about: "#(classification) on a persisted query's output fields, under a #(carries) ceiling on the source",
       files: {
          "m.malloy": `${HEADER}
@@ -475,10 +457,6 @@ source: pv_base is orders_raw -> {
          {
             name: "the view called",
             extractTolerate: ["drill-metadata"],
-            extractBug: {
-               bug: EXTRACT_ANNOTATIONS_DROPPED,
-               today: String.raw`fields: total.annotations: [{"calculation":{}}] against [{}]`,
-            },
             malloy: "run: pv_base -> by_region",
             // Over a `#(materialize)` source the view builds from the
             // source's table, re-rooted, and the view leg answers.

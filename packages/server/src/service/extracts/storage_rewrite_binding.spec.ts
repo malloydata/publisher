@@ -32,6 +32,7 @@ import {
    type ExtractEnvironment,
    type ExtractManifestEntry,
 } from "./extract_binding";
+import { extractTextDigest } from "./extract_scan";
 import { generatedTableName } from "./storage_rewrite";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "storage-rewrite-bind-"));
@@ -309,8 +310,9 @@ describe("a rewritten storage= declaration, bound", () => {
       expect(lines[0]).toBe(
          `#(extract) into="credible.${table("m.malloy", "orders")}" freshness.window="1h"`,
       );
+      // Read through a stage that gives its outputs in the order live does.
       expect(lines[1]).toBe(
-         `source: orders is credible.table('${table("m.malloy", "orders")}') extend {`,
+         `source: orders is credible.table('${table("m.malloy", "orders")}') -> { select: id, name, amount } extend {`,
       );
       expect(lines.length).toBe(ORDERS.split("\n").length);
       expect(binder.rerootedModelPaths()).toEqual(["m.malloy"]);
@@ -1776,6 +1778,22 @@ source: named_rows is q extend { dimension: upper_name is upper(name) }
       expect(planned.map((p) => p.columns.map((c) => c.name))).toEqual([
          ["id", "name"],
          ["id", "name"],
+      ]);
+   });
+
+   it("binds the file as it is on disk, which the load's compile reads, not as copied", async () => {
+      const text = `#(extract) into="credible.raw_rows"
+source: raw_rows is pg.sql("SELECT id, name FROM main.src_orders_r") extend {
+  measure: n is count()
+}
+`;
+      const dir = packageDir({ "m.malloy": text });
+      const binder = binderFor(dir);
+      await binder.adopt(await binder.scan());
+      // The compile refuses any text holding an extract note whose digest
+      // the load did not bind (package_load_worker.ts).
+      expect(await binder.boundFiles()).toEqual([
+         { modelPath: "m.malloy", sha256: extractTextDigest(text) },
       ]);
    });
 

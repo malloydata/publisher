@@ -12,9 +12,10 @@ usual form is a query-shaped source with a source extension:
 ```malloy
 #(extract) into="credible.orders" freshness.max="1d"
 source: orders is pg.table('public.orders') -> {
-  select: id, account_id, amount
-  #(column) compare="exact"
-  select: name
+  select:
+    id, account_id, amount
+    #(column) compare="exact"
+    name
 } extend {
   measure: revenue is amount.sum()
 }
@@ -28,9 +29,10 @@ A reader can also build on a named-query target:
 ```malloy
 #(extract) into="credible.orders" freshness.max="1d"
 query: orders_extract is pg.table('public.orders') -> {
-  select: id, account_id, amount
-  #(column) compare="exact"
-  select: name
+  select:
+    id, account_id, amount
+    #(column) compare="exact"
+    name
 }
 
 source: orders is orders_extract extend { measure: revenue is amount.sum() }
@@ -163,6 +165,30 @@ Running the target answers from its stored copy, never live; readers may still w
 `<connection>.table('<name>')`. Another definition that reads the target (`source: x is q extend
 { … }`) reads the copy too. The rule is about the target's name: a query that writes a view's body
 out inline is a different query, and runs as its source runs.
+
+The copy is read back with the outputs live gives: in the target's order, each with its timeframe
+(`order_date.month` stays a month) and the notes it carries as written, its source fields' included:
+render tags, `#(doc)`, `#(classification)` and any app's own route. A note that directs a build or a
+gate (`#@`, `#(rollup)`), and `#(column)`, are not carried. A call of a view or named query target
+(`run: s -> v`, `run: q`, either refined) also answers with the drill metadata live gives it, so a
+client's "rows behind this value" are live's: each output's `#(malloy)` metadata (an aggregate's
+`calculation` marker, its drill expression, a view's naming the view: `path = [v]`), and the
+result's own (the source a drill runs on, and the filters it applies, the target's own `where:`
+among them). A view call's is read by compiling the caller's own call live, never running it; a
+named query's when the package loads. When any of it cannot be given (it cannot be read, the call
+outputs something the target does not, or a named query's call adds a `where:` of its own), the
+answer is marked not drillable, so a client offers no rows behind a value rather than wrong ones.
+A refinement that aggregates the copy (`run: q + { aggregate: c is count() }`) is refused, as any
+refinement that does not compile against it. Three limits, none of which changes a row:
+
+- Each note takes a line of its own, and the re-root of a named query or a query-shaped source
+  keeps every later line where it is, so when the target's query part has fewer line breaks than its
+  notes need, its outputs are read without notes. A view target's notes always fit, unless its own
+  file calls it at the head of a definition (`query: r is s -> v`).
+- A timestamp truncated under a `timezone:` is read without its timeframe: the copy holds it
+  truncated in that zone, and reading it back truncates in UTC.
+- A retired `storage=` declaration's copy carries no notes (its `storage-rewritten` warning names
+  them).
 
 **Refinements.** A refined call (`run: s -> v + { where: … }`, `run: q + { limit: 3 }`) is answered
 from the copy, compiled over it. Text that names the target outside the call is treated the same

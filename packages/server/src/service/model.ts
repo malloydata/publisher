@@ -205,6 +205,13 @@ import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
 import { extractBinderOf } from "./extracts/extract_binding";
 import { GENERATED_PREFIX } from "./extracts/extract_scan";
 import {
+   compiledLiveCall,
+   LiveCallCache,
+   type LiveCall,
+} from "./extracts/extract_result_metadata";
+import {
+   queryRefinementRefused,
+   refinedQueryCall,
    refinementRefused,
    rerootViewCall,
 } from "./extracts/extract_reroot_query";
@@ -3578,7 +3585,13 @@ export class Model {
          () =>
             rerooted
                ? this.serving
-                    .run(audit, { ...request, ...rerooted.request }, privileges)
+                    .run(
+                       audit,
+                       { ...request, ...rerooted.request },
+                       privileges,
+                       // Read while the query runs, not before it.
+                       this.viewCallLive(request),
+                    )
                     .then((results) =>
                        withViewNamed(
                           results,
@@ -3591,8 +3604,69 @@ export class Model {
                           ? refinementRefused(rerooted.target, error)
                           : error;
                     })
-               : this.serving.run(audit, request, privileges),
+               : this.serving
+                    .run(audit, request, privileges)
+                    .catch(async (error: unknown) => {
+                       throw error instanceof MalloyError
+                          ? await this.refinedQueryRefusal(request, error)
+                          : error;
+                    }),
       );
+   }
+
+   /**
+    * The drill metadata of `request`, a call of a view target, as live
+    * gives it: the caller's call compiled in restricted mode, never run,
+    * over this model, where the view's source and the view are live
+    * ({@link compiledLiveCall}). Undefined when it does not compile live (a
+    * refinement only the copy can take). Kept per call text for as long as
+    * this model is served: a reload makes a new model.
+    */
+   private viewCallLive(request: QueryRequest): Promise<LiveCall | undefined> {
+      const text =
+         request.query ??
+         (request.sourceName && request.queryName
+            ? `run: ${quotedIdentifier(request.sourceName)} -> ${quotedIdentifier(request.queryName)}`
+            : undefined);
+      const model = this.modelMaterializer;
+      if (text === undefined || !model) return Promise.resolve(undefined);
+      return this.viewCallsLive.get(text, () => compiledLiveCall(model, text));
+   }
+
+   /** {@link viewCallLive}'s answers, by call text. */
+   private readonly viewCallsLive = new LiveCallCache();
+
+   /**
+    * `error`, a compile failure of `request`, as the refusal of its refined
+    * call of a named query target when that call itself does not compile
+    * against the target's copy; else `error`, whose cause is elsewhere (a
+    * later stage, another statement).
+    */
+   private async refinedQueryRefusal(
+      request: QueryRequest,
+      error: MalloyError,
+   ): Promise<Error> {
+      const refined = this.modelDef
+         ? refinedQueryCall(
+              request.query,
+              this.modelDef.contents,
+              extractBinderOf(this.servedCopyContext?.[1])?.queryTargets() ??
+                 [],
+           )
+         : undefined;
+      const query = refined
+         ? // malloy-text: the caller's own refined call, as written, restricted as the query route compiles it
+           this.modelMaterializer?.loadRestrictedQuery(`run: ${refined.call}`)
+         : undefined;
+      if (!refined || !query) return error;
+      try {
+         await query.getPreparedQuery();
+         return error;
+      } catch (own) {
+         return own instanceof MalloyError
+            ? queryRefinementRefused(refined, own)
+            : error;
+      }
    }
 
    /**
