@@ -43,7 +43,7 @@ source: a_tiles is a extend {
 }
 `;
 
-describe("the builder writes no old key form", () => {
+describe("the builder writes the preferred key forms", () => {
    it("writes no break when a tile's break is turned off, on either kind of entry", async () => {
       const out = await writes(GRID, (d) => {
          for (const tile of d.tiles) delete tile.break;

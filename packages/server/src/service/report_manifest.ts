@@ -357,8 +357,8 @@ const ARTIFACT_PROPERTY_REPLACEMENTS: Record<string, string> = {
 /**
  * The layout a `tiles=[…]` entry carries, read the same on either kind of
  * entry. On a query entry each property wins over the view's own tag, so
- * `break=@false` is kept: it is how an entry turns off a view's `# break`
- * (`break=false`, a string, is an old key form that fails the load).
+ * `break=@false` (or the string `break=false`) is kept: it is how an entry
+ * turns off a view's `# break`.
  */
 interface EntryLayout {
    colspan?: number;

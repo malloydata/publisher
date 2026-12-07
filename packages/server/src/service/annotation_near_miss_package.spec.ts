@@ -165,9 +165,8 @@ source: orders is raw extend {
             await loadPackage({
                "model.malloy": `${BASE}
 source: orders is raw extend {
-  # drill { to=self given=CATEGORY }
   dimension: cat is category
-  # break=@false
+  # colspan="6"
   view: by_cat is { group_by: cat }
 }
 `,
@@ -178,10 +177,7 @@ source: orders is raw extend {
          expect(error).toBeInstanceOf(BadRequestError);
          const message = (error as Error).message;
          expect(message).toContain(
-            'model.malloy: `given=CATEGORY` is an old key form, which no longer loads (line 5); write `given="CATEGORY"`.',
-         );
-         expect(message).toContain(
-            "`break=@false` is an old key form, which no longer loads (line 7); remove `# break`; the renderer reads it as on.",
+            'model.malloy: `colspan="6"` is an old key form, which no longer loads (line 6); write `colspan=6`.',
          );
          expect(message).toContain(`[${ANNOTATION_OLD_KEY_FORM_CODE}]`);
       },
@@ -189,15 +185,17 @@ source: orders is raw extend {
    );
 
    it(
-      "loads the new forms",
+      "loads the unquoted report, given and drill forms, and a break that means off",
       async () => {
          const pkg = await loadPackage({
             "model.malloy": `${BASE}
 source: orders is raw extend {
-  # drill { to=["self"] given="CATEGORY" }
+  # drill { to=self given=CATEGORY }
   dimension: cat is category
-  # break
+  # break=@false
   view: by_cat is { group_by: cat }
+  # break=false
+  view: by_cat2 is { group_by: cat }
 }
 `,
          });

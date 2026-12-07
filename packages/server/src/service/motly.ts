@@ -584,9 +584,9 @@ export function motlyParseErrors(texts: readonly string[]): string[] {
 /**
  * Whether control changes re-run immediately, from an `autorun=` property.
  *
- * Defaults true, and only `autorun=@false` batches behind an Apply button
- * (the tag reads it as the text `"false"`; a bare `autorun=false` is an old
- * key form that fails the load). Shared so a notebook's `## autorun=@false`
+ * Defaults true, and only `false` batches behind an Apply button: the tag
+ * reads `autorun=@false`, the preferred spelling, and a bare `autorun=false`
+ * alike as the text `"false"`. Shared so a notebook's `## autorun=@false`
  * and a dashboard's `## artifact { autorun=@false }` mean the same thing.
  */
 export function readAutorun(tag: Tag | undefined): boolean {

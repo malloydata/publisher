@@ -341,7 +341,7 @@ tags, property by property:
 ## artifact { layout="grid" tiles=["overview -> kpis" { colspan=12 rowspan=2 }, "overview -> revenue_trend" { colspan=8 break rowspan=5 }, "overview -> revenue_by_state" { colspan=4 }] } dashboard { columns=12 }
 ```
 
-- **`colspan=N` and `break`** mean what the view's tags mean. `break=@false` on an entry turns off a view's `# break` for that tile; `break=false` (a string) fails the load. On the view itself, leave `# break` out to turn it off: the renderer reads any `# break`, `# break=@false` included, as on, so a valued one fails the load.
+- **`colspan=N` and `break`** mean what the view's tags mean. `break=@false` on an entry turns off a view's `# break` for that tile. On the view itself, leave `# break` out to turn it off: the renderer reads any `# break`, `# break=@false` included, as on.
   Because the entry belongs to the report, one view can sit at a different width on each report that
   names it, and a tile on a view the report imports can be laid out at all.
 - **`rowspan=N`** is the tile's height in grid rows, and only the entry sets it. A row is 80px, and a tile

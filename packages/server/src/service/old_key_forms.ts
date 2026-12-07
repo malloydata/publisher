@@ -4,15 +4,13 @@
 /**
  * Old key forms: spellings of a Publisher annotation key or value that the
  * key/value style rule replaced, each of which fails the load with its exact
- * rewrite. The rule: snake_case keys; strings and enums quoted; a number
- * unquoted; a list written `["a","b"]` (a scalar still stands for a one-item
- * list); a bare flag means true and `@false` means false; one home per key;
- * durations in letter units (`"30m"`, `"6h"`, `"2d"`).
+ * rewrite: a comma string where a list goes, the camelCase `queryMetadata`,
+ * a key inside `#@ persist { }`, a number written as a string, and a
+ * duration in word units.
  *
  * Read from the note's text with MOTLY's own statement parser, because the
- * tag the readers see cannot tell `layout=grid` from `layout="grid"`, nor
- * `lookback=100` from `lookback="100"`: only the text says whether a value
- * was quoted. Text only, with no compiled model, so the standalone scanner
+ * tag the readers see cannot tell `lookback=100` from `lookback="100"`: only
+ * the text says whether a value was quoted. Text only, with no compiled model, so the standalone scanner
  * that checks stored packages runs the same rules.
  *
  * Author-chosen names are exempt: a given's name under `givens { }` and a
@@ -220,10 +218,8 @@ function letterDuration(text: string): string | undefined {
 const key = (a: Assignment) => a.path.join(".");
 const last = (a: Assignment) => a.path[a.path.length - 1];
 const written = (a: Assignment) => `${key(a)}=${shown(a.value)}`;
-/** As written inside its block: `layout=grid` within `artifact { }`. */
+/** As written inside its block: `columns="12"` within `dashboard { }`. */
 const leaf = (a: Assignment) => `${last(a)}=${shown(a.value)}`;
-const isBare = (v: Written): v is Written & { kind: "string" } =>
-   v.kind === "string" && !v.quoted;
 const isQuotedNumber = (v: Written) =>
    v.kind === "string" && v.quoted && NUMBER_TEXT.test(v.text);
 
@@ -343,16 +339,6 @@ function materializeForms(note: ReadNote, extract: boolean): OldKeyForm[] {
    return out;
 }
 
-/** A bare string where the rule wants it quoted. */
-function quoted(a: Assignment): OldKeyForm {
-   const value = a.value as { text: string };
-   return {
-      written: leaf(a),
-      rewrite: `write \`${last(a)}=${JSON.stringify(value.text)}\``,
-      line: a.line,
-   };
-}
-
 /** A number written as a string. */
 function unquotedNumber(a: Assignment): OldKeyForm {
    const value = a.value as { text: string };
@@ -371,141 +357,53 @@ const ENTRY_NUMBERS: ReadonlySet<string> = new Set([
    "col",
 ]);
 
-/** A model's `##` notes: the artifact tag, its sibling grid width, and the model-level materialization knobs. */
+/**
+ * A model's `##` notes: query metadata's old spellings, and a number written
+ * as a string in the grid width or a tile entry's layout.
+ */
 function modelForms(note: ReadNote): OldKeyForm[] {
    const out: OldKeyForm[] = [];
    for (const a of note.assignments) {
       const [head, second] = a.path;
-      const k = key(a);
       if (head === "queryMetadata") {
          out.push(queryMetadataForm(a, 0)!);
-         continue;
-      }
-      if (head === "materialization" && second === "queryMetadata") {
+      } else if (head === "materialization" && second === "queryMetadata") {
          out.push({
             written: written(a),
             rewrite: `write \`${["query_metadata", ...a.path.slice(2)].join(".")}=${shown(a.value)}\``,
             line: a.line,
          });
-         continue;
-      }
-      if (k === "autorun" || k === "artifact.autorun") {
-         if (a.value.kind === "string") {
-            out.push({
-               written: leaf(a),
-               rewrite:
-                  a.value.text === "false"
-                     ? "write `autorun=@false`"
-                     : "write `autorun`",
-               line: a.line,
-            });
-         }
-         continue;
-      }
-      if (k === "dashboard.columns" && isQuotedNumber(a.value)) {
+      } else if (key(a) === "dashboard.columns" && isQuotedNumber(a.value)) {
          out.push(unquotedNumber(a));
-         continue;
-      }
-      if (head !== "artifact" || second === "givens") continue;
-      if (
-         (k === "artifact.layout" || k === "artifact.title") &&
-         isBare(a.value)
+      } else if (
+         head === "artifact" &&
+         second === "tiles" &&
+         a.path[2] === "[]" &&
+         a.path.length === 4 &&
+         ENTRY_NUMBERS.has(a.path[3]) &&
+         isQuotedNumber(a.value)
       ) {
-         out.push(quoted(a));
-         continue;
-      }
-      if (k === "artifact.tiles" && a.value.kind === "list") {
-         for (const item of a.value.items) {
-            if (!isBare(item)) continue;
-            out.push({
-               written: `tiles=[… ${item.text} …]`,
-               rewrite: `write the entry as \`${JSON.stringify(item.text)}\``,
-               line: a.line,
-            });
-         }
-         continue;
-      }
-      if (second === "tiles" && a.path[2] === "[]" && a.path.length === 4) {
-         const property = a.path[3];
-         const entry = `tiles=[… { ${property}=${shown(a.value)} } …]`;
-         if (property === "kind" && isBare(a.value)) {
-            out.push({
-               written: entry,
-               rewrite: `write \`kind=${JSON.stringify(a.value.text)}\``,
-               line: a.line,
-            });
-         } else if (property === "break" && a.value.kind === "string") {
-            out.push({
-               written: entry,
-               rewrite:
-                  a.value.text === "false"
-                     ? "remove `break`: an entry with no `break` starts no new row"
-                     : "write `break`",
-               line: a.line,
-            });
-         } else if (ENTRY_NUMBERS.has(property) && isQuotedNumber(a.value)) {
-            out.push({
-               written: entry,
-               rewrite: `write \`${property}=${(a.value as { text: string }).text}\``,
-               line: a.line,
-            });
-         }
+         out.push({
+            written: `tiles=[… { ${a.path[3]}=${shown(a.value)} } …]`,
+            rewrite: `write \`${a.path[3]}=${(a.value as { text: string }).text}\``,
+            line: a.line,
+         });
       }
    }
    return out;
 }
 
-/** The properties a given's control is declared with. */
-const GIVEN_STRINGS: ReadonlySet<string> = new Set([
-   "control",
-   "label",
-   "description",
-   "suggest.query",
-   "suggest.source",
-   "suggest.dimension",
-]);
-
-/** A field's, view's or given's `#` notes: `# drill`, a renderer `# break`, a given's control. */
+/** A field's, view's or given's `#` notes: a number written as a string. */
 function fieldForms(note: ReadNote, given: boolean): OldKeyForm[] {
    const out: OldKeyForm[] = [];
    for (const a of note.assignments) {
       const k = key(a);
-      if (k === "drill.given" && isBare(a.value)) {
-         out.push(quoted(a));
-      } else if (k === "drill.to") {
-         if (isBare(a.value)) {
-            out.push(quoted(a));
-         } else if (a.value.kind === "list") {
-            const items = a.value.items;
-            if (items.some(isBare)) {
-               out.push({
-                  written: leaf(a),
-                  rewrite: `write \`to=${listOf(items.map((i) => (i as { text?: string }).text ?? shown(i)))}\``,
-                  line: a.line,
-               });
-            }
-         }
-      } else if (k === "break") {
-         const off =
-            (a.value.kind === "boolean" && !a.value.value) ||
-            (a.value.kind === "string" && a.value.text === "false");
-         if (off) {
-            out.push({
-               written: leaf(a),
-               rewrite: "remove `# break`; the renderer reads it as on",
-               line: a.line,
-            });
-         }
-      } else if (k === "colspan" && isQuotedNumber(a.value)) {
-         out.push(unquotedNumber(a));
-      } else if (
-         given &&
-         (k === "range_min" || k === "range_max") &&
-         isQuotedNumber(a.value)
+      if (!isQuotedNumber(a.value)) continue;
+      if (
+         k === "colspan" ||
+         (given && (k === "range_min" || k === "range_max"))
       ) {
          out.push(unquotedNumber(a));
-      } else if (given && GIVEN_STRINGS.has(k) && isBare(a.value)) {
-         out.push(quoted(a));
       }
    }
    return out;
@@ -515,7 +413,7 @@ function fieldForms(note: ReadNote, given: boolean): OldKeyForm[] {
  * The old key forms in one note, given its route (`"@"`, `"materialize"`,
  * `""` for a MOTLY tag) and its payload. `placement` says where a MOTLY tag
  * was written; unknown, a `#` note is checked as a field's, and as a given's
- * when it declares a control.
+ * when it declares a control or a range.
  */
 export function oldKeyForms(note: {
    route: string;
@@ -538,7 +436,9 @@ export function oldKeyForms(note: {
             note.placement === "given" ||
                (note.placement === undefined &&
                   read.assignments.some((a) =>
-                     ["control", "suggest"].includes(a.path[0]),
+                     ["control", "suggest", "range_min", "range_max"].includes(
+                        a.path[0],
+                     ),
                   )),
          );
    }

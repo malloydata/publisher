@@ -152,91 +152,26 @@ const OLD: Case[] = [
       undefined,
       [['lookback="90 minutes"', 'write `lookback="90m"`']],
    ],
-   // K7: bare report, given and drill values.
+];
+
+const NEW: [string, string, OldFormPlacement | undefined][] = [
+   // Held out of the rule: bare report, given and drill values, a string
+   // `false` on a boolean, and a `break` that means off all still load.
    [
       "",
-      "artifact { layout=grid title=Sales }",
+      "artifact { layout=grid title=Sales tiles=[intro { kind=text break=false }] autorun=false }",
       "model",
-      [
-         ["layout=grid", 'write `layout="grid"`'],
-         ["title=Sales", 'write `title="Sales"`'],
-      ],
    ],
-   [
-      "",
-      'artifact { layout="linear" tiles=[intro { kind=text }] }',
-      "model",
-      [
-         ["tiles=[… intro …]", 'write the entry as `"intro"`'],
-         ["tiles=[… { kind=text } …]", 'write `kind="text"`'],
-      ],
-   ],
+   ["", "autorun=false", "model"],
    [
       "",
       "label=Category control=select suggest { source=products dimension=category }",
       "given",
-      [
-         ["label=Category", 'write `label="Category"`'],
-         ["control=select", 'write `control="select"`'],
-         ["source=products", 'write `source="products"`'],
-         ["dimension=category", 'write `dimension="category"`'],
-      ],
    ],
-   [
-      "",
-      "drill { to=self given=CATEGORY }",
-      "field",
-      [
-         ["to=self", 'write `to="self"`'],
-         ["given=CATEGORY", 'write `given="CATEGORY"`'],
-      ],
-   ],
-   [
-      "",
-      'drill { to=["self", overview] }',
-      "field",
-      [['to=["self", overview]', 'write `to=["self","overview"]`']],
-   ],
-   // K8: boolean off is @false.
-   [
-      "",
-      'artifact { layout="grid" autorun=false }',
-      "model",
-      [["autorun=false", "write `autorun=@false`"]],
-   ],
-   [
-      "",
-      "autorun=false",
-      "model",
-      [["autorun=false", "write `autorun=@false`"]],
-   ],
-   // `break`: an entry turns it off by leaving it out; a renderer `# break` is read by presence.
-   [
-      "",
-      'artifact { layout="grid" tiles=["a -> b" { break=false }] }',
-      "model",
-      [
-         [
-            "tiles=[… { break=false } …]",
-            "remove `break`: an entry with no `break` starts no new row",
-         ],
-      ],
-   ],
-   [
-      "",
-      "break=false",
-      "field",
-      [["break=false", "remove `# break`; the renderer reads it as on"]],
-   ],
-   [
-      "",
-      "break=@false",
-      "field",
-      [["break=@false", "remove `# break`; the renderer reads it as on"]],
-   ],
-];
-
-const NEW: [string, string, OldFormPlacement | undefined][] = [
+   ["", "drill { to=self given=CATEGORY }", "field"],
+   ["", 'drill { to=["self", overview] }', "field"],
+   ["", "break=false", "field"],
+   ["", "break=@false", "field"],
    [
       "@",
       'persist name="t" merge_key=["a","b"] lookback="2d" query_metadata.team="ops"',
@@ -297,9 +232,8 @@ describe("oldKeyForms", () => {
    it("reads nothing from a note that does not parse", () => {
       expect(
          oldKeyForms({
-            route: "",
-            payload: "layout=grid {",
-            placement: "model",
+            route: "@",
+            payload: 'persist merge_key="a,b" {',
          }),
       ).toEqual([]);
    });
@@ -307,19 +241,22 @@ describe("oldKeyForms", () => {
    it("names the line within a block note", () => {
       const [form] = oldKeyForms({
          route: "",
-         payload: 'artifact {\n  title="x"\n  layout=grid\n}',
+         payload:
+            'artifact {\n  title="x"\n  tiles=["a -> b" { colspan="6" }]\n}',
          placement: "model",
       });
       expect(form?.line).toBe(2);
    });
 
-   it("checks an unplaced `#` note's control keys only when it declares a control", () => {
-      expect(oldKeyForms({ route: "", payload: "label=Revenue" })).toEqual([]);
+   it("checks an unplaced `#` note's range only when it declares a control or a range", () => {
+      expect(oldKeyForms({ route: "", payload: 'label="Revenue"' })).toEqual(
+         [],
+      );
       expect(
-         oldKeyForms({ route: "", payload: "label=Region control=select" }).map(
+         oldKeyForms({ route: "", payload: 'range_min="0"' }).map(
             (f) => f.written,
          ),
-      ).toEqual(["label=Region", "control=select"]);
+      ).toEqual(['range_min="0"']);
    });
 });
 
@@ -327,7 +264,7 @@ describe("old key forms in the annotation scan", () => {
    it("fails the load with the rewrite, at the old form's line", () => {
       const findings = annotationNearMisses([
          {
-            text: "##| artifact {\n  layout=grid\n}\n|##",
+            text: '##| artifact {\n  tiles=["a -> b" { colspan="6" }]\n}\n|##',
             placement: "model",
             at: {
                url: testFileURL("m.malloy"),
@@ -341,20 +278,34 @@ describe("old key forms in the annotation scan", () => {
       expect(findings).toHaveLength(1);
       expect(findings[0]).toMatchObject({
          outcome: "malformed",
-         message: "`layout=grid` is an old key form, which no longer loads",
-         rewrite: 'write `layout="grid"`',
+         message:
+            '`tiles=[… { colspan="6" } …]` is an old key form, which no longer loads',
+         rewrite: "write `colspan=6`",
       });
       expect(findings[0]?.at?.range.start.line).toBe(5);
    });
 
-   it("checks a given's note as a given's, and an output field's `# break` as a field's", () => {
+   it("checks a given's note as a given's, and an output field's note as a field's", () => {
       const codes = annotationNearMisses([
-         { text: "# label=Region", placement: "given", subject: "REGION" },
-         { text: "# break=@false", output: true, subject: "q.nested" },
+         { text: '# range_min="0"', placement: "given", subject: "REGION" },
+         { text: '# colspan="6"', output: true, subject: "q.nested" },
       ]).map((f) => [f.code, f.subject]);
       expect(codes).toEqual([
          [ANNOTATION_OLD_KEY_FORM_CODE, "REGION"],
          [ANNOTATION_OLD_KEY_FORM_CODE, "q.nested"],
       ]);
+   });
+
+   it("loads the held report, given and drill forms", () => {
+      const findings = annotationNearMisses([
+         {
+            text: "## artifact { layout=grid title=Sales tiles=[intro { kind=text break=false }] autorun=false }",
+            placement: "model",
+         },
+         { text: "# label=Region control=select", placement: "given" },
+         { text: "# drill { to=self given=CATEGORY }", placement: "dimension" },
+         { text: "# break=@false", placement: "view" },
+      ]).filter((f) => f.code === ANNOTATION_OLD_KEY_FORM_CODE);
+      expect(findings).toEqual([]);
    });
 });
