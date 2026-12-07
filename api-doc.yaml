@@ -13889,7 +13889,7 @@ components:
 
             A synthesized rollup (`origin: rollup`) is declared by no model,
             so this is the model of its base — the file holding the
-            `#@ preaggregate` annotations it was synthesized from, which is where
+            `#(rollup)` annotations it was synthesized from, which is where
             an author would go to change it.
 
     UpstreamTableSchema:
@@ -13957,8 +13957,8 @@ components:
     PreaggregatePlan:
       type: object
       description: >-
-        Provenance for a rollup source synthesized from `#@ preaggregate`
-        annotations. A query never names a rollup, never changes shape because one
+        Provenance for a rollup source synthesized from `#(rollup)`
+        annotations (the deprecated `#@ preaggregate` is read as one). A query never names a rollup, never changes shape because one
         exists, and gets the same answer whether one is used or not, so this is
         the only place the set of rollups and the coverage of each is visible at
         all.
@@ -13971,7 +13971,7 @@ components:
 
 
         That inverts how the grain was authored, which is worth knowing before
-        reading a plan. The modeler declares per measure — `#@ preaggregate
+        reading a plan. The modeler declares per measure — `#(rollup)
         grain="order_day, category"` — and may declare a measure at SEVERAL grains
         by writing several annotation lines on it, each of which is its own rollup.
         The publisher then packs every measure declaring the same (grain,
@@ -13982,7 +13982,7 @@ components:
         annotations: a measure declared at two grains appears in two entries, and
         two measures sharing a grain appear in one. To recover the per-measure view
         that was written, iterate `buildPlan.sources`, keep the `origin:
-        preaggregate` entries, and invert each entry's grain-to-measures pairing.
+        rollup` entries (`preaggregate` from releases that wrote it), and invert each entry's grain-to-measures pairing.
 
 
         Choosing between two rollups and one at the combined grain is a size
@@ -13992,7 +13992,7 @@ components:
         baseSourceName:
           type: string
           description: >-
-            The source whose measures carry the `#@ preaggregate` annotations this
+            The source whose measures carry the `#(rollup)` annotations this
             rollup was synthesized from. Queries name THIS source; the rollup is
             selected behind it, or bypassed, per grain coverage.
         grainDimensions:
@@ -14056,7 +14056,7 @@ components:
             this rollup covers, is eligible to be served from its table.
 
 
-            These are the measures whose `#@ preaggregate` named THIS grain. A
+            These are the measures whose `#(rollup)` named THIS grain. A
             measure declared at a different grain is not missing: it is in the
             plan entry for that grain. Do not read this list as the base source's
             full set of pre-aggregated measures — that is the union of these lists
@@ -15285,7 +15285,7 @@ components:
         `freshness.max=`, read from the tag only and never inherited, is the
         plan entry's own max (v0
         `PersistSourcePlan.freshnessMaxSeconds`, v1
-        `PersistSourcePlan.freshness.maxSeconds`). An extract never answers
+        `BuildPlanEntry.freshness.maxSeconds`). An extract never answers
         live, so a `freshness.fallback=` written on `#(extract)` is refused
         (`extract-unknown-key`, failing the load), and one inherited from the
         model file or the package is ignored. The plan entry's
@@ -15537,7 +15537,7 @@ components:
         derives it from the compiled model), and no freshness values:
         Publisher enforces only the declaration's
         (v0 `PersistSourcePlan.freshnessMaxSeconds`, v1
-        `PersistSourcePlan.freshness.maxSeconds`).
+        `BuildPlanEntry.freshness.maxSeconds`).
 
 
         A manifest with no entries (v0 `{"entries": {}}`, v1 an external
