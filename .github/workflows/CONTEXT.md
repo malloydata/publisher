@@ -274,7 +274,7 @@ it is the merge base and not the tag.
   | push to `main` | `push-comment` (the status comment on every PR in the push: queued, or ships nothing), `preview` (the "Next release" issue) |
   | schedule (`21 7 * * *` today) | `plan`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left |
   | hourly | `canary-plan`; then `canary-build` (no key), `canary-npm` (publishes, installs nothing) and `canary-image` (`docker-image.yml`); then `canary-image-tag` (moves the image's `canary` only when `canary-npm` gave npm's `canary` the same version), `canary-comment` and `mark-canary` (`publisher/canary`) |
-  | `workflow_dispatch` | `release` (the scheduled chain, now; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
+  | `workflow_dispatch` | `release` (the scheduled chain, now; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so; with `version`, a repository admin numbers the Publisher line by hand, checked by `overrideProblems` and recorded in the plan, the job summary and the tags' record), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
 
 The release chain, in three phases: stage (nothing public), commit (the tags), publish (only what
 was staged).
@@ -296,7 +296,12 @@ was staged).
   count, and drafts are addressed by id (`draft.mjs`), never by tag name. Otherwise it takes the newest of `main`'s last 200
   first-parent commits since the newest release tag whose gate marks are both successes, and plans it
   with `next-release.mjs`, counting the notes from the last finished release (so an abandoned
-  version's changes are listed) and the version past the newest tag. Only a token that can write
+  version's changes are listed) and the version past the newest tag. A dispatch's `version` replaces
+  the Publisher line's computed version once `overrideProblems` passes it (an admin, plain `X.Y.Z`,
+  above npm `latest` and every Publisher tag, claimed by no tag, GitHub Release or npm version); the
+  plan's `override` and the `computed_version` output carry both versions, and `tag` writes them
+  into the record (`override <computed> <chosen>`). A resumed release keeps its record's version,
+  and a `version` that differs from it fails the plan. Only a token that can write
   contents sees drafts, so this job holds the release App's token; it installs nothing.
 - **`stage-npm`** checks out the planned commit, writes every package's version and the notes,
   builds and checks the packages (`build-packages.sh`, with the scaffolder's smoke test), and packs
