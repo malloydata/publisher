@@ -21,6 +21,7 @@ import {
    recordQueryWalk,
    recordAnnotationFindings,
    recordAttributionSkipped,
+   recordExtractRefusal,
    recordAutoLoadOutcome,
    recordBuildDuration,
    recordBuildOutcome,
@@ -464,6 +465,7 @@ const EMISSIONS: Record<string, () => void> = {
       recordContractCapture("database", "unread"),
    publisher_extract_build_attribution_skipped_total: () =>
       recordAttributionSkipped("tag_failed"),
+   publisher_extract_refusals_total: () => recordExtractRefusal("expired"),
    publisher_materialization_eligibility_refused_total: () =>
       recordEligibilityRefused("authorize"),
    publisher_extract_column_type_mismatch_total: () =>

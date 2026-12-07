@@ -1115,6 +1115,7 @@ source, model, table, destination, connection or query.
 | `publisher_materialization_simulation_reads_total{outcome}` | Counter | Warehouse reads a simulated materialization made to predict its tables: `read`, `failed`, `timed_out`, or `budget_spent` (it never started, the simulation's read budget spent). Recorded once the simulation's unmetered scope has ended: the simulated build and bind themselves record no metric. |
 | `publisher_extract_column_type_mismatch_total{stage,declared}` | Counter | Stored columns whose type does not serve as Malloy declares it: `stage` `build` with `declared` `cast_failed`, when an extract's build's cast to the declared type failed, failing the build. |
 | `publisher_extract_build_attribution_skipped_total{reason}` | Counter | Extract builds whose warehouse read ran unattributed while tagging was on: the read and the build succeeded, but the label in the warehouse's query history and the cost were lost. `reason`: `job_listing_unavailable`, `tag_failed`, `read_row_not_found`, `read_row_ambiguous`, `cost_query_failed`. |
+| `publisher_extract_refusals_total{reason}` | Counter | Queries an extract would answer, refused at serve time. `reason`: `awaiting_build`, `expired`, `refused` (the extract's state, a 409), or `refinement`, `timezone`, `sql` (what the query asked of the copy, a 400). |
 
 `table_collision_total` and `build_plan_compute_failed_total` are the ones to alert on: the first is
 two sources answering from one table's rows, the second a package whose stored tables all went live.

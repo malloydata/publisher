@@ -45,7 +45,11 @@ import {
 import type * as Malloy from "@malloydata/malloy-interfaces";
 import type { DataStyles } from "@malloydata/render";
 import { lazyCounter, lazyHistogram } from "../telemetry";
-import { recordPinExcluded } from "../materialization_metrics";
+import {
+   type ExtractRefusalReason,
+   recordExtractRefusal,
+   recordPinExcluded,
+} from "../materialization_metrics";
 import { trace } from "@opentelemetry/api";
 import {
    recordRouteDenied,
@@ -64,6 +68,10 @@ import { getMaxQueryRows, getMaxResponseBytes } from "../config";
 import {
    AccessDeniedError,
    BadRequestError,
+   ExtractRefinementRefusedError,
+   ExtractSqlRefusedError,
+   ExtractTimezoneRefusedError,
+   ExtractUnavailableError,
    IndexSourceUnbuiltError,
    InvalidQueryRequestError,
    ModelCompilationError,
@@ -506,8 +514,26 @@ export function servedByExtracts(
 export class ModelServing {
    constructor(private readonly host: ModelServingHost) {}
 
-   /** Run one query: pin, prepare, route, govern, run, report. */
+   /**
+    * Run one query: pin, prepare, route, govern, run, report. A refusal an
+    * extract gives it is counted ({@link extractRefusalReasonOf}).
+    */
    async run(
+      audit: QueryAudit,
+      request: QueryRequest,
+      privileges: QueryPrivileges,
+      viewCall?: ViewCall,
+   ): Promise<ModelQueryResults> {
+      try {
+         return await this.runQuery(audit, request, privileges, viewCall);
+      } catch (error) {
+         const reason = extractRefusalReasonOf(error);
+         if (reason) recordExtractRefusal(reason);
+         throw error;
+      }
+   }
+
+   private async runQuery(
       audit: QueryAudit,
       request: QueryRequest,
       privileges: QueryPrivileges,
@@ -1881,6 +1907,28 @@ export class ModelServing {
 function pinnedManifest(pinned: Pinned): BuildManifest | undefined {
    return pinned.hasEntries ? pinned.compilerManifest : undefined;
 }
+
+/** The serve-time extract refusal `error` is, if it is one. */
+function extractRefusalReasonOf(
+   error: unknown,
+): ExtractRefusalReason | undefined {
+   if (error instanceof ExtractUnavailableError) {
+      return EXTRACT_UNAVAILABLE_REASON[error.reason];
+   }
+   if (error instanceof ExtractRefinementRefusedError) return "refinement";
+   if (error instanceof ExtractTimezoneRefusedError) return "timezone";
+   if (error instanceof ExtractSqlRefusedError) return "sql";
+   return undefined;
+}
+
+const EXTRACT_UNAVAILABLE_REASON: Record<
+   ExtractUnavailableError["reason"],
+   ExtractRefusalReason
+> = {
+   EXTRACT_AWAITING_BUILD: "awaiting_build",
+   EXTRACT_EXPIRED: "expired",
+   EXTRACT_REFUSED: "refused",
+};
 
 /**
  * What a routed answer's run reads over `pinned`: the manifest it runs with
