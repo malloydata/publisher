@@ -19,6 +19,7 @@ import { duckdbString } from "../domain/duckdb_sql";
 import {
    generationTable,
    type ExtractBuildOrder,
+   type StoredTableFacts,
 } from "../domain/extract_generation";
 import {
    snapshotIdsOf,
@@ -41,10 +42,7 @@ import {
    isBuildConflict,
 } from "./extract_build_errors";
 import { withDestinationSession } from "./materialization_build_session";
-import {
-   readStoredTableFactsOn,
-   type StoredTableFacts,
-} from "./stored_table_facts";
+import { readStoredTableFactsOn } from "./stored_table_facts";
 
 type ApiConnection = components["schemas"]["Connection"];
 

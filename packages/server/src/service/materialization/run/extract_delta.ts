@@ -15,7 +15,10 @@ import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { duckdbString } from "../domain/duckdb_sql";
-import type { ExtractBuildOrder } from "../domain/extract_generation";
+import type {
+   ExtractBuildOrder,
+   StoredTableFacts,
+} from "../domain/extract_generation";
 import {
    deltaPredicate,
    finiteMaxSql,
@@ -24,7 +27,6 @@ import {
    type DeltaBound,
 } from "../domain/watermark";
 import { fromSubselect, subselectFor } from "../subselect";
-import type { StoredTableFacts } from "./stored_table_facts";
 import {
    claimGeneration,
    confirmedWithFacts,

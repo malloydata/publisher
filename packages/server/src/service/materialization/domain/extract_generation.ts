@@ -323,6 +323,16 @@ export function chainedDataAsOf(
 /** One `extract.upstreams` entry: what a build read in its query's place. */
 export type ExtractUpstream = NonNullable<ExtractFields["upstreams"]>[number];
 
+/**
+ * `storedTable` on an extract's build event: its table's live Parquet files,
+ * and their bytes (data and delete files) as the catalog records them. Read
+ * by run/stored_table_facts.ts.
+ */
+export interface StoredTableFacts {
+   files: number;
+   bytes: number;
+}
+
 /** What a build of one generation reports, to become its manifest entry. */
 export interface ExtractBuildOutcome {
    order: ExtractBuildOrder;
@@ -341,7 +351,7 @@ export interface ExtractBuildOutcome {
    readBytes?: number;
    buildDurationMs: number;
    /** The table's files and bytes after the build, for its build event; absent when unread. */
-   storedTable?: { files: number; bytes: number };
+   storedTable?: StoredTableFacts;
 }
 
 /**

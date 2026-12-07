@@ -25,6 +25,7 @@ import { AsyncLocalStorage } from "async_hooks";
 import { causeChain } from "../../../driver_errors";
 import { errorCodeOf, runtimeErrorTextOf } from "../../../error_code";
 import { logger } from "../../../logger";
+import type { StoredTableFacts } from "../domain/extract_generation";
 import type { EligibilityRefusals } from "../domain/package_plan";
 import type { PlanDiagnostic } from "../domain/plan_diagnostic";
 import {
@@ -87,17 +88,6 @@ export {
    recordTableCollision,
    recordUpstreamReadUnchecked,
 } from "../../../materialization_metrics";
-
-/**
- * `storedTable` on an extract's build event: its table's live Parquet files,
- * and their bytes (data and delete files) as the catalog records them. Read
- * by stored_table_facts.ts; defined here, beside the event, so the event's
- * module imports nothing of the read.
- */
-export interface StoredTableFacts {
-   files: number;
-   bytes: number;
-}
 
 /** What started a run, on `materialization.run.started`. */
 export const RUN_TRIGGERS = [

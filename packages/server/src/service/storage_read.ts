@@ -355,14 +355,14 @@ export function beginStorageRead(): StorageReadTicket {
             ),
          );
          if (!row) throw new Error("the log read returned no row");
-         measured.httpRequests += count(row.http_requests);
-         measured.gets += count(row.gets);
-         measured.getsWithLength += count(row.gets_with_length);
-         measured.bytesFetched += count(row.bytes_fetched);
-         measured.rowGroupsRead += count(row.row_groups);
+         measured.httpRequests += countOf(row.http_requests);
+         measured.gets += countOf(row.gets);
+         measured.getsWithLength += countOf(row.gets_with_length);
+         measured.bytesFetched += countOf(row.bytes_fetched);
+         measured.rowGroupsRead += countOf(row.row_groups);
          for (const file of filesOf(row.files)) measured.files.add(file);
          measured.read.add(hold);
-         logRows = count(row.log_rows);
+         logRows = countOf(row.log_rows);
          const last = instance ? lastEmptied.get(instance) : undefined;
          if (last && cutByTruncation(last, hold.grantedAt, wallClockMs())) {
             measured.emptied = true;
@@ -492,8 +492,8 @@ export function storageReadSql(from: number, to: number): string {
    );
 }
 
-/** A count DuckDB returned as a number, bigint or numeric string. */
-function count(value: unknown): number {
+/** A count DuckDB returned as a number, bigint or numeric string; 0 when it is none. */
+export function countOf(value: unknown): number {
    const n = typeof value === "bigint" ? Number(value) : Number(value);
    return Number.isFinite(n) ? n : 0;
 }

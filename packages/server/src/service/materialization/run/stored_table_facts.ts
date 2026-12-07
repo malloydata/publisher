@@ -14,22 +14,13 @@
  * Inlined rows have no file and count in neither.
  */
 
+import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { escapeSQL } from "../../duckdb_session_setup";
+import { countOf } from "../../storage_read";
 import { logger } from "../../../logger";
 import { errorCodeOf } from "../../../error_code";
-import type { StoredTableFacts } from "./run_telemetry";
-
-export type { StoredTableFacts };
-
-function rowsOf(result: unknown): Record<string, unknown>[] {
-   const rows = (result as { rows?: unknown } | null)?.rows;
-   return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];
-}
-
-function numberOf(value: unknown): number {
-   const n = typeof value === "bigint" ? Number(value) : Number(value);
-   return Number.isFinite(n) ? n : 0;
-}
+import type { StoredTableFacts } from "../domain/extract_generation";
+import { resultRows } from "./build_read_cost";
 
 /**
  * The facts of `schema.table` in the destination attached as
@@ -37,7 +28,7 @@ function numberOf(value: unknown): number {
  * read: a build event without them, never a failed build.
  */
 export async function readStoredTableFactsOn(
-   session: { runSQL(sql: string): Promise<unknown> },
+   session: DuckDBConnection,
    destinationName: string,
    schema: string,
    table: string,
@@ -47,14 +38,14 @@ export async function readStoredTableFactsOn(
       `schema => '${escapeSQL(schema)}')`;
    try {
       // Sizes only: the listing's other columns carry encryption keys.
-      const [listed] = rowsOf(
+      const [listed] = resultRows(
          await session.runSQL(
             "SELECT count(*) AS files, " +
                "coalesce(sum(data_file_size_bytes), 0) + coalesce(sum(delete_file_size_bytes), 0) AS bytes " +
                `FROM ${files}`,
          ),
       );
-      return { files: numberOf(listed?.files), bytes: numberOf(listed?.bytes) };
+      return { files: countOf(listed?.files), bytes: countOf(listed?.bytes) };
    } catch (error) {
       logger.warn(
          "Could not read an extract table's files after its build; its build event carries no storedTable",
