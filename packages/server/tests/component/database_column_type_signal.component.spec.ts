@@ -50,7 +50,7 @@ source: raw is duckdb.sql("""
   SELECT * FROM (VALUES (1, 'a', 1.0), (2, 'a', 2.0), (3, 'b', 4.0)) AS t(id, cat, amt)
 """) extend { primary_key: id }
 
-#@ persist name="daily_t"
+#(materialize) name="daily_t"
 source: daily is raw -> { group_by: cat; aggregate: total is amt.sum() }
 
 #(materialize) name="orders_t"

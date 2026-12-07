@@ -41,7 +41,7 @@ function modelOf(grain: string): string {
    return `##! experimental.persistence
 source: ev is warehouse.table('${q("ev")}')
 
-#@ persist name="${q("inc")}" refresh="incremental" watermark="d"
+#(materialize) name="${q("inc")}" refresh="incremental" watermark="d"
 source: daily is ev -> {
   group_by: d, region
   aggregate: amt_sum is amt.sum(), rows is count()

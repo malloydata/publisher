@@ -28,15 +28,15 @@ source: raw is duckdb.sql("""SELECT * FROM (VALUES
 ) AS t(org_id, amount)""")
 
 #(access_filter) org_id = $ORG_ID
-#@ persist name="base"
+#(materialize) name="base"
 source: base is raw -> { select: * }
 
-#@ persist name="refined"
+#(materialize) name="refined"
 source: refined is base extend {
   measure: total is amount.sum()
 }
 
-#@ persist name="rolled"
+#(materialize) name="rolled"
 source: rolled is base -> {
   group_by: org_id
   aggregate: total is amount.sum()

@@ -386,7 +386,7 @@ describe("one freshness model for every mechanism, on a standalone server", () =
          const name = `host_${hostWindow}`;
          const dir = path.join(env.getEnvironmentPath(), name);
          const model = `##! experimental.persistence
-#@ persist freshness.window="${declared}" freshness.fallback="live"
+#(materialize) freshness.window="${declared}" freshness.fallback="live"
 source: daily is duckdb.sql("""
   SELECT * FROM (VALUES ('a', 1.0), ('a', 2.0), ('b', 4.0)) AS t(cat, amt)
 """) -> { group_by: cat; aggregate: total is amt.sum() }
