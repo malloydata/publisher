@@ -1009,7 +1009,7 @@ export class RollupVariantServe {
       // Another join_one the query reads, known not to keep its key unique:
       // live's rows repeat through it, and re-pointing this join changes how
       // Malloy aggregates over those repeats, so the answers part (known
-      // limitation 29). Unknown is served, as before the check.
+      // limitation 29). Unknown is served.
       const repeating = this.nonUniqueJoinOneRead(
          q.struct,
          name,

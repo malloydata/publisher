@@ -293,7 +293,7 @@ function ignoringManagedDestinations(
          return instruction;
       }
       logger.warn(
-         "Ignoring BuildInstruction.destination on a stored table of a managed connection; it is built in the connection. Accepted for one release only: omit destination",
+         "Ignoring BuildInstruction.destination on a stored table of a managed connection; it is built in the connection. Deprecated: omit destination",
          {
             packageName,
             sourceEntityId: instruction.sourceEntityId,

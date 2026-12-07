@@ -11,7 +11,7 @@
  * - `run: ops -> by_carrier`: an exact call, recognized from its text
  *   (`extractRunViewCall`) and confirmed by the public result schema
  *   (`resultExplore.name` is the view's name; a hand-written look-alike with
- *   identical SQL is `__stage0`, plan Evidence 4);
+ *   identical SQL is `__stage0`);
  * - `run: ops -> by_carrier -> { … }`: a query that starts from the view,
  *   which only its text shows; its later stages read the stored result;
  * - never `ops -> by_carrier + { … }` (a refinement changes the view's own
@@ -333,7 +333,7 @@ export class PersistedViewServe {
       // An unnamed run target is always declined (`offTarget` is set).
       if (offTarget || !localName) throw offTarget;
       // An exact call shows in the public result schema; a query that goes on
-      // past the view shows only in its text (Evidence 4).
+      // past the view shows only in its text.
       if (call.laterStages === 0) {
          const result = await args.authorRunnable.getPreparedResult({
             ...(args.givens ? { givens: args.givens as never } : {}),

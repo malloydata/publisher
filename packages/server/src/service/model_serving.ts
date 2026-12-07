@@ -7,7 +7,7 @@
  *
  * A query runs in six stages, each a method below:
  *
- * 1. **pin**: the model's snapshot pinned once (C1b), so every leg, the run
+ * 1. **pin**: the model's snapshot pinned once, so every leg, the run
  *    and the path report read the tables bound at one instant;
  * 2. **prepare**: the query boundary and the advisory pre-compile checks, the
  *    caller-text guards, filter injection, and the caller's own (live) compile;
@@ -633,7 +633,7 @@ export class ModelServing {
    // ---- Stage 1: pin ----------------------------------------------------
 
    /**
-    * Pinned once, before routing (C1b): every leg, the run and the path
+    * Pinned once, before routing: every leg, the run and the path
     * report read the tables bound now, at this instant, so a rebind or a
     * window crossed mid-query cannot split the query.
     */
@@ -916,7 +916,7 @@ export class ModelServing {
                admitted.callerRegion,
             );
             // Only an entry-point gate can be grafted on a routed compile
-            // (the served copy, R3); a caller join's gate, or one the walk
+            // (the served copy); a caller join's gate, or one the walk
             // could not decide, keeps every routed shape away.
             return veto === "none"
                ? false

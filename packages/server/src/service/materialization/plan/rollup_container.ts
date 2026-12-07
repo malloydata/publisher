@@ -11,7 +11,7 @@
  * takes the place of the readable prefix of the name Publisher gives the
  * table, as a `name=` does under `scope: "version"`; the name's identity and
  * tail stay Publisher's. `namespace=` is the container's older, deprecated
- * spelling, read for one more release.
+ * spelling.
  */
 import {
    hasReservedTableSuffix,

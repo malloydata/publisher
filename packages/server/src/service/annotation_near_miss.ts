@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The near-miss scan (materialization v2, D5): annotations that read as an
+ * The near-miss scan: annotations that read as an
  * attempt at a route Publisher owns, but that Malloy routes somewhere nothing
  * reads, so they silently do nothing. `#(clasification) "phi"`, `# (doc) …`,
  * `#@persist`, `# persist`, `#(persist)`, `#@ persits`.

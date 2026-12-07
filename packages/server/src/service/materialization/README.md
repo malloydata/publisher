@@ -7,8 +7,7 @@ queries), answered when, and only when, the answer equals live; and an
 **extract** (`#(extract)`), a copy that replaces its origin and never answers
 live. The contract is [`docs/materialization.md`](../../../../../docs/materialization.md)
 for stored tables and [`docs/extracts.md`](../../../../../docs/extracts.md)
-for extracts. This file is the domain model of record and the map; the
-materialization v2 plan is historical.
+for extracts. This file is the domain model of record and the map.
 
 ## The domain model
 
@@ -78,8 +77,9 @@ mechanisms is written down here, and nowhere left implicit.
   zone-dependent values were computed when it was built.
 - **P7, served equals live, with bindings content-addressed.** A stored
   table equals live, which the R4 harness proves. An extract's invariant is stated: it
-  equals its origin at `dataAsOf` under its declared comparisons. The harness
-  that proves it is owed; none exists yet.
+  equals its origin at `dataAsOf` under its declared comparisons, which the
+  extract conformance harness proves on DuckDB and Postgres origins against
+  goldens (`tests/component/r4/extract_conformance.component.spec.ts`).
 
 ## Layers
 

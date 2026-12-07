@@ -18,7 +18,8 @@ check, and its kind, fixed by the planner that made it:
 | `materialize` | `materialize_plan.ts`, compiled by `materialize_compile.ts`                                       | its `MaterializePlan` |
 | `pair`        | the same, for an inlined join_many                                                                | its `MaterializePlan` |
 | `rollup`      | `rollup_plan.ts` (`#(rollup)` and `#@ preaggregate` lines alike), compiled by `rollup_compile.ts` | its rollup plan       |
-| `view`        | `persisted_view.ts` (a view or a named query), compiled by `persisted_view_compile.ts`            | nothing more          |
+| `view`        | `persisted_view.ts`, compiled by `persisted_view_compile.ts`                                      | nothing more          |
+| `query`       | the same, for a named query (`persisted_query.ts` reads its declaration)                          | nothing more          |
 
 Nothing downstream derives a kind: the build, its telemetry, eligibility and
 the wire projection read it off the table. A declaration that is not planned

@@ -140,8 +140,7 @@ export function liveEntryPointGates(
  * `sourceID`), the gates written on it are exactly the live entry point's
  * (by route and expression, `sameGateSet`: one rule with `govern()`'s
  * re-proof), and every field those gates read is one of the rollup's grain
- * dimensions, so filtering its groups equals filtering the base's rows
- * (table 1).
+ * dimensions, so filtering its groups equals filtering the base's rows.
  */
 export function proveGates(
    plan: RollupVariantPlan,

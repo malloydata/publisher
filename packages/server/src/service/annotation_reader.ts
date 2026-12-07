@@ -488,7 +488,7 @@ const PREAGGREGATE_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * `#(materialize)`'s keys (materialization v2, P13): the `#@ persist` keys it
+ * `#(materialize)`'s keys: the `#@ persist` keys it
  * carries onto its generated build source, and `inline`, which the plan reads.
  * A closed set: any other key is malformed, which fails the publish and the load.
  */
@@ -505,7 +505,7 @@ export const MATERIALIZE_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * `#(rollup)`'s keys (materialization v2, A1): the grain it stores a
+ * `#(rollup)`'s keys: the grain it stores a
  * measure at, where (a `storage=` destination, or a `name=` whose container
  * places it in the source's own warehouse; `namespace=` is that container's
  * deprecated spelling), and its `freshness` group, as on `#@ persist`. A
@@ -571,13 +571,13 @@ const SCHEDULE_RETIRED =
    "set materialization.schedule in publisher.json; a source no longer sets its own schedule";
 
 /**
- * The materialization v2 routes. A key outside a route's set is malformed
+ * The materialization routes. A key outside a route's set is malformed
  * (`<route>-unknown-key`), on every route.
  */
 export const MATERIALIZE_V2_ROUTES: ReadonlySet<string> = new Set([
    "materialize",
    "rollup",
-   // `#(rollup)`'s deprecated spelling, read the same for one release.
+   // `#(rollup)`'s deprecated spelling, read the same.
    "preaggregate",
 ]);
 
@@ -734,7 +734,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          "MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`.",
       keys: ROLLUP_ROUTE_KEYS,
    },
-   // `#(rollup)`'s deprecated spelling, read the same for one release.
+   // `#(rollup)`'s deprecated spelling, read the same.
    preaggregate: {
       payload: "tag",
       attachesTo: ["measure"],
@@ -877,7 +877,7 @@ export const DEPRECATED_PREAGGREGATE_ANNOTATION_CODE =
    "deprecated-preaggregate-annotation";
 /**
  * A rollup placed with `namespace=`, the deprecated spelling of its `name=`
- * container: still read, for one release, with this warning.
+ * container: still read, with this warning.
  */
 export const ROLLUP_NAMESPACE_DEPRECATED_CODE = "deprecated-rollup-namespace";
 
@@ -1123,7 +1123,7 @@ function motlyAssignments(tag: Tag, prefix = ""): string[] {
 
 /**
  * A source's `#@ persist` line that writes a Publisher key: still read, with
- * this warning and its `#(materialize)` rewrite, for one release.
+ * this warning and its `#(materialize)` rewrite.
  */
 const PERSIST_KEYS_DEPRECATED_CODE = "deprecated-persist-keys";
 
