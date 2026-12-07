@@ -30,10 +30,11 @@
  * the load: `#(extract)` on a table-shaped source, a key the route does not
  * read, a malformed `into=`, `freshness.window=` or `freshness.max=` (the
  * window optional, resolved from the tag, the model file, then
- * `publisher.json`), a `compare=` other than `exact`, two extracts into one
- * target, and a view that refines or nests a view target. A query that
- * reads a given or a gated source is marked caller-dependent, which refuses
- * that extract alone (extract_binding.ts).
+ * `publisher.json`), two extracts into one target, and a view that refines
+ * or nests a view target. A `#(column)` note that cannot be read fails the
+ * load in the package's `#(column)` check (service/column_note.ts). A query
+ * that reads a given or a gated source is marked caller-dependent, which
+ * refuses that extract alone (extract_binding.ts).
  */
 
 import { destinationTablePath } from "../materialization/domain/destination_table_path";
@@ -54,6 +55,7 @@ import {
    EXTRACT_KEYS,
    sigilLineOpens,
 } from "../annotation_reader";
+import { COLUMN_COMPARE_VALUE, readColumnNote } from "../column_note";
 import { parseMalloynb } from "../deprecated/malloynb";
 import { CANONICAL_AUTHORIZE_ROUTES } from "../authorize_routes";
 import {
@@ -1107,7 +1109,14 @@ function windowOfNotes(
 function extractTag(
    file: ParsedFile,
    def: Definition,
-): { tag: Tag; problems: string[]; stored?: string } | undefined {
+):
+   | {
+        tag: Tag;
+        /** Why the payload does not parse, each with its 0-based line. */
+        problems: { message: string; line?: number }[];
+        stored?: string;
+     }
+   | undefined {
    const note = (n: { text: string; line: number }) => ({
       text: n.text,
       at: {
@@ -1135,7 +1144,7 @@ function extractTag(
       tag: parsed.tag,
       problems: parsed.log
          .filter((m) => m.severity === "error")
-         .map((m) => m.message),
+         .map((m) => ({ message: m.message, line: m.at?.range.start.line })),
       ...(stored ? { stored } : {}),
    };
 }
@@ -2045,58 +2054,45 @@ function gateRoutesOf(
 }
 
 /**
- * The `#(column) compare=` declarations on the output fields of `node` (an
- * extract query's own text): each annotated field's name and the value it
- * declares, read from the notes before the field.
+ * The `compare=` each output field of `node` (an extract query's own text)
+ * declares in its `#(column)` notes, read from the notes before the field.
+ * Only a field whose every `#(column)` note reads cleanly declares one; a
+ * note that does not (it does not parse, sets another key or another value)
+ * fails the load in the package's `#(column)` check (service/column_note.ts),
+ * which owns every such finding, on an extract's output as on any field.
  */
 function compareDeclarations(
    file: ParsedFile,
    node: ParseNode,
-): { field: string; value: string | undefined; line: number }[] {
+): { field: string; compare: string }[] {
    if (!node.start || !node.stop) return [];
-   const out: { field: string; value: string | undefined; line: number }[] = [];
-   let pending: { text: string; line: number }[] = [];
+   const out: { field: string; compare: string }[] = [];
+   let pending: string[] = [];
    for (let i = node.start.tokenIndex; i <= node.stop.tokenIndex; i++) {
       const token = file.tokens[i];
       if (!token || (token.channel ?? 0) !== 0) continue;
       const symbol = file.symbol(token);
       if (symbol === "ANNOTATION") {
-         pending.push({
-            text: (token.text ?? "").replace(/\r?\n$/, ""),
-            line: token.line - 1,
-         });
+         pending.push(token.text ?? "");
          continue;
       }
       if (NOTE_TOKENS.has(symbol)) continue;
       const notes = pending;
       pending = [];
       if (symbol !== "IDENTIFIER" && symbol !== "BQ_STRING") continue;
-      const column = notes.filter((n) => /^#\(column\)/.test(n.text));
-      if (column.length === 0) continue;
-      const annotations = new Annotations({
-         notes: column.map((n) => ({
-            text: n.text,
-            at: {
-               url: file.url,
-               range: {
-                  start: { line: n.line, character: 0 },
-                  end: { line: n.line, character: 0 },
-               },
-            },
-         })),
-      } as unknown as ConstructorParameters<typeof Annotations>[0]);
-      let value: string | undefined;
-      try {
-         value = readRoute(annotations, "column").tag.text("compare");
-      } catch {
-         value = undefined;
+      const read = notes
+         .filter((n) => /^#\(column\)/.test(n))
+         .map((n) => readColumnNote(n));
+      if (read.length === 0 || read.some((r) => r.findings.length > 0)) {
+         continue;
       }
+      const compare = read.findLast((r) => r.compare !== undefined)?.compare;
+      if (compare === undefined) continue;
       const text = token.text ?? "";
       out.push({
          field:
             symbol === "BQ_STRING" ? ParseUtil.parseString(text, "`") : text,
-         value,
-         line: column[0].line,
+         compare,
       });
    }
    return out;
@@ -2565,8 +2561,15 @@ function declarationsOf(
          const q = target.display;
          const before = findings.length;
          for (const problem of read.problems) {
-            finding("extract-invalid", `#(extract) on ${q}: ${problem}`);
+            findings.push({
+               code: "extract-unparseable",
+               modelPath: file.file.modelPath,
+               line: problem.line ?? line,
+               message: `#(extract) on ${q}: the payload does not parse (${problem.message}), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"`,
+            });
          }
+         // A payload that does not parse has no keys to check.
+         if (read.problems.length > 0) continue;
          const declared = readDeclaration(read.tag, q, finding);
          if (!declared || findings.length > before) continue;
          // The window, most specific layer first: the tag's, the model
@@ -2592,17 +2595,9 @@ function declarationsOf(
          }
          const exactCompare: string[] = [];
          for (const c of compareDeclarations(file.file, target.outputs)) {
-            if (c.value === "exact") {
+            if (c.compare === COLUMN_COMPARE_VALUE) {
                if (!exactCompare.includes(c.field)) exactCompare.push(c.field);
-               continue;
             }
-            if (c.value === undefined) continue;
-            findings.push({
-               code: "extract-compare-invalid",
-               modelPath: file.file.modelPath,
-               line: c.line,
-               message: `#(column) on ${q}.${c.field}: compare="${c.value}" is not read; an extract column takes compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved)`,
-            });
          }
          if (findings.length > before) continue;
          const own = target.reads.map((n) => referencesOf(file.file, n));

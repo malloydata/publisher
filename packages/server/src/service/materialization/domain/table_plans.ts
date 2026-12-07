@@ -19,6 +19,7 @@
  */
 
 import { contractKeyName } from "./column_contract";
+import type { KeyTypeProbeSides } from "./key_type_probe";
 import type { UpstreamColumn } from "./upstream_schemas";
 import type { TableKind as StoredTableKind } from "./vocabulary";
 import type { BuildTarget, PersistSource } from "@malloydata/malloy";
@@ -331,6 +332,27 @@ export type InlineCollationKey =
      };
 
 /**
+ * The native types a build reads for an inlined join's bigint keys
+ * (`domain/key_type_probe.ts`): the uniqueness check, or a pair table's key
+ * check, groups a key in its own type, so a `HUGEINT` key compared to a
+ * `UHUGEINT` one (both Malloy `bigint`, compared as DOUBLE) can match two
+ * rows the check tells apart. A build describes the compiled query and
+ * fails unless each pair's two types compare exactly.
+ */
+export interface KeyTypeProbe {
+   /** The generated query's name in the build companion. */
+   queryName: string;
+   /**
+    * Each bigint key equality of the inlined joins: the join path whose
+    * condition it is (`j`, `items.options`), the joined column, and each
+    * side's field path from the materialized source.
+    */
+   keys: readonly (KeyTypeProbeSides & { join: string; column: string })[];
+   /** The query's SQL, compiled with the companion (never run at plan time). */
+   sql?: string;
+}
+
+/**
  * The one key column of a check that has one:a pair table's level or leaf
  * check, whose key is a declared primary key. Throws for a key of several
  * columns, so no reader that needs one column quietly takes the first.
@@ -421,6 +443,8 @@ export interface MaterializePlan {
    zoneFreeRows?: true;
    /** One uniqueness check per inlined join_one. */
    uniquenessChecks?: InlineUniquenessCheck[];
+   /** The native types of the inlined joins' bigint keys, read at build. */
+   keyTypeProbe?: KeyTypeProbe;
    /**
     * For an inlined join_many: the pair table's layout; for a table
     * that stores more than one inlined path, its first block's.
@@ -807,6 +831,16 @@ export interface GrainJoinKeyCheck {
    /** The connection the joined source reads; the check runs only on it. */
    connectionName: string | undefined;
    sql: string;
+   /**
+    * A key type probe of the join's key over the rollup's base
+    * (`domain/key_type_probe.ts`), on a dialect where two integer types
+    * Malloy records alike compare as DOUBLE, when both sides are `bigint`:
+    * the check groups the key in the joined column's own type, so a
+    * `HUGEINT` key against a `UHUGEINT` one can repeat base rows it passes.
+    * A build describes it, and records the key repeated when the two are
+    * that pair, or unknown when it cannot read them.
+    */
+   keyTypesSql?: string;
 }
 
 /**

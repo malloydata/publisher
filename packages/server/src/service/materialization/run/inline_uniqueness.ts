@@ -28,6 +28,8 @@ import {
    type TableCollations,
 } from "../domain/collation";
 import { readTableCollations } from "./database_column_read";
+import { mixedKeyTypes } from "./key_type_probe";
+import { logger } from "../../../logger";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
 import { createHash } from "node:crypto";
 import { recordKeyCheck } from "./run_telemetry";
@@ -36,7 +38,9 @@ import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type { KeyCheckRecord } from "./tier";
 import {
    singleKeyColumn,
+   type GrainJoinKeyCheck,
    type InlineUniquenessCheck,
+   type KeyTypeProbe,
    type MaterializePlan,
 } from "../domain/table_plans";
 
@@ -141,6 +145,68 @@ export class InlinedJoinCollationError extends InlinedJoinNotUniqueError {
          `columns one collation, or leave '${join}' out of inline=.`;
       this.name = "InlinedJoinCollationError";
    }
+}
+
+/**
+ * An inlined join's bigint key whose two sides a build found, or could not
+ * rule out, to be DuckDB's `HUGEINT` and `UHUGEINT`: its `=` converts both to
+ * a DOUBLE, which holds 53 bits, so two keys the uniqueness check (or a
+ * pair table's) tells apart can equal one value of the other side, and the
+ * table would store a source row once per match. Fails the build before
+ * anything is written; the same kind as a repeated key, a property of the
+ * model.
+ */
+export class InlinedJoinKeyTypeError extends InlinedJoinNotUniqueError {
+   constructor(
+      sourceName: string,
+      join: string,
+      readonly keyColumn: string,
+      /** The joined and the other side's native types; undefined when unread. */
+      readonly types: readonly [string, string] | undefined,
+   ) {
+      super(sourceName, join, [keyColumn]);
+      const key = `'${join}.${keyColumn}'`;
+      this.message = types
+         ? `'${sourceName}' is not built: it inlines '${join}', whose key ` +
+           `${key} is a ${types[0]} compared to a ${types[1]}, which DuckDB ` +
+           `compares as DOUBLE, so two rows of '${join}' the build tells apart ` +
+           `can match one source row. Compare ${key} to a field of exactly its ` +
+           `type, such as a dimension that casts the other side to ` +
+           `${types[0]}, or leave '${join}' out of inline=.`
+         : `'${sourceName}' is not built: it inlines '${join}', whose key ` +
+           `${key} is a bigint, and the build could not read the native ` +
+           `types its two sides compare in, so a HUGEINT compared to a ` +
+           `UHUGEINT (which DuckDB compares as DOUBLE) could not be ruled ` +
+           `out. Reload the package to plan the read, or leave '${join}' ` +
+           `out of inline=.`;
+      this.name = "InlinedJoinKeyTypeError";
+   }
+}
+
+/**
+ * Fail unless each bigint key of `probe` compares its two sides in an
+ * integer type ({@link mixedKeyTypes}): no key's sides one `HUGEINT` and
+ * one `UHUGEINT`. A probe that is not compiled, or not described, fails
+ * closed.
+ */
+async function assertKeyTypes(
+   sourceName: string,
+   probe: KeyTypeProbe | undefined,
+   connection: Pick<MalloyConnection, "runSQL">,
+): Promise<void> {
+   if (!probe) return;
+   const found = probe.sql
+      ? await mixedKeyTypes(connection, probe.sql, probe.keys.length)
+      : "unread";
+   if (found === undefined) return;
+   recordKeyCheck("inline_join", "not_run");
+   const key = probe.keys[found === "unread" ? 0 : found.index];
+   throw new InlinedJoinKeyTypeError(
+      sourceName,
+      key?.join ?? "",
+      key?.column ?? "",
+      found === "unread" ? undefined : found.types,
+   );
 }
 
 /**
@@ -428,7 +494,9 @@ export function withoutUniquenessPasses(
 /**
  * Run every uniqueness check `plan` carries on `connection`, throwing
  * {@link InlinedJoinNotUniqueError} for the first join whose key repeats. A
- * plan with no inlined join checks nothing.
+ * plan with no inlined join checks nothing. First, the native types of its
+ * bigint keys ({@link assertKeyTypes}), read on every build: a type is a
+ * property of a column, not of rows a pass describes.
  *
  * With `ledger` and `storedJoin` (a build run), a check whose joined source
  * the parent's build reads as a persisted table runs over that table, and is
@@ -449,6 +517,7 @@ export async function assertInlinedJoinsUnique(
     */
    readCollations?: CollationReader,
 ): Promise<void> {
+   await assertKeyTypes(plan?.sourceName ?? "", plan?.keyTypeProbe, connection);
    for (const check of plan?.uniquenessChecks ?? []) {
       // A pair table's leaf key check never fails the build: an auto-run
       // runs it once the table is written ({@link pairLeafKeyChecksOf}).
@@ -569,6 +638,35 @@ export async function runKeyCheck(
    } catch {
       return undefined;
    }
+}
+
+/**
+ * Run a `#(rollup)` grain join key check ({@link runKeyCheck}), first its key
+ * type probe when it has one (`GrainJoinKeyCheck.keyTypesSql`): the key is
+ * recorded repeated when its two sides are one `HUGEINT` and one `UHUGEINT`,
+ * since DuckDB compares the pair as DOUBLE and two keys the check tells
+ * apart can meet one base row, and unknown when the types cannot be read.
+ */
+export async function runGrainJoinKeyCheck(
+   check: GrainJoinKeyCheck,
+   connection: Pick<MalloyConnection, "runSQL">,
+): Promise<KeyCheckRecord | undefined> {
+   if (check.keyTypesSql !== undefined) {
+      const found = await mixedKeyTypes(connection, check.keyTypesSql, 1);
+      if (found === "unread") return undefined;
+      if (found) {
+         logger.warn(
+            "A #(rollup) rollup's grain join compares a HUGEINT key with a UHUGEINT one, which DuckDB compares as DOUBLE, so its key is recorded as repeated",
+            {
+               join: check.join,
+               keyColumn: check.keyColumn,
+               types: found.types,
+            },
+         );
+         return { keyColumn: check.keyColumn, unique: false };
+      }
+   }
+   return runKeyCheck(check, connection);
 }
 
 /**

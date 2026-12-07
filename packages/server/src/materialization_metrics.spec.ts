@@ -91,6 +91,7 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "./test_helpers/metrics_harness";
+import { parseCodes, placementCodes } from "./service/annotation_placement";
 import { withoutMetrics } from "./telemetry";
 
 describe("materialization_metrics", () => {
@@ -678,7 +679,7 @@ describe("labels filled from runtime values", () => {
       const { templates } = codeSites();
       expect(templates.sort()).toEqual(Object.keys(TEMPLATED).sort());
       // The pinned templates sit in readRouteTag, and expand to the codes
-      // above only while every caller reads the `#@` route.
+      // above only while every caller reads the `#@` or `#(column)` route.
       const callers = [...sourceFiles()].flatMap(([file, text]) =>
          [
             ...text.matchAll(
@@ -687,7 +688,9 @@ describe("labels filled from runtime values", () => {
          ].map((m) => `${file}: ${m[1].trim()}`),
       );
       expect(callers.length).toBeGreaterThan(0);
-      for (const caller of callers) expect(caller).toEndWith(': "@"');
+      for (const caller of callers) {
+         expect(caller).toMatch(/: "(@|column)"$/);
+      }
       for (const code of templatedCodes()) {
          expect(ANNOTATION_FINDING_CODES as readonly string[]).toContain(code);
       }
@@ -981,11 +984,11 @@ describe("one served-copy outcome per source per compile", () => {
 // is `<family>-<words>`, written as a string literal or, where pinned, built
 // by a template.
 const CODE_FAMILY =
-   "(?:persist|materialize|rollup|preaggregate|annotation|materialization|deprecated)";
+   "(?:persist|materialize|rollup|preaggregate|annotation|materialization|deprecated|column)";
 
-/** The producers of the findings the metric counts: the readers and the planners. */
+/** The producers of the findings the metric counts: the readers, the `#(column)` check and the planners. */
 const COUNTED_PRODUCER =
-   /^service\/(?:annotation_reader|annotation_near_miss)\.ts$|^service\/materialization\/plan\//;
+   /^service\/(?:annotation_reader|annotation_near_miss|column_note)\.ts$|^service\/materialization\/plan\//;
 
 const SET_ASIDE =
    "a counted producer writes it, and Package.annotationFindingWarnings leaves it out";
@@ -1028,9 +1031,14 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
 const TEMPLATED: Readonly<Record<string, readonly string[]>> = {
    'service/annotation_reader.ts: `${route === "@" ? "persist" : route}-retired-key`':
       ["persist-retired-key"],
-   "service/annotation_reader.ts: `${codeRouteOf(route)}-unknown-key`": [
+   "service/annotation_reader.ts: `${routeCodeWord(route)}-unknown-key`": [
       "persist-unknown-key",
+      "column-unknown-key",
    ],
+   "service/annotation_placement.ts: `${routeCodeWord(route)}-invalid`":
+      placementCodes(),
+   "service/annotation_placement.ts: `${routeCodeWord(route)}-unparseable`":
+      parseCodes(),
 };
 
 /** The words after a listed code's family, for a template outside the producers. */

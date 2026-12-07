@@ -257,10 +257,18 @@ origin comparison already matches the copy's needs no tag.
 | `nocase`, `noaccent`, `pad`, composed with dots (`nocase.noaccent`) | reserved axis tokens |
 | `icu.<locale>` | reserved |
 
-Any other value, a reserved one included, fails the load (`extract-compare-invalid`). On a record or
-array column the declaration covers every text value in it. `#(column)` on a field anywhere else (a
-source, a query that is not an extract query) is not read yet and fails nothing: the tag is reserved
-for stored tables and shapes, where `type=` is its other decided key.
+The check is the same on every field a package writes, an extract's output or not: a dimension, a
+measure, or a query's or view's output field, in every model file and notebook. Any other value, a
+reserved one included, fails the load (`column-invalid`). `compare=` is the only key `#(column)`
+reads: any other key fails the load (`column-unknown-key`), `type=` included, which is reserved for
+stored tables and shapes and read nowhere yet. A `#(column)` note that does not parse fails the load
+(`column-unparseable`); it is never read as no declaration. A misspelled route, such as `#(colum)`,
+`#(Column)` or `# (column)`, fails the load too (`materialization-near-miss`), within one edit and
+only when bracketed: the renderer's `# column { … }` tag is a different route and is untouched, and
+`#column { … }` (that tag with its space dropped) stays an `annotation-malformed-route` warning. Each
+is a line in the package's load error, `<file>: <message> (line <n>); <fix>. [<code>]`, quoting the
+note. On a field that is not an extract's output, a valid `compare="exact"` loads and does nothing.
+On a record or array column the declaration covers every text value in it.
 
 ## Caller-independent queries
 
@@ -996,9 +1004,9 @@ exception: the query-time form of `extract-raw-sql` (below) refuses a query, not
 | Code | Class | Message |
 |---|---|---|
 | `extract-not-query` | declaration | `#(extract) on source <name>: an extract annotates a query-shaped target (a named query, a view, or a source written as a query, as source: <name> is … -> { select: … }), never a table-shaped source` |
-| `extract-invalid` | declaration | `#(extract) on <q>: <the annotation's parse problem>`; `#(extract) on <q>: freshness.window has a freshness.window= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"`; the same for `freshness.max`, with every `freshness.window` read as `freshness.max`; `#(extract) on <q>: freshness.max= is shorter than its freshness window (<window>): an extract would fail before it is ever stale`, checked against the resolved window, wherever it is set; `#(extract) <where> is not read: an extract annotates a named query, a view, or a source written as a query (source: s is … -> { … }), so move it onto one`, for a note no definition carries, `<where>` being `on a run: statement`, `on an import`, `on a join`, `on a field` (a source's dimension or measure), `on a query stage`, `on a view inside a query`, `on a view inside a join` (a view of a join's own source, which no extract targets), `on the model` or `where no definition carries it`; a file that does not parse gets none, its compile reporting why |
+| `extract-unparseable` | declaration | `#(extract) on <q>: the payload does not parse (<the parser's message>), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"`, on the note's own line; its other keys are not checked |
+| `extract-invalid` | declaration | `#(extract) on <q>: freshness.window has a freshness.window= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"`; the same for `freshness.max`, with every `freshness.window` read as `freshness.max`; `#(extract) on <q>: freshness.max= is shorter than its freshness window (<window>): an extract would fail before it is ever stale`, checked against the resolved window, wherever it is set; `#(extract) <where> is not read: an extract annotates a named query, a view, or a source written as a query (source: s is … -> { … }), so move it onto one`, for a note no definition carries, `<where>` being `on a run: statement`, `on an import`, `on a join`, `on a field` (a source's dimension or measure), `on a query stage`, `on a view inside a query`, `on a view inside a join` (a view of a join's own source, which no extract targets), `on the model` or `where no definition carries it`; a file that does not parse gets none, its compile reporting why |
 | `extract-unknown-key` | declaration | `#(extract) on <q>: <k>= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key= and lookback=`; `#(extract) on <q>: freshness.<k>= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=` |
-| `extract-compare-invalid` | declaration | `#(column) on <q>.<column>: compare="<value>" is not read; an extract column takes compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved)` |
 | `extract-into-invalid` | declaration | `#(extract) on <q>: into= must name a managed database's connection and a table on it, each a letter or underscore followed by letters, digits and underscores, as into="credible.orders"` |
 | `extract-target-duplicate` | declaration | `<q> extracts into <target>, as <other q> (<other file>)[, …] does: give each extract its own into= target`. Targets compare case-insensitively, since the address lower-cases `<name>`: `credible.Orders` and `credible.orders` collide |
 | `extract-refined` | declaration | `<name> refines <target>, an extract's target, and does not compile against its stored copy: <what it needs>`; for a view on the target's source, `<name> refines or nests <view>, an extract's target, so it would run <view> live: query it as run: <source> -> <view>, or read the extract through its target's .table()` |

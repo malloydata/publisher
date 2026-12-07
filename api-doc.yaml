@@ -7542,7 +7542,17 @@ components:
             `name=` puts them on one table); and
             `materialization-near-miss` (a misspelled materialization
             route or directive, such as `#(materialise)` or
-            `#@ persits`). `preaggregate-malformed` is retained and no
+            `#@ persits`). Every route Publisher reads fails the same way
+            on a note where the route does not attach, with the route's
+            `-invalid` code (`secure-invalid`, `index-invalid`,
+            `classification-invalid`, `carries-invalid`,
+            `markdown-invalid`, `dbmeta-invalid`, `authorize-invalid`,
+            `access-filter-invalid`, and `persist-invalid`,
+            `materialize-invalid` and `rollup-invalid` there too), and on
+            a tag that does not parse, with its `-unparseable` code
+            (`dbmeta-unparseable`, `index-unparseable`);
+            docs/annotation-reference.md lists where each route attaches.
+            `preaggregate-malformed` is retained and no
             longer produced: it is `rollup-invalid` or
             `rollup-unparseable` now. Retained, no longer produced:
             `preaggregate-invalid`, `preaggregate-unknown-key`,
@@ -13200,9 +13210,22 @@ components:
               address_unresolved,
               extract_finding,
               extract_reader_stored,
+              managed_build_destination_ambiguous,
             ]
           description: >-
             The bounded refusal reason; `message` says the specifics.
+
+
+            `managed_build_destination_ambiguous`: a run's own refusal, on
+            `SourceFailure.refusalReason`, of a source on a connection
+            configured `managed` when more than one storage destination is
+            over its catalog and none is singled out. A managed connection's
+            tables are written with the catalog and storage credentials of
+            the storage destination over the same catalog; with two or more,
+            Publisher picks one only when exactly one also states the
+            connection's data path. `message` names the destinations. Only
+            that source is refused, never the run; it answers live until the
+            configuration leaves one destination over the catalog.
 
 
             `extract_finding`: an extract (`#(extract) into=`) refused by a load
