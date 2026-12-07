@@ -8,6 +8,10 @@ import {
    MaterializationStatus,
    MaterializationUpdate,
 } from "../DatabaseInterface";
+import {
+   ACTIVE_RUN_STATUSES,
+   isActiveRun,
+} from "../../service/materialization/domain/types";
 import { DuckDBConnection } from "./DuckDBConnection";
 import { logger } from "../../logger";
 import { newId, Row, rowTimestamps, updateRowSql } from "./rows";
@@ -18,18 +22,6 @@ import {
    RunLeasePolicy,
    trackedRunIds,
 } from "./run_lease";
-
-const TERMINAL_STATUSES: ReadonlySet<MaterializationStatus> = new Set([
-   "MANIFEST_FILE_READY",
-   "FAILED",
-   "CANCELLED",
-]);
-
-/** Non-terminal statuses count as "active" for the single-active guard. */
-const ACTIVE_STATUSES: readonly MaterializationStatus[] = [
-   "PENDING",
-   "MANIFEST_ROWS_READY",
-];
 
 /**
  * The slot a run holds while it is active. One run at a time per package by
@@ -158,12 +150,12 @@ export class MaterializationRepository {
       packageName: string,
       lockVersion?: string,
    ): Promise<Materialization | null> {
-      const placeholders = ACTIVE_STATUSES.map(() => "?").join(", ");
+      const placeholders = ACTIVE_RUN_STATUSES.map(() => "?").join(", ");
       const row = await this.db.get<Row>(
          `SELECT * FROM materializations WHERE active_key = ? AND status IN (${placeholders})`,
          [
             activeKeyFor(environmentId, packageName, lockVersion),
-            ...ACTIVE_STATUSES,
+            ...ACTIVE_RUN_STATUSES,
          ],
       );
       return row ? mapRow(row) : null;
@@ -184,11 +176,11 @@ export class MaterializationRepository {
       const id = newId();
       const iso = new Date().toISOString();
       // A run that is still active holds a lease on its slot.
-      const holdsLease = !TERMINAL_STATUSES.has(status);
+      const holdsLease = isActiveRun(status);
       // active_key is set iff the row is non-terminal. Its unique index makes a
       // concurrent second create on the same (environment, package) fail here
       // rather than slip through a check-then-write window.
-      const activeKey = TERMINAL_STATUSES.has(status)
+      const activeKey = !isActiveRun(status)
          ? null
          : activeKeyFor(environmentId, packageName, options.lockVersion);
       const metadataJson = metadata ? JSON.stringify(metadata) : null;
@@ -274,10 +266,10 @@ export class MaterializationRepository {
     * so no row is left half-settled. Returns the runs it settled.
     */
    async failInterrupted(error: string): Promise<Materialization[]> {
-      const placeholders = ACTIVE_STATUSES.map(() => "?").join(", ");
+      const placeholders = ACTIVE_RUN_STATUSES.map(() => "?").join(", ");
       const active = await this.db.all<Row>(
          `SELECT * FROM materializations WHERE status IN (${placeholders})`,
-         [...ACTIVE_STATUSES],
+         [...ACTIVE_RUN_STATUSES],
       );
       const ids = active
          .filter(
@@ -300,11 +292,11 @@ export class MaterializationRepository {
     * settled.
     */
    async failExpired(error: string): Promise<Materialization[]> {
-      const placeholders = ACTIVE_STATUSES.map(() => "?").join(", ");
+      const placeholders = ACTIVE_RUN_STATUSES.map(() => "?").join(", ");
       const active = await this.db.all<Row>(
          `SELECT * FROM materializations
            WHERE status IN (${placeholders}) AND lease_expires_at IS NOT NULL`,
-         [...ACTIVE_STATUSES],
+         [...ACTIVE_RUN_STATUSES],
       );
       const now = this.lease.now();
       const ids = active
@@ -323,12 +315,12 @@ export class MaterializationRepository {
     * it. False when the run is no longer active or another owner holds it.
     */
    async renewLease(id: string): Promise<boolean> {
-      const placeholders = ACTIVE_STATUSES.map(() => "?").join(", ");
+      const placeholders = ACTIVE_RUN_STATUSES.map(() => "?").join(", ");
       const rows = await this.db.all<Row>(
          `UPDATE materializations SET lease_expires_at = ?
            WHERE id = ? AND lease_owner = ? AND status IN (${placeholders})
            RETURNING id`,
-         [this.leaseExpiry(), id, ownerOf(this.lease), ...ACTIVE_STATUSES],
+         [this.leaseExpiry(), id, ownerOf(this.lease), ...ACTIVE_RUN_STATUSES],
       );
       return rows.length > 0;
    }
@@ -339,7 +331,7 @@ export class MaterializationRepository {
       error: string,
    ): Promise<Materialization[]> {
       if (ids.length === 0) return [];
-      const placeholders = ACTIVE_STATUSES.map(() => "?").join(", ");
+      const placeholders = ACTIVE_RUN_STATUSES.map(() => "?").join(", ");
       const iso = new Date().toISOString();
       const rows = await this.db.all<Row>(
          `UPDATE materializations
@@ -347,7 +339,7 @@ export class MaterializationRepository {
            WHERE id IN (${ids.map(() => "?").join(", ")})
              AND status IN (${placeholders})
            RETURNING *`,
-         [error, iso, iso, ...ids, ...ACTIVE_STATUSES],
+         [error, iso, iso, ...ids, ...ACTIVE_RUN_STATUSES],
       );
       return rows.map(mapRow);
    }
@@ -395,7 +387,7 @@ function updateColumns(
    updates: MaterializationUpdate,
 ): [values: Record<string, unknown>, rawAssignments: string[]] {
    const activeKey =
-      updates.status !== undefined && TERMINAL_STATUSES.has(updates.status)
+      updates.status !== undefined && !isActiveRun(updates.status)
          ? ["active_key = NULL"]
          : [];
    return [
