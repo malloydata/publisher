@@ -341,7 +341,9 @@ with the line and the spelling it meant:
 - `<route>-invalid` (a load failure): a bare `#` or `##` tag whose first word is a route Publisher
   owns, such as `# doc Revenue`, `# materialize name="t"`, `## markdown …` or `# test unique`. It is a
   render tag nothing reads; write `#(doc) Revenue`, `#(materialize) name="t"`. The code is the
-  route's own, as `doc-invalid` or `materialize-invalid`. `# column`, a tag the renderer reads, is
+  route's own, as `doc-invalid` or `materialize-invalid`. The reserved route words (`test`, `dbt`, `ingest`,
+  `contract`) are included: nothing reads those routes yet, so the message offers `#(test)` or a
+  rename. `# column`, a tag the renderer reads, is
   exempt; `# persist` and `# preaggregate` stay `materialization-near-miss`, pointing at `#@`.
 - `column-unparseable`, `column-unknown-key` and `column-invalid` (load failures): a `#(column)`
   note on any field, a query's or view's output included, that does not parse, sets a key other than
