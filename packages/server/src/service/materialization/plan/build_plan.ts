@@ -72,6 +72,7 @@ import {
    ROLLUP_NOT_BUILT_CODE,
    persistAnnotationFindings,
    type PackageAnnotationFinding,
+   sigilLineOpens,
 } from "../../annotation_reader";
 import { declares, readNotesIfAny, tableOwnerOf } from "./declaration";
 import type { AnnotationFields } from "../domain/types";
@@ -171,6 +172,7 @@ import {
 } from "./rollup_compile";
 import { companionTargets, type PersistLegSource } from "./persist_compile";
 import {
+   materializeOwnerAlongChain,
    nearestPersistUpstreams,
    persistOwnerAlongChain,
    selectPersistSources,
@@ -264,7 +266,11 @@ import {
    type RefusedRollup,
    type TablePlanData,
 } from "../domain/package_plan";
-import { resolveFreshness, resolveQueryMetadata } from "./plan_layers";
+import {
+   resolveFreshness,
+   resolveQueryMetadata,
+   tagFreshnessLayer,
+} from "./plan_layers";
 import {
    finalizeOmissions,
    omittedByID,
@@ -1640,11 +1646,15 @@ interface PersistFile {
 
 /**
  * Record each source `file` declares that is served through another's
- * `#@ persist` table rather than planned: its chain declares `persist`
- * (Malloy's parse, so `#@ -persist` opts out), it owns no table
- * (`tableOwnerOf` is `none`), and a source the persist leg owns is reached
- * along its chain. Its effective freshness, short of the package layer, is
- * folded into that table's at projection ({@link foldServedThroughFreshness}).
+ * table rather than planned: it owns no table (`tableOwnerOf` is `none`),
+ * and either its chain declares `persist` (Malloy's parse, so `#@ -persist`
+ * opts out) and a source the persist leg owns is reached along it, or a
+ * source the materialize leg owns is (an own `#@ -persist` opts out). Its
+ * effective freshness, short of the package layer, is folded into that
+ * table's at projection ({@link foldServedThroughFreshness}). Over a
+ * `#(materialize)` table only its own `#@ freshness` keys are recorded,
+ * since its base's freshness is on `#(materialize)`, which no `#@` chain
+ * inherits: one that writes none folds nothing.
  */
 function recordServedThroughFreshness(
    parts: BuildPlanParts,
@@ -1663,6 +1673,7 @@ function recordServedThroughFreshness(
       if (!at || at.name !== name || !sameFile(at.url, file.href)) continue;
       if (file.only && !file.only.has(sourceID)) continue;
       let owner: string | undefined;
+      let overMaterialize = false;
       try {
          if (tableOwnerOf(def as never, contents) !== "none") continue;
          const notes = new Annotations(
@@ -1670,15 +1681,42 @@ function recordServedThroughFreshness(
                typeof Annotations
             >[0],
          );
-         if (!declares(notes, "@", "persist")) continue;
-         owner = persistOwnerAlongChain(authorDef, sourceID);
+         if (declares(notes, "@", "persist")) {
+            owner = persistOwnerAlongChain(authorDef, sourceID);
+         } else if (!ownNotesOptOut(def.annotations)) {
+            owner = materializeOwnerAlongChain(authorDef, sourceID);
+            overMaterialize = true;
+         }
       } catch {
          continue;
       }
       if (owner === undefined || owner === sourceID) continue;
+      if (overMaterialize) {
+         addOwnFreshnessFindings(
+            parts,
+            def.annotations,
+            `Source "${name}"`,
+            name,
+            file.modelPath,
+         );
+         const own = tagFreshnessLayer(ownAtTag(def.annotations));
+         if (own.window === undefined && own.fallback === undefined) continue;
+         parts.servedThroughFreshness[sourceID] = {
+            owner,
+            freshness: own,
+            overMaterialize: true,
+         };
+         continue;
+      }
       const source = persistSourceOf(file.model, sourceID);
       if (!source) continue;
-      addOwnFreshnessFindings(parts, def.annotations, name, file.modelPath);
+      addOwnFreshnessFindings(
+         parts,
+         def.annotations,
+         `#@ persist source "${name}"`,
+         name,
+         file.modelPath,
+      );
       parts.servedThroughFreshness[sourceID] = {
          owner,
          freshness: resolveFreshness(source, null),
@@ -1696,15 +1734,12 @@ function recordServedThroughFreshness(
 function addOwnFreshnessFindings(
    parts: BuildPlanParts,
    annotations: unknown,
+   /** The source as the message names it. */
+   what: string,
    name: string,
    modelPath: string,
 ): void {
-   const { notes = [], blockNotes = [] } = (annotations ?? {}) as {
-      notes?: readonly unknown[];
-      blockNotes?: readonly unknown[];
-   };
-   const own = [...blockNotes, ...notes];
-   const tag = own.length > 0 ? readNotesIfAny(own, "@") : undefined;
+   const tag = ownAtTag(annotations);
    if (!tag) return;
    for (const group of [
       tag.tag("freshness"),
@@ -1717,11 +1752,35 @@ function addOwnFreshnessFindings(
          route: "@",
          outcome: "malformed",
          code: PERSIST_INVALID_CODE,
-         message: `#@ persist source "${name}" is invalid: \`#@\` ${problem}`,
+         message: `${what} is invalid: \`#@\` ${problem}`,
          subject: name,
          model: modelPath,
       });
    }
+}
+
+/** The `#@` tag a source's own notes write, or undefined when they write none. */
+function ownAtTag(annotations: unknown): ReturnType<typeof readNotesIfAny> {
+   const own = ownNotes(annotations);
+   return own.length > 0 ? readNotesIfAny(own, "@") : undefined;
+}
+
+/** Whether a source's own notes opt it out of a stored table (`#@ -persist`). */
+function ownNotesOptOut(annotations: unknown): boolean {
+   return ownNotes(annotations).some(
+      (note) =>
+         typeof (note as { text?: unknown })?.text === "string" &&
+         sigilLineOpens((note as { text: string }).text, "@", "-persist"),
+   );
+}
+
+/** A source's own notes: its block notes and its line notes. */
+function ownNotes(annotations: unknown): readonly unknown[] {
+   const { notes = [], blockNotes = [] } = (annotations ?? {}) as {
+      notes?: readonly unknown[];
+      blockNotes?: readonly unknown[];
+   };
+   return [...blockNotes, ...notes];
 }
 
 /**
@@ -1738,9 +1797,15 @@ function foldServedThroughFreshness(
    packageMaterialization: WirePackageMaterialization | null | undefined,
 ): void {
    const byOwner = new Map<string, DeclaredFreshness[]>();
-   for (const { owner, freshness } of Object.values(served ?? {})) {
+   for (const { owner, freshness, overMaterialize } of Object.values(
+      served ?? {},
+   )) {
       if (!wireSources[owner]) continue;
-      const pkg = packageMaterialization?.freshness;
+      // Over a `#(materialize)` table, a key the source leaves unset is the
+      // table's own (its base's), not the package's.
+      const pkg = overMaterialize
+         ? (wireSources[owner].freshness as DeclaredFreshness | null)
+         : packageMaterialization?.freshness;
       const window = freshness?.window ?? pkg?.window ?? undefined;
       const fallback =
          freshness?.fallback ??

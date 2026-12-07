@@ -218,6 +218,26 @@ export function persistOwnerAlongChain(
    modelDef: unknown,
    sourceID: string,
 ): string | undefined {
+   return ownerAlongChain(modelDef, sourceID, "persist");
+}
+
+/**
+ * {@link persistOwnerAlongChain}, for a `#(materialize)` table: the source
+ * an extension or rename that owns no table is a chain over, when the
+ * materialize leg owns it.
+ */
+export function materializeOwnerAlongChain(
+   modelDef: unknown,
+   sourceID: string,
+): string | undefined {
+   return ownerAlongChain(modelDef, sourceID, "materialize");
+}
+
+function ownerAlongChain(
+   modelDef: unknown,
+   sourceID: string,
+   leg: ReturnType<typeof tableOwnerOf>,
+): string | undefined {
    const map = SourceMap.of(modelDef);
    const contents = ((modelDef as { contents?: unknown } | undefined)
       ?.contents ?? {}) as Readonly<Record<string, unknown>>;
@@ -227,7 +247,7 @@ export function persistOwnerAlongChain(
          | undefined;
       if (!def) return undefined;
       const owner = tableOwnerOf(def, contents);
-      if (owner === "persist") return at;
+      if (owner === leg) return at;
       if (owner !== "none") return undefined;
    }
    return undefined;

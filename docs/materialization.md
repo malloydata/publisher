@@ -1354,6 +1354,14 @@ build plan carries that folded declaration, as does every planned source's entry
 a standalone run stamping its own, and the serve path reading what was stamped all agree. An
 extension that opts out (`#@ -persist`) is not served through the table and folds nothing.
 
+The same holds for an extension served through a `#(materialize)` table (one that owns no table of
+its own): its own `#@ freshness.window` and `#@ freshness.fallback` fold into the table's by the
+same rule, and an invalid value fails the publish and the load (`persist-invalid`). Its base's
+freshness is on `#(materialize)`, which no `#@` chain inherits, so a key the extension leaves unset
+is the table's own, and an extension that writes no `#@ freshness` folds nothing: over a base
+declaring `stale_ok`, only an extension's own `#@ freshness.fallback="live"` makes the stale table
+answer live.
+
 **A standalone run stamps the declared window.** Each entry of the manifest it commits carries
 `freshnessWindowSeconds`, `freshnessFallback` and `dataAsOf`, the same three fields a control plane
 stamps on the manifest it distributes, so the serve path ages the table the same way. A table that
