@@ -69,6 +69,11 @@ import {
 } from "./annotations";
 import { collectAuthorizeNearMissesAllRoutes } from "./authorize";
 import { readColumnNote } from "./column_note";
+import {
+   ANNOTATION_OLD_KEY_FORM_CODE,
+   oldKeyFormMessage,
+   oldKeyForms,
+} from "./old_key_forms";
 
 /** The code of a finding for an annotation that was reaching for one of Publisher's routes. */
 export const ANNOTATION_NEAR_MISS_CODE = "annotation-near-miss";
@@ -397,7 +402,52 @@ export function annotationNearMisses(
       ...findings,
       ...misplacedRouteFindings(declared),
       ...unparseableRouteFindings(declared),
+      ...oldKeyFormFindings(notes.filter((note) => !note.unread)),
    ];
+}
+
+/**
+ * Each old key form among `notes` (old_key_forms.ts), which fails the load
+ * with its rewrite. An output field's notes are checked as a field's: a
+ * renderer `# break` or a `# drill` is read there too.
+ */
+function oldKeyFormFindings(
+   notes: readonly ScannedNote[],
+): AnnotationFinding[] {
+   return notes.flatMap((note) => {
+      const route = routeOfNote(note.text.trimStart());
+      if (route === undefined) return [];
+      const placement =
+         note.placement === "model" || note.placement === "given"
+            ? note.placement
+            : "field";
+      return oldKeyForms({
+         route,
+         payload: payloadOfNote(note.text),
+         placement,
+      }).map((form) => ({
+         route,
+         outcome: "malformed" as const,
+         code: ANNOTATION_OLD_KEY_FORM_CODE,
+         message: oldKeyFormMessage(form),
+         rewrite: form.rewrite,
+         ...(note.subject ? { subject: note.subject } : {}),
+         ...(note.at ? { at: atLine(note.at, form.line) } : {}),
+      }));
+   });
+}
+
+/** `at` moved down `lines` lines, to the line an old form is on within its note. */
+function atLine(at: DocumentLocation, lines: number): DocumentLocation {
+   if (lines === 0) return at;
+   const line = at.range.start.line + lines;
+   return {
+      ...at,
+      range: {
+         start: { line, character: 0 },
+         end: { line, character: 0 },
+      },
+   };
 }
 
 /**

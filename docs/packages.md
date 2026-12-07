@@ -368,6 +368,38 @@ route's `-invalid` code, and when a tag route's payload does not parse (`#(dbmet
 `#(index)`), with its `-unparseable` code. [annotation-reference.md](annotation-reference.md)
 lists where each route attaches, generated from the route registry.
 
+<a id="old-key-forms"></a>
+
+### Old key forms
+
+Publisher's annotation keys and values follow one style: snake_case keys, strings and enums
+quoted, numbers unquoted, a list written `["a","b"]` (a single value still stands for a one-item
+list), a bare flag for true and `@false` for false, one home per key, and durations in letter
+units (`"30m"`, `"6h"`, `"2d"`). An annotation that still writes an older spelling fails the
+publish and the load with `annotation-old-key-form`, naming the file, the line, what was written
+and what to write instead:
+
+| Old form | Write instead |
+| --- | --- |
+| `merge_key="a,b"` | `merge_key=["a","b"]` |
+| `queryMetadata.<name>=`, `## materialization.queryMetadata.<name>=` | `query_metadata.<name>=` |
+| `#@ preaggregate grain="a, b"` | `#(rollup) grain=["a","b"]` |
+| `#@ persist { name="t" }`, or any key inside `persist` | `#(materialize) name="t"` |
+| `lookback="100"`, `columns="12"`, `colspan="6"` | `lookback=100`, `columns=12`, `colspan=6` |
+| `lookback="2 days"` | `lookback="2d"` |
+| `layout=grid`, `title=Sales`, a text tile `intro { kind=text }` | `layout="grid"`, `title="Sales"`, `"intro" { kind="text" }` |
+| a given's `control=select`, `label=Region`, `suggest { source=products }` | the same values quoted |
+| `# drill { to=self given=CATEGORY }` | `# drill { to="self" given="CATEGORY" }` |
+| `autorun=false` | `autorun=@false` |
+| a tile entry's `break=false` | leave `break` out (or `break=@false`, to turn off a view's `# break`) |
+| a view's `# break=false` or `# break=@false` | leave `# break` out: the renderer reads any `# break` as on |
+
+An old form on `#@ persist` is rewritten to `#(materialize)`, where Publisher's keys go. Names the
+author chooses keep any spelling: a given's name under `givens { }`, and the `<name>` of a
+`query_metadata.<name>`. JSON is not annotation text: `publisher.json` and connection
+`queryMetadata` keep their camelCase. `compile_model` at `file` scope reports each old form as an
+error at its line.
+
 ## Lifecycle: what is served
 
 When an environment is first created, Publisher publishes each configured package as the version

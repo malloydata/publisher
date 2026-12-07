@@ -28,6 +28,7 @@ import type { Package } from "./package";
 import { formatPublishRejections } from "./publish_checks";
 import { MATERIALIZATION_NEAR_MISS_CODE } from "./annotation_reader";
 import { BadRequestError } from "../errors";
+import { ANNOTATION_OLD_KEY_FORM_CODE } from "./old_key_forms";
 
 let rootDir: string;
 let envPath: string;
@@ -152,6 +153,55 @@ source: orders is raw extend {
          expect(message).toContain("(line 4)");
          expect(message).toContain("[secure-invalid]");
          expect(message).toContain("[dbmeta-unparseable]");
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "fails the load on an old key form, with its rewrite and line",
+      async () => {
+         let error: unknown;
+         try {
+            await loadPackage({
+               "model.malloy": `${BASE}
+source: orders is raw extend {
+  # drill { to=self given=CATEGORY }
+  dimension: cat is category
+  # break=@false
+  view: by_cat is { group_by: cat }
+}
+`,
+            });
+         } catch (e) {
+            error = e;
+         }
+         expect(error).toBeInstanceOf(BadRequestError);
+         const message = (error as Error).message;
+         expect(message).toContain(
+            'model.malloy: `given=CATEGORY` is an old key form, which no longer loads (line 5); write `given="CATEGORY"`.',
+         );
+         expect(message).toContain(
+            "`break=@false` is an old key form, which no longer loads (line 7); remove `# break`; the renderer reads it as on.",
+         );
+         expect(message).toContain(`[${ANNOTATION_OLD_KEY_FORM_CODE}]`);
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "loads the new forms",
+      async () => {
+         const pkg = await loadPackage({
+            "model.malloy": `${BASE}
+source: orders is raw extend {
+  # drill { to=["self"] given="CATEGORY" }
+  dimension: cat is category
+  # break
+  view: by_cat is { group_by: cat }
+}
+`,
+         });
+         expect(coded(pkg, ANNOTATION_OLD_KEY_FORM_CODE)).toEqual([]);
       },
       { timeout: 30000 },
    );
