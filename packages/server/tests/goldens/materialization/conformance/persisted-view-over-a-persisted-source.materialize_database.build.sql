@@ -98,6 +98,6 @@ import "raw.malloy"
 #(materialize)
 source: pv_base is pv_base__mat extend {
   measure: total is amount.sum()
-  #@ persist name="pv_base_by_region"
+  #(materialize) name="pv_base_by_region"
   view: by_region is { group_by: region; aggregate: total }
 }

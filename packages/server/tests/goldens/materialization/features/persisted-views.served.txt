@@ -23,6 +23,7 @@ import { north_orders } from "m.malloy.view-author.malloy"
 
 import { orders__by_status__view__built is orders__by_status__view } from "m.malloy.persist-view.malloy"
 source: orders is orders__by_status__view__built extend {
+  #(materialize) name="orders_by_status"
   view: by_status is {
     group_by: status
     aggregate:
@@ -82,7 +83,7 @@ source: orders is orders_raw extend {
     total is amount.sum()
   #@ persist
   view: by_region is { group_by: region; aggregate: n, total }
-  #@ persist name="orders_by_status"
+  #(materialize) name="orders_by_status"
   view: by_status is { group_by: status; aggregate: n }
   #@ persist
   view: two_stage is { group_by: region; aggregate: n } -> { select: region, n; where: n > 1 }
