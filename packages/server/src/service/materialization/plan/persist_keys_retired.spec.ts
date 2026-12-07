@@ -2,15 +2,18 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * `#@ persist` with a Publisher key, on a source, a view or a named query,
- * fails the load (`persist-retired-key`) with the `#(materialize)` line that
- * carries the same keys. A bare `#@ persist` stays valid, and so do the
+ * `#@ persist` with a Publisher key on a view or a named query fails the load
+ * (`persist-retired-key`) with the `#(materialize)` line that carries the
+ * same keys; on a source it warns (`deprecated-persist-keys`), with the same
+ * rewrite, and builds as before. A bare `#@ persist` stays valid, and so do the
  * `#@ persist` lines Publisher generates for its own builds.
  */
 
 import { describe, expect, it } from "bun:test";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
 import { sourcesIn } from "../../../test_helpers/materialization_test_fixtures";
+import { derivePackagePlan } from "./build_plan";
+import { loadVerdictOfPlan } from "../package_warnings";
 
 const packages = planPackages({});
 const compiled = async (text: string) =>
@@ -26,32 +29,53 @@ const retired = (c: Awaited<ReturnType<typeof compiled>>) =>
       .map((f) => [f.subject, f.outcome, f.rewrite ?? f.message]);
 
 describe("#@ persist with a Publisher key", () => {
-   it("fails on a source, with the #(materialize) line carrying every key", async () => {
+   it("warns on a source, with the #(materialize) line carrying every key, and still plans it as written", async () => {
       const c =
-         await compiled(`${RAW}#@ persist name="x" freshness.window="1d" merge_key=["id"] queryMetadata.team="ops"
+         await compiled(`${RAW}#@ persist name="x" freshness.window="1d" queryMetadata.team="ops"
 source: s is raw -> { group_by: id, c }
 `);
-      expect(retired(c)).toEqual([
-         [
-            "s",
-            "malformed",
-            'write `#(materialize) name="x" freshness.window="1d" merge_key=["id"] queryMetadata.team="ops"` in place of the `#@ persist` line (a bare `#@ persist` stays valid)',
-         ],
+      expect(retired(c)).toEqual([]);
+      const warned = (c.annotationFindings ?? []).filter(
+         (f) => f.code === "deprecated-persist-keys",
+      );
+      expect(warned.map((f) => [f.subject, f.outcome])).toEqual([
+         ["s", "deprecated"],
       ]);
+      expect(warned[0]?.rewrite).toStartWith(
+         'write `#(materialize) name="x" freshness.window="1d" queryMetadata.team="ops"` in place of the `#@ persist` line. The source then rebuilds once',
+      );
+      // Built and keyed exactly as before: a #@ persist source named x.
+      const plan = derivePackagePlan(c, null).plan;
+      const [entry] = Object.values(plan?.sources ?? {});
+      expect(entry?.origin).toBe("persist");
+      expect(entry?.annotationFields).toMatchObject({ name: "x" });
+      expect(
+         loadVerdictOfPlan(derivePackagePlan(c, null), {
+            versionScoped: false,
+         }),
+      ).toMatchObject({
+         refusals: [],
+         warnings: [
+            expect.objectContaining({
+               code: "deprecated-persist-keys",
+               severity: "warn",
+            }),
+         ],
+      });
    });
 
-   it("fails a key written inside persist { … } the same way", async () => {
+   it("warns on a key written inside persist { … } on a source the same way", async () => {
       const c = await compiled(`${RAW}#@ persist { name="x" }
 source: s is raw -> { group_by: id, c }
 `);
-      expect(retired(c).map(([, , r]) => r)).toEqual([
-         'write `#(materialize) name="x"` in place of the `#@ persist` line (a bare `#@ persist` stays valid)',
-      ]);
+      expect(
+         (c.annotationFindings ?? []).map((f) => [f.code, f.outcome]),
+      ).toEqual([["deprecated-persist-keys", "deprecated"]]);
    });
 
-   it("fails on a view and a named query", async () => {
+   it("fails on a view and a named query, a key inside persist { … } included", async () => {
       const c = await compiled(`${RAW}source: t is raw extend {
-  #@ persist name="v"
+  #@ persist { name="v" }
   view: v is { group_by: c }
 }
 #@ persist refresh="full"
