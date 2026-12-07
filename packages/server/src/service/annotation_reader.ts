@@ -623,7 +623,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          preaggregate: ["measure"],
       },
       grammar:
-         "MOTLY tag properties: the `persist` or `preaggregate` directive and its keys. Values as on `#(materialize)` and `#(rollup)`.",
+         "MOTLY tag properties: Malloy's `persist` directive, bare (Publisher's keys on it, `name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `queryMetadata`, fail the load as `persist-retired-key`; write them on `#(materialize)`), or the `preaggregate` directive and its keys, as on `#(rollup)`.",
       keys: new Set([...PERSIST_KEYS, ...PREAGGREGATE_KEYS]),
       retiredKeys: {
          sharing: SHARING_RETIRED,
