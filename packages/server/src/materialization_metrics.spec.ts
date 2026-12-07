@@ -1020,6 +1020,7 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
    "persist-incremental-check-failed": RUN_CHECK,
    "materialize-extension-generation-unproven": RUN_CHECK,
    "persist-reads-current-time": BOUND,
+   "materialize-reads-current-time": BOUND,
    "rollup-join-one-key-repeated": BOUND,
    "gate-field-through-join-no-freshness": PLAN_WARNING,
 };

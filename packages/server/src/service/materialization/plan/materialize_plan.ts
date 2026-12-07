@@ -104,6 +104,7 @@ import {
    givenReadingFields,
    withinDeclaration,
    classifyWhereTerms,
+   relationReadsCurrentTime,
 } from "./persist_dynamic_terms";
 import { callerIndependent, type FieldDependence } from "../../probe_compiler";
 import {
@@ -1961,6 +1962,9 @@ function planSource(
       sourceName: name,
       sourceID: def.sourceID,
       buildSourceName: build,
+      ...(relationReadsCurrentTime(def)
+         ? { buildReadsCurrentTime: true as const }
+         : {}),
       columns,
       persist,
       // A pair table rebuilt in full has its incremental keys removed.

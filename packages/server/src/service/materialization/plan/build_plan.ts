@@ -3066,11 +3066,15 @@ function asOfBuildOf(
    const out: Record<string, AsOfBuildSource> = {};
    for (const [sourceID, table] of Object.entries(tables)) {
       if (!plan?.sources?.[sourceID]) continue;
-      if (!storedAsOfBuild(table.source, table.kind)) continue;
+      const asOf = table.materialize
+         ? table.materialize.buildReadsCurrentTime === true
+         : storedAsOfBuild(table.source, table.kind);
+      if (!asOf) continue;
       out[sourceID] = {
          name: table.source.name,
          ...(table.modelPath ? { modelPath: table.modelPath } : {}),
          reads: currentTimeReadsOf(table.source),
+         ...(table.materialize ? { materialize: true as const } : {}),
       };
    }
    return out;

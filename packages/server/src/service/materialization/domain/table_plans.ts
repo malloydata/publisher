@@ -408,6 +408,13 @@ export interface MaterializePlan {
    sourceID: string;
    /** The generated build source's name. */
    buildSourceName: string;
+   /**
+    * Set when the relation the build stores reads the current time outside
+    * the source's own `where:` (the query of a query-shaped source, above
+    * all), which nothing applies again at read: its table holds the rows as
+    * of its build (`relationReadsCurrentTime`).
+    */
+   buildReadsCurrentTime?: true;
    /** The stored columns, in the source's field order. */
    columns: MaterializeColumn[];
    /**
