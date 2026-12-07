@@ -98,7 +98,7 @@ source: raw is warehouse.sql("""
 #(materialize) name="${prefix}trunc_mat"
 source: mat is raw -> ${OUTPUT}
 
-#@ persist name="${prefix}trunc_v1"
+#(materialize) name="${prefix}trunc_v1"
 source: v1 is raw -> ${OUTPUT}
 
 source: live is raw -> ${OUTPUT}
