@@ -1052,7 +1052,7 @@ interface DocumentStorage {
 
 **Creating a report into your store.** `createDocument` writes a new report at the **package root** by
 default (`sales.malloy`, not `dashboards/sales.malloy`), or in the `directory` or at the `path` the caller
-gives, and always writes `layout=grid` or `layout=linear` in the artifact tag. It asks your store for the
+gives, and always writes `layout="grid"` or `layout="linear"` in the artifact tag. It asks your store for the
 locator `<env>/<pkg>/<path>` and renders the file's imports relative to `<path>`. A store that files
 documents somewhere else, for example every grid report under `dashboards/<basename>`, implements
 `resolveDocumentPath(locator)` and returns the package-relative path `saveDocument` will really write:
@@ -1221,12 +1221,12 @@ environment and package and adds them when it logs.
 | `report.save_undo_refused` | `reason`                                                                              | the builder                                                                                      |
 | `report.created`           | `where` (`package`/`host`), `durationMs`                                              | `createDocument`, so `NewDocumentDialog` and `Package`                                           |
 | `report.create_refused`    | `reason`                                                                              | `createDocument`                                                                                 |
-| `report.drill`             | `to` (`self`/`report`), `outcome` (`resolved`/`unresolved`/`unverified`/`malformed`)  | `Report`: a `to=self` drill, or a drill to another report whose `onNavigate` returned an outcome |
+| `report.drill`             | `to` (`self`/`report`), `outcome` (`resolved`/`unresolved`/`unverified`/`malformed`)  | `Report`: a `to="self"` drill, or a drill to another report whose `onNavigate` returned an outcome |
 | `report.explored`          | `tile`                                                                                | reserved: nothing emits it yet                                                                   |
 
 `category` is a `ReportFailure` (`not_found`, `forbidden`, `invalid`, `unsupported`, `server`, `network`,
 `unknown`), never the error's message, which can carry a path or a value. A sink that throws is ignored, so
-telemetry never breaks a report. Inside a `Report`, a failed cell and a refused `to=self` drill are reported
+telemetry never breaks a report. Inside a `Report`, a failed cell and a refused `to="self"` drill are reported
 to `onEvent` instead of the browser console; with no `onEvent` they are still logged.
 
 ```tsx

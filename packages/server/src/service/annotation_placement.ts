@@ -110,10 +110,6 @@ export const OWN_PLACEMENT_CHECKS: Readonly<
       reports: "`rollup-not-a-measure`",
       topLevel: true,
    },
-   index: {
-      covers: ["measure", "view", "join"],
-      reports: "`entities-not-a-dimension`, a warning",
-   },
    extract: {
       covers: ["model", "given", "dimension", "measure", "join"],
       reports: "`extract-invalid`",
@@ -124,7 +120,7 @@ export const OWN_PLACEMENT_CHECKS: Readonly<
  * The routes whose own reader reports a payload that does not parse:
  * Malloy's build log for `#@` (`persist-unparseable` and its view and query
  * forms), the materialize and rollup planners, the extract scan, and the
- * `#(column)` reader.
+ * `#(column)` reader, and the index rule (index_note.ts).
  */
 export const OWN_PARSE_CHECKS: Readonly<Record<string, OwnCheck<true>>> = {
    "@": { covers: true, reports: "`persist-unparseable`" },
@@ -133,6 +129,11 @@ export const OWN_PARSE_CHECKS: Readonly<Record<string, OwnCheck<true>>> = {
    preaggregate: { covers: true, reports: "`rollup-unparseable`" },
    extract: { covers: true, reports: "`extract-unparseable`" },
    column: { covers: true, reports: "`column-unparseable`" },
+   index: {
+      covers: true,
+      reports: "`index-unparseable`, or `index-invalid` for a value list",
+   },
+   index_values: { covers: true, reports: "`index-invalid`" },
 };
 
 /** A misplaced note's code: `secure-invalid`. */

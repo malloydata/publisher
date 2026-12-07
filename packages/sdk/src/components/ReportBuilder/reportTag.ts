@@ -51,11 +51,11 @@ const onTagRoute = (note: string) => /^##\|?(?:[ \t\r\n]|$)/.test(note);
 
 /** Why a `kind=` tag makes no report, and the fix: the server's message, word for word. */
 export const kindRemovedReason = (kind: string) =>
-   `\`kind=${kind}\` is no longer read, so this file is not a report. Fix: remove \`kind=${kind}\` and write \`layout=grid\` or \`layout=linear\`.`;
+   `\`kind=${kind}\` is no longer read, so this file is not a report. Fix: remove \`kind=${kind}\` and write \`layout="grid"\` or \`layout="linear"\`.`;
 
 /** Why a tileless tag naming an unknown layout makes no report, and the fix: the server's message, capitalized. */
 export const unknownLayoutReason = (layout: string) =>
-   `\`layout=${layout}\` is not a layout Publisher knows (grid, linear), and the tag lists no tiles, so this file is not a report. Fix: write \`layout=grid\` or \`layout=linear\`, and list the tiles in \`tiles=[…]\`.`;
+   `\`layout=${layout}\` is not a layout Publisher knows (grid, linear), and the tag lists no tiles, so this file is not a report. Fix: write \`layout="grid"\` or \`layout="linear"\`, and list the tiles in \`tiles=[…]\`.`;
 
 /** Why a linear tag with no `tiles` makes no report, and the fix: the server's message, capitalized. */
 export const CELLS_REMOVED_REASON =

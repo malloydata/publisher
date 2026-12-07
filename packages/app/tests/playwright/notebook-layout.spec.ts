@@ -92,7 +92,7 @@ test.describe("layout notebooks", () => {
       expect(saved).not.toContain('##"\n');
       expect(saved).toContain("A note added in place.");
       expect(saved).toContain('title="Layout notebook, edited"');
-      expect(saved).toContain("layout=linear");
+      expect(saved).toContain('layout="linear"');
       expect(saved).not.toContain("kind=notebook");
 
       // The reader draws it in one column, query tiles in cards.

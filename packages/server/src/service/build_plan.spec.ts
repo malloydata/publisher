@@ -303,6 +303,7 @@ describe("deriveAnnotationFields", () => {
                   has: (...path: string[]) =>
                      path.length === 1 &&
                      (path[0] === "name" || path[0] === "realization"),
+                  array: () => undefined,
                },
             }),
          },
@@ -698,7 +699,7 @@ describe("resolveQueryMetadata", () => {
       ).toBeNull();
    });
 
-   it("reads the source's `#@ persist queryMetadata.*` properties", () => {
+   it("reads the source's `#@ query_metadata.*` properties", () => {
       const source = fakeSource({
          name: "s",
          sourceEntityId: "bid",
@@ -710,17 +711,15 @@ describe("resolveQueryMetadata", () => {
       });
    });
 
-   it("resolves most-specific-wins PER PROPERTY across all four layers", () => {
-      // Package declares team+tier, the model-file envelope overrides tier and
-      // adds one of its own, the source overrides only workload: every property
-      // nothing more specific overrides has to survive.
+   it("resolves most-specific-wins PER PROPERTY across all three layers", () => {
+      // Package declares team+tier, the model file overrides tier and adds one
+      // of its own, the source overrides only workload: every property nothing
+      // more specific overrides has to survive.
       const source = fakeSource({
          name: "s",
          sourceEntityId: "bid",
          queryMetadata: { workload: "orders" },
-         modelMaterialization: {
-            queryMetadata: { tier: "gold", surface: "marts" },
-         },
+         modelQueryMetadata: { tier: "gold", surface: "marts" },
       });
       expect(
          resolveQueryMetadata(source, {
@@ -736,26 +735,16 @@ describe("resolveQueryMetadata", () => {
       });
    });
 
-   it("prefers the CANONICAL model-file form over the deprecated envelope", () => {
-      // Inverted deliberately. The envelope used to win, mirroring freshness —
-      // but freshness migrates the other way (there the envelope is canonical
-      // and the bare form legacy). For query metadata the bare `##
-      // queryMetadata.*` is what an author is now told to write, so the envelope
-      // winning meant the spelling we deprecate silently overrode the one we
-      // recommend, in a file that declares both.
+   it("reads no query metadata from the `## materialization.queryMetadata` envelope", () => {
+      // The envelope is an old key form: the load refuses it with its
+      // rewrite (`## query_metadata.*`), so nothing reads it here.
       const source = fakeSource({
          name: "s",
          sourceEntityId: "bid",
-         modelQueryMetadata: { tier: "bronze", legacy: "kept" },
+         modelQueryMetadata: { tier: "bronze" },
          modelMaterialization: { queryMetadata: { tier: "gold", old: "seen" } },
       });
-      expect(resolveQueryMetadata(source, null)).toEqual({
-         tier: "bronze",
-         legacy: "kept",
-         // A property only the envelope declares still resolves — the
-         // deprecated home keeps working, it just stops overriding.
-         old: "seen",
-      });
+      expect(resolveQueryMetadata(source, null)).toEqual({ tier: "bronze" });
    });
 
    it("keeps a contract-violating property for the validator to report", () => {

@@ -357,7 +357,8 @@ const ARTIFACT_PROPERTY_REPLACEMENTS: Record<string, string> = {
 /**
  * The layout a `tiles=[…]` entry carries, read the same on either kind of
  * entry. On a query entry each property wins over the view's own tag, so
- * `break=false` is kept: it is how an entry turns off a view's `# break`.
+ * `break=@false` (or the string `break=false`) is kept: it is how an entry
+ * turns off a view's `# break`.
  */
 interface EntryLayout {
    colspan?: number;
@@ -1334,7 +1335,7 @@ export function lintReport(
          textBlocks.some((block) => block.name === parts.name)
       ) {
          add(
-            `tile "${tile}" names the ##|(markdown) ${tile} block but has no kind=text, so it is read as a query. Fix: write ${tile} { kind=text }`,
+            `tile "${tile}" names the ##|(markdown) ${tile} block but has no kind="text", so it is read as a query. Fix: write "${tile}" { kind="text" }`,
             "error",
          );
          continue;
@@ -1552,7 +1553,7 @@ function lintArtifactOnView(facts: ReportModelFacts): ReportLintFinding[] {
             `'# artifact' on view '${view}' is not read: Publisher reads the ` +
             `tag at model level only, so this file produces no report. Name ` +
             `the view as a tile: ` +
-            `## artifact { layout=grid tiles=["${view}"] }.`,
+            `## artifact { layout="grid" tiles=["${view}"] }.`,
          severity: "error" as const,
       });
    }

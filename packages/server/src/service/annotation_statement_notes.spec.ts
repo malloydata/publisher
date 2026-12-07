@@ -16,6 +16,7 @@ import {
    type Placement,
 } from "./annotation_reader";
 import { nearMissLogMessages } from "./compile_source";
+import { nearMissGateLines } from "./materialization/plan/load_gate_text";
 import { testFileURL } from "../test_helpers/test_file_url";
 
 const duckdb = new DuckDBConnection("duckdb");
@@ -286,6 +287,20 @@ source: u is raw include {
             "doc-invalid",
             "`#(doc) both` before `internal:` applies to all 2 fields it names (a, b)",
          ],
+      ]);
+   });
+
+   it("fails the load with a line-first message", async () => {
+      const findings = annotationNearMisses(
+         authoredNotes(
+            await compile(`source: s is raw extend {
+  #(classification) "pii"
+  dimension: x is a, y is b
+}`),
+         ),
+      );
+      expect(nearMissGateLines("m.malloy", findings)).toEqual([
+         'm.malloy line 4: `#(classification) "pii"` before `dimension:` applies to all 2 fields it declares (x, y); write it before each field. [classification-invalid]',
       ]);
    });
 

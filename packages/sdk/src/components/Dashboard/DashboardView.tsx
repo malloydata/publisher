@@ -194,7 +194,7 @@ export function DashboardView({
       [givens],
    );
 
-   // The control row's state, options and `to=self` drill: the same hook the
+   // The control row's state, options and `to="self"` drill: the same hook the
    // notebook uses, so a control behaves identically on both surfaces.
    const controls = useDocumentControls({
       specs,
@@ -206,7 +206,7 @@ export function DashboardView({
       // otherwise look like one document, and the one you came from would keep
       // filtering the one you drilled into.
       documentKey: `${environmentName}/${packageName}/${versionId ?? ""}/${documentName}`,
-      // Absent means autorun; only an explicit `autorun=false` batches.
+      // Absent means autorun; only an explicit `autorun=@false` batches.
       autorun: manifest.autorun !== false,
       environmentName,
       packageName,

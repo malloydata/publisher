@@ -137,7 +137,7 @@ function writePackage(
    );
    fs.writeFileSync(
       path.join(dir, "dashboards", "overview.malloy"),
-      `## artifact { layout=grid title="Overview v${answer}" tiles=["numbers -> which_version"] }\n` +
+      `## artifact { layout="grid" title="Overview v${answer}" tiles=["numbers -> which_version"] }\n` +
          `import { numbers } from '../model.malloy'\n`,
    );
    fs.writeFileSync(
@@ -574,7 +574,7 @@ describe("an empty versionId answers as no versionId", () => {
 
    describe("the report write", () => {
       const report = (title: string) =>
-         `## artifact { layout=grid title="${title}" tiles=["numbers -> which_version"] }\n` +
+         `## artifact { layout="grid" title="${title}" tiles=["numbers -> which_version"] }\n` +
          "import { numbers } from '../model.malloy'\n";
 
       const put = async (
