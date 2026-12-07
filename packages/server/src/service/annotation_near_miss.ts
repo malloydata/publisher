@@ -550,16 +550,25 @@ export function authoredNotes(
    let level: { owner: string; fields: readonly FieldDef[] }[] = structs.map(
       ({ name, struct }) => ({ owner: name, fields: struct.fields }),
    );
-   // A struct's fields, keyed by what declares them, so a join to a named
-   // source is read once even when its copy is not the same object (a
-   // model that crossed a JSON boundary).
+   // A struct's fields, keyed by what declares them and the notes each
+   // carries, so a join to a named source is read once even when its copy
+   // is not the same object (a model that crossed a JSON boundary), and two
+   // sets that differ only in a note (`include { #(secure) public: a }`)
+   // are both read.
    const walked = new Set<string>();
+   const position = (at: DocumentLocation | undefined) =>
+      at ? `${at.url}#${at.range.start.line}:${at.range.start.character}` : "";
    const keyOf = (fields: readonly FieldDef[]) =>
       fields
-         .map((f) => {
-            const at = f.location;
-            return `${f.as ?? f.name}@${at ? `${at.url}#${at.range.start.line}:${at.range.start.character}` : ""}`;
-         })
+         .map((f) =>
+            [
+               f.as ?? f.name,
+               position(f.location),
+               ...ownLevelNotes(f.annotations).map(
+                  (n) => `${position(n.at)}${n.text}`,
+               ),
+            ].join("\u0001"),
+         )
          .join("\u0000");
    let budget = fieldBudget;
    for (let depth = 0; level.length > 0 && budget > 0; depth++) {
@@ -589,7 +598,7 @@ export function authoredNotes(
                subject,
                ...(depth > 0 ? { nested: true as const } : {}),
             });
-            if (depth === 0 && field.type === "turtle") {
+            if (field.type === "turtle") {
                outputs.push({ name: subject, pipeline: field.pipeline });
             }
             if ("join" in field && "fields" in field) {

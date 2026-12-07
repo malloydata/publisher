@@ -254,6 +254,64 @@ source: s is raw extend {
       ]);
    });
 
+   it("reads a field set that differs from another only in its notes", async () => {
+      // An include re-annotates a field that keeps its column's location.
+      const modelDef = await compile({
+         "m.malloy": `##! experimental { persistence givens access_modifiers }
+source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b")
+source: t is raw include {
+  public:
+    #(secure)
+    a
+}
+source: u is raw include {
+  public:
+    #(column) compare="nocase"
+    b
+}
+source: s is raw extend {
+  join_one: j is raw include {
+    public:
+      #(secure)
+      a
+  } on a = j.a
+  join_one: q1 is raw -> {
+    #(secure)
+    group_by: a
+  } on a = q1.a
+  join_one: q2 is raw -> {
+    #(doc) the same query, with another note
+    group_by: a
+  } on a = q2.a
+}
+`,
+      });
+      expect(
+         annotationNearMisses(authoredNotes(modelDef))
+            .filter((f) => f.outcome === "malformed")
+            .map((f) => [f.code, f.subject]),
+      ).toEqual([
+         ["column-invalid", "u.b"],
+         ["secure-invalid", "t.a"],
+         ["secure-invalid", "s.j.a"],
+         ["secure-invalid", "s.q1.a"],
+      ]);
+   });
+
+   it("reads the outputs of a view declared inside a join", async () => {
+      expect(
+         await failures(`source: s is raw extend {
+  join_one: j is raw extend {
+    view: v is {
+      #(column) compare="nocase"
+      group_by: a
+    }
+  } on a = j.a
+}
+`),
+      ).toEqual([["column-invalid", "s.j.v.a"]]);
+   });
+
    it("fails the load when the walk runs out of budget, and still reads every output", async () => {
       const modelDef = await compile({
          "m.malloy": `${HEAD}source: s is raw extend {
