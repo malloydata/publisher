@@ -161,7 +161,11 @@ import {
    type SourceRoot,
 } from "../governance/ir/source_root";
 import { identifier } from "../malloy_text";
-import { SNAPSHOT_AUTHOR } from "../materialization/domain/extract_snapshots";
+import {
+   readSnapshotTag,
+   SNAPSHOT_AUTHOR,
+   type SnapshotTag,
+} from "../materialization/domain/extract_snapshots";
 import { duckdbString } from "../materialization/domain/duckdb_sql";
 import {
    ORIGIN_STATE_CODES,
@@ -2225,26 +2229,21 @@ export class ExtractBoundConnection implements Connection {
    }
 
    /**
-    * The address and generation each of `snapshots` is tagged with: its
-    * commit's `commit_extra_info`, `{"publisherExtract":{"address",
-    * "generation"}}`, as an extract's build writes it, under its author
+    * The tag of each of `snapshots`: its
+    * commit's `commit_extra_info` ({@link readSnapshotTag}), as an
+    * extract's build writes it, under its author
     * (`SNAPSHOT_AUTHOR`). A snapshot that does not exist, carries no such
     * tag, or was committed by another author, is absent.
     */
    private async snapshotTags(
       snapshots: readonly number[],
       destination: Connection,
-   ): Promise<
-      Map<number, { address: string; generation: number; decision?: string }>
-   > {
+   ): Promise<Map<number, SnapshotTag>> {
       const d = this.args.destination!;
       const ids = [...new Set(snapshots)].filter((s) =>
          Number.isSafeInteger(s),
       );
-      const tags = new Map<
-         number,
-         { address: string; generation: number; decision?: string }
-      >();
+      const tags = new Map<number, SnapshotTag>();
       if (ids.length === 0) return tags;
       const rows = (
          await this.internalSQL(
@@ -2253,31 +2252,8 @@ export class ExtractBoundConnection implements Connection {
          )
       ).rows as { snapshot_id?: unknown; commit_extra_info?: unknown }[];
       for (const row of rows) {
-         try {
-            const tag = (
-               JSON.parse(String(row.commit_extra_info)) as {
-                  publisherExtract?: {
-                     address?: unknown;
-                     generation?: unknown;
-                     decision?: unknown;
-                  };
-               }
-            ).publisherExtract;
-            if (
-               typeof tag?.address === "string" &&
-               typeof tag.generation === "number"
-            ) {
-               tags.set(Number(row.snapshot_id), {
-                  address: tag.address,
-                  generation: tag.generation,
-                  ...(typeof tag.decision === "string"
-                     ? { decision: tag.decision }
-                     : {}),
-               });
-            }
-         } catch {
-            // Untagged: no generation of this address.
-         }
+         const tag = readSnapshotTag(row.commit_extra_info);
+         if (tag) tags.set(Number(row.snapshot_id), tag);
       }
       return tags;
    }
