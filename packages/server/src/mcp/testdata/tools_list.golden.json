@@ -353,7 +353,7 @@
           },
           "source": {
             "type": "string",
-            "description": "The Malloy source to validate; never executed. Required at scope append/file; optional at scope package (a what-if replacement for modelPath). Text with a model-level ## artifact tag is a report, wherever it lives (never public/ or the root index.malloy); its layout is the tag's layout=grid|linear, else the deprecated kind= (dashboard is grid, notebook linear), else grid when it lists tiles or has a dashboard { … } tag, else linear."
+            "description": "The Malloy source to validate; never executed. Required at scope append/file; optional at scope package (a what-if replacement for modelPath). Text with a model-level ## artifact tag is a report, wherever it lives (never public/ or the root index.malloy); its layout is the tag's layout=\"grid\"|\"linear\", else the deprecated kind= (dashboard is grid, notebook linear), else grid when it lists tiles or has a dashboard { … } tag, else linear."
           },
           "scope": {
             "type": "string",
@@ -924,7 +924,7 @@
     },
     {
       "name": "malloy-dashboards",
-      "description": "Renamed to malloy-reports. A dashboard is now a report with layout=grid: a .malloy file with an ## artifact tag, written at the package root. Load malloy-reports instead when the user asks for a dashboard, a filterable view, or drill-through between views."
+      "description": "Renamed to malloy-reports. A dashboard is now a report with layout=\"grid\": a .malloy file with an ## artifact tag, written at the package root. Load malloy-reports instead when the user asks for a dashboard, a filterable view, or drill-through between views."
     },
     {
       "name": "malloy-define",
@@ -980,7 +980,7 @@
     },
     {
       "name": "malloy-notebooks",
-      "description": "Renamed to malloy-reports. A notebook is now a report with layout=linear: a .malloy file with an ## artifact tag, written at the package root. Load malloy-reports instead when the user asks for a notebook, a data story, or a report that reads top to bottom."
+      "description": "Renamed to malloy-reports. A notebook is now a report with layout=\"linear\": a .malloy file with an ## artifact tag, written at the package root. Load malloy-reports instead when the user asks for a notebook, a data story, or a report that reads top to bottom."
     },
     {
       "name": "malloy-phrase-detection",

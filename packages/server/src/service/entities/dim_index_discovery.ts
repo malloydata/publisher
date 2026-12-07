@@ -24,7 +24,6 @@ import {
    type GateStructDef,
 } from "./access_gates";
 import { sourceFilters } from "./filters";
-import { findForbiddenIndexPolicyKeys } from "./index_annotation_parsing";
 import { isIndexNote } from "../annotation_reader";
 import {
    walkExploreTree,
@@ -96,10 +95,7 @@ export interface DimIndexCandidate {
 /** Why an ``#(index)`` tag was rejected at publish-time compile. */
 export type DimIndexRejectionReason =
    | "multiple_required_filters"
-   | "parameterized_source"
-   | "not_a_dimension"
-   | "schedule_not_allowed_on_dimension"
-   | "sharing_not_allowed_on_dimension";
+   | "parameterized_source";
 
 /**
  * Base for the load-time ``#(index)`` placement rejections. {@link reason} is
@@ -216,131 +212,12 @@ export function assertNoRequiredParametersOnIndexedDimension(
    }
 }
 
-/**
- * Thrown when an ``#(index)``-tagged field is not a dimension — a measure,
- * view/query, or join. A dimension index holds the *distinct values* of a
- * dimension; an aggregate/query/join has no value set to enumerate, so the tag
- * is meaningless. Without this check ``collectDimIndexCandidates`` silently
- * skips the field and the author gets no index and no error. Reported as a
- * package warning, so the mistake is visible at load.
- */
-export class IndexedFieldNotADimensionError extends DimIndexRejectionError {
-   readonly reason = "not_a_dimension" as const;
-   constructor(message: string) {
-      super(message);
-      this.name = "IndexedFieldNotADimensionError";
-   }
-}
-
-/**
- * Validate that a *public* ``#(index)``-tagged field is an indexable
- * placement: a dimension (or column). Takes the field's already-resolved
- * classification rather than a ``Field`` so the rule is a pure function over
- * plain data — the AST extraction stays in {@link collectDimIndexCandidates}.
- *
- * Non-public fields never reach this assert: the tag is inert on any field
- * the outside world can't query (dimension or not), and — because Malloy has
- * no way to strip an inherited annotation — a child source that internalizes
- * a tagged base field (``internal: *``) carries the tag unavoidably. Those
- * fields are skipped instead of rejected.
- *
- * @throws {IndexedFieldNotADimensionError} the field is a measure/view/join.
- */
-export function assertIndexedFieldIsDimension(args: {
-   sourceName: string;
-   fieldName: string;
-   isDimension: boolean;
-   modelFilePath: string;
-}): void {
-   if (!args.isDimension) {
-      throw new IndexedFieldNotADimensionError(
-         `${args.modelFilePath}: field '${args.sourceName}.${args.fieldName}' carries an ` +
-            `#(index) tag but is not a dimension (it is a measure, view, or ` +
-            `join); only dimension/column fields can be indexed. Remove the #(index) tag or move ` +
-            `it to a dimension.`,
-      );
-   }
-}
-
-/**
- * Thrown when an ``#(index)``-tagged dimension declares a ``schedule=`` cron.
- * Scope and cadence are package-level (``Package.scope`` +
- * ``materialization.schedule``): a ``schedule`` is legal only at the package
- * level and only in ``scope: version`` mode, never per dimension. Reported as
- * a package warning.
- */
-export class IndexScheduleNotAllowedError extends DimIndexRejectionError {
-   readonly reason = "schedule_not_allowed_on_dimension" as const;
-   constructor(message: string) {
-      super(message);
-      this.name = "IndexScheduleNotAllowedError";
-   }
-}
-
-/**
- * Thrown when an ``#(index)``-tagged dimension declares a ``sharing=`` value.
- * Scope is a package-level mode (``Package.scope``: ``version`` |
- * ``package``), so per-dimension ``sharing`` is unrepresentable. Reported as a
- * package warning.
- */
-export class IndexSharingNotAllowedError extends DimIndexRejectionError {
-   readonly reason = "sharing_not_allowed_on_dimension" as const;
-   constructor(message: string) {
-      super(message);
-      this.name = "IndexSharingNotAllowedError";
-   }
-}
-
-/**
- * Enforce that no ``#(index)`` dimension declares a per-dimension ``sharing`` or
- * ``schedule`` key: both are package-level (``Package.scope`` and
- * ``materialization.schedule``). Reads the field's raw taglines.
- *
- * @throws {IndexSharingNotAllowedError | IndexScheduleNotAllowedError}
- */
-export function assertNoForbiddenIndexPolicyKeys(
-   candidate: DimIndexCandidate,
-   taglines: string[],
-   modelFilePath: string,
-): void {
-   const forbidden = findForbiddenIndexPolicyKeys(taglines);
-   if (forbidden.includes("sharing")) {
-      throw new IndexSharingNotAllowedError(
-         `${modelFilePath}: indexed dimension '${candidate.sourceName}.${candidate.fieldName}' ` +
-            `declares sharing= on its #(index) annotation, but scope is package-level. Fix: remove ` +
-            `sharing= from #(index) and set materialization.scope in publisher.json.`,
-      );
-   }
-   if (forbidden.includes("schedule")) {
-      throw new IndexScheduleNotAllowedError(
-         `${modelFilePath}: indexed dimension '${candidate.sourceName}.${candidate.fieldName}' ` +
-            `declares schedule= on its #(index) annotation; a schedule is package-level and ` +
-            `scope: version only (materialization.schedule in publisher.json). ` +
-            `Remove schedule= from #(index), or use freshness.window for a refresh objective.`,
-      );
-   }
-}
-
 // Which taglines opt a field into the index is `isIndexNote` in
-// annotation_reader.ts, the one shape `findForbiddenIndexPolicyKeys` reads
-// too. A host that recognizes index tags itself must accept the same set.
-//
-// Parenthesis-only on purpose, unlike the gate and agent-hidden matchers, which
-// cover all four bracket pairs Malloy routes. `#[index]` routes there too, so
-// this misses it — but the two failures point opposite ways. Missing a gate or
-// an agent-hidden tag exposes something the author meant to withhold; missing
-// an index tag leaves a dimension UNindexed, so its values stay out of value
-// search and the author sees their own index not working. Widening it is also
-// a coordinated edit with hosts, and it changes which dimension values get
-// indexed — a data-surface change that belongs in its own change.
+// annotation_reader.ts: `#(index)`, spelled exactly. Every other spelling
+// fails the load (service/index_note.ts), so a host that recognizes index
+// tags itself must accept that one spelling only.
 
-/**
- * Returns true iff one of the field's taglines opts the field into
- * the dimension index (``#(index)`` or ``#(index_values) n=...``).
- *
- * Robust to whitespace inside the parens — Malloy authors write both
- * ``#(index)`` and ``#( index_values n=200 )`` in the wild.
- */
+/** Returns true iff one of the field's taglines is `#(index)`. */
 function hasIndexTag(tags: string[]): boolean {
    return tags.some((t) => isIndexNote(t));
 }
@@ -591,9 +468,7 @@ function isDimensionField(field: MalloyField): boolean {
  */
 export function collectDimIndexCandidates(
    explores: MalloyExplore[],
-   modelFilePath: string,
    givenTypes: ReadonlyMap<string, string> = new Map(),
-   refuse: Refuse = throwRefusal,
    descend?: JoinDescentRule,
 ): DimIndexCandidate[] {
    const candidates: DimIndexCandidate[] = [];
@@ -643,26 +518,14 @@ export function collectDimIndexCandidates(
             // index. Untagged fields (the vast majority) are ignored,
             // never rejected.
             if (!hasIndexTag(tags)) continue;
-            // The tag is inert on ANY non-public field (measure or dimension
-            // alike), and an inherited tag internalized via `internal: *`
-            // can't be stripped in Malloy, so a non-public placement never
-            // fails the load; on a field that is not a dimension it still
-            // warns, as it does on a public one.
-            if (getAccessModifier(field) !== AccessModifierEnum.Public) {
-               try {
-                  assertIndexedFieldIsDimension({
-                     sourceName,
-                     fieldName: field.name,
-                     isDimension:
-                        !field.isExploreField() && isDimensionField(field),
-                     modelFilePath,
-                  });
-               } catch (error) {
-                  if (!(error instanceof DimIndexRejectionError)) throw error;
-                  refuse(error, guard);
-               }
+            // The tag is inert on a non-public field, and an inherited tag
+            // internalized via `internal: *` can't be stripped in Malloy, so
+            // such a field is skipped. A tag off a dimension fails the load
+            // before this runs (`index-invalid`, annotation_placement.ts), so
+            // a field that is not one is only skipped here.
+            if (getAccessModifier(field) !== AccessModifierEnum.Public)
                continue;
-            }
+            if (field.isExploreField() || !isDimensionField(field)) continue;
             const candidate: DimIndexCandidate = {
                sourceName,
                fieldName: field.name,
@@ -671,25 +534,6 @@ export function collectDimIndexCandidates(
                requiredParameterNames,
                ...(guard && { guard }),
             };
-            try {
-               // The field IS public and #(index)-tagged: it must be a
-               // dimension/column. A measure/view/join is reported at load
-               // rather than left with an index that never materializes.
-               assertIndexedFieldIsDimension({
-                  sourceName,
-                  fieldName: field.name,
-                  isDimension:
-                     !field.isExploreField() && isDimensionField(field),
-                  modelFilePath,
-               });
-               // Scope and schedule are package-level: refuse a per-dimension
-               // sharing= or schedule= on the #(index) annotation.
-               assertNoForbiddenIndexPolicyKeys(candidate, tags, modelFilePath);
-            } catch (error) {
-               if (!(error instanceof DimIndexRejectionError)) throw error;
-               refuse(error, guard);
-               continue;
-            }
             candidates.push(candidate);
          }
       }

@@ -71,7 +71,7 @@ source: customers is credible.table('customers') extend {
 `;
 
 /** Its report: a page whose tiles run through the query route under its own path. */
-const REPORT = `##| artifact { layout=grid title="Orders"
+const REPORT = `##| artifact { layout="grid" title="Orders"
   tiles=[ "orders -> by_name" ]
 }
 |##

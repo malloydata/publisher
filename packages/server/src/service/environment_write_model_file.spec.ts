@@ -455,7 +455,7 @@ describe("Environment.writeModelFileTransactional", () => {
             environment.writeModelFileTransactional(
                PKG,
                modelPath,
-               "## artifact { layout=linear }\n",
+               '## artifact { layout="linear" }\n',
                () => undefined,
                ok,
             ),

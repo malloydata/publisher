@@ -332,7 +332,34 @@ query: h_extract is pg.table('public.t') -> { select: id }
          ],
          [
             "extract-invalid",
-            '#(extract) on h_extract: lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column\'s own units for a numeric one, such as lookback="100"',
+            '#(extract) on h_extract: lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column\'s own units for a numeric one, such as lookback=100',
+         ],
+      ]);
+   });
+
+   it("reads merge_key= as a one-item list, and refuses a compound key", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `#(extract) into="credible.a" freshness.window="1h" refresh="incremental" watermark="updated_at" merge_key=["id"] lookback=100
+query: a_extract is pg.table('public.t') -> { select: id, updated_at }
+
+#(extract) into="credible.b" freshness.window="1h" refresh="incremental" watermark="updated_at" merge_key=["id", "region"]
+query: b_extract is pg.table('public.t') -> { select: id, region, updated_at }
+`,
+         }),
+      });
+      expect(
+         scan.declarations.map((d) => [d.queryName, d.incrementalBuild]),
+      ).toEqual([
+         [
+            "a_extract",
+            { watermark: "updated_at", mergeKey: "id", lookback: "100" },
+         ],
+      ]);
+      expect(scan.findings.map((f) => [f.code, f.message])).toEqual([
+         [
+            "extract-merge-key-invalid",
+            '#(extract) on b_extract: merge_key= names one output column: compound keys are not supported on extracts yet, so write one, as merge_key=["order_id"]',
          ],
       ]);
    });

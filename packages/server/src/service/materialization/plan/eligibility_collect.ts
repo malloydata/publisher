@@ -7,6 +7,7 @@
  * and the per-tier eligibility records the serve side requires.
  */
 
+import type { AnnotationFields } from "../domain/types";
 import { refusalKey } from "./refusal_key";
 import { errorCodeOf } from "../../../error_code";
 import { components } from "../../../api";
@@ -625,7 +626,7 @@ function refusalOf(
  */
 function eligibilityOf(
    table: TablePlan,
-   annotationFields: Record<string, string>,
+   annotationFields: AnnotationFields,
    ctx: {
       gateInputs: TierGateInputs;
       /** The database gate's refusal of this table, decided once. */
@@ -721,7 +722,7 @@ export interface TableVerdict {
     * projection from deciding (thrown again where it is projected).
     */
    wire:
-      | (WireVerdict & { annotationFields: Record<string, string> })
+      | (WireVerdict & { annotationFields: AnnotationFields })
       | { failed: unknown };
    /**
     * The database gate's refusal, before any table it shares

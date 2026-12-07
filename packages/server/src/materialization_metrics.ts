@@ -104,6 +104,8 @@ export const ANNOTATION_FINDING_CODES = [
    "dbmeta-unparseable",
    "index-invalid",
    "index-unparseable",
+   "index-unknown-key",
+   "index-retired-key",
    "markdown-invalid",
    "secure-invalid",
    "annotation-walk-incomplete",
@@ -130,6 +132,7 @@ export const ANNOTATION_FINDING_CODES = [
    "annotation-near-miss",
    "annotation-malformed-route",
    "annotation-gate-near-miss",
+   "annotation-old-key-form",
 ] as const;
 
 /**

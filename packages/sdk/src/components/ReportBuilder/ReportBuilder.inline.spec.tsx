@@ -15,7 +15,7 @@ import { openDocument } from "./testing/fixtures";
 import { editInline } from "./testing/inline";
 import { TEXT_TILE_PLACEHOLDER } from "./TextTileBody";
 
-const SOURCE = `## artifact { title="Storefront" tiles=[intro { kind=text colspan=12 }, "a -> by_cat", "a -> by_brand"] } dashboard { columns=12 }
+const SOURCE = `## artifact { title="Storefront" tiles=["intro" { kind="text" colspan=12 }, "a -> by_cat", "a -> by_brand"] } dashboard { columns=12 }
 import "../data_app.malloy"
 
 ##|(markdown) intro

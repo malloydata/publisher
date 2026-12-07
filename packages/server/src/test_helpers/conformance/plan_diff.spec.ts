@@ -825,7 +825,7 @@ describe("diffPlans", () => {
          expect(
             moved(
                { queryMetadata: { team: "x" } },
-               { queryMetadata: "## queryMetadata.team=y" },
+               { queryMetadata: "## query_metadata.team=y" },
             ),
          ).toEqual(["E10_declaring_file_layers"]);
       });

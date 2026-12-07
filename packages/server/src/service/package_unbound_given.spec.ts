@@ -49,7 +49,7 @@ query: for_org is orders -> { where: org_id = $ORG; aggregate: c }
 `;
 
 const LAYOUT_NOTEBOOK = `##! experimental.givens
-## artifact { layout=linear title="Unbound" tiles=["tile"] }
+## artifact { layout="linear" title="Unbound" tiles=["tile"] }
 given: ORG :: number
 source: orders is ${ROWS} extend { measure: c is count() }
 
@@ -63,7 +63,7 @@ ${GIVEN_AND_SOURCE}
 run: orders -> { where: org_id = $ORG; aggregate: c }`;
 
 const DASHBOARD = `##! experimental.givens
-## artifact { layout=grid title="Unbound" tiles=["tile"] } dashboard {columns=12}
+## artifact { layout="grid" title="Unbound" tiles=["tile"] } dashboard {columns=12}
 given: ORG :: number
 source: orders is ${ROWS} extend { measure: c is count() }
 

@@ -834,7 +834,7 @@ source: a is one extend {
       expect(out).toContain(
          `import { one, products } from "../m.malloy"
 
-# label="Category" control=select suggest { source=products dimension="category" }
+# label="Category" control="select" suggest { source="products" dimension="category" }
 given: CATEGORY :: filter<string> is f''
 `,
       );
@@ -879,7 +879,7 @@ given: SINCE :: date is @2023-01-01
 import "../m.malloy"
 
 // Why the page filters by category at all.
-# label="Category" control=select
+# label="Category" control="select"
 given: CATEGORY :: filter<string> is f''
 # label="Since"
 given: SINCE :: date is @2023-01-01
@@ -935,7 +935,7 @@ source: a is one extend {
          d.localGivens![0].label = "Product category";
          d.localGivens![0].control = "multiselect";
       });
-      expect(out).toContain(`# label="Product category" control=multiselect
+      expect(out).toContain(`# label="Product category" control="multiselect"
 given: CATEGORY :: filter<string> is f''`);
       expect(out).not.toContain(`label="Category"`);
    });
@@ -946,7 +946,7 @@ describe("spliceDashboardDocument: a given's suggest", () => {
 ## artifact { title="T" tiles=["a -> x"] }
 import "../m.malloy"
 
-# label="Brand" suggest { query=brand_suggest dimension="brand" }
+# label="Brand" suggest { query="brand_suggest" dimension="brand" }
 given: BRAND :: filter<string> is f''
 
 source: a is one extend {
@@ -985,7 +985,7 @@ source: a is one extend {
   # label="Category"
   dimension: cat is products.category
 
-  # drill { to=self given=BRAND }
+  # drill { to="self" given="BRAND" }
   dimension: brand is products.brand
 
   view: x is vx
@@ -1007,7 +1007,7 @@ source: a is one extend {
       expect(out).toContain(
          `  // The dimension a view groups by, declared here so it can be tagged here.
   # label="Category"
-  # drill { to=["self", "regions"] given=CATEGORY }
+  # drill { to=["self", "regions"] given="CATEGORY" }
   dimension: cat is products.category`,
       );
       // And it reads back as written.
@@ -1026,7 +1026,7 @@ source: a is one extend {
          d.drills = [{ ...(d.drills ?? [])[0], to: ["brands"] }];
       });
       expect(retargeted).toContain(
-         "  # drill { to=brands given=BRAND }\n  dimension: brand is products.brand",
+         '  # drill { to="brands" given="BRAND" }\n  dimension: brand is products.brand',
       );
       const removed = await spliced(WITH_DIMENSION, (d) => {
          delete d.drills;
@@ -1041,7 +1041,7 @@ source: a is one extend {
             d.drills = [{ ...(d.drills ?? [])[0], to: [to] }];
          });
          expect(out).toContain(
-            `  # drill { to="${to}" given=BRAND }\n  dimension: brand is products.brand`,
+            `  # drill { to="${to}" given="BRAND" }\n  dimension: brand is products.brand`,
          );
          const reread = await readDashboardDocument(out);
          if (readFailed(reread)) throw new Error(reread.reason);
@@ -1099,7 +1099,7 @@ describe("spliceDashboardDocument: the page's own settings", () => {
          d.startingGivens = { CATEGORY: "Jeans" };
       });
       expect(out).toContain(
-         '## artifact { title="Probe" tiles=["a -> by_cat", "a -> by_brand"] autorun=false givens { CATEGORY="Jeans" } } dashboard { columns=12 }',
+         '## artifact { title="Probe" tiles=["a -> by_cat", "a -> by_brand"] autorun=@false givens { CATEGORY="Jeans" } } dashboard { columns=12 }',
       );
       const back = await spliced(out, (d) => {
          delete d.autorun;
@@ -1135,7 +1135,7 @@ describe("spliceDashboardDocument: the page's own settings", () => {
    });
 
    describe('how many `##"` lines a description writes', () => {
-      const NB = `##" Old\n## artifact { layout=linear title="T" tiles=["a -> x"] }\nimport "../m.malloy"\n\nsource: a is one extend {\n  view: x is vx\n}`;
+      const NB = `##" Old\n## artifact { layout="linear" title="T" tiles=["a -> x"] }\nimport "../m.malloy"\n\nsource: a is one extend {\n  view: x is vx\n}`;
 
       it("writes one line for a one-line description, however it ends", async () => {
          for (const description of [
@@ -1195,7 +1195,7 @@ describe("spliceDashboardDocument: the page's own settings", () => {
          d.tiles.reverse();
       });
       expect(out).toContain(
-         'tiles=["orders -> kpis", intro { kind=text colspan=12 }]',
+         'tiles=["orders -> kpis", "intro" { kind="text" colspan=12 }]',
       );
       expect(out).toContain(
          "##|(markdown) intro\n## How to read this page\n|##",
@@ -1204,7 +1204,7 @@ describe("spliceDashboardDocument: the page's own settings", () => {
       const renamed = await spliced(source, (d) => {
          d.title = "Renamed";
       });
-      expect(renamed).toContain("intro { kind=text colspan=12 }");
+      expect(renamed).toContain('"intro" { kind="text" colspan=12 }');
       expect(renamed).toContain('title="Renamed"');
    });
 
@@ -1995,7 +1995,7 @@ given: CATEGORY :: filter<string> is f''`);
          d.localGivens![0].control = "multiselect";
       });
       expect(result).toContain(
-         `# audit_scope=finance\n# label="Category" control=multiselect\ngiven: CATEGORY`,
+         `# audit_scope=finance\n# label="Category" control="multiselect"\ngiven: CATEGORY`,
       );
    });
 
@@ -2003,14 +2003,14 @@ given: CATEGORY :: filter<string> is f''`);
       const source = FILE(`// Why this is scoped: one category at a time.
 #(secure)
 # description="Narrow to one category"
-# label="Category" control=select
+# label="Category" control="select"
 given: CATEGORY :: filter<string> is f''`);
       const result = await spliced(source, (d) => {
          d.localGivens![0].label = "Product category";
       });
       expect(result).toContain(
          `// Why this is scoped: one category at a time.\n#(secure)\n` +
-            `# label="Product category" description="Narrow to one category" control=select\n` +
+            `# label="Product category" description="Narrow to one category" control="select"\n` +
             `given: CATEGORY :: filter<string> is f''`,
       );
    });
@@ -2133,7 +2133,7 @@ describe("spliceDashboardDocument: an ask no planner could place", () => {
 import "../m.malloy"
 
 source: a is one extend {
-  # label="Category" drill { to=self given=BRAND }
+  # label="Category" drill { to="self" given="BRAND" }
   dimension: cat is category
 
   view: x is vx
@@ -2483,7 +2483,7 @@ source: a is scoped_orders extend {
 
 describe("spliceDashboardDocument: the (markdown) route", () => {
    const TEXT_TILE = `##" Above
-## artifact { title="T" tiles=[intro { kind=text colspan=12 }, "a -> x"] }
+## artifact { title="T" tiles=["intro" { kind="text" colspan=12 }, "a -> x"] }
 ##(markdown) a floating one-liner
 import "../m.malloy"
 
@@ -2513,7 +2513,7 @@ source: a is one extend {
       const out = await spliced(TEXT_TILE, (d) => {
          d.tiles.pop();
       });
-      expect(out).toContain("tiles=[intro { kind=text colspan=12 }]");
+      expect(out).toContain('tiles=["intro" { kind="text" colspan=12 }]');
       expect(out).toContain(
          "##|(markdown) intro\n## How to read this page\n|##\n",
       );
@@ -2632,7 +2632,7 @@ import "../m.malloy"
 #|(markdown)
 # About
 |#
-# label="Category" control=select
+# label="Category" control="select"
 given: CATEGORY :: filter<string> is f''
 
 /*
@@ -2659,7 +2659,7 @@ source: a is one extend {
 
    const FLOATING = (
       body: string,
-      tag = '# label="Category" control=select',
+      tag = '# label="Category" control="select"',
    ) => `##! experimental.givens
 ## artifact { title="T" tiles=["a -> x"] }
 import "../m.malloy"
@@ -2687,7 +2687,7 @@ source: a is one extend {
 
    it("does not read a floating text block's # line as the given's label", async () => {
       const doc = await openDocument(
-         FLOATING('# label="Introduction"', "# control=select"),
+         FLOATING('# label="Introduction"', '# control="select"'),
       );
       const given = doc.localGivens?.find((g) => g.name === "CATEGORY");
       expect(given?.label).toBeUndefined();

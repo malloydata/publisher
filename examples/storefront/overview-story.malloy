@@ -4,21 +4,21 @@
 // The overview report (overview.malloy) told as a story: the same five controls
 // and the same five charts, read top to bottom with a text block before each
 // chart saying what it answers. The two differ only in layout, so this is the
-// same `## artifact { tiles=[…] }` tag with `layout=linear`, text tiles between
+// same `## artifact { tiles=[…] }` tag with `layout="linear"`, text tiles between
 // the query tiles, and no widths.
 ##! experimental.givens
 ##" Revenue, margin and volume for the order lines the controls select, as a story: the summary first, then which way it is moving and where it came from.
-##| artifact { layout=linear title="Storefront overview"
+##| artifact { layout="linear" title="Storefront overview"
   tiles=[
-    intro { kind=text },
+    "intro" { kind="text" },
     "overview_tiles -> kpis",
-    trend_note { kind=text },
+    "trend_note" { kind="text" },
     "overview_tiles -> revenue_trend",
-    geography_note { kind=text },
+    "geography_note" { kind="text" },
     "overview_tiles -> revenue_by_state",
-    category_note { kind=text },
+    "category_note" { kind="text" },
     "overview_tiles -> revenue_by_category",
-    products_note { kind=text },
+    "products_note" { kind="text" },
     "overview_tiles -> best_sellers"
   ]
 }
@@ -34,15 +34,15 @@ import {
 } from "storefront.malloy"
 
 # description="Narrow to one product category. Leave empty for all"
-# label="Category" control=select suggest { source=products dimension=category }
+# label="Category" control="select" suggest { source="products" dimension="category" }
 given: CATEGORY :: filter<string> is f''
 
 # description="One or more brands. Leave empty for all"
-# label="Brand" control=multiselect suggest { query=brand_suggest dimension=brand }
+# label="Brand" control="multiselect" suggest { query="brand_suggest" dimension="brand" }
 given: BRAND :: filter<string> is f''
 
 # description="Narrow to one US sales region. Leave empty for all"
-# label="Region" control=select suggest { source=regions dimension=region }
+# label="Region" control="select" suggest { source="regions" dimension="region" }
 given: REGION :: filter<string> is f''
 
 # description="Only count orders placed on or after this date"

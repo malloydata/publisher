@@ -5,16 +5,16 @@ SPDX-License-Identifier: MIT
 
 # Linear layout
 
-A report with `layout=linear` renders its tiles one column wide, top to bottom, in `tiles=[…]` order: a question framed in prose, a query that answers it, the next question. Everything not about placement (tiles, text tiles, givens, drill, lint) is in the skill itself.
+A report with `layout="linear"` renders its tiles one column wide, top to bottom, in `tiles=[…]` order: a question framed in prose, a query that answers it, the next question. Everything not about placement (tiles, text tiles, givens, drill, lint) is in the skill itself.
 
 ## A linear report as tiles (the form to author)
 
 ```malloy
 ##! experimental.givens
 ##" One category at a time: how it sells across the year and which brands carry it.
-##| artifact { layout=linear title="Category review"
+##| artifact { layout="linear" title="Category review"
   tiles=[
-    intro { kind=text },
+    "intro" { kind="text" },
     "category_tiles -> revenue_trend",
     "category_tiles -> brand_ranking"
   ]
@@ -23,7 +23,7 @@ A report with `layout=linear` renders its tiles one column wide, top to bottom, 
 import { order_items, products } from "storefront.malloy"
 
 #(description="Narrow to one product category")
-# label="Category" control=select suggest { source=products dimension=category }
+# label="Category" control="select" suggest { source="products" dimension="category" }
 given: CATEGORY :: filter<string> is f''
 
 ##|(markdown) intro
@@ -43,7 +43,7 @@ source: category_tiles is order_items extend {
 }
 ```
 
-- **`layout=linear` is required** when the tag lists tiles; without it the file is read as a grid.
+- **`layout="linear"` is required** when the tag lists tiles; without it the file is read as a grid.
 - `dashboard { columns }` has no effect, and a `colspan` or `break` on a tile entry is ignored with a warning (`notebook-tile-layout-ignored`).
 - **Tiles run through the model query endpoint**, against the report's own path, like a grid's.
 - **A tile grows to fit what it holds, except a table.** KPI cards and lists show in full and a chart draws at its default height. A table stops at 700px and scrolls inside its tile with its header row pinned. No tag changes that for a table tile.
@@ -52,9 +52,9 @@ source: category_tiles is order_items extend {
 
 An older linear form was a file of `run:` statements with `(markdown)` notes between them, under a tag with no `tiles`. Publisher no longer reads it: such a file is not a report, and the package warnings name it (`report-cells-removed`). Never write one. To bring one back, rewrite it as tiles:
 
-1. Each floating `##(markdown)` note or `##|(markdown)` block becomes a named `##|(markdown) name` block, listed as `name { kind=text }`.
+1. Each floating `##(markdown)` note or `##|(markdown)` block becomes a named `##|(markdown) name` block, listed as `"name" { kind="text" }`.
 2. Each `run: <source> -> <query>` becomes a `view:` on a `<source>_tiles` extension the report declares, listed as `"<source>_tiles -> <view>"`. The render tags above the `run:` move to the view; a `#"` caption becomes `# label="…"`. A `run:` of a named `query:` is listed by the query's name.
-3. List the entries in `tiles=[…]` in reading order, keep `layout=linear`, and delete every `run:`.
+3. List the entries in `tiles=[…]` in reading order, keep `layout="linear"`, and delete every `run:`.
 
 ## Multiple models and cross-model joins
 
@@ -78,7 +78,7 @@ RIGHT: frames the question and lets the query answer it. How is revenue trending
 |##
 ```
 
-Each is a text tile, listed in `tiles=[…]` by name, for example `trend_q { kind=text }`.
+Each is a text tile, listed in `tiles=[…]` by name, for example `"trend_q" { kind="text" }`.
 
 To add `limit`, `where`, or other options to an existing view, refine it with `+`: `my_view + { limit: 15 }`.
 
@@ -92,7 +92,7 @@ A `.malloynb` (cells delimited by `>>>markdown` and `>>>malloy`) is a deprecated
 
 | Mistake                                                                    | Fix                                                                                             |
 | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| A tile list without `layout=linear`                                        | Read as a grid. Write `layout=linear`.                                                          |
+| A tile list without `layout="linear"`                                        | Read as a grid. Write `layout="linear"`.                                                          |
 | A linear tag with no `tiles=[…]`                                           | The retired cell format: no report (`report-cells-removed`). List the tiles.                    |
 | `view_name { limit: 10 }`                                                  | Use `+`: `view_name + { limit: 10 }`                                                            |
 | Floating `##(markdown)` prose in a tiled report                            | Never shown (`notebook-markdown-block-unnamed`). Make it a named text tile and list it.         |
@@ -100,8 +100,8 @@ A `.malloynb` (cells delimited by `>>>markdown` and `>>>malloy`) is a deprecated
 | `##\| markdown` or `##\|markdown` (no parentheses)                         | Write `##\|(markdown) name`.                                                                    |
 | Text on the opener line after `##\|(markdown)`                             | Only the tile's name may follow it. Put the text on the next line.                              |
 | `run:` in a report that lists `tiles=[…]`                                  | Never shown. Define a `view:`, list `"source -> view"` in `tiles`, delete the `run:`.           |
-| `tiles=[intro { kind=text }, orders_tiles -> headline]` (entry not quoted) | Every `source -> view` entry is a quoted string. Unquoted, the tag does not parse.              |
-| A bare `intro` in `tiles` for a `##\|(markdown) intro` block               | A bare name is the query-tile form for a `query:`. Write `intro { kind=text }`.                 |
-| `colspan` or `break` on a linear report's tile entry                       | Ignored and reported (`notebook-tile-layout-ignored`). Remove them, or switch to `layout=grid`. |
+| `tiles=["intro" { kind="text" }, orders_tiles -> headline]` (entry not quoted) | Every `source -> view` entry is a quoted string. Unquoted, the tag does not parse.              |
+| A bare `intro` in `tiles` for a `##\|(markdown) intro` block               | A bare name is the query-tile form for a `query:`. Write `"intro" { kind="text" }`.                 |
+| `colspan` or `break` on a linear report's tile entry                       | Ignored and reported (`notebook-tile-layout-ignored`). Remove them, or switch to `layout="grid"`. |
 | `#(filter)` in any form                                                    | Deprecated. Declare a `given:` on the model's source instead.                                   |
 | Data-specific insights in a text tile                                      | Frame questions instead.                                                                        |

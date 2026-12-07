@@ -3391,7 +3391,7 @@ function declarationsOf(
  */
 function readIncremental(
    tag: Tag,
-   fail: (message: string) => void,
+   fail: (message: string, code?: string) => void,
 ): NonNullable<ExtractDeclaration["incrementalBuild"]> | undefined {
    const refresh = tag.has("refresh") ? tag.text("refresh") : undefined;
    if (tag.has("refresh") && refresh !== "incremental" && refresh !== "full") {
@@ -3426,7 +3426,7 @@ function readIncremental(
          'refresh="incremental" needs watermark=, the output column each delta is bounded on, as watermark="updated_at"',
       );
    }
-   const mergeKey = column("merge_key");
+   const mergeKey = readExtractMergeKey(tag, fail);
    // A duration for a temporal watermark, a number in the column's own
    // units for a numeric one: which one the watermark's type takes is
    // checked where its type is known, at its plan.
@@ -3439,7 +3439,7 @@ function readIncremental(
             !/^\d+(\.\d+)?$/.test(text))
       ) {
          fail(
-            'lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column\'s own units for a numeric one, such as lookback="100"',
+            'lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column\'s own units for a numeric one, such as lookback=100',
          );
       } else {
          lookback = text;
@@ -3451,6 +3451,35 @@ function readIncremental(
       ...(mergeKey !== undefined ? { mergeKey } : {}),
       ...(lookback !== undefined ? { lookback } : {}),
    };
+}
+
+/** The code of an extract `merge_key=` that names more than one column. */
+export const EXTRACT_MERGE_KEY_INVALID_CODE = "extract-merge-key-invalid";
+
+/**
+ * An extract's `merge_key=`: one plain output column, written as a one-item
+ * list (`merge_key=["id"]`) or a scalar standing for one. A list of more is
+ * refused: an extract's delta replaces by one key column.
+ */
+function readExtractMergeKey(
+   tag: Tag,
+   fail: (message: string, code?: string) => void,
+): string | undefined {
+   if (!tag.has("merge_key")) return undefined;
+   const list = tag.array("merge_key");
+   if (list !== undefined && list.length > 1) {
+      fail(
+         'merge_key= names one output column: compound keys are not supported on extracts yet, so write one, as merge_key=["order_id"]',
+         EXTRACT_MERGE_KEY_INVALID_CODE,
+      );
+      return undefined;
+   }
+   const name = list !== undefined ? list[0]?.text() : tag.text("merge_key");
+   if (name === undefined || !PLAIN.test(name)) {
+      fail('merge_key= names one output column, as merge_key=["order_id"]');
+      return undefined;
+   }
+   return name;
 }
 
 /** The declaration's keys, or undefined with a finding for each that is wrong. */
@@ -3524,13 +3553,16 @@ function readDeclaration(
    // Incremental keys are read and kept for the build (phase 3), which
    // validates them as a stored table's are.
    const incremental: NonNullable<ExtractDeclaration["incremental"]> = {};
-   for (const key of ["refresh", "watermark", "merge_key", "lookback"]) {
+   for (const key of ["refresh", "watermark", "lookback"]) {
       const value = tag.text(key);
       if (value !== undefined) incremental[key] = value;
    }
-   const incrementalBuild = readIncremental(tag, (m) =>
-      fail("extract-invalid", m),
+   const incrementalBuild = readIncremental(tag, (m, code) =>
+      fail(code ?? "extract-invalid", m),
    );
+   if (incrementalBuild?.mergeKey !== undefined) {
+      incremental.merge_key = incrementalBuild.mergeKey;
+   }
    if (!ok || into === undefined) return undefined;
    return {
       connection: parts[0],

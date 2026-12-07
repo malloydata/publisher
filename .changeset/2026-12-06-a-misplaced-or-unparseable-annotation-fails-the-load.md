@@ -8,8 +8,6 @@ A note on a Publisher route where the route does not attach, or whose tag does n
 
 **[breaking] A `#(dbmeta)` or `#(index)` tag that does not parse fails the load as `dbmeta-unparseable` or `index-unparseable`.** Before, the description was silently dropped, and the index tag's keys read word by word.
 
-**[fix] An `#(index)` on a non-public measure, view or join now warns `entities-not-a-dimension`, as on a public one; it still never fails the load.**
-
 **[new] `docs/annotation-reference.md` lists every route: where it attaches, its payload, its keys and its codes,** generated from the route registry. The names `#(test)`, `#(dbt)`, `#(ingest)` and `#(contract)` are reserved for what is coming: nothing reads or checks them yet, so a package that uses one as its own tag still loads, and a near miss of one (`#(tests)`) is warned about. `#(text)` is never taken for a misspelling of `#(test)`.
 
 **Who is affected:** a package with an owned-route note in a place nothing reads, or a `#(dbmeta)` or `#(index)` tag that does not parse. **What to do:** move the note to where its route attaches (the error names the place and the route's placements), or delete it; fix the tag's syntax.

@@ -1256,7 +1256,7 @@ export class Model {
 
    /**
     * This file's own model-level `queryMetadata` declaration
-    * (`## materialization.queryMetadata.*` or `## queryMetadata.*`), or null.
+    * (`## query_metadata.*`), or null.
     * Exposed for the publish gate, which otherwise sees only persist sources'
     * declarations. Memoized: called per package inside `listPackages`, and a
     * reload replaces the `Model`, so no invalidation is needed.
@@ -1272,7 +1272,7 @@ export class Model {
    }
 
    /**
-    * Each top-level source's OWN `#@ queryMetadata.*`, for the sources that
+    * Each top-level source's OWN `#@ query_metadata.*`, for the sources that
     * declare one — including sources that persist nothing, which the publish
     * gate would otherwise never validate. Memoized like
     * {@link getDeclaredQueryMetadata}.
