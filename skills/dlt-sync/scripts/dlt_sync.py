@@ -431,6 +431,8 @@ def fix_for(error: ApiError) -> str | None:
         return "give the stream a primary_key, narrow the window with --start/--end, or raise PUBLISHER_ADMIN_MEMORY_LIMIT and PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE"
     if error.reason == "LOAD_BUSY":
         return "another load is running: wait for it, then run again"
+    if error.reason == "LOAD_IN_PROGRESS":
+        return "an earlier send of this load, or an earlier write to the table, is still running on the server: wait for it, then run again"
     if error.reason == "LOAD_FILES_LOST":
         return "the table's files are missing from storage: drop that table (`DELETE /catalogs/<c>/schemas/<s>/tables/<t>` on the admin API) or `reset` the sync, then run again"
     if error.reason == "LOAD_CONFLICT":

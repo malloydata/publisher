@@ -462,6 +462,7 @@ class FixTests(unittest.TestCase):
             "LOAD_CONFLICT": "run again",
             "SCHEMA_IS_DESTINATION": "another sync name",
             "IDEMPOTENCY_KEY_REUSED": "new run gets new keys",
+            "LOAD_IN_PROGRESS": "still running on the server: wait for it, then run again",
         }
         for reason, words in expected.items():
             self.assertIn(words, fix_for(self.error(reason)), reason)

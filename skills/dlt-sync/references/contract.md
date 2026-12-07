@@ -69,7 +69,8 @@ A Publisher refusal prints `error: stream <name>: Publisher refused it: <status>
 | `OBJECT_UNREADABLE` | 422 | Publisher could not read a staged file | Run again, which stages fresh files; the kept ones, under `<dataPath>/dlt-sync-staging/`, are for inspection. |
 | `OBJECT_OUTSIDE_DATA_PATH` | 400 | A staged file is outside the catalog's `dataPath`, or is a `file://` URL | Use a catalog whose data path is a local directory this machine writes. |
 | `LOAD_TOO_LARGE` | 422 | The load outgrew the DuckDB session's memory or temp directory | Give the stream a `primary_key`, narrow the window with `--start` and `--end`, or raise `PUBLISHER_ADMIN_MEMORY_LIMIT` and `PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE`. |
-| `LOAD_BUSY` | 503 | Another load into the table is running | Wait for it, then run again. |
+| `LOAD_BUSY` | 503 | Another load into the table is running, or (`detail.cause` `slot`) no load slot on the server freed within 60 seconds | Wait for it, then run again. |
+| `LOAD_IN_PROGRESS` | 409 | The resend of a load found its first send, or an earlier write to the table, still running after a 30-second wait | Wait for it, then run again. |
 | `LOAD_FILES_LOST` | 424 | Files the table needs are missing from storage | The table's files are missing from storage: drop that table (`DELETE /catalogs/<c>/schemas/<s>/tables/<t>` on the admin API) or `reset` the sync, then run again. |
 | `LOAD_CONFLICT` | 409 | Another request changed the table while the load ran; nothing was written | Run again. |
 | `SCHEMA_IS_DESTINATION` | 409 | A storage destination of an environment on this server builds into the sync's schema | Use another sync name or catalog. |
