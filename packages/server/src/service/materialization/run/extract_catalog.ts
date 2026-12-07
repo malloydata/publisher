@@ -19,6 +19,7 @@ import { duckdbString } from "../domain/duckdb_sql";
 import {
    generationTable,
    type ExtractBuildOrder,
+   type StoredTableFacts,
 } from "../domain/extract_generation";
 import {
    snapshotIdsOf,
@@ -41,6 +42,7 @@ import {
    isBuildConflict,
 } from "./extract_build_errors";
 import { withDestinationSession } from "./materialization_build_session";
+import { readStoredTableFactsOn } from "./stored_table_facts";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -326,6 +328,26 @@ export async function confirmedSnapshot(
       throw new ExtractUnconfirmedError(address, order.generation);
    }
    return found[0];
+}
+
+/**
+ * {@link confirmedSnapshot}, and the table's files and bytes after it, read
+ * on the same session (stored_table_facts.ts): absent when unread, never a
+ * failed build.
+ */
+export async function confirmedWithFacts(
+   session: DuckDBConnection,
+   site: Site,
+   order: ExtractBuildOrder,
+): Promise<{ snapshot: number; storedTable?: StoredTableFacts }> {
+   const snapshot = await confirmedSnapshot(session, site, order);
+   const storedTable = await readStoredTableFactsOn(
+      session,
+      site.destinationName,
+      site.schema,
+      order.table,
+   );
+   return { snapshot, ...(storedTable ? { storedTable } : {}) };
 }
 
 /** How long the lost-reply probe may take: its own bound, never the run's cancel. */

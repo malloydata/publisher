@@ -124,7 +124,8 @@ async function drainThenClose(
 
 /**
  * The post-drain shutdown: close both servers, the OTel SDK and the worker
- * pool, wait the graceful-close window, close the logger, exit. Exported so
+ * pool, wait the graceful-close window, write the access records still
+ * waiting for their storage read, close the logger, exit. Exported so
  * tests can check the ordering without a SIGTERM, which would leave
  * module-level state "draining" for sibling specs.
  */
@@ -191,6 +192,18 @@ export async function performGracefulShutdownAfterDrain(
       await new Promise((resolve) =>
          setTimeout(resolve, shutdownGracefulCloseTimeoutSeconds * 1000),
       );
+   }
+
+   try {
+      // An access record still waiting for its storage read is written
+      // before the logger closes. Each wait is bounded at 2 s. Lazy-imported
+      // to keep the query service out of this module's graph.
+      const { flushPendingAccessRecords } = await import(
+         "./service/access_record"
+      );
+      await flushPendingAccessRecords();
+   } catch (_error) {
+      /* do nothing: a record that cannot be written never fails a shutdown */
    }
 
    // Last, so logs from the wait window still reach a transport; a later
