@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { invalidFindingLines } from "./materialization/plan/load_gate_text";
 import { describe, expect, it } from "bun:test";
 import { Annotations } from "@malloydata/malloy";
 import {
@@ -357,7 +358,7 @@ describe("persist annotation findings", () => {
       expect(findingSeverity(findings[0])).toBe("error");
    });
 
-   it("builds the unparseable finding Malloy's build log reports, naming the line", () => {
+   it("builds the unparseable finding Malloy's build log reports, at its line", () => {
       const finding = persistUnparseableFinding(
          {
             message: "Unterminated string",
@@ -376,7 +377,12 @@ describe("persist annotation findings", () => {
          outcome: "malformed",
          model: "m.malloy",
       });
-      expect(finding.message).toContain("line 5");
+      // The line is the finding's `at`; the load line puts it after the file.
+      expect(finding.message).not.toContain("line");
+      expect(finding.at?.range.start.line).toBe(4);
+      expect(invalidFindingLines([finding])[0]).toStartWith(
+         "m.malloy line 5: a #@ annotation does not parse",
+      );
       expect(findingSeverity(finding)).toBe("error");
    });
 });

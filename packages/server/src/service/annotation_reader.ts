@@ -1165,12 +1165,11 @@ export function persistUnparseableFinding(
     */
    planned?: { subject: string; line: string },
 ): PackageAnnotationFinding {
-   const where = entry.at ? ` (line ${entry.at.range.start.line + 1})` : "";
    const message = planned
-      ? `#@ persist source "${planned.subject}": the #@ line${where} ` +
+      ? `#@ persist source "${planned.subject}": the #@ line ` +
         `\`${planned.line.trim()}\` does not parse (${entry.message}), so its ` +
         `directives cannot be read. Fix the line's syntax.`
-      : `a #@ annotation${where} does not parse (${entry.message}), so the ` +
+      : `a #@ annotation does not parse (${entry.message}), so the ` +
         `source it is on cannot be read. Fix the annotation's syntax.`;
    return {
       route: "@",

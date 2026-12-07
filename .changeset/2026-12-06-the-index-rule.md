@@ -21,7 +21,7 @@ Only `#(index)` is read, with its own keys; every other index spelling fails the
 
 `compile_model` at `append` scope reports the index rule on the appended text.
 
-A load error and a package warning about an annotation now put the line first: `model.malloy line 3: …`, where it used to end the message as `(line 3)`.
+An annotation's load error now names its line right after the file, `model.malloy line 3: …`, where the line used to sit inside the message as `(line 3)` or was missing: the near-miss, placement, parse and index findings, `#@` and materialization findings from the build plan, and `persist-unparseable`. A finding with no known position names the file alone. A package warning about an annotation carries the file in `model` and its message reads `line 3: …`.
 
 The Console's model viewer offers sample values only for a dimension tagged `#(index)` exactly, as the server reads it.
 

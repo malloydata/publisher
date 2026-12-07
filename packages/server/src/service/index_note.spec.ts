@@ -438,6 +438,39 @@ describe("the index rule at compile_model's append scope", () => {
       );
    });
 
+   it("never reports the saved model's own index notes, only the appended text's", async () => {
+      // A saved file with bad index notes, as an editor holds it before a
+      // reload: the load reports them, not an append against the file.
+      const pkg = await env.getPackage(parsePackageName("pkg"), false);
+      await fs.writeFile(
+         path.join(pkg.getPackagePath(), "model.malloy"),
+         `source: raw is duckdb.sql("""SELECT 'A' AS category, 1 AS amount""") extend {
+  #(index_values) n=5
+  dimension: cat is category
+  #(idnex)
+  dimension: cat2 is category
+}
+`,
+      );
+      const indexCodes = (
+         problems: Array<{ code?: string; message: string }>,
+      ) => problems.filter((p) => p.code?.startsWith("index-"));
+      const clean = await append(`source: more is raw extend {
+  #(index) refresh="full"
+  dimension: c2 is category
+}
+`);
+      expect(indexCodes(clean.problems)).toEqual([]);
+      const bad = await append(`source: more is raw extend {
+  #(idnex)
+  dimension: c2 is category
+}
+`);
+      expect(indexCodes(bad.problems).map((p) => p.message)).toEqual([
+         "`#(idnex)`: `idnex` is not read as `#(index)`; write `#(index)`",
+      ]);
+   });
+
    it("leaves a clean `#(index)` alone", async () => {
       const { problems } = await append(`source: more is raw extend {
   #(index) refresh="full"
