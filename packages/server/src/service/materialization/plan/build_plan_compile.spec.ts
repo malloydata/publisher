@@ -230,7 +230,7 @@ given:
 source: base is duckdb.sql("select 1 as org_id")
 
 #(access_filter) org_id = $ORG
-#(materialize) name="gated"
+#@ persist
 source: gated is base -> { select: org_id } extend {}
 `);
 
@@ -271,7 +271,7 @@ given:
 #(authorize) "org_id = 999"
 source: base is duckdb.sql("select 1 as org_id")
 
-#(materialize) name="gated"
+#@ persist
 source: gated is base -> { select: org_id }
 `);
 
