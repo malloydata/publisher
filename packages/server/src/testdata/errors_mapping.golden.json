@@ -3430,6 +3430,78 @@
       ]
     }
   },
+  "StaleTableRefusedError named": {
+    "class": "StaleTableRefusedError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "The stored table of source \"orders\" is past its freshness window (its data is as of 2026-01-01T00:00:00.000Z, its window is 86400s), and its source declares freshness.fallback=\"fail\", so the query is refused: it is not run against the stale table, and not answered live. Retry once a build refreshes the table.",
+        "reason": "STALE_TABLE_REFUSED"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "The stored table of source \"orders\" is past its freshness window (its data is as of 2026-01-01T00:00:00.000Z, its window is 86400s), and its source declares freshness.fallback=\"fail\", so the query is refused: it is not run against the stale table, and not answered live. Retry once a build refreshes the table.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it, and do not query another source in its place: a stored table it reads is past its freshness window, and its source declares freshness.fallback=\"fail\", so it is answered only from a fresh table.",
+        "Retry once a build refreshes the table."
+      ],
+      "reason": "STALE_TABLE_REFUSED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "The stored table of source \"orders\" is past its freshness window (its data is as of 2026-01-01T00:00:00.000Z, its window is 86400s), and its source declares freshness.fallback=\"fail\", so the query is refused: it is not run against the stale table, and not answered live. Retry once a build refreshes the table.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it, and do not query another source in its place: a stored table it reads is past its freshness window, and its source declares freshness.fallback=\"fail\", so it is answered only from a fresh table.",
+        "Retry once a build refreshes the table."
+      ],
+      "reason": "STALE_TABLE_REFUSED",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
+  "StaleTableRefusedError unnamed": {
+    "class": "StaleTableRefusedError",
+    "http": {
+      "status": 409,
+      "json": {
+        "code": 409,
+        "message": "A stored table this query reads is past its freshness window, and its source declares freshness.fallback=\"fail\", so the query is refused: it is not run against the stale table, and not answered live. Retry once a build refreshes the table.",
+        "reason": "STALE_TABLE_REFUSED"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "A stored table this query reads is past its freshness window, and its source declares freshness.fallback=\"fail\", so the query is refused: it is not run against the stale table, and not answered live. Retry once a build refreshes the table.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it, and do not query another source in its place: a stored table it reads is past its freshness window, and its source declares freshness.fallback=\"fail\", so it is answered only from a fresh table.",
+        "Retry once a build refreshes the table."
+      ],
+      "reason": "STALE_TABLE_REFUSED",
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "A stored table this query reads is past its freshness window, and its source declares freshness.fallback=\"fail\", so the query is refused: it is not run against the stale table, and not answered live. Retry once a build refreshes the table.",
+      "suggestions": [
+        "The query is fine. Do not rewrite it, and do not query another source in its place: a stored table it reads is past its freshness window, and its source declares freshness.fallback=\"fail\", so it is answered only from a fresh table.",
+        "Retry once a build refreshes the table."
+      ],
+      "reason": "STALE_TABLE_REFUSED",
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "ExtractUnavailableError not built": {
     "class": "ExtractUnavailableError",
     "http": {

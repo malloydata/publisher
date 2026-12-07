@@ -12,8 +12,9 @@
  *  2. Aged from `dataAsOf` (the snapshot start the host supplies), not from
  *     build completion: the window bounds the data's age.
  *
- * `fail` degrades to answering live, as `live` does: erroring a query that
- * joins a stale source is not implemented.
+ * `fail` refuses: the table stays the one a query routes to, and a query
+ * that reads it is refused rather than answered live or from stale rows
+ * (`model_serving.ts`, `StaleTableRefusedError`).
  *
  * Pure: the caller passes the instant.
  *
@@ -26,10 +27,11 @@
 
 /**
  * A table at an instant: within its window, or with none (`fresh`); past it
- * and allowed by `fallback=stale_ok` (`stale_ok`); past it otherwise, so
- * answered live (`stale`).
+ * and allowed by `fallback=stale_ok` (`stale_ok`); past it under
+ * `fallback=fail`, so a query that reads it is refused (`stale_fail`); past
+ * it otherwise, so answered live (`stale`).
  */
-export type Freshness = "fresh" | "stale_ok" | "stale";
+export type Freshness = "fresh" | "stale_ok" | "stale_fail" | "stale";
 
 /** The freshness facts of a stored table, as a manifest entry spells them. */
 interface FreshnessFacts {
@@ -51,20 +53,28 @@ export function freshnessOf(facts: FreshnessFacts, at: Date): Freshness {
    if (Number.isNaN(dataAsOfMs)) return "fresh";
    const ageSeconds = (at.getTime() - dataAsOfMs) / 1000;
    if (ageSeconds <= facts.freshnessWindowSeconds) return "fresh";
-   return facts.freshnessFallback === "stale_ok" ? "stale_ok" : "stale";
+   if (facts.freshnessFallback === "stale_ok") return "stale_ok";
+   if (facts.freshnessFallback === "fail") return "stale_fail";
+   return "stale";
 }
 
 /**
  * The instant, in epoch milliseconds, a table with `facts` stops being read
  * ({@link freshnessOf} turns `stale`): the first moment its age exceeds its
  * window. Undefined when it never does (no window, no anchor, or a
- * `stale_ok` fallback, which keeps it read).
+ * `stale_ok` or `fail` fallback: the first keeps it read, the second keeps
+ * it the table a query routes to, and refuses the query).
  */
 export function stopsReadAt(facts: FreshnessFacts): number | undefined {
    if (facts.freshnessWindowSeconds == null || facts.dataAsOf == null) {
       return undefined;
    }
-   if (facts.freshnessFallback === "stale_ok") return undefined;
+   if (
+      facts.freshnessFallback === "stale_ok" ||
+      facts.freshnessFallback === "fail"
+   ) {
+      return undefined;
+   }
    const dataAsOfMs = Date.parse(facts.dataAsOf);
    if (Number.isNaN(dataAsOfMs)) return undefined;
    return dataAsOfMs + facts.freshnessWindowSeconds * 1000 + 1;

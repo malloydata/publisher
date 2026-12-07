@@ -313,7 +313,11 @@ export class ServeVerdicts {
             ),
          refusedAtBind: (_sourceID, source) => this.refusedAtBind(source),
          boundEntityIds: new Set(Object.keys(host.databaseEntries() ?? {})),
-         freshEntityIds: new Set(Object.keys(pinned.compilerManifest.entries)),
+         freshEntityIds: new Set(
+            Object.keys(pinned.compilerManifest.entries).filter(
+               (id) => !pinned.staleFail.has(id),
+            ),
+         ),
          contractVerdicts: host.contractVerdicts(),
          materialize: (sourceID) => {
             if (!materializeIDs.has(sourceID)) return undefined;

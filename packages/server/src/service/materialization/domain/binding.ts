@@ -242,12 +242,14 @@ export const EMPTY_SNAPSHOT: Snapshot = makeSnapshot(
 
 /**
  * A stored table at the pin's instant: within its window (or with none),
- * past it and allowed (`stale_ok`), past it and answered live (its binding
- * kept for what a report says of it), or not bound.
+ * past it and allowed (`stale_ok`), past it and refusing the queries that
+ * read it (`stale_fail`), past it and answered live (its binding kept for
+ * what a report says of it), or not bound.
  */
 type TableLookup =
    | { state: "fresh"; binding: Binding }
    | { state: "stale_ok"; binding: Binding }
+   | { state: "stale_fail"; binding: Binding }
    | { state: "stale"; binding: Binding }
    | { state: "not_built" };
 
@@ -255,8 +257,19 @@ type TableLookup =
 export interface Pinned {
    readonly snapshot: Snapshot;
    readonly asOf: Date;
-   /** The bindings a query may read at {@link asOf}: fresh, or stale and allowed. */
+   /**
+    * The bindings a query routes to at {@link asOf}: fresh, stale and
+    * allowed, or stale and refusing ({@link staleFail}).
+    */
    readonly fresh: readonly Binding[];
+   /**
+    * The content addresses of the tables past their window under
+    * `fallback=fail`, bindings and database entries alike. Routing reads
+    * them as it reads a fresh table, so a query goes where it would go were
+    * they fresh; a query whose answer reads one is refused, never answered
+    * live or from the stale rows. A report of what is fresh leaves them out.
+    */
+   readonly staleFail: ReadonlySet<string>;
    /**
     * The database entries a query may read at {@link asOf}, as Malloy's
     * build manifest: never undefined, empty when nothing is bound.
@@ -279,7 +292,10 @@ function factsOf(b: Binding) {
    };
 }
 
-/** Whether a table in `state` is read (fresh, or stale and allowed). */
+/**
+ * Whether a table in `state` is routed to: fresh, stale and allowed, or
+ * stale and refusing (a query that reads it is refused).
+ */
 function readable(state: Freshness): boolean {
    return state !== "stale";
 }
@@ -316,9 +332,24 @@ export function pin(snapshot: Snapshot, asOf: Date): Pinned {
    };
    let fresh: readonly Binding[] | undefined;
    let compilerManifest: BuildManifest | undefined;
+   let staleFail: ReadonlySet<string> | undefined;
    return Object.freeze({
       snapshot,
       asOf,
+      get staleFail() {
+         if (!staleFail) {
+            const ids = new Set<string>();
+            for (const [id, entry] of Object.entries(snapshot.entries)) {
+               if (freshnessOf(entry, asOf) === "stale_fail") ids.add(id);
+            }
+            for (const b of snapshot.bindings) {
+               if (stateOf(b) === "stale_fail") ids.add(b.virtualHandle);
+            }
+            for (const id of withdrawn ?? []) ids.delete(id);
+            staleFail = Object.freeze(ids);
+         }
+         return staleFail;
+      },
       get fresh() {
          fresh ??= Object.freeze(
             snapshot.bindings.filter((b) => readable(stateOf(b))),

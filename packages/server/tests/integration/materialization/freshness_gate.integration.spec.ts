@@ -45,6 +45,7 @@ const API = `/api/v0/environments/${PROJECT_NAME}/packages/${PACKAGE_NAME}`;
  *  - fresh (or un-gated)      → routes to the materialized table
  *  - stale + fallback live    → serves live SQL (entry dropped)
  *  - stale + fallback stale_ok→ serves the stale table
+ *  - stale + fallback fail    → refuses the query (409 STALE_TABLE_REFUSED)
  *  - a fresh entry that crosses its window → serves live on the NEXT query,
  *    with no rebind (proves per-query re-evaluation, not bind-time filtering)
  *
@@ -289,6 +290,37 @@ describe("Per-query freshness gate (E2E)", () => {
          const served = await executedSql();
          expect(served).not.toContain("data/orders.csv");
          expect(served).toContain("order_summary");
+
+         await revertToLive();
+      },
+      { timeout: 120_000 },
+   );
+
+   it(
+      "refuses the query for a stale entry with fallback fail, answering neither live nor from the table",
+      async () => {
+         const manifestFile = await writeFreshnessManifest({
+            dataAsOf: new Date(Date.now() - 7200_000).toISOString(),
+            freshnessWindowSeconds: 3600,
+            freshnessFallback: "fail",
+         });
+         await bind(manifestFile);
+
+         const res = await fetch(
+            `${baseUrl}${API}/models/${MODEL_PATH}/query`,
+            {
+               method: "POST",
+               headers: { "Content-Type": "application/json" },
+               body: JSON.stringify({ query: ROUTING_QUERY }),
+            },
+         );
+         expect(res.status).toBe(409);
+         const body = (await res.json()) as {
+            reason?: string;
+            message?: string;
+         };
+         expect(body.reason).toBe("STALE_TABLE_REFUSED");
+         expect(body.message).toContain('freshness.fallback="fail"');
 
          await revertToLive();
       },

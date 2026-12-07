@@ -9,9 +9,11 @@
  *
  *  - a standalone run stamps each table's declared window, fallback and data
  *    anchor on its manifest entry, as a host stamps the manifest it binds;
- *  - a table inside its window answers; past it, `fallback="live"` answers
- *    live (the path report says `STALE`) and `fallback="stale_ok"` keeps
- *    answering from the table, with the same rows either way;
+ *  - a table inside its window answers, whatever its fallback; past it,
+ *    `fallback="live"` answers live (the path report says `STALE`),
+ *    `fallback="stale_ok"` keeps answering from the table, with the same
+ *    rows either way, and `fallback="fail"` refuses the query (409
+ *    `STALE_TABLE_REFUSED`), answering neither live nor from the table;
  *  - the next standalone run rebuilds a table past its window rather than
  *    carrying it forward;
  *  - a host's run stamps nothing: the host's manifest decides.
@@ -41,6 +43,10 @@ import type {
    ResourceRepository,
 } from "../../src/storage/DatabaseInterface";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
+import {
+   internalErrorToHttpError,
+   StaleTableRefusedError,
+} from "../../src/errors";
 import { installSettings } from "../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../src/test_helpers/temp_package";
 import { openTempStorage } from "../../src/test_helpers/temp_storage";
@@ -54,7 +60,7 @@ const WINDOW_SECONDS = 6;
 // Each test runs a build.
 setDefaultTimeout(120_000);
 
-type Fallback = "live" | "stale_ok";
+type Fallback = "live" | "stale_ok" | "fail";
 
 /** One source per mechanism, each declaring the same window and fallback. */
 function modelOf(fallback: Fallback): string {
@@ -135,6 +141,7 @@ describe("one freshness model for every mechanism, on a standalone server", () =
    const PACKAGES: { name: string; fallback: Fallback }[] = [
       { name: "database_live", fallback: "live" },
       { name: "database_ok", fallback: "stale_ok" },
+      { name: "database_fail", fallback: "fail" },
    ];
 
    beforeAll(async () => {
@@ -202,13 +209,17 @@ describe("one freshness model for every mechanism, on a standalone server", () =
       }
    }
 
-   async function ask(pkgName: string, name: QueryName): Promise<Answer> {
+   async function ask(
+      pkgName: string,
+      name: QueryName,
+      query: string = QUERIES[name],
+   ): Promise<Answer> {
       const pkg = await env.getPackage(parsePackageName(pkgName), false);
       const result = await pkg
          .getModel("m.malloy")!
          .runQuery(
             unrecordedAudit(),
-            { query: QUERIES[name] } as never,
+            { query } as never,
             QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
          );
       return {
@@ -288,11 +299,31 @@ describe("one freshness model for every mechanism, on a standalone server", () =
          it(
             p.fallback === "live"
                ? "answers every query live past the window, saying STALE"
-               : "keeps answering every query from its table past the window",
+               : p.fallback === "fail"
+                 ? "refuses every query past the window, answering it neither live nor from the table"
+                 : "keeps answering every query from its table past the window",
             async () => {
                const anchor = Object.values(entriesOf(first))[0].dataAsOf!;
                passTo(anchor, WINDOW_SECONDS * 1000 + 500);
                for (const name of NAMES) {
+                  if (p.fallback === "fail") {
+                     const refused = await ask(p.name, name).then(
+                        () => undefined,
+                        (error: unknown) => error,
+                     );
+                     expect(refused).toBeInstanceOf(StaleTableRefusedError);
+                     const http = internalErrorToHttpError(refused as Error, {
+                        log: false,
+                     });
+                     expect([http.status, http.json.reason]).toEqual([
+                        409,
+                        "STALE_TABLE_REFUSED",
+                     ]);
+                     expect(http.json.message).toContain(
+                        'freshness.fallback="fail"',
+                     );
+                     continue;
+                  }
                   const answer = await ask(p.name, name);
                   expect(answer.rows).toEqual(LIVE_ROWS[name]);
                   if (p.fallback === "live") {
@@ -303,6 +334,36 @@ describe("one freshness model for every mechanism, on a standalone server", () =
                   } else {
                      expect(answer.servedBy.kind).not.toBe("live");
                   }
+               }
+               if (p.fallback === "fail") {
+                  // A query its rollup could not answer even fresh reads no
+                  // refusing table: it answers live, naming the rollup STALE.
+                  const off = await ask(
+                     p.name,
+                     "sales",
+                     "run: sales -> { group_by: amt; aggregate: amount }",
+                  );
+                  expect(off.servedBy.kind).toBe("live");
+                  expect(
+                     off.considered
+                        .filter((c) => c.kind === "rollup")
+                        .map((c) => c.reason),
+                  ).toEqual(["STALE"]);
+                  // No query is answered from a refusing table: its verdict
+                  // is stale, as a live one's is.
+                  const pkg = await env.getPackage(
+                     parsePackageName(p.name),
+                     false,
+                  );
+                  const reasons = pkg
+                     .materialization()
+                     .serveVerdicts()
+                     .filter((v) => ["daily", "orders"].includes(v.sourceName))
+                     .map((v) => [v.sourceName, v.verdict, v.reason]);
+                  expect(reasons.sort()).toEqual([
+                     ["daily", "live", "stale"],
+                     ["orders", "live", "stale"],
+                  ]);
                }
             },
          );

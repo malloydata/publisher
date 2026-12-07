@@ -210,6 +210,11 @@ export type ErrorReason =
    // a retry once the table is built succeeds. The body's `unbuiltReason`
    // says why it is not ready.
    | "INDEX_SOURCE_UNBUILT"
+   // 409: a query would read a stored table past its freshness window whose
+   // source declares `freshness.fallback="fail"`; never answered live or
+   // from the stale rows. The same query succeeds once a build refreshes
+   // the table.
+   | "STALE_TABLE_REFUSED"
    // 409: a query read an extract whose table cannot answer it; never
    // answered live. The reason says why: not built here, refused when the
    // package loaded, or older than its freshness.max=. The same query
@@ -1979,6 +1984,48 @@ export class IndexSourceUnbuiltError extends Error {
 }
 
 /**
+ * A query refused because a stored table its answer reads is past its
+ * freshness window, and the table's source declares
+ * `freshness.fallback="fail"`: such a table is never read stale, and its
+ * queries are never answered live in its place. 409 `STALE_TABLE_REFUSED`:
+ * the table's age refuses it, and the same query succeeds once a build
+ * refreshes the table. Raised only after every governance check has
+ * admitted the caller. Names the source only when the caller may see it,
+ * and never a table path or a connection.
+ */
+export class StaleTableRefusedError extends Error {
+   get kind(): "stale_table_refused" {
+      return "stale_table_refused";
+   }
+
+   constructor(
+      /** The source whose table refused, when the caller may see it. */
+      readonly sourceName: string | undefined,
+      /** The instant the table's data is as of, which its age is measured from. */
+      readonly dataAsOf: string | undefined,
+      /** The table's freshness window, in seconds. */
+      readonly freshnessWindowSeconds: number | undefined,
+   ) {
+      const what =
+         sourceName !== undefined
+            ? `The stored table of source "${sourceName}"`
+            : "A stored table this query reads";
+      const age = [
+         dataAsOf !== undefined ? `its data is as of ${dataAsOf}` : undefined,
+         freshnessWindowSeconds !== undefined
+            ? `its window is ${freshnessWindowSeconds}s`
+            : undefined,
+      ].filter((p) => p !== undefined);
+      super(
+         `${what} is past its freshness window${age.length > 0 ? ` (${age.join(", ")})` : ""}, ` +
+            `and its source declares freshness.fallback="fail", so the query is refused: ` +
+            `it is not run against the stale table, and not answered live. Retry once a build refreshes the table.`,
+      );
+      this.name = "StaleTableRefusedError";
+   }
+}
+
+/**
  * Why a reader of an extract was refused ({@link ExtractUnavailableError}):
  * `EXTRACT_AWAITING_BUILD`, no table for the target here (not built, or not yet
  * bound on this replica); `EXTRACT_REFUSED`, the extract was refused when
@@ -2810,6 +2857,7 @@ interface ErrorByKind {
    materialization_not_found: MaterializationNotFoundError;
    materialization_conflict: MaterializationConflictError;
    index_source_unbuilt: IndexSourceUnbuiltError;
+   stale_table_refused: StaleTableRefusedError;
    extract_unavailable: ExtractUnavailableError;
    materialized_table_drop_refused: MaterializedTableDropRefusedError;
    write_conflict: WriteConflictError;
@@ -2921,6 +2969,7 @@ const ERROR_CLASSES: {
    materialization_not_found: MaterializationNotFoundError,
    materialization_conflict: MaterializationConflictError,
    index_source_unbuilt: IndexSourceUnbuiltError,
+   stale_table_refused: StaleTableRefusedError,
    extract_unavailable: ExtractUnavailableError,
    materialized_table_drop_refused: MaterializedTableDropRefusedError,
    write_conflict: WriteConflictError,
@@ -3582,6 +3631,21 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
             error.unbuiltReason === "refused"
                ? "The package's build plan refuses to build that table (its refusedSources says why), so a retry fails the same way until the package or the server's settings change."
                : "Retry once the source's table is built.",
+         ],
+      },
+   },
+   stale_table_refused: {
+      status: 409,
+      reason: "STALE_TABLE_REFUSED",
+      // Raised as a query runs; its reason is the caller's to read.
+      mcpSetup: "resource",
+      // Deferred, not broken: the table is past its window, and its source
+      // refuses to be answered any other way.
+      mcp: {
+         advice: "fixed",
+         suggestions: () => [
+            'The query is fine. Do not rewrite it, and do not query another source in its place: a stored table it reads is past its freshness window, and its source declares freshness.fallback="fail", so it is answered only from a fresh table.',
+            "Retry once a build refreshes the table.",
          ],
       },
    },
