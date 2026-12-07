@@ -122,7 +122,7 @@ source: cats is duckdb.sql("""select 'a' as cat, 'Alpha' as label""") extend {
   primary_key: cat
 }
 
-#@ persist name="dr_a"
+#(materialize) name="dr_a"
 source: a is raw -> { select: cat, amt } extend {
   join_one: k is cats on cat = k.cat
 }
