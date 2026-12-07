@@ -385,7 +385,7 @@ and what to write instead:
 | `queryMetadata.<name>=`, `## materialization.queryMetadata.<name>=` | `query_metadata.<name>=` |
 | `#@ preaggregate grain="a, b"` | `#(rollup) grain=["a","b"]` |
 | `#@ persist { name="t" }`, or any key inside `persist` | `#(materialize) name="t"` |
-| `lookback="100"`, `columns="12"`, `colspan="6"` | `lookback=100`, `columns=12`, `colspan=6` |
+| a number written as a string: an `#(extract)` `lookback="100"`, `columns="12"`, `colspan="6"`, a given's `range_min="0"` | `lookback=100`, `columns=12`, `colspan=6`, `range_min=0` |
 | `lookback="2 days"` | `lookback="2d"` |
 | `layout=grid`, `title=Sales`, a text tile `intro { kind=text }` | `layout="grid"`, `title="Sales"`, `"intro" { kind="text" }` |
 | a given's `control=select`, `label=Region`, `suggest { source=products }` | the same values quoted |

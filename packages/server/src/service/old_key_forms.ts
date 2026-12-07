@@ -19,6 +19,10 @@
  * `query_metadata.<name>` property are the author's, not Publisher's keys.
  */
 
+// A deep import: the statement parser, which keeps whether a value was
+// quoted, is not on the package's public index. package.json pins the
+// version exactly, so an upgrade that moves the file is a deliberate change
+// that old_key_forms.spec.ts checks.
 import { parse } from "@malloydata/motly-ts-parser/build/parser/src/parser";
 import type {
    Statement,
@@ -223,8 +227,18 @@ const isBare = (v: Written): v is Written & { kind: "string" } =>
 const isQuotedNumber = (v: Written) =>
    v.kind === "string" && v.quoted && NUMBER_TEXT.test(v.text);
 
-/** The old forms shared by the materialization routes: a comma-string merge key and a lookback's spelling. */
-function incrementalForms(a: Assignment, at: string[]): OldKeyForm | undefined {
+/**
+ * The old forms shared by the materialization routes: a comma-string merge
+ * key and a lookback's spelling. `numericLookback` is `#(extract)`'s: there a
+ * lookback over a numeric watermark is a number of column units, so
+ * `lookback="100"` is a quoted number. Elsewhere a lookback is a duration,
+ * which `lookback=100` is not.
+ */
+function incrementalForms(
+   a: Assignment,
+   at: string[],
+   numericLookback = false,
+): OldKeyForm | undefined {
    const name = last(a);
    const head = a.path.slice(0, -1);
    const path = [...at, ...head, name].join(".");
@@ -239,7 +253,7 @@ function incrementalForms(a: Assignment, at: string[]): OldKeyForm | undefined {
       }
    }
    if (name === "lookback" && a.value.kind === "string") {
-      if (isQuotedNumber(a.value)) {
+      if (numericLookback && isQuotedNumber(a.value)) {
          return {
             written: written(a),
             rewrite: `write \`${path}=${a.value.text}\``,
@@ -315,7 +329,7 @@ function persistForms(note: ReadNote): OldKeyForm[] {
 }
 
 /** `#(materialize)` and `#(extract)`. */
-function materializeForms(note: ReadNote): OldKeyForm[] {
+function materializeForms(note: ReadNote, extract: boolean): OldKeyForm[] {
    const out: OldKeyForm[] = [];
    for (const a of note.assignments) {
       const metadata = queryMetadataForm(a, 0);
@@ -323,7 +337,7 @@ function materializeForms(note: ReadNote): OldKeyForm[] {
          out.push(metadata);
          continue;
       }
-      const incremental = incrementalForms(a, []);
+      const incremental = incrementalForms(a, [], extract);
       if (incremental) out.push(incremental);
    }
    return out;
@@ -484,6 +498,12 @@ function fieldForms(note: ReadNote, given: boolean): OldKeyForm[] {
          }
       } else if (k === "colspan" && isQuotedNumber(a.value)) {
          out.push(unquotedNumber(a));
+      } else if (
+         given &&
+         (k === "range_min" || k === "range_max") &&
+         isQuotedNumber(a.value)
+      ) {
+         out.push(unquotedNumber(a));
       } else if (given && GIVEN_STRINGS.has(k) && isBare(a.value)) {
          out.push(quoted(a));
       }
@@ -510,7 +530,7 @@ export function oldKeyForms(note: {
          return persistForms(read);
       case "materialize":
       case "extract":
-         return materializeForms(read);
+         return materializeForms(read, note.route === "extract");
       default:
          if (note.placement === "model") return modelForms(read);
          return fieldForms(

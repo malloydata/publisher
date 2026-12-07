@@ -130,6 +130,15 @@ const OLD: Case[] = [
          ['columns="12"', "write `columns=12`"],
       ],
    ],
+   [
+      "",
+      'control="select" range_min="0" range_max="100"',
+      "given",
+      [
+         ['range_min="0"', "write `range_min=0`"],
+         ['range_max="100"', "write `range_max=100`"],
+      ],
+   ],
    // K6: word units.
    [
       "@",
@@ -242,6 +251,12 @@ const NEW: [string, string, OldFormPlacement | undefined][] = [
    ],
    ["extract", 'into="t" merge_key=["id"] lookback=100', undefined],
    ["", 'query_metadata.team="ops"', "model"],
+   // A lookback on #@ persist and #(materialize) is a duration: a quoted
+   // number there is not a quoted-number old form (`lookback=100` would be
+   // no duration either).
+   ["@", 'persist lookback="100"', undefined],
+   ["materialize", 'lookback="100"', undefined],
+   ["", "range_min=0 range_max=@2026-01-01", "given"],
    // K9: the author's names are exempt from snake_case.
    ["", 'query_metadata.TeamName="ops"', "model"],
    [
