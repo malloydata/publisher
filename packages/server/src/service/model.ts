@@ -205,6 +205,7 @@ import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
 import { extractBinderOf } from "./extracts/extract_binding";
 import { GENERATED_PREFIX } from "./extracts/extract_scan";
 import {
+   queryRefinementRefused,
    refinementRefused,
    rerootViewCall,
 } from "./extracts/extract_reroot_query";
@@ -3591,7 +3592,23 @@ export class Model {
                           ? refinementRefused(rerooted.target, error)
                           : error;
                     })
-               : this.serving.run(audit, request, privileges),
+               : this.serving
+                    .run(audit, request, privileges)
+                    .catch((error: unknown) => {
+                       throw (
+                          (error instanceof MalloyError &&
+                             this.modelDef &&
+                             queryRefinementRefused(
+                                request.query,
+                                this.modelDef.contents,
+                                extractBinderOf(
+                                   this.servedCopyContext?.[1],
+                                )?.queryTargets() ?? [],
+                                error,
+                             )) ||
+                          error
+                       );
+                    }),
       );
    }
 

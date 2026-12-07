@@ -654,6 +654,26 @@ query: a_extract is pg.table('public.t') -> {
       expect(scan.declarations.map((d) => d.exactCompare)).toEqual([["name"]]);
    });
 
+   it('reads a #(column) compare="exact" written before a field statement as every field it names', async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `#(extract) into="credible.a"
+source: a is pg.table('public.t') -> {
+  select: id
+  #(column) compare="exact"
+  select: name, city is lower(street), \`zip code\`
+  where: region = 'x'
+  order_by: region
+}
+`,
+         }),
+      });
+      expect(scan.findings).toEqual([]);
+      expect(scan.declarations.map((d) => d.exactCompare)).toEqual([
+         ["name", "city", "zip code"],
+      ]);
+   });
+
    it("tells an #(extract) payload that does not parse from one that parses but is invalid", async () => {
       const scan = await scanExtracts({
          packagePath: pkg({

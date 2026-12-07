@@ -847,7 +847,7 @@ query: stale_extract is pg.table('main.src_orders') -> { select: id }
 
    it("fails the load for a column that maps to no DuckDB type with no generation bound; with one bound, it keeps serving it, warned", async () => {
       await origin.runSQL(
-         "CREATE OR REPLACE TABLE src_tags AS SELECT 1::BIGINT AS id, ['a', 'b'] AS tags",
+         "CREATE OR REPLACE TABLE src_tags AS SELECT 1::BIGINT AS id, MAP {'a': 'b'} AS tags",
       );
       const dir = writePackage("refused", {
          "r.malloy": `#(extract) into="credible.tagged" freshness.window="1h"
@@ -856,7 +856,7 @@ query: tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
       });
       // A finding of the origin's state, with no generation bound.
       expect(await loadErrorOf(binderFor("refused", dir))).toContain(
-         "r.malloy:2: [extract-type-unmapped] tagged_extract.tags is array on pg; no DuckDB type holds it exactly",
+         "r.malloy:2: [extract-type-unmapped] tagged_extract.tags is sql native on pg; no DuckDB type holds it exactly",
       );
       const t = [
          ...(
@@ -881,7 +881,7 @@ query: tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
             modelPath: "r.malloy",
             subject: "tagged_extract",
             message:
-               "r.malloy:2: [extract-type-unmapped] tagged_extract.tags is array on pg; no DuckDB type holds it exactly: it keeps serving the generation it has, and its next build fails until this is fixed",
+               "r.malloy:2: [extract-type-unmapped] tagged_extract.tags is sql native on pg; no DuckDB type holds it exactly: it keeps serving the generation it has, and its next build fails until this is fixed",
          },
       ]);
    });
@@ -2625,7 +2625,7 @@ describe("the extract outcome rule, standalone and hosted alike", () => {
 
    it("gives one package the same outcome in every row, standalone and hosted", async () => {
       await origin.runSQL(
-         "CREATE OR REPLACE TABLE src_tags AS SELECT 1::BIGINT AS id, ['a', 'b'] AS tags",
+         "CREATE OR REPLACE TABLE src_tags AS SELECT 1::BIGINT AS id, MAP {'a': 'b'} AS tags",
       );
       const packages = {
          author: `#(extract) into="credible.p_author"

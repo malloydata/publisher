@@ -676,7 +676,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          "INSERT INTO public.orders VALUES (9007199254740993, 1, 'Acme', 100.25), (2, 1, 'ACME', 50.10), (3, 2, 'Globex', 10.00)",
       );
       await origin.runSQL(
-         "CREATE TABLE public.tagged (id bigint, tags text[])",
+         "CREATE TABLE public.tagged (id bigint, tags interval)",
       );
       // The mixed file's origin: a live-only row is added after its builds.
       await origin.runSQL(
@@ -1001,9 +1001,9 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
          const tagged = (status.loadErrors ?? []).filter(
             (e) => e.package === "tagged",
          );
-         // `tags` is an array: no exact DuckDB type in this release's map.
+         // `tags` is an interval: no exact DuckDB type in this release's map.
          expect(tagged.map((e) => e.message ?? "").join("\n")).toContain(
-            "tagged.malloy:2: [extract-type-unmapped] tagged_extract.tags is array on pg",
+            "tagged.malloy:2: [extract-type-unmapped] tagged_extract.tags is",
          );
          const other = await run(
             "edges",

@@ -37,6 +37,11 @@ import {
    viewCallHead,
    type NameAt,
 } from "../view_call";
+import { MalloyError, type ModelDef } from "@malloydata/malloy";
+import {
+   markedStagesOf,
+   type ExtractQueryTarget,
+} from "./extract_query_checks";
 import { GENERATED_PREFIX } from "./extract_scan";
 
 export type { NameAt } from "../view_call";
@@ -131,6 +136,49 @@ export function refinementRefused(
       `it does not compile against ${target.sourceName} -> ${target.viewName}'s outputs: ${needs}`,
       target,
    );
+}
+
+/**
+ * A refinement of a named query target (`run: q + { … }`, `q` the re-root
+ * of a target of the package, as its marker says) that does not compile
+ * against its stored copy, as the refusal words it in the target's model
+ * names; undefined when `query` refines no named query target.
+ */
+export function queryRefinementRefused(
+   query: string | undefined,
+   contents: Readonly<Record<string, unknown>>,
+   targets: readonly ExtractQueryTarget[],
+   error: Error,
+): ExtractRefinementRefusedError | undefined {
+   if (query === undefined) return undefined;
+   const stripped = stripMalloyCommentsAndLiterals(query);
+   for (const name of new Set(malloyIdentifiers(query))) {
+      const def = contents[name];
+      if (typeof def !== "object" || def === null) continue;
+      if ((def as { type?: unknown }).type !== "query") continue;
+      if (!new RegExp(`${namePattern(name)}\\s*\\+`).test(stripped)) continue;
+      const [stage] = markedStagesOf(def as Record<string, unknown>, {
+         contents: contents as ModelDef["contents"],
+      });
+      const target =
+         stage?.targets.length === 1
+            ? targets.find(
+                 (t) =>
+                    t.kind === "query" &&
+                    t.declaredBy.target.toLowerCase() === stage.targets[0],
+              )
+            : undefined;
+      if (!target) continue;
+      const needs =
+         error instanceof MalloyError
+            ? error.problems.find((p) => p.severity === "error")?.message
+            : undefined;
+      return new ExtractRefinementRefusedError(
+         `it does not compile against ${name}'s outputs: ${needs ?? error.message.split("\n")[0]}`,
+         target.declaredBy,
+      );
+   }
+   return undefined;
 }
 
 /** A view target as a refusal names it: its target, source, view and file. */

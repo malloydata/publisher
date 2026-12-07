@@ -20,6 +20,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
    InMemoryURLReader,
+   MalloyError,
    Runtime,
    type ModelDef,
 } from "@malloydata/malloy";
@@ -34,6 +35,7 @@ import {
    assertTimezoneReads,
    type ExtractQueryTarget,
 } from "./extract_query_checks";
+import { queryRefinementRefused } from "./extract_reroot_query";
 import { testFileURL } from "../../test_helpers/test_file_url";
 import { extractQueryShape } from "./extract_target_shape";
 
@@ -457,5 +459,59 @@ describe("a timezone: query over a stored truncation", () => {
             unread,
          ),
       ).toBeInstanceOf(ExtractTimezoneRefusedError);
+   });
+});
+
+describe("a refinement of a named query target that its copy cannot compile", () => {
+   /** What `query` fails to compile with, as its refusal, if it refines a target. */
+   async function refusalOfCompile(query: string) {
+      const model = await runtime.loadModel(new URL(SERVED_URL)).getModel();
+      const error = await runtime
+         .loadModel(new URL(SERVED_URL))
+         .loadQuery(query)
+         .getPreparedQuery()
+         .then(
+            () => undefined,
+            (e: unknown) => e as Error,
+         );
+      expect(error).toBeInstanceOf(MalloyError);
+      return queryRefinementRefused(
+         query,
+         model._modelDef.contents,
+         targets,
+         error!,
+      );
+   }
+
+   it("is EXTRACT_REFINEMENT_REFUSED, naming what it needs in the target's names", async () => {
+      const refusal = await refusalOfCompile("run: q + { where: amount > 1 }");
+      expect(refusal).toBeInstanceOf(ExtractRefinementRefusedError);
+      const answer = internalErrorToHttpError(refusal!, { log: false });
+      expect([answer.status, answer.json.reason, answer.json.extract]).toEqual([
+         400,
+         "EXTRACT_REFINEMENT_REFUSED",
+         {
+            target: "credible.qc_q_copy",
+            queryName: "q",
+            modelPath: "m.malloy",
+         },
+      ]);
+      expect(refusal!.message).toContain(
+         "it does not compile against q's outputs:",
+      );
+      expect(refusal!.message).toContain("'amount' is not defined");
+   });
+
+   it("is the compile's own error for a later stage, or a query that refines no target", async () => {
+      expect(
+         await refusalOfCompile(
+            "run: q -> { where: amount > 1; select: name }",
+         ),
+      ).toBeUndefined();
+      expect(
+         await refusalOfCompile(
+            "run: base -> { where: amount > 1; select: id }",
+         ),
+      ).toBeUndefined();
    });
 });
