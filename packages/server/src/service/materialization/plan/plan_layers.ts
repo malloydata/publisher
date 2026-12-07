@@ -67,6 +67,25 @@ function modelTagLayers(
    return [envelope, tag];
 }
 
+/**
+ * The model-file (`##`) freshness layer, from the model's own `##` tag: the
+ * `materialization` envelope first, then the bare form, per key, as
+ * {@link resolveFreshness} reads it.
+ */
+export function modelFreshnessLayer(
+   tag: ReadableTag | undefined,
+): FreshnessLayer {
+   const [envelope, bare] = modelTagLayers(tag).map(tagFreshnessLayer);
+   return {
+      ...(bare.window !== undefined ? { window: bare.window } : {}),
+      ...(envelope.window !== undefined ? { window: envelope.window } : {}),
+      ...(bare.fallback !== undefined ? { fallback: bare.fallback } : {}),
+      ...(envelope.fallback !== undefined
+         ? { fallback: envelope.fallback }
+         : {}),
+   };
+}
+
 /** The package-level `materialization.freshness` as a resolution layer. */
 function packageFreshnessLayer(
    cfg: WirePackageMaterialization | null | undefined,
