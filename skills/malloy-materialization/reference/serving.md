@@ -48,7 +48,7 @@ A query against a package with bound tables is compiled over the **served copy**
 Routing is decided per query, not per source, so one source can serve some queries from its table and others live:
 
 - **The served copy reads the author's own text** over the stored table (its views, joins, measures and filters as written), so nothing is thinned: a source whose re-root does not compile is left as written and answers live, with a `served-copy-not-served` warning, and the model's other stored sources still serve.
-- A **stale** table (past its freshness window) leaves the serving set under `fallback` `live`, so its queries answer live; under `fail` it stays, and a query that reads it is refused with 409 `STALE_TABLE_REFUSED` rather than answered live. A run-time read failure degrades the query to live only under `fallback: live`.
+- A **stale** table (past its freshness window, with `fallback` `live` or `fail`) leaves the serving set, and a run-time read failure under `fallback: live` degrades that query to live.
 
 What the server reports:
 

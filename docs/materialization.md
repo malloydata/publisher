@@ -639,9 +639,9 @@ without `inline=`, a `#(materialize)` table stores the source's own columns only
 that reaches two hops past an inlined join (`c.owners.region`), which keeps the join live in the
 served copy.
 
-A database table in either case whose freshness has no `freshness.window` that bounds it
-(`freshness.fallback="live"` or no fallback, which answer live past the window, or `"fail"`, which
-refuses the query; only `"stale_ok"` reads the stale table) loads with the package warning
+A database table in either case whose freshness has no `freshness.window` that falls back to live
+(`freshness.fallback="live"`, `"fail"`, or no fallback, all of which answer live past the window;
+only `"stale_ok"` reads the stale table) loads with the package warning
 `gate-field-through-join-no-freshness`,
 naming the source and the gate fields. It is a warning only: the package publishes, loads and builds
 as before. Declare the window on its materialization to clear it, so a table past the window is
@@ -1230,7 +1230,7 @@ table of it bound, it is answered as any query is. With none (not built yet, ref
 withdrawn by a failed reload), it answers 409 `INDEX_SOURCE_UNBUILT` with `unbuiltReason`
 `unbuilt` or `refused`, after every surface and gate check has admitted the caller, and the index
 build retries once the table is built. A bound table the served copy declines for that query
-(another time zone, past its freshness window under `fallback="live"`, a column left out) is still answered live, as is a
+(another time zone, past its freshness window, a column left out) is still answered live, as is a
 stored run that fails and falls back. See [the API overview](api-overview.md).
 
 This is a cost guard on the run target's **own** declaration, not a guarantee for every spelling
@@ -1310,14 +1310,10 @@ from its own tag.
   `h`, `d` or `w` (`90s`, `30m`, `24h`, `7d`). A table is aged from the instant its data is as of
   (the start of the run that built it), not from when the build finished. Age equal to the window is
   still fresh.
-- **`freshness.fallback`** is what a query does once the table is past its window: `live` (the
-  default) answers from the warehouse, `stale_ok` keeps reading the table, and `fail` refuses the
-  query. A table under `fail` is still the table a query routes to, so the query goes where it
-  would go were the table fresh; a query whose answer reads it answers 409 `STALE_TABLE_REFUSED`,
-  run neither against the stale table nor live, and the same query succeeds once a build refreshes
-  the table. A query that would not read the table even fresh is answered as before. Under `live`
-  the path report names the table with `STALE` when it did not answer. A table with no window is
-  never stale.
+- **`freshness.fallback`** is what a query does once the table is past its window: `live` answers
+  from the warehouse, `stale_ok` keeps reading the table, and `fail` answers live as `live` does.
+  Either way the path report names the table with `STALE` when it did not answer. A table with no
+  window is never stale.
 - A table whose DuckLake catalog the worker cannot reach (a catalog missing from the worker's
   DuckDB instance) answers live whatever the fallback says, and the path report names it
   `READ_FAILED`. The worker logs it at error level with code `ducklake_catalog_unavailable` and
