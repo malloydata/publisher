@@ -1362,6 +1362,64 @@ source: sales_copy is pg.table('main.src_sales') -> {
       }
    });
 
+   it("reads a truncation made under a timezone: back as live answers it, set on the query, on its head source or on the target's extension", async () => {
+      await origin.runSQL(
+         "CREATE OR REPLACE TABLE src_ts AS SELECT * FROM (VALUES (1::BIGINT, TIMESTAMP '2024-03-01 03:30:00'), (2, TIMESTAMP '2024-03-05 23:30:00')) t(id, ts)",
+      );
+      const text = `source: zoned is pg.table('main.src_ts') extend { timezone: 'America/New_York' }
+
+#(extract) into="credible.by_query_zone"
+source: by_query_zone is pg.table('main.src_ts') -> {
+  timezone: 'America/New_York'
+  group_by: d is ts.day, m is ts.month, h is ts.hour
+}
+
+#(extract) into="credible.by_head_zone"
+source: by_head_zone is zoned -> {
+  group_by: d is ts.day, m is ts.month
+}
+
+#(extract) into="credible.by_extension_zone"
+source: by_extension_zone is pg.table('main.src_ts') -> {
+  group_by: d is ts.day, m is ts.month
+} extend {
+  timezone: 'America/New_York'
+}
+`;
+      const dir = writePackage("zoned_truncations", { "z.malloy": text });
+      const binder = mappingBinderFor("zoned_truncations", dir);
+      const scan = await binder.scan();
+      await binder.adopt(scan);
+      // Each copy, built as its build builds it: its query's SQL, at its origin.
+      for (const p of await binder.planExtracts()) {
+         await origin.runSQL(
+            `CREATE OR REPLACE TABLE ${p.target.split(".")[1]} AS ${p.sql}`,
+         );
+      }
+      const [file] = await binder.rerootedFiles(scan);
+      const rowsOf = async (source: string, query: string) => {
+         const runtime = new Runtime({
+            urlReader: { readURL: async () => source },
+            connections: { lookupConnection: async () => origin },
+         });
+         const result = await runtime
+            .loadModel(pathToFileURL(path.join(dir, "z.malloy")))
+            .loadQuery(query)
+            .run();
+         return result.data.toObject();
+      };
+      for (const query of [
+         "run: by_query_zone -> { select: d, m, h; order_by: d }",
+         "run: by_head_zone -> { select: d, m; order_by: d }",
+         "run: by_extension_zone -> { select: d, m; order_by: d }",
+      ]) {
+         expect([query, await rowsOf(file.source, query)]).toEqual([
+            query,
+            await rowsOf(text, query),
+         ]);
+      }
+   });
+
    it("places a view target's and its source's names as Malloy's IR does, in code points, past an astral character", async () => {
       const text = `/* \u{1F600} */ source: src is pg.table('main.src_orders') extend {
   /* \u{1F600}\u{1F600} */ #(extract) into="credible.astral"
