@@ -259,9 +259,15 @@ function intendedRoute(text: string): Intended | "malformed" | undefined {
       if (word !== undefined && PERSIST_DIRECTIVES.includes(word)) {
          return { spelling: `#@ ${word}`, route: "@" };
       }
-      // `# doc …`, `## materialize name="t"`: a tag named for an owned route.
+      // `# doc …`, `## materialize name="t"`: a line tag named for an owned
+      // route. A block tag (`##| markdown`) is a mistyped block opener the
+      // report lint already names, so it is left to that lint.
       const opening = firstWord(payload);
-      if (opening !== undefined && BARE_ROUTE_WORDS.has(opening)) {
+      if (
+         opening !== undefined &&
+         BARE_ROUTE_WORDS.has(opening) &&
+         !/^##?\|/.test(trimmed)
+      ) {
          return { spelling: `#(${opening})`, route: opening, bare: true };
       }
       // `# (doc) …`: a bracketed route word after a space.
