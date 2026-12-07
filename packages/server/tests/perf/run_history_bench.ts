@@ -5,13 +5,13 @@
  * What one commit costs in reads of a package's run history. A package with
  * RUNS committed runs (each with a manifest of ENTRIES entries) is loaded
  * LOADS times between commits, over COMMITS commits; each load folds the
- * history (storageBindingResolverFor). With the history kept per slot the
+ * history (runStoreBindingResolverFor). With the history kept per slot the
  * store is read once per commit; read per load it is once per load.
  *
  *   bun tests/perf/run_history_bench.ts [runs] [entries] [loads] [commits]
  */
 
-import { storageBindingResolverFor } from "../../src/service/versions/materialization_scope";
+import { runStoreBindingResolverFor } from "../../src/service/versions/materialization_scope";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "../../src/storage/duckdb/DuckDBRepository";
 import { initializeSchema } from "../../src/storage/duckdb/schema";
@@ -56,7 +56,7 @@ db.all = ((sql: string, params?: unknown[]) => {
    return all(sql, params as never);
 }) as typeof db.all;
 
-const resolve = storageBindingResolverFor(repo, "e");
+const resolve = runStoreBindingResolverFor(repo, "e");
 const started = performance.now();
 for (let c = 0; c < commits; c++) {
    await commit(runs + c);
