@@ -459,9 +459,10 @@ export function extractQueryShape(
       }
    });
 
-   const buildZone = queryStageZone({
-      query: { pipeline: query.pipeline, structRef: head ?? query.structRef },
-   });
+   // Its head as compiled: an unread head tells no zone.
+   const buildZone = head
+      ? queryStageZone({ query: { pipeline, structRef: head } })
+      : undefined;
    return {
       whereable,
       zoneDependent,
