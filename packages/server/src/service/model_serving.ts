@@ -448,6 +448,8 @@ export type ViewCall =
         live: Promise<LiveCall | undefined>;
         /** The target's source, by name, whose `#(filter)`s the call takes. */
         source: string;
+        /** The view the caller called, as it named it. */
+        view: string;
      }
    | {
         /**
@@ -1645,6 +1647,10 @@ export class ModelServing {
    ): Promise<ModelQueryResults> {
       const { audit, request, privileges } = ctx;
       const { sourceName, queryName, givens, queryMetadataInput } = request;
+      // A view target's call re-rooted on its copy is recorded and counted
+      // as the caller made it, `source` and `view`, never as the copy.
+      const called =
+         ctx.viewCall && "view" in ctx.viewCall ? ctx.viewCall : undefined;
       const { prepared, governed, ran } = args;
       const { answer, executionTime } = ran;
       const {
@@ -1703,8 +1709,8 @@ export class ModelServing {
       const servedFrom = servedFromOf(answer, readExtracts);
       const metricAttributes = this.queryMetricAttributes({
          environment: queryMetadataInput?.environment,
-         queryName,
-         sourceName,
+         queryName: called?.view ?? queryName,
+         sourceName: called?.source ?? sourceName,
          status: "success",
          connection: queryResults.connectionName,
          servedFrom,
@@ -1734,13 +1740,17 @@ export class ModelServing {
             enforced: decision.enforced,
             apiSources: this.host.sources(),
             modelGivens: this.host.givens(),
-            source: governed.compiledSource ?? sourceName,
+            source: called?.source ?? governed.compiledSource ?? sourceName,
             givens,
             bypassAuthorize: privileges.bypassAuthorize,
             grafts: decision.grafts,
             rowCount: queryResults.totalRows,
             // A named view on a source; a model-level named query has no source.
-            ...(sourceName && queryName ? { view: queryName } : {}),
+            ...(called
+               ? { view: called.view }
+               : sourceName && queryName
+                 ? { view: queryName }
+                 : {}),
          });
       } catch (err) {
          logger.debug("Access summary unavailable", {

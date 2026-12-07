@@ -3603,6 +3603,7 @@ export class Model {
                           // Read while the query runs, not before it.
                           live: this.viewCallLive(request),
                           source: rerooted.target.sourceName,
+                          view: rerooted.target.viewName,
                        },
                     )
                     .then((results) =>

@@ -116,7 +116,20 @@ beforeAll(async () => {
    // The package's binder, as the query route reads it: its targets.
    registerExtractRerooter(connections, {
       rerootedText: async (_modelPath: string, text: string) => text,
-      queryTargets: () => [queryTarget],
+      queryTargets: () => [
+         queryTarget,
+         {
+            declaredBy: {
+               target: "credible.v",
+               sourceName: "s",
+               viewName: "v",
+               modelPath: "m.malloy",
+            },
+            connection: "credible",
+            table: "v",
+            kind: "view",
+         },
+      ],
       viewTargets: () => [viewTarget],
       rerootedModelPaths: () => [],
       isTargetTable: () => false,
@@ -156,6 +169,15 @@ describe("a caller's text for an extract target, beside the governed compile", (
             spied,
          ]).toEqual([query, true, []]);
       }
+   });
+
+   it("records a REST call of a view target under the caller's source and view, not its copy", async () => {
+      const audit = unrecordedAudit();
+      await model.runQuery(audit, { sourceName: "s", queryName: "v" });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(audit.summary?.source).toBe("s");
+      expect(audit.summary?.shape?.source).toBe("s");
+      expect(audit.summary?.shape?.view).toBe("v");
    });
 
    it("is never resolved or fetched by a view call's live drill metadata", async () => {
