@@ -51,7 +51,7 @@ source: az_a is raw -> { where: amount > -1; select: * }`,
 
 /** How each downstream is stored, by prefix. */
 const STORED: Record<string, (name: string) => string> = {
-   pc: (n) => `#@ persist name="${n}"`,
+   pc: (n) => `#(materialize) name="${n}"`,
    mc: (n) => `#(materialize) name="${n}_t"`,
 };
 

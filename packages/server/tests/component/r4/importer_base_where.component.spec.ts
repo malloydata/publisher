@@ -56,7 +56,7 @@ source: open_deals is deals extend { dimension: big is amount > 6 }
       label: "a #@ persist query source",
       stored: `import "deals.malloy"
 
-#@ persist name="open_deals"
+#(materialize) name="open_deals"
 source: open_deals is deals -> { group_by: id, owner, amount }
 `,
    },

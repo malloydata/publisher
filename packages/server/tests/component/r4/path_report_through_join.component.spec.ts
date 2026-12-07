@@ -88,7 +88,7 @@ export { order_facts, c_only }
       const joined = await servedBy(THROUGH_JOIN);
       expect(joined).toEqual({
          kind: "materialized",
-         origin: "persist",
+         origin: "materialize",
          tier: "database",
          tableId: facts!.tableId,
          via: "served_copy",

@@ -177,7 +177,7 @@ function models(w: string, schema: string) {
       persist: `##! experimental { persistence }
 source: base is ${t("big")}
 
-#@ persist name="sp"
+#@ persist
 source: s is base -> { select: * } extend {
   ${own}
 }
@@ -343,10 +343,10 @@ for (const tier of tiers) {
                "m.malloy": `##! experimental { persistence }
 source: base is duckdb.table('big')
 
-#@ persist name="plain"
+#@ persist
 source: plain is base -> { select: * }
 ${`
-#@ persist name="sp"
+#@ persist
 source: s is base -> { select: * } extend {
   measure: id_total is id.sum()
 }
@@ -421,7 +421,7 @@ describe("R4: integers past 2^53 served from a table equal live (v1 database #@ 
    const model = `##! experimental { persistence }
 source: base is duckdb.sql("""${values}""")
 
-#@ persist name="r4_big_v1"
+#@ persist
 source: s is base -> { select: * } extend {
   primary_key: id
   dimension: id_next is id + 1

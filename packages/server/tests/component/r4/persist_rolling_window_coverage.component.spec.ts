@@ -41,7 +41,7 @@ const BUILT_AT = "2025-01-15 00:00:00";
 const LATER = "2025-01-25 00:00:00";
 
 const MODEL = `##! experimental { persistence }
-#@ persist name="read_t"
+#@ persist
 source: read_time is duckdb.table('ev') -> {
   select: id, g, amt, ts
 } extend {

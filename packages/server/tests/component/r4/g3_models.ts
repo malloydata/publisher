@@ -113,7 +113,7 @@ source: mz_gated is orders_raw -> {
 }
 
 #(access_filter) region in $REGIONS
-#@ persist name="g3s_v1"
+#(materialize) name="g3s_v1"
 source: v1_gated is orders_raw -> {
   select: id, customer_id, region, amount
 } extend {
@@ -135,7 +135,7 @@ source: mz_lock is orders_raw -> { select: id, region } extend {
 }
 
 #(authorize) $ROLE = 'admin'
-#@ persist name="g3s_v1_lock"
+#(materialize) name="g3s_v1_lock"
 source: v1_lock is orders_raw -> { select: id, region, status } extend {
   measure: n is count()
 }
@@ -151,7 +151,7 @@ source: mz_lock_rows is orders_raw -> {
 
 #(authorize) $ROLE = 'admin'
 #(access_filter) region in $REGIONS
-#@ persist name="g3s_v1_lr"
+#(materialize) name="g3s_v1_lr"
 source: v1_lock_rows is orders_raw -> { select: id, region, customer_id } extend {
   measure: n is count()
 }
@@ -164,7 +164,7 @@ source: mz_inh_lock is locked_base -> { select: id, region, amount } extend {
   measure: n is count()
 }
 
-#@ persist name="g3s_v1_inh_lock"
+#(materialize) name="g3s_v1_inh_lock"
 source: v1_inh_lock is locked_base -> {
   select: id, region, status, amount
 } extend {
@@ -179,7 +179,7 @@ source: mz_inh_rows is rows_base -> { select: id, region, discount } extend {
   measure: n is count()
 }
 
-#@ persist name="g3s_v1_inh_rows"
+#(materialize) name="g3s_v1_inh_rows"
 source: v1_inh_rows is rows_base -> {
   select: id, region, status, discount
 } extend {
@@ -202,7 +202,7 @@ source: mz_baked is orders_raw -> {
 }
 
 #(access_filter) region in $REGIONS
-#@ persist name="g3s_v1_baked"
+#(materialize) name="g3s_v1_baked"
 source: v1_baked is orders_raw -> {
   where: status = $STATUS
   select: id, region, customer_id, discount
@@ -225,7 +225,7 @@ source: mz_mix is orders_raw -> {
 }
 
 #(access_filter) region in $REGIONS
-#@ persist name="g3s_v1_mix"
+#(materialize) name="g3s_v1_mix"
 source: v1_mix is orders_raw -> {
   select: id, customer_id, region, discount
 } extend {

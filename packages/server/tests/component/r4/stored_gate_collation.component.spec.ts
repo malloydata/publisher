@@ -40,7 +40,7 @@ given: CAT :: string
 given: AT :: timestamp
 
 #(access_filter) region = $REGION
-#@ persist name="ci_p_eq"
+#@ persist
 source: ci_p_eq is ${CI} extend { primary_key: id }
 
 #(access_filter) region = $REGION
@@ -52,7 +52,7 @@ source: ci_m_eq is ${CI} extend { primary_key: id }
 source: ci_m_ne is ${CI} extend { primary_key: id; where: region != $EXCL }
 
 #(access_filter) category = $CAT
-#@ persist name="ci_p_ne"
+#@ persist
 source: ci_p_ne is ${CI} extend { primary_key: id; where: region != $EXCL }
 
 #(materialize) name="ci_open"

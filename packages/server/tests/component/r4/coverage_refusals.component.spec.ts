@@ -169,9 +169,9 @@ describe("names an author put on one table", () => {
    for (const [label, body, names] of [
       [
          "two #@ persist names that differ only in case",
-         `#@ persist name="T_east"
+         `#(materialize) name="T_east"
 source: east is orders_raw -> { where: region = 'east'; select: id, region, amount }
-#@ persist name="t_east"
+#(materialize) name="t_east"
 source: west is orders_raw -> { where: region = 'west'; select: id, region, amount }`,
          ["east", "west"],
       ],
@@ -372,7 +372,7 @@ source: orders is orders_raw extend {
             "m.malloy": `${HEADER}
 import "raw.malloy"
 
-#@ persist name="stored_base"
+#(materialize) name="stored_base"
 source: stored_base is orders_raw -> { select: id, region, status, amount } extend {
   #@ preaggregate grain="region"
   measure: total is amount.sum()
@@ -402,7 +402,7 @@ source: stored_base is orders_raw -> { select: id, region, status, amount } exte
                         `${v.origin}:${v.verdict}${v.reason ? `:${v.reason}` : ""}`,
                   )
                   .sort();
-               expect(verdicts).toEqual(["persist:serves", "rollup:serves"]);
+               expect(verdicts).toEqual(["materialize:serves", "rollup:serves"]);
                expect(l.fixture.built.map((b) => b.tier)).toEqual([
                   "database",
                   "database",
@@ -429,7 +429,7 @@ scenario(
          "m.malloy": `${HEADER}
 import "raw.malloy"
 
-#@ persist name="published"
+#(materialize) name="published"
 source: published is orders_raw -> { select: id, region, amount } extend {
   measure: total is amount.sum()
 }
@@ -437,7 +437,7 @@ source: published is orders_raw -> { select: id, region, amount } extend {
          "hidden.malloy": `${HEADER}
 import "raw.malloy"
 
-#@ persist name="orphan"
+#(materialize) name="orphan"
 source: orphan is orders_raw -> { select: id, region, amount }
 `,
          "index.malloy": `import "m.malloy"
@@ -479,14 +479,14 @@ source: locked is orders_raw extend {
   measure: n is count()
 }
 
-#@ persist name="derived"
+#(materialize) name="derived"
 source: derived is locked extend {} -> {
   select: id, region, status, amount
 } extend {
   measure: total is amount.sum()
 }
 
-#@ persist name="open_t"
+#(materialize) name="open_t"
 source: open_t is orders_raw -> { select: id, region, amount } extend {
   measure: total is amount.sum()
 }
@@ -528,7 +528,7 @@ import "raw.malloy"
 #(secure)
 given: TENANTS :: string[]
 
-#@ persist name="scoped_v1"
+#(materialize) name="scoped_v1"
 source: scoped_v1 is orders_raw -> {
   select: id, region, status, amount
 } extend {

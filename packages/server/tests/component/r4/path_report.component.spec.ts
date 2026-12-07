@@ -31,7 +31,7 @@ describe("the path report over a v1 #@ persist table", () => {
             "m.malloy": `##! experimental.persistence
 source: orders is duckdb.table('orders') extend { primary_key: id }
 
-#@ persist name="daily"
+#@ persist
 source: daily is orders -> {
   group_by: order_date, region
   aggregate: total is amount.sum()

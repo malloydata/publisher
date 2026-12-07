@@ -257,7 +257,7 @@ import "raw.malloy"
 
 given: REGION :: string is 'north'
 
-#@ persist name="customer_dim"
+#(materialize) name="customer_dim"
 source: customer_dim is customers_raw -> {
   select: id, segment, home_region
 } extend {
@@ -269,7 +269,7 @@ source: customer_dim is customers_raw -> {
 import "raw.malloy"
 import "dims.malloy"
 
-#@ persist name="order_facts"
+#(materialize) name="order_facts"
 source: order_facts is orders_raw -> {
   select: id, customer_id, region, amount
 } extend {
@@ -369,7 +369,7 @@ describe("served copy gap closed: a raw SQL source whose where: reads a given, t
 
 given: REGION :: string is 'north'
 
-#@ persist name="raw_scoped"
+#(materialize) name="raw_scoped"
 source: raw_scoped is duckdb.sql("""
   SELECT region, CAST(amount AS DOUBLE) AS amount
   FROM read_csv('data/orders.csv', header=true, all_varchar=true)
