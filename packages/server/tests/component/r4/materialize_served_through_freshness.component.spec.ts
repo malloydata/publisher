@@ -87,6 +87,41 @@ source: ext is daily extend { dimension: z is 1 }
       ).toBe("materialized");
    }, 120_000);
 
+   it("folds its model file's ## freshness layer, as over a #@ persist table", async () => {
+      await freshLoadPool();
+      const loader = await loadFixture({
+         "base.malloy": `#(materialize) name="daily" freshness.fallback="stale_ok"
+source: daily is duckdb.sql("SELECT 1 AS amount, 'A' AS category") -> {
+  group_by: category
+  aggregate: total is amount.sum()
+}
+`,
+         "m.malloy": `## freshness.window="1s"
+import "base.malloy"
+source: ext is daily extend { dimension: z is 1 }
+`,
+      });
+      fixture = await loader.bind();
+      const daily = Object.values(
+         fixture.pkg.getBuildPlan()?.sources ?? {},
+      ).find((s) => s.name === "daily");
+      // Its window from its model file; its fallback its base's own.
+      expect(daily?.freshness).toEqual({ window: "1s", fallback: "stale_ok" });
+   }, 120_000);
+
+   it("fails the load on an invalid ## freshness value in its model file", async () => {
+      await freshLoadPool();
+      await expect(
+         loadFixture({
+            "base.malloy": BASE,
+            "m.malloy": `## freshness.fallback="bogus"
+import "base.malloy"
+source: ext is daily extend { dimension: z is 1 }
+`,
+         }),
+      ).rejects.toThrow(/freshness\.fallback=[\s\S]*materialize-invalid/);
+   }, 120_000);
+
    it("fails the load on an invalid #@ freshness value", async () => {
       await freshLoadPool();
       await expect(

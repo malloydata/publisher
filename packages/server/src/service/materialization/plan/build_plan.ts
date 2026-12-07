@@ -74,7 +74,12 @@ import {
    type PackageAnnotationFinding,
    sigilLineOpens,
 } from "../../annotation_reader";
-import { declares, readNotesIfAny, tableOwnerOf } from "./declaration";
+import {
+   declares,
+   readNotesIfAny,
+   readRouteIfAny,
+   tableOwnerOf,
+} from "./declaration";
 import type { AnnotationFields } from "../domain/types";
 import { ownModelNoteObjects } from "../../annotations";
 import {
@@ -267,9 +272,11 @@ import {
    type TablePlanData,
 } from "../domain/package_plan";
 import {
+   modelFreshnessLayer,
    resolveFreshness,
    resolveQueryMetadata,
    tagFreshnessLayer,
+   type ReadableTag,
 } from "./plan_layers";
 import {
    finalizeOmissions,
@@ -1699,12 +1706,13 @@ function recordServedThroughFreshness(
             name,
             file.modelPath,
          );
-         const own = tagFreshnessLayer(ownAtTag(def.annotations));
-         if (own.window === undefined && own.fallback === undefined) continue;
          parts.servedThroughFreshness[sourceID] = {
             owner,
-            freshness: own,
-            overMaterialize: true,
+            freshness: servedThroughMaterializeFreshness(
+               def.annotations,
+               ownerMaterializeTag(authorDef, owner),
+               file.model,
+            ),
          };
          continue;
       }
@@ -1759,6 +1767,54 @@ function addOwnFreshnessFindings(
    }
 }
 
+/**
+ * The effective freshness, short of the package layer, of a source served
+ * through a `#(materialize)` table, by {@link resolveFreshness}'s layers
+ * with its base's declaration where a `#@` chain would carry it: its `#@`
+ * chain, then the `#(materialize)` declaration of the source it is a chain
+ * over (which no `#@` chain inherits), then its model file's `##` layer.
+ */
+function servedThroughMaterializeFreshness(
+   annotations: unknown,
+   base: ReturnType<typeof readNotesIfAny>,
+   model: MalloyModel,
+): DeclaredFreshness | null {
+   const chain = readRouteIfAny(
+      new Annotations(
+         (annotations ?? {}) as ConstructorParameters<typeof Annotations>[0],
+      ),
+      "@",
+   );
+   const layers = [
+      tagFreshnessLayer(chain as ReadableTag | undefined),
+      tagFreshnessLayer(base as ReadableTag | undefined),
+      modelFreshnessLayer(
+         readNotesIfAny(ownModelNoteObjects(modelDefOf(model)), "") as
+            | ReadableTag
+            | undefined,
+      ),
+   ];
+   const window = layers.map((l) => l.window).find((v) => v !== undefined);
+   const fallback = layers.map((l) => l.fallback).find((v) => v !== undefined);
+   if (window === undefined && fallback === undefined) return null;
+   return {
+      ...(window !== undefined ? { window } : {}),
+      ...(fallback !== undefined ? { fallback } : {}),
+   };
+}
+
+/** The `#(materialize)` tag `owner`'s own notes write, in the compile of `modelDef`. */
+function ownerMaterializeTag(
+   modelDef: unknown,
+   owner: string,
+): ReturnType<typeof readNotesIfAny> {
+   const def = SourceMap.of(modelDef).node(owner)?.def as
+      | { annotations?: unknown }
+      | undefined;
+   const own = ownNotes(def?.annotations);
+   return own.length > 0 ? readNotesIfAny(own, "materialize") : undefined;
+}
+
 /** The `#@` tag a source's own notes write, or undefined when they write none. */
 function ownAtTag(annotations: unknown): ReturnType<typeof readNotesIfAny> {
    const own = ownNotes(annotations);
@@ -1797,15 +1853,9 @@ function foldServedThroughFreshness(
    packageMaterialization: WirePackageMaterialization | null | undefined,
 ): void {
    const byOwner = new Map<string, DeclaredFreshness[]>();
-   for (const { owner, freshness, overMaterialize } of Object.values(
-      served ?? {},
-   )) {
+   for (const { owner, freshness } of Object.values(served ?? {})) {
       if (!wireSources[owner]) continue;
-      // Over a `#(materialize)` table, a key the source leaves unset is the
-      // table's own (its base's), not the package's.
-      const pkg = overMaterialize
-         ? (wireSources[owner].freshness as DeclaredFreshness | null)
-         : packageMaterialization?.freshness;
+      const pkg = packageMaterialization?.freshness;
       const window = freshness?.window ?? pkg?.window ?? undefined;
       const fallback =
          freshness?.fallback ??

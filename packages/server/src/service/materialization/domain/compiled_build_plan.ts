@@ -163,13 +163,10 @@ export interface ServedThroughFreshness {
    /** The sourceID of the `#@ persist` or `#(materialize)` source whose table it reads. */
    owner: string;
    /**
-    * Its own effective freshness, source and model-file layers only. Over a
-    * `#(materialize)` table, its own `#@ freshness` keys only: the rest are
-    * its base's, which the table already holds.
+    * Its own effective freshness, source and model-file layers only (over a
+    * `#(materialize)` table, its base's declaration between the two).
     */
    freshness: DeclaredFreshness | null;
-   /** Set over a `#(materialize)` table: a key it leaves unset is the table's own. */
-   overMaterialize?: true;
 }
 
 /**

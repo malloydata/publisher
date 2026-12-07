@@ -1355,12 +1355,13 @@ a standalone run stamping its own, and the serve path reading what was stamped a
 extension that opts out (`#@ -persist`) is not served through the table and folds nothing.
 
 The same holds for an extension served through a `#(materialize)` table (one that owns no table of
-its own): its own `#@ freshness.window` and `#@ freshness.fallback` fold into the table's by the
-same rule, and an invalid value fails the publish and the load (`persist-invalid`). Its base's
-freshness is on `#(materialize)`, which no `#@` chain inherits, so a key the extension leaves unset
-is the table's own, and an extension that writes no `#@ freshness` folds nothing: over a base
-declaring `stale_ok`, only an extension's own `#@ freshness.fallback="live"` makes the stale table
-answer live.
+its own): its freshness folds into the table's by the same rule, resolved by the same layers, with
+its base's `#(materialize)` declaration standing where a `#@` chain would carry its base's: its own
+(and inherited) `#@ freshness`, then its base's `#(materialize) freshness.*`, then its model file's
+`##` layer, then the package's. An invalid `#@ freshness` value on it fails the publish and the
+load (`persist-invalid`). So over a base declaring `stale_ok`, an extension that writes no
+freshness of its own keeps `stale_ok`, and its own `#@ freshness.fallback="live"` makes the stale
+table answer live.
 
 **A standalone run stamps the declared window.** Each entry of the manifest it commits carries
 `freshnessWindowSeconds`, `freshnessFallback` and `dataAsOf`, the same three fields a control plane
