@@ -917,7 +917,9 @@ describe("the extracts contract", () => {
          expect(text).not.toContain("add_bytewise");
       }
       const d = flat(docs);
-      expect(d).toContain('#(column) compare="exact" select: name');
+      // Written before the field it applies to, never before a statement.
+      expect(d).toContain('#(column) compare="exact" name }');
+      expect(d).not.toContain('#(column) compare="exact" select:');
       expect(d).toContain(
          "| `exact` | the only value read today: case-, accent- and padding-sensitive, in codepoint order |",
       );
