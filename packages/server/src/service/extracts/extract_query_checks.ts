@@ -33,7 +33,6 @@ import {
    ExtractTimezoneRefusedError,
    type ExtractDeclaredBy,
 } from "../../errors";
-import type { LiveCall } from "./extract_result_metadata";
 import { extractTargetTableOf, REROOT_MARKER_PREFIX } from "./extract_scan";
 import {
    fieldOf,
@@ -50,6 +49,26 @@ type Node = Record<string, unknown>;
 
 const isNode = (v: unknown): v is Node =>
    typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * What a client's drill reads of a call's answer as live gives it
+ * (extract_result_metadata.ts): each output's result metadata, by name, the
+ * root's (its filters, whether it is drillable), and the source a drill runs
+ * on.
+ */
+export interface LiveCall {
+   outputs: ReadonlyMap<string, unknown>;
+   root:
+      | {
+           filterList?: unknown[];
+           drillable?: boolean;
+           limit?: unknown;
+           orderBy?: unknown;
+        }
+      | undefined;
+   sourceExplore?: string;
+   sourceArguments?: unknown;
+}
 
 /** An extract's target, as a query's checks read it. */
 export interface ExtractQueryTarget {

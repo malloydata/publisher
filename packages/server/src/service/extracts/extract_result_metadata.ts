@@ -34,34 +34,23 @@ import type {
    PreparedResult,
    Result,
 } from "@malloydata/malloy";
-import { markedTarget, type ExtractQueryTarget } from "./extract_query_checks";
+import {
+   markedTarget,
+   type ExtractQueryTarget,
+   type LiveCall,
+} from "./extract_query_checks";
+
+export type { LiveCall } from "./extract_query_checks";
 
 /** A result struct, as much of Malloy's internal definition as this reads. */
 interface ResultStruct {
    fields?: { name: string; resultMetadata?: unknown }[];
-   resultMetadata?: {
-      filterList?: unknown[];
-      drillable?: boolean;
-      limit?: unknown;
-      orderBy?: unknown;
-   };
+   resultMetadata?: LiveCall["root"];
 }
 
 /** A compiled query's result, as much of Malloy's internal definition as this reads. */
 interface Compiled {
    structs?: ResultStruct[];
-   sourceExplore?: string;
-   sourceArguments?: unknown;
-}
-
-/**
- * What a client's drill reads of a call's answer as live gives it: each
- * output's result metadata, by name, the root's (its filters, whether it is
- * drillable), and the source a drill runs on.
- */
-export interface LiveCall {
-   outputs: ReadonlyMap<string, unknown>;
-   root: ResultStruct["resultMetadata"];
    sourceExplore?: string;
    sourceArguments?: unknown;
 }
