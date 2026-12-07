@@ -138,25 +138,35 @@ export function refinementRefused(
    );
 }
 
+/** A refined call of a named query target in a query's text. */
+export interface RefinedQueryCall {
+   target: ExtractQueryTarget;
+   /** The name the call uses. */
+   name: string;
+   /** The call as written, `q + { … }`, without what follows it. */
+   call: string;
+}
+
 /**
- * A refinement of a named query target (`run: q + { … }`, `q` the re-root
- * of a target of the package, as its marker says) that does not compile
- * against its stored copy, as the refusal words it in the target's model
- * names; undefined when `query` refines no named query target.
+ * The refined call of a named query target `query` makes (`run: q + { … }`,
+ * `q` the re-root of a target of the package, as its marker says);
+ * undefined when it makes none.
  */
-export function queryRefinementRefused(
+export function refinedQueryCall(
    query: string | undefined,
    contents: Readonly<Record<string, unknown>>,
    targets: readonly ExtractQueryTarget[],
-   error: Error,
-): ExtractRefinementRefusedError | undefined {
+): RefinedQueryCall | undefined {
    if (query === undefined) return undefined;
    const stripped = stripMalloyCommentsAndLiterals(query);
    for (const name of new Set(malloyIdentifiers(query))) {
       const def = contents[name];
       if (typeof def !== "object" || def === null) continue;
       if ((def as { type?: unknown }).type !== "query") continue;
-      if (!new RegExp(`${namePattern(name)}\\s*\\+`).test(stripped)) continue;
+      const at = new RegExp(`${namePattern(name)}\\s*\\+\\s*\\{`).exec(
+         stripped,
+      );
+      if (!at) continue;
       const [stage] = markedStagesOf(def as Record<string, unknown>, {
          contents: contents as ModelDef["contents"],
       });
@@ -169,16 +179,35 @@ export function queryRefinementRefused(
               )
             : undefined;
       if (!target) continue;
-      const needs =
-         error instanceof MalloyError
-            ? error.problems.find((p) => p.severity === "error")?.message
-            : undefined;
-      return new ExtractRefinementRefusedError(
-         `it does not compile against ${name}'s outputs: ${needs ?? error.message.split("\n")[0]}`,
-         target.declaredBy,
-      );
+      // To the refinement's closing brace: comments and literals are blanked.
+      let depth = 0;
+      for (let i = at.index + at[0].length - 1; i < stripped.length; i++) {
+         if (stripped[i] === "{") depth++;
+         else if (stripped[i] === "}" && --depth === 0) {
+            return { target, name, call: query.slice(at.index, i + 1) };
+         }
+      }
    }
    return undefined;
+}
+
+/**
+ * `refined`, which does not compile against its target's stored copy, as
+ * the refusal words it in the target's model names: never the re-root or a
+ * physical name.
+ */
+export function queryRefinementRefused(
+   refined: RefinedQueryCall,
+   error: Error,
+): ExtractRefinementRefusedError {
+   const needs =
+      error instanceof MalloyError
+         ? error.problems.find((p) => p.severity === "error")?.message
+         : undefined;
+   return new ExtractRefinementRefusedError(
+      `it does not compile against ${refined.name}'s outputs: ${needs ?? error.message.split("\n")[0]}`,
+      refined.target.declaredBy,
+   );
 }
 
 /** A view target as a refusal names it: its target, source, view and file. */

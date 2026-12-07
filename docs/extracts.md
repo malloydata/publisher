@@ -167,8 +167,14 @@ out inline is a different query, and runs as its source runs.
 The copy is read back with the outputs live gives: in the target's order, each with its timeframe
 (`order_date.month` stays a month) and the notes it carries as written, its source fields' included:
 render tags, `#(doc)`, `#(classification)` and any app's own route. A note that directs a build or a
-gate (`#@`, `#(rollup)`), and `#(column)`, are not carried. Four limits, none of which changes a
-row:
+gate (`#@`, `#(rollup)`), and `#(column)`, are not carried. A call of a view or named query target
+(`run: s -> v`, `run: q`, either refined) also answers with each output's `#(malloy)` metadata as
+live gives it: an aggregate's `calculation` marker and its drill expression (a view's names the
+view: `path = [v]`); a view call's is read by compiling the caller's own call live, never running
+it. When that metadata cannot be read, the answer is marked not drillable, so a client offers no
+rows behind a value rather than rows of another source's fields. A refinement that aggregates the
+copy (`run: q + { aggregate: c is count() }`) is refused, as any refinement that does not compile
+against it. Three limits, none of which changes a row:
 
 - Each note takes a line of its own, and the re-root of a named query or a query-shaped source
   keeps every later line where it is, so when the target's query part has fewer line breaks than its
@@ -176,8 +182,6 @@ row:
   file calls it at the head of a definition (`query: r is s -> v`).
 - A timestamp truncated under a `timezone:` is read without its timeframe: the copy holds it
   truncated in that zone, and reading it back truncates in UTC.
-- An aggregate output is read back as a plain column, so it lacks live's `#(malloy) calculation`
-  marker.
 - A retired `storage=` declaration's copy carries no notes (its `storage-rewritten` warning names
   them).
 

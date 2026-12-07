@@ -2912,6 +2912,15 @@ export class ExtractBinder {
          });
    }
 
+   /**
+    * Each named query target's outputs' result metadata as live gives it,
+    * by output name: read where its re-root is written ({@link copyReroot}).
+    */
+   private readonly liveOutputs = new WeakMap<
+      ExtractDeclaration,
+      ReadonlyMap<string, unknown>
+   >();
+
    /** Each scan's declarations' shapes, by declaration (extract_target_shape.ts). */
    private readonly shapes = new WeakMap<
       ExtractScan,
@@ -3076,6 +3085,9 @@ export class ExtractBinder {
             table: d.target.toLowerCase(),
             kind: d.targetKind,
             ...(shape ? { shape } : {}),
+            ...(this.liveOutputs.has(d)
+               ? { liveOutputs: this.liveOutputs.get(d) }
+               : {}),
          };
       });
    }
@@ -4923,14 +4935,20 @@ export class ExtractBinder {
       } catch {
          return undefined;
       }
+      const live = await this.outputsAsWritten(d, scan);
+      // A call of a named query target answers with each output's result
+      // metadata as live gives it (extract_result_metadata.ts).
+      if (live && d.targetKind === "query") {
+         this.liveOutputs.set(
+            d,
+            new Map([...live].map(([name, o]) => [name, o.resultMetadata])),
+         );
+      }
       // A retired storage= declaration's copy carries no notes, as its
       // warning says (storage_rewrite.ts, `annotationsDropped`).
-      const notes = d.generatedFrom
-         ? undefined
-         : await this.outputNotesAsWritten(d, scan);
       const outputs = compiled.fields.map((f) => ({
          name: f.name,
-         notes: notes?.get(f.name) ?? [],
+         notes: d.generatedFrom ? [] : (live?.get(f.name)?.notes ?? []),
          timeframe: retruncation(f, compiled.queryTimezone),
       }));
       // malloy-text: the declaration's own connection and target, each an identifier (extract-into-invalid)
@@ -4961,17 +4979,20 @@ export class ExtractBinder {
    }
 
    /**
-    * Each output of `d`'s target with the notes it carries as written, run
-    * as written over the file the scan read (its notes kept, never
-    * re-rooted): `run: q`, `run: s -> v`, or `run: s -> { select: * }`,
-    * whose outputs carry `s`'s fields' notes. Only notes a copy's output
-    * may carry ({@link carriedNote}), each without its line break.
+    * Each output of `d`'s target as live gives it, run as written over the
+    * file the scan read (its notes kept, never re-rooted): `run: q`,
+    * `run: s -> v`, or `run: s -> { select: * }`, whose outputs carry `s`'s
+    * fields' notes. Its notes are those a copy's output may carry
+    * ({@link carriedNote}), each without its line break; its result
+    * metadata is Malloy's (its drill expression, whether it is a measure).
     * Undefined when it does not compile here.
     */
-   private async outputNotesAsWritten(
+   private async outputsAsWritten(
       d: ExtractDeclaration,
       scan: ExtractScan,
-   ): Promise<Map<string, string[]> | undefined> {
+   ): Promise<
+      Map<string, { notes: string[]; resultMetadata: unknown }> | undefined
+   > {
       const run =
          d.targetKind === "query"
             ? `run: ${identifier(d.queryName)}`
@@ -5004,15 +5025,20 @@ export class ExtractBinder {
             .loadQuery(run)
             .getPreparedResult();
          const fields = (
-            prepared.resultExplore.structDef as { fields: readonly FieldDef[] }
+            prepared.resultExplore.structDef as {
+               fields: readonly (FieldDef & { resultMetadata?: unknown })[];
+            }
          ).fields;
          return new Map(
             fields.map((f) => [
                f.name,
-               new Annotations(f.annotations)
-                  .texts()
-                  .filter(carriedNote)
-                  .map((t) => t.replace(/\n$/, "")),
+               {
+                  notes: new Annotations(f.annotations)
+                     .texts()
+                     .filter(carriedNote)
+                     .map((t) => t.replace(/\n$/, "")),
+                  resultMetadata: f.resultMetadata,
+               },
             ]),
          );
       } catch {

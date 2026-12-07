@@ -60,10 +60,15 @@ export interface ExtractQueryTarget {
    kind: "query" | "view" | "source";
    /** What its copy holds; undefined when it could not be read. */
    shape?: ExtractQueryShape;
+   /**
+    * A named query target's outputs' result metadata as live gives it, by
+    * output name; undefined when it could not be read.
+    */
+   liveOutputs?: ReadonlyMap<string, unknown>;
 }
 
 /** The target a filter marks as its re-root's projection stage, lower case, when it is that marker. */
-function markedTarget(filter: unknown): string | undefined {
+export function markedTarget(filter: unknown): string | undefined {
    const e = isNode(filter) ? filter.e : undefined;
    if (!isNode(e) || e.node !== "=" || !isNode(e.kids)) return undefined;
    const { left, right } = e.kids as { left?: unknown; right?: unknown };

@@ -21,6 +21,7 @@
  * 6. **report**: the caps, the metrics, the access record and the path report.
  */
 
+import { restoreTargetOutputMetadata } from "./extracts/extract_result_metadata";
 import {
    assertRefinementWhere,
    assertTimezoneReads,
@@ -434,6 +435,12 @@ interface QueryContext {
    readonly privileges: QueryPrivileges;
    readonly startTime: number;
    /**
+    * A call of a view target re-rooted on its copy: the caller's call's
+    * outputs' result metadata as live gives it, by output name
+    * (extract_result_metadata.ts); undefined when it could not be read.
+    */
+   readonly viewCallLive?: ReadonlyMap<string, unknown>;
+   /**
     * How the pinned tables came to be (`Snapshot.mode`), once pinned: on
     * every metric, so a simulated table's answer is never counted as a
     * stored one.
@@ -482,6 +489,7 @@ export class ModelServing {
       audit: QueryAudit,
       request: QueryRequest,
       privileges: QueryPrivileges,
+      viewCallLive?: ReadonlyMap<string, unknown>,
    ): Promise<ModelQueryResults> {
       // A stored table is read only by a leg that reports it in the path
       // report: the served copy, the rollup leg or the view leg. The live
@@ -492,6 +500,7 @@ export class ModelServing {
          request,
          privileges,
          startTime: performance.now(),
+         ...(viewCallLive ? { viewCallLive } : {}),
       };
       this.assertCompiled();
       if (
@@ -1670,6 +1679,13 @@ export class ModelServing {
       // unguarded.
       // A wrap failure is mapped as a run failure is (error metric, status);
       // a cap's 413 keeps its own answer.
+      // A call of an extract's view or named query target answers with its
+      // outputs' result metadata as live gives it.
+      restoreTargetOutputMetadata(
+         queryResults,
+         this.host.extractQueryTargets?.() ?? [],
+         ctx.viewCallLive,
+      );
       let serializedWithinCaps: ReturnType<typeof serializeWithinCaps>;
       try {
          serializedWithinCaps = serializeWithinCaps(queryResults, {

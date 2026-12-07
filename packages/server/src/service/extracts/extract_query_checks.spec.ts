@@ -18,9 +18,9 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
+   API,
    FixedConnectionMap,
    InMemoryURLReader,
-   MalloyError,
    Runtime,
    type ModelDef,
 } from "@malloydata/malloy";
@@ -35,7 +35,11 @@ import {
    assertTimezoneReads,
    type ExtractQueryTarget,
 } from "./extract_query_checks";
-import { queryRefinementRefused } from "./extract_reroot_query";
+import {
+   queryRefinementRefused,
+   refinedQueryCall,
+} from "./extract_reroot_query";
+import { restoreTargetOutputMetadata } from "./extract_result_metadata";
 import { testFileURL } from "../../test_helpers/test_file_url";
 import { extractQueryShape } from "./extract_target_shape";
 
@@ -64,7 +68,7 @@ const SERVED_URL = testFileURL("pkg", "m.malloy");
 const SERVED = `source: base is credible.table('qc_base_copy')
 query: q is credible.table('qc_q_copy') -> { select: name, account_id, dbl, renamed, dt_month, total, n, r; where: 'publisher-extract-reroot credible.qc_q_copy' = 'publisher-extract-reroot credible.qc_q_copy' }
 query: z is credible.table('qc_z_copy') -> { select: id, name, ts, d_month, c; where: 'publisher-extract-reroot credible.qc_z_copy' = 'publisher-extract-reroot credible.qc_z_copy' }
-query: __publisher_x_by_name is credible.table('qc_v_copy') -> { select: *; where: 'publisher-extract-reroot credible.qc_v_copy' = 'publisher-extract-reroot credible.qc_v_copy' }
+query: __publisher_x_by_name is credible.table('qc_v_copy') -> { select: name, d, total; where: 'publisher-extract-reroot credible.qc_v_copy' = 'publisher-extract-reroot credible.qc_v_copy' }
 source: reader is z extend {
   dimension: m2 is d_month
 }
@@ -463,28 +467,28 @@ describe("a timezone: query over a stored truncation", () => {
 });
 
 describe("a refinement of a named query target that its copy cannot compile", () => {
-   /** What `query` fails to compile with, as its refusal, if it refines a target. */
-   async function refusalOfCompile(query: string) {
+   /** The refusal of `query`'s refined call, compiled on its own over the served model. */
+   async function refusalOfCall(query: string) {
       const model = await runtime.loadModel(new URL(SERVED_URL)).getModel();
+      const refined = refinedQueryCall(
+         query,
+         model._modelDef.contents,
+         targets,
+      );
+      if (!refined) return undefined;
       const error = await runtime
          .loadModel(new URL(SERVED_URL))
-         .loadQuery(query)
+         .loadQuery(`run: ${refined.call}`)
          .getPreparedQuery()
          .then(
             () => undefined,
             (e: unknown) => e as Error,
          );
-      expect(error).toBeInstanceOf(MalloyError);
-      return queryRefinementRefused(
-         query,
-         model._modelDef.contents,
-         targets,
-         error!,
-      );
+      return error && queryRefinementRefused(refined, error);
    }
 
    it("is EXTRACT_REFINEMENT_REFUSED, naming what it needs in the target's names", async () => {
-      const refusal = await refusalOfCompile("run: q + { where: amount > 1 }");
+      const refusal = await refusalOfCall("run: q + { where: amount > 1 }");
       expect(refusal).toBeInstanceOf(ExtractRefinementRefusedError);
       const answer = internalErrorToHttpError(refusal!, { log: false });
       expect([answer.status, answer.json.reason, answer.json.extract]).toEqual([
@@ -502,16 +506,125 @@ describe("a refinement of a named query target that its copy cannot compile", ()
       expect(refusal!.message).toContain("'amount' is not defined");
    });
 
-   it("is the compile's own error for a later stage, or a query that refines no target", async () => {
+   it("refuses a refinement that aggregates the copy, which live would aggregate over the source's rows", async () => {
       expect(
-         await refusalOfCompile(
+         await refusalOfCall("run: q + { aggregate: c is count() }"),
+      ).toBeInstanceOf(ExtractRefinementRefusedError);
+   });
+
+   it("reads the call alone, so a later stage's own error is not the call's", async () => {
+      const model = await runtime.loadModel(new URL(SERVED_URL)).getModel();
+      const contents = model._modelDef.contents;
+      expect(
+         refinedQueryCall(
+            "run: q + { limit: 1 } -> { select: no_such }",
+            contents,
+            targets,
+         )?.call,
+      ).toBe("q + { limit: 1 }");
+      expect(
+         await refusalOfCall("run: q + { limit: 1 } -> { select: no_such }"),
+      ).toBeUndefined();
+      expect(
+         refinedQueryCall(
             "run: q -> { where: amount > 1; select: name }",
+            contents,
+            targets,
          ),
       ).toBeUndefined();
       expect(
-         await refusalOfCompile(
-            "run: base -> { where: amount > 1; select: id }",
-         ),
+         refinedQueryCall("run: base + { limit: 1 }", contents, targets),
       ).toBeUndefined();
+   });
+});
+
+describe("a call of a view or named query target, answered from its copy", () => {
+   /** Each output's annotations, and the result's, as a client receives them, but each compile's reference_id. */
+   async function wrapped(
+      text: string | URL,
+      query: string,
+      among?: readonly ExtractQueryTarget[],
+      viewCall?: ReadonlyMap<string, unknown>,
+   ) {
+      const result = await runtime.loadModel(text).loadQuery(query).run();
+      if (among) restoreTargetOutputMetadata(result, among, viewCall);
+      const stable = API.util.wrapResult(result);
+      return {
+         fields: (
+            stable.schema.fields as { annotations?: { value: string }[] }[]
+         ).map((f) =>
+            (f.annotations ?? []).map((a) =>
+               // Unique to each compile.
+               a.value.replace(/reference_id = "[^"]*" /, ""),
+            ),
+         ),
+         annotations: (stable.annotations ?? []).map((a) => a.value),
+      };
+   }
+
+   /** `query`'s outputs' result metadata over the original model, by name. */
+   async function liveOutputsOf(query: string) {
+      const prepared = await runtime
+         .loadModel(ORIGINAL)
+         .loadQuery(query)
+         .getPreparedResult();
+      return new Map(
+         (
+            prepared.resultExplore.structDef as {
+               fields: { name: string; resultMetadata?: unknown }[];
+            }
+         ).fields.map((f) => [f.name, f.resultMetadata]),
+      );
+   }
+
+   it("answers with each output's drill and measure metadata as live gives it, never the re-root's marker", async () => {
+      const read = [
+         { ...targets[0], liveOutputs: await liveOutputsOf("run: q") },
+         targets[2],
+      ];
+      for (const [live, served] of [
+         ["run: q", "run: q"],
+         ["run: q + { limit: 1 }", "run: q + { limit: 1 }"],
+         ["run: s -> by_name", "run: __publisher_x_by_name"],
+         [
+            "run: s -> by_name + { where: name = 'a' }",
+            "run: __publisher_x_by_name + { where: name = 'a' }",
+         ],
+      ]) {
+         // A view call's own live metadata, as the query route compiles it.
+         const copy = await wrapped(
+            new URL(SERVED_URL),
+            served,
+            read,
+            live.includes("by_name") ? await liveOutputsOf(live) : undefined,
+         );
+         expect([live, copy.fields]).toEqual([
+            live,
+            (await wrapped(ORIGINAL, live)).fields,
+         ]);
+         expect(copy.annotations.join("\n")).not.toContain(
+            "publisher-extract-reroot",
+         );
+      }
+      // The calculation marker on the aggregate, the view's path on its
+      // drill expression.
+      const view = await wrapped(
+         new URL(SERVED_URL),
+         "run: __publisher_x_by_name",
+         read,
+         await liveOutputsOf("run: s -> by_name"),
+      );
+      expect(view.fields[2].join()).toContain("calculation");
+      expect(view.fields[0].join()).toContain("path = [by_name]");
+   });
+
+   it("is not drillable when live's metadata was not read", async () => {
+      const copy = await wrapped(new URL(SERVED_URL), "run: q", targets);
+      expect(copy.annotations.join("\n")).not.toContain("drillable");
+      expect(copy.annotations.join("\n")).not.toContain(
+         "publisher-extract-reroot",
+      );
+      const marked = await wrapped(new URL(SERVED_URL), "run: q");
+      expect(marked.annotations.join("\n")).toContain("drillable");
    });
 });

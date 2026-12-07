@@ -206,6 +206,7 @@ import { extractBinderOf } from "./extracts/extract_binding";
 import { GENERATED_PREFIX } from "./extracts/extract_scan";
 import {
    queryRefinementRefused,
+   refinedQueryCall,
    refinementRefused,
    rerootViewCall,
 } from "./extracts/extract_reroot_query";
@@ -3578,8 +3579,15 @@ export class Model {
          // the query metrics' names (model_serving.ts querySpanAttributes).
          () =>
             rerooted
-               ? this.serving
-                    .run(audit, { ...request, ...rerooted.request }, privileges)
+               ? this.viewCallLive(request)
+                    .then((live) =>
+                       this.serving.run(
+                          audit,
+                          { ...request, ...rerooted.request },
+                          privileges,
+                          live,
+                       ),
+                    )
                     .then((results) =>
                        withViewNamed(
                           results,
@@ -3594,22 +3602,76 @@ export class Model {
                     })
                : this.serving
                     .run(audit, request, privileges)
-                    .catch((error: unknown) => {
-                       throw (
-                          (error instanceof MalloyError &&
-                             this.modelDef &&
-                             queryRefinementRefused(
-                                request.query,
-                                this.modelDef.contents,
-                                extractBinderOf(
-                                   this.servedCopyContext?.[1],
-                                )?.queryTargets() ?? [],
-                                error,
-                             )) ||
-                          error
-                       );
+                    .catch(async (error: unknown) => {
+                       throw error instanceof MalloyError
+                          ? await this.refinedQueryRefusal(request, error)
+                          : error;
                     }),
       );
+   }
+
+   /**
+    * The outputs' result metadata of `request`, a call of a view target, as
+    * live gives it, by output name: the call compiled, never run, over this
+    * model, where the view's source and the view are live. Undefined when it
+    * does not compile live (a refinement only the copy can take).
+    */
+   private async viewCallLive(
+      request: QueryRequest,
+   ): Promise<ReadonlyMap<string, unknown> | undefined> {
+      const text =
+         request.query ??
+         (request.sourceName && request.queryName
+            ? `run: ${quotedIdentifier(request.sourceName)} -> ${quotedIdentifier(request.queryName)}`
+            : undefined);
+      if (text === undefined || !this.modelMaterializer) return undefined;
+      try {
+         const prepared = await this.modelMaterializer
+            .loadQuery(text)
+            .getPreparedResult();
+         return new Map(
+            (
+               prepared.resultExplore.structDef as {
+                  fields: { name: string; resultMetadata?: unknown }[];
+               }
+            ).fields.map((f) => [f.name, f.resultMetadata]),
+         );
+      } catch {
+         return undefined;
+      }
+   }
+
+   /**
+    * `error`, a compile failure of `request`, as the refusal of its refined
+    * call of a named query target when that call itself does not compile
+    * against the target's copy; else `error`, whose cause is elsewhere (a
+    * later stage, another statement).
+    */
+   private async refinedQueryRefusal(
+      request: QueryRequest,
+      error: MalloyError,
+   ): Promise<Error> {
+      const refined = this.modelDef
+         ? refinedQueryCall(
+              request.query,
+              this.modelDef.contents,
+              extractBinderOf(this.servedCopyContext?.[1])?.queryTargets() ??
+                 [],
+           )
+         : undefined;
+      const query = refined
+         ? // malloy-text: the caller's own refined call, as written
+           this.modelMaterializer?.loadQuery(`run: ${refined.call}`)
+         : undefined;
+      if (!refined || !query) return error;
+      try {
+         await query.getPreparedQuery();
+         return error;
+      } catch (own) {
+         return own instanceof MalloyError
+            ? queryRefinementRefused(refined, own)
+            : error;
+      }
    }
 
    /**
