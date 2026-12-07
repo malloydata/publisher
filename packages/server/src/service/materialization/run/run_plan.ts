@@ -29,12 +29,9 @@ import {
    collectPlanDiagnostics,
    derivePackagePlan,
    observeUnscopedPlanDiagnostics,
-   projectToStoredColumns as projectToStoredColumnsOf,
 } from "../plan/build_plan";
-import { MaterializationEligibilityError } from "../../../errors";
 import {
    recordEligibilityRefusals,
-   recordEligibilityRefused,
    recordOmissions,
    reportPlanDiagnostics,
 } from "./run_telemetry";
@@ -145,24 +142,6 @@ export function runPlanGateText(
    return runLoadGateText(packagePlan, judgement);
 }
 
-/**
- * A source's build SQL projected to the columns its stored table holds
- * (plan's `projectToStoredColumns`), its `public_surface_unknown` refusal
- * counted here, where a run builds, and never by a simulated build.
- */
-export function projectToStoredColumns(
-   ...args: Parameters<typeof projectToStoredColumnsOf>
-): string {
-   try {
-      return projectToStoredColumnsOf(...args);
-   } catch (err) {
-      if (err instanceof MaterializationEligibilityError) {
-         recordEligibilityRefused("public_surface_unknown");
-      }
-      throw err;
-   }
-}
-
 // The plan's per-source derivations the run reads: addresses, build SQL,
 // annotation fields, stored columns, and the gates a source is held to.
 export {
@@ -183,11 +162,8 @@ export {
    deriveColumns,
    foldDistinctTableNames,
    planAddresses,
-   plannedSources,
    resolveQueryMetadata,
    sharedTables,
-   storedColumnNames,
-   storedColumnOf,
    tierGateInputs,
 } from "../plan/build_plan";
 export { generatedNameOwner } from "../plan/build_file_generator";
@@ -198,5 +174,3 @@ export {
    assertTierEligible,
    unkeyableRefusal,
 } from "../plan/materialization_eligibility";
-export { extensionOverStoredModel } from "../plan/materialize_stored_chain";
-export { declaredStorage } from "../plan/persist_source_fields";

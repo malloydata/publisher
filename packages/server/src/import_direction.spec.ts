@@ -10,7 +10,7 @@ import * as path from "path";
  * defined in eslint.config.mjs) two ways:
  *
  *  1. Fixtures: deliberately violating (and deliberately allowed) imports,
- *     linted as if they lived at a path under src/, prove each of R1-R11
+ *     linted as if they lived at a path under src/, prove each of R1-R12
  *     and H5 fires, and that type-only, non-relative and look-alike imports
  *     do not where the rule allows them.
  *  2. The allowlist is exact: linting the real tree with an EMPTY allowlist
@@ -425,6 +425,79 @@ describe("import-direction rule: fixtures", () => {
          lint(
             "service/x.ts",
             `import { P } from "./materialization";\nimport { Q } from "./materialization/index";\nimport type { T } from "./materialization/domain/types";`,
+         ),
+      ).toEqual([]);
+   });
+
+   it("R10: service/extracts reads the annotation reader, and nothing else of plan/", () => {
+      expect(
+         lint(
+            "service/extracts/x.ts",
+            `import { readRoute, declares, storageOf, placedNameOf } from "../materialization/plan/declaration";`,
+         ),
+      ).toEqual([]);
+      // Only those four names: any other, or a namespace or default import,
+      // or a re-export, is refused.
+      for (const code of [
+         `import { readRoute, tableOwnerOf } from "../materialization/plan/declaration";`,
+         `import * as d from "../materialization/plan/declaration";`,
+         `import d from "../materialization/plan/declaration";`,
+         `export { readRoute } from "../materialization/plan/declaration";`,
+      ]) {
+         expect({
+            code,
+            ids: ruleIds(lint("service/extracts/x.ts", code)),
+         }).toEqual({
+            code,
+            ids: ["R10"],
+         });
+      }
+      expect(
+         ruleIds(
+            lint(
+               "service/extracts/x.ts",
+               `import { p } from "../materialization/plan/build_plan";`,
+            ),
+         ),
+      ).toEqual(["R10"]);
+      expect(
+         ruleIds(
+            lint(
+               "service/x.ts",
+               `import { readRoute } from "./materialization/plan/declaration";`,
+            ),
+         ),
+      ).toEqual(["R10"]);
+   });
+
+   it("R10's one exception is written down with its reason", () => {
+      const readme = fs
+         .readFileSync(
+            path.join(__dirname, "service/materialization/README.md"),
+            "utf8",
+         )
+         .replace(/\s+/g, " ");
+      expect(readme).toContain(
+         "with one exception R10 names: `service/extracts` also imports the declaration reader, `plan/declaration.ts`",
+      );
+      expect(readme).toContain(
+         "Through `index.ts` it would be an import cycle",
+      );
+   });
+
+   it("R12: materialization imports only the listed extract modules", () => {
+      expect(
+         ruleIds(
+            lint(
+               "service/materialization/run/x.ts",
+               `import { b } from "../../extracts/extract_binding";`,
+            ),
+         ),
+      ).toEqual(["R12"]);
+      expect(
+         lint(
+            "service/materialization/run/x.ts",
+            `import { renameIdentifiers } from "../../extracts/extract_rename";\nimport type { T } from "../../extracts/extract_types";`,
          ),
       ).toEqual([]);
    });

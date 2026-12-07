@@ -15,7 +15,18 @@
       "inherits_zone:serves",
       "sets_zone:serves"
     ],
-    "warnings": []
+    "warnings": [
+      {
+        "code": "deprecated-persist-keys",
+        "message": "#@ persist source \"inherits_zone\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load; write `#(materialize) name=\"inherits_zone\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "subject": "inherits_zone"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "message": "#@ persist source \"sets_zone\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load; write `#(materialize) name=\"sets_zone\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "subject": "sets_zone"
+      }
+    ]
   },
   "queries": [
     {
@@ -88,6 +99,7 @@
           "sourceName": "inherits_zone"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
@@ -174,6 +186,7 @@
           "sourceName": "inherits_zone"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
@@ -254,6 +267,7 @@
           "sourceName": "sets_zone"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
@@ -415,6 +429,7 @@
           "sourceName": "reader"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",

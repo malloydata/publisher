@@ -16,7 +16,6 @@ import {
    type Result,
 } from "@malloydata/malloy";
 import type { GovernedRunnable } from "./governance/governed_runnable";
-import { servedCopyMeteredSource } from "./served_copy_metering";
 import * as Malloy from "@malloydata/malloy-interfaces";
 import { getDefaultQueryRowLimit } from "../config";
 import {
@@ -50,6 +49,12 @@ import {
    type MeteredSource,
    type PendingStatementUsage,
 } from "./statement_usage";
+import { type StatementTiming } from "./statement_timing";
+import {
+   beginStorageRead,
+   storageReadStatsEnabled,
+   type StorageReadOutcome,
+} from "./storage_read";
 
 /**
  * How a run meters its statement: where a statement on a connection name is
@@ -81,6 +86,15 @@ export interface PreparedRun {
     * result, and on every path that does not get there.
     */
    usage?: PendingStatementUsage;
+   /**
+    * What the statement read from storage on the logged instances it ran on
+    * (storage_read.ts), when it was metered and `duckdb.storageReadStats` is
+    * on: the block, or why there is none. The caller records it only for a
+    * run that read an extract. It settles after the run
+    * resolves, since the log is read once the result is handed back, while
+    * the run still holds its session; never rejects.
+    */
+   storageRead?: Promise<StorageReadOutcome>;
 }
 
 /**
@@ -154,44 +168,70 @@ async function prepareAndRunUntraced(
       maxRows: run.maxRows,
    });
    const queryMetadata = await run.queryMetadata(prepared.connectionName);
-   // Where the statement is metered, captured now, from the connections it
-   // is prepared over: a read served from storage runs on the destination
-   // generation its served copy was compiled against, which a cutover or a
-   // removal after this point does not change, so neither may its record.
+   // Where the statement is metered, captured now.
    const usage = run.usage;
    const source = usage
-      ? (boundSource(runnable, prepared.connectionName) ??
-        safeSource(usage.source, prepared.connectionName))
+      ? safeSource(usage.source, prepared.connectionName)
       : undefined;
-   const execute = () =>
-      runnable.run({
+   // A metered run may read an extract, whose statements run on sessions of
+   // its storage destination (ExtractBoundConnection): measure what those
+   // sessions read. Only a hold on an instance whose read log is on is read;
+   // whether the run read an extract is known only after it, and decides
+   // whether the access record carries the result (model_serving.ts).
+   const ticket =
+      source && storageReadStatsEnabled() ? beginStorageRead() : undefined;
+   const execute = () => {
+      // Inside the run's timing, so each hold it takes is measured as it ends.
+      ticket?.watch();
+      return runnable.run({
          rowLimit,
          ...options,
          abortSignal: run.abortSignal,
          queryMetadata,
       });
-   if (usage && source) {
-      const metered = await meterStatement(
-         {
-            environment: usage.environment,
-            connection: source.connection,
-            surface: "serve",
-            package: usage.package,
-            catalog: source.catalog,
-         },
-         execute,
-         (r) => r.data.rowCount,
-      );
+   };
+   try {
+      let result: Result;
+      let pending: PendingStatementUsage | undefined;
+      let timing: StatementTiming | undefined;
+      if (usage && source) {
+         const metered = await meterStatement(
+            {
+               environment: usage.environment,
+               connection: source.connection,
+               surface: "serve",
+               package: usage.package,
+               catalog: source.catalog,
+            },
+            execute,
+            (r) => r.data.rowCount,
+         );
+         result = metered.result;
+         pending = metered.usage;
+         timing = metered.timing;
+      } else {
+         result = await execute();
+      }
+      const measured = timing;
       return {
-         result: metered.result,
+         result,
          rowLimit,
          rowLimitSource,
          queryMetadata,
-         usage: metered.usage,
+         ...(pending ? { usage: pending } : {}),
+         ...(ticket && measured
+            ? {
+                 storageRead: ticket
+                    .settled()
+                    .then(() => ticket.outcome(measured)),
+              }
+            : {}),
       };
+   } finally {
+      // In flight until the run's log reads are done, which may be after the
+      // run resolved: a truncation must not start while one is still to run.
+      void ticket?.settled().then(() => ticket.end());
    }
-   const result = await execute();
-   return { result, rowLimit, rowLimitSource, queryMetadata };
 }
 
 /**
@@ -390,33 +430,6 @@ export function isGivenBindingFailure(err: unknown): boolean {
       Array.isArray(problems) &&
       problems.some((p) => isGivenCode((p as { code?: unknown })?.code))
    );
-}
-
-/**
- * Where a statement on `connectionName` is metered, as the connections
- * `runnable` runs with bind it: for a served copy's alias, the destination and
- * catalog of the generation it was compiled over (`servedCopyMeteredSource`).
- * Undefined for any other statement, which the environment's reader decides.
- *
- * Malloy exposes a runnable's Runtime to subclasses only, so this reads it by
- * name; were it renamed, this finds nothing and metering falls back to the
- * environment's current list (statement_usage.spec.ts pins it on a real
- * runnable).
- */
-function boundSource(
-   runnable: QueryMaterializer,
-   connectionName: string,
-): MeteredSource | undefined {
-   try {
-      const connections = (
-         runnable as unknown as { runtime?: { connections?: unknown } }
-      ).runtime?.connections;
-      return connections && typeof connections === "object"
-         ? servedCopyMeteredSource(connections, connectionName)
-         : undefined;
-   } catch {
-      return undefined;
-   }
 }
 
 /** A metering lookup must never fail a query: one that throws meters nothing. */

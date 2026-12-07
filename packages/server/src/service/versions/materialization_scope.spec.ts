@@ -7,7 +7,7 @@ import {
    newestIncrementalEntries,
    newestServingEntries,
    ownedVersionOf,
-   storageBindingResolverFor,
+   runStoreBindingResolverFor,
    SUPERSEDED_TABLES_KEY,
    versionedTableName,
    versionTableSuffix,
@@ -237,7 +237,7 @@ describe("newestServingEntries", () => {
    });
 });
 
-describe("storageBindingResolverFor", () => {
+describe("runStoreBindingResolverFor", () => {
    const keyed = {
       v: 1,
       dialect: "duckdb",
@@ -253,7 +253,7 @@ describe("storageBindingResolverFor", () => {
       return r;
    };
    const resolve = (runs: Materialization[]) =>
-      storageBindingResolverFor(
+      runStoreBindingResolverFor(
          { listMaterializations: async () => runs },
          "env",
       )("pkg", {});

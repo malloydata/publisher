@@ -39,13 +39,6 @@
  * computed dimension such as `coalesce(kind, 'p')`), whose own key is then
  * not NULL. The branch declines both (`COUNT_SEMANTICS`).
  *
- * A rollup in a `storage=` destination is joined there, so only for a query
- * source the served copy reads from the same destination: the variant is
- * then compiled over the served copy's files
- * (`RollupVariantServe.answerJoinInDestination`); any other query source
- * reads its own connection, and Malloy joins only within one
- * (`CROSS_CONNECTION`).
- *
  * Fan-out grains and join-level measures: a rollup row is
  * one group of the joined rows, so a partial re-summed across groups that
  * share a joined row counts it twice. {@link checkJoinCoverage} holds each
@@ -60,18 +53,18 @@
  * (`ROW_LEVEL_GATE`), since the rollup carries none. A gated query source is
  * answered from a rollup of an ungated joined source when its gate reads
  * only its own plain columns: the variant redeclares it in its own
- * declaring file with its gates (in a storage destination, the served
- * copy's copy of that file), where `govern()` grafts and proves them
- * (`joinGateDecline`, `compileJoinGated`, `compileJoinInDestinationGated`
- * in rollup_variants.ts; the ungated-rows rule for rollups). In a storage
- * destination the answer keeps the gate only when every table it reads is a
- * gate-keeping table. Any other gate declines (`ROW_LEVEL_GATE`).
+ * declaring file with its gates, where `govern()` grafts and proves them
+ * (`joinGateDecline`, `compileJoinGated` in rollup_variants.ts; the
+ * ungated-rows rule for rollups). Any other gate declines
+ * (`ROW_LEVEL_GATE`).
  */
 
 import { requireUnique, type KeyVerdict } from "../domain/key_check";
 import type { SourceJoin } from "../text/source_map";
 import { argumentsOtherThanDefaults } from "../../governance/ir/source_graph";
 import { describeKeyType, keyTypeProblem } from "../../governance/ir/key_type";
+import { capabilitiesOf } from "../domain/dialect";
+import { bigintKeySides, isWideInteger } from "../domain/key_type_probe";
 import { splitSourceID, type RollupVariantPlan } from "../domain/table_plans";
 import type { MeasureExpr } from "../domain/rollup_measures";
 import type {
@@ -341,6 +334,52 @@ function keyTypeDetail(join: SourceJoin): string | undefined {
       "a dimension that casts one side to the other's type, to read the " +
       "join from its rollup"
    );
+}
+
+/**
+ * Why a join keyed `bigint` to `bigint` on a dialect with `mixedBigintKeys`
+ * (DuckDB) cannot read the joined source's rollup, or undefined. Malloy
+ * records `HUGEINT` and `UHUGEINT` alike, and DuckDB compares the two as
+ * DOUBLE, so the rollup's one row per key value can meet source rows the
+ * join does not. Every other pair of integer types compares exactly, so the
+ * rollup is read when its key column's captured native type
+ * (`nativeTypeOf`) is known and not a 128-bit integer; the query source's
+ * side is not stored anywhere to read. A joined source whose dialect is not
+ * recorded declines too.
+ */
+export function wideIntegerKeyDetail(
+   join: SourceJoin,
+   dialect: unknown,
+   nativeTypeOf: (column: string) => string | undefined,
+): string | undefined {
+   const { keyColumn, keySides: sides } = join;
+   if (
+      keyColumn === undefined ||
+      sides === undefined ||
+      !bigintKeySides(sides.joined, sides.joining.type)
+   ) {
+      return undefined;
+   }
+   const key = `\`${join.name}.${keyColumn}\``;
+   if (typeof dialect !== "string") {
+      return (
+         `${key} is a bigint on a joined source whose dialect is not ` +
+         "recorded, so whether its rollup's key compares exactly with the " +
+         "query's key cannot be checked; the join answers live"
+      );
+   }
+   if (!capabilitiesOf(dialect).mixedBigintKeys) return undefined;
+   const stored = nativeTypeOf(keyColumn);
+   if (stored !== undefined && !isWideInteger(stored)) return undefined;
+   return stored === undefined
+      ? `${key} is a bigint whose native type its rollup did not record, ` +
+           "so whether it compares exactly with the query's key (DuckDB " +
+           "compares a HUGEINT with a UHUGEINT as DOUBLE) cannot be checked; " +
+           "the join answers live"
+      : `the rollup's key ${key} is a 128-bit integer ` +
+           `(${stored.trim().toUpperCase()}), whose comparison with the ` +
+           "query's key can't be checked (DuckDB compares a HUGEINT with a " +
+           "UHUGEINT as DOUBLE); the join answers live";
 }
 
 /**

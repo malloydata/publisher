@@ -27,7 +27,7 @@ import type { Binding } from "../domain/binding";
 import type { ServedCopyDeclineCode } from "../domain/leg_decline";
 import { lexAll } from "../../malloy_lexer_core";
 import { SourceMap } from "../text/source_map";
-import { boundTablePath, sqlReadsTable } from "./bindings";
+import { sqlReadsTable } from "./bindings";
 import { entryPointGateExprs, gateReadNames } from "../reads/gate_reads";
 import type {
    AnswerAttempt,
@@ -67,7 +67,7 @@ export async function readsRerootedTables(
       runnable.getSQL({ virtualMap, givens: givens as never }),
    );
    const tablesRead = compiled.rerooted.filter((b) =>
-      sqlReadsTable(sql, boundTablePath(b)),
+      sqlReadsTable(sql, b.tablePath),
    );
    if (tablesRead.length === 0) {
       const asWritten = leftAsWritten(compiled);
@@ -97,7 +97,7 @@ export function leftAsWritten(
    const tableIds: string[] = [];
    const reasons = new Set<string>();
    for (const b of compiled.over) {
-      if (b.tier !== "database" || rerooted.has(b.virtualHandle)) continue;
+      if (rerooted.has(b.virtualHandle)) continue;
       const problem = compiled.problems.find(
          (p) => p.sourceID !== undefined && b.sourceIDs?.includes(p.sourceID),
       );

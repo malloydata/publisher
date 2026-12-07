@@ -21,11 +21,8 @@ import {
    deltaScript,
    deltaStatements,
    isMergeKeyGuardFailure,
-   isPairGuardFailure,
    mergeGuardedInStatement,
    ledgerLineageMismatch,
-   PAIR_GUARD_MESSAGE,
-   pairStagingTable,
    deltaSelect,
    planIncrementalStep,
    probeMaxWatermark,
@@ -274,7 +271,7 @@ describe("canonicalBoundValue", () => {
 });
 
 describe("deltaSelect", () => {
-   it("wraps the source's own SQL in a half-open range, quoted for the dialect", () => {
+   it("wraps the source's own SQL in a half-open range plus NULL watermarks, quoted for the dialect", () => {
       expect(
          deltaSelect({
             dialect: "postgres",
@@ -285,8 +282,8 @@ describe("deltaSelect", () => {
          }),
       ).toBe(
          `SELECT * FROM (\nSELECT 1 AS amount, DATE '2024-01-01' AS order_date\n) ` +
-            `AS __d WHERE "order_date" >= DATE '2024-06-01' ` +
-            `AND "order_date" < DATE '2024-07-01'`,
+            `AS __d WHERE (("order_date" >= DATE '2024-06-01' ` +
+            `AND "order_date" < DATE '2024-07-01') OR "order_date" IS NULL)`,
       );
    });
 
@@ -342,21 +339,6 @@ describe("deltaSelect", () => {
          }),
       );
       expect(result.rows).toHaveLength(1);
-   });
-
-   it("leaves the range open above with no end, for a pair table's delta", () => {
-      expect(
-         deltaSelect({
-            dialect: "postgres",
-            sourceSQL: "SELECT 1 AS __pair_watermark",
-            watermarkName: "__pair_watermark",
-            start: { malloyType: "timestamp", value: "2024-06-01T00:00:00" },
-            end: undefined,
-         }),
-      ).toBe(
-         `SELECT * FROM (\nSELECT 1 AS __pair_watermark\n) AS __d ` +
-            `WHERE "__pair_watermark" >= TIMESTAMP '2024-06-01 00:00:00'`,
-      );
    });
 
    it("filters the source's OUTPUT rows, and returns real columns", async () => {
@@ -808,11 +790,11 @@ describe("deltaStatements: range replace", () => {
          ...RANGE,
       });
 
-   it("deletes exactly the half-open range, then inserts the delta", () => {
+   it("deletes exactly the half-open range and the NULL watermarks, then inserts the delta", () => {
       const [begin, del, ins, commit] = statements("postgres");
       expect(begin).toBe("BEGIN");
       expect(del).toBe(
-         `DELETE FROM "analytics"."daily" WHERE "order_date" >= DATE '2024-06-01' AND "order_date" < DATE '2024-07-01'`,
+         `DELETE FROM "analytics"."daily" WHERE (("order_date" >= DATE '2024-06-01' AND "order_date" < DATE '2024-07-01') OR "order_date" IS NULL)`,
       );
       expect(ins).toContain(
          `INSERT INTO "analytics"."daily" ("order_date", "region", "revenue")`,
@@ -851,7 +833,7 @@ describe("deltaStatements: range replace", () => {
       expect(block.startsWith("EXECUTE IMMEDIATE $$")).toBe(true);
       expect(block).toContain("BEGIN TRANSACTION;");
       expect(block).toContain(
-         `DELETE FROM "analytics"."daily" WHERE "order_date" >= DATE '2024-06-01' AND "order_date" < DATE '2024-07-01';`,
+         `DELETE FROM "analytics"."daily" WHERE (("order_date" >= DATE '2024-06-01' AND "order_date" < DATE '2024-07-01') OR "order_date" IS NULL);`,
       );
       expect(block).toContain(
          `INSERT INTO "analytics"."daily" ("order_date", "region", "revenue") SELECT "order_date", "region", "revenue" FROM (SELECT 1) AS __s;`,
@@ -881,9 +863,10 @@ describe("deltaStatements: merge", () => {
       columns: string[],
       mergeKeys: string[],
       scopeColumns: string[] = [],
+      dialect = "postgres",
    ) =>
       deltaStatements({
-         dialect: "postgres",
+         dialect,
          quotedTablePath: `"daily"`,
          deltaSQL: "SELECT 1",
          columns,
@@ -896,23 +879,39 @@ describe("deltaStatements: merge", () => {
    // The scope is the highest-severity behaviour here: without it the MERGE
    // matches a row belonging to another caller and UPDATES it. These assert the
    // emitted text, so they hold without a live warehouse.
-   describe("caller scope", () => {
+   // DuckDB as well as Postgres: Postgres refuses the unscoped match ("MERGE
+   // command cannot affect row a second time"), DuckDB applies it and silently
+   // rewrites the other caller's row, so on DuckDB the scope is the only guard.
+   describe.each(["postgres", "duckdb"])("caller scope (%s)", (dialect) => {
       it("carries the stripped terms' columns into the match", () => {
          const [sql] = merge(
             ["order_id", "org_id", "revenue"],
             ["order_id"],
             ["org_id"],
+            dialect,
          );
          expect(sql).toContain(
             `ON (__t."order_id" = __s."order_id" OR (__t."order_id" IS NULL AND __s."order_id" IS NULL)) AND (__t."org_id" = __s."org_id" OR (__t."org_id" IS NULL AND __s."org_id" IS NULL))`,
          );
+         // The guard's window counts an identity per caller, not per key.
+         expect(sql).toContain(`PARTITION BY "order_id", "org_id"`);
       });
 
       it("leaves the match untouched when there is no scope", () => {
          // Every source that is not caller-scoped, which is most of them: the
          // emitted merge must be byte-identical to the one before scoping existed.
-         const [scoped] = merge(["order_id", "revenue"], ["order_id"], []);
-         const [plain] = merge(["order_id", "revenue"], ["order_id"]);
+         const [scoped] = merge(
+            ["order_id", "revenue"],
+            ["order_id"],
+            [],
+            dialect,
+         );
+         const [plain] = merge(
+            ["order_id", "revenue"],
+            ["order_id"],
+            undefined,
+            dialect,
+         );
          expect(scoped).toBe(plain);
          expect(scoped).not.toContain("AND (__t.");
       });
@@ -922,6 +921,7 @@ describe("deltaStatements: merge", () => {
             ["order_id", "org_id", "revenue"],
             ["order_id", "org_id"],
             ["org_id"],
+            dialect,
          );
          expect(sql.match(/__t\."org_id" = __s\."org_id"/g)).toHaveLength(1);
       });
@@ -1009,80 +1009,6 @@ const LEDGER = {
    advancedAt: new Date("2024-06-01T00:00:00Z"),
    createdAt: new Date("2024-05-01T00:00:00Z"),
 };
-
-describe("deltaStatements: a pair table", () => {
-   const pair = (dialect = "duckdb", windowDeletes = false) =>
-      deltaStatements({
-         dialect,
-         quotedTablePath: `lake."orders_all"`,
-         deltaSQL: "SELECT 1",
-         columns: ["id", "lines__line_id", "__parent_row", "__pair_watermark"],
-         mergeKeys: ["id"],
-         watermarkName: "__pair_watermark",
-         ...RANGE,
-         ...(windowDeletes
-            ? {
-                 windowDeletes: [
-                    {
-                       column: "order_ts",
-                       before: {
-                          malloyType: "timestamp",
-                          value: "2024-01-01T00:00:00",
-                       },
-                    },
-                 ],
-              }
-            : {}),
-         pair: {
-            parentKey: "id",
-            parentRow: "__parent_row",
-            stagingTable: pairStagingTable("lake.orders_all"),
-         },
-      });
-
-   it("stages the delta once, then replaces whole parents by key and checks the flag, in one transaction", () => {
-      expect(pair()).toEqual([
-         `CREATE OR REPLACE TEMP TABLE "__pair_delta_lake_orders_all" AS SELECT 1`,
-         "BEGIN",
-         `DELETE FROM lake."orders_all" AS __t WHERE EXISTS (SELECT 1 FROM "__pair_delta_lake_orders_all" AS __s WHERE (__t."id" = __s."id" OR (__t."id" IS NULL AND __s."id" IS NULL)))`,
-         `INSERT INTO lake."orders_all" ("id", "lines__line_id", "__parent_row", "__pair_watermark") SELECT "id", "lines__line_id", "__parent_row", "__pair_watermark" FROM "__pair_delta_lake_orders_all"`,
-         `SELECT error('${PAIR_GUARD_MESSAGE}') FROM (SELECT "id" FROM lake."orders_all" GROUP BY "id" HAVING count(*) FILTER (WHERE "__parent_row") <> 1) AS __g LIMIT 1`,
-         "COMMIT",
-         `DROP TABLE IF EXISTS "__pair_delta_lake_orders_all"`,
-      ]);
-   });
-
-   it("never merges row by row, and deletes the rolling window before the check", () => {
-      const statements = pair("duckdb", true);
-      expect(statements.join("\n")).not.toContain("MERGE");
-      const at = (prefix: string) =>
-         statements.findIndex((s) => s.startsWith(prefix));
-      expect(
-         at(`DELETE FROM lake."orders_all" WHERE "order_ts" <`),
-      ).toBeGreaterThan(at("INSERT INTO"));
-      expect(at("SELECT error(")).toBeGreaterThan(
-         at(`DELETE FROM lake."orders_all" WHERE "order_ts" <`),
-      );
-   });
-
-   it("refuses any target but DuckDB, the only one a pair table is built in", () => {
-      expect(() => pair("postgres")).toThrow(/DuckDB only/);
-   });
-
-   it("tells its own check's failure from any other error", () => {
-      expect(
-         isPairGuardFailure(
-            new Error(`Invalid Input Error: ${PAIR_GUARD_MESSAGE}`),
-         ),
-      ).toBe(true);
-      expect(isPairGuardFailure(new Error("connection reset"))).toBe(false);
-   });
-
-   it("names one staging table per stored table", () => {
-      expect(pairStagingTable(`lake."a b"`)).toBe("__pair_delta_lake__a_b_");
-      expect(pairStagingTable("lake.x")).not.toBe(pairStagingTable("lake.y"));
-   });
-});
 
 describe("ledgerLineageMismatch", () => {
    it("accepts a boundary that describes the same thing", () => {

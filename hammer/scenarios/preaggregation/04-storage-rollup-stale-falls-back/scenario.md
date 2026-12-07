@@ -12,14 +12,14 @@ SPDX-License-Identifier: MIT
 
 Freshness is orthogonal to placement: a rollup bound stale past its window with
 `fallback=live` is left out of the query's pinned tables exactly as an authored
-`storage=` source is, and the query is answered from the base instead.
+persisted source is, and the query is answered from the base instead.
 
 Worth its own scenario because a rollup's fallback takes a different path from an
 ordinary source's. When a stored source is left out, the served copy keeps that source
 as written and the query reads its own definition. When a rollup is left out, the
 rollup leg has no table to read and declines (`rollup_stale`), and the query is
 answered from the base. Two different mechanisms reaching the same place, and only one
-of them is exercised by the storage tier's own freshness scenario.
+of them is exercised by `freshness-window`.
 
 `stale_ok` is checked first, so the two outcomes are distinguished by the fallback rather
 than by the window: the same stale entry serves the stored answer under one policy and
@@ -42,7 +42,7 @@ recomputes under the other.
 
 source: orders is orders_pg.table('public.pf_orders') extend {
   measure:
-    #@ preaggregate grain="category" storage=lake
+    #@ preaggregate grain="category"
     total is amount.sum()
 }
 ```
@@ -98,7 +98,7 @@ the fallback is logged at info rather than debug.
 
 The answer is a single `GROUP BY` of the base, not a rollup recomputed and then merged.
 That distinction is invisible in the rows and is the reason the database companion is
-skipped when every rollup is storage-bound: its composite would still pick the rollup
+skipped when every rollup is stored: its composite would still pick the rollup
 member, find no database table behind it, and rebuild the rollup at query time — two
 stages to produce what one stage already produces.
 

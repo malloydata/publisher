@@ -39,11 +39,12 @@ export const SAFE_VALUES: Readonly<Capabilities> = Object.freeze({
    incrementalTargetDml: false,
    merge: false,
    mergeGatedByServerVersion: false,
-   pairDelta: false,
    transactionalSwap: false,
    relationProbe: false,
    tableOwnership: false,
    needsQualifiedTable: false,
+   caseBlindColumnNames: false,
+   renamesCaseFoldedColumn: false,
    nestedColumns: false,
    driverKeepsBigIntegers: false,
    liveRoundsBigIntegersMeasured: false,
@@ -61,6 +62,7 @@ export const SAFE_VALUES: Readonly<Capabilities> = Object.freeze({
    stringCollation: undefined,
    describesWithoutRunning: false,
    ungroupableTypes: undefined,
+   mixedBigintKeys: false,
    unprovenKeyGrouping: undefined,
    binary64Types: undefined,
    containerCatalog: undefined,
@@ -92,6 +94,12 @@ export const EVIDENCE: Readonly<
    Record<DialectName, Readonly<Partial<Record<keyof Capabilities, Evidence>>>>
 > = {
    duckdb: {
+      caseBlindColumnNames: duck(
+         "caseBlindColumnNames: a table renames a column named like another but for case",
+      ),
+      renamesCaseFoldedColumn: duck(
+         "caseBlindColumnNames: a table renames a column named like another but for case",
+      ),
       naiveWatermarkExact: {
          unverified:
             "a naive TIMESTAMP literal compared with a naive column, as written; no extract conformance probe yet",
@@ -100,13 +108,13 @@ export const EVIDENCE: Readonly<
          unverified:
             "a session with no default_collation compares bytewise; no extract conformance probe yet",
       },
+      incrementalSourceRange: duck(
+         "incrementalSourceRange: a bounded range over every watermark type's literal",
+      ),
       incrementalTargetDml: duck(
          "incrementalTargetDml: a delete and insert apply in one transaction and roll back together",
       ),
       merge: duck("merge: MERGE INTO updates and inserts"),
-      pairDelta: duck(
-         "pairDelta: a parent's rows are replaced by key in one transaction",
-      ),
       transactionalSwap: duck(
          "transactionalSwap: the swap's drop and rename roll back together",
       ),
@@ -142,6 +150,9 @@ export const EVIDENCE: Readonly<
       },
       binary64Types: duck(
          "binary64Types: DOUBLE and FLOAT8 are binary64 with NaN equal to itself and above all",
+      ),
+      mixedBigintKeys: duck(
+         "mixedBigintKeys: HUGEINT = UHUGEINT compares as DOUBLE, every other integer pair in an integer type",
       ),
       containerCatalog: duck(
          "containerCatalog: duckdb_schemas() finds a schema, case-blind, and an attached database, and not a missing one",
@@ -218,6 +229,7 @@ export const EVIDENCE: Readonly<
       relationProbe: NO_BIGQUERY,
       tableOwnership: NO_BIGQUERY,
       needsQualifiedTable: NO_BIGQUERY,
+      caseBlindColumnNames: NO_BIGQUERY,
       nestedColumns: NO_BIGQUERY,
       castsToIntegerType: NO_BIGQUERY,
       onlyBigIntegerType: NO_BIGQUERY,
@@ -247,6 +259,7 @@ export const EVIDENCE: Readonly<
       },
    },
    databricks: {
+      caseBlindColumnNames: NO_DATABRICKS,
       relationProbe: NO_DATABRICKS,
       tableOwnership: NO_DATABRICKS,
       castsToIntegerType: NO_DATABRICKS,
@@ -254,6 +267,10 @@ export const EVIDENCE: Readonly<
       leafBudget: NO_DATABRICKS,
    },
    trino: {
+      caseBlindColumnNames: {
+         unverified:
+            "no Trino conformance test of two column names that differ only by case",
+      },
       relationProbe: trino(
          "relationProbe: a table's comment reads back through the relation probe",
       ),
@@ -266,11 +283,16 @@ export const EVIDENCE: Readonly<
       ),
    },
    presto: {
+      caseBlindColumnNames: NO_PRESTO,
       tableOwnership: NO_PRESTO,
       castsToIntegerType: NO_PRESTO,
       foldsTableNameCase: NO_PRESTO,
    },
    mysql: {
+      caseBlindColumnNames: {
+         unverified:
+            "no MySQL conformance test of two column names that differ only by case",
+      },
       catalogHidesTables: my(
          "catalogHidesTables: a table the session's grants do not cover is missing from its catalog",
       ),
@@ -280,6 +302,11 @@ export const EVIDENCE: Readonly<
       castsToIntegerType: my("castsToIntegerType: CAST names no integer type"),
    },
    sqlserver: {
+      caseBlindColumnNames: NO_SQLSERVER,
+      naiveWatermarkExact: {
+         unverified:
+            "a naive datetime2 literal compared with a datetime2 column, as written, whatever the server's zone, LANGUAGE, DATEFORMAT or the driver's useUTC: sqlserver_characterization.spec.ts, against SQL Server 2022; no SQL Server engine in CI",
+      },
       relationProbe: NO_SQLSERVER,
       tableOwnership: NO_SQLSERVER,
       castsToIntegerType: NO_SQLSERVER,

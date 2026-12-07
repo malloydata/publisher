@@ -84,19 +84,12 @@ async function scenario() {
    if (!leaf) throw new Error("no leaf key check planned");
    const environment = {
       getApiConnection: () => ({ name: "duckdb", type: "duckdb" }),
-      getStorageDestination: () => {
-         throw new Error("no storage in this spec");
-      },
       getEnvironmentName: () => "env",
       getEnvironmentPath: () => pkg.getPackagePath(),
    } as unknown as BuildEnvironment;
-   const storage: Parameters<typeof buildSource>[1] = async () => {
-      throw new Error("no storage in this spec");
-   };
    const build = new InstructedBuild({
-      buildOneSource: (options) => buildSource(options, storage),
+      buildOneSource: buildSource,
       tableNotOwned: async () => undefined,
-      reclaimStorageTablesFromFailedRun: async () => {},
    });
    const instruction = {
       sourceEntityId: address,

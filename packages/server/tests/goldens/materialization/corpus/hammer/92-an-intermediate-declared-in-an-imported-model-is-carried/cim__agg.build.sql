@@ -61,12 +61,12 @@ ORDER BY 1 desc NULLS LAST
 ##! experimental.persistence
 import "base.malloy"
 
-                                         
+                            
 source: rollup is daily_public -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="cim_rollup" storage=lake
+#@ persist name="cim_rollup"
 source: rollup__persist is rollup
 
 -- ==== <hammer>/cim/base.malloy (text 1 of 2)
@@ -74,7 +74,7 @@ source: rollup__persist is rollup
 
 source: orders is orders_pg.table('public.cim_orders')
 
-                                        
+                           
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -93,7 +93,7 @@ source: daily_public is daily -> { select: * } include {
 
 source: orders is orders_pg.table('public.cim_orders')
 
-                                        
+                           
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -106,5 +106,5 @@ source: daily_public is daily -> { select: * } include {
     total_amount
 }
 
-#@ persist name="cim_daily" storage=lake
+#@ persist name="cim_daily"
 source: daily__persist is daily

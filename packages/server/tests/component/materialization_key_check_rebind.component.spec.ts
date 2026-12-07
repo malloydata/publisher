@@ -7,8 +7,7 @@
  * never outlive the rows they were taken over. Each check rides on its
  * table's binding, read off the contract under the current primary key: a
  * pair table's leaf key (known limitation 40), a rollup's own key and a
- * stored source's key for a join to a rollup in a destination (known
- * limitation 29, #1704).
+ * stored source's key for a join to a rollup (known limitation 29, #1704).
  *
  * - On a published version, the run's own load binds each check's verdict,
  *   and the rebind of the version from the store after the run binds the
@@ -22,9 +21,7 @@
  * Every expected row is written out, not read from a live query: with
  * materialization off a query can still read a bound copy.
  *
- * Opt-in: set PUBLISHER_TEST_POSTGRES_URL, for the warehouse and the DuckLake
- * destination's catalog (the only destination type a configuration may
- * declare).
+ * Opt-in: set PUBLISHER_TEST_POSTGRES_URL, for the warehouse.
  */
 
 import { PostgresConnection } from "@malloydata/db-postgres";
@@ -37,7 +34,7 @@ import { Environment } from "../../src/service/environment";
 import { parsePackageName, VersionRef } from "../../src/service/identity";
 import { MaterializationService } from "../../src/service/materialization/run/materialization_service";
 import { QueryPrivileges } from "../../src/service/model_query_request";
-import { storageBindingResolverFor } from "../../src/service/versions/materialization_scope";
+import { runStoreBindingResolverFor } from "../../src/service/versions/materialization_scope";
 import type {
    Materialization,
    ResourceRepository,
@@ -83,16 +80,15 @@ interface Fixture {
    hostManifest(entries: Record<string, unknown>): Promise<void>;
    /**
     * Write `model` over the package's model and reload it in place, as an
-    * edit does: the models recompile, and no `storage=` entry is bound again.
+    * edit does: the models recompile, and no table is bound again.
     */
    editModel(model: string): Promise<void>;
    dispose(): Promise<void>;
 }
 
 /**
- * A package of one model over a Postgres warehouse, with a DuckLake
- * destination `lake`, served from a published version or, `versioned`
- * false, from its one unversioned slot. Loaded before anything is built, as a
+ * A package of one model over a Postgres warehouse, served from a published
+ * version or, `versioned` false, from its one unversioned slot. Loaded before anything is built, as a
  * package that serves queries is.
  */
 async function fixture(
@@ -102,7 +98,6 @@ async function fixture(
 ): Promise<Fixture> {
    const restore = installSettings({ env: {} }).restore;
    const token = Math.random().toString(36).slice(2, 8);
-   const catalog = `key_rebind_lake_${token}`;
    const warehouseDb = `key_rebind_wh_${token}`;
    const root = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), "key-check-rebind-")),
@@ -135,10 +130,8 @@ async function fixture(
       name: "admin",
       connectionString: url!,
    });
-   await admin.runSQL(`CREATE DATABASE ${catalog}`);
-   // A binary (`C`) warehouse: a `storage=` copy orders and ranges a
-   // string as live does only under a binary collation, so a string
-   // order here serves (the server default, often `en_US`, answers it live).
+   // A binary (`C`) warehouse, so a string order compares the same way
+   // whatever the server's default collation.
    await admin.runSQL(
       `CREATE DATABASE ${warehouseDb} LOCALE 'C' ENCODING 'UTF8' TEMPLATE template0`,
    );
@@ -156,31 +149,13 @@ async function fixture(
       }).toString(),
    });
    for (const sql of seed) await warehouse.runSQL(sql);
-   const bucket = path.join(root, "bucket");
-   fs.mkdirSync(bucket);
-   const env = await Environment.create(
-      ENV,
-      envPath,
-      [
-         {
-            name: "warehouse",
-            type: "postgres",
-            postgresConnection: { ...pg, databaseName: warehouseDb },
-         } as never,
-      ],
-      [
-         {
-            name: "lake",
-            type: "ducklake",
-            ducklakeConnection: {
-               catalog: {
-                  postgresConnection: { ...pg, databaseName: catalog },
-               },
-               storage: { bucketUrl: bucket },
-            },
-         } as never,
-      ],
-   );
+   const env = await Environment.create(ENV, envPath, [
+      {
+         name: "warehouse",
+         type: "postgres",
+         postgresConnection: { ...pg, databaseName: warehouseDb },
+      } as never,
+   ]);
    if (versioned) {
       // As EnvironmentStore.bindVersionRegistry wires a versioned environment.
       env.bindVersions(repo, ENV_ID, {
@@ -196,7 +171,7 @@ async function fixture(
          manifestPath: "",
       });
    }
-   env.setStorageBindingResolver(storageBindingResolverFor(repo, ENV_ID));
+   env.setRunStoreBindingResolver(runStoreBindingResolverFor(repo, ENV_ID));
    if (versioned) {
       await env.getVersionService()!.publish(
          PKG,
@@ -309,7 +284,7 @@ async function fixture(
          await env.closeAllConnections().catch(() => undefined);
          await db.close();
          await warehouse.close().catch(() => undefined);
-         for (const name of [catalog, warehouseDb]) {
+         for (const name of [warehouseDb]) {
             await admin
                .runSQL(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
                .catch(() => undefined);
@@ -340,7 +315,6 @@ const pairMeasures = `  measure:
 describe.skipIf(!url)(
    "a published version serves a pair table's counts through the inlined join, after its run's rebind",
    () => {
-      // `flights` is stored and `flights_co` database, over the same rows;
       // `flights_dup`'s leaf holds segment 20 twice, the same row, so its
       // check fails.
       const MODEL = `source: segs is warehouse.table('public.segs') extend {
@@ -350,22 +324,14 @@ source: segs_dup is warehouse.table('public.segs_dup') extend {
   primary_key: seg_id
 }
 
-#(materialize) storage="lake" inline=["segs"]
+#(materialize) inline=["segs"]
 source: flights is warehouse.table('public.flights') extend {
   primary_key: id
   join_many: segs on segs.flight_id = id
 ${pairMeasures}
 }
 
-#(materialize) name="key_rebind_flights_co" inline=["segs"]
-source: flights_co is warehouse.table('public.flights') extend {
-  primary_key: id
-  where: id is not null
-  join_many: segs on segs.flight_id = id
-${pairMeasures}
-}
-
-#(materialize) storage="lake" inline=["segs"]
+#(materialize) inline=["segs"]
 source: flights_dup is warehouse.table('public.flights') extend {
   primary_key: id
   join_many: segs is segs_dup on segs.flight_id = id
@@ -415,7 +381,6 @@ ${pairMeasures}
                entries: Record<
                   string,
                   {
-                     storageDestinationName?: string;
                      contract?: {
                         keys?: Record<
                            string,
@@ -427,35 +392,21 @@ ${pairMeasures}
             }
          ).entries;
          const checks = Object.values(entries)
-            .map((e) => [
-               e.storageDestinationName ? "destination" : "connection",
-               e.contract?.keys?.["leaf:segs.seg_id"],
-            ])
+            .map((e) => e.contract?.keys?.["leaf:segs.seg_id"])
             .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
          expect(checks).toEqual([
-            ["connection", { unique: true, level: "leaf" }],
-            ["destination", { unique: false, level: "leaf" }],
-            ["destination", { unique: true, level: "leaf" }],
+            { unique: false, level: "leaf" },
+            { unique: true, level: "leaf" },
          ]);
       });
 
-      it("serves counts and sums through the inlined join from the storage= pair table", async () => {
+      it("serves counts and sums through the inlined join from the pair table", async () => {
          const served = await f.query(
             byCarrier("flights", "flight_count, seg_n, seg_ids, seg_total"),
          );
          expect(served.rows).toEqual(ALL);
          expect(served.reasons).not.toContain("COUNT_SEMANTICS");
-         expect(served.servedFrom).toBe("storage");
-      });
-
-      it("serves the same counts from the database pair table", async () => {
-         const served = await f.query(
-            byCarrier("flights_co", "flight_count, seg_n, seg_ids, seg_total"),
-         );
-         expect(served.rows).toEqual(ALL);
-         expect(served.reasons).not.toContain("COUNT_SEMANTICS");
-         expect(served.servedBy).toBeDefined();
-         expect(served.servedBy).not.toBe("live");
+         expect(served.servedFrom).toBe("database");
       });
 
       it("answers live where the leaf's key is held twice", async () => {
@@ -507,7 +458,7 @@ ${pairMeasures}
 
          await f.repo.deleteMaterialization(other.id);
          expect(await f.committer().rebindLoadedVersions(ENV, PKG)).toBe(true);
-         expect((await f.query(malloy)).servedFrom).toBe("storage");
+         expect((await f.query(malloy)).servedFrom).toBe("database");
       });
    },
 );
@@ -519,7 +470,7 @@ describe.skipIf(!url)(
   primary_key: seg_id
 }
 
-#(materialize) storage="lake" inline=["segs"]
+#(materialize) inline=["segs"]
 source: flights is warehouse.table('public.flights') extend {
   primary_key: id
   join_many: segs on segs.flight_id = id
@@ -546,7 +497,7 @@ ${pairMeasures}
          const first = await f.build();
          expect(first.status).toBe("MANIFEST_FILE_READY");
          const malloy = byCarrier("flights", "seg_n, seg_total");
-         expect((await f.query(malloy)).servedFrom).toBe("storage");
+         expect((await f.query(malloy)).servedFrom).toBe("database");
          await f.warehouse("INSERT INTO segs VALUES (20, 2, 200.0)");
          const truth = [
             { carrier: "AA", seg_n: 2, seg_total: 150 },
@@ -613,17 +564,17 @@ ${pairMeasures}
 );
 
 describe.skipIf(!url)(
-   "a published version keeps a join to a rollup in a destination served, after its run's rebind",
+   "a published version keeps a join to a rollup served, after its run's rebind",
    () => {
       // The rollup's own key check: `crew` is read through its rollup at
       // flight_id, its key, which must be unique.
       const MODEL = `source: crew is warehouse.table('public.crew') extend {
   primary_key: flight_id
-  #(rollup) grain=["flight_id"] storage="lake"
+  #(rollup) grain=["flight_id"]
   measure: crew_size is size.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: flights is warehouse.table('public.flights') extend {
   primary_key: id
   join_one: crew with id
@@ -649,13 +600,13 @@ source: flights is warehouse.table('public.flights') extend {
          await f?.dispose();
       });
 
-      it("serves it from storage once the run's rebind has run", async () => {
+      it("serves it from the tables once the run's rebind has run", async () => {
          const served = await f.query(malloy);
          expect(served.rows).toEqual([
             { carrier: "AA", flight_count: 2, crew_size: 5 },
             { carrier: "UA", flight_count: 2, crew_size: 5 },
          ]);
-         expect(served.servedFrom).toBe("storage");
+         expect(served.servedFrom).toBe("database");
       });
 
       it("answers right after a rebuild finds the rollup's key held twice, and after a rebind", async () => {
@@ -667,10 +618,10 @@ source: flights is warehouse.table('public.flights') extend {
          // (live's symmetric aggregate reads the key as unique): what holds
          // is that the rollup is no longer read, before a rebind or after.
          const served = await f.query(malloy);
-         expect(served.servedFrom).toBeUndefined();
+         expect(served.servedBy).not.toBe("rollup");
          expect(await f.committer().rebindLoadedVersions(ENV, PKG)).toBe(true);
          const rebound = await f.query(malloy);
-         expect(rebound.servedFrom).toBeUndefined();
+         expect(rebound.servedBy).not.toBe("rollup");
          expect(rebound.rows).toEqual(served.rows);
       });
    },
@@ -683,11 +634,11 @@ describe.skipIf(!url)(
       // `segs`'s rollup through a join keyed on its primary key.
       const MODEL = `source: segs is warehouse.table('public.segs') extend {
   primary_key: seg_id
-  #(rollup) grain=["flight_id"] storage="lake"
+  #(rollup) grain=["flight_id"]
   measure: seg_miles is miles.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: flights is warehouse.table('public.flights') extend {
   primary_key: id
   join_many: segs on segs.flight_id = id
@@ -705,13 +656,13 @@ source: flights is warehouse.table('public.flights') extend {
          await f?.dispose();
       });
 
-      it("serves it from storage once the run's rebind has run", async () => {
+      it("serves it from the tables once the run's rebind has run", async () => {
          const served = await f.query(malloy);
          expect(served.rows).toEqual([
             { carrier: "AA", flight_count: 2, seg_miles: 150 },
             { carrier: "UA", flight_count: 2, seg_miles: 500 },
          ]);
-         expect(served.servedFrom).toBe("storage");
+         expect(served.servedFrom).toBe("database");
       });
 
       it("answers right after a rebuild finds the stored key held twice, and after a rebind", async () => {
@@ -719,17 +670,18 @@ source: flights is warehouse.table('public.flights') extend {
          expect((await f.build({ forceRefresh: true })).status).toBe(
             "MANIFEST_FILE_READY",
          );
-         // Flight 1 is held twice, as AA and as UA.
+         // Flight 1 is held twice, as AA and as UA: the rollup is no longer
+         // read, and `flights`'s own table holds both rows, as live does.
          const truth = [
             { carrier: "AA", flight_count: 2, seg_miles: 150 },
             { carrier: "UA", flight_count: 3, seg_miles: 650 },
          ];
          const served = await f.query(malloy);
-         expect(served.servedFrom).toBeUndefined();
+         expect(served.servedBy).not.toBe("rollup");
          expect(served.rows).toEqual(truth);
          expect(await f.committer().rebindLoadedVersions(ENV, PKG)).toBe(true);
          const rebound = await f.query(malloy);
-         expect(rebound.servedFrom).toBeUndefined();
+         expect(rebound.servedBy).not.toBe("rollup");
          expect(rebound.rows).toEqual(truth);
       });
    },
@@ -744,17 +696,17 @@ describe.skipIf(!url)(
       // table's contract is the verdict store, as for a local build.
       const MODEL = `source: crew is warehouse.table('public.crew') extend {
   primary_key: flight_id
-  #(rollup) grain=["flight_id"] storage="lake"
+  #(rollup) grain=["flight_id"]
   measure: crew_size is size.sum()
 }
 
 source: segs is warehouse.table('public.segs') extend {
   primary_key: seg_id
-  #(rollup) grain=["flight_id"] storage="lake"
+  #(rollup) grain=["flight_id"]
   measure: seg_miles is miles.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: flights is warehouse.table('public.flights') extend {
   primary_key: id
   join_one: crew with id
@@ -814,7 +766,7 @@ source: flights is warehouse.table('public.flights') extend {
             }),
          );
 
-      it("records the rollup's key and the stored source's key in the contracts, under the package-relative scheme", () => {
+      it("records the rollup's key and its joining source's key in the contracts, under the package-relative scheme", () => {
          const names = Object.values(entries).flatMap((e) =>
             Object.entries(e.contract?.keys ?? {}).map(([k, v]) => [
                k,
@@ -822,37 +774,34 @@ source: flights is warehouse.table('public.flights') extend {
             ]),
          );
          expect(names).toContainEqual(["rollup:flight_id", "rollup"]);
-         expect(names).toContainEqual(["stored:flights@m.malloy.id", "stored"]);
+         expect(names).toContainEqual(["parent:flights@m.malloy.id", "parent"]);
       });
 
-      it("serves both joins from storage when the recorded checks passed", async () => {
+      it("serves both joins from the tables when the recorded checks passed", async () => {
          await f.hostManifest(withChecks(true));
          const crew = await f.query(CREW);
          expect(crew.rows).toEqual([
             { carrier: "AA", flight_count: 2, crew_size: 5 },
             { carrier: "UA", flight_count: 2, crew_size: 5 },
          ]);
-         expect(crew.servedFrom).toBe("storage");
+         expect(crew.servedFrom).toBe("database");
          const seg = await f.query(SEG);
          expect(seg.rows).toEqual([
             { carrier: "AA", flight_count: 2, seg_miles: 150 },
             { carrier: "UA", flight_count: 2, seg_miles: 500 },
          ]);
-         expect(seg.servedFrom).toBe("storage");
+         expect(seg.servedFrom).toBe("database");
       });
 
-      it("answers both live when the recorded checks failed, or none was recorded", async () => {
+      it("reads neither join from its rollup when the recorded checks failed, or none was recorded", async () => {
          for (const checks of [false, "none"] as const) {
             await f.hostManifest(withChecks(checks));
             for (const q of [CREW, SEG]) {
-               expect({
+               const answer = await f.query(q);
+               expect({ checks, q, by: answer.servedBy }).not.toEqual({
                   checks,
                   q,
-                  from: (await f.query(q)).servedFrom,
-               }).toEqual({
-                  checks,
-                  q,
-                  from: undefined,
+                  by: "rollup",
                });
             }
          }
@@ -873,11 +822,11 @@ describe.skipIf(!url)(
          key: string,
       ) => `source: segs is warehouse.table('public.segs') extend {
   primary_key: seg_id
-  #(rollup) grain=["flight_id"] storage="lake"
+  #(rollup) grain=["flight_id"]
   measure: seg_miles is miles.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: flights is warehouse.table('public.flights') extend {
   primary_key: ${key}
   join_many: segs on segs.flight_id = ${key}
@@ -908,16 +857,16 @@ source: flights is warehouse.table('public.flights') extend {
          await f?.dispose();
       });
 
-      it("serves the join from storage while the checked key is the one it reads", async () => {
+      it("serves the join from the tables while the checked key is the one it reads", async () => {
          const served = await f.query(SEG);
          expect(served.rows).toEqual([
             { carrier: "AA", flight_count: 2, seg_miles: 150 },
             { carrier: "UA", flight_count: 2, seg_miles: 500 },
          ]);
-         expect(served.servedFrom).toBe("storage");
+         expect(served.servedFrom).toBe("database");
       });
 
-      it("answers live once a reload moves the primary key, with no storage rebind", async () => {
+      it("answers live once a reload moves the primary key, with no rebind", async () => {
          await f.editModel(model("alt_id"));
          const answer = await f.query(SEG);
          // Live's own answer over a key the data holds twice: it counts
@@ -929,7 +878,8 @@ source: flights is warehouse.table('public.flights') extend {
             { carrier: "UA", flight_count: 2, seg_miles: 500 },
          ]);
          expect(answer.servedFrom).toBeUndefined();
-         expect(answer.reasons).toContain("COUNT_SEMANTICS");
+         // The table was built under the key the model declared then.
+         expect(answer.reasons).toContain("NOT_BUILT");
       });
    },
 );
@@ -944,11 +894,11 @@ describe.skipIf(!url)(
          key: string,
       ) => `source: segs is warehouse.table('public.segs') extend {
   primary_key: seg_id
-  #(rollup) grain=["flight_id"] storage="lake"
+  #(rollup) grain=["flight_id"]
   measure: seg_miles is miles.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: flights is warehouse.table('public.flights') extend {
   primary_key: ${key}
   join_many: segs on segs.flight_id = ${key}
@@ -975,13 +925,13 @@ source: flights is warehouse.table('public.flights') extend {
          await f?.dispose();
       });
 
-      it("serves the join from storage while the checked key is the one it reads", async () => {
+      it("serves the join from the tables while the checked key is the one it reads", async () => {
          const served = await f.query(SEG);
          expect(served.rows).toEqual([
             { carrier: "AA", flight_count: 2, seg_miles: 150 },
             { carrier: "UA", flight_count: 2, seg_miles: 500 },
          ]);
-         expect(served.servedFrom).toBe("storage");
+         expect(served.servedFrom).toBe("database");
       });
 
       it("answers live once a reload moves the primary key, with no rebuild", async () => {
@@ -993,7 +943,8 @@ source: flights is warehouse.table('public.flights') extend {
             { carrier: "UA", flight_count: 2, seg_miles: 500 },
          ]);
          expect(answer.servedFrom).toBeUndefined();
-         expect(answer.reasons).toContain("COUNT_SEMANTICS");
+         // The table was built under the key the model declared then.
+         expect(answer.reasons).toContain("NOT_BUILT");
       });
    },
 );
@@ -1011,7 +962,7 @@ describe.skipIf(!url)(
   primary_key: ${key}
 }
 
-#(materialize) storage="lake" inline=["segs"]
+#(materialize) inline=["segs"]
 source: flights is warehouse.table('public.flights') extend {
   primary_key: id
   join_many: segs on segs.flight_id = id
@@ -1030,7 +981,7 @@ ${pairMeasures}
 
       it("serves counts through the inlined join while the checked key is the leaf's", async () => {
          const served = await f.query(Q);
-         expect(served.servedFrom).toBe("storage");
+         expect(served.servedFrom).toBe("database");
          expect(served.reasons).not.toContain("COUNT_SEMANTICS");
       });
 

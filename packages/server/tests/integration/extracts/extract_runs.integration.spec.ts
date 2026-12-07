@@ -77,6 +77,34 @@ query: arrs_extract is pg.table('public.arrs') -> { select: id, amounts }
 source: arrs is credible.table('arrs') extend { measure: n is count() }
 `;
 
+const DUCKCHAIN = `#(extract) into="credible.duck_orders" freshness.window="1h"
+query: duck_orders_extract is duckdb.table('data/orders.csv') -> {
+  select: id, updated_at, amount
+}
+
+#(extract) into="credible.duck_totals" freshness.window="1h"
+query: duck_totals_extract is credible.table('duck_orders') -> {
+  group_by: id
+  aggregate: total is amount.sum()
+}
+
+#(extract) into="credible.duck_named" freshness.window="1h"
+query: duck_named_extract is duck_orders_extract -> { select: id }
+
+source: totals is credible.table('duck_totals') extend { measure: n is count() }
+source: named is credible.table('duck_named') extend { measure: n is count() }
+
+source: orders_src is duckdb.table('data/orders.csv') extend {
+  #(extract) into="credible.duck_view"
+  view: by_id is { group_by: id; aggregate: total is amount.sum() }
+}
+
+#(extract) into="credible.duck_view_down" freshness.window="1h"
+query: duck_view_down_extract is orders_src -> by_id -> { select: id, total }
+
+source: view_down is credible.table('duck_view_down') extend { measure: n is count() }
+`;
+
 interface Run {
    id: string;
    status: string;
@@ -257,10 +285,18 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          ["standalone", STANDALONE],
          ["coded", CODED],
          ["arrays", ARRAYS],
+         ["duckchain", DUCKCHAIN],
       ] as const) {
          const dir = tempDir(`extract-runs-${name}-`);
          cleanups.push(dir.cleanup);
          fs.writeFileSync(path.join(dir.dir, `${name}.malloy`), text);
+         if (name === "duckchain") {
+            fs.mkdirSync(path.join(dir.dir, "data"));
+            fs.writeFileSync(
+               path.join(dir.dir, "data", "orders.csv"),
+               "id,updated_at,amount\n1,2026-01-01 00:00:00,1.5\n2,2026-01-02 00:00:00,2.25\n2,2026-01-03 00:00:00,0.25\n",
+            );
+         }
          fs.writeFileSync(
             path.join(dir.dir, "publisher.json"),
             JSON.stringify({ name, version: "0.0.1" }),
@@ -359,7 +395,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
             queryName: "orders_extract",
             modelPath: "hosted.malloy",
             address,
-            state: "not_built",
+            state: "awaiting_build",
          },
       ]);
    });
@@ -375,7 +411,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       );
       const [status] = (await statusOf("coded")) as { state: string }[];
       // Not refused: the server's encoding was read as UTF8.
-      expect(status.state).toBe("not_built");
+      expect(status.state).toBe("awaiting_build");
    });
 
    it("refuses an instruction the contract does not admit with a 400, building nothing", async () => {
@@ -419,11 +455,11 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       g1 = built.manifest!.entries![address] as Entry;
       expect(g1).toMatchObject({
          physicalTableName: `${address}__g1`,
-         storageDestinationName: "credible",
+         destination: "credible",
          extract: { target: "credible.orders", address, generation: 1 },
       });
       expect(typeof g1.dataAsOf).toBe("string");
-      // Not bound yet: its readers answer EXTRACT_NOT_BUILT.
+      // Not bound yet: its readers answer EXTRACT_AWAITING_BUILD.
       const before = await query(
          "hosted",
          "hosted.malloy",
@@ -431,7 +467,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       );
       expect([before.status, before.body.reason]).toEqual([
          409,
-         "EXTRACT_NOT_BUILT",
+         "EXTRACT_AWAITING_BUILD",
       ]);
       await bind("hosted", [g1]);
       const after = await query(
@@ -477,7 +513,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          generation: 1,
          manifestGeneration: 1,
          physicalTableName: `${address}__g1`,
-         storageDestinationName: "credible",
+         destination: "credible",
          dataAsOf: g1.dataAsOf,
       });
    });
@@ -523,6 +559,8 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          "run: orders -> { aggregate: n, total }",
       );
       expect(answered.rows).toEqual([{ n: 3, total: 9.1 }]);
+      // Never live: the result says an extract answered.
+      expect(answered.body.servedFrom).toBe("extract");
       // The path report names the generation that answered, at its snapshot.
       expect(
          (answered.body.path as { servedBy?: unknown } | undefined)?.servedBy,
@@ -602,20 +640,24 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       ).toEqual([{ n: 2 }]);
    });
 
-   it("refuses a numeric array at load today, so no NaN in one can reach a copy unchecked", async () => {
-      // Malloy's type predictor maps no array of numbers to a DuckDB type,
-      // so the extract is refused before any build; the build's numeric-
-      // array check (extract_builds.integration.spec.ts) applies once the
-      // describe maps arrays from the origin's own types.
-      const settled = await run("arrays");
-      expect(Object.keys(settled.manifest?.entries ?? {})).toEqual([]);
-      expect(await statusOf("arrays")).toMatchObject([
-         {
-            target: "credible.arrs",
-            state: "refused",
-            finding: { code: "extract-type-unmapped" },
-         },
-      ]);
+   it("loads a numeric array, and fails its build on a NaN, so none reaches a copy unchecked", async () => {
+      const status = (await (
+         await fetch(`${server.baseUrl}/api/v0/status`)
+      ).json()) as { loadErrors?: { package?: string; message?: string }[] };
+      expect(
+         (status.loadErrors ?? []).filter((e) => e.package === "arrays"),
+      ).toEqual([]);
+      const built = await run("arrays");
+      expect(built.status).toBe("FAILED");
+      expect(built.error ?? "").toContain(
+         "arrs_extract.amounts holds NaN on pg, a numeric",
+      );
+      const read = await query(
+         "arrays",
+         "arrays.malloy",
+         "run: arrs -> { aggregate: n }",
+      );
+      expect(read.status).toBe(409);
    });
 
    it("builds and serves a standalone package's own generations, the second extending the first", async () => {
@@ -657,5 +699,87 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          30_000,
          "the standalone run's incremental generation never served",
       );
+   });
+   it("builds a DuckDB origin's extract from a package file, and extracts chained on its copy through .table() and by name, each serving", async () => {
+      const done = await run("duckchain");
+      expect([
+         done.status,
+         done.error ?? null,
+         done.manifest?.failures ?? {},
+      ]).toEqual(["MANIFEST_FILE_READY", null, {}]);
+      const entries = Object.values(done.manifest!.entries!) as (Entry & {
+         dataAsOf: string;
+         extract: { target: string; upstreams?: unknown[] };
+      })[];
+      const byTarget = Object.fromEntries(
+         entries.map((e) => [e.extract.target, e]),
+      );
+      const up = byTarget["credible.duck_orders"];
+      expect(up.extract).toMatchObject({ generation: 1 });
+      expect(up.extract.upstreams).toBeUndefined();
+      // Each chained extract, through .table() or through the upstream's
+      // target by name, records the upstream generation it read, and its
+      // data is as old as that generation's: it is built from the copy,
+      // never from the origin.
+      for (const target of ["credible.duck_totals", "credible.duck_named"]) {
+         expect(byTarget[target].extract.upstreams).toEqual([
+            { kind: "extract", target: "credible.duck_orders", generation: 1 },
+         ]);
+         expect(byTarget[target].dataAsOf).toBe(up.dataAsOf);
+         expect(byTarget[target].connectionName).toBe("credible");
+      }
+      // A view target called by name in its own file: the package loads as
+      // served, and the extract chains to the view's copy.
+      const view = byTarget["credible.duck_view"];
+      expect(byTarget["credible.duck_view_down"].extract.upstreams).toEqual([
+         {
+            kind: "extract",
+            target: "credible.duck_view",
+            generation: view.extract.generation,
+         },
+      ]);
+      expect(byTarget["credible.duck_view_down"].dataAsOf).toBe(view.dataAsOf);
+      await until(
+         async () =>
+            (
+               await query(
+                  "duckchain",
+                  "duckchain.malloy",
+                  "run: totals -> { group_by: id, total; order_by: id }",
+               )
+            ).rows.length === 2,
+         30_000,
+         "the chained extract never served",
+      );
+      expect(
+         (
+            await query(
+               "duckchain",
+               "duckchain.malloy",
+               "run: totals -> { group_by: id, total; order_by: id }",
+            )
+         ).rows,
+      ).toEqual([
+         { id: 1, total: 1.5 },
+         { id: 2, total: 2.5 },
+      ]);
+      expect(
+         (
+            await query(
+               "duckchain",
+               "duckchain.malloy",
+               "run: named -> { aggregate: n }",
+            )
+         ).rows,
+      ).toEqual([{ n: 3 }]);
+      expect(
+         (
+            await query(
+               "duckchain",
+               "duckchain.malloy",
+               "run: view_down -> { aggregate: n }",
+            )
+         ).rows,
+      ).toEqual([{ n: 2 }]);
    });
 });

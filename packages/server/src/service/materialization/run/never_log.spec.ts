@@ -391,14 +391,16 @@ describe("build failure logs never carry the driver's message", () => {
    it("logs a declared-type cast that refused a value by its code", async () => {
       const { session, dispose } = createIsolatedBuildSession("never_log_cast");
       try {
-         const schema = await createTableWithDeclaredTypes(
+         const failed = await createTableWithDeclaredTypes(
             session,
             "t",
             `SELECT 'x${ROW_VALUE}' AS flag`,
             { columns: [{ name: "flag", type: "boolean" }] },
-         );
-         // The cast refused the value, so the warehouse's type is stored.
-         expect(schema).toEqual([{ name: "flag", type: "VARCHAR" }]);
+         ).catch((err: unknown) => err);
+         // The cast refused the value, so the build fails, and its error
+         // (which reaches the run's failures) does not quote it either.
+         expect(failed).toBeInstanceOf(Error);
+         expect((failed as Error).message).not.toContain(ROW_VALUE);
       } finally {
          await dispose();
       }

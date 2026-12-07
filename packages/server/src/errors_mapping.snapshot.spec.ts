@@ -18,8 +18,6 @@ import {
    ChainedShapeNotCarriedError,
    ContractCaptureFailedError,
    SchemaIncompatibleError,
-   UpstreamContractInsufficientError,
-   UpstreamContractUnreadError,
    UpstreamConnectionUnprovenError,
    ChainedUpstreamMissingError,
    CompileRefusedError,
@@ -54,6 +52,8 @@ import {
    IndexSourceUnbuiltError,
    ExtractRefinementRefusedError,
    ExtractSqlRefusedError,
+   ExtractTargetRefusedError,
+   ExtractTimezoneRefusedError,
    ExtractUnavailableError,
    MaterializationEligibilityError,
    MaterializedTableDropRefusedError,
@@ -459,22 +459,6 @@ const CASES: Array<[string, () => unknown]> = [
          ),
    ],
    [
-      "UpstreamContractInsufficientError",
-      () =>
-         new UpstreamContractInsufficientError(
-            "'web_sessions' compares strings over its stored upstreams, and the table of 'ga4_events' records none",
-            ["abc123"],
-         ),
-   ],
-   [
-      "UpstreamContractUnreadError",
-      () =>
-         new UpstreamContractUnreadError(
-            "'web_sessions' compares 'permission', which the table of 'ga4_events' records as compared unlike live only because its build's catalog read did not complete",
-            ["abc123"],
-         ),
-   ],
-   [
       "UpstreamConnectionUnprovenError",
       () =>
          new UpstreamConnectionUnprovenError(
@@ -608,10 +592,14 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "ExtractUnavailableError not built",
       () =>
-         new ExtractUnavailableError("EXTRACT_NOT_BUILT", "credible.orders", {
-            queryName: "orders_extract",
-            modelPath: "sales.malloy",
-         }),
+         new ExtractUnavailableError(
+            "EXTRACT_AWAITING_BUILD",
+            "credible.orders",
+            {
+               queryName: "orders_extract",
+               modelPath: "sales.malloy",
+            },
+         ),
    ],
    [
       "ExtractUnavailableError refused",
@@ -628,7 +616,44 @@ const CASES: Array<[string, () => unknown]> = [
       "ExtractRefinementRefusedError",
       () =>
          new ExtractRefinementRefusedError(
-            "A refinement of orders -> by_name, an extract's target, does not compile against its stored copy: 'no_such_field' is not defined",
+            "it does not compile against orders -> by_name's outputs: 'no_such_field' is not defined",
+            {
+               target: "credible.by_name",
+               sourceName: "orders",
+               viewName: "by_name",
+               modelPath: "sales.malloy",
+            },
+         ),
+   ],
+   [
+      "ExtractRefinementRefusedError where",
+      () =>
+         new ExtractRefinementRefusedError(
+            "its where: names revenue, which orders_q outputs as something other than orders's revenue (a measure, its own definition, or another value under that name), so it would filter the stored output where live filters orders's rows; filter in a later stage (orders_q -> { where: … }) instead",
+            {
+               target: "credible.orders_q",
+               queryName: "orders_q",
+               modelPath: "sales.malloy",
+            },
+         ),
+   ],
+   [
+      "ExtractRefinementRefusedError no target",
+      () =>
+         new ExtractRefinementRefusedError(
+            "A query may not name __publisher_x…: those names are the extracts compile's own",
+         ),
+   ],
+   [
+      "ExtractTimezoneRefusedError",
+      () =>
+         new ExtractTimezoneRefusedError(
+            {
+               target: "credible.daily",
+               sourceName: "daily",
+               modelPath: "sales.malloy",
+            },
+            "day",
          ),
    ],
    [
@@ -636,6 +661,20 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          new ExtractSqlRefusedError(
             "A statement on 'credible' reads 'credible.crm.secret', which it may not: in a package that declares extracts into 'credible', SQL on it reads only one SELECT over the package's own extracts and the tables of credible's main schema or one its readableSchemas lists",
+         ),
+   ],
+   [
+      "ExtractSqlRefusedError package route",
+      () =>
+         new ExtractSqlRefusedError(
+            "extract-raw-sql: raw SQL on credible is refused in package sales, which declares extracts into it (credible.orders): an extract is read only through the package's models, and credible's own tables of those names are not the extract. Query it through a model, or run raw SQL on the environment's credible connection, which reads the database as it is.",
+         ),
+   ],
+   [
+      "ExtractTargetRefusedError",
+      () =>
+         new ExtractTargetRefusedError(
+            "extract-target-introspection: credible table credible.main.orders is refused in package sales, which declares it an extract target: the package reads it only from its extract, and the database's own table of that name is not the extract.",
          ),
    ],
    [

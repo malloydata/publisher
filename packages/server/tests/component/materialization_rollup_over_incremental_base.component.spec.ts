@@ -41,7 +41,7 @@ function modelOf(grain: string): string {
    return `##! experimental.persistence
 source: ev is warehouse.table('${q("ev")}')
 
-#@ persist name="${q("inc")}" refresh="incremental" watermark="d"
+#(materialize) name="${q("inc")}" refresh="incremental" watermark="d"
 source: daily is ev -> {
   group_by: d, region
   aggregate: amt_sum is amt.sum(), rows is count()
@@ -84,7 +84,7 @@ function sorted(rows: Row[]): string[] {
 }
 
 describe.skipIf(!POSTGRES_URL)(
-   "a database rollup over an incremental #@ persist base",
+   "a database rollup over an incremental #(materialize) base",
    () => {
       let root: string;
       let envPath: string;

@@ -4,7 +4,7 @@
     "built": [
       {
         "name": "orders_day",
-        "tier": "storage"
+        "tier": "database"
       }
     ],
     "verdicts": [
@@ -81,20 +81,21 @@
           "sourceName": "orders_day"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "cf6c2281690c971942ff332467ce619bec171da2343df93aa5ed71cc4a4bef20",
-          "tableSql": "sha256:5641a09054ad3d33",
-          "tier": "storage",
+          "tableSql": "sha256:1d6247dfe61b91ee",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "a joined dimension, served",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {

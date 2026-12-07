@@ -30,7 +30,7 @@ reads it.
 | --- | --- |
 | Nodes by `sourceID`, a name index per model, kind, base edge (`extends`, rename, query base), a composite's members | Built (PR 1) |
 | The chain walk (path report), reachability (unreachable verdict), the build-side reach (chained builds) | Built (PR 1), replacing three hand-written walkers |
-| The keying rule for storage eligibility, the storage bind filter and the verdicts' bind check | Built (PR 1); the ratchet spec lists the name-keyed uses left to migrate |
+| The keying rule for stored-table eligibility, the bind filter and the verdicts' bind check | Built (PR 1); the ratchet spec lists the name-keyed uses left to migrate |
 | Pipeline references on each node | Read on demand by the walks (`pipelineReferences`); stored on the node with PR 2's generator |
 | Joins (relationship, target, added or inherited, cross-connection mark) | PR 3 (rewriter) and PR 4 (joins) |
 | Annotations per segment, origin connection | PR 2 (generator) |
@@ -39,14 +39,35 @@ reads it.
 
 ## The keying rule
 
-Four identities, each used for one thing:
+Five identities, each used for one thing:
 
 | Identity | Key | Used for |
 | --- | --- | --- |
 | A declaration | `sourceID` (`name@<model URL>`) | Every map, gate and lookup about a source |
-| A stored table | its address: the content address (`sourceEntityId`, computed once per plan in `plan/addressing.ts` and held in `PackagePlan.addresses`), its tier, and its place: a binding's `destinationName` is the `storage=` destination for a storage table and the source's own connection for a database one. With `persist.addressIncludesDestination` on, the destination is folded into the content address itself; otherwise it is carried beside it. Where Malloy files the table under another key, the plan records that key in `PackagePlan.compilerKeys` | Bindings, the catalog, verdicts and the path report |
-| A physical table | a name in a place (a connection or a `storage=` destination), compared by the keys in `domain/physical_table.ts`, each named for what it is safe for; a run records one as a `TableRecord` | Builds, claims, uniqueness, the reclaim. Never a binding or a gate |
+| A stored table | its address: the content address (`sourceEntityId`, computed once per plan in `plan/addressing.ts` and held in `PackagePlan.addresses`), its tier, and its place, the source's own connection (a binding's `connectionName`). Where Malloy files the table under another key, the plan records that key in `PackagePlan.compilerKeys` | Bindings, the catalog, verdicts and the path report |
+| An extract | the second address kind: its address, `<target>__x<16 hex>`, which is also its `sourceEntityId`: a hash of the extract query's text and every definition it reads, `into=`, the environment and package, and each read connection's dataset identity, never the emitted SQL ([docs/extracts.md](extracts.md#the-tables-name)); each build is a generation, `<address>__g<N>` | Its plan entry, manifest entry, binding and `/status` row |
+| A physical table | a name in a place (a connection, or for an extract the storage destination over its managed catalog), compared by the keys in `domain/physical_table.ts`, each named for what it is safe for; a run records one as a `TableRecord` | Builds, claims, uniqueness, the reclaim. Never a binding or a gate |
 | A name | the name in one model's namespace | Display and logs only |
+
+There are two address kinds, one per mechanism, and they guarantee different
+things:
+
+| Address kind | Inputs | Moves when | Scope |
+| --- | --- | --- | --- |
+| Stored address (`sourceEntityId` of a stored table) | the connection's digest, the compiled SQL, the table fold and the upstream schemas the build reads | the emitted SQL, an upstream's native types, or the connection changes | the same in every package that compiles the same SQL on the same connection; the package is in the table's name, not its address |
+| Extract address (`<target>__x<16 hex>`) | the extract query's Malloy text and every definition it reads, `into=`, the environment and package, and each read connection's identity | the query text, a definition it reads, the destination, or a read connection's dataset changes; never a Malloy upgrade alone | one package in one environment |
+
+The two kinds read a connection differently: the stored address folds the
+connection's digest, the extract address its identity
+(`service/extracts/extract_connection_identity.ts`), which refuses a
+connection that cannot say which dataset it reads. They are not one function,
+since either choice would move every address of the other kind. The stored address keeps folding the emitted SQL; whether it should
+follow the extract address and fold a semantic hash instead waits on a
+semantic hash from Malloy core.
+
+An extract's address is also the prefix of its physical names: each build is a
+write-once generation, `<address>__g<N>`, and a binding names the generation
+it reads. A stored table's physical name is never part of its address.
 
 The address is not yet one named type: its parts travel together on the
 table plan, the manifest entry and the binding. The rules that judge a table
@@ -102,7 +123,7 @@ One node per declaration, keyed by `sourceID`:
   inherited it from its base, and whether the target is on a different origin
   connection.
 - **Annotations:** which annotations apply on this segment, read through the
-  annotation reader (`annotation_reader.ts`): `#@ persist` with `storage=`,
+  annotation reader (`annotation_reader.ts`): `#@ persist`,
   `#@ preaggregate`, `#(authorize)`, `#(access_filter)`, `#(carries)`,
   `#(classification)`. Each records whether the node wrote it or inherited it.
   `#@ persist` is inherited along `extend` and renames, never across a
@@ -174,12 +195,9 @@ which of their tables) a build reads.
 
 A join whose target is on a different origin connection is marked. Malloy
 refuses such a join in the author's file (`join-connection-mismatch`), so a
-model that has one fails to load and never reaches the map. The mark matters
-for the served copy: a re-root moves a source onto its destination, and a
-reference join it keeps to a source that is not stored there now crosses
-connections. The served copy leaves that join out (with what reads it), so
-the map reports which joins depend on which tables, and a query through one is
-answered live.
+model that has one fails to load and never reaches the map. A re-root keeps
+the source on its own connection (a stored table) or reads its extract's
+generation in the extract's catalog, so no re-root creates such a join.
 
 ## Who consumes it
 
@@ -189,7 +207,15 @@ answered live.
   stops at persisted nodes (replacing `reachedPersistedSources`).
 - **Serving core (PR 3):** the rewriter takes a query's source node, walks its
   chain to the nearest table that can stand for each segment, and re-roots the
-  text onto it.
+  text onto it. One predicate (`service/view_call.ts`) decides whether a query calls a
+  stored view exactly, for two targets: a stored table (`virtual()` on the
+  source's own connection) and an extract's generation (its table in the
+  extract's catalog, with the projection marker). The declaration spans and
+  chain walks are still two: the served copy's over lexer tokens, the extract
+  re-root's over the parse tree.
+  The outcomes stay each mechanism's: a stored source whose view is not
+  called exactly answers live; an extract view called any other way is
+  refused (400), since an extract never answers live.
 - **Router and catalog:** the per-table catalog the phases 0–2 review
   recommends is the map's table links joined with the plan and the bindings,
   computed at bind time. Verdicts, the path report's `considered` and
@@ -214,7 +240,7 @@ verdict tests stay green.
     walk follows declared edges; a differential test over the bundled
     packages, the test fixtures and the hammer models asserts it reaches at
     least everything the scan did, so no package gains a false `unreachable`.
-- The keying rule where the map is consumed: storage eligibility and the bind
+- The keying rule where the map is consumed: stored-table eligibility and the bind
   filter move from source names to `sourceID`s, and rollups are recorded by
   their synthesized `sourceID` instead of passing on their generated names.
 

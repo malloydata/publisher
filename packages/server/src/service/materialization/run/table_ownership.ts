@@ -77,7 +77,11 @@ import { externalEnv } from "../../../settings/external";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import { errMessage } from "../../../utils";
 import { deriveAnnotationFields, type RunPlan } from "./run_plan";
-import { isLegacyFailedEntry, type ManifestEntry } from "../domain/types";
+import {
+   isLegacyFailedEntry,
+   type ManifestEntry,
+   entryDestination,
+} from "../domain/types";
 import { capabilitiesOf } from "../domain/dialect";
 import { hasReservedTableSuffix } from "../domain/table_name";
 import {
@@ -353,7 +357,7 @@ export function packageRecordsName(
                !isLegacyFailedEntry(entry) &&
                entry.physicalTableName === target.physicalTableName &&
                entry.connectionName === target.connectionName &&
-               (entry.storageDestinationName ?? undefined) ===
+               (entryDestination(entry) ?? undefined) ===
                   (target.storageDestinationName ?? undefined),
          ),
    );
@@ -543,8 +547,8 @@ export async function uncarryUnownedTables(
       if (!entry?.connectionName) continue;
       const target = {
          connectionName: entry.connectionName,
-         ...(entry.storageDestinationName
-            ? { storageDestinationName: entry.storageDestinationName }
+         ...(entryDestination(entry)
+            ? { storageDestinationName: entryDestination(entry) }
             : {}),
       };
       let ours = false;

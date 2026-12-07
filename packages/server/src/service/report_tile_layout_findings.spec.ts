@@ -34,7 +34,7 @@ const FLIGHTS = `source: flights is duckdb.sql("SELECT 'AA' AS carrier, 'SFO' AS
 
 // The shape the report builder saves: the grid width beside the artifact tag,
 // and a tile's width on a view in an extension of the imported source.
-const GRID_REPORT = `## artifact { layout=grid title="Flights" tiles=["flights -> by_carrier", "flights_tiles -> by_origin_tile", "top_origins"] } dashboard { columns=3 }
+const GRID_REPORT = `## artifact { layout="grid" title="Flights" tiles=["flights -> by_carrier", "flights_tiles -> by_origin_tile", "top_origins"] } dashboard { columns=3 }
 import { flights } from 'flights.malloy'
 
 source: flights_tiles is flights extend {
@@ -49,7 +49,7 @@ query: top_origins is flights -> by_origin
 `;
 
 // A linear report is one column, so a width on its tile does nothing.
-const LINEAR_REPORT = `## artifact { layout=linear title="Notes" tiles=["flights -> by_dest"] }
+const LINEAR_REPORT = `## artifact { layout="linear" title="Notes" tiles=["flights -> by_dest"] }
 import { flights } from 'flights.malloy'
 `;
 

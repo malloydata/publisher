@@ -102,7 +102,7 @@ const RAW_TABLES = [
  * A package of `model` on a fresh DuckDB environment, set up before the
  * enclosing describe's tests and torn down after them.
  */
-function packageOf(model: string, storageDestinations: object[] = []) {
+function packageOf(model: string) {
    let restore: () => void;
    let root: string;
    let env: Environment;
@@ -142,7 +142,7 @@ function packageOf(model: string, storageDestinations: object[] = []) {
                duckdbConnection: { setupSQL: "SELECT 1" },
             } as never,
          ],
-         storageDestinations as never[],
+         [],
       );
       const warehouse = await env.getMalloyConnection("warehouse");
       for (const statement of RAW_TABLES) await warehouse.runSQL(statement);
@@ -318,66 +318,5 @@ source: ma is pa extend {
          physicalTableName: pb.physicalTableName,
          builtAt: pb.builtAt,
       });
-   });
-});
-
-describe("a #(materialize) source inlining a persisted source whose storage= twin it references", () => {
-   const { build, live, stored, upstreamsOf } = packageOf(
-      `##! experimental { persistence }
-source: raw is warehouse.table('main.ij_raw') extend { primary_key: id }
-source: raw2 is warehouse.table('main.ij_raw2') extend { primary_key: id }
-
-#@ persist name="ij_pa"
-source: pa is raw -> { group_by: id, c }
-
-#@ persist name="ij_pb"
-source: pb is raw2 -> { group_by: id, e } extend { primary_key: id }
-
-#@ persist name="ij_pb2" storage="lake"
-source: pb2 is raw2 -> { group_by: id, e } extend { primary_key: id }
-
-#(materialize) name="ij_ma" inline=["pb"]
-source: ma is pa extend {
-  join_one: pb on pb.id = id
-  join_one: pb2 on pb2.id = id
-  dimension: e2 is pb.e
-}
-`,
-      [
-         {
-            name: "lake",
-            type: "ducklake",
-            ducklakeConnection: {
-               catalog: {
-                  postgresConnection: {
-                     host: "h",
-                     databaseName: "d",
-                     userName: "u",
-                  },
-               },
-               storage: { bucketUrl: "/tmp/unused-lake" },
-            },
-         },
-      ],
-   );
-
-   it("plans it over the warehouse twin, not the storage= one", () => {
-      expect(upstreamsOf("ma")).toEqual(["pa", "pb"]);
-   });
-
-   it("builds it alone over the warehouse twin's table", async () => {
-      const scoped = await build({ sourceNames: ["ma"] });
-      expect([scoped.status, scoped.error]).toEqual([
-         "MANIFEST_FILE_READY",
-         null,
-      ]);
-      expect(scoped.metadata).toMatchObject({ sourcesBuilt: 3 });
-      const [pbAddress, pb] = entryNamed(scoped, "pb");
-      expect(entryNamed(scoped, "ma")[1].builtFrom).toContainEqual({
-         sourceEntityId: pbAddress,
-         physicalTableName: pb.physicalTableName,
-         builtAt: pb.builtAt,
-      });
-      expect(await stored(scoped)).toEqual(await live());
    });
 });

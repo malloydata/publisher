@@ -55,7 +55,7 @@ describe("normalizer", () => {
 
 describe("planSnapshot", () => {
    it(
-      "names a chained storage= build's string read upstream as <pkg>, whichever stage it is planned in",
+      "names a chained build's upstream as <pkg>, whichever stage it is planned in",
       async () => {
          const pkg = tempDir("plan-snapshot-pkg-");
          fs.writeFileSync(
@@ -71,9 +71,9 @@ describe("planSnapshot", () => {
             [
                "##! experimental.persistence",
                "source: orders is duckdb.table('orders.csv')",
-               '#@ persist storage="lake" name="ps_rollup"',
+               '#@ persist name="ps_rollup"',
                "source: rollup is orders -> { group_by: region; aggregate: total is amount.sum() }",
-               '#@ persist storage="lake" name="ps_by_region"',
+               '#@ persist name="ps_by_region"',
                "source: by_region is rollup -> { group_by: region; aggregate: t is total.sum() }",
                "",
             ].join("\n"),
@@ -83,7 +83,6 @@ describe("planSnapshot", () => {
             const snapshot = await planSnapshot({
                packageDir: pkg,
                stage,
-               profile: { addressIncludesDestination: false },
             });
             const text = JSON.stringify(snapshot);
             expect(text).not.toContain(stage);
@@ -91,17 +90,14 @@ describe("planSnapshot", () => {
             return snapshot;
          };
          const first = await plan();
-         const reads = first.sources["by_region@<pkg>/m.malloy"]
-            ?.stringReads as { reads: { upstream: string }[] } | undefined;
-         // Not vacuous: the chained build records a read on its upstream.
-         expect(reads?.reads.map((r) => r.upstream)).toEqual([
-            "rollup@<pkg>/m.malloy",
-         ]);
+         const dependsOn = first.sources["by_region@<pkg>/m.malloy"]?.dependsOn;
+         // Not vacuous: the chained build reads its upstream.
+         expect(dependsOn).toEqual(["rollup@<pkg>/m.malloy"]);
          // An address hashes the staged path, so differs by stage (a plan-diff
-         // plans both sides at one stage); a string read does not.
+         // plans both sides at one stage); the upstream it names does not.
          expect(
-            (await plan()).sources["by_region@<pkg>/m.malloy"]?.stringReads,
-         ).toEqual(reads);
+            (await plan()).sources["by_region@<pkg>/m.malloy"]?.dependsOn,
+         ).toEqual(dependsOn);
       },
       { timeout: 120000 },
    );

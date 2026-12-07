@@ -48,168 +48,6 @@ describe("scenario grammar: strict parse", () => {
       expect(parsed.steps.map((s) => s.kind)).toEqual(["publisher", "query"]);
    });
 
-   it("parses each ## Destination action", () => {
-      const parsed = parseMarkdownForTest(
-         `${FRONT}
-## Destination tables
-
-Expect:
-
-| name |
-| ---- |
-| a    |
-
-## Destination drop a (schema=analytics)
-
-## Destination cleanup (snapshots=7d, files=0s)
-
-deleted: 1
-
-## Destination files (dest=other)
-
-Expect:
-
-| table |
-| ----- |
-| b     |
-`,
-         "t",
-      );
-      expect(
-         parsed.steps.map((s) =>
-            s.kind === "destination"
-               ? [
-                    s.action,
-                    s.dest,
-                    s.schema,
-                    s.table,
-                    s.snapshotsAgeMs,
-                    s.filesAgeMs,
-                    s.deleted,
-                 ]
-               : s.kind,
-         ),
-      ).toEqual([
-         ["tables", "lake", "main", undefined, undefined, undefined, undefined],
-         ["drop", "lake", "analytics", "a", undefined, undefined, undefined],
-         ["cleanup", "lake", "main", undefined, 7 * 864e5, 0, 1],
-         ["files", "other", "main", undefined, undefined, undefined, undefined],
-      ]);
-   });
-
-   it("parses a refused listing, and a destination's metadata schema", () => {
-      const parsed = parseMarkdownForTest(
-         `${FRONT}
-## Connection fresh (type=ducklake, metadataSchema=tenant_fresh)
-
-## Destination tables (dest=fresh)
-
-status: 404
-`,
-         "t",
-      );
-      expect(parsed.connectionDecls).toEqual([
-         {
-            env: "default",
-            name: "fresh",
-            kind: "ducklake",
-            metadataSchema: "tenant_fresh",
-         },
-      ]);
-      const step = parsed.steps[0]!;
-      expect(step.kind === "destination" && [step.action, step.status]).toEqual(
-         ["tables", 404],
-      );
-   });
-
-   it("parses (within=) on ## Destination tables, and refuses it elsewhere", () => {
-      const parsed = parseMarkdownForTest(
-         `${FRONT}\n## Destination tables (within=5s)\n\nExpect:\n\n| name |\n| ---- |\n| a    |\n`,
-         "t",
-      );
-      const step = parsed.steps[0]!;
-      expect(step.kind === "destination" && step.withinMs).toBe(5000);
-      expect(() =>
-         parseMarkdownForTest(
-            `${FRONT}\n## Destination files (within=5s)\n\nExpect:\n\n| table |\n| ----- |\n| a     |\n`,
-            "t",
-         ),
-      ).toThrow(/applies only to ## Destination tables/);
-      expect(() =>
-         parseMarkdownForTest(
-            `${FRONT}\n## Destination tables (within=5s)\n\nstatus: 404\n`,
-            "t",
-         ),
-      ).toThrow(/not a status/);
-      for (const bad of ["0s", "61s", "5", "500ms"])
-         expect(() =>
-            parseMarkdownForTest(
-               `${FRONT}\n## Destination tables (within=${bad})\n\nExpect:\n\n| name |\n| ---- |\n| a    |\n`,
-               "t",
-            ),
-         ).toThrow(/takes 1s to 60s/);
-   });
-
-   it("rejects status: anywhere it would not be compared", () => {
-      expect(() =>
-         parseMarkdownForTest(
-            `${FRONT}\n## Destination files\n\nstatus: 404\n`,
-            "t",
-         ),
-      ).toThrow(/applies only to ## Destination tables/);
-      expect(() =>
-         parseMarkdownForTest(
-            `${FRONT}\n## Destination tables\n\nstatus: 404\n\nExpect:\n\n| name |\n| ---- |\n| a    |\n`,
-            "t",
-         ),
-      ).toThrow(/not both/);
-   });
-
-   it("parses dataPath=recorded on a ducklake connection, and only there", () => {
-      const parsed = parseMarkdownForTest(
-         `${FRONT}\n## Connection nb (type=ducklake, dataPath=recorded)\n`,
-         "t",
-      );
-      expect(parsed.connectionDecls).toEqual([
-         {
-            env: "default",
-            name: "nb",
-            kind: "ducklake",
-            recordedDataPath: true,
-         },
-      ]);
-      expect(() =>
-         parseMarkdownForTest(
-            `${FRONT}\n## Connection pg2 (type=postgres, dataPath=recorded)\n`,
-            "t",
-         ),
-      ).toThrow(/applies only to type=ducklake/);
-      expect(() =>
-         parseMarkdownForTest(
-            `${FRONT}\n## Connection nb (type=ducklake, dataPath=bucket)\n`,
-            "t",
-         ),
-      ).toThrow(/must be "recorded"/);
-   });
-
-   it("rejects a metadataSchema on anything but a ducklake connection", () => {
-      expect(() =>
-         parseMarkdownForTest(
-            `${FRONT}\n## Connection pg2 (type=postgres, metadataSchema=s)\n`,
-            "t",
-         ),
-      ).toThrow(/applies only to type=ducklake/);
-   });
-
-   it("requires a stated window on ## Destination cleanup", () => {
-      expect(() =>
-         parseMarkdownForTest(
-            `${FRONT}\n## Destination cleanup (files=0s)\n`,
-            "t",
-         ),
-      ).toThrow(/snapshots=<n>/);
-   });
-
    it("rejects an unknown section kind", () => {
       expect(() =>
          parseMarkdownForTest(`${FRONT}\n## Bulid targets\n`, "t"),
@@ -471,29 +309,28 @@ run: daily -> { select: total }
 
    it("reads per-entry ## Manifest attributes", () => {
       const parsed = parseMarkdownForTest(
-         `${FRONT}\n## Manifest\n\n- a -> t_a @ lake (unplanned)\n- b -> t_b @ lake (fallback=live)\n- c -> t_c @ lake\n`,
+         `${FRONT}\n## Manifest\n\n- a -> t_a (unplanned)\n- b -> t_b (fallback=live)\n- c -> t_c\n`,
          "t",
       );
       const step = parsed.steps[0] as {
          entries: { src: string; unplanned: boolean; fallback?: string }[];
       };
       expect(step.entries).toEqual([
-         { src: "a", table: "t_a", dest: "lake", unplanned: true },
+         { src: "a", table: "t_a", unplanned: true },
          {
             src: "b",
             table: "t_b",
-            dest: "lake",
             unplanned: false,
             fallback: "live",
          },
-         { src: "c", table: "t_c", dest: "lake", unplanned: false },
+         { src: "c", table: "t_c", unplanned: false },
       ]);
    });
 
    it("rejects a misspelled ## Manifest attribute", () => {
       expect(() =>
          parseMarkdownForTest(
-            `${FRONT}\n## Manifest\n\n- a -> t_a @ lake (unplaned)\n`,
+            `${FRONT}\n## Manifest\n\n- a -> t_a (unplaned)\n`,
             "t",
          ),
       ).toThrow(/unknown attribute "unplaned"/);
@@ -501,26 +338,25 @@ run: daily -> { select: total }
 
    it("reads per-source (failed) on an orchestrated build", () => {
       const parsed = parseMarkdownForTest(
-         `${FRONT}\n## Build (orchestrated)\n\n- a -> t_a @ lake\n- b -> nosuch.t_b @ lake (failed)\n`,
+         `${FRONT}\n## Build (orchestrated)\n\n- a -> t_a\n- b -> nosuch.t_b (failed)\n`,
          "t",
       );
       const step = parsed.steps[0] as {
          sources: {
             src: string;
             name: string;
-            dest: string;
             failed: boolean;
          }[];
       };
       expect(step.sources).toEqual([
-         { src: "a", name: "t_a", dest: "lake", failed: false },
-         { src: "b", name: "nosuch.t_b", dest: "lake", failed: true },
+         { src: "a", name: "t_a", failed: false },
+         { src: "b", name: "nosuch.t_b", failed: true },
       ]);
    });
 
    it("reads per-source (reused) / (recomputed) on an orchestrated build", () => {
       const parsed = parseMarkdownForTest(
-         `${FRONT}\n## Build (orchestrated)\n\n- a -> t_a @ lake (reused)\n- b -> t_b @ lake (recomputed)\n- c -> t_c @ lake\n`,
+         `${FRONT}\n## Build (orchestrated)\n\n- a -> t_a (reused)\n- b -> t_b (recomputed)\n- c -> t_c\n`,
          "t",
       );
       const step = parsed.steps[0] as {
@@ -544,7 +380,7 @@ run: daily -> { select: total }
       ]) {
          expect(() =>
             parseMarkdownForTest(
-               `${FRONT}\n## Build (orchestrated)\n\n- a -> t_a @ lake (${attrs})\n`,
+               `${FRONT}\n## Build (orchestrated)\n\n- a -> t_a (${attrs})\n`,
                "t",
             ),
          ).toThrow(/## Build \(orchestrated\)/);
@@ -574,7 +410,7 @@ run: daily -> { select: total }
    it("rejects a misspelled orchestrated source attribute", () => {
       expect(() =>
          parseMarkdownForTest(
-            `${FRONT}\n## Build (orchestrated)\n\n- a -> t_a @ lake (faild)\n`,
+            `${FRONT}\n## Build (orchestrated)\n\n- a -> t_a (faild)\n`,
             "t",
          ),
       ).toThrow(/unknown attribute "faild"/);
@@ -586,7 +422,7 @@ run: daily -> { select: total }
    it("rejects (failed) on a refused build", () => {
       expect(() =>
          parseMarkdownForTest(
-            `${FRONT}\n## Build refused (orchestrated)\n\n- a -> t_a @ lake (failed)\n`,
+            `${FRONT}\n## Build refused (orchestrated)\n\n- a -> t_a (failed)\n`,
             "t",
          ),
       ).toThrow(/`\(failed\)` is meaningless on a refused build/);
@@ -685,7 +521,7 @@ describe("scenario grammar: package versions", () => {
    it("refuses (version=) on an orchestrated build, which could not carry it", () => {
       expect(() =>
          parseMarkdownForTest(
-            `${FRONT}\n## Build (orchestrated, version=1.0.0)\n\n- daily -> daily_t @ lake\n`,
+            `${FRONT}\n## Build (orchestrated, version=1.0.0)\n\n- daily -> daily_t\n`,
             "t",
          ),
       ).toThrow("not supported with (orchestrated)");

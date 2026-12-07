@@ -1,6 +1,17 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"events\": `name`, `refresh`, `watermark`, `merge_key` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "ivl.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"ivl_rows\" refresh=\"incremental\" watermark=\"loaded_at\" merge_key=\"id\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "events"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",

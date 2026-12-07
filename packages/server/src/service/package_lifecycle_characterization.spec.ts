@@ -78,7 +78,7 @@ describe("package lifecycle (characterization)", () => {
       const env = await Environment.create("e", envPath, []);
       writePackageDir(
          "pkg",
-         `##! experimental.persistence\n#@ persist name="ones_t"\nsource: ones is duckdb.sql("SELECT 1 as x") -> { select: * }\n`,
+         `##! experimental.persistence\n#(materialize) name="ones_t"\nsource: ones is duckdb.sql("SELECT 1 as x") -> { select: * }\n`,
       );
       writePackageDir("plain", GOOD_MODEL);
       seed(env, "pkg");

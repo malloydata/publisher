@@ -52,22 +52,22 @@ ORDER BY 2 desc NULLS LAST
 
 source: orders is orders_pg.table('public.ivc_orders')
 
-                                                                                  
+                                                                     
 source: batch_totals is orders -> {
   group_by: batch
   aggregate: total_amount is amount.sum()
 }
 
-                                                                                  
+                                                                     
 source: doubled is batch_totals -> {
   group_by: batch
   aggregate: doubled_total is total_amount.sum() * 2
 }
 
-#@ persist name="ivc_batches" storage=lake refresh="incremental" watermark="batch"
+#@ persist name="ivc_batches" refresh="incremental" watermark="batch"
 source: batch_totals__persist is batch_totals
 
-#@ persist name="ivc_doubled" storage=lake refresh="incremental" watermark="batch"
+#@ persist name="ivc_doubled" refresh="incremental" watermark="batch"
 source: doubled__persist is doubled
 
 -- ==== <hammer>/ivc/ivc.malloy (text 2 of 2)
@@ -76,17 +76,17 @@ source: doubled__persist is doubled
 
 source: orders is orders_pg.table('public.ivc_orders')
 
-#@ persist name="ivc_batches" storage=lake refresh="incremental" watermark="batch"
+#@ persist name="ivc_batches" refresh="incremental" watermark="batch"
 source: batch_totals is orders -> {
   group_by: batch
   aggregate: total_amount is amount.sum()
 }
 
-                                                                                  
+                                                                     
 source: doubled is batch_totals -> {
   group_by: batch
   aggregate: doubled_total is total_amount.sum() * 2
 }
 
-#@ persist name="ivc_doubled" storage=lake refresh="incremental" watermark="batch"
+#@ persist name="ivc_doubled" refresh="incremental" watermark="batch"
 source: doubled__persist is doubled

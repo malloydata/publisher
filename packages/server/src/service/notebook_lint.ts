@@ -65,7 +65,7 @@ export const CELLS_REMOVED_MESSAGE =
    "a linear report written as `run:` cells is no longer read, so this file is not a report. Fix: list its tiles in `tiles=[…]` (a text tile per prose block, a query tile per view), or remove the `## artifact` tag.";
 
 const TILE_ENTRY_FIX =
-   'Fix: every `source -> view` entry in `tiles` is a quoted string (`"orders_tiles -> headline"`), and a text entry is a bare name followed by `{ kind=text }` (`intro { kind=text }`).';
+   'Fix: every `source -> view` entry in `tiles` is a quoted string (`"orders_tiles -> headline"`), and a text entry is a quoted name followed by `{ kind="text" }` (`"intro" { kind="text" }`).';
 
 /** The first `max` characters of a line, for quoting it in a message. */
 const quoted = (line: string, max = 60) => line.trim().slice(0, max);
@@ -77,11 +77,11 @@ const asTileName = (token: string) => {
 };
 
 const tileEntryFix = (name: string) =>
-   `write \`##|(markdown) ${name}\` and list \`${name} { kind=text }\` in \`tiles\``;
+   `write \`##|(markdown) ${name}\` and list \`"${name}" { kind="text" }\` in \`tiles\``;
 
 /** A text tile for prose that cannot sit on the opener line: the name goes there and the prose below it. */
 const tileBlockFix = (name: string, body: string) =>
-   `write \`##|(markdown) ${name}\`, put \`${body}\` on the line below it, and list \`${name} { kind=text }\` in \`tiles\``;
+   `write \`##|(markdown) ${name}\`, put \`${body}\` on the line below it, and list \`"${name}" { kind="text" }\` in \`tiles\``;
 
 /**
  * Findings that explain why a report file will not show what its author wrote,
@@ -441,7 +441,7 @@ export function lintNotebookText(
             const fix = !asTile
                ? `write \`${sigil}|${description ? '"' : "(markdown)"}\` and put \`${after}\` on the line below it`
                : TEXT_BLOCK_NAME.test(after)
-                 ? `put a space after the route, as in \`##|(markdown) ${after}\`, and list \`${after} { kind=text }\` in \`tiles\``
+                 ? `put a space after the route, as in \`##|(markdown) ${after}\`, and list \`"${after}" { kind="text" }\` in \`tiles\``
                  : tileBlockFix("name", after);
             add(
                line,
@@ -573,7 +573,7 @@ export function lintNotebookText(
          add(
             line,
             LAYOUT_UNKNOWN,
-            `\`layout=${declaredLayout}\` is not a layout Publisher knows (grid, linear), so the tag's other properties decide it. Fix: write \`layout=grid\` or \`layout=linear\`.`,
+            `\`layout=${declaredLayout}\` is not a layout Publisher knows (grid, linear), so the tag's other properties decide it. Fix: write \`layout="grid"\` or \`layout="linear"\`.`,
             "error",
          );
       }
@@ -600,13 +600,13 @@ export function lintNotebookText(
       if (tag.status === "kind-removed")
          return [
             "report-kind-removed",
-            `\`kind=${tag.kind}\` is no longer read, so this file is not a report. Fix: remove \`kind=${tag.kind}\` and write \`layout=grid\` or \`layout=linear\`.`,
+            `\`kind=${tag.kind}\` is no longer read, so this file is not a report. Fix: remove \`kind=${tag.kind}\` and write \`layout="grid"\` or \`layout="linear"\`.`,
          ];
       if (tag.status === "cells-removed")
          return tag.unknownLayout !== undefined
             ? [
                  LAYOUT_UNKNOWN,
-                 `\`layout=${tag.unknownLayout}\` is not a layout Publisher knows (grid, linear), and the tag lists no tiles, so this file is not a report. Fix: write \`layout=grid\` or \`layout=linear\`, and list the tiles in \`tiles=[…]\`.`,
+                 `\`layout=${tag.unknownLayout}\` is not a layout Publisher knows (grid, linear), and the tag lists no tiles, so this file is not a report. Fix: write \`layout="grid"\` or \`layout="linear"\`, and list the tiles in \`tiles=[…]\`.`,
               ]
             : [CELLS_REMOVED, CELLS_REMOVED_MESSAGE];
       const [parseError] = motlyParseErrors([tagText]);
@@ -634,8 +634,8 @@ export function lintNotebookText(
             block.line,
             "notebook-markdown-block-unreferenced",
             bare.includes(block.name)
-               ? `the \`(${block.route})\` block \`${block.name}\` is named by a tile with no \`kind=text\`, so that tile is read as a query and the block is not shown. Fix: write \`${block.name} { kind=text }\` in \`tiles\`.`
-               : `the \`(${block.route})\` block \`${block.name}\` is not named by any entry in \`tiles=[…]\`, so it is not shown on the ${page}. Fix: delete the block, or list \`${block.name} { kind=text }\` in \`tiles\`.`,
+               ? `the \`(${block.route})\` block \`${block.name}\` is named by a tile with no \`kind="text"\`, so that tile is read as a query and the block is not shown. Fix: write \`"${block.name}" { kind="text" }\` in \`tiles\`.`
+               : `the \`(${block.route})\` block \`${block.name}\` is not named by any entry in \`tiles=[…]\`, so it is not shown on the ${page}. Fix: delete the block, or list \`"${block.name}" { kind="text" }\` in \`tiles\`.`,
          );
       }
    }

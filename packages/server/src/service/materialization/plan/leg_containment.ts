@@ -33,7 +33,7 @@ import {
 interface ContainedParts {
    builds: unknown[];
    tables: Record<string, unknown>;
-   annotationFindings: { tier?: string }[];
+   annotationFindings: { outcome?: string }[];
    modelGateLines: {
       nearMiss: unknown[];
       nameProblems: unknown[];
@@ -41,7 +41,6 @@ interface ContainedParts {
    persistedViews: Record<string, unknown>;
    omittedSources: Omission[];
    accessReads: string[];
-   stringCapabilityReads: Record<string, string>;
 }
 
 /**
@@ -125,18 +124,14 @@ export function checkpointParts(parts: ContainedParts): Checkpoint {
    const raw = {
       tables: parts.tables,
       persistedViews: parts.persistedViews,
-      stringCapabilityReads: parts.stringCapabilityReads,
    };
    const tables = journaled(raw.tables);
    const persistedViews = journaled(raw.persistedViews);
-   const stringCapabilityReads = journaled(raw.stringCapabilityReads);
    parts.tables = tables.proxy;
    parts.persistedViews = persistedViews.proxy;
-   parts.stringCapabilityReads = stringCapabilityReads.proxy;
    const release = () => {
       parts.tables = raw.tables;
       parts.persistedViews = raw.persistedViews;
-      parts.stringCapabilityReads = raw.stringCapabilityReads;
    };
    return {
       release,
@@ -145,14 +140,13 @@ export function checkpointParts(parts: ContainedParts): Checkpoint {
          const planned = tables.written();
          tables.undo();
          persistedViews.undo();
-         stringCapabilityReads.undo();
          parts.builds.length = lengths.builds;
          parts.omittedSources.length = lengths.omittedSources;
          const findings = parts.annotationFindings.splice(
             lengths.annotationFindings,
          );
          parts.annotationFindings.push(
-            ...findings.filter((f) => f.tier === "malformed"),
+            ...findings.filter((f) => f.outcome === "malformed"),
          );
          parts.accessReads = accessReads;
          return planned;

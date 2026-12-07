@@ -134,6 +134,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/OwnerUnsupported"
         "503":
           $ref: "#/components/responses/NotConfigured"
         "500":
@@ -164,7 +166,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/SimulationActive"
+          $ref: "#/components/responses/WriteRefused"
         "503":
           $ref: "#/components/responses/NotConfigured"
         "500":
@@ -213,7 +215,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/SimulationActive"
+          $ref: "#/components/responses/WriteRefused"
         "412":
           description: "`If-None-Match: *` and the schema exists (`SCHEMA_EXISTS`)"
           content:
@@ -243,7 +245,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`)
+          description: The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`); or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`); or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
           content:
             application/json:
               schema:
@@ -262,7 +264,8 @@ paths:
       summary: List the tables in every schema of a catalog
       description: |
         Every table of the catalog's schemas, in schema then name order, each
-        with the bytes its live files hold. The engine's own schemas are left out.
+        with the bytes its live files hold, and how many data files and delete files
+        that is. The engine's own schemas are left out.
       responses:
         "200":
           description: The tables
@@ -276,6 +279,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/OwnerUnsupported"
         "503":
           $ref: "#/components/responses/NotConfigured"
         "500":
@@ -289,7 +294,7 @@ paths:
       tags: [tables]
       operationId: list-tables
       summary: List the tables in a schema
-      description: The schema's tables in name order, each with the bytes its live files hold.
+      description: The schema's tables in name order, each with the bytes its live files hold and how many data files and delete files that is.
       responses:
         "200":
           description: The tables
@@ -303,6 +308,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/OwnerUnsupported"
         "503":
           $ref: "#/components/responses/NotConfigured"
         "500":
@@ -329,6 +336,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/OwnerUnsupported"
         "503":
           $ref: "#/components/responses/NotConfigured"
         "500":
@@ -336,12 +345,14 @@ paths:
     put:
       tags: [tables]
       operationId: put-table
-      summary: Create or replace a table from a source
+      summary: Create or replace a table from a source, or define an empty one
       description: |
         The schema may not be the one a storage destination builds into
-        (`409 SCHEMA_IS_DESTINATION`, below).
+        (`409 SCHEMA_IS_DESTINATION`, below). The body is exactly one of
+        `source` (a copy, below) and `columnsFrom` (a define, further below);
+        both, neither or any other key is `400 INVALID_REQUEST`.
 
-        Writes the table from `source`: one CSV, Parquet, Excel or JSON object
+        **A copy** writes the table from `source`: one CSV, Parquet, Excel or JSON object
         under the catalog's data path, the only location the session can read.
         The bytes are rewritten as the catalog's own Parquet, never registered
         in place and never left as rows in the catalog database, so an
@@ -361,16 +372,78 @@ paths:
         credential, a full spill disk), and a retry is safe: it writes the whole
         table from the same object again. `201` when the table is new,
         `200` when it replaced one; with `If-None-Match: *` an existing table is
-        refused with `412 TABLE_EXISTS`. Synchronous: it answers when the table
-        is written.
+        refused with `412 TABLE_EXISTS`, which finds the table by its name
+        whatever the case. Synchronous: it answers when the table is written.
+        The snapshot that writes the table carries a copy record
+        (`{"publisherTable":1,"kind":"copy",…}`), which is no load and which
+        the Load resource never lists.
+
+        A copy takes this server's load slot (the one a load takes, waited on
+        for up to 60 seconds before `503 LOAD_BUSY` with `detail.cause` `slot`)
+        and the table's lock (`503 LOAD_BUSY` with `detail.cause` `lock` when
+        another write holds it). A copy whose lock connection is lost before it
+        commits rolls back and answers `503 LOAD_BUSY` with `detail.cause`
+        `lost`: retry.
+
+        A copy takes an **`Idempotency-Key`**, with the rules a load's has
+        (the key's own section, under the loads operation): the copy record
+        carries the key's SHA-256 and the request's, so a resend of a copy that
+        committed answers its first status (`201`, or `200` for a replace) and
+        the table again, **before** `If-None-Match` is checked: a create-only
+        resend of a committed create is `201`, not `412`. The same key with a
+        different `source`, or a key a load used, is `409
+        IDEMPOTENCY_KEY_REUSED`. A replay takes no load slot, but takes the
+        table's lock and ends an earlier write's lingering connection first,
+        as a load's does. A resend that arrives while the first is
+        still running waits for it, then replays it
+        if it committed (and otherwise runs as a new write); past 30 seconds it
+        answers `409 LOAD_IN_PROGRESS` with `Retry-After: 10`.
+        A key ends with the table its copy wrote: a DELETE or a later replace
+        of the table drops it.
+
+        **A define** (`columnsFrom`) creates the table empty, with the columns a
+        first load of `columnsFrom.objects` would give it, so that a package
+        that names the table compiles before its first load succeeds. The
+        columns come from the objects' Parquet footers alone: no row is read or
+        written. `columnsFrom.key` (as a load's) names columns the objects
+        must hold, and is refused the same way
+        (`422 LOAD_COLUMN_MISMATCH` with `missing_key`, `null_key`,
+        `case_collision`, `no_columns`, `reserved_name` or, for a column the
+        objects type incompatibly, `type_change`); an object outside
+        the data path is `400 OBJECT_OUTSIDE_DATA_PATH` and one that cannot be
+        read is `422 OBJECT_UNREADABLE`. A define needs `If-None-Match: *`
+        (a define never replaces a table) and refuses an `Idempotency-Key`
+        (`400`; a resend answers `412 TABLE_EXISTS`). It is refused in `main`
+        (`400 SCHEMA_RESERVED`), as a load is, and answers `201` with the table
+        and `rowCount` 0. It takes the table's lock, as a load does, and
+        answers `503 LOAD_BUSY` with `detail.cause` `lock` when any other write
+        holds it, and with `lost` when its lock connection is lost before the
+        commit; it takes no load slot, since it writes no data. The snapshot
+        carries a define record (`{"publisherTable":1,"kind":"define"}`).
+
+        A table a define made is no contract until a load writes it: while it
+        holds no row, a load takes the objects' own layout (a changed type, a
+        dropped column), and replaces the table only when it writes rows or its
+        layout differs, so a corrected file is not held to a layout an earlier,
+        failed file chose. A table made any other way, and one a load has
+        emptied, keeps its columns. The rule has three limits, and only the
+        first fails closed. The define record lasts as long as its snapshot,
+        after which a corrected file meets `LOAD_COLUMN_MISMATCH`. An `ALTER`
+        does not end it, so DDL added to a defined table before its first load
+        (a partition spec, a column added, renamed or dropped) is dropped when
+        that load rebuilds the table, with no refusal. And whether a table was
+        defined is read before the load's transaction, so out-of-band DDL that
+        recreates the table between that read and the commit lets a load that
+        finds it empty replace it as the defined one.
       parameters:
         - name: If-None-Match
           in: header
           required: false
-          description: "`*` to create only, refusing a table that exists."
+          description: "`*` to create only, refusing a table that exists. Required for a define."
           schema:
             type: string
             enum: ["*"]
+        - $ref: "#/components/parameters/idempotencyKey"
       requestBody:
         required: true
         content:
@@ -396,25 +469,37 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`)
+            The schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the `Idempotency-Key` was used for a different request to this table, a different `source` or a load (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a copy still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request: it replays that write if the first send committed, and otherwise runs. Or a define's commit was refused because another request changed the schema or table while it ran (`LOAD_CONFLICT`); nothing was written, retry. Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`). Or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
+          headers:
+            Retry-After:
+              description: Seconds to wait before resending, on `LOAD_IN_PROGRESS`
+              schema:
+                type: integer
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "412":
-          description: "`If-None-Match: *` and the table exists (`TABLE_EXISTS`)"
+          description: "`If-None-Match: *` and the table exists, whatever the case of its name (`TABLE_EXISTS`); always the answer to a define of a table that exists"
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "422":
-          description: The source object is missing, is not the format it claims, or holds a value its column cannot (`OBJECT_UNREADABLE`), or the write outgrew the session's memory or spill cap (`LOAD_TOO_LARGE`); nothing was written, and a retry fails the same way
+          description: The source object is missing, is not the format it claims, or holds a value its column cannot (`OBJECT_UNREADABLE`), or the write outgrew the session's memory or spill cap (`LOAD_TOO_LARGE`); or a define's objects or key break the table contract (`LOAD_COLUMN_MISMATCH`, with `type_change` for a column the objects type incompatibly); nothing was written, and a retry fails the same way
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "424":
+          description: |
+            A keyed resend of a copy that committed finds its files missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost). Its message names the snapshot the copy committed, or a later compaction's when that compaction took the copy's files and lost them, and `detail` is a `FilesLostDetail` with that `snapshotId` and, as `lastGoodSnapshotId`, the snapshot before it; have the table exported from `detail.lastGoodSnapshotId`, then rebuild it from that export. When the lost files are the copy's own and the copy created the table there is no such snapshot: `detail` has no `lastGoodSnapshotId`, and the message says to delete the table, then send the copy again
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "503":
-          description: No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or this server is already running a load or table write (`LOAD_BUSY`); the write was refused, not queued, so retry
+          description: "No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or the write was refused as busy (`LOAD_BUSY`, with a `LoadBusyDetail`): no load slot freed within 60 seconds, the table's lock is held, the lock was lost, or (for a request with no key) an earlier write's catalog connection has not ended. Nothing was written, so retry"
           content:
             application/json:
               schema:
@@ -439,7 +524,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/SimulationActive"
+          $ref: "#/components/responses/WriteRefused"
         "503":
           $ref: "#/components/responses/NotConfigured"
         "500":
@@ -459,11 +544,14 @@ paths:
         storage destination builds into (`409 SCHEMA_IS_DESTINATION`, below).
 
         Applies Parquet objects under the catalog's data path to the table,
-        creating it when it does not exist. `merge` upserts the objects' rows by
+        creating it when it does not exist (or, with the layout of the objects,
+        when it is an empty table a define made). `merge` upserts the objects' rows by
         `key`; `replace` makes the table equal to the objects, by `key` when one
         is given and as a whole table when not (a replace is the whole stream in
-        one call). A replace that would delete more rows than `maxDeletedRows`
-        is refused and writes nothing. A keyless replace compares the table's
+        one call). A load that would delete more rows than `maxDeletedRows`
+        (0 when absent, for a merge as for a replace) is refused and writes
+        nothing, and so is a merge that would rewrite more than `maxReplacedRows`.
+        A keyless replace compares the table's
         rows with the objects' as a multiset, so it reads every column of both:
         a full-width aggregate over the stored and the staged rows, on every
         keyless replace, split into passes (by a hash of the whole row) that each
@@ -476,16 +564,19 @@ paths:
         A load that changes no row and adds or widens no column, keyed or
         keyless, writes nothing and takes no snapshot, so a load repeated after
         it committed, with no other load of the same table committed in
-        between, finds nothing to do. It reports
-        the same `rowCount` and `cursorMax` as the first call, with every row
-        counted in `rowsUnchanged` and none inserted, replaced or deleted, and
-        answers `200` (below). A retry is safe because it finds nothing to
-        change. When some row does change, a keyed load rewrites only the rows
-        it changes, and a keyless replace rewrites the whole table, so there
-        `rowsUnchanged` counts the rows matched, not rows left in place.
-        Of two rows of one key, the later one wins: the later object in
-        `objects`, then the later row of an object. A key stored more than once
-        is rewritten once.
+        between, finds nothing to do. It reports the same `rowCount` and
+        `cursorMax` as the first call, with every row counted in
+        `rowsUnchanged` (or, for a row a `cursor` dropped as stale, in
+        `rowsStale`) and none inserted, replaced or deleted, and answers `200`
+        (below). A retry is safe because it finds nothing to change. When some
+        row does change, a keyed load rewrites only the rows it changes, and a
+        keyless replace rewrites the whole table, so there `rowsUnchanged`
+        counts the rows matched, not rows left in place.
+        With a `cursor`, a row of the objects whose key is stored with a
+        greater cursor value is dropped first (`rowsStale`), against the stored
+        row alone. Of the remaining rows of one key, the later one wins: the
+        later object in `objects`, then the later row of an object. A key
+        stored more than once is rewritten once.
 
         The objects are checked against the table's columns before anything is
         written. A column the table lacks is added, even when no row changes.
@@ -511,14 +602,18 @@ paths:
         the column and why.
 
         One table loads at a time, across every replica of this server (a
-        Postgres advisory lock in the catalog database), and one load runs at a
-        time on this server (the same slot a table PUT takes). A
-        load that finds either busy is refused with `503 LOAD_BUSY` and nothing
-        written, never queued: retry it. A load whose lock is lost before it
-        commits rolls back and answers the same. A load first ends any
-        connection an earlier load of the table left open on the catalog
+        Postgres advisory lock in the catalog database), and this server runs
+        `PUBLISHER_ADMIN_LOAD_SLOTS` writes at once (one by default; a `{source}`
+        table PUT and a compaction share the slots, and a define takes none).
+        A load waits up to 60 seconds for a slot, then is refused with
+        `503 LOAD_BUSY` (`detail.cause` `slot`) and nothing
+        written: retry it, possibly on another replica. A load that finds the
+        table's lock held is refused at once (`lock`), and one whose lock is
+        lost before it commits rolls back and answers `lost`. A load first ends
+        any connection an earlier load of the table left open on the catalog
         database (a commit it had in doubt is then final), and one that will
-        not end is refused the same way. The lock is checked just
+        not end is refused `predecessor`, or, for a load with an
+        `Idempotency-Key`, `409 LOAD_IN_PROGRESS`. The lock is checked just
         before the commit, which narrows the window in which a lost lock goes
         unnoticed but does not close it. The load reads the table inside
         the transaction that writes it, so one that races a table PUT or DELETE
@@ -550,9 +645,12 @@ paths:
         1985), or a plain `500` otherwise, including a failed flush whose files
         are present (the retry flushes what it left inlined). A table whose
         files are missing answers `LOAD_FILES_LOST` to every load of it until it
-        is rebuilt: `DELETE` it, and load it again from its sources; a retry
-        does not cure it. Until then `GET …/loads/{id}` still shows the load as
-        committed, and snapshots before its `snapshotId` should not be expired.
+        is rebuilt: have the table exported from the last known good snapshot
+        (`detail.lastGoodSnapshotId`; with no `detail`, the snapshot before
+        the one that lost its files), then rebuild it from that export; a
+        retry does not cure it. Until then `GET …/loads/{id}` still shows the
+        load as committed, and snapshots before its `snapshotId` should not be
+        expired.
 
         Synchronous: it answers once the rows are committed, with the counts of
         what changed. **A load that committed is a resource**: it answers `201`
@@ -572,7 +670,10 @@ paths:
         nothing and answers that load's `201`, `Location` and `Load` again
         (after checking that the files the load wrote are still in storage,
         and flushing any rows its table holds inlined in the catalog database,
-        so a retry still heals a load that failed after its commit). If the
+        so a retry still heals a load that failed after its commit), before it
+        takes a load slot. It first takes the table's lock and ends an earlier
+        write's lingering connection, so it can answer `503 LOAD_BUSY` (`lock`)
+        or `409 LOAD_IN_PROGRESS` before it replays. If the
         files are gone the retry answers `424 LOAD_FILES_LOST` instead, as it
         does until the table is rebuilt.
         The same key with a different body is `409 IDEMPOTENCY_KEY_REUSED`. A key
@@ -590,8 +691,15 @@ paths:
         snapshot, which may be shorter or longer than 24 hours (`DELETE
         …/snapshots?olderThan` expires snapshots, and the key with them, as does
         a storage destination's cleanup on the caller's `snapshotsOlderThan`);
-        and a duplicate that arrives while the first is running is refused `503
-        LOAD_BUSY`, not made to wait, and its retry replays.
+        and a duplicate that arrives while the first is running waits for it,
+        up to 30 seconds, then replays it if it committed (otherwise it runs
+        as a new write). Past that wait it answers `409 LOAD_IN_PROGRESS` with
+        `Retry-After: 10`: resend the same request. A
+        keyed request that finds an earlier write's catalog connection that
+        will not end answers the same, since that connection may be its own
+        first send's. `LOAD_BUSY` therefore never means that the key is
+        running; its `detail.cause` says what was busy, and only `slot` is the
+        whole server.
       parameters:
         - $ref: "#/components/parameters/idempotencyKey"
       requestBody:
@@ -624,7 +732,12 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           description: |
-            DuckLake refused the commit because another request changed the table (replaced, dropped or created it) while the load ran (`LOAD_CONFLICT`); nothing was written, retry. Or the `Idempotency-Key` was used for a different request to this table (`IDEMPOTENCY_KEY_REUSED`). Or the schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`)
+            DuckLake refused the commit because another request changed the table (replaced, dropped or created it) while the load ran (`LOAD_CONFLICT`); nothing was written, retry. Or the `Idempotency-Key` was used for a different request to this table (`IDEMPOTENCY_KEY_REUSED`). Or the key is held by a write still running after the 30-second wait, or by an earlier write of the table that has not ended (`LOAD_IN_PROGRESS`, with `Retry-After`): resend the same request: it replays that write if the first send committed, and otherwise runs. Or the schema is the one a storage destination of an environment on this server builds into in this catalog (`SCHEMA_IS_DESTINATION`). Or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`). Or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
+          headers:
+            Retry-After:
+              description: Seconds to wait before resending, on `LOAD_IN_PROGRESS`
+              schema:
+                type: integer
           content:
             application/json:
               schema:
@@ -632,8 +745,9 @@ paths:
         "422":
           description: |
             The load was refused, and nothing was written: the objects' columns do not
-            match the table's (`LOAD_COLUMN_MISMATCH`, with `detail`), a replace would delete more
-            rows than allowed (`LOAD_DELETE_LIMIT_EXCEEDED`, with `detail`), an object could
+            match the table's (`LOAD_COLUMN_MISMATCH`, with `detail`), a load would delete more
+            rows than allowed (`LOAD_DELETE_LIMIT_EXCEEDED`, with `detail`), a merge would
+            rewrite more rows than allowed (`LOAD_REPLACE_LIMIT_EXCEEDED`, with `detail`), an object could
             not be read (`OBJECT_UNREADABLE`, naming the object by its index, not its URI), or the
             load outgrew the session's memory or spill cap (`LOAD_TOO_LARGE`)
           content:
@@ -642,13 +756,13 @@ paths:
                 $ref: "#/components/schemas/Error"
         "424":
           description: |
-            Files the table needs are missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost), so reads of the table fail and so does every load of it. `detail` is a `FilesLostDetail` when the load that committed is known. Rebuild the table: `DELETE` it and load it again from its sources; a retry doesn't cure it
+            Files the table needs are missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost), so reads of the table fail and so does every load of it. `detail` is a `FilesLostDetail` whenever the snapshot to restore from, or the commit that lost the files, is known: it carries the load's `id` only when the load that committed is its own known one, and when a later compaction took the load's files and lost them it names that compaction's `snapshotId`. Have the table exported from the last known good snapshot (`detail.lastGoodSnapshotId`; with no `detail`, the snapshot before the one that lost its files), then rebuild it from that export; a retry doesn't cure it
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "503":
-          description: No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or another load of this table or on this server is running, or an earlier load's catalog connection has not ended (`LOAD_BUSY`); the load was refused, not queued, so retry
+          description: "No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or the load was refused as busy (`LOAD_BUSY`, with a `LoadBusyDetail`): no load slot freed within 60 seconds, the table's lock is held, the lock was lost, or (for a load with no key) an earlier load's catalog connection has not ended. Nothing was written, so retry"
           content:
             application/json:
               schema:
@@ -670,8 +784,9 @@ paths:
         This is the admin API's first list in the v1 grammar: `{items,
         nextCursor}`, paged with `limit` and `after`, in a stable order. `nextCursor`
         is absent on the last page. The error envelope is still this API's.
-        Only a missing catalog is a `404`: a table with no recorded loads, or
-        none yet, answers an empty list.
+        Only a missing catalog is a `404`: a table that never existed, or has
+        no recorded loads, answers an empty list, and a dropped one lists its
+        loads while their snapshots are kept.
       parameters:
         - $ref: "#/components/parameters/limit"
         - name: after
@@ -690,7 +805,7 @@ paths:
         "400":
           $ref: "#/components/responses/BadRequest"
         "404":
-          description: No such catalog (`CATALOG_NOT_FOUND`). A missing schema or table is not a 404; it has no loads, so the list is empty
+          description: "No such catalog (`CATALOG_NOT_FOUND`). A missing schema or table is not a 404: a table that never existed lists nothing, and a dropped one lists its loads while their snapshots are kept."
           content:
             application/json:
               schema:
@@ -740,6 +855,95 @@ paths:
         "500":
           $ref: "#/components/responses/InternalServerError"
 
+  /catalogs/{catalogName}/schemas/{schemaName}/tables/{tableName}/compactions:
+    parameters:
+      - $ref: "#/components/parameters/catalogName"
+      - $ref: "#/components/parameters/schemaName"
+      - $ref: "#/components/parameters/tableName"
+    post:
+      tags: [tables]
+      operationId: compact-table
+      summary: Compact a table's files
+      description: |
+        Merges the files a table's many small loads leave behind. It flushes the
+        rows the table holds inlined in the catalog database to files, rewrites
+        the data files whose deleted rows pass DuckLake's threshold (95% of a
+        file's rows by default), then merges adjacent small files. The merge
+        alone is bounded, to a number of new files a call, so a table with more
+        to merge answers non-zero again until it answers zeros; the rewrite has
+        no per-call bound. It changes no row. It takes no
+        body and no query parameter (`400` otherwise), and ignores an
+        `Idempotency-Key`, as a repeat is safe: the second compaction of a
+        table that needs no more answers zeros and commits nothing.
+
+        The flush, when the table holds inlined rows, commits a snapshot of its
+        own that carries no author or message, as a load's flush does. The
+        rewrite and the merge each commit one when they change anything (at
+        most three snapshots a call), with the author `publisher-admin` and the
+        message `compact <schema>.<table>` (both names in lower case) and no
+        record, so `GET …/loads`
+        never lists them. The files it replaced stay readable at an earlier
+        snapshot until a snapshot delete reclaims them. `fileCount` and
+        `deleteFileCount` on the table's summary say when a table needs it.
+
+        It is let in as a load of the table is: it waits for a load slot (up to
+        60 seconds), then takes the table's lock, which it never waits on, so
+        it never races a load or another compaction of the table (`503
+        LOAD_BUSY`, with a `LoadBusyDetail`). `main` is allowed unless a
+        storage destination builds into it, and any schema one builds into is
+        refused (`409 SCHEMA_IS_DESTINATION`).
+
+        If a commit's reply is lost and DuckLake then deletes the files it wrote
+        (DuckLake issue 1985), the compaction answers `424 LOAD_FILES_LOST`: the
+        table is broken until it is restored. A compaction has no load, so the
+        answer's `detail` has no `id`. For a commit that lost its files,
+        `snapshotId` is that snapshot and `lastGoodSnapshotId` the one before
+        it, which the table is exported from; for a flush that lost them,
+        `detail` has only `lastGoodSnapshotId`, the snapshot the flush started
+        from; with no `detail` the table's files were already missing.
+      responses:
+        "200":
+          description: The table is compacted; a table with nothing to compact answers zeros and no snapshots
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Compaction"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          description: No such catalog, schema or table (`CATALOG_NOT_FOUND`, `SCHEMA_NOT_FOUND`, `TABLE_NOT_FOUND`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: A commit changed the table while it was compacted (`LOAD_CONFLICT`), so retry; or the schema is one a storage destination builds (`SCHEMA_IS_DESTINATION`); or the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`); or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: The compaction outgrew the session's memory or spill cap (`LOAD_TOO_LARGE`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "424":
+          description: |
+            Files the table needs are missing from storage (`LOAD_FILES_LOST`): a compaction's flush or commit was in doubt and DuckLake then deleted its files, or the table's files were already missing when the compaction read them. A commit's `detail` names the `snapshotId` that lost its files and, as `lastGoodSnapshotId`, the snapshot before it; a flush's `detail` has only `lastGoodSnapshotId`, the snapshot the flush started from. Have the table exported from `detail.lastGoodSnapshotId`, then rebuild it from that export. With no `detail` (the table's files were already missing), export from the snapshot before the one that lost its files
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: "No catalog database is configured (`CATALOG_DATABASE_NOT_CONFIGURED`), or the compaction was refused as busy (`LOAD_BUSY`, with a `LoadBusyDetail`): no load slot freed within 60 seconds, the table's lock is held, the lock was lost, or an earlier write's catalog connection has not ended. Retry"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+
   /catalogs/{catalogName}/snapshots:
     parameters:
       - $ref: "#/components/parameters/catalogName"
@@ -763,6 +967,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/OwnerUnsupported"
         "503":
           $ref: "#/components/responses/NotConfigured"
         "500":
@@ -799,7 +1005,11 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/SimulationActive"
+          description: The server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`); or the catalog's file-deletion grace is not an interval Postgres reads (`CATALOG_SETTING_UNREADABLE`), so set it with PATCH; or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503":
           $ref: "#/components/responses/NotConfigured"
         "500":
@@ -911,15 +1121,19 @@ components:
       in: header
       required: false
       description: |
-        Makes the retry of a load that committed safe: a load of this table
-        that repeats a key an earlier committed load was sent under, with the
-        same body, answers that load again and writes nothing; the same key with
-        another body is `409 IDEMPOTENCY_KEY_REUSED`. A load that changed
-        nothing, or whose snapshot has expired, has no record, so it runs again.
-        Use a fresh UUID per logical load. Unlike `Idempotency-Key` in the v1
+        Makes the retry of a load, or of a `{source}` table PUT, that committed
+        safe: a request to this table that repeats a key an earlier committed
+        one was sent under, with the same body, answers that write again and
+        writes nothing; the same key with another body is `409
+        IDEMPOTENCY_KEY_REUSED`. A load that changed nothing, or whose snapshot
+        has expired, has no record, so it runs again. A `columnsFrom` define
+        refuses the header (`400`).
+        Use a fresh UUID per request. Unlike `Idempotency-Key` in the v1
         API, a record lasts as long as its snapshot, which may be shorter or
         longer than 24 hours, and a duplicate that arrives while the first runs
-        is `503 LOAD_BUSY` (not made to wait).
+        waits for it (30 seconds), then replays it if it committed (otherwise
+        it runs as a new write), or answers `409 LOAD_IN_PROGRESS` with
+        `Retry-After: 10`.
       schema:
         type: string
         minLength: 1
@@ -939,7 +1153,19 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     Conflict:
-      description: The catalog already exists (`CATALOG_EXISTS`)
+      description: The catalog already exists (`CATALOG_EXISTS`), the server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`), or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    OwnerUnsupported:
+      description: The catalog's owner role is not a plain name (letters, digits, `_`, `-`), so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    WriteRefused:
+      description: The server runs simulated materialization, which refuses every catalog write (`SIMULATION_ACTIVE`), or the catalog's owner role is not a plain name, so no session can act as it (`CATALOG_OWNER_UNSUPPORTED`)
       content:
         application/json:
           schema:
@@ -1058,7 +1284,7 @@ components:
 
     TableSummary:
       type: object
-      required: [name, sizeBytes]
+      required: [name, sizeBytes, fileCount, deleteFileCount]
       properties:
         name:
           type: string
@@ -1066,6 +1292,31 @@ components:
           type: integer
           format: int64
           description: Bytes its live files hold
+        fileCount:
+          type: integer
+          format: int64
+          description: Its live data files. Many small ones are what a compaction merges
+        deleteFileCount:
+          type: integer
+          format: int64
+          description: Its live delete files, which a compaction folds into rewritten data files
+
+    Compaction:
+      type: object
+      required: [filesRewritten, filesMerged, snapshotIds]
+      properties:
+        filesRewritten:
+          type: integer
+          description: Data files rewritten because their deleted rows passed DuckLake's threshold
+        filesMerged:
+          type: integer
+          description: Small adjacent data files merged into larger ones
+        snapshotIds:
+          type: array
+          items:
+            type: integer
+            format: int64
+          description: The snapshots this call's rewrite and merge steps committed, oldest first; a step that changed nothing commits none. They carry the message `compact <schema>.<table>`, as `GET …/snapshots` lists them. The snapshot of the flush of inlined rows that begins a compaction carries no message and is not listed
 
     Table:
       type: object
@@ -1108,11 +1359,54 @@ components:
             `month`, `day`, `hour` or `bucket(N)`
 
     TableWrite:
+      description: Exactly one of `source` and `columnsFrom`
+      oneOf:
+        - $ref: "#/components/schemas/TableCopy"
+        - $ref: "#/components/schemas/TableDefinition"
+
+    TableCopy:
       type: object
       required: [source]
       properties:
         source:
           $ref: "#/components/schemas/ObjectSource"
+      additionalProperties: false
+
+    TableDefinition:
+      type: object
+      required: [columnsFrom]
+      properties:
+        columnsFrom:
+          type: object
+          required: [objects]
+          description: The Parquet objects whose footers give the table its columns, as a first load of them would
+          properties:
+            objects:
+              $ref: "#/components/schemas/LoadObjects"
+            key:
+              $ref: "#/components/schemas/LoadKey"
+              description: Columns the objects must hold, as a load's `key`; the table is created with them first
+          additionalProperties: false
+      additionalProperties: false
+
+    LoadKey:
+      type: array
+      minItems: 1
+      maxItems: 16
+      uniqueItems: true
+      items:
+        type: string
+        pattern: "^[a-z_][a-z0-9_]*$"
+      description: The columns that identify a row; they are never NULL
+
+    LoadObjects:
+      type: array
+      minItems: 1
+      maxItems: 1000
+      uniqueItems: true
+      items:
+        type: string
+      description: Parquet objects under the catalog's data path
 
     ObjectSource:
       type: object
@@ -1144,8 +1438,14 @@ components:
       type: object
       required: [mode, objects]
       description: |
-        A merge needs `key` and refuses `maxDeletedRows`; a replace needs
-        `maxDeletedRows` and is keyless when `key` is omitted.
+        `mode` and `objects` are required. A merge also needs `key`; a replace
+        is keyless when `key` is omitted. Every other field is optional and
+        behaves as its documented default when left out. A field left out is
+        not part of the request an `Idempotency-Key` identifies, so a retry
+        that leaves out the same fields as the first send replays it, even
+        from a client that predates a field. Sending a field, even at its
+        default, makes a different request, which the same key refuses
+        (`409 IDEMPOTENCY_KEY_REUSED`).
       properties:
         commitMessage:
           type: string
@@ -1154,7 +1454,7 @@ components:
           pattern: '^[^\u0000]*$'
           description: |
             The message of the snapshot the load commits, listed by
-            `GET /snapshots` beside the author `publisher-admin`. `load
+            `GET /snapshots` beside its author (`author`, else `publisher-admin`). `load
             <schema>.<table>` when absent. A load that changes nothing writes no
             snapshot, so records nothing. A message holding Malloy's statement
             separator (`-- hack: split on this`) is refused.
@@ -1165,36 +1465,94 @@ components:
             `merge` upserts by `key`. `replace` makes the table equal to this
             call's rows, by `key` when given, otherwise as a whole table.
         key:
-          type: array
-          minItems: 1
-          maxItems: 16
-          uniqueItems: true
-          items:
-            type: string
-            pattern: "^[a-z_][a-z0-9_]*$"
-          description: The columns that identify a row; they are never NULL
+          $ref: "#/components/schemas/LoadKey"
         objects:
-          type: array
-          minItems: 1
-          maxItems: 1000
-          uniqueItems: true
-          items:
-            type: string
+          $ref: "#/components/schemas/LoadObjects"
           description: |
             Parquet objects under the catalog's data path. Their order decides
             which of two rows of one key is later: the later object's.
         cursor:
           type: string
           pattern: "^[a-z_][a-z0-9_]*$"
-          description: An integer, DATE or TIMESTAMP column whose greatest value among the rows loaded is reported
+          description: |
+            An integer, DATE or TIMESTAMP column. Its greatest value among the
+            rows kept is reported as `cursorMax`. When the table has the column
+            too, a keyed load drops each row of the objects whose key is stored
+            with a strictly greater value, counted in `rowsStale`; a keyed
+            replace never deletes that stored row either. A NULL on either side
+            is never stale
         maxDeletedRows:
           type: integer
           minimum: 0
           description: |
-            The most stored rows a replace may delete; more is refused with
-            `LOAD_DELETE_LIMIT_EXCEEDED`. For a keyless replace these are the
-            stored rows with no identical row in the objects, so an edited row
-            counts as one deleted row
+            The most stored rows the load may delete; more is refused with
+            `LOAD_DELETE_LIMIT_EXCEEDED`. Absent is 0, for a merge as for a
+            replace. A merge deletes only the extra copies of a key stored more
+            than once, so only a merge whose objects carry such a key is
+            refused for it. For a keyless replace these are the stored rows with no
+            identical row in the objects, so an edited row counts as one
+            deleted row
+        maxReplacedRows:
+          type: integer
+          minimum: 0
+          description: |
+            A merge only (a replace is refused `400`; its guard is
+            `maxDeletedRows`). The most stored rows the merge may rewrite
+            because a column differs, counting the identical copy of a key
+            stored twice;
+            more is refused with `LOAD_REPLACE_LIMIT_EXCEEDED` and nothing is
+            written. 0 makes the merge append-only. Absent is no limit. The
+            delete limit is checked first
+        missingColumns:
+          type: string
+          enum: [write_null, refuse]
+          description: |
+            What a column of the table that an object lacks does. `write_null`
+            (the default) writes NULL for the rows the load writes; `refuse`
+            refuses the load as a `LOAD_COLUMN_MISMATCH` with violation
+            `missing_column` when any one object lacks the column, even if
+            another has it. An object that has the column but types it
+            NULL has it
+        scope:
+          type: object
+          required: [column, values]
+          description: |
+            A keyed replace only (`400` on a merge or a keyless load). The
+            replace makes the table equal to the objects only among the rows
+            whose `column` holds one of `values`; every other row is left as it
+            is. The column is a column of the objects and of the table, and a
+            string, an integer type or `DATE`. Each value must cast to the
+            column's type and back to the same text (`'1.5'` is no INTEGER,
+            `'2026-13-01'` is no DATE). A staged row with a NULL or other
+            value in the column, or a staged key already stored with a value
+            outside `values`, refuses the load, so no key is ever stored twice.
+            `rowCount` and the delete limit's `rowsBefore` stay whole-table
+            counts; `rowsUnchanged` counts the objects' rows already stored. A
+            stored row outside the scope is never deleted or counted in
+            `rowsDeleted`
+          properties:
+            column:
+              type: string
+              pattern: "^[a-z_][a-z0-9_]*$"
+            values:
+              type: array
+              minItems: 1
+              maxItems: 1000
+              items:
+                type: string
+                pattern: '^[^\u0000]*$'
+                description: A value, as text; a text holding Malloy's statement separator is refused
+          additionalProperties: false
+        author:
+          type: string
+          minLength: 1
+          maxLength: 255
+          pattern: '^[^\u0000]*$'
+          description: |
+            Who the load is by: the snapshot's author instead of
+            `publisher-admin`, which `GET /snapshots` lists and a `LoadRead`
+            returns. A text holding Malloy's statement separator is refused,
+            as in `commitMessage`
       additionalProperties: false
 
     LoadNoOp:
@@ -1206,6 +1564,7 @@ components:
           rowsReplaced,
           rowsUnchanged,
           rowsDeleted,
+          rowsStale,
           rowCount,
           cursorMax,
         ]
@@ -1238,6 +1597,16 @@ components:
             Stored rows removed: the rows of keys a replace's objects lack, and
             the copies beyond one of a key that was stored more than once; for a
             keyless replace, the stored rows with no identical object row
+        rowsStale:
+          type: integer
+          format: int64
+          description: |
+            Rows of the objects dropped because the stored row of their key has
+            a strictly greater value of the request's `cursor` (a NULL on either
+            side is never stale). They are dropped before the later of a key's
+            rows is chosen, and a stale row's key is never deleted by a keyed
+            replace. 0 when no `cursor` was given (a load recorded before this
+            field reads 0)
         rowCount:
           type: integer
           format: int64
@@ -1247,7 +1616,8 @@ components:
             The greatest value of the request's `cursor` over the rows the load
             kept, as text: an integer in decimal, exact past 2^53; a DATE as
             `YYYY-MM-DD`; a TIMESTAMP as ISO 8601, in UTC with a `Z` when it has
-            a time zone. Null when no `cursor` was given or every value is NULL.
+            a time zone. Null when no `cursor` was given, every value is NULL, or
+            every row of the objects was stale and none was kept.
         cursorType:
           type: string
           description: The cursor column's type as DuckDB names it (`BIGINT`, `DATE`, `TIMESTAMP WITH TIME ZONE`); present when a `cursor` was given, except for a cursor every object types NULL on a table's first load, which has no type
@@ -1273,6 +1643,16 @@ components:
               type: string
               format: date-time
               description: When that snapshot was taken
+            columnsAdded:
+              type: array
+              items:
+                type: string
+              description: The names of the columns the load added to the table; a load that creates the table, or writes the first rows of an empty table a define made, lists every column it wrote. Absent on a load recorded before this field
+            columnsWidened:
+              type: array
+              items:
+                type: string
+              description: The names of the columns whose type the load widened. Absent on a load recorded before this field
 
     LoadRead:
       description: A load as a read answers it, with who committed its snapshot and the message it carries.
@@ -1283,7 +1663,7 @@ components:
           properties:
             author:
               type: ["string", "null"]
-              description: Who committed the snapshot (`publisher-admin`)
+              description: Who committed the snapshot (the request's `author`, else `publisher-admin`)
             commitMessage:
               type: ["string", "null"]
               description: The message the snapshot carries, the request's `commitMessage` or `load <schema>.<table>`
@@ -1369,9 +1749,9 @@ components:
             CATALOG_SETTING_UNREADABLE, SCHEMA_NOT_FOUND, TABLE_NOT_FOUND,
             TABLE_EXISTS, OBJECT_OUTSIDE_DATA_PATH,
             INVALID_REQUEST, SCHEMA_EXISTS, SCHEMA_RESERVED,
-            SCHEMA_IS_DESTINATION, LOAD_BUSY,
+            SCHEMA_IS_DESTINATION, LOAD_BUSY, LOAD_IN_PROGRESS,
             LOAD_CONFLICT, LOAD_COLUMN_MISMATCH, LOAD_DELETE_LIMIT_EXCEEDED,
-            LOAD_TOO_LARGE, OBJECT_UNREADABLE, LOAD_NOT_FOUND,
+            LOAD_REPLACE_LIMIT_EXCEEDED, LOAD_TOO_LARGE, OBJECT_UNREADABLE, LOAD_NOT_FOUND,
             IDEMPOTENCY_KEY_REUSED, LOAD_FILES_LOST, SIMULATION_ACTIVE.
             `SIMULATION_ACTIVE` (409): the server runs simulated
             materialization (`PUBLISHER_MATERIALIZE_SIMULATE`), which makes no
@@ -1392,8 +1772,13 @@ components:
             `destinationSchema` is not a destination's. The check reads the
             environments the server has loaded, so an admin-only listener, with
             no environments, a server still loading its environments, and an
-            environment that failed to load refuse nothing. `LOAD_BUSY` (503): another load of the table, or another
-            load on this server, is running, or an earlier load's catalog connection has not ended; nothing was written, retry.
+            environment that failed to load refuse nothing. `LOAD_BUSY` (503): the write was refused as busy and nothing
+            was written, so retry; `detail` is a `LoadBusyDetail` whose `cause` says what was busy.
+            `LOAD_IN_PROGRESS` (409, with `Retry-After: 10`): the request's `Idempotency-Key`
+            is held by a write that has not ended, past the 30-second wait, or an earlier write of the
+            table has a catalog connection that will not end (which may be this key's own first send's);
+            resend the same request: it replays that write if the first send
+            committed, and otherwise runs.
             `LOAD_CONFLICT` (409): DuckLake refused the commit because
             another request (a table PUT or DELETE, a schema drop) changed
             the table while the load ran; nothing was written, retry. A schema
@@ -1403,8 +1788,10 @@ components:
             `Idempotency-Key` was used for a different request to the table.
             `LOAD_COLUMN_MISMATCH` (422): the objects' columns do not match
             the table's; `detail` is a `ColumnMismatchDetail`.
-            `LOAD_DELETE_LIMIT_EXCEEDED` (422): a replace would delete more rows than
+            `LOAD_DELETE_LIMIT_EXCEEDED` (422): a load would delete more rows than
             `maxDeletedRows`; `detail` is a `DeleteLimitDetail`.
+            `LOAD_REPLACE_LIMIT_EXCEEDED` (422): a merge would rewrite more rows
+            than `maxReplacedRows`; `detail` is a `ReplaceLimitDetail`.
             `LOAD_TOO_LARGE` (422, a table PUT or a load): the write ran out of
             the session's memory or its spill cap (`admin.memoryLimit`, which a
             lower `duckdb.memoryLimit` overrides, and
@@ -1421,22 +1808,47 @@ components:
             A storage failure (unavailable, throttled, a refused credential)
             or a full spill disk is a `500` instead: a retry is safe, and a
             keyed retry answers what happened.
-            `LOAD_FILES_LOST` (424, a load): files the table needs are missing
-            from storage, so reads of it fail, and so does any load of it until
-            it is rebuilt (`DELETE` the table and load it again from its
-            sources); a retry does not cure it. A load whose commit reply was lost can leave this: the
-            commit landed, then DuckLake deleted its files (DuckLake issue
-            1985). When the load that committed is known, `detail` is a
-            `FilesLostDetail`. A retry with the same `Idempotency-Key` answers
-            it too, until the rebuild.
+            `LOAD_FILES_LOST` (424, a load or a compaction): files the table
+            needs are missing from storage, so reads of it fail, and so does any
+            load of it until it is rebuilt (have the table exported from the
+            snapshot `detail.lastGoodSnapshotId`, or with no `detail` the
+            snapshot before the one that lost its files, then rebuild it from
+            that export; when a copy that created the table lost them, delete
+            the table and send the copy again); a retry does not cure it. A
+            write whose commit reply was lost can leave this: the commit landed,
+            then DuckLake deleted its files (DuckLake issue 1985). `detail` is a
+            `FilesLostDetail` whenever the commit that lost the files or the
+            snapshot to restore from is known (a load, a copy, or a
+            compaction, including one that took a load's files); the message
+            names the same snapshots. A retry with the same
+            `Idempotency-Key` answers it too, until the rebuild.
             Treat an unrecognized value as absent.
         detail:
           description: Present on the refusals that carry what a caller can act on; its shape is per `reason`
           oneOf:
             - $ref: "#/components/schemas/ColumnMismatchDetail"
             - $ref: "#/components/schemas/DeleteLimitDetail"
+            - $ref: "#/components/schemas/ReplaceLimitDetail"
             - $ref: "#/components/schemas/ObjectUnreadableDetail"
             - $ref: "#/components/schemas/FilesLostDetail"
+            - $ref: "#/components/schemas/LoadBusyDetail"
+
+    LoadBusyDetail:
+      type: object
+      description: The `detail` of `LOAD_BUSY`, saying what was busy
+      required: [cause]
+      properties:
+        cause:
+          type: string
+          enum: [slot, lock, lost, predecessor]
+          description: |
+            `slot`: no load slot freed within 60 seconds (this server runs `PUBLISHER_ADMIN_LOAD_SLOTS` writes at once); the only cause that
+            concerns the whole server, so a caller draining a queue stops its pass on it.
+            `lock`: another write of the table, on this or another replica, holds its lock.
+            `lost`: the write's connection to the catalog database was lost after it was opened, or its lock could not be taken on it.
+            `predecessor`: an earlier write's catalog connection has not ended; only for a request with no `Idempotency-Key`,
+            since a keyed one answers `409 LOAD_IN_PROGRESS`.
+            Treat an unrecognized value as busy.
 
     ColumnMismatchDetail:
       type: object
@@ -1464,6 +1876,10 @@ components:
             - case_collision
             - no_columns
             - not_null
+            - missing_column
+            - scope_column
+            - scope_value
+            - out_of_scope
           description: |
             `null_key`: a `key` column is NULL in a row of the objects, or
             typed NULL in every object.
@@ -1480,6 +1896,16 @@ components:
             `no_columns`: the objects leave no column. `not_null`: a column the
             table holds NOT NULL is missing from the objects (`loadType` is
             null) or has a NULL among the rows the load writes.
+            `missing_column`: the request's `missingColumns` is `refuse` and an
+            object lacks a column of the table (`loadType` is null).
+            `scope_column`: the `scope` column is not a column of the objects
+            and of the table, or is not a string, an integer type or `DATE`.
+            `scope_value`: a scope value does not cast to the column's type and
+            back to the same text (`tableType` is the type it is cast to).
+            `out_of_scope`: a row of the objects holds NULL or a value outside
+            the scope's `values` in the scope column, or a key of the objects is
+            stored with such a value (a row dropped as stale is not checked
+            against its stored key).
 
     DeleteLimitDetail:
       type: object
@@ -1489,7 +1915,7 @@ components:
         wouldDelete:
           type: integer
           format: int64
-          description: The stored rows the replace would delete
+          description: The stored rows the load would delete
         rowsBefore:
           type: integer
           format: int64
@@ -1499,19 +1925,36 @@ components:
           format: int64
           description: The request's limit
 
+    ReplaceLimitDetail:
+      type: object
+      description: The `detail` of `LOAD_REPLACE_LIMIT_EXCEEDED`
+      required: [wouldReplace, maxReplacedRows]
+      properties:
+        wouldReplace:
+          type: integer
+          format: int64
+          description: The stored rows the merge would rewrite
+        maxReplacedRows:
+          type: integer
+          format: int64
+          description: The request's limit
+
     FilesLostDetail:
       type: object
-      description: The `detail` of a load's `LOAD_FILES_LOST`, naming the load this answers, whose own files are missing. The table's state before its `snapshotId` is the last known good. Absent when no committed load is known (a load that found the table already broken)
-      required: [id, snapshotId]
+      description: The `detail` of a `LOAD_FILES_LOST`, saying where to restore the table from. Restore from `lastGoodSnapshotId` by exporting the table from that snapshot and rebuild it from the export. Every field is optional, and `detail` itself is absent only when the server knows none of them (a table whose files were already missing when a load or a compaction read them, with no commit to name)
       properties:
         id:
           type: string
           format: uuid
-          description: The load's `id`; `GET …/loads/{id}` still shows it as committed
+          description: The load's `id`; `GET …/loads/{id}` still shows it as committed. Present when the missing files are a known load's own, and absent otherwise (a copy, a compaction, including one that took an earlier load's files and lost them)
         snapshotId:
           type: integer
           format: int64
-          description: The snapshot the load committed. Do not expire snapshots before it until the table is rebuilt
+          description: The snapshot whose commit lost its files (a load, a copy, or a compaction), when known. Keep snapshot `lastGoodSnapshotId` until the table is rebuilt
+        lastGoodSnapshotId:
+          type: integer
+          format: int64
+          description: The snapshot to export the table from, and the last known good. It is the snapshot before `snapshotId` when that commit is known, else the snapshot a lost flush started from. Absent when the lost files are those of a copy that created the table (there is no snapshot to restore from, so delete the table and send the copy again), and when the server does not know it
 
     ObjectUnreadableDetail:
       type: object

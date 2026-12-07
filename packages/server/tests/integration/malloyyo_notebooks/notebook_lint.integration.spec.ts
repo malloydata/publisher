@@ -22,7 +22,7 @@ import {
 const PKG = "notebooks-lint";
 const LINTY = "notebooks/linty.malloy";
 const BROKEN_SOURCE =
-   "## artifact { layout=linear tiles=[intro { kind=text }] }\ngiven: G :: string is 'a'\n##|(markdown) intro\nprose\n";
+   '## artifact { layout="linear" tiles=["intro" { kind="text" }] }\ngiven: G :: string is \'a\'\n##|(markdown) intro\nprose\n';
 const CELLS = "notebooks/header_statement.malloy";
 const CLEAN = "notebooks/clean.malloy";
 const WRONG_KIND = "dashboards/wrong_kind.malloy";
@@ -196,7 +196,7 @@ describe("notebook lint through the real server (E2E)", () => {
             expect(
                await findings(
                   "notebooks/tiles_run.malloy",
-                  `## artifact { layout=linear tiles=[intro { kind=text }, "a -> v"] }\n${SOURCE_LINE}${BLOCK}\nrun: a -> v\n`,
+                  `## artifact { layout="linear" tiles=["intro" { kind="text" }, "a -> v"] }\n${SOURCE_LINE}${BLOCK}\nrun: a -> v\n`,
                ),
             ).toEqual([["notebook-layout-run", 6]]);
          });
@@ -205,7 +205,7 @@ describe("notebook lint through the real server (E2E)", () => {
             expect(
                await findings(
                   "notebooks/tiles_columns.malloy",
-                  `## artifact { layout=linear tiles=[intro { kind=text }, "a -> v"] } dashboard { columns=12 }\n${SOURCE_LINE}${BLOCK}`,
+                  `## artifact { layout="linear" tiles=["intro" { kind="text" }, "a -> v"] } dashboard { columns=12 }\n${SOURCE_LINE}${BLOCK}`,
                ),
             ).toEqual([["notebook-columns-ignored", 0]]);
          });
@@ -214,7 +214,7 @@ describe("notebook lint through the real server (E2E)", () => {
             expect(
                await findings(
                   "notebooks/tiles_layout.malloy",
-                  `## artifact { layout=linear tiles=[intro { kind=text colspan=2 break }, "a -> v"] }\n${SOURCE_LINE}${BLOCK}`,
+                  `## artifact { layout="linear" tiles=["intro" { kind="text" colspan=2 break }, "a -> v"] }\n${SOURCE_LINE}${BLOCK}`,
                ),
             ).toEqual([["notebook-tile-layout-ignored", 0]]);
          });
@@ -223,7 +223,7 @@ describe("notebook lint through the real server (E2E)", () => {
             expect(
                await findings(
                   "notebooks/tiles_dashboard.malloy",
-                  `## artifact { layout=grid tiles=["a -> v"] }\n${SOURCE_LINE}`,
+                  `## artifact { layout="grid" tiles=["a -> v"] }\n${SOURCE_LINE}`,
                ),
             ).toEqual([]);
          });

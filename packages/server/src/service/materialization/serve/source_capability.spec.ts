@@ -14,6 +14,7 @@ import { testFileURL } from "../../../test_helpers/test_file_url";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { heldCatalogIO, type HeldSessionSource } from "./collation/catalog_io";
 import { installSettings } from "../../../test_helpers/settings_env";
+import { recordExtractBoundConnection } from "../../connection_type";
 import {
    CapabilityReadRound,
    fieldKey,
@@ -127,6 +128,41 @@ describe("a DuckDB connection's capability", () => {
          expect(after.sources.get("t")?.connectionName).toBe("duckdb");
       } finally {
          await db.runSQL("DROP TABLE IF EXISTS cap_ci").catch(() => {});
+         await db.close();
+      }
+   });
+});
+
+describe("an extract-bound connection's capability", () => {
+   it("sends no statement, and records it as reads that failed record it", async () => {
+      const db = new DuckDBConnection("credible", ":memory:");
+      try {
+         const m = await modelOver(
+            db as unknown as Connection,
+            "source: t is credible.sql(\"SELECT 'a' AS r\")",
+         );
+         const sent: string[] = [];
+         const bound = Object.assign(Object.create(db), {
+            runSQL: async (sql: string) => {
+               sent.push(sql);
+               throw new Error("refused");
+            },
+         });
+         recordExtractBoundConnection(bound, db, () => undefined);
+         const round = new CapabilityReadRound();
+         const caps = await readStringCapabilities({
+            ...m,
+            round,
+            connection: async () => bound as Connection,
+         });
+         expect(round.end()).toEqual([]);
+         expect(sent).toEqual([]);
+         expect(caps.connections.get("credible")).toEqual({
+            dialect: "duckdb",
+            noDefaultCollation: false,
+            noCollateDefinitions: false,
+         });
+      } finally {
          await db.close();
       }
    });

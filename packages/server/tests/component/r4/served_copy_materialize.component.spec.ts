@@ -41,7 +41,7 @@ source: orders is duckdb.table('ev') extend {
   dimension: tier is pick 'high' when amt > 10 else 'low'
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: east_orders is orders extend {
   where: region = 'east'
   dimension:
@@ -57,7 +57,7 @@ source: east_ext is east_orders extend {
   measure: n is count()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: kept_west is kept extend {
   where: region = 'west'
 }
@@ -102,7 +102,7 @@ describe("R4: the served copy over #(materialize) answers equal to live", () => 
       it(name, async () => {
          const run = await fixture.run({ name, malloy });
          expect(run.servedVia).toBe("served_copy");
-         expect(run.servedFrom).toBe("storage");
+         expect(run.servedFrom).toBe("database");
          expect(rowDifference(run.live, run.served)).toBeUndefined();
       });
    }

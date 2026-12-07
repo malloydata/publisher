@@ -14,12 +14,11 @@
  *   (`contract_missing`). Nor is one that lists no column (its capture
  *   read nothing): {@link servableContract}.
  * - A column the contract does not list is unknown: compared `none`, its
- *   gate not exact ({@link contractColumn}).
+ *   gate not exact.
  * - Keys a reader does not know are ignored at every level; an unknown
  *   `compare` reads as `none`.
  * - A string column's `compareFrom` says how its `compare` was obtained
- *   ({@link CompareFrom}); a contract written before it was recorded is
- *   judged by its `producer` ({@link stringVerdictUnread}).
+ *   ({@link CompareFrom}).
  *
  * The contract is stored by a host as text and echoed back unparsed, so it
  * is read here from `unknown`, never trusted to be well-formed.
@@ -30,14 +29,11 @@
 import { createHash } from "crypto";
 import {
    BINARY_COLLATION,
-   type Collation,
    canonicalCollation,
    collationOf,
    type TableCollations,
 } from "./collation";
 import { capabilitiesOf, STORAGE_DIALECT } from "./dialect";
-import { gateColumnTypeExact } from "./gate_policy";
-import type { Tier } from "./vocabulary";
 
 /** The contract shape this release writes and reads. */
 const CONTRACT_VERSION = 1;
@@ -107,10 +103,9 @@ export type ContractKeyCheck = {
  * key (`leaf`), a rollup's own key, its one grain dimension (`rollup`), the
  * primary key of a query source that reads a rollup through a join_many on
  * it (`parent`), the key of a join_one a rollup's grain reads, over the
- * joined source (`grain_join`), and a stored source's own primary key
- * (`stored`).
+ * joined source (`grain_join`).
  */
-type ContractKeyLevel = "leaf" | "rollup" | "parent" | "grain_join" | "stored";
+type ContractKeyLevel = "leaf" | "rollup" | "parent" | "grain_join";
 
 /**
  * The name a key check is recorded under in `ColumnContract.keys`:
@@ -155,8 +150,7 @@ export interface KeyedSource {
 /**
  * The key checks `contract` records, in the shape a bind gives a table
  * (`KeyUniqueness`): its own key check (`rollup:`), the checks of `sources`
- * it holds under their current primary key (`parent:` and `stored:`, by
- * sourceID), and the check of each pair leaf `leaves` names (`leaf:` under
+ * it holds under their current primary key (`parent:`, by sourceID), and the check of each pair leaf `leaves` names (`leaf:` under
  * its join path, by the leaf's sourceID), also under the leaf's current
  * primary key, and each grain join check (`grain_join:`, by its name less the
  * level, `account.account_id`). A check of another key, or of a source the
@@ -197,10 +191,7 @@ export function keyUniquenessOfContract(
          (parentKeys[source.sourceID] ?? true) && passed(check);
       parentKeyColumns[source.sourceID] = source.primaryKey;
    };
-   for (const s of sources) {
-      read("parent", s.relativeID, s);
-      read("stored", s.relativeID, s);
-   }
+   for (const s of sources) read("parent", s.relativeID, s);
    const bySourceID = new Map(sources.map((s) => [s.sourceID, s]));
    for (const leaf of leaves) {
       const source = bySourceID.get(leaf.sourceID);
@@ -348,39 +339,6 @@ export function parseContract(raw: unknown): ColumnContract | undefined {
    };
 }
 
-/**
- * Why {@link parseContract} reads no contract from `raw`, naming the check
- * it failed: absent, text that is not JSON, not an object, or without a
- * numeric `v` (naming what `v` is instead). Undefined when it reads one.
- */
-export function contractDefect(raw: unknown): string | undefined {
-   if (raw === undefined || raw === null) return "it is absent";
-   let value = raw;
-   if (typeof value === "string") {
-      try {
-         value = JSON.parse(value);
-      } catch {
-         return "it is text that does not parse as JSON";
-      }
-   }
-   if (!isRecord(value)) {
-      return `it is ${Array.isArray(value) ? "an array" : `a ${typeof value}`}, not an object`;
-   }
-   if (typeof value.v !== "number") {
-      if (value.v === undefined) return "it has no version (`v`)";
-      const what =
-         value.v === null
-            ? "null"
-            : Array.isArray(value.v)
-              ? "an array"
-              : typeof value.v === "object"
-                ? "an object"
-                : `a ${typeof value.v}`;
-      return `its version (\`v\`) is ${what}, not a number`;
-   }
-   return undefined;
-}
-
 /** A column's `compareFrom` and `unreadUpstreams`, as {@link parseContract} reads them. */
 function parsedCompareFrom(
    c: Record<string, unknown>,
@@ -399,80 +357,6 @@ function parsedCompareFrom(
 }
 
 /**
- * The first release whose BigQuery catalog read served a dataset-scoped
- * account. A contract an older release recorded, before `compareFrom` was,
- * may hold a `none` that was only its failed read's fallback.
- */
-const FIRST_RELEASE_READING_DATASET_CATALOGS = [0, 18, 5] as const;
-
-/**
- * A semantic version (`1.2.3`, `v1.2.3-rc.1`, `V1.2.3+build`): its
- * `major.minor.patch` and whether it is a pre-release; undefined for
- * anything else, which no Publisher release writes.
- */
-function releaseOf(
-   version: string | undefined,
-): { core: number[]; pre: boolean } | undefined {
-   const m =
-      /^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.exec(
-         version ?? "",
-      );
-   return m
-      ? { core: [Number(m[1]), Number(m[2]), Number(m[3])], pre: !!m[4] }
-      : undefined;
-}
-
-/**
- * Whether `producer` names a release older than
- * {@link FIRST_RELEASE_READING_DATASET_CATALOGS}, by semver precedence: a
- * pre-release of it (`0.18.5-rc.1`) is older.
- */
-function producedBeforeCatalogFix(producer: string | undefined): boolean {
-   const release = releaseOf(producer);
-   if (!release) return false;
-   for (let i = 0; i < 3; i++) {
-      const fix = FIRST_RELEASE_READING_DATASET_CATALOGS[i];
-      if (release.core[i] !== fix) return release.core[i] < fix;
-   }
-   return release.pre;
-}
-
-/**
- * Whether the string column `name`'s `none` in `contract` is only the
- * fail-closed fallback of a catalog read that did not complete, so a
- * rebuild of the table may record a real verdict: it records
- * `compareFrom: unread`; or it was recorded before `compareFrom` was, by a
- * release older than 0.18.5, on any dialect, and could only have come from
- * its source's live read: the column is stored binary under a binary
- * session default, and its source's dialect has collations Publisher reads
- * (`sourceReadsCollations`: false for one that has none, undefined when not
- * known). A `none` a stored collation decided, or that no read of its
- * source could change, is settled. A contract that records no `producer`,
- * or one that is not a version, is not taken for an old one: every
- * release that records a contract records its producer, so one without is
- * a stand-in's or a host's, judged as it reads. False for any other
- * compare, and for a column the contract does not list.
- */
-export function stringVerdictUnread(
-   contract: ColumnContract,
-   name: string,
-   sourceReadsCollations?: boolean,
-): boolean {
-   const column = columnNamed(contract.columns, name);
-   if (!column || column.compare !== "none" || column.collation === null) {
-      return false;
-   }
-   if (column.compareFrom !== undefined) return column.compareFrom === "unread";
-   const sessionDefault = contract.defaultCollation;
-   return (
-      column.collation === BINARY_COLLATION &&
-      (sessionDefault === undefined || sessionDefault === BINARY_COLLATION) &&
-      sourceReadsCollations !== false &&
-      producedBeforeCatalogFix(contract.producer)
-   );
-}
-
-/**
  * Whether Publisher reads how a source on `dialect` compares its strings
  * live, so a contract's `none` for one may be a failed read's fallback;
  * undefined for a dialect it does not know.
@@ -488,17 +372,6 @@ export function dialectReadsCollations(dialect: unknown): boolean | undefined {
 }
 
 /**
- * The upstreams (`sourceEntityId`) the unread verdict of column `name`
- * inherited when its table stacked on others ({@link ContractColumn.unreadUpstreams}).
- */
-export function unreadUpstreamsOf(
-   contract: ColumnContract,
-   name: string,
-): readonly string[] {
-   return columnNamed(contract.columns, name)?.unreadUpstreams ?? [];
-}
-
-/**
  * The contract a bound table may be served under: {@link parseContract}'s,
  * when it lists at least one column. A contract that lists none (its
  * capture read nothing) proves nothing about any column, so its table is
@@ -507,19 +380,6 @@ export function unreadUpstreamsOf(
 export function servableContract(raw: unknown): ColumnContract | undefined {
    const contract = parseContract(raw);
    return contract && contract.columns.length > 0 ? contract : undefined;
-}
-
-/**
- * The column of `contract` named `name`: exactly, else the one column that
- * matches it case-blind. An unlisted (or ambiguous) column is unknown:
- * `compare` `none`, gate not exact, no type.
- */
-export function contractColumn(
-   contract: ColumnContract,
-   name: string,
-): ContractColumn | { name: string; compare: "none"; gateExact: false } {
-   const found = columnNamed(contract.columns, name);
-   return found ?? { name, compare: "none", gateExact: false };
 }
 
 /** The column named `name`: exactly, else the one that matches it case-blind. */
@@ -656,109 +516,25 @@ interface StoredTableFacts {
    defaultCollation?: string;
 }
 
-/** The order of {@link ContractCompare}, weakest first. */
-const COMPARE_RANK: Record<ContractCompare, number> = {
-   none: 0,
-   equality: 1,
-   exact: 2,
-};
-
-/** The weaker of two compares. */
-function weakerCompare(
-   a: ContractCompare,
-   b: ContractCompare,
-): ContractCompare {
-   return COMPARE_RANK[a] <= COMPARE_RANK[b] ? a : b;
-}
-
-/** A warehouse column's type, with the dialect it is named in. */
-type UpstreamType = { dialect: string; nativeType: string };
-
-/** The upstream type of the stored column `name`: matched exactly, else case-blind when one matches. */
-function upstreamTypeNamed(
-   types: ReadonlyMap<string, UpstreamType> | undefined,
-   name: string,
-): UpstreamType | undefined {
-   if (!types) return undefined;
-   const exact = types.get(name);
-   if (exact) return exact;
-   const folded = [...types].filter(
-      ([n]) => n.toLowerCase() === name.toLowerCase(),
-   );
-   return folded.length === 1 ? folded[0][1] : undefined;
-}
-
 /**
- * `types` kept only for the columns the stored tables a build read in place
- * of its source (the tables it stacked on) copied exactly: each column some
- * table's contract lists under its name, and every contract that lists it
- * records gate-exact. A table with no contract, or one that does not list a
- * column, leaves that column with no type, so its own gate reads as not
- * exact. The real build and the simulated one both apply it to a stacked
- * `storage=` table's upstream types.
- */
-export function gateExactThrough(
-   types: ReadonlyMap<string, UpstreamType> | undefined,
-   contracts: readonly (ColumnContract | undefined)[],
-): ReadonlyMap<string, UpstreamType> | undefined {
-   if (!types || contracts.some((c) => c === undefined)) return undefined;
-   const kept = new Map<string, UpstreamType>();
-   for (const [name, type] of types) {
-      const listed = contracts.flatMap((c) =>
-         (c?.columns ?? []).filter(
-            (col) => col.name.toLowerCase() === name.toLowerCase(),
-         ),
-      );
-      if (listed.length > 0 && listed.every((col) => col.gateExact)) {
-         kept.set(name, type);
-      }
-   }
-   return kept.size > 0 ? kept : undefined;
-}
-
-/**
- * The contract a build records for a table it wrote, from the table as its
- * holding engine reads it now ({@link StoredTableFacts}, the read a bind
- * makes, so a table straight out of a build always passes its own check)
- * and, for a `storage=` table, how its source's strings compared live.
+ * The contract a build records for a database table it wrote, from the
+ * table as its holding engine reads it now ({@link StoredTableFacts}, the
+ * read a bind makes, so a table straight out of a build always passes its
+ * own check).
  *
- * A string column's `compare`:
- * - its stored collation unread: `none`;
- * - a database table: `exact`. Live reads the same engine, and the build's
- *   `CREATE TABLE AS` keeps each column's collation;
- * - a `storage=` table: `none` unless its stored collation is binary; then
- *   the weakest compare of the stored tables it read when it stacked on
- *   them (`stackedOn`), else its source's live judgement (binary: `exact`;
- *   deterministic: `equality`; anything else, or unread: `none`).
- *
- * `gateExact`: on a database table, every column but a DuckLake double; on
- * a `storage=` table, a column of a type a gate compares exactly, or a
- * destination double that copies a warehouse binary64 unchanged
- * ({@link gateColumnTypeExact}, judged by `upstreamTypes`). A column with no
- * upstream type (computed, read by author SQL, or its table unread) is not.
+ * A string column's `compare` is `none` when its stored collation is unread,
+ * else `exact`: live reads the same engine, and the build's `CREATE TABLE
+ * AS` keeps each column's collation. `gateExact` holds for every column but
+ * a DuckLake double.
  */
 export function deriveContract(args: {
-   tier: Tier;
    stored: StoredTableFacts;
-   /**
-    * A `storage=` table built from its source: each string column's live
-    * collation. A column it does not list was not read (`compareFrom:
-    * unread`); with no map at all, nothing was asked.
-    */
-   live?: ReadonlyMap<string, Collation>;
-   /** A `storage=` table built over stored tables: their weakest string verdict. */
-   stackedOn?: StackedVerdict;
    keys?: Record<string, ContractKeyCheck>;
    producer?: string;
    /** The Malloy type the build source declares for each column, by name. */
    declared?: readonly { name: string; type: string }[];
-   /**
-    * A `storage=` table: the warehouse type of each column that is a plain
-    * copy of one warehouse column, by its stored name.
-    */
-   upstreamTypes?: ReadonlyMap<string, UpstreamType>;
 }): ColumnContract {
-   const { tier, stored } = args;
+   const { stored } = args;
    const columns = stored.columns.map((c): ContractColumn => {
       const declaredType = args.declared
          ? columnNamed(args.declared, c.name)?.type
@@ -767,23 +543,13 @@ export function deriveContract(args: {
          c.isString && stored.collations
             ? collationOf(stored.collations, c.name)
             : null;
-      const verdict = columnCompare(args, c.isString, collation, c.name);
       return {
          name: c.name,
          nativeType: committedNativeType(c.nativeType, stored.dialect),
          collation,
-         compare: verdict.compare,
-         ...(c.isString ? { compareFrom: verdict.from } : {}),
-         ...(c.isString && verdict.unreadUpstreams?.length
-            ? { unreadUpstreams: [...verdict.unreadUpstreams] }
-            : {}),
-         gateExact:
-            tier === "database"
-               ? c.storedAsDouble !== true
-               : gateColumnTypeExact(
-                    c.nativeType,
-                    upstreamTypeNamed(args.upstreamTypes, c.name),
-                 ),
+         compare: c.isString && collation === null ? "none" : "exact",
+         ...(c.isString ? { compareFrom: "read" as const } : {}),
+         gateExact: c.storedAsDouble !== true,
          ...(declaredType ? { declaredType } : {}),
       };
    });
@@ -799,112 +565,6 @@ export function deriveContract(args: {
          ? { keys: args.keys }
          : {}),
    };
-}
-
-/**
- * A string compare and how it was obtained ({@link CompareFrom}), with the
- * upstreams an unread one inherited from tables it stacked on.
- */
-type StackedVerdict = {
-   compare: ContractCompare;
-   from: CompareFrom;
-   unreadUpstreams?: readonly string[];
-};
-
-/** One column's `compare`, and how it was obtained (see {@link deriveContract}). */
-function columnCompare(
-   args: Parameters<typeof deriveContract>[0],
-   isString: boolean,
-   collation: string | null,
-   name: string,
-): StackedVerdict {
-   const read = (compare: ContractCompare): StackedVerdict => ({
-      compare,
-      from: "read",
-   });
-   if (!isString) return read("exact");
-   if (collation === null) return read("none");
-   if (args.tier === "database") return read("exact");
-   if (collation !== BINARY_COLLATION) return read("none");
-   // A column with no collation of its own compares under the destination
-   // session's default, which must be binary too.
-   const sessionDefault = args.stored.defaultCollation;
-   if (sessionDefault !== undefined && sessionDefault !== BINARY_COLLATION) {
-      return read("none");
-   }
-   if (args.stackedOn !== undefined) return args.stackedOn;
-   const live = args.live?.get(name);
-   if (args.live !== undefined && live === undefined) {
-      return { compare: "none", from: "unread" };
-   }
-   return read(liveCompare(live));
-}
-
-/**
- * The `compare` a byte-exact `storage=` table records for a string column
- * built from its source, by how the source compares it live: binary,
- * `exact`; deterministic, `equality`; anything else, or unread, `none`.
- */
-export function liveCompare(live: Collation | undefined): ContractCompare {
-   return live === "binary"
-      ? "exact"
-      : live === "deterministic"
-        ? "equality"
-        : "none";
-}
-
-/**
- * The weakest `compare` over the string columns of the stored tables a
- * build read (`none` when any of them has no contract; a table with no
- * string column reads `exact`), with how it was obtained: a `none` is
- * `unread` when every `none` it takes is one a rebuild of its table may
- * read otherwise ({@link stringVerdictUnread}, or a table with no contract,
- * which its next build rebuilds), naming those tables and the ones their
- * own unread verdicts came from; any `none` a read recorded settles it.
- */
-export function weakestStringVerdict(
-   upstreams: readonly {
-      contract: ColumnContract | undefined;
-      sourceEntityId: string;
-      /** {@link stringVerdictUnread}'s `sourceReadsCollations`, when known. */
-      sourceReadsCollations?: boolean;
-   }[],
-): StackedVerdict {
-   let compare: ContractCompare = "exact";
-   let settled = false;
-   const unread = new Set<string>();
-   for (const {
-      contract,
-      sourceEntityId,
-      sourceReadsCollations,
-   } of upstreams) {
-      if (!contract) {
-         compare = "none";
-         // A table it cannot name is one it cannot ask to have rebuilt:
-         // settled, so the verdict never names only part of what to rebuild.
-         if (sourceEntityId) unread.add(sourceEntityId);
-         else settled = true;
-         continue;
-      }
-      for (const c of contract.columns) {
-         if (c.collation === null && c.compare === "exact") continue;
-         compare = weakerCompare(compare, c.compare);
-         if (c.compare !== "none") continue;
-         if (
-            !sourceEntityId ||
-            !stringVerdictUnread(contract, c.name, sourceReadsCollations)
-         ) {
-            settled = true;
-            continue;
-         }
-         unread.add(sourceEntityId);
-         for (const u of c.unreadUpstreams ?? []) unread.add(u);
-      }
-   }
-   if (compare !== "none" || settled || unread.size === 0) {
-      return { compare, from: "read" };
-   }
-   return { compare, from: "unread", unreadUpstreams: [...unread].sort() };
 }
 
 /**

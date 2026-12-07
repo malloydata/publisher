@@ -33,7 +33,7 @@ Two things to know about it on a standalone server:
 A bag of up to 20 string properties attached to **every statement a build issues and every query against the source**, for the backend's own cost attribution: Snowflake `QUERY_TAG`, BigQuery job labels, a leading SQL comment elsewhere. Publisher adds its own context on top (`class=materialize` with the package, source, trigger and run id on a build; `class=interactive` on a served query), and drops a model-side declaration that reuses one of those server-owned names.
 
 - **Declare it at the root of `publisher.json`.** The older home inside `materialization` still works but emits a deprecation warning on every load and publish.
-- **Three layers, most specific wins:** a sibling line on the source (`#@ queryMetadata.team="risk"` above the `source:`), a model-file line (`## queryMetadata.team="risk"`), then the package block.
+- **Three layers, most specific wins:** a sibling line on the source (`#@ query_metadata.team="risk"` above the `source:`), a model-file line (`## query_metadata.team="risk"`), then the package block.
 - **Observability only.** It never changes what gets built, is not part of the content address, and problems with it (a bad key, an over-long value, the deprecated home) are warnings, never rejections.
 
 See `docs/query-metadata.md` for the per-backend rendering.

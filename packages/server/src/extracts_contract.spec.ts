@@ -12,7 +12,7 @@ import { parse } from "yaml";
  * manifest entry's `extract`, `/status` extracts, the finding codes, the path
  * report's `extract` kind and the `EXTRACT_*` 409 body. Both specs declare it
  * with the same components, bar each spec's own names for a table and its
- * destination (and v1's `tableId`), each marked as not yet emitted; and
+ * destination (and v1's `tableId`), and no longer marked as in development; and
  * docs/extracts.md words every finding code with its class.
  */
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
@@ -45,7 +45,7 @@ const docs = readFileSync(
    "utf8",
 ).replace(/\r\n/g, "\n");
 
-const NOT_EMITTED = "In development; not yet emitted by any release.";
+const IN_DEVELOPMENT = /in development|not yet emitted|not yet served/i;
 const ADDRESS = "^[a-z0-9_]+__x[0-9a-f]{16}$";
 const ref = (name: string) => `#/components/schemas/${name}`;
 const keys = (schema: Schema) => Object.keys(schema.properties ?? {}).sort();
@@ -80,7 +80,7 @@ function inV0Words(schema: Schema): Schema {
    delete copy.properties?.tableId;
    const text = JSON.stringify(copy)
       .replaceAll("tableName", "physicalTableName")
-      .replaceAll("destinationName", "storageDestinationName")
+      .replaceAll("destinationName", "destination")
       .replaceAll("RunManifest", "BuildManifest");
    return JSON.parse(text) as Schema;
 }
@@ -109,16 +109,23 @@ describe("the extracts contract", () => {
       ["v1", v1],
    ] as const) {
       const table = name === "v0" ? "physicalTableName" : "tableName";
-      const destination =
-         name === "v0" ? "storageDestinationName" : "destinationName";
+      const destination = name === "v0" ? "destination" : "destinationName";
       const tableId = name === "v1" ? ["tableId"] : [];
 
-      it(`${name}: every extract component says it is not yet emitted`, () => {
-         for (const component of SHARED.filter(
-            (c) => c !== "ExtractFix" && c !== "ExtractEdit",
-         )) {
-            expect(schemas[component].description).toContain(NOT_EMITTED);
+      it(`${name}: no extract component, nor anything else, is marked in development`, () => {
+         for (const component of SHARED) {
+            expect(schemas[component].description ?? "").not.toMatch(
+               IN_DEVELOPMENT,
+            );
          }
+         const text = readFileSync(
+            resolve(
+               REPO_ROOT,
+               name === "v0" ? "api-doc.yaml" : "api-doc.v1.yaml",
+            ),
+            "utf8",
+         );
+         expect(text).not.toMatch(IN_DEVELOPMENT);
       });
 
       it(`${name}: the plan entry carries extract and neverLive, both optional`, () => {
@@ -260,9 +267,33 @@ describe("the extracts contract", () => {
                "upstreams",
             ]),
          );
+         // Each upstream is one of two kinds, told apart by `kind`.
+         const items = fields.properties?.upstreams?.items as Schema & {
+            oneOf?: Schema[];
+            discriminator?: {
+               propertyName?: string;
+               mapping?: Record<string, string>;
+            };
+         };
+         expect(items.discriminator).toEqual({
+            propertyName: "kind",
+            mapping: {
+               extract: ref("ExtractUpstreamGeneration"),
+               stored: ref("ExtractUpstreamStoredTable"),
+            },
+         });
+         expect(items.oneOf?.map((o) => o.$ref)).toEqual([
+            ref("ExtractUpstreamGeneration"),
+            ref("ExtractUpstreamStoredTable"),
+         ]);
          expect(
-            sorted(fields.properties?.upstreams?.items?.required ?? []),
-         ).toEqual(sorted(["target", "generation"]));
+            sorted(schemas.ExtractUpstreamGeneration.required ?? []),
+         ).toEqual(sorted(["kind", "target", "generation"]));
+         expect(
+            sorted(schemas.ExtractUpstreamStoredTable.required ?? []),
+         ).toEqual(
+            sorted(["kind", "sourceEntityId", "physicalTableName", "builtAt"]),
+         );
          expect(fields.properties?.base?.required).toEqual(["generation"]);
          expect(flat(fields.properties?.base?.description)).toContain(
             "Present exactly on an incremental generation.",
@@ -355,7 +386,7 @@ describe("the extracts contract", () => {
          );
          expect(status.properties?.state?.enum).toEqual([
             "bound",
-            "not_built",
+            "awaiting_build",
             "refused",
             "expired",
          ]);
@@ -439,7 +470,7 @@ describe("the extracts contract", () => {
 
       it(`${name}: the EXTRACT_* 409 body carries ExtractUnavailableDetails`, () => {
          const reasons = [
-            "EXTRACT_NOT_BUILT",
+            "EXTRACT_AWAITING_BUILD",
             "EXTRACT_REFUSED",
             "EXTRACT_EXPIRED",
             "EXTRACT_REFINEMENT_REFUSED",
@@ -508,7 +539,7 @@ describe("the extracts contract", () => {
             );
             const conflicts = Object.values(responses)
                .map((r) => r.description)
-               .filter((d) => d.includes("EXTRACT_NOT_BUILT"));
+               .filter((d) => d.includes("EXTRACT_AWAITING_BUILD"));
             expect(conflicts.length).toBeGreaterThan(0);
             for (const text of conflicts) {
                expect(text).not.toContain("EXTRACT_REFINEMENT_REFUSED");
@@ -564,7 +595,7 @@ describe("the extracts contract", () => {
          expect(text).toContain(
             "every statement is refused, whatever it names, and no SQL runs: 400 `reason` EXTRACT_SQL_REFUSED",
          );
-         expect(text).not.toContain("EXTRACT_NOT_BUILT");
+         expect(text).not.toContain("EXTRACT_AWAITING_BUILD");
          expect(text).not.toContain("each statement is checked");
          expect(op?.responses?.["409"]).toBeUndefined();
       }
@@ -618,14 +649,17 @@ describe("the extracts contract", () => {
       expect(flat(docs)).toContain(
          "a read of its columns, collations or stats answers 400 `EXTRACT_TARGET_REFUSED` (`extract-target-introspection`",
       );
-      expect(flat(docs)).toContain(
-         "`EXTRACT_TARGET_REFUSED` on its `extract-target-introspection` refusal",
-      );
    });
 
-   it("phase 3 owes a guarded v0 storage drop", () => {
-      expect(docs.replace(/\s+/g, " ")).toContain(
-         "a guarded v0 storage drop, `drop-storage-materialized-table` (`DELETE …/packages/{packageName}/storageDestinations/{destinationName}/materializedTables/{tableName}`), that reaches storage-destination tables with `drop-table`'s guards, loaded copies' storage bindings and bound extract generations included, refusing `TABLE_IN_USE` as `drop-table` does",
+   it("docs/extracts.md names only what this release leaves out, never a phase's debt", () => {
+      expect(docs).not.toContain("### What the implementations still owe");
+      expect(docs).toContain("### Not in this release");
+      expect(flat(docs)).toContain(
+         "MySQL, Trino and Databricks have no describer, so each is refused as `extract-origin-unsupported`",
+      );
+      expect(flat(docs)).not.toContain("is pending");
+      expect(flat(docs)).toContain(
+         "is built over that stored table, never from the origin's raw rows",
       );
    });
 
@@ -707,7 +741,7 @@ describe("the extracts contract", () => {
          expect(conflict).not.toContain(reason);
       }
       for (const reason of [
-         "EXTRACT_NOT_BUILT",
+         "EXTRACT_AWAITING_BUILD",
          "EXTRACT_REFUSED",
          "EXTRACT_EXPIRED",
       ]) {
@@ -750,22 +784,17 @@ describe("the extracts contract", () => {
       );
    });
 
-   it("docs/extracts.md states neverLive's timing once, the same everywhere", () => {
-      const statement =
-         "`neverLive` is first emitted once phase 3 builds extracts and phase 4's surfaces fail readers closed, after both phases 3 and 4";
-      const flat = docs.replace(/\s+/g, " ");
-      expect(flat.split(statement).length - 1).toBe(3);
-      expect(flat).not.toContain("phases 1 and 4");
-      expect(flat).not.toContain("`neverLive` follows phase 4");
+   it("docs/extracts.md: neverLive is set on every extract's entry", () => {
+      expect(flat(docs)).toContain(
+         "It is set on every extract's entry, planned or refused, and on no entry that caches a live source",
+      );
+      expect(flat(docs)).not.toContain("`neverLive` is first emitted once");
    });
 
    it("docs/extracts.md: any query-shaped target, run from its copy, refinements bounded", () => {
       const d = flat(docs);
       expect(docs).toContain("## Targets, and running them");
-      // Only "still owe" names it, as what phase 4 replaces.
-      expect(
-         docs.slice(0, docs.indexOf("### What the implementations still owe")),
-      ).not.toContain("EXTRACT_QUERY_NOT_RUNNABLE");
+      expect(docs).not.toContain("EXTRACT_QUERY_NOT_RUNNABLE");
       expect(docs).not.toContain("| `extract-query-referenced`");
       for (const phrase of [
          "`#(extract)` annotates a query-shaped target, and nothing else (`extract-not-query`): an extract copies an explicit column list, so nothing is copied by accident.",
@@ -775,7 +804,7 @@ describe("the extracts contract", () => {
          "`<file>:<line>: [extract-refinement-filters-output] <view or query> uses <construct>: a refinement of it filters the stored output, not <source>'s rows, so it can answer differently from live.`",
          "`view: w is v + { … }` and `view: w is { nest: v }` are views on `s` that would run `v` live, and fail the load. Both are `extract-refined`.",
          "An extract may read another extract of its own package",
-         "so `extract-reader-stored` does not apply to it",
+         "so the stored-source refusal (`extract_reader_stored`) does not apply to it",
          "a call of an extract's target included, reports `servedBy.kind: extract`",
       ]) {
          expect(d).toContain(phrase);
@@ -851,12 +880,6 @@ describe("the extracts contract", () => {
       expect(flat).toContain(
          "A warning has no `why` field, so the emitter appends it to the message: `<message>: <why>`",
       );
-      expect(flat).toContain(
-         "carrying the describe's notices through that hook and emitting each as the `warn` package load warning line above",
-      );
-      expect(flat).toContain(
-         "the order case as a notice, not an `info` finding",
-      );
       expect(flat).not.toContain(
          "`extract-collation-order` as a package load warning line of severity `warn` rather than",
       );
@@ -887,19 +910,16 @@ describe("the extracts contract", () => {
    it("compare= replaces bytewise=, and an extract query is caller-independent", () => {
       const flat = (text: string | undefined) =>
          (text ?? "").replace(/\s+/g, " ");
-      // bytewise= survives only in what the phases still owe (the rename itself);
       // `bytewise` as a describe's comparison kind is a different word.
-      const owed = docs.indexOf("### What the implementations still owe");
-      const all = [
-         docs.slice(0, owed),
-         ...[v0, v1].map((x) => JSON.stringify(x)),
-      ];
+      const all = [docs, ...[v0, v1].map((x) => JSON.stringify(x))];
       for (const text of all) {
          expect(text).not.toContain("bytewise=");
          expect(text).not.toContain("add_bytewise");
       }
       const d = flat(docs);
-      expect(d).toContain('#(column) compare="exact" select: name');
+      // Written before the field it applies to, never before a statement.
+      expect(d).toContain('#(column) compare="exact" name }');
+      expect(d).not.toContain('#(column) compare="exact" select:');
       expect(d).toContain(
          "| `exact` | the only value read today: case-, accent- and padding-sensitive, in codepoint order |",
       );
@@ -911,22 +931,17 @@ describe("the extracts contract", () => {
          expect(d).toContain(reserved);
       }
       expect(d).toContain(
-         "`#(column)` on a field anywhere else (a source, a query that is not an extract query) is not read yet and fails nothing",
+         "The check is the same on every field a package writes, an extract's output or not",
       );
+      expect(d).toContain(
+         'On a field that is not an extract\'s output, a valid `compare="exact"` loads and does nothing.',
+      );
+      expect(d).not.toContain("is not read yet and fails nothing");
       expect(d).toContain(
          "`an extract is built for no caller, and has no live answer to fall back to`",
       );
       expect(d).toContain(
          "an extract copies an explicit column list, so nothing is copied by accident",
-      );
-      expect(d).toContain(
-         "reading `#(column) compare=` on the extract query's output fields in place of `bytewise=`",
-      );
-      expect(d).toContain(
-         "`extract-caller-dependent` for an extract whose copied query part",
-      );
-      expect(d).toContain(
-         'the `set_column_compare` edit (carrying `{query, column, value: "exact"}`) for `set_key` and `add_bytewise`, the plan\'s `exactCompare` for `bytewise`',
       );
       for (const schemas of [v0, v1]) {
          expect(flat(schemas.ExtractPlan.description)).toContain(
@@ -947,14 +962,15 @@ describe("the extracts contract", () => {
             "persist",
          ]);
          expect(keys(gen ?? {})).toEqual(
-            sorted(["modelPath", "annotation", ...TARGET_FORM, "joinName"]),
+            sorted(["modelPath", "annotation", ...TARGET_FORM]),
          );
          expect(schemas.ExtractPlan.required ?? []).not.toContain(
             "generatedFrom",
          );
          expect(flat(gen?.description)).toContain(
-            "a host's empty-`fix` rejection never applies to it",
+            "fails the package's load instead of being refused alone, so it is never a `refusedSources` entry.",
          );
+         expect(flat(gen?.description)).not.toContain("empty-`fix`");
       }
       const d = flat(docs);
       for (const phrase of [
@@ -963,13 +979,14 @@ describe("the extracts contract", () => {
          '`compare="exact"` on every column that compares case-insensitively at the origin, or whose comparison cannot be read',
          "the connection's default project on a BigQuery table that names none (refused when the connection names none)",
          "a cast on an unconstrained numeric, at the widest scale read",
-         '`<file>:<line>: [storage-rewritten] <source>\'s storage="<dest>" is retired: it is read only from its extract into <managed>.<target>, never live.`',
+         '`` <file>:<line>: [storage-rewritten] <source>: `storage="<dest>"` is retired: write `#(extract) into="<managed>.<target>" …`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release. ``',
+         "**In the next release `storage=` fails the load**",
          "A declaration the rewrite cannot convert **fails the whole package's load**",
-         "A hand-written `#(extract)`'s refusals still refuse that extract alone",
-         "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding, and the next build fails without changing what serves. With no bound generation it fails the load. Findings from the text alone always fail the load.",
-         "A rollup (`#(rollup)`, `#@ preaggregate`) over a rewritten base is refused alone (`extract-reader-stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
+         "A hand-written `#(extract)` follows the same outcome rule for the findings both can raise",
+         "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding, and the next build fails without changing what serves. With no bound generation it fails the load, except an origin that cannot be reached (`extract-origin-unreachable`), which never fails the load: that extract is refused alone and its readers answer 409. Findings from the text alone always fail the load.",
+         "A rollup (`#(rollup)`, `#@ preaggregate`) over a rewritten base is refused alone (`rollup-not-built`, reason `extract_reader_stored`, naming both fixes: drop the rollup, or drop `storage=` from the base)",
          "drops `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse",
-         "each rewritten declaration answers 409 `EXTRACT_NOT_BUILT` until its first generation binds. There is no pre-build.",
+         "each rewritten declaration answers 409 `EXTRACT_AWAITING_BUILD` until its first generation binds. There is no pre-build.",
          "`<dest> has no managed DuckLake connection over its catalog: add one`",
       ]) {
          expect(d).toContain(phrase);
@@ -1001,7 +1018,7 @@ describe("the extracts contract", () => {
       const row = (begin: string) =>
          flat(docs.split("\n").find((l) => l.startsWith(begin)));
       for (const phrase of [
-         "An extract reads from every connection type but MotherDuck",
+         "An extract reads from Postgres, BigQuery, Snowflake, DuckDB, SQL Server, a `publisher` proxy",
          "DuckLake is an origin only for a chained extract",
          "a file read by a path inside the package root, by that package-relative path and the size and sha256 of each file it matches (immutable within a version, so cached per version); a file read by URL (a `file://` URL stays refused as an absolute path) as a warehouse table is by its name",
          "the ETag a build reads is recorded on the build as provenance, never in the address",
@@ -1024,7 +1041,7 @@ describe("the extracts contract", () => {
          "must be a URL or an absolute path",
       );
       expect(row("| `extract-origin-unsupported`")).toContain(
-         "every type but MotherDuck is an origin",
+         "(Postgres, BigQuery, Snowflake, DuckDB, SQL Server, a `publisher` proxy and, for a chained extract, DuckLake are origins)",
       );
       expect(row("| `extract-raw-sql`")).toContain(
          "`A statement on '<connection>' reads <what>, which it may not: in a package that declares extracts into '<connection>', SQL on it reads only one SELECT over the package's own extracts and the tables of <connection>'s main schema or one its readableSchemas lists`",
@@ -1048,7 +1065,6 @@ describe("the extracts contract", () => {
          "`extract.snapshot` (required on every generation)",
          "and expires an explicit list of the address's other snapshots, never everything older than a cut-off",
          "which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key= and lookback=",
-         "DuckLake time travel is verified on the pinned engine (DuckDB v1.5.5, ducklake `d8a1881e`)",
          "an incremental build's instruction carries the base generation's entry in `extract.base.entry`",
       ]) {
          expect(d).toContain(phrase);
@@ -1060,10 +1076,10 @@ describe("the extracts contract", () => {
          const status = schemas.ExtractStatus;
          const state = flat(status.properties?.state?.description);
          expect(state).toContain(
-            "`refused`: the extract was refused when this version loaded, by a load finding (`finding`), with no generation bound.",
+            "`refused`: the extract's origin could not be reached when this version loaded (`finding`, `extract-origin-unreachable`), with no generation bound.",
          );
          expect(state).toContain(
-            "on an extract with a generation bound at its current address in the manifest bound at (re)load, does not refuse it: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming it, and the next build fails without changing what serves. Such an extract is not a `refusedSources` entry. Any other finding refuses the extract whatever is bound.",
+            "on an extract with a generation bound at its current address in the manifest bound at (re)load: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming it, and the next build fails without changing what serves. Such an extract is not a `refusedSources` entry.",
          );
          expect(flat(status.properties?.finding?.description)).toContain(
             "and on a `bound` extract kept serving past a finding from the origin's state",
@@ -1093,14 +1109,15 @@ describe("the extracts contract", () => {
       expect(v1.ErrorReason.enum).toContain("EXTRACT_TIMEZONE_REFUSED");
       const d = flat(docs);
       for (const phrase of [
-         "One exception, for a hand-written extract and a generated one alike: only a finding from the origin's state",
-         "With no generation bound it refuses the extract, and every other finding refuses the extract whatever is bound.",
-         "A hand-written extract names every part itself; only the rewrite fills a missing part from the connection, with a warning",
+         "Every finding is decided at load, the same way on a standalone server (whose bound generations are its own run store's) and a host (whose are its manifest's), for a hand-written extract and a generated one alike",
+         "| `extract-origin-unreachable` | that extract alone is refused: its readers fail `EXTRACT_REFUSED`, and the rest of the package serves | it holds, as above |",
+         "A code this table does not list fails the load.",
+         "A hand-written extract names every part itself. A rewritten `storage=` declaration fills only a BigQuery table's missing project",
          "fails 400 `EXTRACT_TIMEZONE_REFUSED`, its message and `extract.field` naming the field",
+         // The conservative reading: no stored truncation is carried to read time.
+         "None is carried to read time, so every such read is refused, even where the timestamp itself is stored beside it; a stored timestamp read as itself is not.",
+         "a truncation or an extraction of a timestamp (`d is ts.day`, `hour(ts)`, aggregated or not, a date's excepted)",
          "(`<table> AS a AT (VERSION => <snapshot>)`), or the read is wrapped in a subquery, since `<table> AT (…) AS a` does not parse",
-         "its statement-scope check accepting an incremental generation's read",
-         "the built table's column types (the manifest entry's `columns`) carry its scale, which phase 3 writes",
-         "a nested result extracted as a LIST of STRUCT where its nest maps to one, and refused otherwise; and `inline=` replaced by co-extracting the joined source and keeping the join. Neither changes the wire",
          "There is no pre-build.",
       ]) {
          expect(d).toContain(phrase);
@@ -1131,14 +1148,9 @@ describe("the extracts contract", () => {
       const row = (begin: string) =>
          flat(docs.split("\n").find((l) => l.startsWith(begin)));
       for (const phrase of [
-         'an access gate, or a given-reading `where:` kept on the re-root, that reads a column given an inferred `compare="exact"`',
-         "reads an inferred-exact column (settled 8 and 24)",
+         'a column given an inferred `compare="exact"` (a deny-list term fails open over it) that an access gate or a `where:` reads',
          "`<q>` is the target, rendered `q` for a named query, `s.v` for a view, and `s` for a query-shaped source",
-         "It is not a `refusedSources` entry, so a host's empty-`fix` rejection cannot fire on it.",
-         "evaluated against the manifest bound at (re)load",
-         "the target's form (`queryName`, or `sourceName` and `viewName`, or `sourceName`) on `location` and on each edit in place of `query`",
-         "**the deletion (release step 9).** The `storage=` spec cleanup: `BuildInstruction.destination` described as the `storage=` axis",
-         "the `delete-storage-destination-table` route",
+         "A held extract is not a `refusedSources` entry.",
          "| `extract.base.generation` | exactly on an incremental generation |",
          "Generations are write-once: a build is refused when generation N is already recorded, as a table or a snapshot",
       ]) {
@@ -1182,36 +1194,25 @@ describe("the extracts contract", () => {
       expect(d).toContain(
          "the echoed `watermark` is informational and never read",
       );
-      expect(d).toContain(
-         "with their 400 checks (generation, address, target, name, destination; an upstream's target and plan address)",
-      );
-      expect(d).toContain(
-         "the head-equality check inside the commit's transaction",
-      );
       expect(d).not.toContain("a URL, by ETag");
       expect(d).not.toContain("only the first commits");
       expect(d).toContain(
          "the delta reads the upstream's rows at or past it, less `lookback=`. No echoed upstream snapshot decides where it starts",
       );
       expect(d).toContain(
-         "every build of an address, full or incremental, updating the one row of its head table `<address>__head` inside its transaction (DuckLake conflicts per table)",
-      );
-      expect(d).toContain(
          "A 400 (v0 `reason` `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its `InvalidRequestDetails` naming the field)",
       );
-      // upstreams on the manifest entry stay {target, generation}.
+      // An extract upstream on the manifest entry is {kind, target, generation}.
       for (const schemas of [v0, v1]) {
-         expect(
-            keys(
-               schemas.ExtractManifestFields.properties?.upstreams?.items ?? {},
-            ),
-         ).toEqual(sorted(["target", "generation"]));
+         expect(keys(schemas.ExtractUpstreamGeneration)).toEqual(
+            sorted(["kind", "target", "generation"]),
+         );
       }
    });
 
    it("the origin streams' additions", () => {
       const origin =
-         "`extract-origin-unreachable`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`";
+         "`extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported` and `extract-watermark-unsupported`";
       for (const schemas of [v0, v1]) {
          expect(schemas.ExtractFindingCode.enum).toContain(
             "extract-collation-unsupported",
@@ -1224,7 +1225,9 @@ describe("the extracts contract", () => {
          ).toContain(origin);
       }
       const d = flat(docs);
-      expect(d.split(origin).length - 1).toBe(2);
+      expect(d).toContain(
+         "| the origin's state: `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported`, `extract-origin-incompatible` | the package's load fails |",
+      );
       const row = (begin: string) =>
          flat(docs.split("\n").find((l) => l.startsWith(begin)));
       expect(row("| `extract-collation-unsupported`")).toContain(
@@ -1241,7 +1244,7 @@ describe("the extracts contract", () => {
          "A build failure, never a load finding: the build fails, reported as its `SourceFailure` (v0 `code` `extract-precision-lost` with this message as `reason`; v1 `reason` `EXTRACT_PRECISION_LOST` with it as `message`), with the finding as `extractFinding`.",
       );
       expect(row("| `extract-precision-lost`")).toContain(
-         "with none bound the extract stays `not_built`",
+         "with none bound the extract stays `awaiting_build`",
       );
       for (const schemas of [v0, v1]) {
          expect(
@@ -1261,7 +1264,7 @@ describe("the extracts contract", () => {
          "`table-ownership-unverified` (who holds it could not be read), or `contract_capture_failed`",
       );
       expect(v0Code).toContain(
-         "`extract-precision-lost` (in development: an extract's build met a timestamp",
+         "`extract-precision-lost` (an extract's build met a timestamp",
       );
       expect(v0Code).toContain(
          "It is not `retryable`: a rebuild fails the same way until the origin's data or the model changes.",
@@ -1273,7 +1276,7 @@ describe("the extracts contract", () => {
          propertyOf(v1.SourceFailure, "reason")?.description,
       );
       expect(v1Reason).toContain(
-         "Present when the source was refused, or failed for a reason a client may branch on: the eligibility check's codes, the two build-time shape codes, and the extract build codes: `EXTRACT_PRECISION_LOST`, which the origin's data decides, so a rebuild can succeed once the data changes, `EXTRACT_MERGE_KEY_INVALID`, `EXTRACT_GENERATION_UNCONFIRMED` and `EXTRACT_BUILD_CONFLICT`.",
+         "Present when the source was refused, or failed for a reason a client may branch on: the eligibility check's codes, the two build-time shape codes, the managed-build code `MANAGED_BUILD_DESTINATION_AMBIGUOUS`, and the extract build codes: `EXTRACT_PRECISION_LOST`, which the origin's data decides, so a rebuild can succeed once the data changes, `EXTRACT_MERGE_KEY_INVALID`, `EXTRACT_GENERATION_UNCONFIRMED` and `EXTRACT_BUILD_CONFLICT`.",
       );
       expect(v1Reason).toContain(
          "a client treats a reason it does not know as a generic build failure",
@@ -1282,7 +1285,6 @@ describe("the extracts contract", () => {
          "a column that compares punctuation-insensitively (`extract-collation-unsupported`), which no inferred `compare=` can acknowledge",
          "a hand-written extract over such a column is refused alone (`extract-collation-unsupported`), and a rewritten declaration fails the load",
          "and any column recollated punctuation-insensitively (`-pi`)",
-         "Reporting `extract-precision-lost` as a `SourceFailure` (v0 `code`, v1 `reason` `EXTRACT_PRECISION_LOST`) and populating `SourceFailure.extractFinding`",
       ]) {
          expect(d).toContain(phrase);
       }
@@ -1291,7 +1293,6 @@ describe("the extracts contract", () => {
          "**Collations are never kept.** DuckLake stores no collation",
          "a DuckDB column collated `NOCASE` or `NOACCENT` included",
          "v0 `POST /environments/{environment}/connections/{connection}/extractDescribe` (environment-scoped only",
-         "the proxy describe route (#2218: v0 `extractDescribe` with its `/projects` alias, v1 `:describe-extract`)",
       ]) {
          expect(d).toContain(phrase);
       }
@@ -1393,7 +1394,6 @@ describe("the extracts contract", () => {
          "v1 `POST /environments/{environment}/connections/{connection}:describe-extract`",
          "plus the legacy `/projects/{project}/connections/{connection}/extractDescribe`",
          "A 404 means the remote predates extracts; that, any other non-2xx but the `EXTRACT_DESCRIBE_ORIGIN_REFUSED` 400, and a timeout are `extract-origin-unreachable` locally.",
-         "which a Credible host must implement too",
          "`<conn> could not describe <q>: <path> matches no file`",
       ]) {
          expect(d).toContain(phrase);
@@ -1437,12 +1437,9 @@ describe("the extracts contract", () => {
             sqlRule,
          );
       }
-      expect(d).toContain(
-         "phase 2's describe implementations on every dialect, honouring the SQL rule above",
-      );
       // Snowflake integers, and the collation example by axis.
       expect(d).toContain(
-         "`NUMBER(p,0)` maps to `BIGINT` when `p` is at most 18 and to `HUGEINT` when it is at most 38, so its Malloy type stays `bigint`.",
+         "`NUMBER(p,0)` maps to `BIGINT` for every `p` up to 38, so its Malloy type stays `bigint` and a query on the copy answers exactly, as live does. A build that meets a value outside the signed 64-bit range fails with `extract-precision-lost`",
       );
       const collation = flat(
          docs
@@ -1473,7 +1470,7 @@ describe("the extracts contract", () => {
          "`'<connection>' is a <dialect> connection, which can read files when it describes a query: an extract's origin through a publisher proxy is never a DuckDB, DuckLake or MotherDuck connection`",
       );
       expect(d).toContain(
-         "later, a per-describe DuckDB instance that replays the connection's attachments with external access off",
+         "that needs a per-describe DuckDB instance that replays the connection's attachments with external access off",
       );
       expect(v1.ErrorReason.enum).toContain("EXTRACT_DESCRIBE_ORIGIN_REFUSED");
       expect(flat(v0.Error.properties?.reason?.description)).toContain(
@@ -1487,16 +1484,10 @@ describe("the extracts contract", () => {
          "| BigQuery | one query job, refused unless the dry run's `statistics.query.statementType` is `SELECT` (no `SCRIPT`, DML or DDL) | `dryRun` |",
          "| Trino | `PREPARE` | `DESCRIBE OUTPUT` |",
          "A column that projects a table column reads its collation through the RowDescription's table OID and attribute number, from `pg_attribute.attcollation`. A computed text column's collation cannot be read without executing, so it reads as `unknown`",
-         "Postgres collations read without a temp view (the spike's `CREATE TEMP VIEW`)",
-         "URL files through the proxy only by a per-connection URL allowlist (scheme, host and path prefix), link-local, loopback and private addresses refused after DNS resolution and on every redirect",
-         'a generic error ("could not read <url>") that never echoes the remote\'s response text',
-         "verifying that Malloy's DuckDB dialect reads `HUGEINT` as `bigint`, not a float `number`",
+         "for URL files a per-connection allowlist (scheme, host and path prefix), with link-local, loopback and private addresses refused after DNS resolution and on every redirect",
       ]) {
          expect(d).toContain(phrase);
       }
-      expect(d).toContain(
-         "- `extract-file-outside-package` split from `extract-table-unqualified`;",
-      );
    });
 
    it("the 2026-12-03 round: retention, snapshots, keys, watermarks, write-once, small items", () => {
@@ -1573,8 +1564,8 @@ describe("the extracts contract", () => {
       );
       const v0Code = flat(propertyOf(v0.SourceFailure, "code")?.description);
       for (const code of [
-         "`extract-merge-key-invalid` (in development",
-         "`extract-generation-unconfirmed` (in development",
+         "`extract-merge-key-invalid` (",
+         "`extract-generation-unconfirmed` (",
       ]) {
          expect(v0Code).toContain(code);
       }
@@ -1592,7 +1583,7 @@ describe("the extracts contract", () => {
          ]?.delete;
       expect(drop?.operationId).toBe("drop-storage-materialized-table");
       expect(flat(drop?.description)).toContain(
-         "**In development; not yet served by any release.**",
+         "The guarded drop of one table a run of this package built in a storage destination",
       );
       expect(flat(drop?.description)).toContain(
          "through a bound manifest that names an extract generation on it (any generation on that table counts: an incremental generation shares its base's table)",
@@ -1858,7 +1849,6 @@ describe("the extracts contract", () => {
          "with `lookback=` a duration",
          "with `lookback=` a number in the column's own units",
          "copy order it alike, with no `lookback=`",
-         "binding treating an entry without `extract.snapshot` as not built",
          "`view <source>.<view>` or `source <source>`",
       ]) {
          expect(d).toContain(phrase);
@@ -1940,9 +1930,6 @@ describe("the extracts contract", () => {
       );
       expect(unsupported).toContain(
          "Retrying fails the same; extract from the data's own warehouse, or on the remote itself",
-      );
-      expect(d).toContain(
-         "a DuckDB file read by URL identified as the identity table above says",
       );
    });
 
@@ -2083,9 +2070,7 @@ describe("the extracts contract", () => {
       for (const phrase of [
          "Publisher's lockdown single-SELECT parse (`assertDuckdbOneSelect`), then `DESCRIBE <sql>` on the environment's shared connection; nothing is prepared.",
          "waits for the statement to finish, with no upper bound, then reports the timeout",
-         "Before the load-time hook calls the DuckDB describe: a dedicated connection, with FILE_SEARCH_PATH and TimeZone set GLOBAL before the instance locks, and an interrupt at the budget.",
          // A5
-         "the split expiry (a server spares every tagged snapshot but those of generations it dropped itself; in orchestrated mode the host expires the rest under its table-drop rule)",
          // A7
          "when the SQL's parse finds a file read (`<file>` shown without its userinfo, query or fragment)",
          // A8
@@ -2156,7 +2141,7 @@ describe("the extracts contract", () => {
       for (const phrase of [
          "a file read by URL (a `file://` URL stays refused as an absolute path) as a warehouse table is by its name: a URL that `new URL()` cannot parse, or one with a query string or a fragment, is refused (`extract-origin-unsupported`)",
          "an `http` or `https` URL's identity is `new URL(url)` with its username and password cleared, serialized by `toString()`",
-         "a URL of any other scheme is refused when it carries userinfo (in `abfss://container@account` the userinfo is the container, so it is neither kept nor cleared), or when the text after `scheme://` contains `%` or has a `/`-segment equal to `.` or `..`, never rewritten into another key, and otherwise its identity is `new URL(url).toString()`, which lower-cases the scheme and percent-encodes",
+         "a URL of any scheme is refused when its text contains whitespace or a control character (`new URL()` drops them, so two keys could collide), or when the text after `scheme://` and any userinfo contains `%` or has a `/`-segment equal to `.` or `..`, never rewritten into another key; a URL of any other scheme is also refused when it carries userinfo (in `abfss://container@account` the userinfo is the container, so it is neither kept nor cleared), and otherwise its identity is `new URL(url).toString()`, which lower-cases the scheme and percent-encodes",
          "`<q> reads <url> on <conn> by a URL with userinfo: an extract reads a URL of this scheme without one, and <conn> carries the credentials`",
          "`<q> reads <url> on <conn> by a URL with a dot segment or a percent-escape: name the object by its key as written`",
       ]) {
@@ -2256,10 +2241,10 @@ describe("the extracts contract", () => {
       expect(
          flat(propertyOf(v1.SourceFailure, "reason")?.description),
       ).toContain(
-         "`EXTRACT_BUILD_CONFLICT` (in development: a concurrent build of the address committed first, so nothing was written; retryable",
+         "`EXTRACT_BUILD_CONFLICT` (a concurrent build of the address committed first, so nothing was written; retryable",
       );
       expect(flat(propertyOf(v0.SourceFailure, "code")?.description)).toContain(
-         "`extract-build-conflict` (in development: a concurrent build of the address committed first, so nothing was written; `retryable`, its `reason` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`)",
+         "`extract-build-conflict` (a concurrent build of the address committed first, so nothing was written; `retryable`, its `reason` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`)",
       );
       // 3, 4: bytewise string watermarks; the message names the type.
       expect(d).toContain(
@@ -2276,7 +2261,7 @@ describe("the extracts contract", () => {
          "`<type>` is the origin type when one is known, otherwise the Malloy type",
       );
       // 5: /status under different bound entries.
-      expect(row("| `not_built` |")).toContain(
+      expect(row("| `awaiting_build` |")).toContain(
          "`the bound manifest names generation <n>, not yet verified on this replica`",
       );
       for (const schemas of [v0, v1]) {
@@ -2294,7 +2279,7 @@ describe("the extracts contract", () => {
          );
       }
       expect(d).toContain(
-         "never rewritten into another key, and otherwise its identity is `new URL(url).toString()`, which lower-cases the scheme and percent-encodes",
+         "never rewritten into another key; a URL of any other scheme is also refused when it carries userinfo",
       );
       // The bytewise string rule on the wire, in both specs.
       for (const schemas of [v0, v1]) {
@@ -2322,9 +2307,15 @@ describe("the extracts contract", () => {
       expect(precision).toContain(
          "on a Postgres `numeric` column, `<path> holds NaN on <conn>, a numeric; the extract stores a numeric as a DECIMAL, which cannot hold NaN`, since the copy's DECIMAL cannot hold it.",
       );
+      expect(precision).toContain(
+         "a SQL Server `decimal(p,0)` or a Snowflake `NUMBER(p,0)` past 18 digits (each stored as a `BIGINT`), `<path> holds <value> on <conn>, a <origin type> past the signed 64-bit range; the extract stores it as a BIGINT`",
+      );
+      expect(precision).toContain(
+         "on a Snowflake `TIMESTAMP_TZ`, `<path> holds <value> on <conn>, a <origin type> whose instant falls outside years 1 to 9999; the extract stores timestamps in years 1 to 9999`",
+      );
       expect(precision).toContain("none (`fix: []`) for NaN");
       expect(d).toContain(
-         "the fourth build failure (a timestamp with a digit past the microsecond, or a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold)",
+         "the fourth build failure (a timestamp with a digit past the microsecond, a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold, an integer outside the signed 64-bit range the copy's `BIGINT` holds, an infinite date or timestamp, or a Snowflake `TIMESTAMP_TZ` instant outside years 1 to 9999)",
       );
       expect(d).toContain(
          "A head table appears in the destination's table listing beside the generation tables, and a host's garbage collection never drops a `*__head` table.",
@@ -2383,7 +2374,7 @@ describe("the extracts contract", () => {
          "a rename or a typo in `orders_extract` fails to compile, and the reader's field types come from the query.",
          "The copy can also be read by its table name, `<connection>.table('<name>')` (`credible.table('orders')` above), the form raw SQL and outside tools use. It is supported, with the rules below, but it is not the primary model",
          "## Readers are bound at load `credible.table('orders')` in a package that declares the extract compiles to that package's own table",
-         "- **Potential future work, not in this release.** - `into=` optional: `#(extract)` alone defaults the table to the target's name in the package's managed connection.",
+         "- **Potential future work.** - `into=` optional: `#(extract)` alone defaults the table to the target's name in the package's managed connection.",
          "A load warning, with a new code that needs sign-off, when a package that declares extracts reads `<connection>.table('<name>')` and `<name>` matches no declared `into=`, catching a typo in the string form.",
       ]) {
          expect(d).toContain(phrase);
@@ -2451,7 +2442,7 @@ source: orders is pg.table('public.orders') -> {
          );
       }
       for (const phrase of [
-         "Only the copied query part counts: if it reads a given (`$NAME`) or passes through a gated source (`#(access_filter)`, `#(authorize)`, a row-level gate), through its own sources and their extend/derive chains, joins included, the extract is refused (`extract-caller-dependent`)",
+         "Only the copied query part counts: if it reads a given (`$NAME`) or passes through a gated source (`#(access_filter)`, `#(authorize)`, a row-level gate), through its own sources and their extend/derive chains, joins included, the package's load fails (`extract-caller-dependent`)",
          "A gate or a given on the target source itself, or in its extension (written outside the copied `-> { … }` part), does not refuse the extract: it is enforced at query time, per caller, over the copy.",
          "so an `#(authorize)` or an `#(access_filter)` evaluated over it is as strict as it is live.",
          "The gates sit on `orders`, outside the copied `-> { … }` part, so the extract is built for no caller and is not refused. They apply per caller over the copy",
@@ -2489,15 +2480,15 @@ source: orders is pg.table('public.orders') -> {
       }
    });
 
-   it("extract-reader-stored refuses only the stored source, never the load", () => {
+   it("a stored source over an extract's reader is refused alone, under its own mechanism's code, never the load", () => {
       const d = flat(docs);
       const row = flat(
          docs
             .split("\n")
-            .find((l) => l.startsWith("| `extract-reader-stored`")),
+            .find((l) => l.startsWith("| the mechanism's `*-not-built` |")),
       );
       expect(row).toMatch(
-         /^\| `extract-reader-stored` \| stored-source refusal \|/,
+         /^\| the mechanism's `\*-not-built` \| stored-source refusal \|/,
       );
       expect(row).toContain(
          "`extract_reader_stored` / `EXTRACT_READER_STORED`",
@@ -2511,19 +2502,20 @@ source: orders is pg.table('public.orders') -> {
          expect(row).toContain(phrase);
       }
       for (const phrase of [
-         "**Refused stored sources.** One code refuses a stored source, not an extract, and never fails the load: the annotation is valid, but the table cannot be built, so only that source is refused and the package keeps loading and serving everything else.",
+         "**Refused stored sources.** One reason refuses a stored source, not an extract, and never fails the load: the annotation is valid, but the table cannot be built, so only that source is refused and the package keeps loading and serving everything else.",
+         "Its warning code and route are the stored source's own mechanism's, as any other refusal of it: `materialize-not-built` on route `materialize` for a `#(materialize)` source, `rollup-not-built` on route `rollup` for a rollup (`#(rollup)` or `#@ preaggregate`), `persist-view-not-built` or `persist-query-not-built` on route `@` for a persisted view or query, and `persist-not-built` on route `@` for a `#@ persist` source.",
          "It appears in `BuildPlan.refusedSources` with `reason` `extract_reader_stored` (v0) or `EXTRACT_READER_STORED` (v1)",
-         "`<file>:<line>: [extract-reader-stored] <message>` (severity `warn`, 1-based line)",
+         "`<file>:<line>: [<code>] <message>` (severity `warn`, 1-based line)",
          "The refused source is not stored: a query on it runs over the extract's copy, never the origin.",
-         "over a rewritten base is refused alone (`extract-reader-stored`, naming both fixes: drop the rollup, or drop `storage=` from the base); the package keeps loading.",
-         "A stored table that is not an extract over a rewritten source is refused alone (`extract-reader-stored`); the package keeps loading.",
+         "over a rewritten base is refused alone (`rollup-not-built`, reason `extract_reader_stored`, naming both fixes: drop the rollup, or drop `storage=` from the base); the package keeps loading.",
+         "A stored table that is not an extract over a rewritten source is refused alone (its own mechanism's `*-not-built` code, reason `extract_reader_stored`); the package keeps loading.",
       ]) {
          expect(d).toContain(phrase);
       }
       // No longer a load-failing declaration finding.
       const declarations = docs.slice(
          docs.indexOf("**Declaration findings fail the load**"),
-         docs.indexOf("**Refusals refuse that extract alone.**"),
+         docs.indexOf("**The outcome rule.**"),
       );
       expect(declarations).not.toContain("extract-reader-stored");
       expect(d).not.toContain("| `extract-reader-stored` | declaration |");
@@ -2549,17 +2541,8 @@ source: orders is pg.table('public.orders') -> {
       );
       expect(v0.ExtractFindingCode.enum).not.toContain("extract-reader-stored");
       expect(v1.ExtractFindingCode.enum).not.toContain("extract-reader-stored");
-      // Owed by phase 1, never phase 4.
-      const owed = docs.slice(
-         docs.indexOf("### What the implementations still owe"),
-      );
-      const phase4 = flat(owed.slice(owed.indexOf("- **phase 4")));
-      expect(phase4.slice(0, phase4.indexOf("- **runs"))).not.toContain(
-         "extract-reader-stored",
-      );
-      expect(flat(owed)).toContain(
-         "`extract-reader-stored` as worded above, for stored tables that are not extracts, refusing only that stored source (a `refusedSources` entry with `reason` `extract_reader_stored` / `EXTRACT_READER_STORED`, and a `warn` load warning line) where `bed4690b7` fails the load",
-      );
+      // The retired code is named nowhere.
+      expect(d).not.toContain("extract-reader-stored");
    });
 
    it("a .table() path names an extract target in main, however it is spelled", () => {
@@ -2581,17 +2564,17 @@ source: orders is pg.table('public.orders') -> {
       const codes = [
          ...(v1.ExtractFindingCode.enum ?? []),
          "extract-collation-order",
-         "extract-compare-invalid",
          "extract-not-query",
          "extract-invalid",
+         "extract-unparseable",
          "extract-unknown-key",
          "extract-into-invalid",
          "extract-target-duplicate",
          "extract-refined",
          "extract-in-notebook",
+         "extract-and-stored",
          "extract-raw-sql",
          "extract-destination-unconfigured",
-         "extract-reader-stored",
          "extract-merge-key-invalid",
          "extract-generation-unconfirmed",
          "extract-build-conflict",
@@ -2603,6 +2586,21 @@ source: orders is pg.table('public.orders') -> {
                "m",
             ),
          );
+      }
+      // Retired names are named nowhere in the docs.
+      expect(docs).not.toContain("extract-compare-invalid");
+   });
+
+   it("keeps the declaration codes out of the API's ExtractFindingCode", () => {
+      for (const code of [
+         "column-invalid",
+         "column-unknown-key",
+         "column-unparseable",
+         "extract-unparseable",
+         "extract-invalid",
+      ]) {
+         expect(v0.ExtractFindingCode.enum).not.toContain(code);
+         expect(v1.ExtractFindingCode.enum).not.toContain(code);
       }
    });
 });

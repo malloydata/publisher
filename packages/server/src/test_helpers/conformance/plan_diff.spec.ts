@@ -825,7 +825,7 @@ describe("diffPlans", () => {
          expect(
             moved(
                { queryMetadata: { team: "x" } },
-               { queryMetadata: "## queryMetadata.team=y" },
+               { queryMetadata: "## query_metadata.team=y" },
             ),
          ).toEqual(["E10_declaring_file_layers"]);
       });
@@ -856,7 +856,6 @@ describe("diffPlans", () => {
                { window: "1h", fallback: "live" },
                { window: "1h", fallback: "stale_ok" },
             ],
-            [{ window: "1h", fallback: "fail" }, { window: "1h" }],
             [{ window: "soon" }, { window: "1h" }],
          ]) {
             expect(

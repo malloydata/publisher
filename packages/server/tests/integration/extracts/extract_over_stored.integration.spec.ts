@@ -1,0 +1,1090 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * An extract over a stored source, on a real server (docs/extracts.md, "An
+ * extract over a stored source"): an extract whose query reads a
+ * `#(materialize)` source, a `#(rollup)` base, a `#@ persist` view it calls
+ * or a `#@ persist` query is built over that stored table, never from the
+ * origin's raw rows. Each stored table is changed after the first run (ids
+ * shifted by 100) while the origin gains a row (id 9): the extract's next
+ * generation holds the stored table's rows, never the new origin row.
+ *
+ * Each extract records its stored upstreams (`extract.upstreams` of kind
+ * `stored`), takes its `dataAsOf` from the run that built them, and waits
+ * on them in the build graph. One whose stored upstream the build plan
+ * refused is refused alone, answering 409 naming it, and the package
+ * loads; one no stored table answers fails its build; and a host's run
+ * that names an extract without its stored upstream's table fails it.
+ *
+ * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres server the test may
+ * create and drop databases on.
+ */
+
+import { DuckDBInstance } from "@duckdb/node-api";
+import { PostgresConnection } from "@malloydata/db-postgres";
+import {
+   afterAll,
+   beforeAll,
+   describe,
+   expect,
+   it,
+   setDefaultTimeout,
+} from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
+import {
+   pollUntil,
+   spawnServer,
+   tempDir,
+   type SpawnedServer,
+} from "../../harness/spawn_server";
+
+setDefaultTimeout(600_000);
+
+const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
+const ENV = "e";
+
+const H = "##! experimental.persistence\n";
+
+/** Each package, and the reader of its extract when it builds one. */
+const PKGS: Record<
+   string,
+   { text: string; reader?: string; files?: Record<string, string> }
+> = {
+   over_mat: {
+      reader: "e_mat",
+      text: `${H}#(materialize)
+source: m is pg.table('public.orders') extend { measure: total is amount.sum() }
+
+#(extract) into="credible.e_mat" freshness.window="1h"
+query: e_mat_extract is m -> { group_by: id; aggregate: total }
+
+source: e_mat is credible.table('e_mat') extend { measure: n is count() }
+`,
+   },
+   over_rollup: {
+      reader: "e_roll",
+      text: `${H}source: r is pg.table('public.orders') extend {
+  #(rollup) grain=[id]
+  measure: total is amount.sum()
+}
+
+#(extract) into="credible.e_roll" freshness.window="1h"
+query: e_roll_extract is r -> { group_by: id; aggregate: total }
+
+source: e_roll is credible.table('e_roll') extend { measure: n is count() }
+`,
+   },
+   over_view: {
+      reader: "e_view",
+      text: `${H}source: v is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by_id is { group_by: id; aggregate: total }
+}
+
+#(extract) into="credible.e_view" freshness.window="1h"
+query: e_view_extract is v -> by_id
+
+source: e_view is credible.table('e_view') extend { measure: n is count() }
+`,
+   },
+   over_pq: {
+      reader: "e_pq",
+      text: `${H}#@ persist
+query: pq is pg.table('public.orders') -> { group_by: id; aggregate: total is amount.sum() }
+
+#(extract) into="credible.e_pq" freshness.window="1h"
+query: e_pq_extract is pq
+
+source: e_pq is credible.table('e_pq') extend { measure: n is count() }
+`,
+   },
+   // A rollup base declared in a file the model imports, and a persisted
+   // query over a source its own file imports: Malloy inlines an imported
+   // source, which each leg reads under its declared name.
+   imp_rollup: {
+      reader: "e_iroll",
+      files: {
+         "f.malloy": `${H}source: r is pg.table('public.orders') extend {
+  #(rollup) grain=[id]
+  measure: total is amount.sum()
+}
+`,
+      },
+      text: `${H}import "f.malloy"
+
+#(extract) into="credible.e_iroll" freshness.window="1h"
+query: e_iroll_extract is r -> { group_by: id; aggregate: total }
+
+source: e_iroll is credible.table('e_iroll') extend { measure: n is count() }
+`,
+   },
+   imp_pq: {
+      reader: "e_ipq",
+      files: {
+         "g.malloy": `${H}source: s is pg.table('public.orders') extend { measure: total is amount.sum() }
+`,
+         "f.malloy": `${H}import "g.malloy"
+
+#@ persist
+query: pq is s -> { group_by: id; aggregate: total }
+`,
+      },
+      text: `${H}import "f.malloy"
+
+#(extract) into="credible.e_ipq" freshness.window="1h"
+query: e_ipq_extract is pq
+
+source: e_ipq is credible.table('e_ipq') extend { measure: n is count() }
+`,
+   },
+   // Names holding `__`: a view, a query and a source.
+   over_view_dunder: {
+      reader: "e_vd",
+      text: `${H}source: v is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by__id is { group_by: id; aggregate: total }
+}
+
+#(extract) into="credible.e_vd" freshness.window="1h"
+query: e_vd_extract is v -> by__id
+
+source: e_vd is credible.table('e_vd') extend { measure: n is count() }
+`,
+   },
+   over_pq_dunder: {
+      reader: "e_pqd",
+      text: `${H}#@ persist
+query: p__q is pg.table('public.orders') -> { group_by: id; aggregate: total is amount.sum() }
+
+#(extract) into="credible.e_pqd" freshness.window="1h"
+query: e_pqd_extract is p__q
+
+source: e_pqd is credible.table('e_pqd') extend { measure: n is count() }
+`,
+   },
+   over_mat_dunder: {
+      reader: "e_md",
+      text: `${H}#(materialize)
+source: m__x is pg.table('public.orders') extend { measure: total is amount.sum() }
+
+#(extract) into="credible.e_md" freshness.window="1h"
+query: e_md_extract is m__x -> { group_by: id; aggregate: total }
+
+source: e_md is credible.table('e_md') extend { measure: n is count() }
+`,
+   },
+   // A retired storage= over each stored shape: the generated extract reads
+   // the stored table too.
+   storage_over_mat: {
+      reader: "s_mat",
+      text: `${H}#(materialize)
+source: sm is pg.table('public.orders') extend { measure: total is amount.sum() }
+
+#(materialize) storage="credible"
+source: s_mat is sm -> { group_by: id; aggregate: total }
+`,
+   },
+   storage_over_rollup: {
+      reader: "s_roll",
+      text: `${H}source: sr is pg.table('public.orders') extend {
+  #(rollup) grain=[id]
+  measure: total is amount.sum()
+}
+
+#(materialize) storage="credible"
+source: s_roll is sr -> { group_by: id; aggregate: total }
+`,
+   },
+   storage_over_view: {
+      reader: "s_view",
+      text: `${H}source: sv is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by_id is { group_by: id; aggregate: total }
+}
+
+#(materialize) storage="credible"
+source: s_view is sv -> by_id
+`,
+   },
+   storage_over_pq: {
+      reader: "s_pq",
+      text: `${H}#@ persist
+query: spq is pg.table('public.orders') -> { group_by: id; aggregate: total is amount.sum() }
+
+#(materialize) storage="credible"
+source: s_pq is spq -> { select: * }
+`,
+   },
+   // Its stored upstream is refused: its name= names no schema.
+   refused: {
+      text: `${H}#(materialize) name="no_such_schema.gone"
+source: g is pg.table('public.orders') extend { measure: total is amount.sum() }
+
+#(extract) into="credible.e_gone" freshness.window="1h"
+query: e_gone_extract is g -> { group_by: id; aggregate: total }
+
+source: e_gone is credible.table('e_gone') extend { measure: n is count() }
+`,
+   },
+   // Two views whose build sources share a name: both refused, and the
+   // extract reading one is refused too, never built from the origin.
+   collision: {
+      text: `${H}source: a__b is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: c is { group_by: id; aggregate: total }
+}
+
+source: a is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: b__c is { group_by: id; aggregate: total }
+}
+
+#(extract) into="credible.e_coll" freshness.window="1h"
+query: e_coll_extract is a -> b__c
+
+source: e_coll is credible.table('e_coll') extend { measure: n is count() }
+`,
+   },
+   // Two files whose persisted views' build sources share a name
+   // (`a__b -> c` in f1, `a -> b__c` in f2): each extract reads its own
+   // file's stored table.
+   coll_files: {
+      files: {
+         "f1.malloy": `${H}source: a__b is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: c is { where: id = 1; group_by: id; aggregate: total }
+}
+`,
+         "f2.malloy": `${H}source: a is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: b__c is { where: id = 2; group_by: id; aggregate: total }
+}
+`,
+      },
+      text: `${H}import "f1.malloy"
+import "f2.malloy"
+
+#(extract) into="credible.e_cf1" freshness.window="1h"
+query: e_cf1_extract is a__b -> c
+
+#(extract) into="credible.e_cf2" freshness.window="1h"
+query: e_cf2_extract is a -> b__c
+
+source: e_cf1 is credible.table('e_cf1') extend { measure: n is count() }
+source: e_cf2 is credible.table('e_cf2') extend { measure: n is count() }
+`,
+   },
+   // A stored view called through an extension: no stored table answers it.
+   via_extend: {
+      text: `${H}source: v is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by_id is { group_by: id; aggregate: total }
+}
+
+source: ve is v extend {}
+
+#(extract) into="credible.e_ve" freshness.window="1h"
+query: e_ve_extract is ve -> by_id
+
+source: e_ve is credible.table('e_ve') extend { measure: n is count() }
+`,
+   },
+   // Reads of a stored view no stored table answers: each is refused at
+   // plan time, never built from the origin.
+   u_inline_ext: {
+      text: `${H}source: v is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by__id is { group_by: id; aggregate: total }
+  view: w is by__id -> { group_by: id }
+}
+
+
+#(extract) into="credible.e_u_inline_ext" freshness.window="1h"
+query: e_u_inline_ext_extract is v extend { measure: z is count() } -> by__id
+
+source: e_u_inline_ext is credible.table('e_u_inline_ext') extend { measure: n is count() }
+`,
+   },
+   u_src_ext: {
+      text: `${H}source: v is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by__id is { group_by: id; aggregate: total }
+  view: w is by__id -> { group_by: id }
+}
+source: s is v extend { measure: z is count() } -> by__id
+
+#(extract) into="credible.e_u_src_ext" freshness.window="1h"
+query: e_u_src_ext_extract is s -> { group_by: id }
+
+source: e_u_src_ext is credible.table('e_u_src_ext') extend { measure: n is count() }
+`,
+   },
+   u_nest: {
+      text: `${H}source: v is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by__id is { group_by: id; aggregate: total }
+  view: w is by__id -> { group_by: id }
+}
+
+
+#(extract) into="credible.e_u_nest" freshness.window="1h"
+query: e_u_nest_extract is v -> { nest: by__id } -> { group_by: id is by__id.id }
+
+source: e_u_nest is credible.table('e_u_nest') extend { measure: n is count() }
+`,
+   },
+   u_join_inline: {
+      text: `${H}source: v is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by__id is { group_by: id; aggregate: total }
+  view: w is by__id -> { group_by: id }
+}
+
+
+#(extract) into="credible.e_u_join_inline" freshness.window="1h"
+query: e_u_join_inline_extract is v -> { extend: { join_one: j is v -> by__id on id = j.id } group_by: id, jid is j.id }
+
+source: e_u_join_inline is credible.table('e_u_join_inline') extend { measure: n is count() }
+`,
+   },
+   u_join_src: {
+      text: `${H}source: v is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by__id is { group_by: id; aggregate: total }
+  view: w is by__id -> { group_by: id }
+}
+source: s2 is pg.table('public.orders') extend { join_one: j is v -> by__id on id = j.id }
+
+#(extract) into="credible.e_u_join_src" freshness.window="1h"
+query: e_u_join_src_extract is s2 -> { group_by: id, jid is j.id }
+
+source: e_u_join_src is credible.table('e_u_join_src') extend { measure: n is count() }
+`,
+   },
+   u_view_in_view: {
+      text: `${H}source: v is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by__id is { group_by: id; aggregate: total }
+  view: w is by__id -> { group_by: id }
+}
+
+
+#(extract) into="credible.e_u_view_in_view" freshness.window="1h"
+query: e_u_view_in_view_extract is v -> w
+
+source: e_u_view_in_view is credible.table('e_u_view_in_view') extend { measure: n is count() }
+`,
+   },
+   u_src_query: {
+      text: `${H}source: v is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by__id is { group_by: id; aggregate: total }
+  view: w is by__id -> { group_by: id }
+}
+source: s is v -> by__id
+
+#(extract) into="credible.e_u_src_query" freshness.window="1h"
+query: e_u_src_query_extract is s -> { group_by: id }
+
+source: e_u_src_query is credible.table('e_u_src_query') extend { measure: n is count() }
+`,
+   },
+   u_star_nest: {
+      text: `${H}source: st is pg.table('public.orders') extend {
+  #@ persist
+  view: all_rows is { select: * }
+}
+
+
+#(extract) into="credible.e_u_star_nest" freshness.window="1h"
+query: e_u_star_nest_extract is st -> { nest: all_rows } -> { group_by: id is all_rows.id }
+
+source: e_u_star_nest is credible.table('e_u_star_nest') extend { measure: n is count() }
+`,
+   },
+   u_star_join: {
+      text: `${H}source: st is pg.table('public.orders') extend {
+  #@ persist
+  view: all_rows is { select: * }
+}
+source: s3 is pg.table('public.orders') extend { join_one: j is st -> all_rows on id = j.id }
+
+#(extract) into="credible.e_u_star_join" freshness.window="1h"
+query: e_u_star_join_extract is s3 -> { group_by: id, jid is j.id }
+
+source: e_u_star_join is credible.table('e_u_star_join') extend { measure: n is count() }
+`,
+   },
+   // A same-named view of another base, beside a source that stores one:
+   // not the stored view, so neither refused nor read from it.
+   u_inherits: {
+      text: `${H}source: v is pg.table('public.orders') extend {
+  measure: total is amount.sum()
+  #@ persist
+  view: by__id is { group_by: id; aggregate: total }
+}
+source: other_base is pg.table('public.orders') extend {
+  view: by__id is { group_by: id }
+}
+source: inh is other_base extend { join_one: vv is v on id = vv.id }
+
+#(extract) into="credible.e_u_inherits" freshness.window="1h"
+query: e_u_inherits_extract is inh -> by__id
+
+source: e_u_inherits is credible.table('e_u_inherits') extend { measure: n is count() }
+`,
+   },
+   // A refined call of a stored query: its table answers only the query.
+   u_pq_refine: {
+      text: `${H}#@ persist
+query: pq is pg.table('public.orders') -> { group_by: id; aggregate: total is amount.sum() }
+
+#(extract) into="credible.e_u_pq_refine" freshness.window="1h"
+query: e_u_pq_refine_extract is pq + { limit: 10 }
+
+source: e_u_pq_refine is credible.table('e_u_pq_refine') extend { measure: n is count() }
+`,
+   },
+   // No stored table answers: it groups finer than the rollup's grain.
+   finer: {
+      text: `${H}source: f is pg.table('public.orders') extend {
+  #(rollup) grain=[id]
+  measure: total is amount.sum()
+}
+
+#(extract) into="credible.e_finer" freshness.window="1h"
+query: e_finer_extract is f -> { group_by: id, updated_at; aggregate: total }
+`,
+   },
+};
+
+type Entry = {
+   sourceEntityId?: string;
+   physicalTableName?: string;
+   builtAt?: string;
+   dataAsOf?: string;
+   extract?: { upstreams?: Record<string, unknown>[] };
+};
+
+type Run = {
+   status?: string;
+   manifest?: {
+      entries?: Record<string, Entry>;
+      failures?: Record<string, { reason?: string }>;
+   };
+   createStatus?: number;
+   created?: Record<string, unknown>;
+};
+
+describe.skipIf(!url)("an extract over a stored source", () => {
+   const token = Math.random().toString(36).slice(2, 8);
+   const catalogDb = `xos_catalog_${token}`;
+   const originDb = `xos_origin_${token}`;
+   let admin: PostgresConnection;
+   let origin: PostgresConnection;
+   const cleanups: (() => void)[] = [];
+   const dirs: Record<string, string> = {};
+   let server: SpawnedServer;
+
+   const api = (pkg: string) =>
+      `${server.baseUrl}/api/v0/environments/${ENV}/packages/${pkg}`;
+   const getJson = async (u: string) => {
+      const r = await fetch(u);
+      return { status: r.status, body: (await r.json()) as never };
+   };
+
+   async function run(pkg: string, body: unknown = {}): Promise<Run> {
+      const res = await fetch(`${api(pkg)}/materializations`, {
+         method: "POST",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify(body),
+      });
+      const created = (await res.json()) as Record<string, unknown>;
+      if (res.status !== 201) return { createStatus: res.status, created };
+      let settled: Run = {};
+      await pollUntil(async () => {
+         settled = (await (
+            await fetch(`${api(pkg)}/materializations/${created.id}`)
+         ).json()) as Run;
+         return [
+            "MANIFEST_FILE_READY",
+            "FAILED",
+            "CANCELLED",
+            "MANIFEST_FAILED",
+         ].includes(String(settled.status));
+      }, 240_000);
+      return settled;
+   }
+
+   async function query(pkg: string, malloy: string) {
+      const res = await fetch(`${api(pkg)}/models/${pkg}.malloy/query`, {
+         method: "POST",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify({ query: malloy, compactJson: true }),
+      });
+      const body = (await res.json()) as Record<string, unknown>;
+      return res.status === 200
+         ? { status: 200, rows: JSON.parse(String(body.result)) as never[] }
+         : { status: res.status, body };
+   }
+
+   type PlanSource = {
+      sourceEntityId: string;
+      origin?: string;
+      extract?: unknown;
+   };
+   async function plan(pkg: string) {
+      return (await getJson(`${api(pkg)}/build-plan`)).body as {
+         sources: Record<string, PlanSource>;
+         refusedSources?: Record<
+            string,
+            { extractFinding?: { code?: string } }
+         >;
+         graphs: {
+            connectionName: string;
+            nodes: { sourceID: string; dependsOn?: string[] }[][];
+         }[];
+      };
+   }
+
+   beforeAll(async () => {
+      const parsed = new URL(url!);
+      const pg = {
+         host: parsed.hostname,
+         port: Number(parsed.port || 5432),
+         userName: decodeURIComponent(parsed.username),
+         password: decodeURIComponent(parsed.password),
+      };
+      admin = new PostgresConnection({ name: "admin", connectionString: url! });
+      await admin.runSQL(`CREATE DATABASE ${catalogDb}`);
+      await admin.runSQL(`CREATE DATABASE ${originDb}`);
+      origin = new PostgresConnection({
+         name: "seed",
+         connectionString: `postgres://${encodeURIComponent(pg.userName)}:${encodeURIComponent(pg.password)}@${pg.host}:${pg.port}/${originDb}`,
+      });
+      await origin.runSQL(
+         "CREATE TABLE public.orders (id bigint primary key, updated_at timestamp, amount numeric(12,2))",
+      );
+      await origin.runSQL(
+         "INSERT INTO public.orders VALUES (1, '2026-01-01', 1.10), (2, '2026-01-02', 2.20)",
+      );
+      const data = tempDir("xos-data-");
+      cleanups.push(data.cleanup);
+      const dataPath = data.dir + "/";
+      const instance = await DuckDBInstance.create(":memory:");
+      const w = await instance.connect();
+      await w.run(
+         "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
+      );
+      await w.run(
+         `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS credible (DATA_PATH '${dataPath}')`,
+      );
+      await w.run("CREATE SCHEMA credible.extracts");
+      w.closeSync();
+      instance.closeSync();
+      for (const [name, { text, files }] of Object.entries(PKGS)) {
+         const dir = tempDir(`xos-${name}-`);
+         cleanups.push(dir.cleanup);
+         fs.writeFileSync(path.join(dir.dir, `${name}.malloy`), text);
+         for (const [file, body] of Object.entries(files ?? {})) {
+            fs.writeFileSync(path.join(dir.dir, file), body);
+         }
+         fs.writeFileSync(
+            path.join(dir.dir, "publisher.json"),
+            JSON.stringify({ name, version: "0.0.1" }),
+         );
+         dirs[name] = dir.dir;
+      }
+      const catalog = {
+         postgresConnection: { ...pg, databaseName: catalogDb },
+      };
+      server = await spawnServer({
+         config: {
+            frozenConfig: false,
+            environments: [
+               {
+                  name: ENV,
+                  packages: Object.entries(dirs).map(([name, location]) => ({
+                     name,
+                     location,
+                  })),
+                  connections: [
+                     {
+                        name: "pg",
+                        type: "postgres",
+                        postgresConnection: { ...pg, databaseName: originDb },
+                     },
+                     {
+                        name: "credible",
+                        type: "ducklake",
+                        managed: true,
+                        ducklakeConnection: {
+                           catalog,
+                           storage: { bucketUrl: dataPath },
+                        },
+                     },
+                  ],
+                  storageDestinations: [
+                     {
+                        name: "credible",
+                        type: "ducklake",
+                        ducklakeConnection: {
+                           catalog,
+                           storage: { bucketUrl: dataPath },
+                           destinationSchema: "extracts",
+                        },
+                     },
+                  ],
+               },
+            ],
+         },
+      });
+      await server.waitUntilServing(150_000);
+   });
+
+   afterAll(async () => {
+      await server?.stop();
+      await origin?.close();
+      for (const db of [catalogDb, originDb]) {
+         await admin
+            ?.runSQL(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`)
+            .catch(() => undefined);
+      }
+      await admin?.close();
+      for (const cleanup of cleanups) cleanup();
+   });
+
+   const SHAPES = [
+      "over_mat",
+      "over_rollup",
+      "over_view",
+      "over_pq",
+      "over_view_dunder",
+      "over_pq_dunder",
+      "over_mat_dunder",
+      "imp_rollup",
+      "imp_pq",
+   ];
+   const firstRuns: Record<string, Run> = {};
+
+   it("plans each extract after the stored table it reads, depending on it", async () => {
+      const status = await getJson(`${server.baseUrl}/api/v0/status`);
+      expect(
+         (status.body as { loadErrors?: unknown }).loadErrors,
+      ).toBeUndefined();
+      for (const pkg of SHAPES) {
+         const p = await plan(pkg);
+         const extract = Object.entries(p.sources).find(([, s]) => s.extract);
+         expect(extract).toBeDefined();
+         const stored = Object.entries(p.sources)
+            .filter(([, s]) => !s.extract)
+            .map(([id]) => id);
+         expect(stored.length).toBeGreaterThan(0);
+         const nodes = p.graphs.find((g) => g.connectionName === "pg")!.nodes;
+         const levelOf = (id: string) =>
+            nodes.findIndex((level) => level.some((n) => n.sourceID === id));
+         const node = nodes.flat().find((n) => n.sourceID === extract![0])!;
+         expect(node.dependsOn?.length).toBeGreaterThan(0);
+         for (const dep of node.dependsOn ?? []) {
+            expect(stored).toContain(dep);
+            expect(levelOf(extract![0])).toBeGreaterThan(levelOf(dep));
+         }
+      }
+   });
+
+   it("builds each extract over its stored table, recording it and its age", async () => {
+      for (const pkg of SHAPES) {
+         const built = await run(pkg);
+         firstRuns[pkg] = built;
+         expect([pkg, built.status, built.manifest?.failures ?? {}]).toEqual([
+            pkg,
+            "MANIFEST_FILE_READY",
+            {},
+         ]);
+         const entries = Object.values(built.manifest!.entries!);
+         const extract = entries.find((e) => e.extract)!;
+         const stored = entries.filter((e) => !e.extract);
+         const upstreams = extract.extract!.upstreams!;
+         expect(upstreams.length).toBeGreaterThan(0);
+         for (const u of upstreams) {
+            const table = stored.find(
+               (e) => e.sourceEntityId === u.sourceEntityId,
+            )!;
+            expect(u).toEqual({
+               kind: "stored",
+               sourceEntityId: table.sourceEntityId,
+               physicalTableName: table.physicalTableName,
+               builtAt: table.builtAt,
+            });
+            // As old as the run that built the table: never newer.
+            expect(Date.parse(extract.dataAsOf!)).toBeLessThanOrEqual(
+               Date.parse(table.dataAsOf!),
+            );
+            expect(Date.parse(table.dataAsOf!)).toBeLessThanOrEqual(
+               Date.parse(table.builtAt!),
+            );
+         }
+      }
+   });
+
+   it("reads the stored table's rows, never the origin's", async () => {
+      // Change every stored table, then give the origin a row.
+      for (const pkg of SHAPES) {
+         for (const e of Object.values(firstRuns[pkg].manifest!.entries!)) {
+            if (e.extract) continue;
+            await origin.runSQL(
+               `UPDATE ${e.physicalTableName} SET id = id + 100`,
+            );
+         }
+      }
+      await origin.runSQL(
+         "INSERT INTO public.orders VALUES (9, '2026-01-09', 9.00)",
+      );
+      for (const pkg of SHAPES) {
+         const built = await run(pkg);
+         expect([pkg, built.status, built.manifest?.failures ?? {}]).toEqual([
+            pkg,
+            "MANIFEST_FILE_READY",
+            {},
+         ]);
+      }
+      for (const pkg of SHAPES) {
+         const reader = PKGS[pkg].reader!;
+         let ids: number[] = [];
+         await pollUntil(async () => {
+            const answer = await query(
+               pkg,
+               `run: ${reader} -> { group_by: id; order_by: id }`,
+            );
+            ids =
+               answer.status === 200
+                  ? (answer.rows as { id: number }[]).map((r) => Number(r.id))
+                  : [];
+            return ids.length > 0 && ids[0] > 100;
+         }, 60_000).catch(() => undefined);
+         expect([pkg, ids]).toEqual([pkg, [101, 102]]);
+      }
+   });
+
+   it("answers a live query on an imported rollup base or persisted query from its table", async () => {
+      // After the shift above, the stored tables hold ids 101 and 102 while
+      // the origin holds 1, 2 and 9: only a stored answer gives [101, 102].
+      for (const [pkg, malloy] of [
+         [
+            "imp_rollup",
+            "run: r -> { group_by: id; aggregate: total; order_by: id }",
+         ],
+         ["imp_pq", "run: pq -> { select: id; order_by: id }"],
+      ] as const) {
+         const answer = await query(pkg, malloy);
+         const ids =
+            answer.status === 200
+               ? (answer.rows as { id: number }[]).map((r) => Number(r.id))
+               : [];
+         expect([pkg, ids]).toEqual([pkg, [101, 102]]);
+      }
+   });
+
+   it("builds a retired storage= over each stored shape from the stored table", async () => {
+      const STORAGE = [
+         "storage_over_mat",
+         "storage_over_rollup",
+         "storage_over_view",
+         "storage_over_pq",
+      ];
+      const outcomes: Record<string, unknown> = {};
+      for (const pkg of STORAGE) {
+         const first = await run(pkg);
+         if (first.status !== "MANIFEST_FILE_READY") {
+            outcomes[pkg] = [first.status, first.manifest?.failures ?? {}];
+            continue;
+         }
+         const entries = Object.values(first.manifest!.entries!);
+         const extract = entries.find((e) => e.extract);
+         // Each stored table changed: ids shifted by 100.
+         for (const e of entries) {
+            if (e.extract) continue;
+            await origin.runSQL(
+               `UPDATE ${e.physicalTableName} SET id = id + 100`,
+            );
+         }
+         const second = await run(pkg);
+         let ids: number[] = [];
+         await pollUntil(async () => {
+            const answer = await query(
+               pkg,
+               `run: ${PKGS[pkg].reader} -> { group_by: id; order_by: id }`,
+            );
+            ids =
+               answer.status === 200
+                  ? (answer.rows as { id: number }[]).map((r) => Number(r.id))
+                  : [];
+            return ids.length > 0 && ids[0] > 100;
+         }, 60_000).catch(() => undefined);
+         outcomes[pkg] = {
+            status: second.status,
+            failures: second.manifest?.failures ?? {},
+            stored: (extract?.extract?.upstreams ?? []).map((u) => u.kind),
+            ids,
+         };
+      }
+      // The origin holds ids 1, 2 and 9; each stored table, shifted, holds
+      // 101, 102 and 109: the copy holds the stored rows, never the origin's.
+      for (const pkg of STORAGE) {
+         expect([pkg, outcomes[pkg]]).toEqual([
+            pkg,
+            {
+               status: "MANIFEST_FILE_READY",
+               failures: {},
+               stored: expect.arrayContaining(["stored"]),
+               ids: [101, 102, 109],
+            },
+         ]);
+      }
+   });
+
+   it("builds each of two files' same-named view tables into its own extract", async () => {
+      const p = await plan("coll_files");
+      const nodes = p.graphs.flatMap((g) => g.nodes.flat());
+      const extracts = Object.entries(p.sources).filter(([, s]) => s.extract);
+      expect(extracts.length).toBe(2);
+      const deps = extracts.map(
+         ([id]) => nodes.find((n) => n.sourceID === id)?.dependsOn ?? [],
+      );
+      for (const d of deps) expect(d.length).toBe(1);
+      expect(deps[0][0]).not.toBe(deps[1][0]);
+      const built = await run("coll_files");
+      expect([built.status, built.manifest?.failures ?? {}]).toEqual([
+         "MANIFEST_FILE_READY",
+         {},
+      ]);
+      const entries = Object.values(built.manifest!.entries!);
+      const read = entries
+         .filter((e) => e.extract)
+         .map((e) => e.extract!.upstreams!.map((u) => u.sourceEntityId));
+      expect(read.length).toBe(2);
+      expect(read[0]).toHaveLength(1);
+      expect(read[1]).toHaveLength(1);
+      expect(read[0][0]).not.toBe(read[1][0]);
+      for (const [reader, id] of [
+         ["e_cf1", 1],
+         ["e_cf2", 2],
+      ] as const) {
+         let ids: number[] = [];
+         await pollUntil(async () => {
+            const answer = await query(
+               "coll_files",
+               `run: ${reader} -> { group_by: id; order_by: id }`,
+            );
+            ids =
+               answer.status === 200
+                  ? (answer.rows as { id: number }[]).map((r) => Number(r.id))
+                  : [];
+            return ids.length > 0;
+         }, 60_000).catch(() => undefined);
+         expect([reader, ids]).toEqual([reader, [id]]);
+      }
+   });
+
+   it("refuses an extract whose stored upstream the plan refused, alone, naming it", async () => {
+      const p = await plan("refused");
+      const refusal = Object.values(p.refusedSources ?? {}).find(
+         (r) => r.extractFinding,
+      );
+      expect(refusal?.extractFinding?.code).toBe("extract-upstream-refused");
+      const answer = await query("refused", "run: e_gone -> { aggregate: n }");
+      expect(answer.status).toBe(409);
+      expect((answer as { body: Record<string, unknown> }).body.reason).toBe(
+         "EXTRACT_REFUSED",
+      );
+      expect(
+         String((answer as { body: Record<string, unknown> }).body.message),
+      ).toContain("reads g, a stored source the build plan refused");
+      // The rest of the package serves.
+      const live = await query("refused", "run: g -> { aggregate: total }");
+      expect(live.status).toBe(200);
+   });
+
+   it("refuses an extract over a view whose build source collides with another's", async () => {
+      const p = await plan("collision");
+      const refusal = Object.values(p.refusedSources ?? {}).find(
+         (r) => r.extractFinding,
+      );
+      expect(refusal?.extractFinding?.code).toBe("extract-upstream-refused");
+      const answer = await query(
+         "collision",
+         "run: e_coll -> { aggregate: n }",
+      );
+      expect(answer.status).toBe(409);
+   });
+
+   it("refuses at plan time an extract that calls a stored view through an extension", async () => {
+      const p = await plan("via_extend");
+      const refusal = Object.values(p.refusedSources ?? {}).find(
+         (r) => r.extractFinding,
+      );
+      expect(refusal?.extractFinding?.code).toBe("extract-upstream-refused");
+      const answer = await query("via_extend", "run: e_ve -> { aggregate: n }");
+      expect(answer.status).toBe(409);
+      expect(
+         String((answer as { body: Record<string, unknown> }).body.message),
+      ).toContain("call the view on v");
+   });
+
+   it("refuses at plan time every read of a stored view or query no stored table answers, never reading the origin", async () => {
+      for (const pkg of [
+         "u_inline_ext",
+         "u_src_ext",
+         "u_nest",
+         "u_join_inline",
+         "u_join_src",
+         "u_view_in_view",
+         "u_src_query",
+         "u_star_nest",
+         "u_star_join",
+         "u_pq_refine",
+      ]) {
+         const p = await plan(pkg);
+         const refusal = Object.values(p.refusedSources ?? {}).find(
+            (r) => r.extractFinding,
+         );
+         expect([pkg, refusal?.extractFinding?.code]).toEqual([
+            pkg,
+            "extract-upstream-refused",
+         ]);
+         const built = await run(pkg);
+         const entries = Object.values(built.manifest?.entries ?? {});
+         expect([pkg, entries.some((e) => e.extract)]).toEqual([pkg, false]);
+         const answer = await query(pkg, `run: e_${pkg} -> { aggregate: n }`);
+         expect([pkg, answer.status]).toEqual([pkg, 409]);
+      }
+   });
+
+   it("leaves alone a call of a same-named view another base declares", async () => {
+      const p = await plan("u_inherits");
+      expect(
+         Object.values(p.refusedSources ?? {}).filter((r) => r.extractFinding),
+      ).toEqual([]);
+      const built = await run("u_inherits");
+      expect(
+         Object.values(built.manifest?.entries ?? {}).some((e) => e.extract),
+      ).toBe(true);
+   });
+
+   it("fails the build of an extract no stored table answers, never reading the origin", async () => {
+      const built = await run("finer");
+      const failures = Object.values(built.manifest?.failures ?? {});
+      expect(
+         failures.some((f) =>
+            String(f.reason).includes("no stored table answers its query"),
+         ),
+      ).toBe(true);
+      const entries = Object.values(built.manifest?.entries ?? {});
+      expect(entries.some((e) => e.extract)).toBe(false);
+   });
+
+   it("fails a host's build of an extract whose stored upstream it names no table for", async () => {
+      const p = await plan("over_mat");
+      const extract = Object.values(p.sources).find((s) => s.extract)!;
+      const address = extract.sourceEntityId;
+      const built = await run("over_mat", {
+         buildInstructions: {
+            sources: [
+               {
+                  sourceEntityId: address,
+                  materializedTableId: "g9",
+                  physicalTableName: `${address}__g9`,
+                  destination: "credible",
+                  extract: { generation: 9 },
+               },
+            ],
+         },
+      });
+      expect(built.status).toBe("FAILED");
+      expect(
+         Object.values(built.manifest?.failures ?? {}).map((f) => f.reason),
+      ).toEqual([
+         expect.stringContaining(
+            "has no table built in this run or named in its referenceManifest",
+         ),
+      ]);
+   });
+
+   it("builds a host's extract over a stored table an earlier run built, from the dataAsOf that run stamped", async () => {
+      const p = await plan("over_mat");
+      const stored = Object.values(p.sources).find(
+         (s) => !s.extract && s.origin === "materialize",
+      )!;
+      const extract = Object.values(p.sources).find((s) => s.extract)!;
+      // The earlier run builds the stored table alone, and no extract reads
+      // it: its entry still carries the instant its rows are as of.
+      const first = await run("over_mat", {
+         buildInstructions: {
+            sources: [
+               {
+                  sourceEntityId: stored.sourceEntityId,
+                  materializedTableId: "mt-earlier",
+                  physicalTableName: "m_built_earlier",
+               },
+            ],
+         },
+      });
+      expect(first.status).toBe("MANIFEST_FILE_READY");
+      const built = Object.values(first.manifest?.entries ?? {}).find(
+         (e) => e.sourceEntityId === stored.sourceEntityId,
+      )!;
+      expect(built.dataAsOf).toBeDefined();
+      // A later run builds only the extract, the host echoing that entry.
+      const address = extract.sourceEntityId;
+      const later = await run("over_mat", {
+         buildInstructions: {
+            sources: [
+               {
+                  sourceEntityId: address,
+                  materializedTableId: "g11",
+                  physicalTableName: `${address}__g11`,
+                  destination: "credible",
+                  extract: { generation: 11 },
+               },
+            ],
+            referenceManifest: [
+               {
+                  sourceEntityId: stored.sourceEntityId,
+                  physicalTableName: built.physicalTableName,
+                  builtAt: built.builtAt,
+                  dataAsOf: built.dataAsOf,
+               },
+            ],
+         },
+      });
+      expect(later.status).toBe("MANIFEST_FILE_READY");
+      const entry = Object.values(later.manifest?.entries ?? {}).find(
+         (e) => e.extract,
+      )!;
+      expect(entry.dataAsOf).toBe(built.dataAsOf);
+      expect(entry.extract?.upstreams).toEqual([
+         expect.objectContaining({
+            kind: "stored",
+            sourceEntityId: stored.sourceEntityId,
+            physicalTableName: built.physicalTableName,
+         }),
+      ]);
+   });
+});
