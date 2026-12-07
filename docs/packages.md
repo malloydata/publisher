@@ -346,9 +346,10 @@ with the line and the spelling it meant:
   failures): the index rule. The only spelling the dimension index reads is `#(index)`, on a line of
   its own, and its keys are `refresh=`, `freshness.window=` and `freshness.fallback=`. Each of these
   fails the load, with the file, the line, the text and the fix: `#(index_values)` in any form
-  (write `#(index)`), `#(index)` spelled another way (`#( index )`, `#(index)n=1`, `#[index]`),
-  another note on its line (`#(index) #(doc) "…"`: move `#(doc)` to its own line, since the tag
-  parser reads it as a comment), a bare word or a value list (`#(index) primary_key`: remove it; a
+  (write `#(index)`), `#(index)` spelled another way (`#( index )`, `#(index)n=1`, `#[index]`), a
+  near miss of either (`#(Index)`, `#(indexed)`, `#(idnex)`, `#(index_value)`), text after it on its
+  line (`#(index) #(doc) "…"`: move `#(doc)` to its own line; `#(index) # …`, `-- …` or `// …`:
+  remove the text after `#(index)` and write a comment as `// …` on the line above), a bare word or a value list (`#(index) primary_key`: remove it; a
   primary key is declared with `primary_key:` on the source), a payload that does not parse, an
   unknown key (`n=`), and `sharing=` or `schedule=`. `#(index)` on a measure, a view or a join,
   public or not, is `index-invalid` too: it attaches to dimensions only.

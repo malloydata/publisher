@@ -23,6 +23,7 @@ import type { DocumentLocation } from "@malloydata/malloy";
 import type { Tag } from "@malloydata/malloy-tag";
 import {
    INDEX_KEY_PATHS,
+   INDEX_ROUTE_WORD,
    isIndexNote,
    nearestKey,
    payloadOfNote,
@@ -56,8 +57,12 @@ const PRIMARY_KEY_WORDS: ReadonlySet<string> = new Set([
 const PRIMARY_KEY_FIX =
    "remove it; a primary key is declared with `primary_key:` on the source";
 
-/** Where the first `#` outside quotes is in `payload`, or -1. */
-function unquotedHash(payload: string): number {
+/**
+ * Where trailing text starts in `payload`: the first `#`, `--` or `//`
+ * outside quotes, or -1. The tag parser reads a `#` as a comment and
+ * refuses the other two, so none of it is read.
+ */
+function trailingText(payload: string): number {
    let quote: string | undefined;
    for (let i = 0; i < payload.length; i++) {
       const c = payload[i];
@@ -66,11 +71,63 @@ function unquotedHash(payload: string): number {
          else if (c === quote) quote = undefined;
       } else if (c === '"' || c === "'" || c === "`") {
          quote = c;
-      } else if (c === "#") {
+      } else if (
+         c === "#" ||
+         payload.startsWith("--", i) ||
+         payload.startsWith("//", i)
+      ) {
          return i;
       }
    }
    return -1;
+}
+
+/** Why a note that reaches for the index is not `#(index)`, and its fix. */
+function spellingProblem(text: string): { why: string; fix: string } {
+   const route = publisherRouteOf(text);
+   const word = INDEX_ROUTE_WORD.exec(text)?.[1] ?? "";
+   if (word === "index_values") {
+      const [payload] =
+         route === "index_values" ? payloadsOnRoute([text], route) : [];
+      const dropped = tagPayloadKeys(payload ?? "").filter(
+         (key) => !INDEX_KEY_PATHS.some((path) => path.split(".")[0] === key),
+      );
+      return {
+         why: "`#(index_values)` is no longer read",
+         fix: `write \`#(index)\`${dropped.length > 0 ? ` without ${dropped.map((key) => `${key}=`).join(", ")}, which it does not read` : ""}`,
+      };
+   }
+   if (word !== "index") {
+      return {
+         why: `\`${word}\` is not read as \`#(index)\``,
+         fix: "write `#(index)`",
+      };
+   }
+   if (/^#\(index\)\S/.test(text)) {
+      return {
+         why: "nothing glued to `#(index)` is read",
+         fix: "put a space after `#(index)`",
+      };
+   }
+   if (
+      /^#\(\s*index\b[^)]*\S\s*\)/.test(text) &&
+      !/^#\(\s*index\s*\)/.test(text)
+   ) {
+      return {
+         why: "its keys are inside the parentheses, where they are not read",
+         fix: "write `#(index)` with its keys after it",
+      };
+   }
+   if (/^#\s+\(|^#\(\s/.test(text) || /^#\(index\s+\)/.test(text)) {
+      return {
+         why: "a space inside or before the parentheses hides it from the index",
+         fix: "write `#(index)`, with no spaces",
+      };
+   }
+   return {
+      why: "the index reads only `#(index)`, with parentheses, as a line note",
+      fix: "write `#(index)`",
+   };
 }
 
 /**
@@ -97,48 +154,31 @@ export function indexNoteFindings(
    });
 
    if (!isIndexNote(trimmed)) {
-      const route = publisherRouteOf(trimmed);
-      const retired =
-         route === "index_values" || /^#\s*\(\s*index_values\b/.test(trimmed);
-      const [payload] =
-         route === "index" || route === "index_values"
-            ? payloadsOnRoute([trimmed], route)
-            : [];
-      const dropped = tagPayloadKeys(payload ?? "").filter(
-         (key) => !INDEX_KEY_PATHS.some((path) => path.split(".")[0] === key),
-      );
-      return [
-         malformed(
-            INDEX_INVALID_CODE,
-            retired
-               ? "`#(index_values)` is no longer read"
-               : "the index reads only `#(index)`, spelled exactly, on a line of its own",
-            `write \`#(index)\`${dropped.length > 0 ? ` without ${dropped.map((key) => `${key}=`).join(", ")}, which it does not read` : ""}`,
-         ),
-      ];
+      const { why, fix } = spellingProblem(trimmed);
+      return [malformed(INDEX_INVALID_CODE, why, fix)];
    }
 
    const findings: AnnotationFinding[] = [];
    const payload = payloadOfNote(trimmed);
-   const hash = unquotedHash(payload);
-   const head = hash < 0 ? payload : payload.slice(0, hash);
-   if (hash >= 0) {
-      const rest = payload.slice(hash).trim();
+   const trailing = trailingText(payload);
+   const head = trailing < 0 ? payload : payload.slice(0, trailing);
+   if (trailing >= 0) {
+      const rest = payload.slice(trailing).trim();
       const doc = /^#\s*\(\s*doc\b/.test(rest) || rest.startsWith('#"');
       findings.push(
          malformed(
             INDEX_INVALID_CODE,
-            `\`${rest}\` shares the line, where the tag parser reads it as a comment, so it is not read`,
+            `\`${rest}\` shares the line, where it is not read`,
             doc
                ? "move `#(doc)` to its own line"
-               : `move \`${rest}\` to its own line`,
+               : "remove the text after `#(index)`; write a comment as `// …` on the line above",
          ),
       );
    }
 
    const { tag, messages } = parseBounded([`# ${head}`]);
    if (!tag || messages.length > 0) {
-      const valueList = /^\s*["'`[\d-]/.test(head);
+      const valueList = /^\s*["'`[\d]/.test(head);
       findings.push(
          valueList
             ? malformed(
@@ -211,7 +251,10 @@ function keyFindings(
          );
          continue;
       }
-      const near = nearestKey(path, new Set(INDEX_KEY_PATHS));
+      // A group's key written bare (`window=`) means the grouped one.
+      const near =
+         INDEX_KEY_PATHS.find((known) => known.endsWith(`.${path}`)) ??
+         nearestKey(path, new Set(INDEX_KEY_PATHS));
       findings.push(
          malformed(
             INDEX_UNKNOWN_KEY_CODE,

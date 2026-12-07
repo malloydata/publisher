@@ -9,7 +9,8 @@ Only `#(index)` is read, with its own keys; every other index spelling fails the
 
 - `#(index_values)`, in any form, including `#(index_values) n=200` (`index-invalid`): write `#(index)`.
 - `#(index)` spelled another way: `#( index )`, `#(index n=5)`, `#(index)n=1`, `# (index)`, `#[index]` or a block note (`index-invalid`): write `#(index)`.
-- Another note on the same line, `#(index) #(doc) "…"` (`index-invalid`): the tag parser reads the rest of the line as a comment, so the doc was never read. Move `#(doc)` to its own line.
+- A near miss of either: `#(Index)`, `#(indexed)`, `#(indexes)`, `#(idnex)`, `#(index_value)` (`index-invalid`): write `#(index)`.
+- Text after `#(index)` on its line, which is never read (`index-invalid`). For `#(index) #(doc) "…"`: move `#(doc)` to its own line. For a comment (`#(index) # …`, `-- …`, `// …`): remove the text after `#(index)`, and write a comment as `// …` on the line above.
 - A bare word or a value list, `#(index) primary_key` or `#(index) ["a", "b"]` (`index-invalid`). For `primary_key` or `primary`: remove it; a primary key is declared with `primary_key:` on the source.
 - A payload that does not parse (`index-unparseable`).
 - A key outside the three, such as `n=` (`index-unknown-key`), and `sharing=` or `schedule=` (`index-retired-key`).
@@ -17,6 +18,10 @@ Only `#(index)` is read, with its own keys; every other index spelling fails the
 **[breaking] `#(index)` on a measure, a view or a join, public or not, fails the load as `index-invalid`.** Before, it was the `entities-not-a-dimension` warning. `#(index)` attaches to dimensions only.
 
 **[breaking] The package warnings `entities-not-a-dimension`, `entities-sharing-not-allowed-on-dimension` and `entities-schedule-not-allowed-on-dimension` are removed,** with their `publisher_package_entities_findings_total` reasons (`not_a_dimension`, `sharing_not_allowed_on_dimension`, `schedule_not_allowed_on_dimension`): what they warned about now fails the load as above. A client that matched on them should match on `index-invalid` and `index-retired-key`.
+
+`compile_model` at `append` scope reports the index rule on the appended text.
+
+A load error and a package warning about an annotation now put the line first: `model.malloy line 3: …`, where it used to end the message as `(line 3)`.
 
 The Console's model viewer offers sample values only for a dimension tagged `#(index)` exactly, as the server reads it.
 

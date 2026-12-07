@@ -406,9 +406,8 @@ source: shown is ${ROWS} extend {
       expect(published.status).toBe(400);
       const text = JSON.stringify(published.json);
       expect(text).toContain(
-         "bad.malloy: `#(index)` is misplaced: it is on a measure",
+         "bad.malloy line 2: `#(index)` is misplaced: it is on a measure",
       );
-      expect(text).toContain("(line 2)");
       expect(text).toContain("[index-invalid]");
    }, 120_000);
 

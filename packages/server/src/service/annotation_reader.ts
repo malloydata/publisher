@@ -256,20 +256,84 @@ export function isIndexNote(text: string): boolean {
    return INDEX_NOTE.test(text.trimStart());
 }
 
+/** The route word a bracketed note is written with: `index` in `#( index )`. */
+export const INDEX_ROUTE_WORD = /^##?\|?\s*[([{<]?\s*([A-Za-z_][\w-]*)/;
+
+/** A bracketed note: `#` (or `#|`), then a bracket, spaces allowed. */
+const BRACKETED_NOTE = /^#\|?\s*[([{<]/;
+
+/** Inflections of the route word, read as reaching for it. */
+const INDEX_INFLECTIONS: ReadonlySet<string> = new Set([
+   "indexes",
+   "indices",
+   "indexed",
+   "indexvalue",
+]);
+
+/**
+ * Whether `word` reaches for `index` or `index_values`: either one in any
+ * case or with `-`/`_` dropped, an inflection, a single edit or swap of
+ * `index` (`idnex`, `indx`), or within two of `index_values`. Narrower than
+ * two edits of `index`, which takes in words such as `indent` and `inbox`.
+ */
+function reachesForIndex(word: string): boolean {
+   const folded = foldRouteName(word);
+   return (
+      folded === "index" ||
+      folded === "indexvalues" ||
+      INDEX_INFLECTIONS.has(folded) ||
+      swapDistance(folded, "index") <= 1 ||
+      swapDistance(folded, "indexvalues") <= 2
+   );
+}
+
+/** Edit distance counting a swap of neighbours as one edit. */
+function swapDistance(a: string, b: string): number {
+   const d = Array.from({ length: a.length + 1 }, (_, i) =>
+      Array.from({ length: b.length + 1 }, (_, j) =>
+         i === 0 ? j : j === 0 ? i : 0,
+      ),
+   );
+   for (let i = 1; i <= a.length; i++) {
+      for (let j = 1; j <= b.length; j++) {
+         const row = d[i]!;
+         const prev = d[i - 1]!;
+         row[j] = Math.min(
+            prev[j]! + 1,
+            row[j - 1]! + 1,
+            prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1),
+         );
+         if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+            row[j] = Math.min(row[j]!, d[i - 2]![j - 2]! + 1);
+         }
+      }
+   }
+   return d[a.length]![b.length]!;
+}
+
 /**
  * Whether a field note reaches for the index in any spelling: an
- * {@link INDEX_FAMILY_NOTE}, or a note on the `index` or `index_values`
- * route (`#[index]`, `#|(index) … |#`). A model-level `##` note is not one:
- * the placement check refuses it.
+ * {@link INDEX_FAMILY_NOTE}, a note on the `index` or `index_values` route
+ * (`#[index]`, `#|(index) … |#`), or a bracketed note whose route word
+ * reaches for one of them (`#(indexed)`, `#(idnex)`, `#(Index)`). A
+ * model-level `##` note is not one: the placement check refuses it.
  */
 export function isIndexFamilyNote(text: string): boolean {
    const trimmed = text.trimStart();
    if (trimmed.startsWith("##")) return false;
    const route = publisherRouteOf(trimmed);
-   return (
+   if (
       INDEX_FAMILY_NOTE.test(trimmed) ||
       route === "index" ||
       route === "index_values"
+   ) {
+      return true;
+   }
+   const word = INDEX_ROUTE_WORD.exec(trimmed)?.[1];
+   return (
+      BRACKETED_NOTE.test(trimmed) &&
+      word !== undefined &&
+      reachesForIndex(word)
    );
 }
 

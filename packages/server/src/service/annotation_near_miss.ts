@@ -416,6 +416,33 @@ export function annotationNearMisses(
 }
 
 /**
+ * The index rule's findings on `notes` alone: the check of each note that
+ * reaches for the index, and the placement of each on its route. For text
+ * appended to a saved model (`compile_model` at "append"), whose own notes
+ * the model reports.
+ */
+export function indexRuleFindings(
+   scanned: Iterable<ScannedNote>,
+): AnnotationFinding[] {
+   const declared = [...scanned].filter((note) => !note.output && !note.unread);
+   const onRoute = declared.filter((note) => {
+      const route = publisherRouteOf(note.text.trimStart());
+      return route === "index" || route === "index_values";
+   });
+   return [
+      ...declared
+         .filter((note) => isIndexFamilyNote(note.text))
+         .flatMap((note) =>
+            indexNoteFindings(note.text, note.at).map((f) => ({
+               ...f,
+               ...(note.subject ? { subject: note.subject } : {}),
+            })),
+         ),
+      ...misplacedRouteFindings(onRoute),
+   ];
+}
+
+/**
  * How many fields one model's walk reads at most, far past any real model's:
  * a guard against a pathological one, which fails its load rather than
  * leave notes unread.
