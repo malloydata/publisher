@@ -1076,7 +1076,7 @@ source, model, table, destination, connection or query.
 
 | Metric | Type | What it counts |
 | ------ | ---- | -------------- |
-| `publisher_materialization_runs_total{mode,outcome}` | Counter | Runs finished. `mode`: `auto` or `orchestrated`; `outcome`: `success`, `partial` (a manifest committed with some sources failed), `failed`, `cancelled`. |
+| `publisher_materialization_runs_total{mode,outcome}` | Counter | Runs finished. `mode`: `auto` or `orchestrated`; `outcome`: `success`, `partial` (a manifest committed with some sources failed), `failed`, `cancelled`, `swept` (a run no process was running, failed by the lease sweep or by the sweep at the next start). |
 | `publisher_materialization_run_duration_ms{mode,outcome}` | Histogram | How long each of those runs took, with the same labels. |
 | `publisher_materialization_build_total{kind,tier,outcome,failure_class}` | Counter | One per source per run. `kind`: `materialize`, `persist`, `rollup`, `view`, `query` (a persisted named query), `pair`, `extract` (an extract's generation); `tier`: `database` (the source's own connection's database; `colocated` before this release) or `extract` (an extract's generation, in its storage destination); `outcome`: `built`, `reused`, `refused`, `failed`, `cancelled`; `failure_class`: `none` unless failed, else `deterministic`, `transient`, `unclassified` or `billed_read_lost` (the read was charged and its rows were not captured). |
 | `publisher_materialization_build_duration_ms{kind,tier,method}` | Histogram | How long each source build ran (`method` `full` or `delta`), failed ones included; a skipped incremental refresh is not timed. |

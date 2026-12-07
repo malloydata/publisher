@@ -4,7 +4,7 @@
 import { logger } from "../logger";
 import { settings } from "../settings";
 import { lazyCounter } from "../telemetry";
-import { ResourceRepository } from "./DatabaseInterface";
+import { Materialization, ResourceRepository } from "./DatabaseInterface";
 import { DuckDBConnection } from "./duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "./duckdb/DuckDBRepository";
 import { MaterializationRepository } from "./duckdb/MaterializationRepository";
@@ -34,7 +34,7 @@ export const INTERRUPTED_RUN_ERROR =
 export async function failInterruptedMaterializations(
    connection: DuckDBConnection,
    lease?: RunLeasePolicy,
-): Promise<void> {
+): Promise<Materialization[]> {
    const settled = await new MaterializationRepository(
       connection,
       lease,
@@ -43,7 +43,11 @@ export async function failInterruptedMaterializations(
       settled,
       "Marked a materialization FAILED: the server restarted during its run",
    );
+   return settled;
 }
+
+/** Told of each run a sweep settled: the run lifecycle (see StorageManager.onRunsSwept). */
+export type SweptRunsListener = (runs: readonly Materialization[]) => void;
 
 /** The error a run whose lease lapsed is settled with. */
 export const LEASE_EXPIRED_RUN_ERROR =
@@ -152,7 +156,9 @@ export class StorageManager {
       // boot would take every package down instead.
       let openSweepDone = false;
       try {
-         await failInterruptedMaterializations(connection, lease);
+         this.deliverSwept(
+            await failInterruptedMaterializations(connection, lease),
+         );
          openSweepDone = true;
       } catch (error) {
          interruptedRunSweepFailureCounter().add(1);
@@ -215,11 +221,15 @@ export class StorageManager {
                     settled,
                     "Marked a materialization FAILED: its lease expired",
                  );
+                 this.deliverSwept(settled);
               })
-            : failInterruptedMaterializations(connection, lease).then(() => {
-                 this.repository?.forgetRunHistory?.();
-                 markOpenSweepDone();
-              });
+            : failInterruptedMaterializations(connection, lease).then(
+                 (settled) => {
+                    this.repository?.forgetRunHistory?.();
+                    markOpenSweepDone();
+                    this.deliverSwept(settled);
+                 },
+              );
          tick
             .catch((error: unknown) => {
                // A tick the store's close overtook is no failed sweep.
@@ -251,6 +261,29 @@ export class StorageManager {
          throw new Error("Storage not initialized. Call initialize() first.");
       }
       return this.repository;
+   }
+
+   private sweptListener?: SweptRunsListener;
+   /** Runs a sweep settled before any listener was registered (the open sweep's). */
+   private sweptUnheard: Materialization[] = [];
+
+   /**
+    * Hand every run a sweep settles (FAILED by the open-time sweep or the
+    * lease sweep) to `listener`, the run lifecycle, which records how each
+    * ended. Runs settled before a listener is registered are held and
+    * handed over on registration, so the open sweep's are not lost.
+    */
+   onRunsSwept(listener: SweptRunsListener): void {
+      this.sweptListener = listener;
+      const held = this.sweptUnheard;
+      this.sweptUnheard = [];
+      if (held.length > 0) listener(held);
+   }
+
+   private deliverSwept(settled: readonly Materialization[]): void {
+      if (settled.length === 0) return;
+      if (this.sweptListener) this.sweptListener(settled);
+      else this.sweptUnheard.push(...settled);
    }
 
    /** Set once `close` starts: a sweep tick it overtakes is not counted as failed. */

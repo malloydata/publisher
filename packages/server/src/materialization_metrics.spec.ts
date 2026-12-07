@@ -265,6 +265,7 @@ describe("materialization_metrics", () => {
          "partial",
          "failed",
          "cancelled",
+         "swept",
       ]);
       expect(INCREMENTAL_STEP_REASONS).toHaveLength(17);
 

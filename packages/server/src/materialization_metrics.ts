@@ -7,7 +7,7 @@
  * Operators need to answer "are builds completing, how long do they take, and
  * where are they failing?" without grepping logs. The run counter and the
  * run-duration histogram both carry `mode` (`auto`|`orchestrated`) and
- * `outcome` (`success`|`partial`|`failed`|`cancelled`), so a dashboard can
+ * `outcome` (`success`|`partial`|`failed`|`cancelled`|`swept`), so a dashboard can
  * render auto-run vs orchestrated latency side by side, and a failed run's
  * time apart from a successful one's.
  *
@@ -258,6 +258,7 @@ export const MATERIALIZATION_OUTCOMES = [
    "partial",
    "failed",
    "cancelled",
+   "swept",
 ] as const;
 export type MaterializationOutcome = (typeof MATERIALIZATION_OUTCOMES)[number];
 /**
@@ -387,11 +388,11 @@ export type EligibilityRefusalReason =
    components["schemas"]["RefusedSource"]["reason"];
 const runCounter = lazyCounter(
    "publisher_materialization_runs_total",
-   "Materialization runs finished. Labels: mode ('auto'|'orchestrated'), outcome ('success'|'partial'|'failed'|'cancelled').",
+   "Materialization runs finished. Labels: mode ('auto'|'orchestrated'), outcome ('success'|'partial'|'failed'|'cancelled'|'swept': settled FAILED by the lease or restart sweep).",
 );
 const runDuration = lazyHistogram(
    "publisher_materialization_run_duration_ms",
-   "Wall-clock duration of a materialization run. Labels: mode ('auto'|'orchestrated'), outcome ('success'|'partial'|'failed'|'cancelled').",
+   "Wall-clock duration of a materialization run. Labels: mode ('auto'|'orchestrated'), outcome ('success'|'partial'|'failed'|'cancelled'|'swept': settled FAILED by the lease or restart sweep).",
 );
 const buildCounter = lazyCounter(
    "publisher_materialization_build_total",
