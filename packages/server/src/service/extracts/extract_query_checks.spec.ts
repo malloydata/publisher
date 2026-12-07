@@ -83,6 +83,10 @@ source: joined is credible.table('qc_base_copy') extend {
 query: q_alias is q
 query: v_alias is __publisher_x_by_name
 source: zoned is z extend { timezone: 'America/New_York' }
+source: zoned_stage is z -> { timezone: 'America/New_York'; group_by: d_month }
+source: joins_zoned_stage is credible.table('qc_base_copy') extend {
+  join_cross: zs is zoned_stage
+}
 `;
 
 let runtime: Runtime;
@@ -414,6 +418,9 @@ describe("a timezone: query over a stored truncation", () => {
          // A source built on the copy that sets its own zone: a storage=
          // source over a head, rewritten, reads the head's truncations so.
          ["run: zoned -> { group_by: d_month }", "d_month"],
+         // A source built on a stage that sets its own zone, and a join of it.
+         ["run: zoned_stage -> { group_by: d_month }", "d_month"],
+         ["run: joins_zoned_stage -> { group_by: zs.d_month }", "d_month"],
       ] as const) {
          const refusal = await refusalOf(query, assertTimezoneReads);
          expect([query, refusal?.constructor]).toEqual([
