@@ -21,6 +21,7 @@
  * 6. **report**: the caps, the metrics, the access record and the path report.
  */
 
+import { errorCodeOf } from "../error_code";
 import {
    restoreTargetOutputMetadata,
    type LiveCall,
@@ -834,8 +835,7 @@ export class ModelServing {
       const errorMessage =
          error instanceof Error ? error.message : String(error);
       logger.warn("Query parsing error", {
-         error,
-         errorMessage,
+         code: errorCodeOf(error),
          packageName: this.host.packageName,
          modelPath: this.host.modelPath,
          query,
@@ -1381,10 +1381,9 @@ export class ModelServing {
                  : "Storage-served query failed at run time; falling back to live (freshnessFallback=live)",
             {
                modelPath: this.host.modelPath,
-               ...(isDestinationCatalogUnavailableError(error)
-                  ? { code: DUCKLAKE_CATALOG_UNAVAILABLE }
-                  : {}),
-               error: error instanceof Error ? error.message : String(error),
+               code: isDestinationCatalogUnavailableError(error)
+                  ? DUCKLAKE_CATALOG_UNAVAILABLE
+                  : errorCodeOf(error),
             },
          );
          // From here the query is the live retry: a retry failure's error
@@ -1471,7 +1470,7 @@ export class ModelServing {
          // The rows come from live either way, governed there.
          logger.debug("A simulated table's SQL could not be prepared", {
             modelPath: this.host.modelPath,
-            error: error instanceof Error ? error.message : String(error),
+            code: errorCodeOf(error),
          });
       }
       const answer = answeredWith(args.answer, readAddresses(read, runRead));
@@ -1590,10 +1589,9 @@ export class ModelServing {
          failurePrefix: "Query execution failed",
          subject: governed.compiledSource ?? sourceName ?? undefined,
          passThrough: [],
-         logFailure: (errorMessage) =>
+         logFailure: () =>
             logger.error("Query execution error", {
-               error: err,
-               errorMessage,
+               code: errorCodeOf(err),
                packageName: this.host.packageName,
                modelPath: this.host.modelPath,
                query,
@@ -1721,7 +1719,7 @@ export class ModelServing {
       } catch (err) {
          logger.debug("Access summary unavailable", {
             modelPath: this.host.modelPath,
-            error: (err as Error).message,
+            code: errorCodeOf(err),
          });
       }
       // Counted once the run answered, so a variant whose run failed and fell
@@ -1872,7 +1870,7 @@ export class ModelServing {
          logger.debug("Gate given unbound; denying opaquely", {
             packageName: this.host.packageName,
             modelPath: this.host.modelPath,
-            error: err instanceof Error ? err.message : String(err),
+            code: errorCodeOf(err),
          });
       }
       return denial;

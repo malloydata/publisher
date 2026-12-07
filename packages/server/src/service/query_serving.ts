@@ -139,8 +139,7 @@ function logSkip(kind: LegKind, modelPath: string, err: unknown): void {
    if (!logger.isDebugEnabled()) return;
    logger.debug(SKIP_MESSAGE[kind], {
       modelPath,
-      code: isLegDecline(kind, err) ? err.code : "error",
-      error: err instanceof Error ? err.message : String(err),
+      code: isLegDecline(kind, err) ? err.code : errorCodeOf(err),
    });
 }
 

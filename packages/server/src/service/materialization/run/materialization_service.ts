@@ -298,7 +298,7 @@ function ignoringManagedDestinations(
             packageName,
             sourceEntityId: instruction.sourceEntityId,
             connectionName: planned.connectionName,
-            destination: instruction.destination,
+            destinationName: instruction.destination,
          },
       );
       recordDeprecatedUsage("build_instruction_destination");

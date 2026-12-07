@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 import { settings } from "../settings";
 import { lazyCounter } from "../telemetry";
@@ -121,17 +122,14 @@ export class StorageManager {
          await initializeSchema(connection, reinit);
       } catch (error) {
          // Never assigned, so close() would not reach it: release it here.
-         await connection.close().catch((closeError: unknown) =>
-            logger.warn(
-               "Could not close the storage database after a failed initialization",
-               {
-                  error:
-                     closeError instanceof Error
-                        ? closeError.message
-                        : String(closeError),
-               },
-            ),
-         );
+         await connection
+            .close()
+            .catch((closeError: unknown) =>
+               logger.warn(
+                  "Could not close the storage database after a failed initialization",
+                  { code: errorCodeOf(closeError) },
+               ),
+            );
          throw error;
       }
 
@@ -164,12 +162,7 @@ export class StorageManager {
          interruptedRunSweepFailureCounter().add(1);
          logger.error(
             "Could not settle the materialization runs a restart interrupted; starting anyway",
-            {
-               error: error instanceof Error ? error.message : String(error),
-               ...(error instanceof Error && error.stack
-                  ? { stack: error.stack }
-                  : {}),
-            },
+            { code: errorCodeOf(error) },
          );
       }
       this.startLeaseSweep(
@@ -236,7 +229,7 @@ export class StorageManager {
                if (this.closing) return;
                interruptedRunSweepFailureCounter().add(1);
                logger.error("Could not sweep the materialization runs", {
-                  error: error instanceof Error ? error.message : String(error),
+                  code: errorCodeOf(error),
                });
             })
             .finally(() => {

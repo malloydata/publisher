@@ -815,7 +815,7 @@ function judgeMergeKey(
    if (found.error !== undefined && phase !== "rolled_back") {
       logger.warn(MERGE_KEY_UNCHECKED[phase], {
          ...at,
-         errorCode: found.errorCode,
+         code: found.errorCode,
       });
       context.noteIncrementalCheck?.(lineage.sourceEntityId, {
          check: "merge_key",
@@ -945,7 +945,7 @@ export async function advanceLedgerAfterSeed(params: {
                packageName: params.context.packageName,
                physicalTableName: params.lineage.physicalTableName,
                // The code only: the error can quote the watermark value read.
-               errorCode: boundary.errorCode,
+               code: boundary.errorCode,
             },
          );
       }
@@ -1165,7 +1165,7 @@ async function reportLateRows(params: {
       logger.warn("Could not check an incremental delta for late rows", {
          ...at,
          // The code only: the error can quote a watermark value.
-         errorCode: found.errorCode,
+         code: found.errorCode,
       });
       return found.lateRows;
    }
