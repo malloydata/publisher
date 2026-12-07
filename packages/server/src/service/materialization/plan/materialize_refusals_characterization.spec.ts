@@ -23,8 +23,8 @@ import { MaterializationEligibilityError } from "../../../errors";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
 import { testFileURL } from "../../../test_helpers/test_file_url";
 import * as gatePolicy from "../domain/gate_policy";
-import { attachBuildTarget } from "./addressing";
-import { derivePackagePlan, plannedSources } from "./build_plan";
+import { attachBuildTarget, plannedSources } from "./addressing";
+import { derivePackagePlan } from "./build_plan";
 import {
    assertKeyable,
    assertNoUnboundParameter,
