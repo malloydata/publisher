@@ -7,6 +7,7 @@ import type { StatusReader } from "../../service/environment_ports";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
 import { jsonResource } from "../tool_response";
+import { inPackageScope, type PackageScope } from "../package_scope";
 
 const GET_STATUS_DESCRIPTION = `Report the server's health: its state and every configured package or environment that failed to load or serves a stale model. The only MCP surface showing a load failure: call it before concluding a package is empty or missing, and after a model edit whose reload you did not run yourself (e.g. you rely on watch mode).
 
@@ -56,10 +57,15 @@ function materializationCounts(packages: readonly StatusPackage[]) {
  *
  * SECURITY: parity with the unauthenticated REST /status, minus detail: names,
  * states and already-redacted load errors, never connection attributes or rows.
+ *
+ * With `scope` (a package URL), it reports only that package: its
+ * environment's entry with only that package in it, the load errors for that
+ * package or its whole environment, and what is held down in that environment.
  */
 export function registerGetStatusTool(
    mcpServer: McpServer,
    environmentStore: StatusReader,
+   scope?: PackageScope,
 ): void {
    registerGuardedTool(mcpServer, {
       name: "get_status",
@@ -71,36 +77,43 @@ export function registerGetStatusTool(
       identifier: () => "server",
       run: async (_params, uri) => {
          const status = await environmentStore.getStatus();
+         const loadErrors = status.loadErrors?.filter((e) =>
+            inPackageScope(scope, e.environment, e.package),
+         );
+         const unrecoverable = status.unrecoverable?.filter((u) =>
+            inPackageScope(scope, u.environment),
+         );
          const payload = {
             operationalState: status.operationalState,
             initialized: status.initialized,
             version: status.version,
-            environments: status.environments.map((environment) => {
-               const materialization = materializationCounts(
-                  environment.packages ?? [],
-               );
-               return {
-                  name: environment.name,
-                  // Optional in the schema but always set by listPackages;
-                  // filtered rather than emitted as a null.
-                  packages: (environment.packages ?? [])
-                     .map((pkg) => pkg.name)
-                     .filter((name): name is string => name !== undefined),
-                  ...(materialization.length > 0 && { materialization }),
-               };
-            }),
+            environments: status.environments
+               .filter((environment) => inPackageScope(scope, environment.name))
+               .map((environment) => {
+                  const packages = (environment.packages ?? []).filter((pkg) =>
+                     inPackageScope(scope, environment.name, pkg.name),
+                  );
+                  const materialization = materializationCounts(packages);
+                  return {
+                     name: environment.name,
+                     // Optional in the schema but always set by listPackages;
+                     // filtered rather than emitted as a null.
+                     packages: packages
+                        .map((pkg) => pkg.name)
+                        .filter((name): name is string => name !== undefined),
+                     ...(materialization.length > 0 && { materialization }),
+                  };
+               }),
             ...(status.emptyReason !== undefined && {
                emptyReason: status.emptyReason,
             }),
             ...(status.initError !== undefined && {
                initError: status.initError,
             }),
-            ...(status.loadErrors !== undefined && {
-               loadErrors: status.loadErrors,
-            }),
-            ...(status.unrecoverable !== undefined && {
-               unrecoverable: status.unrecoverable,
-            }),
+            ...(loadErrors !== undefined &&
+               loadErrors.length > 0 && { loadErrors }),
+            ...(unrecoverable !== undefined &&
+               unrecoverable.length > 0 && { unrecoverable }),
          };
          return jsonResource(uri, payload);
       },

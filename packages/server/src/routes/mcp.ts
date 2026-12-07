@@ -9,8 +9,17 @@ import { registerHealthEndpoints } from "../health";
 import { logger } from "../logger";
 import { initializeMcpServer } from "../mcp/server";
 import type { McpServices } from "../app_services";
+import type { PackageScope } from "../mcp/package_scope";
 
 export const MCP_ENDPOINT = "/mcp";
+
+/**
+ * One package's MCP URL. A client connected here sees only that package: a
+ * call that names another is refused. The same path a hosted deployment
+ * serves. The names are not checked on connect; a package that does not
+ * exist answers each call with the tool's own "not found" error.
+ */
+export const MCP_PACKAGE_ENDPOINT = `${MCP_ENDPOINT}/package/:environment/:package`;
 
 /**
  * The MCP listener's app: health probes and one stateless streamable-HTTP
@@ -35,8 +44,14 @@ export function createMcpApp(services: McpServices): express.Express {
    // codeql[js/cors-permissive-configuration]
    mcpApp.use(MCP_ENDPOINT, cors({ origin: getMcpCorsOrigins() }));
 
-   mcpApp.all(MCP_ENDPOINT, async (req, res) => {
-      logger.debug(`[MCP] Handling ${req.method} (stateless)`);
+   const handle = async (
+      req: express.Request,
+      res: express.Response,
+      scope: PackageScope | undefined,
+   ) => {
+      logger.debug(`[MCP] Handling ${req.method} (stateless)`, {
+         ...(scope && { scope: `${scope.environment}/${scope.package}` }),
+      });
 
       try {
          if (req.method === "POST") {
@@ -56,7 +71,7 @@ export function createMcpApp(services: McpServices): express.Express {
                );
             };
 
-            const requestMcpServer = initializeMcpServer(services);
+            const requestMcpServer = initializeMcpServer(services, scope);
             await requestMcpServer.connect(transport);
 
             res.on("close", () => {
@@ -114,6 +129,14 @@ export function createMcpApp(services: McpServices): express.Express {
             });
          }
       }
-   });
+   };
+
+   mcpApp.all(MCP_ENDPOINT, (req, res) => handle(req, res, undefined));
+   mcpApp.all(MCP_PACKAGE_ENDPOINT, (req, res) =>
+      handle(req, res, {
+         environment: req.params.environment,
+         package: req.params.package,
+      }),
+   );
    return mcpApp;
 }

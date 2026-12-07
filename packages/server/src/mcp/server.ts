@@ -20,6 +20,7 @@ import { registerGetSkillTool } from "./tools/get_skill_tool";
 import { registerSearchDatabaseSchemaTool } from "./tools/search_database_schema_tool";
 import { registerGetStatusTool } from "./tools/get_status_tool";
 import { registerReportAppTools } from "./tools/report_app_tools";
+import { holdToPackage, type PackageScope } from "./package_scope";
 import { compareText } from "../compare_text";
 import {
    parseSkill,
@@ -69,11 +70,20 @@ To show the user a report (a dashboard or a data story the package defines), cal
 
 Results and any charts render in the Publisher web UI on the REST port (4000 by default).`;
 
+// Added on a package URL. Static, like MCP_INSTRUCTIONS: it names no package.
+const PACKAGE_URL_INSTRUCTIONS = `This connection is to a package URL (/mcp/package/{environment}/{package}), so it serves one package. get_context with no scopes answers for that package, and list_packages and get_status report only it. A call that names another package is refused with an error that says so. search_database_schema is not offered here; connect to /mcp to build a model from a database.`;
+
 /**
  * Builds one MCP server over the services the composition root built. The
  * tools call those shared instances; none constructs its own controller.
+ *
+ * With `scope`, the server is a package URL's: every tool is held to that one
+ * package (see `holdToPackage`).
  */
-export function initializeMcpServer(services: McpServices): McpServer {
+export function initializeMcpServer(
+   services: McpServices,
+   scope?: PackageScope,
+): McpServer {
    const {
       environmentStore,
       retrieval,
@@ -87,12 +97,15 @@ export function initializeMcpServer(services: McpServices): McpServer {
       themeStore,
    } = services;
    const mcpServer = new McpServer(testServerInfo, {
-      instructions: MCP_INSTRUCTIONS,
+      instructions: scope
+         ? `${MCP_INSTRUCTIONS}\n\n${PACKAGE_URL_INSTRUCTIONS}`
+         : MCP_INSTRUCTIONS,
    });
+   if (scope) holdToPackage(mcpServer, scope);
 
    registerExecuteQueryTool(mcpServer, environmentStore, queryUseCase);
    registerGetContextTool(mcpServer, environmentStore, retrieval);
-   registerListPackagesTool(mcpServer, environmentStore);
+   registerListPackagesTool(mcpServer, environmentStore, scope);
    registerDocsSearchTool(mcpServer, environmentStore);
    registerCompileTool(mcpServer, compileController, querySlots);
    registerReloadPackageTool(mcpServer, packageController);
@@ -103,7 +116,7 @@ export function initializeMcpServer(services: McpServices): McpServer {
       retrieval,
       querySlots,
    );
-   registerGetStatusTool(mcpServer, environmentStore);
+   registerGetStatusTool(mcpServer, environmentStore, scope);
    registerGetSkillTool(mcpServer, environmentStore, BUNDLED_CATALOG);
    registerGetWorkflowTool(mcpServer, environmentStore);
    registerGetSkillSetTool(mcpServer, environmentStore);

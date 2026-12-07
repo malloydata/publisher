@@ -144,6 +144,25 @@ Add or drop the `"type": "http"` field to match your client. Clients that speak 
 
 If a client cannot reach `localhost:4040`, another local process may be holding that loopback port (some editor and MCP extensions bind it). Move Publisher's MCP server to another port with `--mcp-port`, or point the client at the machine's network address. Note that a client which _can_ reach the port is not proof it reached Publisher: if the wrong process holds it, the client connects to that instead. `get_context` names the environment and packages it is actually talking to, which is the quickest way to tell.
 
+### One package: the package URL
+
+`http://localhost:4040/mcp/package/{environment}/{package}` serves one package. A client connected there sees only that package, so it is the URL to give an agent that must not see the others, such as an eval's answering agent. It is the same path a hosted deployment serves.
+
+On a package URL:
+
+- `get_context` with no `scopes` answers for the URL's package. `scopes` naming another package, or an `environment` other than the URL's, is refused.
+- `list_packages` and `get_status` report only the URL's package.
+- `execute_query`, `compile_model`, `reload_package`, `list_reports`, `show_report` and `report_api` refuse a call whose `environmentName` and `packageName` name another package.
+- `get_skill`, `get_workflow` and `get_skill_set` refuse `scopes` naming another package.
+- `search_malloy_docs` is unchanged, since it reads no package.
+- `search_database_schema` is not offered. It lists a connection's tables, which belong to no one package. Use `/mcp` to build a model from a database.
+
+A refusal is an error answer that names both packages, for example: `This MCP URL is scoped to package 'examples/storefront', but the call names 'examples/html-data-app'. Fix: pass environmentName='examples' and packageName='storefront', or connect to the URL for the other package.`
+
+The names in the URL are not checked when a client connects. A URL naming a package the server does not serve answers each call with the tool's usual "not found" error. There is no version in the path, so the URL serves the package's latest version.
+
+The package URL keeps an agent in one package. It is not access control: the same server still answers `/mcp`, which sees every package. The `.mcp.json` the server writes names `/mcp`; to use a package URL, point the client at it yourself.
+
 ### With a stdio-only client through mcp-remote
 
 Some clients (for example older Claude Desktop builds) speak only stdio MCP, not HTTP. Bridge them to the HTTP endpoint with [`mcp-remote`](https://www.npmjs.com/package/mcp-remote), which needs no extra script. In the client's MCP config (for Claude Desktop, Settings > Developer > Edit Config) add:

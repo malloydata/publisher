@@ -8,6 +8,7 @@ import { readPackageCatalog } from "../../retrieval/model/package_catalog";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
 import { jsonResource } from "../tool_response";
+import { inPackageScope, type PackageScope } from "../package_scope";
 
 const LIST_ENVIRONMENTS_DESCRIPTION = `List what this Publisher serves: every environment, and the packages in each, alphabetically.
 
@@ -31,10 +32,13 @@ Takes no arguments.`;
  *
  * Alphabetical, ignoring case, as get_context lists: environments by name,
  * and each environment's packages by name, those that failed among the rest.
+ *
+ * With `scope` (a package URL), it lists only that package.
  */
 export function registerListPackagesTool(
    mcpServer: McpServer,
    environmentStore: EnvironmentCatalog,
+   scope?: PackageScope,
 ): void {
    registerGuardedTool(mcpServer, {
       name: "list_packages",
@@ -48,11 +52,12 @@ export function registerListPackagesTool(
       run: async (_params, uri) =>
          jsonResource(uri, {
             environments: (await readPackageCatalog(environmentStore))
+               .filter((env) => inPackageScope(scope, env.name))
                .map((env) => ({
                   ...env,
-                  packages: [...env.packages].sort((a, b) =>
-                     compareNamesIgnoringCase(a.name, b.name),
-                  ),
+                  packages: env.packages
+                     .filter((pkg) => inPackageScope(scope, env.name, pkg.name))
+                     .sort((a, b) => compareNamesIgnoringCase(a.name, b.name)),
                }))
                .sort((a, b) => compareNamesIgnoringCase(a.name, b.name)),
          }),
