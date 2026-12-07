@@ -7537,10 +7537,12 @@ components:
             closed, a `freshness.` group's included);
             `persist-retired-key` and `materialize-retired-key`
             (`sharing=`, `schedule=`, `partition=`, and on `#@ persist`
-            `realization=` and every key Publisher reads, `name=`,
-            `refresh=`, `freshness.*`, `watermark=`, `merge_key=`,
-            `lookback=` and `queryMetadata`, whose rewrite is the
-            `#(materialize)` line carrying them); `persist-unparseable`,
+            `realization=`, and on a persisted view or named query every
+            key Publisher reads, `name=`, `refresh=`, `freshness.*`,
+            `watermark=`, `merge_key=`, `lookback=` and `queryMetadata`,
+            whose rewrite is the `#(materialize)` line carrying them; on a
+            `#@ persist` source those keys warn `deprecated-persist-keys`
+            for one release instead); `persist-unparseable`,
             `materialize-unparseable`, `rollup-unparseable`,
             `persist-view-unparseable` and `persist-query-unparseable`; `persist-not-materializable` (a
             `#@ persist` on a shape Malloy does not plan);

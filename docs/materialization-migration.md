@@ -9,9 +9,10 @@ SPDX-License-Identifier: MIT
 > every server reads them. A `#(materialize)`
 > source is built in, and served from, its own warehouse.
 > **Required for `#@ persist` with a key.** A `#@ persist` line that writes one of Publisher's keys
-> (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `queryMetadata`), on a
-> source, a view or a named query, fails the publish and the load as `persist-retired-key`, and the
-> message prints the `#(materialize)` line to write instead. A bare `#@ persist`, Malloy's own
+> (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `queryMetadata`) on a
+> view or a named query fails the publish and the load as `persist-retired-key`. On a source it still
+> builds and serves in this release, with a `deprecated-persist-keys` warning, and fails the load in
+> the next release. Either message prints the `#(materialize)` line to write instead. A bare `#@ persist`, Malloy's own
 > directive, and `#@ -persist` keep working.
 
 This page is the recipe for moving a package from v1 materialization (`#@ persist`,
@@ -25,9 +26,9 @@ compared to live.
 
 | v1 spelling | v2 spelling | On `main` today |
 | --- | --- | --- |
-| `#@ persist name="t"` on a source | [`#(materialize) name="t"`](#database-build-into-the-sources-own-warehouse) | Required: the v1 line fails the load (`persist-retired-key`). Keep `name=` to keep the table's name ([below](#a-v1-source-with-name)); the source rebuilds once. Watch for [a base with measures, views or joins](#a-base-with-measures-views-or-joins) |
+| `#@ persist name="t"` on a source | [`#(materialize) name="t"`](#database-build-into-the-sources-own-warehouse) | Required by the next release: the v1 line warns now (`deprecated-persist-keys`) and fails the load then. Keep `name=` to keep the table's name ([below](#a-v1-source-with-name)); the source rebuilds once. Watch for [a base with measures, views or joins](#a-base-with-measures-views-or-joins) |
 | `storage="lake"` on a source, view or named query | [`#(materialize)` in the warehouse, or `#(extract)` for a copy in a lake](#storage-a-copy-in-a-lake) | Rewritten into an extract at load |
-| `#@ persist … refresh="incremental" watermark="col"` | [the same keys on `#(materialize)`](#incremental-refresh) | Required: the v1 line fails the load (`persist-retired-key`) |
+| `#@ persist … refresh="incremental" watermark="col"` | [the same keys on `#(materialize)`](#incremental-refresh) | Required by the next release: on a source the v1 line warns now (`deprecated-persist-keys`) |
 | `#@ preaggregate grain="a, b"` on a measure | [`#(rollup) grain=["a", "b"]`](#preaggregate), one line per grain | Works |
 | `#@ persist name="t"` on a view or a named query | [`#(materialize) name="t"`](#persist-on-a-view) | Required: the v1 line fails the load (`persist-retired-key`). A bare `#@ persist` there is unchanged |
 | `#@ -persist` on a reader | [unchanged](#persist-opt-out) | Works |
@@ -35,8 +36,9 @@ compared to live.
 ## What is deprecated, and when
 
 **Write new work in v2:** `#(materialize)` on a source, a view or a named query, and `#(rollup)` on
-a measure. A `#@ persist` line with a Publisher key no longer loads, on any of them: it fails as
-`persist-retired-key`, and the message is the rewrite, `#@ persist name="t" freshness.window="24h"`
+a measure. A `#@ persist` line with a Publisher key is retired: on a view or a named query it fails
+the load as `persist-retired-key`, and on a source it warns `deprecated-persist-keys` in this release
+and fails in the next. The message is the rewrite, `#@ persist name="t" freshness.window="24h"`
 becoming `#(materialize) name="t" freshness.window="24h"`. A bare `#@ persist` keeps its meaning,
 since it is Malloy's own directive. `#@ -persist` is not deprecated
 either: it is Malloy core's own opt-out, which Malloy's persistence documentation teaches, and
@@ -61,7 +63,8 @@ package builds or serves: `#@ preaggregate` keeps working, and its rollups still
 1. **Run a server**, somewhere other than production.
 2. **Find the v1 annotations.** `grep -rn -e '#@ *persist' -e '#@ *preaggregate' --include='*.malloy' .`
    lists them. Leave `#@ -persist` lines and bare `#@ persist` lines as they are; every `#@ persist`
-   line with a key must move, since it fails the load.
+   line with a key must move: on a view or a named query it fails the load now, and on a source it
+   warns now and fails in the next release.
 3. **Rewrite each one** by the sections below. Move a source at a time if the package is large: v1
    and v2 annotations can sit in one package, and in one file.
 4. **Preview the publish.** `POST /api/v0/environments/{env}/packages?dryRun=true` with
@@ -331,7 +334,8 @@ source: region_totals is orders -> {
 ```
 
 A query-shaped source with a bare `#@ persist` need not move: it is also served through the served
-copy, as written. One whose `#@ persist` line carries a key must move to `#(materialize)`.
+copy, as written. One whose `#@ persist` line carries a key warns (`deprecated-persist-keys`) and
+must move to `#(materialize)` before the next release, which fails it.
 
 <a id="incremental-refresh"></a>
 
