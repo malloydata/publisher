@@ -595,3 +595,88 @@ describe("a base table's stats over a publisher proxy", () => {
       expect(out.localReads).toBe(0);
    });
 });
+
+// A grain join check of a bigint key carries a key type probe, read before
+// the count as the build reads it (`runGrainJoinKeyCheck`): DuckDB compares a
+// HUGEINT with a UHUGEINT as DOUBLE, so that pair can repeat base rows the
+// count would call unique.
+describe("a predicted grain join key check with a key type probe", () => {
+   const grainPlan = (c: unknown) =>
+      runPlan(c, {
+         rollup: {
+            grainJoinKeyChecks: [
+               {
+                  join: "carriers",
+                  sourceID: "carriers@x",
+                  keyColumn: "code",
+                  connectionName: undefined,
+                  sql: "SELECT code FROM carriers GROUP BY 1 HAVING count(*) > 1",
+                  keyTypesSql: "SELECT j.code AS k0_joined, b.ck AS k0_joining",
+               },
+            ],
+         },
+      });
+   /** A connection whose DESCRIBE gives `types`, or fails when undefined. */
+   const duck = (types: [string, string] | undefined) => {
+      const statements: string[] = [];
+      return {
+         statements,
+         connection: {
+            dialectName: "duckdb",
+            runSQL: async (sql: string) => {
+               statements.push(sql);
+               if (sql.startsWith("DESCRIBE")) {
+                  if (!types) throw new Error("no describe");
+                  return {
+                     rows: [
+                        { column_name: "k0_joined", column_type: types[0] },
+                        { column_name: "k0_joining", column_type: types[1] },
+                     ],
+                     totalRows: 2,
+                  };
+               }
+               return { rows: [{ found: 0 }], totalRows: 1 };
+            },
+         },
+      };
+   };
+
+   it("predicts the key repeated for one HUGEINT and one UHUGEINT, without counting", async () => {
+      const c = duck(["HUGEINT", "UHUGEINT"]);
+      const keys = await predictKeys(TABLE, grainPlan(c.connection), context());
+      expect(keys).toEqual([
+         {
+            contractKey: "grain_join:carriers.code",
+            check: { unique: false, level: "grain_join" },
+            counts: {},
+         },
+      ]);
+      expect(c.statements).toEqual([
+         "DESCRIBE SELECT * FROM (SELECT j.code AS k0_joined, b.ck AS k0_joining)",
+      ]);
+   });
+
+   it("leaves the key unknown when the probe cannot be described", async () => {
+      const keys = await predictKeys(
+         TABLE,
+         grainPlan(duck(undefined).connection),
+         context(),
+      );
+      expect(keys).toEqual([
+         { contractKey: "grain_join:carriers.code", unread: true },
+      ]);
+   });
+
+   it("counts as before when both sides have one type", async () => {
+      const c = duck(["HUGEINT", "HUGEINT"]);
+      const keys = await predictKeys(TABLE, grainPlan(c.connection), context());
+      expect(keys).toEqual([
+         {
+            contractKey: "grain_join:carriers.code",
+            check: { unique: true, level: "grain_join" },
+            counts: { found: 0 },
+         },
+      ]);
+      expect(c.statements.length).toBe(2);
+   });
+});

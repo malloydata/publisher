@@ -369,6 +369,36 @@ describe("DuckDB conformance", () => {
       expect(nan).toEqual({ eq: true, above: true, exact: true });
    });
 
+   it("mixedBigintKeys: HUGEINT = UHUGEINT compares as DOUBLE, every other integer pair in an integer type", async () => {
+      const ints = [
+         "TINYINT",
+         "SMALLINT",
+         "INTEGER",
+         "BIGINT",
+         "HUGEINT",
+         "UTINYINT",
+         "USMALLINT",
+         "UINTEGER",
+         "UBIGINT",
+         "UHUGEINT",
+      ];
+      const inexact: string[] = [];
+      for (const a of ints) {
+         for (const b of ints.slice(ints.indexOf(a) + 1)) {
+            const [row] = await rows(
+               `SELECT typeof(coalesce(1::${a}, 1::${b})) AS t`,
+            );
+            if (!/INT/.test(String(row?.["t"]))) inexact.push(`${a}/${b}`);
+         }
+      }
+      expect(inexact).toEqual(["HUGEINT/UHUGEINT"]);
+      const [pair] = await rows(
+         `SELECT 9007199254740993::HUGEINT = 9007199254740992::UHUGEINT AS eq`,
+      );
+      expect(pair).toEqual({ eq: true });
+      expect(CAN.mixedBigintKeys).toBe(true);
+   });
+
    it("the collation reader reads the instance: binary until a COLLATE or a default_collation", async () => {
       const other = new DuckDBConnection(
          "reader",

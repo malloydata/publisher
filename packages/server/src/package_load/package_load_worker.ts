@@ -1545,6 +1545,7 @@ async function compileNotebookModel(
          : {
               type: "code",
               text: cell.text,
+              ...(cell.line !== undefined ? { line: cell.line } : {}),
               cellModelDef: cell.modelDef,
               cellQueryDef: cell.query?.queryDef,
               newSources: cell.newSources,

@@ -92,6 +92,7 @@ import {
    type MaterializePlan,
    type InlineCollationKey,
    type InlineUniquenessCheck,
+   type KeyTypeProbe,
    type ChainMode,
    type StoredParent,
    type PersistRerootParent,
@@ -112,6 +113,7 @@ import {
 } from "./materialize_read_time";
 import type { MalloyRange, TermUse } from "../domain/read_time_terms";
 import { capabilitiesOf, describeDialects } from "../domain/dialect";
+import { bigintKeySides } from "../domain/key_type_probe";
 import { dialectReadsCollations } from "../domain/column_contract";
 import type { RefusedReason } from "../domain/types";
 import {
@@ -1916,6 +1918,8 @@ function planSource(
            )
          : []),
    ];
+   const keyTypeProbe = keyTypeProbeOf(build, inlined, def.dialect);
+   if (keyTypeProbe instanceof Declined) return keyTypeProbe;
    const { window, readTime } = terms;
    const { inline } = inlined;
    const { dependence } = stored;
@@ -1942,11 +1946,72 @@ function planSource(
          ? { zoneFreeRows: true as const }
          : {}),
       ...(uniquenessChecks.length > 0 ? { uniquenessChecks } : {}),
+      ...(keyTypeProbe ? { keyTypeProbe } : {}),
       ...(pair ? { pair } : {}),
       ...(pairBlocks ? { pairBlocks } : {}),
       ...(pairFullRefresh ? { pairFullRefresh } : {}),
       ...(declaration.keys.includes("name") ? {} : { nameDefaulted: true }),
    };
+}
+
+/**
+ * The inlined joins' bigint key equalities whose native types a build reads
+ * ({@link KeyTypeProbe}), on a dialect where two integer types Malloy
+ * records alike compare through a DOUBLE; undefined elsewhere, or when no
+ * key compares a bigint to a bigint. A join_one's every key column, and each
+ * join of an inlined path, the other side read on the joined source before
+ * it. Declined when a bigint key's other side is not a field, which the
+ * probe cannot select.
+ */
+function keyTypeProbeOf(
+   build: string,
+   inlined: InlinedJoins,
+   dialect: unknown,
+): KeyTypeProbe | Declined | undefined {
+   if (!capabilitiesOf(dialect).mixedBigintKeys) return undefined;
+   const entries = [
+      ...inlined.ones.flatMap((name) =>
+         inlined.joins.filter((j) => j.name === name).map((j) => [j]),
+      ),
+      ...inlined.paths,
+   ];
+   const keys: KeyTypeProbe["keys"][number][] = [];
+   for (const path of entries) {
+      for (const [k, join] of path.entries()) {
+         const before = path.slice(0, k).map((j) => j.name);
+         const name = [...before, join.name].join(".");
+         const components =
+            "components" in join.keyComponents
+               ? join.keyComponents.components
+               : join.keyColumn !== undefined && join.keySides
+                 ? [{ column: join.keyColumn, ...join.keySides }]
+                 : [];
+         for (const c of components) {
+            const { label, type } = c.joining;
+            if (!bigintKeySides(c.joined, type)) continue;
+            // A bigint side the probe cannot name: its native type cannot
+            // be read, so the join is not inlined.
+            if (!("field" in label)) {
+               return new Declined(
+                  `inline= names ${quotedName(name)}, whose bigint key ` +
+                     `${quotedName(`${join.name}.${c.column}`)} is compared ` +
+                     "to something other than a field, whose native type a " +
+                     "build cannot read to rule out a HUGEINT against a " +
+                     "UHUGEINT; the join answers live",
+                  { refused: "inline_unsupported" },
+               );
+            }
+            keys.push({
+               join: name,
+               column: c.column,
+               joined: [...before, join.name, c.column],
+               joining: [...before, label.field],
+            });
+         }
+      }
+   }
+   if (keys.length === 0) return undefined;
+   return { queryName: `${build}__key_types`, keys };
 }
 
 type ReadDeclaration = NonNullable<

@@ -306,6 +306,7 @@ async function getNotebookModelMaterializer(
                : {
                     type: "code",
                     text: cell.text,
+                    ...(cell.line !== undefined ? { line: cell.line } : {}),
                     runnable: cell.query?.runnable,
                     modelDef: cell.modelDef,
                     newSources: cell.newSources,
@@ -410,6 +411,7 @@ export function hydrateNotebookCells(
       return {
          type: "code",
          text: sc.text,
+         ...(sc.line !== undefined ? { line: sc.line } : {}),
          runnable,
          modelDef: cellModelDef,
          newSources: sc.newSources as Malloy.SourceInfo[] | undefined,

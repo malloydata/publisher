@@ -10101,7 +10101,7 @@ components:
                 connection.
             reason:
               description: "Present when the source was refused, or failed for a reason a client may branch on: the
-                eligibility check's codes, the two build-time shape codes, and the extract build codes: `EXTRACT_PRECISION_LOST`, which the origin's
+                eligibility check's codes, the two build-time shape codes, the managed-build code `MANAGED_BUILD_DESTINATION_AMBIGUOUS`, and the extract build codes: `EXTRACT_PRECISION_LOST`, which the origin's
                 data decides, so a rebuild can succeed once the data changes, `EXTRACT_MERGE_KEY_INVALID`, `EXTRACT_GENERATION_UNCONFIRMED` and `EXTRACT_BUILD_CONFLICT`. A refusal by the eligibility check, before
                 any build ran, returns the same answer until the model changes. One flat list: `RefusalReason`'s
                 compile-time codes, which it repeats and adds to as `RefusalReason` does, and two build-time ones: `NOT_DUCKDB_PORTABLE`
@@ -10114,7 +10114,7 @@ components:
                 extract's staged delta held a null or duplicate merge key, so nothing was written; not retryable, and the
                 host reseeds with a full generation) and `EXTRACT_GENERATION_UNCONFIRMED` (the build's
                 transaction committed but its snapshot could not be confirmed; not retryable, since the generation may
-                exist: build the next generation) and `EXTRACT_BUILD_CONFLICT` (a concurrent build of the address committed first, so nothing was written; retryable, `message` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`). None of the three carries `extractFinding`. An open set: a client treats a reason it does not know as a generic build
+                exist: build the next generation) and `EXTRACT_BUILD_CONFLICT` (a concurrent build of the address committed first, so nothing was written; retryable, `message` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`). None of the three carries `extractFinding`. `MANAGED_BUILD_DESTINATION_AMBIGUOUS` (a source on a connection configured `managed`, whose tables are written with the credentials of the storage destination over its catalog, when more than one destination is over that catalog and none is singled out; `message` names them; only that source is refused, and it answers live until one destination is left over the catalog). An open set: a client treats a reason it does not know as a generic build
                 failure."
               type: string
               enum:
@@ -10133,6 +10133,7 @@ components:
                 - EXTRACT_MERGE_KEY_INVALID
                 - EXTRACT_GENERATION_UNCONFIRMED
                 - EXTRACT_BUILD_CONFLICT
+                - MANAGED_BUILD_DESTINATION_AMBIGUOUS
             extractFinding:
               $ref: "#/components/schemas/ExtractFinding"
               description: >-
