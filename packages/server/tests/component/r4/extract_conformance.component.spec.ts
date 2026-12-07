@@ -398,7 +398,11 @@ for (const origin of ORIGINS) {
       let openError: string | undefined;
       const results = new Map<string, UnitResult>();
       const cell = (text: string) =>
-         text.replace(/\|/g, "\\|").replace(/\n/g, " ").slice(0, 2000);
+         text
+            .replace(/\\/g, "\\\\")
+            .replace(/\|/g, "\\|")
+            .replace(/\n/g, " ")
+            .slice(0, 2000);
 
       beforeAll(async () => {
          await freshLoadPool();
