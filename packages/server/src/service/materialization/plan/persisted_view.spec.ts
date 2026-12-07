@@ -19,6 +19,13 @@ import {
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { generatePersistedViewFile, viewNoteTexts } from "../text/read_text";
 import { PERSIST_VIEW_NOT_BUILT } from "./persisted_view";
+import { MATERIALIZE_VIEW_NOT_BUILT_CODE } from "../../annotation_reader";
+
+/** A persisted view's not-built codes, under either spelling. */
+const VIEW_NOT_BUILT = new Set([
+   PERSIST_VIEW_NOT_BUILT,
+   MATERIALIZE_VIEW_NOT_BUILT_CODE,
+]);
 import type { PersistedViewPlan } from "../domain/table_plans";
 
 const TABLE = `duckdb.sql("""
@@ -44,7 +51,7 @@ function viewSources(c: Awaited<ReturnType<typeof compiled>>): string[] {
 
 function viewFindings(c: Awaited<ReturnType<typeof compiled>>): string[] {
    return (c.annotationFindings ?? [])
-      .filter((f) => f.code === PERSIST_VIEW_NOT_BUILT)
+      .filter((f) => VIEW_NOT_BUILT.has(f.code))
       .map((f) => f.message);
 }
 
@@ -220,8 +227,8 @@ source: ops is ${TABLE} extend {
       expect(viewFindings(c)).toEqual([]);
       const findings = invalidFindings(c);
       expect(findings.map(([code]) => code)).toEqual([
-         "persist-view-invalid",
-         "persist-view-invalid",
+         "materialize-view-invalid",
+         "materialize-view-invalid",
       ]);
       expect(findings.some(([, m]) => m.includes("incremental"))).toBe(true);
       expect(findings.some(([, m]) => m.includes("@env."))).toBe(true);
@@ -238,7 +245,7 @@ source: ops is ${TABLE} extend {
       expect(viewSources(c)).toEqual([]);
       expect(invalidFindings(c)).toEqual([
          [
-            "persist-retired-key",
+            "materialize-retired-key",
             expect.stringContaining("partition= is not supported"),
          ],
       ]);
@@ -273,8 +280,8 @@ source: ops is ${TABLE} extend {
 }
 `);
       expect(viewSources(c)).toEqual([]);
-      const nested = (c.annotationFindings ?? []).filter(
-         (f) => f.code === PERSIST_VIEW_NOT_BUILT,
+      const nested = (c.annotationFindings ?? []).filter((f) =>
+         VIEW_NOT_BUILT.has(f.code),
       );
       expect(nested.map((f) => f.subject)).toEqual(["ops -> database"]);
       for (const f of nested) {

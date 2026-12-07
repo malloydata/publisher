@@ -252,15 +252,15 @@ describe("#@ persist on a named query", () => {
       ],
       [
          "an incremental key",
-         "#@ persist watermark=id",
+         "#(materialize) watermark=id",
          "incremental key",
-         "persist-query-invalid",
+         "materialize-query-invalid",
       ],
       [
          'a lone refresh="incremental"',
-         '#@ persist refresh="incremental"',
+         '#(materialize) refresh="incremental"',
          "incremental key",
-         "persist-query-invalid",
+         "materialize-query-invalid",
       ],
       [
          // The load rewrites a named `storage=` into an extract first; one

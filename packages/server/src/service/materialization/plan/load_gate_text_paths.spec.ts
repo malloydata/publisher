@@ -108,9 +108,9 @@ describe("the load gate's text on the load and on a derived plan", () => {
    usePackageLoadPool();
    afterAll(() => settings.restore());
 
-   it("names a persisted view's invalid incremental line by the author's view, under persist-view-invalid, on both", async () => {
+   it("names a persisted view's invalid incremental line by the author's view, under materialize-view-invalid, on both", async () => {
       const load = await loadText(VIEW_INCREMENTAL);
-      expect(load).toContain("[persist-view-invalid]");
+      expect(load).toContain("[materialize-view-invalid]");
       expect(load).toContain('view "by_category" of source "orders"');
       expect(load).not.toContain("orders__by_category__view");
       expect(await planText(VIEW_INCREMENTAL)).toBe(load);

@@ -56,7 +56,7 @@ describe("a persisted view's incremental-policy rejection", () => {
          (e: unknown) => e as Error,
       );
       expect(error?.message).toContain(
-         '#@ persist on view "by_category" of source "orders" declares refresh="incremental" but no watermark=',
+         '#(materialize) on view "by_category" of source "orders" is invalid: a view\'s result is rebuilt whole, so it takes no incremental key (refresh="incremental")',
       );
       expect(error?.message).not.toContain("__view");
       expect(error?.message).not.toContain("orders__by_category");

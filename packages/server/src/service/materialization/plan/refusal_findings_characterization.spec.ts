@@ -119,6 +119,15 @@ describe("refusal findings, byte for byte", () => {
    it("warns once per refusal, in this order, with these exact words", () => {
       expect(normalized(pkg.getPackageMetadata().warnings)).toEqual([
          {
+            // A source's `#@ persist` keys warn for this release.
+            model: "m.malloy",
+            subject: "no_delta",
+            message:
+               '#@ persist source "no_delta": `refresh`, `watermark` on `#@ persist` is deprecated: Publisher\'s keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load; write `#(materialize) refresh="incremental" watermark="id"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild',
+            code: "deprecated-persist-keys",
+            severity: "warn",
+         },
+         {
             message: MAT_GIVEN,
             code: "materialize-not-built",
             reason: "reads_given",

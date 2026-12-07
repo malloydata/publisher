@@ -280,7 +280,9 @@ source: d is raw extend {
          ["persist-invalid", "a"],
          ["persist-view-invalid", "d -> by_c"],
       ]);
-      const [a] = main.annotationFindings.filter((f) => f.subject === "a");
+      const [a] = main.annotationFindings.filter(
+         (f) => f.subject === "a" && f.outcome === "malformed",
+      );
       expect(a.message).toContain('would write "My-Table" as "my_table"');
       expect(
          Object.values(main.plan?.sources ?? {}).map((s) => s.name),
