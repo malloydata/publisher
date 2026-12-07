@@ -552,7 +552,8 @@ by its position). The key is masked in errors, as a key from a variable is.
 
 A key the provider refuses (401 or 403) is a provider error, not a missing key: the build fails, or
 the search answers `error`, as with a bad key in a variable. To take a key away, write
-`"apiKey": null` to the file before the key stops working, not after.
+`"apiKey": null` with a `reason` to the file before the key stops working, not after. A `null`
+with no `reason` counts as no key at all, so every search answers `error`.
 
 A package whose index was built while the embedding file held no key has no vectors. Once the file
 holds a key, the package's next `get_context` search, or the next read of its
@@ -590,12 +591,13 @@ failed build waits to be tried again (`lastError.retryAt` says when).
 
 With the LLM file holding no key, `get_context` answers without the judge, as with no LLM. The same
 holds when the key leaves the file during the search: the answer is unjudged, with a warning that
-says so. A key the LLM provider refuses fails the judge, as any judge error does.
+says so. A key the LLM provider refuses is a judge failure, as any judge error is: the answer keeps
+search's order, with `ranking: "search"` and a warning.
 
 Every ranked answer also carries `retrieval_model`, the embedding model and its width
 (`text-embedding-3-small@512`), and `judge_model`: the judge's `provider/model` when a judge is on
 for the search, `off` when none is (the package turned it off, no LLM, or the LLM file holds no key),
-or `failed` when the judge's call failed. An answer with no ranking (still indexing, an error, out
+or `failed` when every ranking call failed. An answer with no ranking (still indexing, an error, out
 of time) says `off`. It is decided when the search runs, so every page of one search says the
 same.
 
