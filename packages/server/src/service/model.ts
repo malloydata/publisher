@@ -204,6 +204,7 @@ import { QueryPrivileges, type QueryRequest } from "./model_query_request";
 import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
 import { extractBinderOf } from "./extracts/extract_binding";
 import { GENERATED_PREFIX } from "./extracts/extract_scan";
+import { liveCallOf, type LiveCall } from "./extracts/extract_result_metadata";
 import {
    queryRefinementRefused,
    refinedQueryCall,
@@ -345,6 +346,9 @@ export type FilterNoteFinding =
  * serialized form say `view`, never the generated query a caller may not
  * write.
  */
+/** How many view calls' live drill metadata a model keeps. */
+const VIEW_CALLS_KEPT = 256;
+
 function withViewNamed(
    results: ModelQueryResults,
    generated: string,
@@ -3579,14 +3583,13 @@ export class Model {
          // the query metrics' names (model_serving.ts querySpanAttributes).
          () =>
             rerooted
-               ? this.viewCallLive(request)
-                    .then((live) =>
-                       this.serving.run(
-                          audit,
-                          { ...request, ...rerooted.request },
-                          privileges,
-                          live,
-                       ),
+               ? this.serving
+                    .run(
+                       audit,
+                       { ...request, ...rerooted.request },
+                       privileges,
+                       // Read while the query runs, not before it.
+                       this.viewCallLive(request),
                     )
                     .then((results) =>
                        withViewNamed(
@@ -3611,35 +3614,41 @@ export class Model {
    }
 
    /**
-    * The outputs' result metadata of `request`, a call of a view target, as
-    * live gives it, by output name: the call compiled, never run, over this
-    * model, where the view's source and the view are live. Undefined when it
-    * does not compile live (a refinement only the copy can take).
+    * The drill metadata of `request`, a call of a view target, as live
+    * gives it: the call compiled, never run, over this model, where the
+    * view's source and the view are live. Undefined when it does not compile
+    * live (a refinement only the copy can take). Kept per call text for as
+    * long as this model is served: a reload makes a new model.
     */
-   private async viewCallLive(
-      request: QueryRequest,
-   ): Promise<ReadonlyMap<string, unknown> | undefined> {
+   private viewCallLive(request: QueryRequest): Promise<LiveCall | undefined> {
       const text =
          request.query ??
          (request.sourceName && request.queryName
             ? `run: ${quotedIdentifier(request.sourceName)} -> ${quotedIdentifier(request.queryName)}`
             : undefined);
-      if (text === undefined || !this.modelMaterializer) return undefined;
-      try {
-         const prepared = await this.modelMaterializer
-            .loadQuery(text)
-            .getPreparedResult();
-         return new Map(
-            (
-               prepared.resultExplore.structDef as {
-                  fields: { name: string; resultMetadata?: unknown }[];
-               }
-            ).fields.map((f) => [f.name, f.resultMetadata]),
-         );
-      } catch {
-         return undefined;
+      if (text === undefined || !this.modelMaterializer) {
+         return Promise.resolve(undefined);
       }
+      let found = this.viewCallsLive.get(text);
+      if (!found) {
+         found = this.modelMaterializer
+            .loadQuery(text)
+            .getPreparedResult()
+            .then(liveCallOf, () => undefined);
+         // The oldest call goes first past the bound.
+         if (this.viewCallsLive.size >= VIEW_CALLS_KEPT) {
+            this.viewCallsLive.delete(this.viewCallsLive.keys().next().value!);
+         }
+         this.viewCallsLive.set(text, found);
+      }
+      return found;
    }
+
+   /** {@link viewCallLive}'s answers, by call text. */
+   private readonly viewCallsLive = new Map<
+      string,
+      Promise<LiveCall | undefined>
+   >();
 
    /**
     * `error`, a compile failure of `request`, as the refusal of its refined

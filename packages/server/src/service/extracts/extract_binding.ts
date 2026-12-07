@@ -212,6 +212,7 @@ import {
    publisherRouteOf,
    PUBLISHER_ROUTES,
 } from "../annotation_reader";
+import { liveCallOf, type LiveCall } from "./extract_result_metadata";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -2913,13 +2914,10 @@ export class ExtractBinder {
    }
 
    /**
-    * Each named query target's outputs' result metadata as live gives it,
-    * by output name: read where its re-root is written ({@link copyReroot}).
+    * Each named query target's drill metadata as live gives it: read where
+    * its re-root is written ({@link copyReroot}).
     */
-   private readonly liveOutputs = new WeakMap<
-      ExtractDeclaration,
-      ReadonlyMap<string, unknown>
-   >();
+   private readonly liveCalls = new WeakMap<ExtractDeclaration, LiveCall>();
 
    /** Each scan's declarations' shapes, by declaration (extract_target_shape.ts). */
    private readonly shapes = new WeakMap<
@@ -3085,8 +3083,8 @@ export class ExtractBinder {
             table: d.target.toLowerCase(),
             kind: d.targetKind,
             ...(shape ? { shape } : {}),
-            ...(this.liveOutputs.has(d)
-               ? { liveOutputs: this.liveOutputs.get(d) }
+            ...(this.liveCalls.has(d)
+               ? { liveCall: this.liveCalls.get(d) }
                : {}),
          };
       });
@@ -4936,19 +4934,16 @@ export class ExtractBinder {
          return undefined;
       }
       const live = await this.outputsAsWritten(d, scan);
-      // A call of a named query target answers with each output's result
-      // metadata as live gives it (extract_result_metadata.ts).
-      if (live && d.targetKind === "query") {
-         this.liveOutputs.set(
-            d,
-            new Map([...live].map(([name, o]) => [name, o.resultMetadata])),
-         );
+      // A call of a named query target answers with the drill metadata
+      // live gives it (extract_result_metadata.ts).
+      if (live?.call && d.targetKind === "query") {
+         this.liveCalls.set(d, live.call);
       }
       // A retired storage= declaration's copy carries no notes, as its
       // warning says (storage_rewrite.ts, `annotationsDropped`).
       const outputs = compiled.fields.map((f) => ({
          name: f.name,
-         notes: d.generatedFrom ? [] : (live?.get(f.name)?.notes ?? []),
+         notes: d.generatedFrom ? [] : (live?.notes.get(f.name) ?? []),
          timeframe: retruncation(f, compiled.queryTimezone),
       }));
       // malloy-text: the declaration's own connection and target, each an identifier (extract-into-invalid)
@@ -4983,16 +4978,14 @@ export class ExtractBinder {
     * file the scan read (its notes kept, never re-rooted): `run: q`,
     * `run: s -> v`, or `run: s -> { select: * }`, whose outputs carry `s`'s
     * fields' notes. Its notes are those a copy's output may carry
-    * ({@link carriedNote}), each without its line break; its result
-    * metadata is Malloy's (its drill expression, whether it is a measure).
+    * ({@link carriedNote}), each without its line break; its drill
+    * metadata is Malloy's ({@link liveCallOf}).
     * Undefined when it does not compile here.
     */
    private async outputsAsWritten(
       d: ExtractDeclaration,
       scan: ExtractScan,
-   ): Promise<
-      Map<string, { notes: string[]; resultMetadata: unknown }> | undefined
-   > {
+   ): Promise<{ notes: Map<string, string[]>; call?: LiveCall } | undefined> {
       const run =
          d.targetKind === "query"
             ? `run: ${identifier(d.queryName)}`
@@ -5025,22 +5018,21 @@ export class ExtractBinder {
             .loadQuery(run)
             .getPreparedResult();
          const fields = (
-            prepared.resultExplore.structDef as {
-               fields: readonly (FieldDef & { resultMetadata?: unknown })[];
-            }
+            prepared.resultExplore.structDef as { fields: readonly FieldDef[] }
          ).fields;
-         return new Map(
-            fields.map((f) => [
-               f.name,
-               {
-                  notes: new Annotations(f.annotations)
+         const call = liveCallOf(prepared);
+         return {
+            notes: new Map(
+               fields.map((f) => [
+                  f.name,
+                  new Annotations(f.annotations)
                      .texts()
                      .filter(carriedNote)
                      .map((t) => t.replace(/\n$/, "")),
-                  resultMetadata: f.resultMetadata,
-               },
-            ]),
-         );
+               ]),
+            ),
+            ...(call ? { call } : {}),
+         };
       } catch {
          return undefined;
       }

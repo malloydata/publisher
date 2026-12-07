@@ -33,6 +33,7 @@ import {
    ExtractTimezoneRefusedError,
    type ExtractDeclaredBy,
 } from "../../errors";
+import type { LiveCall } from "./extract_result_metadata";
 import { extractTargetTableOf, REROOT_MARKER_PREFIX } from "./extract_scan";
 import {
    fieldOf,
@@ -61,10 +62,10 @@ export interface ExtractQueryTarget {
    /** What its copy holds; undefined when it could not be read. */
    shape?: ExtractQueryShape;
    /**
-    * A named query target's outputs' result metadata as live gives it, by
-    * output name; undefined when it could not be read.
+    * A named query target's drill metadata as live gives it
+    * (extract_result_metadata.ts); undefined when it could not be read.
     */
-   liveOutputs?: ReadonlyMap<string, unknown>;
+   liveCall?: LiveCall;
 }
 
 /** The target a filter marks as its re-root's projection stage, lower case, when it is that marker. */

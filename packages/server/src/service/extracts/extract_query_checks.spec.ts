@@ -24,6 +24,7 @@ import {
    Runtime,
    type ModelDef,
 } from "@malloydata/malloy";
+import { parseTag } from "@malloydata/malloy-tag";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
    ExtractRefinementRefusedError,
@@ -39,7 +40,11 @@ import {
    queryRefinementRefused,
    refinedQueryCall,
 } from "./extract_reroot_query";
-import { restoreTargetOutputMetadata } from "./extract_result_metadata";
+import {
+   liveCallOf,
+   restoreTargetOutputMetadata,
+   type LiveCall,
+} from "./extract_result_metadata";
 import { testFileURL } from "../../test_helpers/test_file_url";
 import { extractQueryShape } from "./extract_target_shape";
 
@@ -544,7 +549,7 @@ describe("a call of a view or named query target, answered from its copy", () =>
       text: string | URL,
       query: string,
       among?: readonly ExtractQueryTarget[],
-      viewCall?: ReadonlyMap<string, unknown>,
+      viewCall?: LiveCall,
    ) {
       const result = await runtime.loadModel(text).loadQuery(query).run();
       if (among) restoreTargetOutputMetadata(result, among, viewCall);
@@ -562,24 +567,16 @@ describe("a call of a view or named query target, answered from its copy", () =>
       };
    }
 
-   /** `query`'s outputs' result metadata over the original model, by name. */
-   async function liveOutputsOf(query: string) {
-      const prepared = await runtime
-         .loadModel(ORIGINAL)
-         .loadQuery(query)
-         .getPreparedResult();
-      return new Map(
-         (
-            prepared.resultExplore.structDef as {
-               fields: { name: string; resultMetadata?: unknown }[];
-            }
-         ).fields.map((f) => [f.name, f.resultMetadata]),
+   /** `query`'s drill metadata over the original model. */
+   async function liveCallFor(query: string) {
+      return liveCallOf(
+         await runtime.loadModel(ORIGINAL).loadQuery(query).getPreparedResult(),
       );
    }
 
    it("answers with each output's drill and measure metadata as live gives it, never the re-root's marker", async () => {
       const read = [
-         { ...targets[0], liveOutputs: await liveOutputsOf("run: q") },
+         { ...targets[0], liveCall: await liveCallFor("run: q") },
          targets[2],
       ];
       for (const [live, served] of [
@@ -596,7 +593,7 @@ describe("a call of a view or named query target, answered from its copy", () =>
             new URL(SERVED_URL),
             served,
             read,
-            live.includes("by_name") ? await liveOutputsOf(live) : undefined,
+            live.includes("by_name") ? await liveCallFor(live) : undefined,
          );
          expect([live, copy.fields]).toEqual([
             live,
@@ -612,7 +609,7 @@ describe("a call of a view or named query target, answered from its copy", () =>
          new URL(SERVED_URL),
          "run: __publisher_x_by_name",
          read,
-         await liveOutputsOf("run: s -> by_name"),
+         await liveCallFor("run: s -> by_name"),
       );
       expect(view.fields[2].join()).toContain("calculation");
       expect(view.fields[0].join()).toContain("path = [by_name]");
@@ -626,5 +623,86 @@ describe("a call of a view or named query target, answered from its copy", () =>
       );
       const marked = await wrapped(new URL(SERVED_URL), "run: q");
       expect(marked.annotations.join("\n")).toContain("drillable");
+   });
+
+   it("drills from a view with its own where: to the rows live drills to", async () => {
+      const original = `source: dsrc is pg.table('qc_drill') extend {
+  measure: total is amount.sum()
+  view: big is { where: amount > 1; group_by: region; aggregate: total }
+}
+`;
+      const marker =
+         "'publisher-extract-reroot credible.qc_drill_copy' = 'publisher-extract-reroot credible.qc_drill_copy'";
+      const served = `${original}query: __publisher_x_big is credible.table('qc_drill_copy') -> { select: region, total; where: ${marker} }
+`;
+      const [pg, credible] = connections;
+      await pg.runSQL(
+         "CREATE OR REPLACE TABLE qc_drill AS SELECT * FROM (VALUES ('a', 1.0), ('a', 5.0), ('b', 3.0)) t(region, amount)",
+      );
+      // The copy, as a build of the view writes it.
+      await credible.runSQL(
+         "CREATE OR REPLACE TABLE qc_drill_copy AS SELECT * FROM (VALUES ('a', 5.0), ('b', 3.0)) t(region, total)",
+      );
+      const target: ExtractQueryTarget = {
+         declaredBy: {
+            target: "credible.qc_drill_copy",
+            sourceName: "dsrc",
+            viewName: "big",
+            modelPath: "m.malloy",
+         },
+         connection: "credible",
+         table: "qc_drill_copy",
+         kind: "view",
+      };
+      /**
+       * The rows a client's drill on `region = 'a'` returns, built from
+       * `query`'s answer over `text`: its source, its drill filters and the
+       * value's code; none when the answer is not drillable.
+       */
+      const drillRows = async (
+         text: string,
+         query: string,
+         viewCall?: LiveCall,
+      ) => {
+         const result = await runtime.loadModel(text).loadQuery(query).run();
+         restoreTargetOutputMetadata(result, [target], viewCall);
+         const stable = API.util.wrapResult(result);
+         const tags = (stable.annotations ?? []).map(
+            (a) => parseTag(a.value.replace(/^#\(malloy\)\s*/, "")).tag,
+         );
+         if (!tags.some((t) => t.has("drillable"))) return undefined;
+         const source = tags
+            .find((t) => t.has("source"))
+            ?.text("source", "name");
+         const filters = tags
+            .flatMap((t) => t.array("drill_filters") ?? [])
+            .map((f) => f.text("code"));
+         const field = (stable.schema.fields[0].annotations ?? []).map(
+            (a) => parseTag(a.value.replace(/^#\(malloy\)\s*/, "")).tag,
+         );
+         const code = field
+            .find((t) => t.has("drill_expression"))
+            ?.text("drill_expression", "code");
+         const drill = `run: ${source} -> { where: ${[...filters, `${code} = 'a'`].join(" and ")}; select: * }`;
+         return (
+            await runtime.loadModel(original).loadQuery(drill).run()
+         ).data.toObject();
+      };
+      const live = await drillRows(original, "run: dsrc -> big");
+      expect(live).toEqual([{ region: "a", amount: 5 }]);
+      expect(
+         await drillRows(
+            served,
+            "run: __publisher_x_big",
+            liveCallOf(
+               await runtime
+                  .loadModel(original)
+                  .loadQuery("run: dsrc -> big")
+                  .getPreparedResult(),
+            ),
+         ),
+      ).toEqual(live);
+      // Without live's metadata, no drill is offered.
+      expect(await drillRows(served, "run: __publisher_x_big")).toBeUndefined();
    });
 });

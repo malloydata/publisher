@@ -168,13 +168,16 @@ The copy is read back with the outputs live gives: in the target's order, each w
 (`order_date.month` stays a month) and the notes it carries as written, its source fields' included:
 render tags, `#(doc)`, `#(classification)` and any app's own route. A note that directs a build or a
 gate (`#@`, `#(rollup)`), and `#(column)`, are not carried. A call of a view or named query target
-(`run: s -> v`, `run: q`, either refined) also answers with each output's `#(malloy)` metadata as
-live gives it: an aggregate's `calculation` marker and its drill expression (a view's names the
-view: `path = [v]`); a view call's is read by compiling the caller's own call live, never running
-it. When that metadata cannot be read, the answer is marked not drillable, so a client offers no
-rows behind a value rather than rows of another source's fields. A refinement that aggregates the
-copy (`run: q + { aggregate: c is count() }`) is refused, as any refinement that does not compile
-against it. Three limits, none of which changes a row:
+(`run: s -> v`, `run: q`, either refined) also answers with the drill metadata live gives it, so a
+client's "rows behind this value" are live's: each output's `#(malloy)` metadata (an aggregate's
+`calculation` marker, its drill expression, a view's naming the view: `path = [v]`), and the
+result's own (the source a drill runs on, and the filters it applies, the target's own `where:`
+among them). A view call's is read by compiling the caller's own call live, never running it; a
+named query's when the package loads. When any of it cannot be given (it cannot be read, the call
+outputs something the target does not, or a named query's call adds a `where:` of its own), the
+answer is marked not drillable, so a client offers no rows behind a value rather than wrong ones.
+A refinement that aggregates the copy (`run: q + { aggregate: c is count() }`) is refused, as any
+refinement that does not compile against it. Three limits, none of which changes a row:
 
 - Each note takes a line of its own, and the re-root of a named query or a query-shaped source
   keeps every later line where it is, so when the target's query part has fewer line breaks than its
