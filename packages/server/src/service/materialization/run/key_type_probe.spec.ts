@@ -362,7 +362,12 @@ describe("joiningFieldIdentity", () => {
       });
       expect(
          joiningFieldIdentity(
-            def([{ ...dim(["h_id"]), refSummary: usedAt("file:///a") }]),
+            def([
+               {
+                  ...dim(["h_id"]),
+                  refSummary: usedAt("internal://loadModel/a"),
+               },
+            ]),
             "id",
          ),
       ).toBe(
@@ -370,8 +375,8 @@ describe("joiningFieldIdentity", () => {
             def([
                {
                   ...dim(["h_id"]),
-                  location: { url: "file:///b/m.malloy", line: 9 },
-                  refSummary: usedAt("file:///b"),
+                  location: { url: "internal://loadModel/b", line: 9 },
+                  refSummary: usedAt("internal://loadModel/b"),
                },
             ]),
             "id",
