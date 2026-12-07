@@ -287,6 +287,19 @@ answer states what it built, say so in the why. That sentence is what tells
 diagnosis the gap is real and lets `coverage_note` become a model edit rather
 than a guess.
 
+## Confidence, and being asked again
+
+Your confidence decides whether the run asks again. A score of 7 or lower, or
+a verdict that differs from this question's verdict in the previous run, sends
+the same answer to two more judges, who see exactly what you saw; the majority
+verdict counts, and every vote is stored. So say how sure you are, not how sure
+you would like to be: a 9 that should have been a 6 is never checked again. A
+split among the three is recorded as the judge's noise, apart from the
+answer's, and sends the question's rubric or key for review, not the model.
+
+Some answers never reach you: where the key is a value and the re-executed
+rows and the answer both state it exactly, a script scores the match.
+
 ## Versioning and regressions
 
 Any change to this file is a judge change: bump JUDGE_VERSION, commit, and

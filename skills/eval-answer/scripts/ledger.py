@@ -154,7 +154,11 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      # Terms the answer depended on that the model does not
                      # define, or defines in competing versions (eval-judge
                      # rule 15). Names only, never a golden's value.
-                     "model_gap"},
+                     "model_gap",
+                     # Who scored it (`llm` or `code`), every judge vote in
+                     # order, whether they agreed, and why the judge was asked
+                     # again (`low_confidence` or `verdict_changed`).
+                     "scorer", "judge_votes", "judge_agree", "rejudge_reason"},
     },
     "retrieval_score": {
         "required": {"intentId", "term"},

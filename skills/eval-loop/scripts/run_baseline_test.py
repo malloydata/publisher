@@ -3068,5 +3068,202 @@ class FollowUps(unittest.TestCase):
         self.assertEqual(rb.replay_prior({"question": "x"}, a, "/w", "", d, "P"), (None, "P"))
 
 
+class CodeScorer(unittest.TestCase):
+    """`code_score` says `match` only when a script can be sure, and otherwise
+    hands the answer to the judge (None). It never says `no_match`."""
+
+    def case(self, value, rubric=None, scorer=None, kind="scalar"):
+        g = {"status": "verified", "kind": kind, "value": value}
+        if rubric:
+            g["rubric"] = rubric
+        if scorer:
+            g["scorer"] = scorer
+        return {"qid": "q", "question": "?", "golden": g}
+
+    def test_every_value_in_rows_and_prose_is_a_match(self):
+        v = rb.code_score(self.case({"revenue": 1830000.5, "orders": 4512}),
+                          {"answer_text": "Revenue was 1,830,000.50 from 4,512 orders."},
+                          [{"revenue": 1830000.5, "orders": 4512}], None)
+        self.assertEqual(v["verdict"], "match")
+        self.assertEqual(v["scorer"], "code")
+        # The reason carries none of the key.
+        self.assertNotIn("4512", v["reason"])
+        self.assertNotIn("4,512", v["reason"])
+
+    def test_a_value_the_prose_does_not_state_goes_to_the_judge(self):
+        self.assertIsNone(rb.code_score(
+            self.case({"revenue": 1830000.5, "orders": 4512}),
+            {"answer_text": "Revenue was 1,830,000.50."},
+            [{"revenue": 1830000.5, "orders": 4512}], None))
+
+    def test_a_value_the_rows_do_not_hold_goes_to_the_judge(self):
+        self.assertIsNone(rb.code_score(
+            self.case({"orders": 4512}), {"answer_text": "4,512 orders"},
+            [{"orders": 4511}], None))
+
+    def test_a_small_number_is_not_specific_enough(self):
+        # 41 turns up in any table; finding it proves nothing.
+        self.assertIsNone(rb.code_score(
+            self.case({"sessions": 41}), {"answer_text": "41 sessions"},
+            [{"sessions": 41}], None))
+
+    def test_a_rubric_is_the_judge_s_unless_the_golden_opts_in(self):
+        att = {"answer_text": "4,512 orders"}
+        rows = [{"orders": 4512}]
+        self.assertIsNone(rb.code_score(
+            self.case({"orders": 4512}, rubric="must say it excludes test orders"), att, rows, None))
+        self.assertEqual(rb.code_score(
+            self.case({"orders": 4512}, rubric="the count", scorer="code"), att, rows, None)["verdict"],
+            "match")
+
+    def test_criteria_and_no_rows_go_to_the_judge(self):
+        att = {"answer_text": "4,512 orders"}
+        self.assertIsNone(rb.code_score(self.case({"orders": 4512}, kind="criteria"), att,
+                                        [{"orders": 4512}], None))
+        self.assertIsNone(rb.code_score(self.case({"orders": 4512}), att, None, None))
+
+
+class JudgeVotes(unittest.TestCase):
+    """One vote unless the judge is unsure or the verdict changed since the
+    previous run; then three, and the majority's verdict."""
+
+    def vote(self, verdict, conf=9, contradicted=False):
+        return {"verdict": verdict, "raw_verdict": verdict, "confidence": conf,
+                "contradicted": contradicted, "reason": f"r-{verdict}"}
+
+    def test_majority_wins_and_the_split_is_recorded(self):
+        v = rb.tally_votes([self.vote("no_match", 6), self.vote("match"), self.vote("match")])
+        self.assertEqual(v["verdict"], "match")
+        self.assertEqual(v["judge_votes"], "no_match,match,match")
+        self.assertFalse(v["judge_agree"])
+
+    def test_no_majority_is_needs_human(self):
+        v = rb.tally_votes([self.vote("match"), self.vote("no_match"), self.vote("near_match")])
+        self.assertEqual(v["verdict"], "needs_human")
+        self.assertIn("judge split", v["reason"])
+
+    def test_a_majority_of_low_confidence_votes_stays_needs_human(self):
+        v = rb.tally_votes([self.vote("match", 4), self.vote("match", 5), self.vote("no_match", 9)])
+        self.assertEqual(v["verdict"], "needs_human")
+
+    def test_a_contradicted_vote_counts_as_needs_human(self):
+        v = rb.tally_votes([self.vote("no_match", 9, True), self.vote("match"), self.vote("match")])
+        self.assertEqual(v["judge_votes"], "needs_human,match,match")
+        self.assertEqual(v["verdict"], "match")
+
+    def test_when_to_ask_again(self):
+        self.assertEqual(rb.wants_rejudge(self.vote("match", 7), None), "low_confidence")
+        self.assertEqual(rb.wants_rejudge(self.vote("match", 9), "fail"), "verdict_changed")
+        self.assertEqual(rb.wants_rejudge(self.vote("near_match", 9), "pass"), "verdict_changed")
+        self.assertIsNone(rb.wants_rejudge(self.vote("match", 9), "pass"))
+        self.assertIsNone(rb.wants_rejudge(self.vote("match", 9), None))
+        self.assertIsNone(rb.wants_rejudge({"raw_verdict": None, "confidence": None}, None))
+
+
+class RunJudgeVoting(unittest.TestCase):
+    """run_judge with the judge replaced: how many times it is called, and
+    what it writes."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        (self.tmp / "q").mkdir()
+        self.replies: list[str] = []
+        self.calls = 0
+        self._claude = rb.claude
+
+        def fake(*_a, **_k):
+            text = self.replies[self.calls]
+            self.calls += 1
+            return [{"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}},
+                    {"type": "result", "total_cost_usd": 0.01}]
+        rb.claude = fake
+
+    def tearDown(self):
+        rb.claude = self._claude
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def judge(self, previous=None, **kw):
+        a = argparse.Namespace(**{"rebuild": False, "rejudge": False, "judge_skills": None,
+                                  "judge_model": "m", "set_dir": None, "no_code_scorer": False,
+                                  "judge_once": False, "previous_outcomes": previous or {}, **kw})
+        case = {"qid": "q", "question": "?",
+                "golden": {"status": "verified", "kind": "scalar", "value": {"n": 4512}}}
+        return rb.run_judge(case, {"answer_text": "4,512", "submitted": True,
+                                   "final_query": None}, a, self.tmp, "", "", False)
+
+    @staticmethod
+    def reply(verdict, conf):
+        return json.dumps({"why": "w", "verdict": verdict, "confidence": conf})
+
+    def test_a_sure_verdict_that_did_not_change_is_judged_once(self):
+        self.replies = [self.reply("match", 9)]
+        v = self.judge({"q": "pass"})
+        self.assertEqual(self.calls, 1)
+        self.assertEqual((v["verdict"], v["scorer"], v["judge_votes"]), ("match", "llm", "match"))
+        self.assertIsNone(v["judge_agree"])
+
+    def test_an_unsure_verdict_is_judged_three_times(self):
+        self.replies = [self.reply("no_match", 6), self.reply("match", 9), self.reply("match", 8)]
+        v = self.judge()
+        self.assertEqual(self.calls, 3)
+        self.assertEqual(v["verdict"], "match")
+        self.assertEqual(v["rejudge_reason"], "low_confidence")
+        self.assertTrue((self.tmp / "q" / "judge-3.md").exists())
+        # A rebuild reads the three votes back and reaches the same verdict.
+        a = argparse.Namespace(rebuild=True, rejudge=False, set_dir=None)
+        again = rb.run_judge({"qid": "q", "question": "?",
+                              "golden": {"status": "verified", "value": 1}},
+                             {"answer_text": "x", "submitted": True}, a, self.tmp, "", "", False)
+        self.assertEqual((again["verdict"], again["judge_votes"]), ("match", "no_match,match,match"))
+
+    def test_a_changed_verdict_is_judged_again(self):
+        self.replies = [self.reply("no_match", 9), self.reply("match", 9), self.reply("no_match", 9)]
+        v = self.judge({"q": "pass"})
+        self.assertEqual(self.calls, 3)
+        self.assertEqual((v["verdict"], v["rejudge_reason"]), ("no_match", "verdict_changed"))
+
+    def test_judge_once_never_asks_again(self):
+        self.replies = [self.reply("no_match", 6)]
+        self.judge(judge_once=True)
+        self.assertEqual(self.calls, 1)
+
+    def test_vote_only_fields_never_reach_the_ledger(self):
+        self.replies = [self.reply("match", 9)]
+        v = self.judge()
+        import ledger
+        sc = {k: x for k, x in v.items() if k not in rb.VOTE_ONLY_KEYS}
+        ledger.event("score", qid="q", sample=None, phase="baseline", **sc)
+
+
+class PreviousOutcomes(unittest.TestCase):
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def run_with(self, name, started, scores):
+        d = self.tmp / name
+        d.mkdir()
+        (d / "run.json").write_text(json.dumps({"started": started}))
+        (d / "events.jsonl").write_text("".join(
+            json.dumps({"kind": "score", "qid": q, "verdict": v, "golden_revision": r}) + "\n"
+            for q, v, r in scores))
+        return d
+
+    def test_the_latest_other_run_and_only_the_same_key(self):
+        self.run_with("old", "2026-12-01", [("a", "no_match", 1)])
+        self.run_with("new", "2026-12-02", [("a", "match", 1), ("b", "no_match", 1),
+                                            ("c", "needs_human", 1)])
+        me = self.tmp / "me"
+        me.mkdir()
+        (me / "run.json").write_text(json.dumps({"started": "2026-12-03"}))
+        a = argparse.Namespace(out=me, previous_run=None)
+        got = rb.previous_outcomes(a, [{"qid": "a", "goldenRevision": 1},
+                                       {"qid": "b", "goldenRevision": 2},
+                                       {"qid": "c", "goldenRevision": 1}])
+        # b's key moved, and c's verdict was neither pass nor fail.
+        self.assertEqual(got, {"a": "pass"})
+
 if __name__ == "__main__":
     unittest.main()

@@ -48,5 +48,38 @@ class FixtureAttempt(unittest.TestCase):
             cj.rb.queries_for_judge(att),
             '[1] run: s -> { aggregate: n }\n    givens: {"region": "West"}')
 
+
+class SampleAnswers(unittest.TestCase):
+    """--from-run picks judged answers only, the same ones every time."""
+
+    def test_judged_answers_only_and_a_stable_choice(self):
+        import json
+        import shutil
+        import tempfile
+        run = pathlib.Path(tempfile.mkdtemp()) / "q-run-1"
+        run.mkdir()
+        ev = []
+        for i in range(6):
+            q = f"q{i}"
+            ev.append({"kind": "attempt", "qid": q, "final_query": f"run: s -> v{i}", "answer_text": "a"})
+            ev.append({"kind": "tool_call", "qid": q, "tool": "execute_query", "query": f"run: s -> v{i}"})
+        ev += [{"kind": "score", "qid": "q0", "verdict": "match", "confidence": 9},
+               {"kind": "score", "qid": "q1", "verdict": "no_match", "confidence": 6},
+               {"kind": "score", "qid": "q2", "verdict": "match", "scorer": "code"},
+               {"kind": "score", "qid": "q3", "verdict": None, "reason": "contaminated"},
+               {"kind": "score", "qid": "q4", "verdict": "needs_human", "confidence": 4},
+               {"kind": "score", "qid": "q5", "verdict": "near_match", "confidence": 8}]
+        (run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+        try:
+            got = cj.sample_answers(run, 10)
+            self.assertEqual(sorted(s["qid"] for s in got), ["q0", "q1", "q5"])
+            self.assertEqual([s["qid"] for s in got], [s["qid"] for s in cj.sample_answers(run, 10)])
+            self.assertEqual(len(cj.sample_answers(run, 2)), 2)
+            one = next(s for s in got if s["qid"] == "q1")
+            self.assertEqual(one["attempt"]["queries"], ["run: s -> v1"])
+        finally:
+            shutil.rmtree(run.parent, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

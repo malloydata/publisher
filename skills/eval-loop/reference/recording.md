@@ -54,7 +54,11 @@ Storage holds two kinds of rows:
   - Per answer: the answerer's final query (4,000 characters), its answer
     (2,000), and the judge's reason as one line (300). Also seconds, turns,
     tool calls, cost, and the entities the golden depends on with the ones
-    retrieval delivered.
+    retrieval delivered. Who scored it (`scorer`: `llm` or `code`), and
+    every judge vote (`judge_votes`, `judge_agree`).
+  - Per set version: one `judge_check` row from `R judge-check`, counts
+    only: how many answers were judged again, how many verdicts the judge was
+    sure of changed, and how many split.
   - Per measurement: the answerer and judge models, the turn limit, when it
     ended and what it cost.
   - Per replayed query: its text (4,000), its fastest repeat (with the

@@ -70,7 +70,10 @@ Two things about a target can be optimized:
 - **answer**: one question answered once in one measurement, with its
   **verdict**: `match` (right), `no_match` (wrong), `near_match` (neither;
   never counted as right), or none (cut off, errored, set aside, or no usable
-  golden).
+  golden). The judge gives it, once, or three times when it was unsure or the
+  verdict changed since the previous run (the majority counts); where a
+  script can be sure of a match, code gives it instead. Split votes are the
+  judge's noise, not the answer's (`answer.judge_votes`).
 - **check**: two quality measurements of the same model, compared. A quality
   number counts only from a check (below).
 - **flip**: a question that passed in one run of a check and failed in the

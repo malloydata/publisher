@@ -104,6 +104,101 @@ def gate_exit(n_fixtures: int, rows: list[dict], fails: list[dict],
     return 0
 
 
+def sample_answers(run: pathlib.Path, n: int) -> list[dict]:
+    """Up to `n` of a run's answers that a judge scored, chosen by a hash of
+    the run and the question, so the same run always gives the same sample.
+    Each is (qid, the recorded verdict and confidence, the attempt as
+    run_judge reads one)."""
+    import hashlib
+    events = read_jsonl(run / "events.jsonl")
+    queries: dict[str, list[str]] = collections.defaultdict(list)
+    for e in events:
+        if e.get("kind") == "tool_call" and e.get("tool") == "execute_query" and e.get("query"):
+            queries[e.get("qid")].append(e["query"])
+    attempts = {e["qid"]: e for e in events if e.get("kind") == "attempt"}
+    out = []
+    for e in events:
+        if e.get("kind") != "score" or e.get("scorer") == "code" \
+                or e.get("verdict") not in ("match", "near_match", "no_match"):
+            continue
+        att = attempts.get(e["qid"])
+        if not att:
+            continue
+        text = att.get("answer_text")
+        if not text:
+            f = run / "artifacts" / e["qid"] / "answer.md"
+            text = f.read_text() if f.exists() else ""
+        out.append({"qid": e["qid"], "recorded": e["verdict"],
+                    "confidence": e.get("confidence"),
+                    "attempt": {"answer_text": text or "",
+                                "final_query": att.get("final_query") or "",
+                                "queries": queries.get(e["qid"]) or
+                                ([att["final_query"]] if att.get("final_query") else []),
+                                "final_givens": att.get("final_givens")}})
+    out.sort(key=lambda r: hashlib.sha256(f"{run.name}|{r['qid']}".encode()).hexdigest())
+    return out[:n]
+
+
+def judge_sample(a: argparse.Namespace) -> int:
+    """`--from-run`: judge a sample of a run's answers again, `--repeat`
+    times each, and count how often a verdict changed. A verdict the judge
+    gave above `run_baseline.LOW_CONFIDENCE` that changes is the number that
+    says whether the judge's confidence can be trusted: the rejudge rule only
+    re-checks unsure verdicts and changed ones.
+
+    The report holds verdicts and counts only, never the judge's reasons, which
+    quote the key."""
+    run = a.from_run
+    meta = json.loads((run / "run.json").read_text())
+    conf = rb.config.load(a.set_dir)
+    a.publisher = a.publisher or meta.get("publisher") or conf.model_publisher()
+    a.environment = a.environment or meta.get("environment") or conf.need(
+        None, "model", "environment", "--environment")
+    a.package = a.package or meta.get("package") or conf.need(None, "model", "package", "--package")
+    a.model_path = a.model_path or meta.get("modelPath") or \
+        conf.set_meta.get("targetModelPath") or "model.malloy"
+    a.rebuild, a.rejudge = False, True
+    cases = {c["qid"]: c for c in read_jsonl(a.set_dir / "cases.jsonl")}
+    served = rb.served_model_path(a.publisher, a.environment, a.package, a.model_path)
+    model_src = served.read_text() if served else ""
+    rows = []
+    for s in sample_answers(run, a.sample):
+        c = cases.get(s["qid"])
+        if not c:
+            continue
+        got = []
+        for _ in range(a.repeat):
+            art = pathlib.Path(tempfile.mkdtemp(prefix="judgesample-"))
+            (art / s["qid"]).mkdir(parents=True, exist_ok=True)
+            try:
+                got.append(rb.run_judge(c, s["attempt"], a, art, "", model_src,
+                                        bool(model_src)).get("verdict"))
+            finally:
+                shutil.rmtree(art, ignore_errors=True)
+        sure = isinstance(s["confidence"], int) and s["confidence"] > rb.LOW_CONFIDENCE
+        rows.append({"qid": s["qid"], "recorded": s["recorded"],
+                     "confidence": s["confidence"], "sure": sure, "got": got,
+                     "changed": any(g != s["recorded"] for g in got),
+                     "stable": len(set(got)) == 1})
+        print(f"  {'changed' if rows[-1]['changed'] else 'same   '} {s['qid']:34s} "
+              f"recorded {s['recorded']} (confidence {s['confidence']}) "
+              f"got {'/'.join(str(g) for g in got)}")
+    sure_rows = [r for r in rows if r["sure"]]
+    report = {"mode": "sample", "run": run.name, "datasetSha": meta.get("datasetSha"),
+              "judgeModel": a.judge_model, "repeat": a.repeat, "sampled": len(rows),
+              "sure": len(sure_rows),
+              "sureChanged": sum(1 for r in sure_rows if r["changed"]),
+              "changed": sum(1 for r in rows if r["changed"]),
+              "unstable": sum(1 for r in rows if not r["stable"]),
+              "rows": rows}
+    print(f"\n{report['sampled']} answers judged {a.repeat} times: "
+          f"{report['sureChanged']} of {report['sure']} verdicts the judge was sure of "
+          f"came out differently; {report['unstable']} split across repeats.")
+    if a.out:
+        a.out.write_text(json.dumps(report, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -131,6 +226,13 @@ def main(argv: list[str] | None = None) -> int:
                     help="judge each fixture N times, to tell a real regression "
                          "from judge nondeterminism")
     ap.add_argument("--only", default=None, help="comma-separated qids")
+    ap.add_argument("--from-run", type=pathlib.Path, default=None,
+                    help="judge a sample of this run's answers --repeat times "
+                         "(default 3) instead of the fixtures, and report how "
+                         "often a verdict the judge was sure of came out "
+                         "differently. A measure of the judge's noise, not a gate")
+    ap.add_argument("--sample", type=int, default=10,
+                    help="with --from-run: how many answers to judge again")
     ap.add_argument("--out", type=pathlib.Path, default=None)
     a = ap.parse_args(argv)
     # Refused, not clamped. `--repeat 0` judged nothing and still reported every
@@ -150,6 +252,13 @@ def main(argv: list[str] | None = None) -> int:
     # back with no parseable verdict.
     a.judge_skills = list(rb.JUDGE_SKILLS)
     a.roots = rb.skills_roots(a.skills_root)
+    # This measures the judge, so every answer goes to the judge, once per
+    # repeat: no code scorer, and no rejudging inside a repeat.
+    a.no_code_scorer, a.judge_once = True, True
+    if a.from_run:
+        if a.repeat == 1:
+            a.repeat = 3
+        return judge_sample(a)
 
     fx_path = a.fixtures or (a.set_dir / "judge-regressions.jsonl")
     if not fx_path.exists():

@@ -232,7 +232,7 @@ from agent_harness import (ALWAYS_BLOCKED, NO_EDITS, NO_SHELL,  # noqa: E402
                            manifest_skills, no_events, no_text,
                            package_skill_dirs, package_skills_sha,
                            run_cli, skills_roots)
-from flip_table import counts_toward_score  # noqa: E402
+from flip_table import counts_toward_score, outcome  # noqa: E402
 
 # `--restricted` used to do two jobs at once: hide the settings that load
 # skills, AND strip the host toolset down to nothing. Turning it off to get
@@ -3102,9 +3102,13 @@ def parse_verdict(text: str) -> dict[str, Any]:
     if v is None:
         return {"verdict": None, "reason": "judge_unparseable", "confidence": None}
     verdict, conf = v.get("verdict"), v.get("confidence")
+    raw = verdict if verdict in ("match", "near_match", "no_match", "needs_human") else None
     reason = v.get("why", "")
     if isinstance(conf, int) and conf <= 5:
         verdict = "needs_human"
+    # Against the raw verdict for the vote, and against the verdict after the
+    # confidence floor for this vote's own answer, as before votes existed.
+    contradicted = contradicts(reason, raw)
     if contradicts(reason, verdict):
         # Observed at confidence 9: "the answer's final query does apply
         # where: status = 'Complete' and reports 11865343.56, matching the
@@ -3122,7 +3126,10 @@ def parse_verdict(text: str) -> dict[str, Any]:
     dep = v.get("depends_on")
     dep = sorted({d for d in dep if isinstance(d, int) and d > 0}) if isinstance(dep, list) else []
     gaps = model_gaps(v.get("model_gap"))
+    # `raw_verdict` and `contradicted` are for `tally_votes` only and never
+    # reach the ledger (VOTE_ONLY_KEYS).
     return {"verdict": verdict, "reason": reason, "confidence": conf,
+            "raw_verdict": raw, "contradicted": contradicted,
             "column_pairing": v.get("column_pairing"),
             "gold_status": gs, "gold_note": v.get("gold_note"),
             **({"depends_on": dep} if dep else {}),
@@ -3336,6 +3343,8 @@ def prediction_for(case: dict[str, Any], att: dict[str, Any],
                 and (c.get("givens") or None) == givens):
             return c.get("rendered") or "(no prediction)"
 
+    rows: Any = None
+    err: Any = None
     if not q:
         rendered = "(the answerer ran no query, so there is nothing to re-execute)"
     elif not reexec:
@@ -3353,9 +3362,31 @@ def prediction_for(case: dict[str, Any], att: dict[str, Any],
                               givens=givens)
         rendered = (f"(re-execution failed: {err})" if err else format_rows(rows))
     cache.parent.mkdir(parents=True, exist_ok=True)
+    # The rows themselves too, capped, for `code_score`: the rendering is for
+    # the judge and may be cut, and the code scorer needs the values.
+    raw = rows if (not err and isinstance(rows, list)) else None
     cache.write_text(json.dumps(
-        {"query": q, "givens": givens, "rendered": rendered}, indent=2))
+        {"query": q, "givens": givens, "rendered": rendered,
+         **({"rows": raw[:CODE_SCORE_MAX_ROWS]} if raw is not None else {})},
+        indent=2, default=str))
     return rendered
+
+
+def predicted_rows(case: dict[str, Any], att: dict[str, Any],
+                   art: pathlib.Path) -> list[dict[str, Any]] | None:
+    """The re-executed rows `prediction_for` cached for this attempt's final
+    query, or None when it cached none (no query, not re-executed, failed, or
+    a cache written before rows were kept)."""
+    cache = art / case["qid"] / "prediction.json"
+    try:
+        c = json.loads(cache.read_text())
+    except (OSError, ValueError):
+        return None
+    if c.get("query") != att.get("final_query") \
+            or (c.get("givens") or None) != as_givens(att.get("final_givens")):
+        return None
+    rows = c.get("rows")
+    return rows if isinstance(rows, list) else None
 
 
 _MODEL_SRC_CACHE: dict[str, str] = {}
@@ -3612,6 +3643,129 @@ def conversation_for_judge(case: dict[str, Any]) -> str:
     return "\n".join(out) + "\n" if out else ""
 
 
+# The code scorer: a verdict no judge is paid for, on the cases where a script
+# can be sure. It only ever says `match`. A key value missing from the rows may
+# be a different column layout, so anything short of every value found goes to
+# the judge, which is where disagreement belongs.
+CODE_SCORE_MAX_ROWS = 500      # rows kept in prediction.json for it
+CODE_SCORE_MAX_VALUES = 12     # a key with more numbers than this is the judge's
+
+
+def _figure_of(n: float) -> "verify_goldens.Figure | None":
+    """`n` as a figure specific enough to be a stated result, or None.
+
+    The floor is `verify_goldens.quoted_figures`'s, the one every "does this text
+    state that number" check uses: a small count or a year is not specific, and
+    finding `12` in some row proves nothing about the answer."""
+    text = repr(int(n)) if float(n).is_integer() else repr(n)
+    figs = verify_goldens.quoted_figures(text)
+    return figs[0] if len(figs) == 1 and figs[0].text == text else None
+
+
+def code_score(case: dict[str, Any], att: dict[str, Any],
+               rows: list[dict[str, Any]] | None,
+               set_dir: pathlib.Path | None) -> dict[str, Any] | None:
+    """`match` by code, or None for "the judge decides".
+
+    Every condition is one a script can check, and all must hold:
+
+    - the golden is a value (`scalar` or `rows`), verified (the refusals above
+      already ran), with at most CODE_SCORE_MAX_VALUES numbers, each specific
+      enough to be a stated result (`_figure_of`);
+    - the case asks for nothing but the value: no case rubric, or the golden
+      opts in with `"scorer": "code"`. A rubric can require a disclosure or a
+      reading that only a judge can check, and the run's headline failures
+      have turned on exactly that;
+    - the attempt's final query was re-executed and its rows hold every key
+      value, and the answer's prose states every key value.
+
+    The key's values never go into the reason, so the stored reason carries no
+    more of the key than a verdict does.
+    """
+    g = case.get("golden") or {}
+    if g.get("kind") not in ("scalar", "rows") or rows is None:
+        return None
+    if (g.get("rubric") or "").strip() and g.get("scorer") != "code":
+        return None
+    try:
+        key = golden_rows.key_value(g, set_dir, case["qid"])
+    except golden_rows.GoldenRowsError:
+        return None
+    numbers = verify_goldens.golden_numbers(key)
+    if not numbers or len(numbers) > CODE_SCORE_MAX_VALUES:
+        return None
+    figures = [_figure_of(n) for n in numbers]
+    if any(f is None for f in figures):
+        return None
+    cells = [x for r in rows if isinstance(r, dict) for x in r.values()]
+    # The prose at the precision it states ("1.83M" holds 1,830,000 to within
+    # 5,000), never looser: the rows already pin the exact value.
+    prose = verify_goldens.quoted_figures(att.get("answer_text") or "")
+    for n in numbers:
+        if not any(verify_goldens.close_enough(n, x, None) for x in cells):
+            return None
+        if not any(abs(p.value - n) <= p.tol for p in prose):
+            return None
+    return {"verdict": "match", "confidence": None, "scorer": "code",
+            "reason": ("scored by code: the re-executed rows and the answer "
+                       "both state every value of the key"),
+            "judge_votes": None, "judge_agree": None}
+
+
+# Judge again when one verdict is not enough to trust, up to JUDGE_VOTES in
+# all: when the judge says it is unsure, or when this question's verdict
+# differs from the previous run's. Judging every answer three times triples
+# the judge's cost for the answers it was sure of; judging only the unsure ones
+# misses a sure verdict that flips, which the previous-run comparison catches.
+JUDGE_VOTES = 3
+# Fields a parsed vote carries for `tally_votes` and nothing else.
+VOTE_ONLY_KEYS = ("raw_verdict", "contradicted")
+LOW_CONFIDENCE = 7   # a vote at or below this is "unsure" and earns a rejudge
+
+
+def wants_rejudge(first: dict[str, Any], previous: str | None) -> str | None:
+    """Why a first vote needs two more, or None. `previous` is the outcome
+    (`flip_table.outcome`) the previous run recorded for this question."""
+    conf = first.get("confidence")
+    if first.get("raw_verdict") is None:
+        return None     # unreadable: nothing to vote on, and retries are run_cli's
+    if isinstance(conf, int) and conf <= LOW_CONFIDENCE:
+        return "low_confidence"
+    if previous is not None and outcome(first.get("raw_verdict")) != previous:
+        return "verdict_changed"
+    return None
+
+
+def tally_votes(votes: list[dict[str, Any]]) -> dict[str, Any]:
+    """One verdict from several judge votes: the majority's.
+
+    A vote is its raw verdict, the one the judge wrote, except a verdict its own
+    reasoning contradicts, which stays `needs_human`. With no majority, or a
+    majority whose every vote was at confidence 5 or lower (the floor a single
+    vote is held to), the answer is `needs_human`: the judge could not settle
+    it, which is judge noise and is reported as such."""
+    def vote(v: dict[str, Any]) -> str | None:
+        return "needs_human" if v.get("contradicted") else v.get("raw_verdict")
+    seen = [vote(v) for v in votes]
+    counts: dict[str, int] = {}
+    for s in seen:
+        counts[s] = counts.get(s, 0) + 1
+    best, n = max(counts.items(), key=lambda kv: kv[1])
+    agree = len(counts) == 1
+    if n * 2 <= len(seen) or best is None:
+        out = {**votes[0], "verdict": "needs_human",
+               "reason": f"[judge split: {','.join(map(str, seen))}] {votes[0].get('reason') or ''}"[:2000]}
+    else:
+        pick = next(v for v, s in zip(votes, seen) if s == best)
+        low = all(isinstance(v.get("confidence"), int) and v["confidence"] <= 5
+                  for v, s in zip(votes, seen) if s == best)
+        out = {**pick, "verdict": "needs_human" if low else best}
+    out["judge_votes"] = ",".join(str(s) for s in seen)
+    out["judge_agree"] = agree
+    out["judge_cost_usd"] = sum((v.get("judge_cost_usd") or 0) for v in votes) or None
+    return out
+
+
 def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
               art: pathlib.Path, rubric: str, model_src: str,
               reexec: bool) -> dict[str, Any]:
@@ -3698,9 +3852,12 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
                                 else None)}
 
     if a.rebuild and not a.rejudge:
-        saved = art / case["qid"] / "judge.md"
-        if saved.exists():
-            return parse_verdict(saved.read_text())
+        saved = saved_votes(art / case["qid"])
+        if saved:
+            return saved[0] if len(saved) == 1 else tally_votes(saved)
+        if (art / case["qid"] / "code_score.json").exists():
+            return code_score(case, att, predicted_rows(case, att, art), a.set_dir) \
+                or {"verdict": None, "reason": "no_saved_verdict", "confidence": None}
         return {"verdict": None, "reason": "no_saved_verdict", "confidence": None}
 
     # Nothing here is truncated to a length shorter than the thing itself needs.
@@ -3708,6 +3865,16 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
     # CORRECT/WRONG part first and the accepted-divergence clauses last, the cut
     # removed the permissive half of four rubrics -- turning a rubric that said
     # "this alternate reading is fine" into one that appeared not to.
+    # The code scorer first: the re-execution the judge would be shown anyway
+    # runs here, and when a script can be sure of the match no judge is paid.
+    if not getattr(a, "no_code_scorer", False):
+        prediction_for(case, att, a, art, reexec)
+        code = code_score(case, att, predicted_rows(case, att, art), a.set_dir)
+        if code:
+            (art / case["qid"] / "code_score.json").write_text(json.dumps(
+                {k: code[k] for k in ("verdict", "reason")}, indent=2))
+            return code
+
     prompt = JUDGE_PROMPT.format(
         rubric=rubric, question=case["question"], kind=g.get("kind"),
         conversation=conversation_for_judge(case),
@@ -3748,20 +3915,101 @@ def run_judge(case: dict[str, Any], att: dict[str, Any], a: argparse.Namespace,
     # need to decide." The judge reasons through its clauses, reaches the point
     # of deciding, and the process ends. A judge is instrumentation, so turns
     # spent there buy measurement rather than the thing being measured.
-    events = claude(prompt, work, a.judge_model, mcp=None, turns=10,
-                    timeout=300, skills=bool(a.judge_skills),
-                    retry_when=judge_unusable)
-    shutil.rmtree(work, ignore_errors=True)
+    def one_vote(n: int) -> dict[str, Any]:
+        events = claude(prompt, work, a.judge_model, mcp=None, turns=10,
+                        timeout=300, skills=bool(a.judge_skills),
+                        retry_when=judge_unusable)
+        text = ""
+        for e in events:
+            if e.get("type") == "assistant":
+                for c in e["message"].get("content") or []:
+                    if c.get("type") == "text":
+                        text += c["text"]
+        (art / case["qid"] / vote_file(n)).write_text(text)
+        res = next((e for e in reversed(events) if e.get("type") == "result"), {})
+        return {**parse_verdict(text), "judge_cost_usd": res.get("total_cost_usd")}
 
-    text = ""
-    for e in events:
-        if e.get("type") == "assistant":
-            for c in e["message"].get("content") or []:
-                if c.get("type") == "text":
-                    text += c["text"]
-    (art / case["qid"] / "judge.md").write_text(text)
-    res = next((e for e in reversed(events) if e.get("type") == "result"), {})
-    return {**parse_verdict(text), "judge_cost_usd": res.get("total_cost_usd")}
+    try:
+        for stale in range(2, JUDGE_VOTES + 1):
+            (art / case["qid"] / vote_file(stale)).unlink(missing_ok=True)
+        first = one_vote(1)
+        why = None if getattr(a, "judge_once", False) else wants_rejudge(
+            first, (getattr(a, "previous_outcomes", None) or {}).get(case["qid"]))
+        if not why:
+            return {**first, "scorer": "llm",
+                    "judge_votes": first.get("raw_verdict"), "judge_agree": None}
+        votes = [first] + [one_vote(n) for n in range(2, JUDGE_VOTES + 1)]
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return {**tally_votes(votes), "scorer": "llm", "rejudge_reason": why}
+
+
+def previous_run(a: argparse.Namespace) -> pathlib.Path | None:
+    """The run a changed verdict is measured against: `--previous-run`, else
+    the most recently started other judged run in the directory this run is
+    in."""
+    if getattr(a, "previous_run", None):
+        return a.previous_run
+    here = a.out.resolve()
+    best: tuple[str, pathlib.Path] | None = None
+    for rj in a.out.parent.glob("*/run.json"):
+        run = rj.parent
+        if run.resolve() == here or run.name.startswith(".") \
+                or not (run / "events.jsonl").is_file():
+            continue
+        try:
+            started = json.loads(rj.read_text()).get("started") or ""
+            # A replay or an unjudged run has no verdicts to compare with.
+            if '"kind": "score"' not in (run / "events.jsonl").read_text():
+                continue
+        except (OSError, ValueError):
+            continue
+        if best is None or started > best[0]:
+            best = (started, run)
+    return best[1] if best else None
+
+
+def previous_outcomes(a: argparse.Namespace,
+                      cases: list[dict[str, Any]]) -> dict[str, str]:
+    """qid -> the outcome (`flip_table.outcome`) the previous run recorded,
+    for questions whose key has not changed since. A verdict against another
+    key revision is not the same question's verdict."""
+    run = previous_run(a)
+    if run is None or not (run / "events.jsonl").is_file():
+        return {}
+    from flip_table import verdicts as run_verdicts
+    try:
+        prev = run_verdicts(run)
+    except (OSError, ValueError):
+        return {}
+    rev = {c["qid"]: c.get("goldenRevision") for c in cases}
+    return {q: r["outcome"] for q, r in prev.items()
+            if q in rev and r.get("outcome") in ("pass", "fail")
+            and (r.get("golden_revision") is None or rev[q] is None
+                 or str(r["golden_revision"]) == str(rev[q]))}
+
+
+def vote_file(n: int) -> str:
+    """The judge's reply for vote `n`: `judge.md` for the first, as before
+    votes existed, then `judge-2.md`, `judge-3.md`."""
+    return "judge.md" if n == 1 else f"judge-{n}.md"
+
+
+def saved_votes(case_dir: pathlib.Path) -> list[dict[str, Any]]:
+    """Every saved judge vote for a case, parsed, first vote first. A rebuild
+    reads them back rather than paying the judge again."""
+    out = []
+    for n in range(1, JUDGE_VOTES + 1):
+        f = case_dir / vote_file(n)
+        if not f.exists():
+            break
+        out.append(parse_verdict(f.read_text()))
+    if len(out) == 1:
+        out[0] = {**out[0], "scorer": "llm", "judge_votes": out[0].get("raw_verdict"),
+                  "judge_agree": None}
+    elif out:
+        out = [{**v, "scorer": "llm"} for v in out]
+    return out
 
 
 def resolve_package_skills(a: argparse.Namespace,
@@ -4221,6 +4469,16 @@ def main(argv: list[str] | None = None) -> int:
     slices.add_arguments(ap)
     ap.add_argument("--phase", default="baseline")
     ap.add_argument("--no-judge", action="store_true")
+    ap.add_argument("--no-code-scorer", action="store_true",
+                    help="send every answer to the judge, even one a script "
+                         "can score (see code_score)")
+    ap.add_argument("--judge-once", action="store_true",
+                    help="one judge vote per answer: never judge again when the "
+                         "judge is unsure or the verdict changed since the "
+                         "previous run")
+    ap.add_argument("--previous-run", type=pathlib.Path, default=None,
+                    help="the run whose verdicts a changed verdict is judged "
+                         "against; default: the latest other run beside --out")
     ap.add_argument("--rebuild", action="store_true",
                     help="re-derive events.jsonl from saved transcripts, "
                          "calling no model")
@@ -4776,6 +5034,8 @@ def main(argv: list[str] | None = None) -> int:
     fresh.rebuild = fresh.rejudge = False
 
     verdicts: dict[str, dict[str, Any]] = {}
+    a.previous_outcomes = previous_outcomes(a, cases)
+    fresh.previous_outcomes = a.previous_outcomes
     if not a.no_judge:
         print("judging")
         with futures.ThreadPoolExecutor(max_workers=a.parallel) as ex:
@@ -4868,7 +5128,8 @@ def main(argv: list[str] | None = None) -> int:
             # verdict is exactly the one worth finding. `gold_status_from` is
             # still stripped: it is for this run's own report and the score
             # schema has no row for it.
-            sc = {k: x for k, x in v.items() if k != "gold_status_from"}
+            sc = {k: x for k, x in v.items()
+                  if k != "gold_status_from" and k not in VOTE_ONLY_KEYS}
             events.append(ledger.event("score", **base, **sc,
                           judge_version=JUDGE_VERSION,
                           rubric_sha=RUBRIC_SHA,

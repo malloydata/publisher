@@ -26,7 +26,13 @@ its conductor must never have seen a key (the blind rule in `concepts.md`).
    names a stored table, or a draft that is not the published version (its
    Fix line says what to do). If a check cannot be finished, `R check
    --abandon` drops it and the next `R measure` starts a new one.
-4. `R check`. It classifies the flips and tests validity.
+4. `R check`. It classifies the flips and tests validity. Then `R
+   judge-check`: once per set version it judges a sample of run b's answers
+   three more times and stores how often a verdict the judge was sure of
+   changed (`judge_check`); for a set version it has already checked, it says
+   so and does nothing. Each run already judges an answer again when the
+   judge was unsure or the verdict changed since the previous run; this
+   checks the verdicts it was sure of.
 5. **Decide whether the number stands.** INVALID: find the cause and clear
    what you can ("When something is stuck" in `concepts.md`), then measure
    again once. Still INVALID: say which test failed and who fixes it (the

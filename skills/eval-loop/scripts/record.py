@@ -21,6 +21,9 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     on the model it names (the candidate, or its base)
   R check [--skip-triage]
                     quality, after run b: classify flips, test validity
+  R judge-check [--run LABEL] [--sample 10] [--repeat 3] [--again]
+                    judge a sample of a quality run's answers again and store
+                    how often a sure verdict changed; once per set version
   R candidate --targets q1,q2 | --option O  --title "..." [--what "..."]
   R decide          quality: the keep rule, by eval.py accept: kept, rejected,
                     inconclusive, or more runs needed (then R measure --rerun)
@@ -348,7 +351,22 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # Terms the answer depended on that the model does not define, or
         # defines in competing versions, as the judge named them: a gap for
         # the model to close (eval-judge rule 15). Joined with "; "; never a value.
-        ("model_gap", "varchar", V)]),
+        ("model_gap", "varchar", V),
+        # Who scored it: `llm` (the judge) or `code` (run_baseline.code_score,
+        # no judge). Every judge vote, in order (`match,match,no_match`); one
+        # vote unless the judge was unsure or the verdict changed since the
+        # previous run. judge_agree: the votes agreed (null for one vote). A
+        # split vote is the judge's noise, not the answer's.
+        ("scorer", "varchar", ("llm", "code", "")), ("judge_votes", "varchar", V),
+        ("judge_agree", "boolean", V)]),
+    # One sample of a run's answers judged again (check_judge.py --from-run),
+    # once per set version: how often a verdict the judge was sure of came out
+    # differently, which says whether its confidence can be trusted.
+    "judge_check": (("workflow_run_id", "run_id"), [
+        ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("run_id", "varchar", V),
+        ("set_or_workload_id", "varchar", V), ("at", "timestamp", V), ("judge_model", "varchar", V),
+        ("repeat", "integer", V), ("sampled", "integer", V), ("sure", "integer", V),
+        ("sure_changed", "integer", V), ("changed", "integer", V), ("unstable", "integer", V)]),
     "timing": (("run_id", "query_id"), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("query_id", "varchar", V), ("source_name", "varchar", V), ("median_ms", "double", V),
@@ -1713,7 +1731,9 @@ def answer_detail(run: pathlib.Path, events: list[dict], cases: dict[str, dict])
                   "input_tokens": tokens(e.get("input_tokens"), e.get("cache_read_tokens"),
                                          e.get("cache_write_tokens")),
                   "output_tokens": tokens(e.get("output_tokens")),
-                  "entities_required": required, "entities_delivered": delivered}
+                  "entities_required": required, "entities_delivered": delivered,
+                  "scorer": s.get("scorer") or ("llm" if s.get("verdict") else ""),
+                  "judge_votes": s.get("judge_votes"), "judge_agree": s.get("judge_agree")}
     return out
 
 
@@ -1769,6 +1789,7 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         "published": bool(pv.get("id")) if isinstance(meta.get("packageVersion"), dict) else None}])
     out: dict = {"label": rid, "slice": slice_, "status": meta.get("status")}
     if kind == "quality":
+        st["last_quality_run"] = rid
         q = quality_summary(run, a.set_dir)
         rows = q["rows"]
         import set_store
@@ -3133,6 +3154,49 @@ def cmd_review(a) -> int:
     return 0
 
 
+def cmd_judge_check(a) -> int:
+    """Judge a sample of one quality run's answers again (`check_judge.py
+    --from-run`), and store how often a verdict changed as a `judge_check` row.
+    Once per set version is enough: the rejudge rule re-checks unsure and
+    changed verdicts on every run, and this measures whether the judge's sure
+    verdicts can be trusted. The run is the last quality run this workflow run
+    measured, unless --run names another.
+
+    It writes counts only. The judge's reasons quote the key, so neither they
+    nor the verdicts' text reach the conductor or the table."""
+    st = State.load(a.out)
+    st.wf
+    label = a.run or st.get("last_quality_run")
+    if not label:
+        raise Refused("this workflow run has measured no quality run yet.", "R measure first, or --run <label>")
+    run = run_dir(a, label)
+    if not (run / "events.jsonl").is_file():
+        raise Refused(f"no run folder at {run}.", "R judge-check --run <a label this machine still has>")
+    meta = json.loads((run / "run.json").read_text())
+    sha = meta.get("datasetSha")
+    done = [r for r in stored_rows(a, "judge_check")
+            if r.get("target") == st.get("target") and (r.get("set_or_workload_id") or "") == (sha or "")]
+    if done and not a.again:
+        print(f"# set version {str(sha)[:12]} already has a judge check ({done[0].get('run_id')}); "
+              f"--again to run another.", file=sys.stderr)
+        return 0
+    report = run / "judge_check.json"
+    rc, _ = call(["SCRIPT", "check_judge.py", "--set", str(a.set_dir), "--from-run", str(run),
+                  "--sample", str(a.sample), "--repeat", str(a.repeat), "--out", str(report)], a.env_file)
+    if rc != 0 or not report.is_file():
+        raise Refused(f"check_judge.py exited {rc} and wrote no report.", "read its output above, fix, run again")
+    r = json.loads(report.read_text())
+    write(a.out, "judge_check", label, [{
+        **base_row(st), "run_id": label, "set_or_workload_id": sha, "at": now(),
+        "judge_model": r.get("judgeModel"), "repeat": r.get("repeat"), "sampled": r.get("sampled"),
+        "sure": r.get("sure"), "sure_changed": r.get("sureChanged"), "changed": r.get("changed"),
+        "unstable": r.get("unstable")}])
+    print(f"# judge check on {label}: {r.get('sureChanged')} of {r.get('sure')} sure verdicts changed, "
+          f"{r.get('unstable')} of {r.get('sampled')} split across {r.get('repeat')} judgements.",
+          file=sys.stderr)
+    return 0
+
+
 # The most keys `R repair` changes in one workflow run. A run that needs more
 # has a set problem for a person, not something to clear while measuring.
 MAX_REPAIRS = 2
@@ -3867,6 +3931,12 @@ def parser() -> argparse.ArgumentParser:
                     help="JSON: the derivation record verify_goldens.py wrote; needed when the value or query changes")
     rp.add_argument("--reason", required=True, help="one paragraph: the doubt, what you found, what changed")
 
+    jc = P("judge-check", "judge a sample of a quality run's answers again; once per set version")
+    jc.add_argument("--run", default=None, help="the run's label; default the last quality run measured")
+    jc.add_argument("--sample", type=int, default=10, help="how many answers to judge again")
+    jc.add_argument("--repeat", type=int, default=3, help="how many times each")
+    jc.add_argument("--again", action="store_true", help="even when this set version has a check")
+
     o = P("options", "the simulator's options")
     o.add_argument("--simulation", required=True, type=pathlib.Path)
     o.add_argument("--run", default="", help="the replay simulated; default the baseline replay")
@@ -3891,7 +3961,7 @@ VERBS = {"begin": cmd_begin, "measure": cmd_measure, "check": cmd_check, "candid
          "candidate-status": cmd_candidate_status, "end": cmd_end, "exec": cmd_exec,
          "sample-logs": cmd_sample_logs, "options": cmd_options, "push": cmd_push,
          "set-rows": cmd_set_rows, "parquet": cmd_parquet, "review": cmd_review, "repair": cmd_repair,
-         "flush": cmd_flush}
+         "flush": cmd_flush, "judge-check": cmd_judge_check}
 
 
 def main(argv: list[str]) -> int:

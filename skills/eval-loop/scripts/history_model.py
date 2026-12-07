@@ -1173,7 +1173,8 @@ source: answers is {db}.sql(\"\"\"{answer_detail}\"\"\") extend {{
     select: `key`, run_id, workflow_run_id, qid, attempt, question, split, verdict, passed, outcome,
       golden_revision, doubted, no_golden, flip_cause, flip_cause_label, flip_owner, measurement_label, measured_at,
       measurement_role, base_version, draft, final_query, answer_text, judge_reason, `seconds`, turns,
-      tool_calls, input_tokens, output_tokens, entities_required, entities_delivered
+      tool_calls, input_tokens, output_tokens, entities_required, entities_delivered, scorer, judge_votes,
+      judge_agree
   }}
   view: question_total is {{
     aggregate: passed is passed_count, decided is decided_count
@@ -1309,6 +1310,23 @@ source: issues is {db}.sql(\"\"\"{issue}\"\"\") extend {{
     select: run_id, issue_id, code, owner, component
     order_by: run_id
     limit: 500
+  }}
+}}
+
+// A sample of one run's answers judged again, once per set version
+// (R judge-check): how often a verdict the judge was sure of came out
+// differently. Counts only; no verdict text.
+source: judge_checks is {db}.sql(\"\"\"{judge_check}\"\"\") extend {{
+  primary_key: `key`
+  measure:
+    sampled_total is sum(sampled)
+    sure_total is sum(sure)
+    sure_changed_total is sum(sure_changed)
+  view: by_set_version is {{
+    select: workflow_run_id, run_id, set_or_workload_id, `at`, judge_model, `repeat`, sampled, sure,
+      sure_changed, changed, unstable
+    order_by: `at` desc
+    limit: 200
   }}
 }}
 

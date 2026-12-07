@@ -2414,6 +2414,7 @@ class NamesTest(unittest.TestCase):
                   record.table_name("candidate_run", f"{cid}_b"), record.table_name("option", f"{wf}_o9"),
                   record.table_name("option_query", f"{wf}_oq9"),
                   record.table_name("log_sample", f"{wf}_ask_20261231")]
+        names += [record.table_name("judge_check", lab) for lab in labels]
         names += [record.table_name("candidate_event", f"{cid}_{record.EVENT_CODE[e]}") for e in record.EVENTS]
         names += [record.table_name(t, f"{wf}_k99") for t in ("case", "golden", "case_ask", "review")]
         names += [record.table_name(t, f"{record.slug(TARGET)}_seed_0123abcd") for t in ("case", "golden", "set_meta")]
@@ -3332,6 +3333,40 @@ class FlipDefinition(unittest.TestCase):
         self.assertFalse(record.is_flip("near_match", "no_match"))
         self.assertFalse(record.is_flip("match", None))
         self.assertFalse(record.is_flip("match", "match"))
+
+
+class JudgeCheckTest(Base):
+    """R judge-check: once per set version, counts only."""
+
+    def fake_check(self, words, env_file, capture=False):
+        if words[:2] == ["SCRIPT", "check_judge.py"]:
+            out = pathlib.Path(words[words.index("--out") + 1])
+            self.checked.append(words[words.index("--from-run") + 1])
+            out.write_text(json.dumps({"judgeModel": "sonnet", "repeat": 3, "sampled": 10, "sure": 8,
+                                       "sureChanged": 1, "changed": 2, "unstable": 1}))
+            return 0, ""
+        return self.fake(words, env_file, capture)
+
+    def test_once_per_set_version(self):
+        self.checked = []
+        record.call = self.fake_check
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        label = self.state()["last_quality_run"]
+        self.R("judge-check")
+        rows = self.rows("opt_judge_check__")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["run_id"], rows[0]["sure"], rows[0]["sure_changed"]), (label, "8", "1"))
+        self.assertTrue(self.checked[0].endswith(label))
+        # The same set version again: nothing runs.
+        self.R("judge-check")
+        self.assertEqual(len(self.checked), 1)
+        self.R("judge-check", "--again")
+        self.assertEqual(len(self.checked), 2)
+
+    def test_refused_before_any_quality_run(self):
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.refused("judge-check")
 
 
 if __name__ == "__main__":

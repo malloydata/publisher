@@ -88,7 +88,11 @@ The answer judge's verdict for one attempt (protocol in
 |---|---|---|
 | `verdict` | string or null | `match` / `near_match` / `no_match` / `needs_human`; null when the attempt is not scorable. Only `match` and `no_match` are decisions; see below. |
 | `reason` | string | Why, from the judge; for a null verdict, why not scorable, and it is ALWAYS one of these: `not_submitted`, `answerer_truncated`, `no_answer_captured`, `contaminated`, `judge_unparseable`, `no_saved_verdict`, `judge_error: <text>`, or `golden_<status>` -- `golden_missing`, `golden_provisional`, `golden_invalid`, `golden_ambiguous`, `golden_verified_wrong`. A null verdict never arrives without one: a nulling that does not say which of these it was is indistinguishable from the field being dropped on the write path, and was read as exactly that from a real run. The `golden_*` reasons, `answerer_truncated` and `no_answer_captured` are decided before the judge is called, so neither an unestablished key, a cut-off attempt, nor an attempt whose source never recorded the prose costs a judge call. |
-| `confidence` | int or null | 1 to 10. Confidence of 5 or lower forces `needs_human`. |
+| `confidence` | int or null | 1 to 10. Confidence of 5 or lower forces `needs_human` for a single vote; for several, when every vote of the majority is 5 or lower. Null when code scored it. |
+| `scorer` | string | `llm` (the judge) or `code`: `run_baseline.code_score` found every value of a `scalar` or `rows` key in the re-executed rows and in the answer, with no rubric (or the golden's `"scorer": "code"`), and no judge was called. Code only ever says `match`. |
+| `judge_votes` | string or null | Every judge vote in order, comma-joined (`no_match,match,match`). One vote unless the first was at confidence 7 or lower or differed from the previous run's verdict on the same key revision; then three, and `verdict` is the majority's (`needs_human` with no majority). Null when code scored it. |
+| `judge_agree` | bool or null | The votes agreed. Null for one vote. `false` is the judge's noise, reported apart from the answer's. |
+| `rejudge_reason` | string or null | Why the judge was asked again: `low_confidence` or `verdict_changed`. |
 | `column_pairing` | object or null | The judge's named gold-to-prediction column correspondence. |
 | `judge_version` / `rubric_sha` | string | Pins which rubric produced this verdict. |
 | `golden_revision` | int | From the case at score time. |
