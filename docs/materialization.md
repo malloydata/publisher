@@ -327,7 +327,8 @@ Publisher does not parse is not detected: `now()` or `current_timestamp` written
 relation is treated as reading no clock, so it is built and carried forward like any other; write
 the window in Malloy (`now`, or a filter string) for it to be recognised.
 
-A `#(materialize)` source follows its own rule, below. For a
+A `#(materialize)` source's own `where:` follows its own rule, below; the rest of its relation,
+the query of a query-shaped source above all, follows this one. For a
 persisted view or named query (and a v1 `#@ persist` source), the persisted relation is what the
 build runs:
 
@@ -407,6 +408,16 @@ included, and an `inline=` join whose rows read it, leave the source unbuilt (`m
 reason `current_time`), and it answers live. To get as-of-build semantics, persist a named query
 over the same relation (`#@ persist` on a `query:`, as above); to answer as of each query from a
 table, use the rolling-window form.
+
+That rule covers the source's own `where:` only. The query of a query-shaped `#(materialize)`
+source (`source: recent is raw -> { where: ts ~ f'last 7 days'; select: * }`), and of a
+query-shaped source it is built from, is the build's and is not applied again at read, so it
+follows the rule for a persisted relation above. Ungated, such a source is built and served as of
+its build, rebuilt on every run, flagged `sources[…].asOfBuild: true`, with a
+`materialize-reads-current-time` warning (the same as `persist-reads-current-time`, for a
+`#(materialize)` source) and the same serve verdict message. Gated, an access input, or
+`refresh="incremental"`, it is refused (`materialize-not-built`, reason `current_time`) and answers
+live.
 
 **To answer as of each query instead of as of the build:**
 

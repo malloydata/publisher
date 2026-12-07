@@ -142,3 +142,77 @@ describe("a #(materialize) source whose query reads the current time, under an a
       }
    });
 });
+
+describe("an ungated #(materialize) source whose query reads the current time", () => {
+   const day = (offset: number) =>
+      new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+   let fixture: LoadedFixture;
+   let live: Outcome;
+   const QUERY = "run: recent -> { group_by: id; order_by: id }";
+   beforeAll(async () => {
+      await freshLoadPool();
+      const loader = await loadFixture({
+         "data/ev.csv": `id,ts\n1,${day(-3)} 12:00:00\n2,2001-01-01 00:00:00\n`,
+         "m.malloy": `##! experimental { givens }
+given: ID :: number
+source: ev is duckdb.sql("SELECT id, ts FROM read_csv_auto('data/ev.csv')")
+
+#(materialize) name="recent"
+source: recent is ev -> { where: ts ~ f'last 7 days'; select: id }
+
+#(materialize) name="window"
+source: window is ev extend { where: ts >= now - 7 days }
+`,
+      });
+      live = await loader.run("m.malloy", QUERY);
+      fixture = await loader.bind();
+   }, 300_000);
+   afterAll(async () => {
+      await fixture?.dispose();
+      await freshLoadPool();
+   });
+
+   it("builds it as of its build, with a warning, and flags it for a rebuild on every run", () => {
+      expect(fixture.built.map((b) => b.name).sort()).toEqual([
+         "recent",
+         "window",
+      ]);
+      const sources = Object.values(fixture.pkg.getBuildPlan()?.sources ?? {});
+      expect(
+         sources.filter((s) => s.asOfBuild === true).map((s) => s.name),
+      ).toEqual(["recent"]);
+      const warned = fixture.warnings.filter(
+         (w) => w.code === "materialize-reads-current-time",
+      );
+      expect(warned.map((w) => w.subject)).toEqual(["recent"]);
+      expect(warned[0].message).toContain("as of its last build");
+      expect(warned[0].message).toContain("f'last 7 days'");
+      expect(
+         fixture.warnings.filter(
+            (w) => w.code === "persist-reads-current-time",
+         ),
+      ).toEqual([]);
+   });
+
+   it("serves it from its table, equal to live, and says so in the serve verdict", async () => {
+      const served = await fixture.run("m.malloy", QUERY);
+      expect(ids(served)).toEqual(ids(live));
+      expect("answer" in served && served.answer.servedBy).toBe("materialized");
+      const verdict = fixture.pkg
+         .materialization()
+         .serveVerdicts()
+         .find((v) => v.sourceName === "recent");
+      expect(verdict?.verdict).toBe("serves");
+      expect(verdict?.message).toContain("as of its last build");
+   });
+
+   it("answers a query that reads a given over it live", async () => {
+      const scoped = await fixture.run(
+         "m.malloy",
+         "run: recent -> { where: id = $ID; group_by: id }",
+         { ID: 1 },
+      );
+      expect(ids(scoped)).toEqual([1]);
+      expect("answer" in scoped && scoped.answer.servedBy).toBe("live");
+   });
+});
