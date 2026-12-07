@@ -29,7 +29,11 @@
  * live would not give.
  */
 
-import type { PreparedResult, Result } from "@malloydata/malloy";
+import type {
+   ModelMaterializer,
+   PreparedResult,
+   Result,
+} from "@malloydata/malloy";
 import { markedTarget, type ExtractQueryTarget } from "./extract_query_checks";
 
 /** A result struct, as much of Malloy's internal definition as this reads. */
@@ -80,6 +84,68 @@ export function liveCallOf(prepared: PreparedResult): LiveCall | undefined {
          : {}),
    });
 }
+
+/**
+ * The drill metadata of a caller's call of a view target, `text`, as live
+ * gives it: the call compiled, never run, over `model`, in restricted mode
+ * as the query route compiles caller text (no `import`, no raw table or
+ * `.sql()` read, nothing a caller may not reach). Always resolves:
+ * undefined when it does not compile, or cannot be read.
+ */
+export async function compiledLiveCall(
+   model: Pick<ModelMaterializer, "loadRestrictedQuery">,
+   text: string,
+): Promise<LiveCall | undefined> {
+   try {
+      return liveCallOf(
+         await model.loadRestrictedQuery(text).getPreparedResult(),
+      );
+   } catch {
+      return undefined;
+   }
+}
+
+/**
+ * {@link compiledLiveCall}'s answers for one served model, by call text: at
+ * most {@link LIVE_CALLS_KEPT}, the oldest dropped first, and none for a
+ * text past {@link LIVE_CALL_TEXT_MAX} characters or one that gave nothing
+ * (which may have been a passing failure), each compiled again when next
+ * asked.
+ */
+export class LiveCallCache {
+   private readonly calls = new Map<string, Promise<LiveCall | undefined>>();
+
+   get(
+      text: string,
+      compile: () => Promise<LiveCall | undefined>,
+   ): Promise<LiveCall | undefined> {
+      const found = this.calls.get(text);
+      if (found) return found;
+      const call = compile();
+      if (text.length > LIVE_CALL_TEXT_MAX) return call;
+      if (this.calls.size >= LIVE_CALLS_KEPT) {
+         this.calls.delete(this.calls.keys().next().value!);
+      }
+      this.calls.set(text, call);
+      void call.then((c) => {
+         if (c === undefined && this.calls.get(text) === call) {
+            this.calls.delete(text);
+         }
+      });
+      return call;
+   }
+
+   /** How many calls it holds. */
+   get size(): number {
+      return this.calls.size;
+   }
+}
+
+/** How many view calls' drill metadata a served model keeps. */
+export const LIVE_CALLS_KEPT = 256;
+
+/** The longest call text whose drill metadata is kept. */
+export const LIVE_CALL_TEXT_MAX = 4096;
 
 /**
  * `result` given live's drill metadata when its final stage is a call of
@@ -144,5 +210,5 @@ export function restoreTargetOutputMetadata(
          : {}),
    };
    inner.sourceExplore = live.sourceExplore;
-   inner.sourceArguments = live.sourceArguments;
+   inner.sourceArguments = structuredClone(live.sourceArguments);
 }

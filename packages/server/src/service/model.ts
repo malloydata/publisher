@@ -204,7 +204,11 @@ import { QueryPrivileges, type QueryRequest } from "./model_query_request";
 import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
 import { extractBinderOf } from "./extracts/extract_binding";
 import { GENERATED_PREFIX } from "./extracts/extract_scan";
-import { liveCallOf, type LiveCall } from "./extracts/extract_result_metadata";
+import {
+   compiledLiveCall,
+   LiveCallCache,
+   type LiveCall,
+} from "./extracts/extract_result_metadata";
 import {
    queryRefinementRefused,
    refinedQueryCall,
@@ -346,9 +350,6 @@ export type FilterNoteFinding =
  * serialized form say `view`, never the generated query a caller may not
  * write.
  */
-/** How many view calls' live drill metadata a model keeps. */
-const VIEW_CALLS_KEPT = 256;
-
 function withViewNamed(
    results: ModelQueryResults,
    generated: string,
@@ -3615,10 +3616,11 @@ export class Model {
 
    /**
     * The drill metadata of `request`, a call of a view target, as live
-    * gives it: the call compiled, never run, over this model, where the
-    * view's source and the view are live. Undefined when it does not compile
-    * live (a refinement only the copy can take). Kept per call text for as
-    * long as this model is served: a reload makes a new model.
+    * gives it: the caller's call compiled in restricted mode, never run,
+    * over this model, where the view's source and the view are live
+    * ({@link compiledLiveCall}). Undefined when it does not compile live (a
+    * refinement only the copy can take). Kept per call text for as long as
+    * this model is served: a reload makes a new model.
     */
    private viewCallLive(request: QueryRequest): Promise<LiveCall | undefined> {
       const text =
@@ -3626,29 +3628,13 @@ export class Model {
          (request.sourceName && request.queryName
             ? `run: ${quotedIdentifier(request.sourceName)} -> ${quotedIdentifier(request.queryName)}`
             : undefined);
-      if (text === undefined || !this.modelMaterializer) {
-         return Promise.resolve(undefined);
-      }
-      let found = this.viewCallsLive.get(text);
-      if (!found) {
-         found = this.modelMaterializer
-            .loadQuery(text)
-            .getPreparedResult()
-            .then(liveCallOf, () => undefined);
-         // The oldest call goes first past the bound.
-         if (this.viewCallsLive.size >= VIEW_CALLS_KEPT) {
-            this.viewCallsLive.delete(this.viewCallsLive.keys().next().value!);
-         }
-         this.viewCallsLive.set(text, found);
-      }
-      return found;
+      const model = this.modelMaterializer;
+      if (text === undefined || !model) return Promise.resolve(undefined);
+      return this.viewCallsLive.get(text, () => compiledLiveCall(model, text));
    }
 
    /** {@link viewCallLive}'s answers, by call text. */
-   private readonly viewCallsLive = new Map<
-      string,
-      Promise<LiveCall | undefined>
-   >();
+   private readonly viewCallsLive = new LiveCallCache();
 
    /**
     * `error`, a compile failure of `request`, as the refusal of its refined
@@ -3669,8 +3655,8 @@ export class Model {
            )
          : undefined;
       const query = refined
-         ? // malloy-text: the caller's own refined call, as written
-           this.modelMaterializer?.loadQuery(`run: ${refined.call}`)
+         ? // malloy-text: the caller's own refined call, as written, restricted as the query route compiles it
+           this.modelMaterializer?.loadRestrictedQuery(`run: ${refined.call}`)
          : undefined;
       if (!refined || !query) return error;
       try {
