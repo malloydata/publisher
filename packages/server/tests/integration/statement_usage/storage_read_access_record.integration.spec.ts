@@ -10,6 +10,7 @@ import {
    it,
    setDefaultTimeout,
 } from "bun:test";
+import { DuckDBInstance } from "@duckdb/node-api";
 import { readdirSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { PostgresConnection } from "@malloydata/db-postgres";
@@ -112,6 +113,21 @@ describe.skipIf(!url)("storageRead in the access record", () => {
                `INSERT INTO orders VALUES (1, 'a', 10), (2, 'b', 20), (3, 'a', 30)`,
             );
             await wh.close();
+            // The catalog and the destination schema exist before the
+            // server starts, as a host provisions them: the build writes into
+            // the schema and creates neither.
+            const dataPath = lake.dir + "/";
+            const instance = await DuckDBInstance.create(":memory:");
+            const w = await instance.connect();
+            await w.run(
+               "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
+            );
+            await w.run(
+               `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS lake (DATA_PATH '${dataPath}')`,
+            );
+            await w.run("CREATE SCHEMA lake.extracts");
+            w.closeSync();
+            instance.closeSync();
             const catalogOf = (p: typeof pg) => ({
                postgresConnection: { ...p, databaseName: catalogDb },
             });
@@ -137,7 +153,7 @@ describe.skipIf(!url)("storageRead in the access record", () => {
                               managed: true,
                               ducklakeConnection: {
                                  catalog: catalogOf(pg),
-                                 storage: { bucketUrl: lake.dir },
+                                 storage: { bucketUrl: dataPath },
                               },
                            },
                         ],
@@ -147,7 +163,7 @@ describe.skipIf(!url)("storageRead in the access record", () => {
                               type: "ducklake",
                               ducklakeConnection: {
                                  catalog: catalogOf(pg),
-                                 storage: { bucketUrl: lake.dir },
+                                 storage: { bucketUrl: dataPath },
                                  destinationSchema: "extracts",
                               },
                            },
@@ -158,13 +174,18 @@ describe.skipIf(!url)("storageRead in the access record", () => {
                env: { PUBLISHER_DUCKDB_STORAGE_READ_STATS: String(enabled) },
             });
             await server.waitUntilServing(120_000);
-            const created = (await (
-               await fetch(`${api()}/materializations`, {
-                  method: "POST",
-                  headers: { "content-type": "application/json" },
-                  body: "{}",
-               })
-            ).json()) as { id: string };
+            const posted = await fetch(`${api()}/materializations`, {
+               method: "POST",
+               headers: { "content-type": "application/json" },
+               body: "{}",
+            });
+            const created = (await posted.json()) as { id: string };
+            // A refused build has no id to poll: say why, not "did not settle".
+            if (posted.status !== 201) {
+               throw new Error(
+                  `build refused ${posted.status}: ${JSON.stringify(created)}`,
+               );
+            }
             const run = await pollFor(
                async () =>
                   (await (
