@@ -942,6 +942,11 @@ const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
 const INTO_INVALID =
    'into= must name a managed database\'s connection and a table on it, each a letter or underscore followed by letters, digits and underscores, as into="credible.orders"';
 
+/** `extract-origin-unconfigured`'s message for `q`, which reads connection `c`. */
+function originUnconfigured(q: string, c: string): string {
+   return `${q} reads ${c}, which is not a connection this environment configures: configure ${c}, or read the extract's origin through one that is`;
+}
+
 /** `extract-destination-unconfigured`'s message for `<connection>.<name>` `declared`. */
 function destinationUnconfigured(declared: string, connection: string): string {
    return `${declared}: no storage destination builds extracts for ${connection}: configure one over its catalog whose destinationSchema is not main or a schema ${connection} reads`;
@@ -3337,6 +3342,27 @@ export class ExtractBinder {
                   : destinationUnconfigured(declared, d.connection),
          });
       }
+      // A connection no configuration names leaves its dataset identity
+      // unknown, so no address can be computed: the load fails, as for a
+      // destination. One that is configured but down is the origin's state.
+      const configured = new Map<string, boolean>();
+      for (const d of scan.declarations) {
+         for (const c of d.readsConnections) {
+            if (!configured.has(c)) {
+               configured.set(
+                  c,
+                  !("unknown" in (await this.connectionConfig(c))),
+               );
+            }
+            if (configured.get(c)) continue;
+            findings.push({
+               code: "extract-origin-unconfigured",
+               modelPath: d.modelPath,
+               line: d.at.line,
+               message: originUnconfigured(d.queryName, c),
+            });
+         }
+      }
       if (findings.length > 0) {
          throw new ExtractDeclarationError(findings);
       }
@@ -4285,9 +4311,11 @@ export class ExtractBinder {
          for (const c of d.readsConnections) {
             const looked = await this.connectionConfig(c);
             if ("unknown" in looked) {
+               // The load refuses it (extract-origin-unconfigured); here only
+               // when the environment changed since.
                unconfigured ??= {
                   code: "extract-origin-unreachable",
-                  message: `${d.queryName} reads ${c}, which is not a connection this environment configures`,
+                  message: originUnconfigured(d.queryName, c),
                };
                configs.set(c, undefined);
                continue;
