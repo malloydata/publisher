@@ -330,8 +330,9 @@ query: q is raw -> {
 }
 `,
       });
-      // raw's and s's own fields fit; j's extension does not.
-      const notes = authoredNotes(modelDef, 6);
+      // s's own fields fit; j's extension does not. raw carries none of this
+      // file's notes, so it is not read and takes none of the budget.
+      const notes = authoredNotes(modelDef, 5);
       expect(
          annotationNearMisses(notes)
             .filter((f) => f.outcome === "malformed")

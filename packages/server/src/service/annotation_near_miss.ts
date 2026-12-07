@@ -918,7 +918,8 @@ export function authoredNotes(
    // copy of a field is never where that field's note is placed. Every join
    // is read, at any depth; a struct's fields are read once, which also
    // ends a cycle. A walk past its budget stops reading fields and says so
-   // with an error finding (`unread`), so no note goes unchecked unseen.
+   // with an error finding (`unread`), so no note goes unchecked unseen; a
+   // list it skips for carrying none of this file's notes takes none of it.
    let level: {
       owner: string;
       fields: readonly FieldDef[];
@@ -936,6 +937,41 @@ export function authoredNotes(
    // are both read.
    const walked = new Set<string>();
    const walkedLists = new Set<readonly FieldDef[]>();
+   // Whether anything the walk reads below a field list (its fields' notes,
+   // its joins' fields, its views' outputs) carries a note this file wrote.
+   // Most such lists come from imported files; but a note written here can
+   // sit inside one (`extend`, `include`), so the test is the notes, not
+   // where the list was declared.
+   const ownIn = (annotations: AnnotationsDef | undefined) =>
+      (annotations?.blockNotes?.some(own) ?? false) ||
+      (annotations?.notes?.some(own) ?? false);
+   const outputsCarryOwn = (pipeline: readonly PipeSegment[]): boolean =>
+      pipeline.some(
+         (segment) =>
+            "queryFields" in segment &&
+            segment.queryFields.some(
+               (field) =>
+                  ownIn(field.annotations) ||
+                  (field.type === "turtle" && outputsCarryOwn(field.pipeline)),
+            ),
+      );
+   const carries = new Map<readonly FieldDef[], boolean>();
+   const carriesOwn = (fields: readonly FieldDef[]): boolean => {
+      let found = carries.get(fields);
+      if (found === undefined) {
+         carries.set(fields, false); // a cycle back to this list adds nothing
+         found = fields.some(
+            (field) =>
+               ownIn(field.annotations) ||
+               (field.type === "turtle" && outputsCarryOwn(field.pipeline)) ||
+               ("join" in field &&
+                  "fields" in field &&
+                  carriesOwn(field.fields)),
+         );
+         carries.set(fields, found);
+      }
+      return found;
+   };
    const position = (at: DocumentLocation | undefined) =>
       at ? `${at.url}#${at.range.start.line}:${at.range.start.character}` : "";
    const keyOf = (fields: readonly FieldDef[]) =>
@@ -957,6 +993,8 @@ export function authoredNotes(
          // The same list again is skipped before its key is built.
          if (walkedLists.has(fields)) continue;
          walkedLists.add(fields);
+         // A list with none of this file's notes below it adds nothing.
+         if (!carriesOwn(fields)) continue;
          const key = keyOf(fields);
          if (walked.has(key)) continue;
          walked.add(key);
@@ -1011,7 +1049,7 @@ export function authoredNotes(
       level = next;
    }
    for (const { name, pipeline, input } of outputs) {
-      addOutputs(pipeline, name, input);
+      if (outputsCarryOwn(pipeline)) addOutputs(pipeline, name, input);
    }
    return out;
 }
