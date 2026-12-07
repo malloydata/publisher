@@ -43,3 +43,7 @@ export type StoredTier = (typeof STORED_TIERS)[number];
 /** The legs a query is routed over, in the router's order. */
 export const LEGS = ["view", "query", "rollup", "served"] as const;
 export type Leg = (typeof LEGS)[number];
+
+/** The legs whose stored result a `#@ persist` or `#(materialize)` note declares in place. */
+export const RESULT_LEGS = ["view", "query"] as const satisfies readonly Leg[];
+export type ResultLeg = (typeof RESULT_LEGS)[number];

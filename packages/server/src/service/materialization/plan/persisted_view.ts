@@ -371,7 +371,6 @@ export function persistedViewRefusalFinding(
    model: string,
    answered = "so the view is served live",
 ): PackageAnnotationFinding {
-   // malloy-text: names quoted in a finding's message, not generated Malloy
    const on = `${spellingText(refusal.spelling)} on view "${refusal.viewName}" of source "${refusal.sourceName}"`;
    const route = refusal.spelling ?? "@";
    const subject = `${refusal.sourceName} -> ${refusal.viewName}`;

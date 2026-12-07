@@ -35,6 +35,7 @@ import {
    routeOfNote,
 } from "../../annotation_reader";
 import type { AnnotationNote } from "../../annotations";
+import type { ResultLeg } from "../domain/vocabulary";
 import { readNotes } from "./declaration";
 import { carriedPersistKeys } from "./materialize_plan";
 import { persistLineOf } from "./build_file_generator";
@@ -44,7 +45,7 @@ import {
 } from "./persist_annotation_validation";
 
 /** Where a stored result is declared. */
-export type ResultPosition = "view" | "query";
+export type ResultPosition = ResultLeg;
 
 /** One reason a `#(materialize)` result declaration is invalid, with its code. */
 export interface ResultProblem {
