@@ -195,7 +195,7 @@ describe("compilePackageBuildPlan", () => {
       const pkg = await flagPackages.create({
          "base.malloy": `source: raw is duckdb.sql("select 1 as a")\n`,
          "agg.malloy": `import "base.malloy"
-#(materialize) name="daily_t"
+#@ persist
 source: daily is raw -> { group_by: a }
 `,
       });

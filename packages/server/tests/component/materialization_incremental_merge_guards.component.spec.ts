@@ -92,14 +92,14 @@ describe.skipIf(!POSTGRES_URL)(
          const model = () => `##! experimental.persistence
 source: ev is pg.table('public.ev')
 
-#(materialize) name="events" refresh="incremental" watermark="loaded_at" merge_key="id"
+#@ persist name="events" refresh="incremental" watermark="loaded_at" merge_key="id"
 source: events is ev -> { select: id, loaded_at, amt }
 
 source: live_events is ev -> { select: id, loaded_at, amt }
 
 source: evj is pg.table('public.evj')
 
-#(materialize) name="events_json" refresh="incremental" watermark="loaded_at" merge_key="payload"
+#@ persist name="events_json" refresh="incremental" watermark="loaded_at" merge_key="payload"
 source: events_json is evj -> { select: payload, loaded_at, amt }
 `;
 
@@ -302,7 +302,7 @@ source: events_json is evj -> { select: payload, loaded_at, amt }
             const [w, ...rest] = await warned();
             expect(rest).toEqual([]);
             expect(w.subject).toBe("events");
-            expect(w.message).toContain('merge_key=["id"] is not unique');
+            expect(w.message).toContain('merge_key="id" is not unique');
 
             // The table now holds key 3 twice, as live does. A delta
             // reading it once would rewrite both stored rows as that one,
@@ -398,7 +398,7 @@ describe("an incremental merge on a DuckDB connection whose delta repeats a key"
 ##! experimental.givens
 source: ev is duckdb.table('ev')
 
-#(materialize) name="events" refresh="incremental" watermark="loaded_at" merge_key="id"
+#@ persist name="events" refresh="incremental" watermark="loaded_at" merge_key="id"
 source: events is ev -> { select: id, loaded_at, amt }
 
 source: live_events is ev -> { select: id, loaded_at, amt }
@@ -407,7 +407,7 @@ given: ORG_ID :: number is 1
 
 source: orders is duckdb.table('xt_orders')
 
-#(materialize) name="xt_rows" refresh="incremental" watermark="batch" merge_key="order_id"
+#@ persist name="xt_rows" refresh="incremental" watermark="batch" merge_key="order_id"
 source: order_rows is orders -> {
   group_by: order_id, org_id, batch
   aggregate: amount_total is amount.sum()
@@ -588,7 +588,7 @@ source: order_rows is orders -> {
       const [w, ...rest] = await warned();
       expect(rest).toEqual([]);
       expect(w.subject).toBe("events");
-      expect(w.message).toContain('merge_key=["id"] is not unique');
+      expect(w.message).toContain('merge_key="id" is not unique');
 
       // The table holds key 3 twice, as live does: no boundary was recorded.
       await insert([[4, 10, 40]]);
