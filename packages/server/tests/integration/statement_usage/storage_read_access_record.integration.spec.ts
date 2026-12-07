@@ -72,7 +72,7 @@ source: orders is pg.table('public.orders')
  * lists them. The data path also holds files no table reads any more, and
  * the lake can hold other tables, so neither the directory nor every table
  * is the answer. Fails, naming every table, when the extract's is not the
- * one live table named after it.
+ * one live generation table named after it.
  */
 async function liveDataFiles(attach: string): Promise<string[]> {
    const instance = await DuckDBInstance.create(":memory:");
@@ -97,12 +97,18 @@ async function liveDataFiles(attach: string): Promise<string[]> {
             rows.map((r) => r.data_file),
          );
       }
+      // The extract's rows are in its generation tables; its `__head` is a
+      // one-row table naming the current generation, which a read of the
+      // extract does not scan.
       const ours = [...byTable].filter(
-         ([name, files]) => name.includes("stored_totals") && files.length > 0,
+         ([name, files]) =>
+            name.includes("stored_totals") &&
+            !name.endsWith("__head") &&
+            files.length > 0,
       );
       if (ours.length !== 1) {
          throw new Error(
-            `expected one live stored_totals table, got: ${JSON.stringify(Object.fromEntries(byTable))}`,
+            `expected one live stored_totals generation table, got: ${JSON.stringify(Object.fromEntries(byTable))}`,
          );
       }
       return ours[0][1];
