@@ -266,12 +266,6 @@ export interface ExtractDeclaration {
     * per query (a view cannot be made to read another table).
     */
    reroot?: { start: number; end: number; text: string };
-   /**
-    * A named query target's output notes, by output name: the notes its
-    * text gives each output (a statement's notes, then the field's own), as
-    * Malloy attaches them. Its re-root carries them.
-    */
-   outputNotes?: Record<string, string[]>;
    /** A view target's source, and its view: where their names are (url, 0-based line and column). */
    sourceAt?: { url: string; line: number; character: number };
    viewAt?: { url: string; line: number; character: number };
@@ -2139,7 +2133,7 @@ function compareDeclarations(
    return out;
 }
 
-/** The query statements whose fields take a statement's notes as block notes. */
+/** The query statements whose fields take the statement's notes. */
 const FIELD_STATEMENTS = new Set([
    "GROUP_BY",
    "AGGREGATE",
@@ -2148,81 +2142,6 @@ const FIELD_STATEMENTS = new Set([
    "CALCULATE",
    "PROJECT",
 ]);
-
-/**
- * The notes `node`'s text gives each output it names: the notes before its
- * statement (`# bar_chart` before `group_by:`), then the field's own, as
- * Malloy attaches them. A name in a later stage replaces an earlier one's.
- */
-function outputNotesOf(
-   file: ParsedFile,
-   node: ParseNode,
-): Record<string, string[]> {
-   const out: Record<string, string[]> = {};
-   if (!node.start || !node.stop) return out;
-   let pending: string[] = [];
-   let block: string[] = [];
-   let expectField = false;
-   // Only a stage's own statements name its outputs: a nested block (a
-   // nest's own stage, an extend) and an argument list name none.
-   let curly = 0;
-   let paren = 0;
-   for (let i = node.start.tokenIndex; i <= node.stop.tokenIndex; i++) {
-      const token = file.tokens[i];
-      if (!token || (token.channel ?? 0) !== 0) continue;
-      const symbol = file.symbol(token);
-      if (symbol === "OCURLY") curly++;
-      else if (symbol === "CCURLY") curly--;
-      else if (symbol === "OPAREN") paren++;
-      else if (symbol === "CPAREN") paren--;
-      const own =
-         (curly === 1 && paren === 0) ||
-         ((symbol === "OCURLY" || symbol === "CCURLY") && curly <= 1);
-      if (!own) {
-         if (symbol !== "ANNOTATION") pending = [];
-         continue;
-      }
-      if (symbol === "ANNOTATION") {
-         pending.push((token.text ?? "").replace(/\r?\n$/, ""));
-         continue;
-      }
-      if (NOTE_TOKENS.has(symbol)) continue;
-      if (FIELD_STATEMENTS.has(symbol)) {
-         block = pending;
-         pending = [];
-         expectField = true;
-         continue;
-      }
-      if (symbol === "COMMA") {
-         expectField = true;
-         continue;
-      }
-      if (
-         symbol === "SEMI" ||
-         symbol === "CCURLY" ||
-         symbol === "OCURLY" ||
-         (/^[A-Z_]+$/.test(symbol) && (token.text ?? "").endsWith(":"))
-      ) {
-         block = [];
-         pending = [];
-         expectField = false;
-         continue;
-      }
-      if (expectField && (symbol === "IDENTIFIER" || symbol === "BQ_STRING")) {
-         const text = token.text ?? "";
-         const name =
-            symbol === "BQ_STRING" ? ParseUtil.parseString(text, "`") : text;
-         // A field's own line starts a field: `name`, `name is …`.
-         const notes = [...block, ...pending];
-         if (notes.length > 0) out[name] = notes;
-         else delete out[name];
-         pending = [];
-         expectField = false;
-         continue;
-      }
-   }
-   return out;
-}
 
 /** One target of a `#(extract)`: what it is, and the expression its query is. */
 interface TargetOf {
@@ -2781,9 +2700,6 @@ function declarationsOf(
                : {}),
             at: { url: file.file.url, line },
             ...rerootOf(file.file, def, target, declared, sourceOf(def)),
-            ...(target.kind === "query"
-               ? { outputNotes: outputNotesOf(file.file, def.node) }
-               : {}),
             ...(target.kind === "view"
                ? {
                     generatedQuery: generatedQueryName(declared),

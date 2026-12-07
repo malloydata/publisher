@@ -37,6 +37,8 @@ export interface CompiledExtractQuery {
    fields: readonly FieldDef[];
    /** Its final stage's ordering: each output, by name or 1-based position, and its direction. */
    orderBy?: readonly { field: string | number; dir?: "asc" | "desc" }[];
+   /** The time zone it computes in, when one is set (its own or its head's). */
+   queryTimezone?: string;
 }
 
 /**

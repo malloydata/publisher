@@ -310,8 +310,9 @@ describe("a rewritten storage= declaration, bound", () => {
       expect(lines[0]).toBe(
          `#(extract) into="credible.${table("m.malloy", "orders")}" freshness.window="1h"`,
       );
+      // Read through a stage that gives its outputs in the order live does.
       expect(lines[1]).toBe(
-         `source: orders is credible.table('${table("m.malloy", "orders")}') extend {`,
+         `source: orders is credible.table('${table("m.malloy", "orders")}') -> { select: id, name, amount } extend {`,
       );
       expect(lines.length).toBe(ORDERS.split("\n").length);
       expect(binder.rerootedModelPaths()).toEqual(["m.malloy"]);

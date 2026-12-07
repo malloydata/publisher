@@ -52,6 +52,7 @@
 
 import { runBounded } from "../materialization/domain/bounded_pool";
 import {
+   Annotations,
    PersistSource,
    Runtime,
    type Connection,
@@ -204,7 +205,13 @@ import {
    type ExtractDeclaration,
    type ExtractFinding,
    type ExtractScan,
+   type TextEdit,
 } from "./extract_scan";
+import {
+   attachesToOf,
+   publisherRouteOf,
+   PUBLISHER_ROUTES,
+} from "../annotation_reader";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -4579,17 +4586,13 @@ export class ExtractBinder {
       // held to and the load's warnings.
       await this.readShapes(scan);
       await this.assertModelRefinements(scan);
-      // A named query's re-root carries its output's notes and ordering.
-      const carried = new Map<object, string>();
+      // Each target's re-root, carrying what its output looks like live.
+      const carried = new Map<TextEdit, TextEdit>();
       for (const d of scan.declarations) {
-         if (d.targetKind !== "query" || !d.reroot) continue;
+         if (!d.reroot) continue;
          const text = scan.texts?.get(d.modelPath);
          if (text === undefined) continue;
-         const reroot = await this.namedQueryReroot(
-            d,
-            scan,
-            text.slice(d.reroot.start, d.reroot.end),
-         );
+         const reroot = await this.copyReroot(d, scan, text);
          if (reroot !== undefined) carried.set(d.reroot, reroot);
       }
       const out: { modelPath: string; source: string }[] = [];
@@ -4600,7 +4603,9 @@ export class ExtractBinder {
          ...(scan.originals?.keys() ?? []),
       ]);
       for (const modelPath of paths) {
-         const edits = scan.rewrites?.get(modelPath) ?? [];
+         const edits = (scan.rewrites?.get(modelPath) ?? []).map(
+            (e) => carried.get(e) ?? e,
+         );
          // The text the scan read, so what is re-rooted is what was scanned.
          let text = scan.texts?.get(modelPath);
          if (
@@ -4610,17 +4615,17 @@ export class ExtractBinder {
             continue;
          }
          const before = text;
+         // What is added past the file's end moves no line.
+         const appended = edits
+            .filter((e) => e.start === before.length)
+            .reduce((n, e) => n + newlines(e.text), 0);
          for (const e of [...edits].sort((a, b) => b.start - a.start)) {
-            text =
-               text.slice(0, e.start) +
-               (carried.get(e) ?? e.text) +
-               text.slice(e.end);
+            text = text.slice(0, e.start) + e.text + text.slice(e.end);
          }
          // A view target is identified by where its name is: a re-root that
          // moved a line would leave its calls unrecognised, so it fails the
          // compile rather than run one live.
-         const lines = (t: string) => (t.match(/\n/g) ?? []).length;
-         if (lines(text) !== lines(before)) {
+         if (newlines(text) !== newlines(before) + appended) {
             throw new Error(
                `${modelPath}: re-rooting its extract targets would move its lines`,
             );
@@ -4846,6 +4851,7 @@ export class ExtractBinder {
          .getPreparedResult();
       const structDef = prepared.resultExplore.structDef as {
          fields: readonly FieldDef[];
+         queryTimezone?: string;
          resultMetadata?: {
             orderBy?: { field: string | number; dir?: "asc" | "desc" }[];
          };
@@ -4856,6 +4862,9 @@ export class ExtractBinder {
          fields: structDef.fields,
          ...(structDef.resultMetadata?.orderBy
             ? { orderBy: structDef.resultMetadata.orderBy }
+            : {}),
+         ...(structDef.queryTimezone !== undefined
+            ? { queryTimezone: structDef.queryTimezone }
             : {}),
       };
    }
@@ -4889,70 +4898,218 @@ export class ExtractBinder {
    }
 
    /**
-    * A named query target's re-root, carrying what its output looks like:
-    * each output in order, with the notes its final stage gave it (render
-    * tags, labels), and that stage's ordering. Its line breaks match the
-    * expression it replaces, so no later line moves; one that needs more
-    * lines than that has them.
+    * `d`'s re-root (`d.reroot`), carrying what its output looks like live:
+    * each output in order, with the notes it carries as written (render
+    * tags, labels, docs, classes; {@link carriedNote}; a hand-written
+    * extract's only) and its timeframe,
+    * and a named query's final ordering. A named query's or a query-shaped
+    * source's replaces the expression it re-roots in as many line breaks,
+    * so no later line moves, dropping the notes when they need more. A view
+    * target's generated query is added past the file's end, where its notes
+    * move no line, unless the file calls it, when it stays after its
+    * source's statement, on one line, without them. Undefined, and the
+    * plain re-root stands, when `d`'s query does not compile here: its
+    * readers' compile reports why.
     */
-   private async namedQueryReroot(
+   private async copyReroot(
       d: ExtractDeclaration,
       scan: ExtractScan,
-      original: string,
-   ): Promise<string | undefined> {
+      fileText: string,
+   ): Promise<TextEdit | undefined> {
       if (!d.reroot) return undefined;
       let compiled: CompiledExtractQuery;
       try {
          compiled = await this.compile(d, scan);
       } catch {
-         // Its readers' compile reports why; the plain re-root stands.
          return undefined;
       }
+      // A retired storage= declaration's copy carries no notes, as its
+      // warning says (storage_rewrite.ts, `annotationsDropped`).
+      const notes = d.generatedFrom
+         ? undefined
+         : await this.outputNotesAsWritten(d, scan);
+      const outputs = compiled.fields.map((f) => ({
+         name: f.name,
+         notes: notes?.get(f.name) ?? [],
+         timeframe: retruncation(f, compiled.queryTimezone),
+      }));
       // malloy-text: the declaration's own connection and target, each an identifier (extract-into-invalid)
       const table = `${d.connection}.table('${d.target}')`;
-      const order = (compiled.orderBy ?? []).map((o) => {
-         const name =
-            typeof o.field === "number"
-               ? compiled.fields[o.field - 1]?.name
-               : o.field;
-         return name === undefined
-            ? undefined
-            : `${identifier(name)}${o.dir ? ` ${o.dir}` : ""}`;
-      });
-      const orderBy =
-         order.length > 0 && order.every((o) => o !== undefined)
-            ? // malloy-text: each output by quoted name, and its direction
-              ` order_by: ${order.join(", ")}`
-            : "";
-      // A note runs to the end of its line, so each takes one; an output
-      // with none shares the line before it. Every line after the re-root
-      // keeps its number (a view target is identified by where its name
-      // is), so a layout that needs more line breaks than the expression it
-      // replaces has drops the notes rather than move a line.
-      let text = `${table} -> { select:`;
-      let first = true;
-      for (const field of compiled.fields) {
-         const notes = d.outputNotes?.[field.name] ?? [];
-         if (notes.length > 0) {
-            text += `${first ? "" : ","}\n${notes.join("\n")}\n${identifier(field.name)}`;
-         } else {
-            text += `${first ? "" : ","} ${identifier(field.name)}`;
+      const marker = d.targetKind === "source" ? "" : `; ${rerootMarker(d)}`;
+      const orderBy = d.targetKind === "query" ? orderByOf(compiled) : "";
+      if (d.targetKind === "view") {
+         const name = identifier(d.generatedQuery!);
+         const called = (scan.rewrites?.get(d.modelPath) ?? []).some(
+            (e) => e !== d.reroot && e.text === name,
+         );
+         if (called) {
+            return {
+               ...d.reroot,
+               text: ` query: ${name} is ${copyStage(table, outputs, marker, orderBy, 0)}`,
+            };
          }
-         first = false;
+         const at = fileText.length;
+         return {
+            start: at,
+            end: at,
+            text: `${fileText.endsWith("\n") || at === 0 ? "" : "\n"}query: ${name} is ${copyStage(table, outputs, marker, orderBy, Infinity)}\n`,
+         };
       }
-      const marker = rerootMarker(d);
-      text += `${orderBy}; ${marker} }`;
-      const breaks = (original.match(/\n/g) ?? []).length;
-      const used = (text.match(/\n/g) ?? []).length;
-      if (used > breaks) {
-         const plain = compiled.fields
-            .map((f) => identifier(f.name))
-            .join(", ");
-         // malloy-text: each output by quoted name, its ordering, and the re-root's marker
-         text = `${table} -> { select: ${plain}${orderBy}; ${marker} }`;
-      }
-      return text + "\n".repeat(breaks - (text.match(/\n/g) ?? []).length);
+      const breaks = newlines(fileText.slice(d.reroot.start, d.reroot.end));
+      const text = copyStage(table, outputs, marker, orderBy, breaks);
+      return { ...d.reroot, text: text + "\n".repeat(breaks - newlines(text)) };
    }
+
+   /**
+    * Each output of `d`'s target with the notes it carries as written, run
+    * as written over the file the scan read (its notes kept, never
+    * re-rooted): `run: q`, `run: s -> v`, or `run: s -> { select: * }`,
+    * whose outputs carry `s`'s fields' notes. Only notes a copy's output
+    * may carry ({@link carriedNote}), each without its line break.
+    * Undefined when it does not compile here.
+    */
+   private async outputNotesAsWritten(
+      d: ExtractDeclaration,
+      scan: ExtractScan,
+   ): Promise<Map<string, string[]> | undefined> {
+      const run =
+         d.targetKind === "query"
+            ? `run: ${identifier(d.queryName)}`
+            : d.targetKind === "view"
+              ? `run: ${identifier(d.sourceName!)} -> ${identifier(d.viewName!)}`
+              : `run: ${identifier(d.sourceName!)} -> { select: * }`;
+      const root = nodePath.resolve(this.pkg.packagePath);
+      const runtime = new Runtime({
+         urlReader: {
+            readURL: async (url: URL) => {
+               const abs = nodePath.resolve(fileURLToPath(url));
+               if (!abs.startsWith(root + nodePath.sep)) {
+                  throw new Error(`${url} is not a package file`);
+               }
+               const modelPath = nodePath
+                  .relative(root, abs)
+                  .replace(/\\/g, "/");
+               return (
+                  scan.originals?.get(modelPath) ??
+                  scan.texts?.get(modelPath) ??
+                  fsp.readFile(abs, "utf8")
+               );
+            },
+         },
+         connections: { lookupConnection: (name) => this.base(name) },
+      });
+      try {
+         const prepared = await runtime
+            .loadModel(pathToFileURL(nodePath.join(root, d.modelPath)))
+            // malloy-text: the author's own target, by its quoted names
+            .loadQuery(run)
+            .getPreparedResult();
+         const fields = (
+            prepared.resultExplore.structDef as { fields: readonly FieldDef[] }
+         ).fields;
+         return new Map(
+            fields.map((f) => [
+               f.name,
+               new Annotations(f.annotations)
+                  .texts()
+                  .filter(carriedNote)
+                  .map((t) => t.replace(/\n$/, "")),
+            ]),
+         );
+      } catch {
+         return undefined;
+      }
+   }
+}
+
+/** How many line breaks `text` holds. */
+function newlines(text: string): number {
+   return (text.match(/\n/g) ?? []).length;
+}
+
+/**
+ * Whether a copy's output carries `note`, which its live output carries: a
+ * note on a route that attaches to a dimension (a render tag, `#(doc)`,
+ * `#(classification)`), or on an app's own route. Never one that directs a
+ * build or a gate (`#@`, `#(rollup)`), which on a copy's output would be
+ * misplaced, nor `#(column)`, which says how the extract builds the column
+ * and is read from its text.
+ */
+function carriedNote(note: string): boolean {
+   const route = publisherRouteOf(note);
+   if (route === undefined || route === "column") return false;
+   const spec = PUBLISHER_ROUTES[route];
+   if (!spec) return true;
+   return (
+      !spec.reserved &&
+      attachesToOf(route, note).placements.includes("dimension")
+   );
+}
+
+/**
+ * The timeframe a copy's output `field` is read back at, so it is typed as
+ * live types it (`order_date.month`): its own, when re-truncating its stored
+ * value gives that value back. A date's always does; a timestamp's only when
+ * no time zone was set, since the copy holds it truncated in that zone and a
+ * re-root truncates in UTC.
+ */
+function retruncation(
+   field: FieldDef,
+   queryTimezone: string | undefined,
+): string | undefined {
+   const timeframe = (field as { timeframe?: string }).timeframe;
+   if (timeframe === undefined) return undefined;
+   if (field.type === "date") return timeframe;
+   return field.type === "timestamp" && queryTimezone === undefined
+      ? timeframe
+      : undefined;
+}
+
+/** A named query's final ordering, as an `order_by:` of its outputs; empty when it has none or one cannot be named. */
+function orderByOf(compiled: CompiledExtractQuery): string {
+   const order = (compiled.orderBy ?? []).map((o) => {
+      const name =
+         typeof o.field === "number"
+            ? compiled.fields[o.field - 1]?.name
+            : o.field;
+      return name === undefined
+         ? undefined
+         : `${identifier(name)}${o.dir ? ` ${o.dir}` : ""}`;
+   });
+   return order.length > 0 && order.every((o) => o !== undefined)
+      ? // malloy-text: each output by quoted name, and its direction
+        ` order_by: ${order.join(", ")}`
+      : "";
+}
+
+/**
+ * The stage a re-root reads its copy through: `table -> { select: … }`,
+ * each output in order, re-truncated to its timeframe, after its notes. A
+ * note runs to the end of its line, so each takes one, and an output with
+ * none shares the line before it. With more line breaks than `breaks`, the
+ * notes are dropped.
+ */
+function copyStage(
+   table: string,
+   outputs: readonly { name: string; notes: string[]; timeframe?: string }[],
+   marker: string,
+   orderBy: string,
+   breaks: number,
+): string {
+   const stage = (withNotes: boolean) => {
+      // malloy-text: each output by quoted name, re-truncated to its own timeframe
+      const fields = outputs.map((o) => {
+         const name = identifier(o.name);
+         const field = o.timeframe ? `${name} is ${name}.${o.timeframe}` : name;
+         return withNotes && o.notes.length > 0
+            ? `\n${o.notes.join("\n")}\n${field}`
+            : ` ${field}`;
+      });
+      // malloy-text: the copy's table, its outputs, their ordering, and the re-root's marker
+      return `${table} -> { select:${fields.join(",")}${orderBy}${marker} }`;
+   };
+   const full = stage(true);
+   return newlines(full) <= breaks ? full : stage(false);
 }
 
 /**

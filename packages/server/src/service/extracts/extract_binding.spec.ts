@@ -12,6 +12,7 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
+   Annotations,
    FixedConnectionMap,
    MalloyConfig,
    Runtime,
@@ -24,6 +25,7 @@ import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { classifyToolError } from "../../mcp/handler_utils";
+import { classificationFindingsBySource } from "../classification_findings";
 import { isTransientDatabaseError } from "../../transient_database_errors";
 import { createModelRuntime } from "../model_runtime";
 import { describeExtractColumns } from "./describe_extract";
@@ -1236,6 +1238,128 @@ source: after is pg.table('main.src_orders')
       expect(one.source).toContain(
          "compact_extract is credible.table('compact') -> { select: name, n order_by: name desc; where: 'publisher-extract-reroot credible.compact' = 'publisher-extract-reroot credible.compact' }",
       );
+   });
+
+   it("re-roots a query-shaped source and a view target onto their copies as live outputs them: in order, with their notes, classes and timeframes", async () => {
+      await origin.runSQL(
+         "CREATE OR REPLACE TABLE src_sales AS SELECT 1::BIGINT AS id, 'Acme' AS name, 2.5::DOUBLE AS amount, TIMESTAMP '2024-03-05 10:30:00' AS ts, DATE '2024-03-05' AS d",
+      );
+      const text = `source: sales is pg.table('main.src_sales') extend {
+  # currency
+  #(doc) "Revenue"
+  measure: total is amount.sum()
+  #(extract) into="credible.by_name"
+  view: by_name is { group_by: name; aggregate: total, n is count() }
+}
+
+#(carries) ["pii", "none"]
+#(extract) into="credible.sales_copy"
+source: sales_copy is pg.table('main.src_sales') -> {
+  group_by:
+    #(classification) "pii"
+    # label="Name"
+    name
+    #(classification) "none"
+    d_month is d.month
+    #(classification) "none"
+    ts_hour is ts.hour
+  aggregate:
+    #(classification) "none"
+    # percent
+    share is amount.sum()
+} extend {
+  measure: shares is share.sum()
+}
+`;
+      const dir = writePackage("carried", { "c.malloy": text });
+      const binder = mappingBinderFor("carried", dir);
+      const [file] = await binder.rerootedFiles(await binder.scan());
+      // Every line keeps its number: the view's generated query, with its
+      // notes, is added past the file's end.
+      const lines = file.source.split("\n");
+      const written = text.split("\n");
+      expect(lines.slice(0, 10)).toEqual(written.slice(0, 10));
+      expect(lines[24]).toBe(written[24]);
+      expect(lines.slice(written.length - 1).join("\n")).toStartWith(
+         "query: __publisher_extract__credible__by_name is credible.table('by_name') -> { select:",
+      );
+
+      // The copies, each with its columns in the order a build writes them.
+      const copies = session("carried_copies");
+      await copies.runSQL(
+         "CREATE TABLE by_name AS SELECT 1::BIGINT AS n, 'Acme' AS name, 2.5::DOUBLE AS total",
+      );
+      await copies.runSQL(
+         "CREATE TABLE sales_copy AS SELECT 'Acme' AS name, 2.5::DOUBLE AS share, DATE '2024-03-01' AS d_month, TIMESTAMP '2024-03-05 10:00:00' AS ts_hour",
+      );
+      const url = pathToFileURL(path.join(dir, "c.malloy"));
+      const runtime = new Runtime({
+         urlReader: { readURL: async () => file.source },
+         connections: {
+            lookupConnection: async (n) => (n === "credible" ? copies : origin),
+         },
+      });
+      const outputs = async (query: string) => {
+         const prepared = await runtime
+            .loadModel(url)
+            .loadQuery(query)
+            .getPreparedResult();
+         return (
+            prepared.resultExplore.structDef as {
+               fields: {
+                  name: string;
+                  timeframe?: string;
+                  annotations?: never;
+               }[];
+            }
+         ).fields.map((f) => ({
+            name: f.name,
+            ...(f.timeframe ? { timeframe: f.timeframe } : {}),
+            notes: new Annotations(f.annotations).texts().map((t) => t.trim()),
+         }));
+      };
+      try {
+         expect(
+            await outputs("run: __publisher_extract__credible__by_name"),
+         ).toEqual([
+            { name: "name", notes: [] },
+            { name: "total", notes: ["# currency", '#(doc) "Revenue"'] },
+            { name: "n", notes: [] },
+         ]);
+         expect(
+            await outputs(
+               "run: sales_copy -> { select: name, d_month, ts_hour, share }",
+            ),
+         ).toEqual([
+            {
+               name: "name",
+               notes: ['#(classification) "pii"', '# label="Name"'],
+            },
+            {
+               name: "d_month",
+               timeframe: "month",
+               notes: ['#(classification) "none"'],
+            },
+            {
+               name: "ts_hour",
+               timeframe: "hour",
+               notes: ['#(classification) "none"'],
+            },
+            {
+               name: "share",
+               notes: ['#(classification) "none"', "# percent"],
+            },
+         ]);
+         // Its #(carries) finds every field it exposes classified.
+         const model = await runtime.loadModel(url).getModel();
+         expect(
+            classificationFindingsBySource("c.malloy", model._modelDef).get(
+               "sales_copy",
+            )?.leaks,
+         ).toEqual([]);
+      } finally {
+         await copies.close();
+      }
    });
 
    it("places a view target's and its source's names as Malloy's IR does, in code points, past an astral character", async () => {
