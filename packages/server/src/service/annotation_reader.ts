@@ -633,11 +633,13 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
             "remove it: every table is built by CREATE TABLE AS SELECT",
       },
    },
+   // On a view or named query it stores the result, as `#@ persist` there
+   // does (`plan/materialize_result.ts`).
    materialize: {
       payload: "tag",
-      attachesTo: ["source"],
+      attachesTo: ["source", "query", "view"],
       grammar:
-         'MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2 days"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.fallback` `live`, `stale_ok` or `fail`; `inline` a list of the source\'s joins; `storage` a destination name, rewritten to an extract.',
+         'MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2 days"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.fallback` `live`, `stale_ok` or `fail`; `inline` a list of the source\'s joins; `storage` a destination name, rewritten to an extract. On a view or a named query it stores the result, as `#@ persist` there does: `name`, `freshness` and `queryMetadata` are read; `inline=` and the incremental keys are `materialize-view-invalid` or `materialize-query-invalid`, and `storage=` is `materialize-retired-key`.',
       keys: MATERIALIZE_KEYS,
       retiredKeys: {
          sharing: SHARING_RETIRED,
@@ -767,6 +769,16 @@ export const PERSIST_VIEW_INVALID_CODE = "persist-view-invalid";
 export const PERSIST_QUERY_INVALID_CODE = "persist-query-invalid";
 export const PERSIST_VIEW_UNPARSEABLE_CODE = "persist-view-unparseable";
 export const PERSIST_QUERY_UNPARSEABLE_CODE = "persist-query-unparseable";
+export const MATERIALIZE_VIEW_INVALID_CODE = "materialize-view-invalid";
+export const MATERIALIZE_QUERY_INVALID_CODE = "materialize-query-invalid";
+export const MATERIALIZE_VIEW_UNPARSEABLE_CODE = "materialize-view-unparseable";
+export const MATERIALIZE_QUERY_UNPARSEABLE_CODE =
+   "materialize-query-unparseable";
+/** A valid `#(materialize)` view Publisher refuses alone. */
+export const MATERIALIZE_VIEW_NOT_BUILT_CODE = "materialize-view-not-built";
+/** A valid `#(materialize)` named query Publisher refuses alone. */
+export const MATERIALIZE_QUERY_NOT_BUILT_CODE = "materialize-query-not-built";
+
 /** Two sources an author's `name=` puts on one table. */
 export const MATERIALIZATION_TABLE_COLLISION_CODE =
    "materialization-table-collision";
