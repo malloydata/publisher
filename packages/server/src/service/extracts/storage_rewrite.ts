@@ -638,7 +638,9 @@ export function rewriteStorage(
                : undefined;
          if (fallbackProblem !== undefined) {
             fail(
-               `${decl.annotation}-invalid`,
+               decl.annotation === "persist"
+                  ? "persist-invalid"
+                  : "materialize-invalid",
                `#${decl.annotation === "persist" ? "@ persist" : "(materialize)"} on ${subject}: ${fallbackProblem}`,
             );
             continue;
