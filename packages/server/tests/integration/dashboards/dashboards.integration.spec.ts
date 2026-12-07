@@ -7,7 +7,7 @@
  * E2E coverage for dashboard discovery: the grid reports in the `/reports`
  * list and the `/reports/{path}` manifest, against a real package whose
  * `dashboards/` directory exercises each form — a dashboard of one named query, one
- * relying on the doc-comment title fallback with `autorun=false` and a
+ * relying on the doc-comment title fallback with `autorun=@false` and a
  * filter-literal starting value, a composite (`## artifact { tiles=… }`), and a
  * shared include that must not be listed.
  *
@@ -415,7 +415,7 @@ describe("Dashboard discovery (E2E)", () => {
       ).schema;
       const brand = (schema?.fields ?? []).find((f) => f.name === "brand_name");
       expect((brand?.annotations ?? []).map((a) => a.value)).toContain(
-         '# drill { to="dashboards/overview" given=BRAND }\n',
+         '# drill { to="dashboards/overview" given="BRAND" }\n',
       );
       // And it arrives without a render warning: `drill` is Publisher's tag,
       // not one the renderer knows, so it would otherwise be reported as

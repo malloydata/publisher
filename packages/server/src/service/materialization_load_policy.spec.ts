@@ -262,7 +262,7 @@ const ROUTE_MISTAKES: [
    [
       "persist",
       "a lookback= without merge_key=",
-      '#@ persist name="t" refresh="incremental" watermark="category" lookback="2 days"',
+      '#@ persist name="t" refresh="incremental" watermark="category" lookback="2d"',
       "persist-invalid",
    ],
    [
@@ -274,19 +274,19 @@ const ROUTE_MISTAKES: [
    [
       "materialize",
       "a lookback= without merge_key=",
-      '#(materialize) refresh="incremental" watermark="id" lookback="2 days"',
+      '#(materialize) refresh="incremental" watermark="id" lookback="2d"',
       "materialize-invalid",
    ],
    [
       "view",
       "a lookback= on a result rebuilt whole",
-      '#(materialize) lookback="2 days"',
+      '#(materialize) lookback="2d"',
       "materialize-view-invalid",
    ],
    [
       "query",
       "a lookback= on a result rebuilt whole",
-      '#(materialize) lookback="2 days"',
+      '#(materialize) lookback="2d"',
       "materialize-query-invalid",
    ],
 ];

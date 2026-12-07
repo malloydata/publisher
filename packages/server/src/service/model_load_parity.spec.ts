@@ -41,7 +41,7 @@ query: for_org is filtered -> { where: org_id = $ORG; aggregate: c }
 const SUGGESTED = `##! experimental.givens
 #(secure)
 given: GROUPS :: number[]
-# control=select suggest { source=filtered dimension=brand }
+# control="select" suggest { source="filtered" dimension="brand" }
 given: BRAND :: string
 
 #(access_filter) org_id in $GROUPS

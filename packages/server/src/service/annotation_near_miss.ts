@@ -22,6 +22,10 @@
  * `compare=`, or sets another value fails the load. On a query's or view's
  * output field only `#(column)` and its near misses are checked.
  *
+ * A note that reaches for the dimension index is held to the index rule
+ * (service/index_note.ts): only `#(index)`, with its own keys, is read, and
+ * anything else fails the load.
+ *
  * A note whose prefix Malloy cannot route at all (`#percent`) is reported too
  * (`annotation-malformed-route`): Malloy warns at compile, but nothing carried
  * that warning to the package until now.
@@ -45,6 +49,7 @@ import { expressionIsAggregate, isSourceDef } from "@malloydata/malloy";
 import {
    editDistance,
    foldRouteName,
+   isIndexFamilyNote,
    MATERIALIZATION_NEAR_MISS_CODE,
    MATERIALIZE_V2_ROUTES,
    payloadOfNote,
@@ -52,6 +57,7 @@ import {
    publisherRouteOf,
    ROUTES_READ_BY_MALLOY,
    routeOfNote,
+   sigilLineOpens,
    type AnnotationFinding,
    type Placement,
 } from "./annotation_reader";
@@ -70,6 +76,12 @@ import {
 } from "./annotations";
 import { collectAuthorizeNearMissesAllRoutes } from "./authorize";
 import { readColumnNote } from "./column_note";
+import {
+   ANNOTATION_OLD_KEY_FORM_CODE,
+   oldKeyFormMessage,
+   oldKeyForms,
+} from "./old_key_forms";
+import { indexNoteFindings } from "./index_note";
 
 /** The code of a finding for an annotation that was reaching for one of Publisher's routes. */
 export const ANNOTATION_NEAR_MISS_CODE = "annotation-near-miss";
@@ -400,6 +412,15 @@ export function annotationNearMisses(
          );
          continue;
       }
+      if (!note.output && isIndexFamilyNote(note.text)) {
+         findings.push(
+            ...indexNoteFindings(note.text, note.at).map((f) => ({
+               ...f,
+               ...where,
+            })),
+         );
+         continue;
+      }
       if (collectAuthorizeNearMissesAllRoutes([note.text]).length > 0) continue;
       const intended = intendedRoute(note.text);
       if (intended === undefined) continue;
@@ -489,6 +510,89 @@ export function annotationNearMisses(
       ...findings,
       ...misplacedRouteFindings(declared),
       ...unparseableRouteFindings(declared),
+      ...oldKeyFormFindings(notes.filter((note) => !note.unread)),
+   ];
+}
+
+/**
+ * Each old key form among `notes` (old_key_forms.ts), which fails the load
+ * with its rewrite. An output field's notes are checked as a field's: a
+ * renderer `# break` or a `# drill` is read there too.
+ */
+function oldKeyFormFindings(
+   notes: readonly ScannedNote[],
+): AnnotationFinding[] {
+   return notes.flatMap((note) => {
+      const route = routeOfNote(note.text.trimStart());
+      if (route === undefined) return [];
+      // A `#@ persist` key on a view or a named query fails the load as
+      // `persist-retired-key`, whose rewrite already moves every key to
+      // `#(materialize)` (plan/persisted_view.ts, persisted_query.ts): one
+      // finding per note, never an old-key form beside it.
+      if (
+         route === "@" &&
+         (note.placement === "view" || note.placement === "query") &&
+         sigilLineOpens(note.text.trimStart(), "@", "persist")
+      ) {
+         return [];
+      }
+      const placement =
+         note.placement === "model" || note.placement === "given"
+            ? note.placement
+            : "field";
+      return oldKeyForms({
+         route,
+         payload: payloadOfNote(note.text),
+         placement,
+      }).map((form) => ({
+         route,
+         outcome: "malformed" as const,
+         code: ANNOTATION_OLD_KEY_FORM_CODE,
+         message: oldKeyFormMessage(form),
+         rewrite: form.rewrite,
+         ...(note.subject ? { subject: note.subject } : {}),
+         ...(note.at ? { at: atLine(note.at, form.line) } : {}),
+      }));
+   });
+}
+
+/** `at` moved down `lines` lines, to the line an old form is on within its note. */
+function atLine(at: DocumentLocation, lines: number): DocumentLocation {
+   if (lines === 0) return at;
+   const line = at.range.start.line + lines;
+   return {
+      ...at,
+      range: {
+         start: { line, character: 0 },
+         end: { line, character: 0 },
+      },
+   };
+}
+
+/**
+ * The index rule's findings on `notes` alone: the check of each note that
+ * reaches for the index, and the placement of each on its route. For text
+ * appended to a saved model (`compile_model` at "append"), whose own notes
+ * the model reports.
+ */
+export function indexRuleFindings(
+   scanned: Iterable<ScannedNote>,
+): AnnotationFinding[] {
+   const declared = [...scanned].filter((note) => !note.output && !note.unread);
+   const onRoute = declared.filter((note) => {
+      const route = publisherRouteOf(note.text.trimStart());
+      return route === "index" || route === "index_values";
+   });
+   return [
+      ...declared
+         .filter((note) => isIndexFamilyNote(note.text))
+         .flatMap((note) =>
+            indexNoteFindings(note.text, note.at).map((f) => ({
+               ...f,
+               ...(note.subject ? { subject: note.subject } : {}),
+            })),
+         ),
+      ...misplacedRouteFindings(onRoute),
    ];
 }
 

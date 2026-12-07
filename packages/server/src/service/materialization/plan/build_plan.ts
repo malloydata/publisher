@@ -74,6 +74,7 @@ import {
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
 import { declares, readNotesIfAny, tableOwnerOf } from "./declaration";
+import type { AnnotationFields } from "../domain/types";
 import { ownModelNoteObjects } from "../../annotations";
 import {
    persistDeclarationProblems,
@@ -2257,7 +2258,7 @@ export function deriveBuildPlan(
  */
 function wireSourceOf(
    table: TablePlan,
-   annotationFields: Record<string, string>,
+   annotationFields: AnnotationFields,
    sourceEntityId: string,
    packageMaterialization: WirePackageMaterialization | null | undefined,
    upstreamSchemaReadings: UpstreamSchemaReadings | undefined,

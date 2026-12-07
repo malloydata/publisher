@@ -61,6 +61,7 @@ import {
 import { routeReadsEnv } from "../../motly";
 import { EVERY_SOURCE } from "../domain/compiled_build_plan";
 import { EMPTY_STORAGE_REASON } from "./declaration";
+import { mergeKeyColumns, type AnnotationFields } from "../domain/types";
 import { rollupGateEnforcedAtRead } from "./rollup_plan";
 import { catalogAuthorSqlMessage } from "../domain/source_connection_type";
 import { authorSqlCause } from "../domain/same_catalog_build";
@@ -99,10 +100,10 @@ function assertManagedBuildRunsMalloySql(
 function assertMergeKeyScopeResolvable(
    persistSource: PersistSource,
    terms: readonly { code: string; columns: string[] }[],
-   annotationFields: Record<string, string>,
+   annotationFields: AnnotationFields,
    what: string,
 ): void {
-   if (!annotationFields.merge_key?.trim()) return;
+   if (!mergeKeyColumns(annotationFields.merge_key)) return;
    // Resolved against the STORED columns: an extend-block `dimension:` is
    // read-time, so a term over it names a column the table lacks and every
    // refresh's MERGE `ON` would fail.
@@ -195,7 +196,7 @@ export function assertDatabasePersistNotAuthorizeGated(
    sourceName: string = persistSource.name,
    origin: "persist" | "rollup" = "persist",
    gateOutcome?: PersistSourceGateOutcome,
-   annotationFields: Record<string, string> = {},
+   annotationFields: AnnotationFields = {},
    options: {
       /**
        * From {@link gateEnforcedAtRead}, for a `#(rollup)` rollup whose
@@ -386,7 +387,7 @@ function assertDatabaseTablePlaceable(
    persistSource: PersistSource,
    sourceName: string,
    origin: "persist" | "rollup",
-   annotationFields: Record<string, string>,
+   annotationFields: AnnotationFields,
 ): void {
    if (
       !capabilitiesOf(persistSource.dialectName).needsQualifiedTable ||
@@ -875,7 +876,7 @@ export function assertPlacementNamed(source: PersistSource): void {
 export function assertTierEligible(
    source: PersistSource,
    plan: TierGateInputs | undefined,
-   annotationFields: Record<string, string> = deriveAnnotationFields(source),
+   annotationFields: AnnotationFields = deriveAnnotationFields(source),
 ): void {
    // Its `#@` route was dropped whole (parseRouteTag), so Publisher reads no
    // `name=` for it while Malloy still plans it. Building would

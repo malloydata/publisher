@@ -320,6 +320,11 @@ export function extractScopeOf(
    return connection ? boundScopes.get(connection)?.() : undefined;
 }
 
+/** Whether `connection` is a package's extract-bound view of a managed connection. */
+export function isExtractBound(connection: object): boolean {
+   return identities.has(connection);
+}
+
 /**
  * The connection whose identity `connection` carries: the managed connection
  * of an extract-bound one ({@link recordExtractBoundConnection}), else itself.

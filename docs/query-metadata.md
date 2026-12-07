@@ -42,7 +42,7 @@ Publisher attaches its own context to every statement, so attribution needs no m
 
 Context wins over a property of the same name: a _declaration_ cannot label the statements it describes as a build, and nothing can supply its own `query_id`.
 
-The context names are also **reserved against a model-side declaration** — a package block, a model file or a source's `#@ queryMetadata` line. Context only overwrites a name it has a value for, and a served query has no `source`, `trigger` or `run_id`; without the reservation a declaration of one would stamp it on interactive traffic, where it reads in the warehouse's own history exactly like a build. A declared context name is dropped and metered (`reason=reserved_name`) rather than applied, and reported at publish so it arrives as a message rather than a counter tick.
+The context names are also **reserved against a model-side declaration** — a package block, a model file or a source's `#@ query_metadata` line. Context only overwrites a name it has a value for, and a served query has no `source`, `trigger` or `run_id`; without the reservation a declaration of one would stamp it on interactive traffic, where it reads in the warehouse's own history exactly like a build. A declared context name is dropped and metered (`reason=reserved_name`) rather than applied, and reported at publish so it arrives as a message rather than a counter tick.
 
 The connection default and the per-request bag are **not** covered, which is deliberate and pre-existing: a request setting `queryClass` is a caller describing its own call, and narrowing either is a compatibility decision of its own. The reservation covers the layer that describes _someone else's_ statements — a model-side declaration rides every query against that source, including queries its author never sees.
 
@@ -56,8 +56,8 @@ Most specific wins, property by property:
 
 1. **Connection** — `queryMetadata` on the connection config. Use it for what is true of the whole connection.
 2. **Package** — `queryMetadata` at the root of `publisher.json`.
-3. **Model file** — `## queryMetadata.<name>="<value>"`.
-4. **Source** — `#@ queryMetadata.<name>="<value>"`.
+3. **Model file** — `## query_metadata.<name>="<value>"`.
+4. **Source** — `#@ query_metadata.<name>="<value>"`.
 5. **Request** — `queryMetadata` on a query or SQL request, plus `queryClass` to set `class`.
 
 `queryClass` is attribution, with one exception: a model query of class `index` on a source that
@@ -65,12 +65,11 @@ declares a stored table of its own is answered only from that table, and refused
 `INDEX_SOURCE_UNBUILT` while none is ready, rather than scanning the warehouse
 ([api-overview](api-overview.md)).
 
-**Any source can be tagged, not only a materialized one.** `#@ queryMetadata` is a line of its own rather than a key inside `#(materialize)`, so layer 4 applies to a source that is never materialized — its tags ride every query that reads it.
+**Any source can be tagged, not only a materialized one.** `#@ query_metadata` is a line of its own rather than a key inside `#(materialize)`, so layer 4 applies to a source that is never materialized — its tags ride every query that reads it.
 
-**The `materialization.` spelling is deprecated at layers 2 and 3.** `materialization.queryMetadata` in `publisher.json`, `## materialization.queryMetadata.*` in a model file, and `materialization.queryMetadata` on the package API all still work. None was ever a build-only setting: the properties ride served queries too, so declaring them inside the build-policy block described a scope the feature does not have and sent authors hunting through build settings for a way to label their traffic.
+**The `materialization.` spelling is deprecated at layer 2, and gone at layer 3.** `materialization.queryMetadata` in `publisher.json` and on the package API still work. In a model file, `## materialization.queryMetadata.*` and the camelCase `## queryMetadata.*` (and `#@ queryMetadata.*` on a source) are old key forms: each fails the load (`annotation-old-key-form`) with its rewrite, `## query_metadata.*` (or `#@ query_metadata.*`). The annotation key is snake_case; the JSON keys stay camelCase. None was ever a build-only setting: the properties ride served queries too, so declaring them inside the build-policy block described a scope the feature does not have and sent authors hunting through build settings for a way to label their traffic.
 
-Only the manifest home warns today — that is where the two homes can disagree, and where the warning has something actionable to say. At layer 2 the canonical root wins a conflict and warns, unlike a conflicting `scope`, which fails the load: a tag must never be the reason a package refuses to load. At layer 3 the canonical bare form simply wins per property, silently, and a property only the deprecated form declares still resolves.
-
+At layer 2 the canonical root wins a conflict and warns, unlike a conflicting `scope`, which fails the load: a tag must never be the reason a package refuses to load. 
 The package API carries both homes for as long as the old one is supported: `queryMetadata` on a `Package` is canonical, both are populated on read, both are accepted on write, and the canonical one wins if a request sends both. Omitting it on a PATCH preserves the package's existing tags, and so does sending null — a client that serializes unset fields as null must not untag a package by accident. An empty object clears.
 
 ```json
@@ -86,11 +85,11 @@ The package API carries both homes for as long as the old one is supported: `que
 
 ```malloy
 // model file: a default for every source in this file
-## queryMetadata.surface="marts"
+## query_metadata.surface="marts"
 
 // one source, overriding `tier` and inheriting `team` and `surface`
 #(materialize) name="order_rollup"
-#@ queryMetadata.tier="platinum"
+#@ query_metadata.tier="platinum"
 source: order_rollup is orders -> { aggregate: revenue is sum(amount) }
 ```
 

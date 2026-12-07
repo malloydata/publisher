@@ -102,7 +102,7 @@ import "raw.malloy"
 
 source: orders is orders_raw extend {
   dimension: m is created_at.month
-  #@ preaggregate grain="region,m"
+  #@ preaggregate grain=["region", "m"]
   measure: total is amount.sum()
   measure: n is count()
 }

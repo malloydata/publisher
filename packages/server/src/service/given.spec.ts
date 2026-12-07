@@ -38,7 +38,7 @@ describe("readGivenControlSpec", () => {
    it("reads the presentation a declaration asks for", () => {
       expect(
          readGivenControlSpec([
-            `# label="Brand" control=select suggest { source=orders dimension=brand }`,
+            `# label="Brand" control="select" suggest { source="orders" dimension="brand" }`,
          ]),
       ).toEqual({
          label: "Brand",
@@ -92,11 +92,11 @@ describe("readGivenControlSpec", () => {
       // `query` is a target as far as `!== undefined` is concerned, so the block
       // ships and tells a client to fetch its options from nothing.
       expect(
-         readGivenControlSpec([`# control=select suggest { query="" }`]),
+         readGivenControlSpec([`# control="select" suggest { query="" }`]),
       ).toEqual({ control: "select" });
       expect(
          readGivenControlSpec([
-            `# control=select suggest { source="" dimension="" }`,
+            `# control="select" suggest { source="" dimension="" }`,
          ]),
       ).toEqual({ control: "select" });
       // Same reasoning for the scalar fields: an empty label is not a label, and
@@ -117,28 +117,32 @@ describe("readGivenControlSpec", () => {
       // loses every field rather than the one key: measured `{}` before.
       expect(
          readGivenControlSpec([
-            "# label=\"Region\" control=select `a\\`b`=1 R=f'US'",
+            '# label="Region" control="select" `a\\`b`=1 R=f\'US\'',
          ]),
       ).toEqual({ label: "Region", control: "select" });
    });
 
    it("omits suggest entirely when the tag names no target", () => {
-      expect(readGivenControlSpec([`# control=select suggest { }`])).toEqual({
+      expect(readGivenControlSpec([`# control="select" suggest { }`])).toEqual({
          control: "select",
       });
       // `dimension` picks a column out of a query or source; on its own it
       // names nothing to run, so it is not a target either.
       expect(
-         readGivenControlSpec([`# control=select suggest { dimension=brand }`]),
+         readGivenControlSpec([
+            `# control="select" suggest { dimension="brand" }`,
+         ]),
       ).toEqual({ control: "select" });
       // `source` alone is equally unrunnable: it names no column to read.
       expect(
-         readGivenControlSpec([`# control=select suggest { source=orders }`]),
+         readGivenControlSpec([
+            `# control="select" suggest { source="orders" }`,
+         ]),
       ).toEqual({ control: "select" });
       // ...but a source with its dimension is one of the documented forms.
       expect(
          readGivenControlSpec([
-            `# control=select suggest { source=orders dimension=brand }`,
+            `# control="select" suggest { source="orders" dimension="brand" }`,
          ]),
       ).toEqual({
          control: "select",
@@ -150,11 +154,13 @@ describe("readGivenControlSpec", () => {
       // The primary documented form. Without this the `query` arm of the
       // runnable guard is unexercised, so dropping it would pass the suite.
       expect(
-         readGivenControlSpec([`# control=select suggest { query=brands }`]),
+         readGivenControlSpec([
+            `# control="select" suggest { query="brands" }`,
+         ]),
       ).toEqual({ control: "select", suggest: { query: "brands" } });
       expect(
          readGivenControlSpec([
-            `# control=select suggest { query=brands dimension=name }`,
+            `# control="select" suggest { query="brands" dimension="name" }`,
          ]),
       ).toEqual({
          control: "select",
@@ -171,7 +177,7 @@ describe("readGivenControlSpec", () => {
       expect(() => readGivenControlSpec([`# label=@2024-13-01`])).not.toThrow();
       expect(readGivenControlSpec([`# label=@2024-13-01`])).toEqual({});
       expect(
-         readGivenControlSpec([`# label=@2024-01-32 control=select`]),
+         readGivenControlSpec([`# label=@2024-01-32 control="select"`]),
       ).toEqual({ control: "select" });
    });
 
@@ -409,7 +415,7 @@ describe("readGivenControlSpec", () => {
       // `# label="Region"` as the route and reading only what follows, quietly
       // keeping `control` and dropping `label`.
       expect(
-         readGivenControlSpec([`#\u00A0label="Region" control=select`]),
+         readGivenControlSpec([`#\u00A0label="Region" control="select"`]),
       ).toEqual({});
    });
 
@@ -437,14 +443,14 @@ describe("parse-first rescue", () => {
    // fires on a line MOTLY already accepts.
    it("matches the parser exactly on every annotation it already accepts", () => {
       const valid = [
-         `# label="Brand" control=select`,
-         `# label="""a " x=f'US'""" control=select`,
-         `# label='''a ' b''' control=select`,
+         `# label="Brand" control="select"`,
+         `# label="""a " x=f'US'""" control="select"`,
+         `# label='''a ' b''' control="select"`,
          `# description="Set when status=f'open'"`,
-         `# \`a"b\`=1 control=select`,
+         `# \`a"b\`=1 control="select"`,
          `# \`k with space\`="v" label="L"`,
          `# description="""see \\""" note=f'Y' """`,
-         `# label="tail \\\\" control=multiselect`,
+         `# label="tail \\\\" control="multiselect"`,
          `# artifact { givens { R="US" } } dashboard { columns=12 }`,
          `# range_min=0 range_max=500`,
       ];
@@ -545,7 +551,7 @@ describe("quoteFilterLiterals", () => {
       // MOTLY has four string forms, and a triple-quoted one may hold a bare
       // quote. Reading `"""` as an empty string plus a new one puts the walk
       // inside the value, where it would rewrite and destroy the whole tag.
-      const triple = `# label="""a " x=f'US'""" control=select`;
+      const triple = `# label="""a " x=f'US'""" control="select"`;
       expect(quoteFilterLiterals(triple)).toBe(triple);
       expect(readGivenControlSpec([triple])).toEqual({
          label: `a " x=f'US'`,
@@ -599,8 +605,8 @@ describe("quoteFilterLiterals", () => {
 });
 
 /**
- * `autorun` means the same thing on a notebook's `## autorun=false` and a
- * dashboard's `# artifact { autorun=false }`, so it is read in one place.
+ * `autorun` means the same thing on a notebook's `## autorun=@false` and a
+ * dashboard's `# artifact { autorun=@false }`, so it is read in one place.
  */
 describe("readAutorun", () => {
    it("defaults to true, including with no tag at all", () => {
@@ -609,8 +615,8 @@ describe("readAutorun", () => {
    });
 
    it("is false only for an explicit false", () => {
-      expect(readAutorun(motlyTag([`## autorun=false`]))).toBe(false);
-      expect(readAutorun(motlyTag([`## autorun=true`]))).toBe(true);
+      expect(readAutorun(motlyTag([`## autorun=@false`]))).toBe(false);
+      expect(readAutorun(motlyTag([`## autorun`]))).toBe(true);
    });
 });
 
@@ -726,7 +732,7 @@ describe("readStartingGivens", () => {
       ).toBeUndefined();
       expect(
          readStartingGivens(
-            motlyTag([`## autorun=false`]),
+            motlyTag([`## autorun=@false`]),
             () => "filter<string>",
          ),
       ).toBeUndefined();

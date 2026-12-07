@@ -127,7 +127,7 @@ const SPELLINGS: [label: string, text: string][] = [
       "a comma-separated grain",
       `source: orders is orders_raw extend {
   measure:
-    #@ preaggregate grain="category, region"
+    #@ preaggregate grain=["category", "region"]
     total is amount.sum()
 }`,
    ],

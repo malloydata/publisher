@@ -67,7 +67,7 @@ describe("a note where its route does not attach", () => {
 source: s is raw extend {
   #(materialize) name="t"
   dimension: m is a
-  #(index) n=1
+  #(index) refresh="full"
   dimension: d is a
 }
 #(index)
@@ -118,7 +118,7 @@ source: s is raw extend {
   #(rollup) grain=[a]
   #(classification) "none"
   measure: total is b.sum()
-  #(index) n=1
+  #(index) refresh="full"
   #(dbmeta) description="a column"
   dimension: d is a
   #@ persist
@@ -391,9 +391,18 @@ source: s is raw extend {
          { text: "#(rollup) grain=[a]", placement: "dimension" },
          { text: "#(authorize) $ORG = 'x'", placement: "measure" },
          { text: '#(extract) into="t"', placement: "dimension" },
-         { text: "#(index) n=1", placement: "measure" },
       ] as const;
       expect(misplacedRouteFindings(notes)).toEqual([]);
+      // `#(index)` has no reader of its own for placement: off a dimension,
+      // public or not, it is index-invalid here.
+      expect(
+         misplacedRouteFindings(
+            (["measure", "view", "join"] as const).map((placement) => ({
+               text: "#(index)",
+               placement,
+            })),
+         ).map((f) => f.code),
+      ).toEqual(["index-invalid", "index-invalid", "index-invalid"]);
       // A `#@ persist` on a dimension is no rollup: nothing else reads it.
       expect(
          misplacedRouteFindings([
@@ -422,7 +431,6 @@ describe("a tag that does not parse on an owned route", () => {
       expect(scan('#(dbmeta) description="raw rows')).toEqual([
          "dbmeta-unparseable",
       ]);
-      expect(scan("#(index) values=[a, b")).toEqual(["index-unparseable"]);
       expect(
          unparseableRouteFindings([{ text: '#(dbmeta) description="x' }])[0]
             ?.message,
@@ -435,6 +443,7 @@ describe("a tag that does not parse on an owned route", () => {
       expect(scan('#(dbmeta) description="raw rows"')).toEqual([]);
       expect(scan("#(index) n=-1")).toEqual([]);
       expect(scan("#(index) primary_key")).toEqual([]);
+      expect(scan("#(index) values=[a, b")).toEqual([]);
       expect(scan('#(materialize) name="t')).toEqual([]);
       expect(scan('#@ persist name="t')).toEqual([]);
       expect(scan('#(extract) into="t')).toEqual([]);

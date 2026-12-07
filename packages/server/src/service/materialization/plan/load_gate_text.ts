@@ -14,6 +14,7 @@
  * misspelled routes, each line with its code.
  */
 
+import type { AnnotationFields } from "../domain/types";
 import {
    codedLine,
    MATERIALIZATION_TABLE_COLLISION_CODE,
@@ -73,6 +74,13 @@ interface GateJudgement {
    versionScoped: boolean;
 }
 
+/** Where a finding is: `model.malloy line 3: `, the parts that are known. */
+function findingWhere(finding: PackageAnnotationFinding): string {
+   const line = finding.at ? `line ${finding.at.range.start.line + 1}` : "";
+   const where = [finding.model, line].filter(Boolean).join(" ");
+   return where ? `${where}: ` : "";
+}
+
 /** Each `malformed` finding as a load failure's line, with its code. */
 export function invalidFindingLines(
    findings: readonly PackageAnnotationFinding[],
@@ -81,7 +89,7 @@ export function invalidFindingLines(
       .filter((finding) => finding.outcome === "malformed")
       .map((finding) =>
          codedLine(
-            `${finding.model ? `${finding.model}: ` : ""}${finding.message}` +
+            `${findingWhere(finding)}${finding.message}` +
                (finding.rewrite ? `; ${finding.rewrite}` : ""),
             finding.code,
          ),
@@ -241,7 +249,7 @@ function policySourcesOf(
             name: string;
             modelPath?: string;
             dialect?: string;
-            annotationFields?: Record<string, string>;
+            annotationFields?: AnnotationFields;
             sourceEntityId?: string;
          }
       >
@@ -386,7 +394,7 @@ export function nearMissGateLines(
       .filter((f) => f.outcome === "malformed")
       .map((f) =>
          codedLine(
-            `${modelPath}: ${f.message}${f.at ? ` (line ${f.at.range.start.line + 1})` : ""}; ${f.rewrite}`,
+            `${modelPath}${f.at ? ` line ${f.at.range.start.line + 1}` : ""}: ${f.message}; ${f.rewrite}`,
             f.code,
          ),
       );

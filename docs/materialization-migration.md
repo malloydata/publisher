@@ -29,7 +29,7 @@ compared to live.
 | `#@ persist name="t"` on a source | [`#(materialize) name="t"`](#database-build-into-the-sources-own-warehouse) | Required by the next release: the v1 line warns now (`deprecated-persist-keys`) and fails the load then. Keep `name=` to keep the table's name ([below](#a-v1-source-with-name)); the source rebuilds once. Watch for [a base with measures, views or joins](#a-base-with-measures-views-or-joins) |
 | `storage="lake"` on a source, view or named query | [`#(materialize)` in the warehouse, or `#(extract)` for a copy in a lake](#storage-a-copy-in-a-lake) | Rewritten into an extract at load |
 | `#@ persist … refresh="incremental" watermark="col"` | [the same keys on `#(materialize)`](#incremental-refresh) | Required by the next release: on a source the v1 line warns now (`deprecated-persist-keys`) |
-| `#@ preaggregate grain="a, b"` on a measure | [`#(rollup) grain=["a", "b"]`](#preaggregate), one line per grain | Works |
+| `#@ preaggregate grain=["a", "b"]` on a measure | [`#(rollup) grain=["a", "b"]`](#preaggregate), one line per grain | Works; the comma string `grain="a, b"` fails the load with that rewrite |
 | `#@ persist name="t"` on a view or a named query | [`#(materialize) name="t"`](#persist-on-a-view) | Required: the v1 line fails the load (`persist-retired-key`). A bare `#@ persist` there is unchanged |
 | `#@ -persist` on a reader | [unchanged](#persist-opt-out) | Works |
 
@@ -161,7 +161,7 @@ unchanged ([the served copy](materialization.md#the-served-copy-materialization-
   The warning is `materialize-not-built`, severity `warn`, and it names the reason. A declaration
   that is wrong as written (below) is different: it fails the publish and the load.
 - **`#(materialize)` takes only these keys:** `name`, `refresh`, `watermark`,
-  `merge_key`, `freshness.*`, `queryMetadata.*`, and `inline` (v2 only;
+  `merge_key`, `freshness.*`, `query_metadata.*`, and `inline` (v2 only;
   [joins](#joins-reference-by-default-inline-to-store-them)). `storage=` is also read, and turns
   the source into an extract ([below](#storage-a-copy-in-a-lake)). Any other key, a misspelled `name=`
   for example, is malformed rather than a default table: the publish and the load fail with
@@ -372,7 +372,7 @@ watermark on each side of the join as a list, `watermark=["updated_at", "lines.u
 table has no delta, so each refresh rebuilds it in full
 ([joins](#joins-reference-by-default-inline-to-store-them)).
 
-### Freshness and `queryMetadata`
+### Freshness and `query_metadata`
 
 **Works.** Each is copied onto the generated build source as written. A per-source freshness window
 appears in the build plan, and the served copy drops a stale table per query, as v1 does.
@@ -382,7 +382,7 @@ appears in the build plan, and the served copy drops a stale table per query, as
 #@ persist name="orders_all" freshness.window="24h" queryMetadata.team="ops"
 
 // v2
-#(materialize) name="orders_all" freshness.window="24h" queryMetadata.team="ops"
+#(materialize) name="orders_all" freshness.window="24h" query_metadata.team="ops"
 ```
 
 `partition=` is not migrated: it is retired on both forms and fails the publish and the load. Remove it before
@@ -559,7 +559,7 @@ keeps two lines:
 // v1
 source: sales is orders extend {
   #@ preaggregate grain="category"
-  #@ preaggregate grain="category, region"
+  #@ preaggregate grain=["category", "region"]
   measure: revenue is amount.sum()
 }
 
@@ -579,11 +579,12 @@ starts its name (`x.<table>__p<hash>`). A `#(rollup)` with no `name=` takes its 
 `name=` container, as `#@ preaggregate` does. A query the rollup
 answers reports `servedBy.kind: "rollup"`.
 
-Each `#@ preaggregate` line is read as the `#(rollup)` line it means (`grain="a, b"` as
-`grain=["a", "b"]`, and `#@ -preaggregate` clearing the lines above it on that measure), by
+Each `#@ preaggregate` line is read as the `#(rollup)` line it means (its `grain=` as written,
+and `#@ -preaggregate` clearing the lines above it on that measure), by
 `#(rollup)`'s own reader, so the two share one key set, one set of grain and measure rules, and
 one set of codes and messages; moving a line to `#(rollup)` plans the same rollup and builds the
-same table. No rule is kept for the `#@ preaggregate` spelling alone: a line plans, refuses and
+same table. A comma-string grain (`grain="a, b"`) is an old key form: it fails the load
+(`annotation-old-key-form`) and names the `#(rollup) grain=["a","b"]` rewrite. No rule is kept for the `#@ preaggregate` spelling alone: a line plans, refuses and
 fails the load exactly as its `#(rollup)` line does. Three rules releases before this one applied
 to `#@ preaggregate` only are gone, so a package that hit one may now load or build differently:
 

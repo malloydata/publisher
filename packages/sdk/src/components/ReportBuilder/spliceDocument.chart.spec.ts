@@ -240,7 +240,7 @@ describe("strings written into annotations", () => {
 ## artifact { title="T" tiles=["a -> x"] }
 import "../m.malloy"
 
-# control=select suggest { source="p q" dimension=category }
+# control="select" suggest { source="p q" dimension="category" }
 given: CATEGORY :: filter<string> is f''
 
 source: a is one extend {

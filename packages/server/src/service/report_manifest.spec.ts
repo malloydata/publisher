@@ -317,7 +317,7 @@ describe("service/report_manifest filter literals", () => {
 });
 
 /** A grid report whose one tile is the named query `overview`. */
-const GRID_OVERVIEW = '## artifact { layout=grid tiles=["overview"] }\n';
+const GRID_OVERVIEW = '## artifact { layout="grid" tiles=["overview"] }\n';
 
 describe("service/report_manifest given specs (the control contract)", () => {
    /**
@@ -368,7 +368,7 @@ describe("service/report_manifest given specs (the control contract)", () => {
                   "BRAND",
                   "filter<string>",
                   [
-                     '# label="Brand" control=select suggest { source=order_items dimension=brand }\n',
+                     '# label="Brand" control="select" suggest { source="order_items" dimension="brand" }\n',
                   ],
                   "f''",
                ),
@@ -529,7 +529,7 @@ describe("service/report_manifest suggest givenNames", () => {
             ],
             givens: new Map([
                given("BRAND", "filter<string>", [
-                  "# control=select suggest { source=order_items dimension=brand }\n",
+                  '# control="select" suggest { source="order_items" dimension="brand" }\n',
                ]),
                given("TENANT", "string", []),
             ]),
@@ -560,7 +560,7 @@ describe("service/report_manifest suggest givenNames", () => {
             ],
             givens: new Map([
                given("BRAND", "filter<string>", [
-                  "# control=select suggest { source=order_items dimension=brand }\n",
+                  '# control="select" suggest { source="order_items" dimension="brand" }\n',
                ]),
             ]),
             suggestGivens: { forSource: () => [], forQuery: () => undefined },
@@ -1036,7 +1036,7 @@ describe("service/report_manifest entry layout", () => {
    it("puts the entry's colspan, break and rowspan over the view's tags", () => {
       const manifest = build(
          withViews(
-            '## artifact { layout=grid tiles=["orders -> kpi" { colspan=4 rowspan=3 }, "orders -> by_month" { break=false }] } dashboard { columns=12 }\n',
+            '## artifact { layout="grid" tiles=["orders -> kpi" { colspan=4 rowspan=3 }, "orders -> by_month" { break=@false }] } dashboard { columns=12 }\n',
             {
                "orders -> kpi": ["# colspan=6\n", '# label="Revenue"\n'],
                "orders -> by_month": ["# colspan=8\n", "# break\n"],
@@ -1064,7 +1064,7 @@ describe("service/report_manifest entry layout", () => {
    it("breaks a row from the entry when the view does not", () => {
       const manifest = build(
          withViews(
-            '## artifact { layout=grid tiles=["orders -> kpi", "orders -> by_month" { break }] } dashboard { columns=12 }\n',
+            '## artifact { layout="grid" tiles=["orders -> kpi", "orders -> by_month" { break }] } dashboard { columns=12 }\n',
             { "orders -> kpi": [], "orders -> by_month": [] },
          ),
       );
@@ -1075,7 +1075,7 @@ describe("service/report_manifest entry layout", () => {
       const manifest = build(
          facts({
             modelAnnotations: [
-               "## artifact { layout=grid tiles=[note { kind=text rowspan=2 }] }\n",
+               '## artifact { layout="grid" tiles=["note" { kind="text" rowspan=2 }] }\n',
                "##|(markdown) note\nhi",
             ],
          }),
@@ -1087,7 +1087,7 @@ describe("service/report_manifest entry layout", () => {
 
    it("keeps a restricted tile's place on the grid", () => {
       const f = withViews(
-         '## artifact { layout=grid tiles=["orders -> kpi" { colspan=6 rowspan=2 }] } dashboard { columns=12 }\n',
+         '## artifact { layout="grid" tiles=["orders -> kpi" { colspan=6 rowspan=2 }] } dashboard { columns=12 }\n',
          { "orders -> kpi": ['# label="Secret"\n'] },
       );
       const manifest = buildReportManifest(f, {
@@ -1106,7 +1106,7 @@ describe("service/report_manifest entry layout", () => {
 
    it("drops and reports a colspan or rowspan that is not a positive integer", () => {
       const f = withViews(
-         '## artifact { layout=grid tiles=["orders -> kpi" { colspan=0 rowspan="tall" }] } dashboard { columns=12 }\n',
+         '## artifact { layout="grid" tiles=["orders -> kpi" { colspan=0 rowspan="tall" }] } dashboard { columns=12 }\n',
          { "orders -> kpi": [] },
       );
       expect(build(f)?.tiles).toEqual([
@@ -1121,7 +1121,7 @@ describe("service/report_manifest entry layout", () => {
    it("reads where a placed tile sits", () => {
       const manifest = build(
          withViews(
-            '## artifact { layout=grid tiles=["orders -> kpi" { row=1 col=1 colspan=6 }, "orders -> by_month" { row=3 col=7 colspan=6 rowspan=4 }] } dashboard { columns=12 }\n',
+            '## artifact { layout="grid" tiles=["orders -> kpi" { row=1 col=1 colspan=6 }, "orders -> by_month" { row=3 col=7 colspan=6 rowspan=4 }] } dashboard { columns=12 }\n',
             { "orders -> kpi": [], "orders -> by_month": [] },
          ),
       );
@@ -1151,7 +1151,7 @@ describe("service/report_manifest entry layout", () => {
       expect(
          lint(
             withViews(
-               '## artifact { layout=grid tiles=["orders -> kpi" { row=1 col=1 colspan=6 }, "orders -> by_month" { row=5 col=4 colspan=6 }] } dashboard { columns=12 }\n',
+               '## artifact { layout="grid" tiles=["orders -> kpi" { row=1 col=1 colspan=6 }, "orders -> by_month" { row=5 col=4 colspan=6 }] } dashboard { columns=12 }\n',
                { "orders -> kpi": [], "orders -> by_month": [] },
             ),
          ),
@@ -1159,7 +1159,7 @@ describe("service/report_manifest entry layout", () => {
       expect(
          lint(
             withViews(
-               '## artifact { layout=grid tiles=["orders -> kpi" { row=1 col=1 colspan=6 }, "orders -> by_month" { row=6 col=4 colspan=6 }] } dashboard { columns=12 }\n',
+               '## artifact { layout="grid" tiles=["orders -> kpi" { row=1 col=1 colspan=6 }, "orders -> by_month" { row=6 col=4 colspan=6 }] } dashboard { columns=12 }\n',
                { "orders -> kpi": [], "orders -> by_month": [] },
             ),
          ),
@@ -1170,7 +1170,7 @@ describe("service/report_manifest entry layout", () => {
       expect(
          lint(
             withViews(
-               '## artifact { layout=grid tiles=["orders -> kpi" { row=1 col=9 colspan=6 }] } dashboard { columns=12 }\n',
+               '## artifact { layout="grid" tiles=["orders -> kpi" { row=1 col=9 colspan=6 }] } dashboard { columns=12 }\n',
                { "orders -> kpi": [] },
             ),
          ),
@@ -1181,7 +1181,7 @@ describe("service/report_manifest entry layout", () => {
       expect(
          lint(
             withViews(
-               '## artifact { layout=grid tiles=["orders -> kpi" { colspan=4 }] } dashboard { columns=4 }\n',
+               '## artifact { layout="grid" tiles=["orders -> kpi" { colspan=4 }] } dashboard { columns=4 }\n',
                { "orders -> kpi": ["# colspan=8\n"] },
             ),
          ),
@@ -1189,7 +1189,7 @@ describe("service/report_manifest entry layout", () => {
       expect(
          lint(
             withViews(
-               '## artifact { layout=grid tiles=["orders -> kpi" { colspan=8 }] } dashboard { columns=4 }\n',
+               '## artifact { layout="grid" tiles=["orders -> kpi" { colspan=8 }] } dashboard { columns=4 }\n',
                { "orders -> kpi": [] },
             ),
          ),
@@ -1258,7 +1258,7 @@ describe("service/report_manifest artifact-tag enumeration", () => {
          lintOf(
             facts({
                modelAnnotations: [
-                  '## artifact { title="T" tiles=["orders -> a"] autorun=false }\n',
+                  '## artifact { title="T" tiles=["orders -> a"] autorun=@false }\n',
                ],
                viewGivens: new Map([["orders -> a", []]]),
             }),
@@ -1479,11 +1479,11 @@ describe("service/report_manifest lint", () => {
             sourceFields: new Map([["orders", new Set(["region"])]]),
             givens: new Map([
                given("A", "filter<string>", [
-                  "# suggest { query=missing_q }\n",
+                  '# suggest { query="missing_q" }\n',
                ]),
-               given("B", "filter<string>", ["# suggest { source=ghost }\n"]),
+               given("B", "filter<string>", ['# suggest { source="ghost" }\n']),
                given("C", "filter<string>", [
-                  "# suggest { source=orders dimension=nope }\n",
+                  '# suggest { source="orders" dimension="nope" }\n',
                ]),
             ]),
          }),
@@ -1511,10 +1511,10 @@ describe("service/report_manifest lint", () => {
             ]),
             givens: new Map([
                given("A", "filter<string>", [
-                  '# suggest { source=orders dimension="products.category" }\n',
+                  '# suggest { source="orders" dimension="products.category" }\n',
                ]),
                given("B", "filter<string>", [
-                  '# suggest { source=orders dimension="products.maker.name" }\n',
+                  '# suggest { source="orders" dimension="products.maker.name" }\n',
                ]),
             ]),
          }),
@@ -1562,7 +1562,7 @@ describe("service/report_manifest lint", () => {
          const findings = lintUndiscoveredReport(
             facts({
                modelPath: "dashboards/empty.malloy",
-               modelAnnotations: ['## artifact { layout=grid title="x" }\n'],
+               modelAnnotations: ['## artifact { layout="grid" title="x" }\n'],
             }),
          );
          expect(findings).toHaveLength(1);
@@ -1817,7 +1817,7 @@ describe("service/report_manifest silent-vanish lint", () => {
          messages(
             facts({
                modelAnnotations: [
-                  '## artifact { layout=grid title="Overview" }\n',
+                  '## artifact { layout="grid" title="Overview" }\n',
                ],
             }),
          ),
@@ -1827,7 +1827,7 @@ describe("service/report_manifest silent-vanish lint", () => {
    it("leaves a linear tag with no tiles to the text lint, which says the cell format is retired", () => {
       for (const tag of [
          '## artifact { title="Overview" }\n',
-         "## artifact { layout=linear }\n",
+         '## artifact { layout="linear" }\n',
       ]) {
          expect(messages(facts({ modelAnnotations: [tag] }))).toEqual([]);
       }
@@ -1873,7 +1873,7 @@ describe("service/report_manifest silent-vanish lint", () => {
          }),
       );
       expect(message).toContain(
-         '## artifact { layout=grid tiles=["orders -> by_month"] }',
+         '## artifact { layout="grid" tiles=["orders -> by_month"] }',
       );
    });
 
@@ -1955,7 +1955,7 @@ describe("service/report_manifest suggest source lint", () => {
          viewGivens: new Map([["orders -> a", ["BRAND"]]]),
          givens: new Map([
             given("BRAND", "filter<string>", [
-               "# suggest { query=brand_suggest dimension=brand }\n",
+               '# suggest { query="brand_suggest" dimension="brand" }\n',
             ]),
          ]),
          ...overrides,
@@ -2146,9 +2146,9 @@ describe("service/report_manifest grid width and hostile literals", () => {
       ]);
    });
 
-   it("says a kind=text tile with no block shows nothing, rather than that kind is unread", () => {
+   it('says a kind="text" tile with no block shows nothing, rather than that kind is unread', () => {
       const f = composite(
-         '## artifact { tiles=[intro { kind=text }, "orders -> totals"] }\n',
+         '## artifact { tiles=["intro" { kind="text" }, "orders -> totals"] }\n',
       );
       const message = lintOf(f).find((finding) => finding.includes("`intro`"));
       expect(message).toContain("has no `##|(markdown) intro` block");
@@ -2176,7 +2176,7 @@ describe("service/report_manifest grid width and hostile literals", () => {
       expect(
          lintOf(
             composite(
-               '## artifact { layout=linear tiles=["orders -> totals"] }\n',
+               '## artifact { layout="linear" tiles=["orders -> totals"] }\n',
             ),
          ),
       ).toEqual([]);
@@ -2428,7 +2428,7 @@ describe("service/report_manifest text tile entries", () => {
       sourceFields: new Map([["orders", new Set(["kpis"])]]),
    });
 
-   it("keeps a kind=text entry as a tile, in order, with its block as the body and its own layout", () => {
+   it('keeps a kind="text" entry as a tile, in order, with its block as the body and its own layout', () => {
       const manifest = build(f);
       if (!manifest) throw new Error("expected a dashboard");
       expect(manifest.tiles).toEqual([
@@ -2447,7 +2447,7 @@ describe("service/report_manifest text tile entries", () => {
       const g = facts({
          ...f,
          modelAnnotations: [
-            '## artifact { tiles=[note { kind=text break }, "orders -> kpis"] }\n',
+            '## artifact { tiles=["note" { kind="text" break }, "orders -> kpis"] }\n',
             "##|(markdown) note\nhello",
          ],
          givens: new Map([given("REGION", "string", [])]),
@@ -2462,7 +2462,7 @@ describe("service/report_manifest text tile entries", () => {
       expect(manifest?.givens).toEqual([]);
    });
 
-   it("says a bare tile naming a (markdown) block needs kind=text", () => {
+   it('says a bare tile naming a (markdown) block needs kind="text"', () => {
       const g = facts({
          ...f,
          modelAnnotations: [
@@ -2473,14 +2473,14 @@ describe("service/report_manifest text tile entries", () => {
       const manifest = build(g);
       if (!manifest) throw new Error("expected a dashboard");
       expect(lintReport(g, manifest).map((x) => x.message)).toEqual([
-         'tile "intro" names the ##|(markdown) intro block but has no kind=text, so it is read as a query. Fix: write intro { kind=text }',
+         'tile "intro" names the ##|(markdown) intro block but has no kind="text", so it is read as a query. Fix: write "intro" { kind="text" }',
       ]);
    });
 
    it("gives a text tile with no block an empty body and a finding", () => {
       const g = facts({
          ...f,
-         modelAnnotations: ["## artifact { tiles=[note { kind=text }] }\n"],
+         modelAnnotations: ['## artifact { tiles=["note" { kind="text" }] }\n'],
       });
       const manifest = build(g);
       if (!manifest) throw new Error("expected a dashboard");
@@ -2496,7 +2496,7 @@ describe("service/report_manifest text tile entries", () => {
       const g = facts({
          ...f,
          modelAnnotations: [
-            '## artifact { tiles=[note { kind=text label="x" colspan=0 }] }\n',
+            '## artifact { tiles=["note" { kind="text" label="x" colspan=0 }] }\n',
             "##|(markdown) note\none",
             "##|(markdown) note\ntwo",
          ],
@@ -2517,7 +2517,7 @@ describe("service/report_manifest text tile entries", () => {
 
 describe("service/report_manifest layout", () => {
    const text = (layout: string) =>
-      `## artifact { layout=${layout} tiles=[note { kind=text }] } dashboard { columns=6 }\n`;
+      `## artifact { layout="${layout}" tiles=["note" { kind="text" }] } dashboard { columns=6 }\n`;
 
    it("reads the layout off the tag, whichever folder the file is in", () => {
       expect(
@@ -2564,10 +2564,10 @@ describe("service/report_manifest layout", () => {
                ],
             }),
          );
-      expect(withProps("layout=linear")?.layout).toBe("linear");
-      expect(withProps("layout=grid")?.layout).toBe("grid");
-      expect(withProps("layout=wide")?.layout).toBe("grid");
-      expect(withProps("layout=grid kind=notebook")).toBeUndefined();
+      expect(withProps('layout="linear"')?.layout).toBe("linear");
+      expect(withProps('layout="grid"')?.layout).toBe("grid");
+      expect(withProps('layout="wide"')?.layout).toBe("grid");
+      expect(withProps('layout="grid" kind=notebook')).toBeUndefined();
       expect(withProps("kind=dashboard")).toBeUndefined();
    });
 
@@ -2587,7 +2587,7 @@ describe("service/report_manifest layout", () => {
             facts({
                modelPath,
                modelAnnotations: [
-                  `## artifact { layout=${layout} tiles=[] }\n`,
+                  `## artifact { layout="${layout}" tiles=[] }\n`,
                ],
             }),
          );

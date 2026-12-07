@@ -310,7 +310,7 @@ source: scenarios is duckdb.sql("""
   SELECT * FROM (VALUES ('Base', 0.05), ('Upside', 0.08), ('Downside', 0.02)) t(scenario, growth)
 """)
 
-# label="Scenario" control=select suggest { source=scenarios dimension=scenario }
+# label="Scenario" control="select" suggest { source="scenarios" dimension="scenario" }
 given: SCENARIO :: string is 'Base'
 
 query: scenario_q is scenarios -> { where: scenario = $SCENARIO; select: growth }
@@ -360,7 +360,7 @@ and a spinner or scroll bar writes a number between its `min` and `max` (a `numb
 
 **Data validation lists** (`dataValidations`, `type="list"`) are the same allowed-values
 idea without a control: a free enum for a `string` or `filter<string>` given with
-`control=select`. A validation formula that is a literal list (`"Base,Upside,Downside"`)
+`control="select"`. A validation formula that is a literal list (`"Base,Upside,Downside"`)
 becomes a `VALUES` source like `scenarios` above; one that points at a range is lifted from
 that range.
 

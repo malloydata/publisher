@@ -13,6 +13,14 @@ import { describe, expect, it } from "bun:test";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
 import { sourcesIn } from "../../../test_helpers/materialization_test_fixtures";
 import { derivePackagePlan } from "./build_plan";
+import { Annotations } from "@malloydata/malloy";
+import { annotationNearMisses } from "../../annotation_near_miss";
+import { persistKeysRetiredFindings } from "../../annotation_reader";
+
+const AT = {
+   url: "file:///m.malloy",
+   range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+};
 import { loadVerdictOfPlan } from "../package_warnings";
 
 const packages = planPackages({});
@@ -31,7 +39,7 @@ const retired = (c: Awaited<ReturnType<typeof compiled>>) =>
 describe("#@ persist with a Publisher key", () => {
    it("warns on a source, with the #(materialize) line carrying every key, and still plans it as written", async () => {
       const c =
-         await compiled(`${RAW}#@ persist name="x" freshness.window="1d" queryMetadata.team="ops"
+         await compiled(`${RAW}#@ persist name="x" freshness.window="1d" query_metadata.team="ops"
 source: s is raw -> { group_by: id, c }
 `);
       expect(retired(c)).toEqual([]);
@@ -42,7 +50,7 @@ source: s is raw -> { group_by: id, c }
          ["s", "deprecated"],
       ]);
       expect(warned[0]?.rewrite).toStartWith(
-         'write `#(materialize) name="x" freshness.window="1d" queryMetadata.team="ops"` in place of the `#@ persist` line. The source then rebuilds once',
+         'write `#(materialize) name="x" freshness.window="1d" query_metadata.team="ops"` in place of the `#@ persist` line. The source then rebuilds once',
       );
       // Built and keyed exactly as before: a #@ persist source named x.
       const plan = derivePackagePlan(c, null).plan;
@@ -64,13 +72,36 @@ source: s is raw -> { group_by: id, c }
       });
    });
 
-   it("warns on a key written inside persist { … } on a source the same way", async () => {
-      const c = await compiled(`${RAW}#@ persist { name="x" }
-source: s is raw -> { group_by: id, c }
-`);
+   it("reports a key inside persist { … } once: an old key form on a source, persist-retired-key on a view or query", () => {
+      const nested = '#@ persist { name="x" }';
+      const oldForms = (placement: "source" | "view" | "query") =>
+         annotationNearMisses([{ text: nested, placement }]).map((f) => f.code);
+      expect(oldForms("source")).toEqual(["annotation-old-key-form"]);
+      expect(oldForms("view")).toEqual([]);
+      expect(oldForms("query")).toEqual([]);
+      // On a source the old key form stands alone: no deprecation beside it.
       expect(
-         (c.annotationFindings ?? []).map((f) => [f.code, f.outcome]),
-      ).toEqual([["deprecated-persist-keys", "deprecated"]]);
+         persistKeysRetiredFindings(
+            new Annotations({
+               blockNotes: [{ text: nested, at: AT }],
+            } as never),
+            "source",
+         ),
+      ).toEqual([]);
+      // On a view or a named query, persist-retired-key carries the rewrite.
+      expect(
+         persistKeysRetiredFindings(
+            new Annotations({
+               blockNotes: [{ text: nested, at: AT }],
+            } as never),
+            "view",
+         ).map((f) => [f.code, f.rewrite]),
+      ).toEqual([
+         [
+            "persist-retired-key",
+            'write `#(materialize) name="x"` in place of the `#@ persist` line (a bare `#@ persist` stays valid)',
+         ],
+      ]);
    });
 
    it("fails on a view and a named query, a key inside persist { … } included", async () => {
@@ -175,13 +206,13 @@ query:
 
    it("keeps a flag with no value in the rewrite", async () => {
       const c = await compiled(`${RAW}source: t is raw extend {
-  #@ persist name="v" queryMetadata
+  #@ persist name="v" query_metadata
   view: v is { group_by: c }
 }
 `);
       const [[, , message]] = retired(c);
       expect(message).toContain(
-         'write `#(materialize) name="v" queryMetadata` in place of the `#@ persist` line',
+         'write `#(materialize) name="v" query_metadata` in place of the `#@ persist` line',
       );
    });
 

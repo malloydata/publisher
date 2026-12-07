@@ -41,14 +41,12 @@ describe("query metadata is excluded from persist identity", () => {
    const model = (tagged: boolean) =>
       [
          "##! experimental.persistence",
-         ...(tagged
-            ? ['## materialization.queryMetadata.surface="marts"']
-            : []),
+         ...(tagged ? ['## query_metadata.surface="marts"'] : []),
          "",
          `source: raw is duckdb.sql("SELECT 1 as id, 'a' as category")`,
          "",
          tagged
-            ? '#@ persist name="rollup" queryMetadata.tier="platinum"'
+            ? '#@ persist name="rollup" query_metadata.tier="platinum"'
             : '#@ persist name="rollup"',
          "source: rollup is raw -> {",
          "  group_by: category",

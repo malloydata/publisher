@@ -50,14 +50,14 @@ A materialized source's identity is its **`sourceEntityId`**: a content address 
 | On the tag | What it does | Where it is explained |
 |---|---|---|
 | `name="..."` | the target table (optional) | above |
-| `refresh="incremental" watermark="col" [merge_key="a,b"] [lookback="2 days"]` | refresh by bounded delta instead of a full rebuild; `lookback=` re-reads late rows (needs `merge_key=` and a date or timestamp watermark) | `reference/refresh.md` |
+| `refresh="incremental" watermark="col" [merge_key=["a","b"]] [lookback="2d"]` | refresh by bounded delta instead of a full rebuild; `lookback=` re-reads late rows (needs `merge_key=` and a date or timestamp watermark) | `reference/refresh.md` |
 | `freshness.window="24h" freshness.fallback="live"` | per-source freshness objective | `reference/refresh.md` |
-| `queryMetadata.<key>="v"` | per-source cost-attribution properties | `reference/policy.md` |
+| `query_metadata.<key>="v"` | per-source cost-attribution properties | `reference/policy.md` |
 | `inline=["j"]` | store a join_one as `j__<field>` columns (keyed by one equality, or several joined by `and`), or a join_many as a pair table | the main skill |
 | `#@ -persist` (on a reader) | opt a reader out of the table | above |
 | `#(rollup) grain=["a", "b"]` (on a measure) | store a derived rollup | `reference/serving.md` |
 
-`name=` may be written beside the route's key or inside it: `#(materialize) name="analytics.daily"` and `#(materialize) { name="analytics.daily" }` place the table the same way, on every route (`#(materialize)`, `#(rollup)`, a persisted view or query). When both are written, the one inside the key wins. Do not write `storage=`: a copy in a lake is an extract (`#(extract)`), and a `storage=` declaration is rewritten into one at load (`reference/serving.md`).
+`name=` places the table the same way on every route (`#(materialize) name="analytics.daily"`, `#(rollup)`, a persisted view or query). Write it on `#(materialize)`: `#@ persist { name="analytics.daily" }` is an old key form that fails the load and names the rewrite, `#(materialize) name="analytics.daily"`. Do not write `storage=`: a copy in a lake is an extract (`#(extract)`), and a `storage=` declaration is rewritten into one at load (`reference/serving.md`).
 
 A rollup takes `name=` too, as a prefix: `name="analytics.orders_rollup"` creates `analytics.orders_rollup__p<hash>`, the container placing it and the leaf starting its name, as `name=` does under `scope: "version"`; the hash, and so the identity, stays Publisher's. Without `name=` the table takes the readable name `<pkg>__<file>__<base>_by_<grain>__p<hash>`, in its base's database `name=` container if it has one. The leaf is lowercased in the name; one the name would otherwise rewrite (a space, punctuation, a leading digit, `__`), an empty one, or one ending in `__p<8 hex>`, fails the load (`rollup-invalid`). Changing the leaf renames the table (rebuilt once; the old one is dropped).
 

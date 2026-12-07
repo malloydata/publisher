@@ -129,7 +129,7 @@ query: ops_by_carrier is ops -> { group_by: carrier; aggregate: n }
 `;
 
 /** A grid report over the model: a tile naming a query, and a single-query report's name. */
-const REPORT = `## artifact layout=grid tiles=["by_carrier"]
+const REPORT = `## artifact layout="grid" tiles=["by_carrier"]
 import "m.malloy"
 `;
 
