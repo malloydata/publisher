@@ -62,6 +62,61 @@ describe("annotationNearMisses", () => {
       });
    }
 
+   it("fails a bare tag that opens with an owned route's name, with the #(route) rewrite", () => {
+      const cases: [string, string, string][] = [
+         [
+            "# doc Revenue, net of refunds",
+            "doc-invalid",
+            "#(doc) Revenue, net of refunds",
+         ],
+         [
+            '# materialize name="t"',
+            "materialize-invalid",
+            '#(materialize) name="t"',
+         ],
+         [
+            '## materialize name="t"',
+            "materialize-invalid",
+            '##(materialize) name="t"',
+         ],
+         [
+            '# extract into="credible.t"',
+            "extract-invalid",
+            '#(extract) into="credible.t"',
+         ],
+         ["# rollup grain=[a]", "rollup-invalid", "#(rollup) grain=[a]"],
+         [
+            '# classification "phi.x"',
+            "classification-invalid",
+            '#(classification) "phi.x"',
+         ],
+         ["# index", "index-invalid", "#(index)"],
+         ["# secure", "secure-invalid", "#(secure)"],
+         ["## markdown prose", "markdown-invalid", "##(markdown) prose"],
+         ["## text prose", "markdown-invalid", "##(text) prose"],
+         ["# test unique", "test-invalid", "#(test) unique"],
+      ];
+      for (const [text, code, rewrite] of cases) {
+         const findings = scan(text);
+         expect(findings).toHaveLength(1);
+         expect(findings[0]).toMatchObject({ code, outcome: "malformed" });
+         expect(findings[0]?.rewrite).toBe(`write \`${rewrite}\``);
+      }
+   });
+
+   it("leaves a bare tag the renderer reads, or one opening with another word, alone", () => {
+      for (const text of [
+         "# column { width=3 }",
+         '# label="Revenue"',
+         "# documentation",
+         "# Doc",
+         "# bar_chart",
+         '## artifact layout="grid"',
+      ]) {
+         expect(scan(text)).toEqual([]);
+      }
+   });
+
    it("leaves a misspelled gate to the load's refusal, which sees it", () => {
       for (const [text, route] of [
          ["#(authorise) org_id = $ORG", "authorize"],

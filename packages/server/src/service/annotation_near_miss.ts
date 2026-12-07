@@ -56,6 +56,7 @@ import {
    type Placement,
 } from "./annotation_reader";
 import {
+   invalidCode,
    misplacedRouteFindings,
    unparseableRouteFindings,
    type PlacedNote,
@@ -128,6 +129,24 @@ const ONE_EDIT_ROUTES: ReadonlySet<string> = new Set(["extract", "column"]);
  */
 const BRACKETED_ROUTES: ReadonlySet<string> = new Set(["column"]);
 
+/**
+ * The bare tag words the Malloy renderer reads as its own, which a bare `#`
+ * tag may open with although Publisher owns a route of the same name:
+ * `# column { width=… }`.
+ */
+const RENDERER_TAG_WORDS: ReadonlySet<string> = new Set(["column"]);
+
+/**
+ * The words a bare `#` or `##` tag may not open with: each route Publisher
+ * owns (reserved routes and aliases included), the renderer's own tag words
+ * excepted. `# doc …` is a render tag nothing reads; `#(doc) …` is meant.
+ */
+const BARE_ROUTE_WORDS: ReadonlySet<string> = new Set(
+   Object.keys(PUBLISHER_ROUTES).filter(
+      (route) => /^[A-Za-z_]\w*$/.test(route) && !RENDERER_TAG_WORDS.has(route),
+   ),
+);
+
 /** The `#@` directives that make a source persist or roll up. */
 const PERSIST_DIRECTIVES: readonly string[] = ["persist", "preaggregate"];
 
@@ -157,6 +176,8 @@ interface Intended {
    route: string;
    /** Spelled right, with its payload glued to it: `#(extract)into="…"`. */
    glued?: true;
+   /** Written as a bare tag opening with the route's name: `# doc …`. */
+   bare?: true;
 }
 
 /**
@@ -237,6 +258,11 @@ function intendedRoute(text: string): Intended | "malformed" | undefined {
       const word = firstWord(payload)?.toLowerCase();
       if (word !== undefined && PERSIST_DIRECTIVES.includes(word)) {
          return { spelling: `#@ ${word}`, route: "@" };
+      }
+      // `# doc …`, `## materialize name="t"`: a tag named for an owned route.
+      const opening = firstWord(payload);
+      if (opening !== undefined && BARE_ROUTE_WORDS.has(opening)) {
+         return { spelling: `#(${opening})`, route: opening, bare: true };
       }
       // `# (doc) …`: a bracketed route word after a space.
       const bracketed = /^\s*[([{<]\s*([^)\]}>\s]+)\s*[)\]}>]/.exec(payload);
@@ -352,6 +378,23 @@ export function annotationNearMisses(
          continue;
       }
       const written = shown(note.text);
+      if (intended !== "malformed" && intended.bare) {
+         const level = note.text.trimStart().startsWith("##") ? "##" : "#";
+         const spelled = `${level}(${intended.route})`;
+         findings.push({
+            route: intended.route,
+            outcome: "malformed",
+            code: invalidCode(intended.route),
+            message:
+               `\`${written}\` is a render tag named for \`${spelled}\`, ` +
+               `which nothing reads, so it does nothing`,
+            rewrite: `write \`${spelled}${payloadOfNote(note.text.trimStart())
+               .replace(/^\s*[A-Za-z_]\w*/, "")
+               .trimEnd()}\``,
+            ...where,
+         });
+         continue;
+      }
       if (intended === "malformed") {
          findings.push({
             route: "",
