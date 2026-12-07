@@ -500,12 +500,12 @@ It takes a query slot (503 when none is free).
 
 ## Rewritten `storage=` declarations
 
-`storage=` on a source, a view or a named query (`#(materialize) storage=`, `#@ persist storage=`)
-is retired. At load each one is rewritten into a generated extract and a target re-rooted on its
-copy, so it is never answered live. The rewrite is never written to disk; a dry run shows it.
-**In the next release `storage=` fails the load**: each `storage-rewritten` warning names the
-`#(extract)` to write in its place. (`#(materialize) storage=` on a view or a named query already
-fails the load, as `materialize-retired-key`.)
+`storage=` on a source (`#(materialize) storage=`, `#@ persist storage=`) is retired. At load each
+one is rewritten into a generated extract and a target re-rooted on its copy, so it is never
+answered live. The rewrite is never written to disk; a dry run shows it. **In the next release
+`storage=` fails the load**: each `storage-rewritten` warning names the `#(extract)` to write in
+its place. On a view or a named query `storage=` already fails the load, as
+`materialize-retired-key` or `persist-retired-key`, with the `#(extract)` line to write instead.
 
 - **The target.** `into=` names the managed DuckLake connection over the `storage=` destination's
   catalog, and the name is `<file>__<target>__<4 hex of the model path>`, or `name=`'s leaf when one
