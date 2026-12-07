@@ -8,8 +8,12 @@ SPDX-License-Identifier: MIT
 > **Always on.** `#(materialize)` and `#(rollup)` are materialization v2's annotations, and
 > every server reads them. A `#(materialize)`
 > source is built in, and served from, its own warehouse.
-> Nothing on this page is required: every v1 annotation keeps working as
-> [materialization.md](materialization.md) describes it.
+> **Required for `#@ persist` with a key.** A `#@ persist` line that writes one of Publisher's keys
+> (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) on a
+> view or a named query fails the publish and the load as `persist-retired-key`. On a source it still
+> builds and serves in this release, with a `deprecated-persist-keys` warning, and fails the load in
+> the next release. Either message prints the `#(materialize)` line to write instead. A bare `#@ persist`, Malloy's own
+> directive, and `#@ -persist` keep working.
 
 This page is the recipe for moving a package from v1 materialization (`#@ persist`,
 `#@ preaggregate`) to v2. It maps each v1 spelling to its v2 spelling, with before and after Malloy,
@@ -22,18 +26,21 @@ compared to live.
 
 | v1 spelling | v2 spelling | On `main` today |
 | --- | --- | --- |
-| `#@ persist name="t"` on a source | [`#(materialize) name="t"`](#database-build-into-the-sources-own-warehouse) | Works; keep `name=` to keep the table's name ([below](#a-v1-source-with-name)). Watch for [a base with measures, views or joins](#a-base-with-measures-views-or-joins) |
+| `#@ persist name="t"` on a source | [`#(materialize) name="t"`](#database-build-into-the-sources-own-warehouse) | Required by the next release: the v1 line warns now (`deprecated-persist-keys`) and fails the load then. Keep `name=` to keep the table's name ([below](#a-v1-source-with-name)); the source rebuilds once. Watch for [a base with measures, views or joins](#a-base-with-measures-views-or-joins) |
 | `storage="lake"` on a source, view or named query | [`#(materialize)` in the warehouse, or `#(extract)` for a copy in a lake](#storage-a-copy-in-a-lake) | Rewritten into an extract at load, with a warning; fails the load in the next release |
-| `#@ persist … refresh="incremental" watermark="col"` | [the same keys on `#(materialize)`](#incremental-refresh) | Works |
+| `#@ persist … refresh="incremental" watermark="col"` | [the same keys on `#(materialize)`](#incremental-refresh) | Required by the next release: on a source the v1 line warns now (`deprecated-persist-keys`) |
 | `#@ preaggregate grain=["a", "b"]` on a measure | [`#(rollup) grain=["a", "b"]`](#preaggregate), one line per grain | Works; the comma string `grain="a, b"` fails the load with that rewrite |
-| `#@ persist` on a view | [unchanged](#persist-on-a-view) | Works |
+| `#@ persist name="t"` on a view or a named query | [`#(materialize) name="t"`](#persist-on-a-view) | Required: the v1 line fails the load (`persist-retired-key`). A bare `#@ persist` there is unchanged |
 | `#@ -persist` on a reader | [unchanged](#persist-opt-out) | Works |
 
 ## What is deprecated, and when
 
-**Write new work in v2:** `#(materialize)` on a source, `#(rollup)` on a measure, and `#@ persist`
-only on a view or a named query. Moving existing v1 code is optional: a v1 `#@ persist` on a source
-keeps its meaning, and `#@ persist` on a view stays the way to persist a view. `#@ -persist` is not deprecated
+**Write new work in v2:** `#(materialize)` on a source, a view or a named query, and `#(rollup)` on
+a measure. A `#@ persist` line with a Publisher key is retired: on a view or a named query it fails
+the load as `persist-retired-key`, and on a source it warns `deprecated-persist-keys` in this release
+and fails in the next. The message is the rewrite, `#@ persist name="t" freshness.window="24h"`
+becoming `#(materialize) name="t" freshness.window="24h"`. A bare `#@ persist` keeps its meaning,
+since it is Malloy's own directive. `#@ -persist` is not deprecated
 either: it is Malloy core's own opt-out, which Malloy's persistence documentation teaches, and
 Publisher keeps honouring it under `#(materialize)` too ([below](#persist-opt-out)). One v1 form has
 no future in v2:
@@ -55,7 +62,9 @@ package builds or serves: `#@ preaggregate` keeps working, and its rollups still
 
 1. **Run a server**, somewhere other than production.
 2. **Find the v1 annotations.** `grep -rn -e '#@ *persist' -e '#@ *preaggregate' --include='*.malloy' .`
-   lists them. Leave `#@ -persist` lines and `#@ persist` on views as they are.
+   lists them. Leave `#@ -persist` lines and bare `#@ persist` lines as they are; every `#@ persist`
+   line with a key must move: on a view or a named query it fails the load now, and on a source it
+   warns now and fails in the next release.
 3. **Rewrite each one** by the sections below. Move a source at a time if the package is large: v1
    and v2 annotations can sit in one package, and in one file.
 4. **Preview the publish.** `POST /api/v0/environments/{env}/packages?dryRun=true` with
@@ -288,7 +297,9 @@ the table, readable by anyone with direct access to it, and never exposed throug
 
 Keep the `name=` when you move. An unversioned or `scope: "package"` package's table stays at that
 name: the first build after the move rebuilds it once (the content address moves), in place, since
-this package's own runs wrote it. Under `scope: "version"`, the table keeps the name's schema or
+this package's own runs wrote it. The rows are the same and so is the table's name; only the entity
+id is new (`#(materialize)` builds the source's columns from its query, so its build text differs from
+`#@ persist`'s), and until that rebuild the source answers live. Under `scope: "version"`, the table keeps the name's schema or
 dataset and its last segment takes the version's suffix, as in v1; a host-orchestrated build writes
 the name the host assigns, in that container. In neither case is a view made at `name=`, so a reader
 outside Malloy that needs one stable name reads it from an unversioned or `scope: "package"`
@@ -322,8 +333,9 @@ source: region_totals is orders -> {
 }
 ```
 
-You do not have to move a query-shaped v1 source. A query-shaped `#@ persist` source is also
-served through the served copy, as written.
+A query-shaped source with a bare `#@ persist` need not move: it is also served through the served
+copy, as written. One whose `#@ persist` line carries a key warns (`deprecated-persist-keys`) and
+must move to `#(materialize)` before the next release, which fails it.
 
 <a id="incremental-refresh"></a>
 
@@ -469,18 +481,22 @@ the givens from a verified identity
 
 <a id="persist-on-a-view"></a>
 
-### `#@ persist` on a view
+### `#@ persist` on a view or a named query
 
-**No rewrite.** `#@ persist` on a view is the v2 spelling too. The
-view's result is built and answers a query only when the query calls the view exactly
-(`run: sales -> by_category`) or starts from it; the path report reads `servedBy.kind: "view"`.
+**Rewrite a line with a key; a bare one stays.** `#(materialize)` on a view or a named query
+declares exactly what `#@ persist` declares there: the same build, the same table and name, and the
+same serving, so moving one rebuilds nothing. A `#@ persist name=` line there fails the load
+(`persist-retired-key`). The view's result is built and answers a query only when the query calls
+the view exactly (`run: sales -> by_category`) or starts from it; the path report reads
+`servedBy.kind: "view"`.
 
 ```malloy
 source: sales is orders extend {
   measure:
     order_count is count()
     revenue is amount.sum()
-  #@ persist name="sales_by_category"
+  // v1: #@ persist name="sales_by_category"
+  #(materialize) name="sales_by_category"
   view: by_category is { group_by: category; aggregate: revenue, order_count }
 }
 ```
@@ -585,7 +601,8 @@ has the full list.
 
 ## What is not migrated
 
-- **`#@ persist` on a view** and **`#@ -persist`**: these are the v2 spellings already.
+- **A bare `#@ persist`** (on a source, a view or a named query) and **`#@ -persist`**: Malloy's own
+  directives, read as they always were.
 - **`realization=`** is retired: on `#@ persist` it is `persist-retired-key`, and on `#(materialize)`, which never read it, `materialize-unknown-key`. Remove it; every table is built by CREATE TABLE AS SELECT.
 - **`partition=`** is retired on both forms, and fails the publish and the load; remove it.
 - **An incremental source on a DuckDB origin**: refused alone and answered live

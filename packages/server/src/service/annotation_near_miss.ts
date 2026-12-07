@@ -62,6 +62,7 @@ import {
    publisherRouteOf,
    ROUTES_READ_BY_MALLOY,
    routeOfNote,
+   sigilLineOpens,
    type AnnotationFinding,
    type Placement,
 } from "./annotation_reader";
@@ -279,7 +280,8 @@ function intendedRoute(text: string): Intended | "malformed" | undefined {
          return { spelling: `#@ ${word}`, route: "@" };
       }
       // `# doc …`, `## materialize name="t"`: a line tag named for an owned
-      // route. A block note (`##| …`) is the notebook lint's to report.
+      // route. A block tag (`##| markdown`) is a mistyped block opener the
+      // report lint already names, so it is left to that lint.
       const opening = firstWord(payload);
       if (
          opening !== undefined &&
@@ -532,6 +534,17 @@ function oldKeyFormFindings(
    return notes.flatMap((note) => {
       const route = routeOfNote(note.text.trimStart());
       if (route === undefined) return [];
+      // A `#@ persist` key on a view or a named query fails the load as
+      // `persist-retired-key`, whose rewrite already moves every key to
+      // `#(materialize)` (plan/persisted_view.ts, persisted_query.ts): one
+      // finding per note, never an old-key form beside it.
+      if (
+         route === "@" &&
+         (note.placement === "view" || note.placement === "query") &&
+         sigilLineOpens(note.text.trimStart(), "@", "persist")
+      ) {
+         return [];
+      }
       const placement =
          note.placement === "model" || note.placement === "given"
             ? note.placement

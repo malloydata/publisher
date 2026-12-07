@@ -530,7 +530,7 @@ export function assertNoTableCollisions(
             `${detail}, so each would overwrite the other's rows while both ` +
             `resolve to it at serve time. Give them distinct definitions, or ` +
             `distinct physical names: a model-declared collision is fixed ` +
-            `with '#@ persist name=', a host-assigned one by the caller that ` +
+            `with '#(materialize) name=', a host-assigned one by the caller that ` +
             `minted the names.`,
       });
    }

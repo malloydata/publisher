@@ -121,12 +121,12 @@ source: s is raw extend {
   #(index) refresh="full"
   #(dbmeta) description="a column"
   dimension: d is a
-  #@ persist name="v"
+  #@ persist
   view: v is { group_by: a }
   #(materialize) name="v2"
   view: v2 is { group_by: a }
 }
-#@ persist name="q"
+#@ persist
 query: q is raw -> { group_by: a }
 #(materialize) name="q2"
 query: q2 is raw -> { group_by: a }

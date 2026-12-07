@@ -57,7 +57,7 @@ source: base is orders_raw -> {
   measure: n is count()
   #(rollup) grain=["region"]
   measure: rn is amount.sum()
-  #@ persist name="by_region_tbl"
+  #(materialize) name="by_region_tbl"
   view: by_region is { group_by: region; aggregate: n }
 }
 

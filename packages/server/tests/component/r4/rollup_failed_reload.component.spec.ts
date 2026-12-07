@@ -40,7 +40,7 @@ source: orders_db_cold is orders_raw extend {
 
 source: orders_v is orders_raw extend {
   measure: n is count()
-  #@ persist name="frl_v"
+  #(materialize) name="frl_v"
   view: by_status is { group_by: status; aggregate: n; order_by: status }
 }
 `;

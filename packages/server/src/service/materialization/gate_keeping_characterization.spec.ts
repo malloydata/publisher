@@ -89,7 +89,7 @@ source: roll_v1 is ${ROWS} extend {
 GATE
 source: views is ${ROWS} extend {
   measure: n is count()
-  #@ persist name="views_col_t"
+  #(materialize) name="views_col_t"
   view: by_region_col is { group_by: region; aggregate: n }
 }
 `;

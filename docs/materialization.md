@@ -9,9 +9,9 @@ Materialization pre-builds a Malloy source into a physical table so queries read
 
 This doc covers the open-source Publisher's materialization surface — how to declare it, the rules Publisher enforces, how to build on demand or on a schedule, the `malloy-pub` CLI, and how a self-hosted (standalone) deployment differs from a control-plane-driven (hosted) one.
 
-> **How to write it.** Materialize a **source** with `#(materialize)`: the table is built in the source's own warehouse, and `name=` is optional (it sets the start of the table's name, schema or dataset included, the whole name except under `scope: "version"`; without it Publisher names the table). Roll a **measure** up with `#(rollup) grain=[…]` ([preaggregation.md](preaggregation.md)). `#@ persist` is only for a **view** ([persisted views](#persisted-views-materialization-v2)) or a **named query** ([persisted named queries](#persisted-named-queries-materialization-v2)), and `#@ -persist` opts a reader out. Both are always read: there is no server switch. A copy of a source in a lake is an extract, `#(extract) into=` ([extracts.md](extracts.md)). [The served copy](#the-served-copy-materialization-v2) documents how a materialized source is served.
+> **How to write it.** Materialize a **source** with `#(materialize)`: the table is built in the source's own warehouse, and `name=` is optional (it sets the start of the table's name, schema or dataset included, the whole name except under `scope: "version"`; without it Publisher names the table). Roll a **measure** up with `#(rollup) grain=[…]` ([preaggregation.md](preaggregation.md)). Store a **view** or a **named query**'s result with `#(materialize)` too ([persisted views](#persisted-views-materialization-v2), [persisted named queries](#persisted-named-queries-materialization-v2)), and `#@ -persist` opts a reader out. Both are always read: there is no server switch. A copy of a source in a lake is an extract, `#(extract) into=` ([extracts.md](extracts.md)). [The served copy](#the-served-copy-materialization-v2) documents how a materialized source is served.
 >
-> **Legacy (v1).** `#@ persist` on a source, and the deprecated `#@ preaggregate` on a measure, still load and serve for existing packages; do not write new ones. Where this page states a rule for a v1 source, it says so. [materialization-migration.md](materialization-migration.md) is the recipe for moving them to `#(materialize)` and `#(rollup)`. A source that only inherits `#@ persist` from the source it extends has no table of its own; `#(materialize)` on it gives it one, built over that source's stored table ([the served copy](#the-served-copy-materialization-v2)).
+> **Legacy (v1).** A bare `#@ persist` (Malloy's own directive, with no key) on a source, a view or a named query, and the deprecated `#@ preaggregate` on a measure, still load and serve for existing packages; do not write new ones. A `#@ persist` line that writes one of Publisher's keys (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`), beside `persist` or inside `persist { … }`, is retired. On a view or a named query it fails the publish and the load as `persist-retired-key`. On a source it still builds and serves in this release, with a `deprecated-persist-keys` warning (severity `warn`), and it fails the load in the next release. Either way the message is the `#(materialize)` line carrying the same keys. A source moved from `#@ persist name="t"` to `#(materialize) name="t"` rebuilds once: the same table name and the same rows under a new entity id, answered live until that rebuild. A view or named query moved the same way rebuilds nothing. Where this page states a rule for a v1 source, it says so. [materialization-migration.md](materialization-migration.md) is the recipe for moving them to `#(materialize)` and `#(rollup)`. A source that only inherits `#@ persist` from the source it extends has no table of its own; `#(materialize)` on it gives it one, built over that source's stored table ([the served copy](#the-served-copy-materialization-v2)).
 
 ## Declare what to persist
 
@@ -363,7 +363,7 @@ declares a freshness window, is the run's start, as for every other table.
 source: events is raw extend { where: ts >= now - 7 days }
 
 // Answers as of its last build: the window is in the persisted query (persist-reads-current-time).
-#@ persist name="events_as_of_build"
+#(materialize) name="events_as_of_build"
 query: events_as_of_build is raw -> { where: ts ~ f'last 7 days'; select: * }
 ```
 
@@ -945,7 +945,7 @@ model.malloy: … #(materialize) does not accept `nmae=`; it reads name, inline,
 Fix the annotation each line names, then publish or reload. What fails the load:
 
 - A `#@` line that does not parse (`persist-unparseable`), and a `#(materialize)` or `#(rollup)` line that does not parse (`materialize-unparseable`, `rollup-unparseable`).
-- A key the route does not read: every route's key set is closed (`persist-unknown-key`, `materialize-unknown-key`, `rollup-unknown-key`). A retired key, `partition=`, `sharing=` or `schedule=` (`persist-retired-key`, `materialize-retired-key`).
+- A key the route does not read: every route's key set is closed (`persist-unknown-key`, `materialize-unknown-key`, `rollup-unknown-key`). A retired key, `partition=`, `sharing=` or `schedule=` (`persist-retired-key`, `materialize-retired-key`). Any of Publisher's keys on a `#@ persist` line (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) on a view or a named query is `persist-retired-key`, its rewrite the `#(materialize)` line carrying them. On a source the same line warns `deprecated-persist-keys` for this release and fails in the next.
 - A value that is wrong as written (`persist-invalid`, `materialize-invalid`, `rollup-invalid`, `persist-view-invalid`, `persist-query-invalid`, `materialize-view-invalid`, `materialize-query-invalid`): an empty or non-text `storage=`, an `@env.` reference, an unsafe `name=` or one that ends the way Publisher names its own tables, `#(materialize)` beside the source's own `#@ persist`, an `inline=` that is not a list of joins of the source, a carried key of the wrong shape, a list `watermark=` anywhere but an incremental pair table, an incremental key on a persisted view or query, and an invalid [incremental declaration](#incremental-refresh).
 - Legacy (v1): `#@ persist` on a source shape Malloy does not plan, such as a filtered pass-through, a table with only added fields (`duckdb.table('x') extend { measure: … }`), or an unbound parameterized source (`persist-not-materializable`). `#(materialize)` stores a source as written, so a filtered pass-through or a table with added fields is fine there.
 - A rollup that cannot be what it says (`rollup-not-a-measure`, `rollup-unknown-grain`, `rollup-not-mergeable`), on every rollup ([preaggregation.md](preaggregation.md)).
@@ -1853,25 +1853,25 @@ Publisher makes no `name=` view. A `#(materialize)` source's `name=` sets the st
 Earlier releases made a view at a `#(materialize)` source's `name=` when a run named its table by generation (a host's instructions, or a `scope: version` run). Such a view may still be in a warehouse, carrying the comment `malloy-publisher:name-view owner=<environment>/<package> target=<table>` (each value URI-encoded), and its run's metadata may still list it under `nameViews`. Publisher no longer reads either, and never drops, replaces or repoints such a view:
 
 - **Reclaim** drops the tables of an archived or deleted version and leaves any such view in place. A view AT a table's name makes that table's drop fail, on DuckDB and on Postgres alike: the failure is logged, and the table's staging and backup names are still dropped. A view OVER the table (reading it) makes the drop fail on Postgres, where a view binds to its table; the failure is logged and the table stays.
-- **A `name=` build** (`#(materialize) name=`, or a v1 `#@ persist name=`) whose name holds such a view refuses that source, coded `table-owned-elsewhere`, as for any view, and it answers live.
+- **A `name=` build** (`#(materialize) name=`) whose name holds such a view refuses that source, coded `table-owned-elsewhere`, as for any view, and it answers live.
 - **A caller's drop** (`drop-materialized-table`) of a name such a view holds is refused as another holder's.
 
 Find such a view by its comment mark and drop it by hand once nothing reads it; the next build at its `name=` then builds the table there. A table an interrupted replacement left under `<table>_o<id>` is still dropped with its base table.
 
 ### Persisted views (materialization v2)
 
-`#@ persist` on a view stores the view's result, and that table answers a query only when the query calls the view exactly, or starts from it:
+`#(materialize)` on a view (or a bare `#@ persist`, Malloy's spelling) stores the view's result, and that table answers a query only when the query calls the view exactly, or starts from it:
 
 ```malloy
 source: flights is duckdb.table('flights') extend {
   measure: flight_count is count()
-  #@ persist name="flights_by_carrier"
+  #(materialize) name="flights_by_carrier"
   view: by_carrier is { group_by: carrier; aggregate: flight_count }
 }
 ```
 
 - **What it answers.** `run: flights -> by_carrier`, and `run: flights -> by_carrier -> { … }`, whose later stages read the stored result. Not a refinement (`flights -> by_carrier + { limit: 3 }`, skipped `SHAPE_MISMATCH`), a nest of the view, a hand-written query with the same SQL, or the view called on a source that extends `flights` (its own `where:` or gates could differ): those are answered as they would be without the annotation. So is a query text that, anywhere outside the call itself (a statement before the `run:` or a later stage, `-> { extend: { join_many: f is flights … } }`), names the run target, any named query, or any source from another file: the answer gives `flights`'s name to the stored result, so such a name could read the stored rows (skipped `MISSING_FIELD`). A later stage that joins a source declared in another file answers live; join it in the model instead. The caller's own definitions before the `run:` (a report's definition cells), a dimension-only `extend:` and a join to another source of the declaring file are served. The answer keeps the view's name, its columns in their order, its ordering and its render tags, and each column carries the annotations live's does (`#(classification)`, `#(doc)`, `# currency`, `# label`).
-- **Which source it belongs to.** The source whose own statement puts `#@ persist` on the view: its `view:`, a redefinition after `except:`, an alias (`view: by_carrier2 is by_carrier`) carrying its own line, or an `include:` that re-annotates the view (`include { #@ persist public: by_carrier }`). A source that only inherits the view (an extension, a rename, an import, or a `rename:` of the view) does not persist it, and calls on it are answered live; annotate it there to store it there too.
+- **Which source it belongs to.** The source whose own statement puts `#(materialize)` (or `#@ persist`) on the view: its `view:`, a redefinition after `except:`, an alias (`view: by_carrier2 is by_carrier`) carrying its own line, or an `include:` that re-annotates the view (`include { #@ persist public: by_carrier }`). A source that only inherits the view (an extension, a rename, an import, or a `rename:` of the view) does not persist it, and calls on it are answered live; annotate it there to store it there too.
 - **Where it is stored.** In the source's own warehouse (a `storage=` on it is rewritten into an extract, [above](#storage-is-rewritten-into-an-extract)). The table is built from the source's own rows, never from a table the source itself is persisted to, and rebuilt whole.
 - **Fails the publish and the load** (`persist-view-invalid`): an incremental key (`watermark=`, `merge_key=`), an `@env.` reference, an empty `storage=`, or a `name=` that ends the way Publisher's own names do. A `#@` line that does not parse is `persist-view-unparseable`, an unknown key is `persist-unknown-key`, and the retired `partition=` and `realization=` are `persist-retired-key`. A `#@` line spanning several lines is still refused alone (`persist-view-not-built`).
 - **Not built, with a warning** (`persist-view-not-built`, severity `warn`, and the view is answered live): a view whose result reads a given (reason `reads_given`, as for any build that reads one) or reads the current time over a gated source (`current_time`; an ungated one is built as of its build, [Sources that read the current time](#sources-that-read-the-current-time)): it differs per caller; a view whose result nests (reason `nested_result`: a nest's stored rows cannot be rebuilt exactly, so no read could use its table; persist a view over the same data without the nest instead); and, on a source with a row-level gate (`#(access_filter)`, or an `#(authorize)` that filters rows), a view that does not group by every field the gate reads, under its own name, in one grouping stage with no `limit:`, no `all()` or `exclude()` and no `calculate:`. That last one is a warning, not an error, because the gate may be added later by another author.
@@ -1881,14 +1881,14 @@ source: flights is duckdb.table('flights') extend {
 
 ### Persisted named queries (materialization v2)
 
-`#@ persist` on a top-level `query:` stores the query's result, and that table answers a query only when it calls the query exactly, or starts from it:
+`#(materialize)` on a top-level `query:` (or a bare `#@ persist`) stores the query's result, and that table answers a query only when it calls the query exactly, or starts from it:
 
 ```malloy
 source: flights is duckdb.table('flights') extend {
   measure: flight_count is count()
 }
 
-#@ persist
+#(materialize)
 query: top_carriers is flights -> { group_by: carrier; aggregate: flight_count; order_by: flight_count desc; limit: 10 }
 ```
 
@@ -1906,11 +1906,13 @@ To store a named query's result where a refinement, another definition or a join
 source: top_carriers_result is top_carriers
 ```
 
-A misspelled key on the query's `#@` line fails the load as on a source (`persist-unknown-key`). A persisted query that loads never refuses a build run.
+A misspelled key fails the load as on a source (`materialize-unknown-key`). A persisted query that loads never refuses a build run.
+
+**`#@ persist` with a key fails the load here too.** `#@ persist name="flights_by_carrier"` on a view, or `#@ persist freshness.window="6h"` on a named query, fails as `persist-retired-key`, and the message is the rewrite, `#(materialize) name="flights_by_carrier"`. Moved, the view or query builds exactly as before, under the same table and entity id. The `persist-view-*` and `persist-query-*` codes below remain for a bare `#@ persist` there.
 
 ### `#(materialize)` on a view or named query
 
-`#(materialize)` on a view or a top-level `query:` declares the same stored result `#@ persist` declares there. What a note does is decided by where it sits, not by which route spells it, so everything in the two sections above holds for it: what it answers, where it is stored, its table name, gates, the path report and the build plan's generated source.
+`#(materialize)` on a view or a top-level `query:` declares the same stored result a bare `#@ persist` declares there, carrying Publisher's keys, which `#@ persist` no longer does. What a note does is decided by where it sits, not by which route spells it, so everything in the two sections above holds for it: what it answers, where it is stored, its table name, gates, the path report and the build plan's generated source.
 
 ```malloy
 source: flights is duckdb.table('flights') extend {

@@ -657,7 +657,10 @@ function pinned(compiled: FinishedBuildPlan, root: string): Pinned {
       });
    }
    rollups.sort((x, y) => x.sourceID.localeCompare(y.sourceID));
+   // A base's `#@ persist name=` warns `deprecated-persist-keys` for this
+   // release; the rollups v1's reader planned are what is compared here.
    const findings = (compiled.annotationFindings ?? [])
+      .filter((f) => f.code !== "deprecated-persist-keys")
       .map((f) => ({
          code: f.code,
          ...(f.subject !== undefined ? { subject: f.subject } : {}),

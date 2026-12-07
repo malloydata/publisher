@@ -179,9 +179,9 @@ source: west is orders_raw -> { where: region = 'west'; select: id, region, amou
          "two persisted views at one name=",
          `source: orders is orders_raw extend {
   measure: total is amount.sum()
-  #@ persist name="by_key"
+  #(materialize) name="by_key"
   view: by_region is { group_by: region; aggregate: total }
-  #@ persist name="by_key"
+  #(materialize) name="by_key"
   view: by_status is { group_by: status; aggregate: total }
 }`,
          ["by_key"],

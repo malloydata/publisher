@@ -66,6 +66,9 @@ import {
    freshnessValueProblem,
    PERSIST_NOT_BUILT_CODE,
    PERSIST_VIEW_INVALID_CODE,
+   MATERIALIZE_VIEW_INVALID_CODE,
+   PERSIST_QUERY_INVALID_CODE,
+   MATERIALIZE_QUERY_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
    persistAnnotationFindings,
    type PackageAnnotationFinding,
@@ -1183,9 +1186,11 @@ async function collectGeneratedPersistedViews(
          source.sourceID,
          overStoredBase !== undefined,
       );
+      const spelling = (query ?? plan)?.spelling;
       parts.tables[source.sourceID] = {
          kind: "view",
          ...plannedFacts(source, args.modelPath),
+         ...(spelling ? { spelling } : {}),
          ...(overStoredBase ? { overStoredBase } : {}),
          ...(unusableUpstream ? { unusableUpstream } : {}),
          gate: query
@@ -1476,9 +1481,16 @@ function invalidIncrementalFindings(
    const declarations = collectIncrementalDeclarations(tables);
    return Object.entries(declarations).flatMap(([sourceID, declaration]) => {
       const table = tables[sourceID];
+      const query = isPersistedQuerySourceID(sourceID);
       const code =
          table.kind === "view"
-            ? PERSIST_VIEW_INVALID_CODE
+            ? table.spelling === "materialize"
+               ? query
+                  ? MATERIALIZE_QUERY_INVALID_CODE
+                  : MATERIALIZE_VIEW_INVALID_CODE
+               : query
+                 ? PERSIST_QUERY_INVALID_CODE
+                 : PERSIST_VIEW_INVALID_CODE
             : table.materialize
               ? MATERIALIZE_INVALID_CODE
               : PERSIST_INVALID_CODE;

@@ -1,6 +1,27 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"customers_hidden\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "chained_hidden.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"customers_hidden\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "customers_hidden"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"west_spend\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "chained_hidden.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"west_spend\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "west_spend"
+      }
+    ],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -37,7 +58,22 @@
       "west_spend@<pkg>/chained_hidden.malloy": "chained_hidden.malloy"
     }
   },
-  "loadWarnings": [],
+  "loadWarnings": [
+    {
+      "code": "deprecated-persist-keys",
+      "message": "#@ persist source \"customers_hidden\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load; write `#(materialize) name=\"customers_hidden\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "chained_hidden.malloy",
+      "severity": "warn",
+      "subject": "customers_hidden"
+    },
+    {
+      "code": "deprecated-persist-keys",
+      "message": "#@ persist source \"west_spend\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load; write `#(materialize) name=\"west_spend\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "chained_hidden.malloy",
+      "severity": "warn",
+      "subject": "west_spend"
+    }
+  ],
   "wirePlan": {
     "graphs": [
       {

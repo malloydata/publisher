@@ -159,8 +159,8 @@ const MISTAKES: Mistake[] = [
             '#@ preaggregate grain="category',
             "rollup-unparseable",
          ],
-         view: ['#@ persist name="t', "persist-view-unparseable"],
-         query: ['#@ persist name="t', "persist-query-unparseable"],
+         view: ['#(materialize) name="t', "materialize-view-unparseable"],
+         query: ['#(materialize) name="t', "materialize-query-unparseable"],
       },
    },
    {
@@ -177,8 +177,8 @@ const MISTAKES: Mistake[] = [
             '#@ preaggregate grain="category" name=@env.TABLE',
             "rollup-invalid",
          ],
-         view: ["#@ persist name=@env.TABLE", "persist-view-invalid"],
-         query: ["#@ persist name=@env.TABLE", "persist-query-invalid"],
+         view: ["#(materialize) name=@env.TABLE", "materialize-view-invalid"],
+         query: ["#(materialize) name=@env.TABLE", "materialize-query-invalid"],
       },
    },
    {
@@ -199,8 +199,14 @@ const MISTAKES: Mistake[] = [
             '#@ preaggregate grain="category" name="t__p0123abcd"',
             "rollup-invalid",
          ],
-         view: ['#@ persist name="t__p0123abcd"', "persist-view-invalid"],
-         query: ['#@ persist name="t__p0123abcd"', "persist-query-invalid"],
+         view: [
+            '#(materialize) name="t__p0123abcd"',
+            "materialize-view-invalid",
+         ],
+         query: [
+            '#(materialize) name="t__p0123abcd"',
+            "materialize-query-invalid",
+         ],
       },
    },
 ];
@@ -250,8 +256,8 @@ const ROUTE_MISTAKES: [
    [
       "query",
       'a lone refresh="incremental"',
-      '#@ persist refresh="incremental"',
-      "persist-query-invalid",
+      '#(materialize) refresh="incremental"',
+      "materialize-query-invalid",
    ],
    [
       "persist",
@@ -274,14 +280,14 @@ const ROUTE_MISTAKES: [
    [
       "view",
       "a lookback= on a result rebuilt whole",
-      '#@ persist lookback="2d"',
-      "persist-view-invalid",
+      '#(materialize) lookback="2d"',
+      "materialize-view-invalid",
    ],
    [
       "query",
       "a lookback= on a result rebuilt whole",
-      '#@ persist lookback="2d"',
-      "persist-query-invalid",
+      '#(materialize) lookback="2d"',
+      "materialize-query-invalid",
    ],
 ];
 

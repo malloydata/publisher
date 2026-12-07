@@ -968,7 +968,7 @@
     },
     {
       "name": "malloy-materialization",
-      "description": "Use to materialize a Malloy source, roll up a measure or persist a view (`#(materialize)`, `#(rollup)`, `#@ persist`), to check one before publishing, or when a stored table is not built or not read."
+      "description": "Use to materialize a Malloy source, roll up a measure or persist a view (`#(materialize)`, `#(rollup)`), to check one before publishing, or when a stored table is not built or not read."
     },
     {
       "name": "malloy-model",

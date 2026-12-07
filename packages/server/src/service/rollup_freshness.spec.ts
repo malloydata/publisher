@@ -241,23 +241,23 @@ source: m is ${ROWS} extend { dimension: big is amount > 0 }
          "materialize-invalid",
       ],
       [
-         "a window that is not a duration on #@ persist on a view",
+         "a window that is not a duration on #(materialize) on a view",
          `${HEAD}
 source: v is ${ROWS} extend {
-  #@ persist freshness.window="soon"
+  #(materialize) freshness.window="soon"
   view: by_category is { group_by: category; aggregate: total is amount.sum() }
 }
 `,
-         "persist-invalid",
+         "materialize-view-invalid",
       ],
       [
-         "a fallback outside the two on #@ persist on a named query",
+         "a fallback outside the two on #(materialize) on a named query",
          `${HEAD}
 source: q is ${ROWS}
-#@ persist freshness.fallback="later"
+#(materialize) freshness.fallback="later"
 query: by_category is q -> { group_by: category; aggregate: total is amount.sum() }
 `,
-         "persist-invalid",
+         "materialize-query-invalid",
       ],
    ];
    for (const [what, model, code] of cases) {

@@ -59,7 +59,7 @@ source: raw is warehouse.sql("""
 source: m_tab is raw extend {
   primary_key: id
   measure: c is count()
-  #@ persist name="rr_view"
+  #(materialize) name="rr_view"
   view: by_cat is { group_by: category; aggregate: c }
 }
 
@@ -68,7 +68,7 @@ source: r_src is raw extend {
   measure: rc is count()
 }
 
-#@ persist name="rr_query"
+#(materialize) name="rr_query"
 query: q_cat is raw -> { group_by: category; aggregate: n is count() }
 
 source: lbl is warehouse.sql("""

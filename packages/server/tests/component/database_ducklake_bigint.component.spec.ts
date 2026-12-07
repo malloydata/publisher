@@ -47,7 +47,7 @@ source: raw is warehouse.sql("""
 """) extend {
   #(rollup) grain=["k"]
   measure: v_total is v.sum()
-  #@ persist name="f13_by_k"
+  #(materialize) name="f13_by_k"
   view: by_k is { group_by: k; aggregate: total is v.sum() }
 }
 

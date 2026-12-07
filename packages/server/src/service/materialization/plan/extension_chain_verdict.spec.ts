@@ -458,19 +458,19 @@ source: orders is orders_raw extend { where: region = $REGION }
       [
          "a persisted view",
          `source: s is orders extend {
-  #@ persist name="v"
+  #(materialize) name="v"
   view: by_region is { group_by: region; aggregate: n is count() }
 }`,
          "s -> by_region",
-         "persist-view-not-built",
+         "materialize-view-not-built",
          "upstream_table_unusable",
       ],
       [
          "a persisted query",
-         `#@ persist name="q"
+         `#(materialize) name="q"
 query: q is orders -> { group_by: region; aggregate: n is count() }`,
          "q",
-         "persist-query-not-built",
+         "materialize-query-not-built",
          "reads_given",
       ],
       [
