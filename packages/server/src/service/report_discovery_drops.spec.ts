@@ -44,12 +44,12 @@ const BASE = `source: s is duckdb.sql("select 1 as x") extend {
 const FILES: Record<string, string> = {
    "publisher.json": JSON.stringify({ name: "drops", version: "1.0.0" }),
    "base.malloy": BASE,
-   "grid.malloy": `## artifact { layout=grid tiles=["s -> v"] }\nimport "base.malloy"\n`,
-   "story.malloy": `## artifact { layout=linear tiles=["s -> v"] }\nimport "base.malloy"\n`,
+   "grid.malloy": `## artifact { layout="grid" tiles=["s -> v"] }\nimport "base.malloy"\n`,
+   "story.malloy": `## artifact { layout="linear" tiles=["s -> v"] }\nimport "base.malloy"\n`,
 };
 
 /** A grid report that does not compile. A first install refuses a package with one, so it arrives by a reload, which keeps a failed model (`reloadAllModels`). */
-const BROKEN = `## artifact { layout=grid tiles=["s -> v"] }\nsource: t is nowhere.table('x')\n`;
+const BROKEN = `## artifact { layout="grid" tiles=["s -> v"] }\nsource: t is nowhere.table('x')\n`;
 
 const DROPPED = (modelPath: string) =>
    `"${modelPath}" carries an artifact tag but could not be read, so it is not served and there is no report at that path. The cause is in the server log. Reload the package to try again.`;

@@ -16,7 +16,7 @@ import {
  */
 
 const GRID = `##! experimental.givens
-## artifact { layout=grid title="Draft me" tiles=["orders -> by_brand"] } dashboard { columns=4 }
+## artifact { layout="grid" title="Draft me" tiles=["orders -> by_brand"] } dashboard { columns=4 }
 import { orders } from 'orders.malloy'
 import { BRAND, REGION } from 'givens.malloy'
 `;

@@ -130,7 +130,8 @@ describe("loadGateText over files a run compiles", () => {
             { versionScoped: false },
          );
          expect(text).toContain(`[${code}]`);
-         expect(text).toContain("model.malloy: ");
+         // A near miss names its line after the file; other lines name the file alone.
+         expect(text).toMatch(/^model\.malloy( line \d+)?: /m);
       });
    }
 });

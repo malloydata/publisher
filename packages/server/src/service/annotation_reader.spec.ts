@@ -1,13 +1,14 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { invalidFindingLines } from "./materialization/plan/load_gate_text";
 import { describe, expect, it } from "bun:test";
 import { Annotations } from "@malloydata/malloy";
 import {
    codedLine,
    codesOfLines,
    findingSeverity,
-   indexNotePayload,
+   isIndexFamilyNote,
    isIndexNote,
    isOnRoute,
    marksAgentHidden,
@@ -110,7 +111,7 @@ describe("the #@ route's keys", () => {
             "merge_key",
             "lookback",
             "freshness",
-            "queryMetadata",
+            "query_metadata",
             "partition",
             "sharing",
             "schedule",
@@ -122,6 +123,17 @@ describe("the #@ route's keys", () => {
       for (const key of ["preaggregate", "grain", "namespace"]) {
          expect(PUBLISHER_ROUTES["@"]?.keys?.has(key)).toBe(true);
       }
+   });
+
+   it("leaves the camelCase queryMetadata key to the old-form check, top level or inside persist", () => {
+      const { findings } = readRouteTag(
+         annotationsOf([
+            `#@ persist { queryMetadata.team="ops" } queryMetadata.tier="gold" query_metadata.region="us"`,
+         ]),
+         "@",
+         RECOGNIZED_PERSIST_KEYS,
+      );
+      expect(findings).toEqual([]);
    });
 
    it("finds an unknown key written inside persist, or in a freshness group", () => {
@@ -357,7 +369,7 @@ describe("persist annotation findings", () => {
       expect(findingSeverity(findings[0])).toBe("error");
    });
 
-   it("builds the unparseable finding Malloy's build log reports, naming the line", () => {
+   it("builds the unparseable finding Malloy's build log reports, at its line", () => {
       const finding = persistUnparseableFinding(
          {
             message: "Unterminated string",
@@ -376,7 +388,12 @@ describe("persist annotation findings", () => {
          outcome: "malformed",
          model: "m.malloy",
       });
-      expect(finding.message).toContain("line 5");
+      // The line is the finding's `at`; the load line puts it after the file.
+      expect(finding.message).not.toContain("line");
+      expect(finding.at?.range.start.line).toBe(4);
+      expect(invalidFindingLines([finding])[0]).toStartWith(
+         "m.malloy line 5: a #@ annotation does not parse",
+      );
       expect(findingSeverity(finding)).toBe("error");
    });
 });
@@ -500,17 +517,20 @@ describe("marksAgentHidden", () => {
 });
 
 describe("index notes", () => {
-   it("reads the index shapes, parenthesis-only, at the object level", () => {
+   it("reads `#(index)`, spelled exactly, and no other spelling", () => {
       for (const text of [
          "#(index)",
-         "#(index_values) n=200",
-         "#( index_values n=200 )",
-         "# (index) n=1",
-         "#(index)n=1",
+         "#(index) refresh=full",
+         '  #(index) freshness.window="6h"',
       ]) {
          expect([text, isIndexNote(text)]).toEqual([text, true]);
       }
       for (const text of [
+         "#(index_values) n=200",
+         "#( index_values n=200 )",
+         "# (index) n=1",
+         "#(index)n=1",
+         "#(index n=5)",
          "#|(index)\n",
          "#[index]",
          "##(index)",
@@ -521,20 +541,27 @@ describe("index notes", () => {
       }
    });
 
-   it("takes the payload Malloy routes, or the one inside, glued to or after the parens", () => {
-      expect(indexNotePayload("#(index) n=200")).toBe("n=200");
-      expect(indexNotePayload("#(index_values) n=200 refresh=full")).toBe(
-         "n=200 refresh=full",
-      );
-      expect(indexNotePayload("#( index_values n=200 )")).toBe("n=200");
-      expect(indexNotePayload("#(index n=5) schedule=x")).toBe(
-         "n=5 schedule=x",
-      );
-      expect(indexNotePayload("#(index)n=1")).toBe("n=1");
-      expect(indexNotePayload("# (index) n=1")).toBe("n=1");
-      expect(indexNotePayload("#(index")).toBeUndefined();
-      expect(indexNotePayload("#|(index) n=1")).toBeUndefined();
-      expect(indexNotePayload("#(doc) hello")).toBeUndefined();
+   it("counts every spelling that reaches for the index as one of the family", () => {
+      for (const text of [
+         "#(index)",
+         "#(index_values) n=200",
+         "#( index_values n=200 )",
+         "# (index) n=1",
+         "#(index)n=1",
+         "#(index n=5)",
+         "#[index]",
+         "#|(index) |#",
+      ]) {
+         expect([text, isIndexFamilyNote(text)]).toEqual([text, true]);
+      }
+      for (const text of [
+         "##(index)",
+         "#(indexer)",
+         "#(doc) index",
+         "# index",
+      ]) {
+         expect([text, isIndexFamilyNote(text)]).toEqual([text, false]);
+      }
    });
 });
 

@@ -43,7 +43,7 @@ source: open_orders is duckdb.sql("select 1 as id, 'x' as region") extend {
   view: plain is { aggregate: n is count() }
 }
 
-## artifact { layout=LAYOUT tiles=["orders -> by_join", "orders -> by_dim", "orders -> multi", "orders -> plain", "orders -> plain + { where: cat = $CAT }", "open_orders -> plain", "open_orders -> nothing_here"] }
+## artifact { layout="LAYOUT" tiles=["orders -> by_join", "orders -> by_dim", "orders -> multi", "orders -> plain", "orders -> plain + { where: cat = $CAT }", "open_orders -> plain", "open_orders -> nothing_here"] }
 `;
 
 const EXPECTED: Record<string, string[] | undefined> = {
