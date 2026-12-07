@@ -276,6 +276,15 @@ Concretely:
   path the environment configures, and `PATH_ACCESS_DENIED` for a path the query or model reads
   itself. The full text, bucket and path included, is in the server
   log.
+- **A storage destination keeps signed request headers in DuckDB's in-memory log by default.** To
+  measure what each extract read fetched, every storage destination's DuckDB instance logs its HTTP
+  requests, URL and headers included, so a signed request's `Authorization` signature and session
+  token sit in that log until it is emptied. The log stays in memory: it is never written to disk or
+  to the server log, and the instance's lockdown refuses the logging functions to every statement
+  but Publisher's own. `duckdb.storageReadStats` (`PUBLISHER_DUCKDB_STORAGE_READ_STATS=false`,
+  `--no-duckdb-storage-read-stats`) turns the logging off. It is read when a destination's instance
+  opens, so the change takes effect after a restart or a destination edit. See
+  [access-record.md](access-record.md#storageread).
 - **A `managed` DuckLake connection reads only its catalog's `main` schema and the schemas its
   `readableSchemas` lists.** Its storage credential reaches only those schemas' files, and because
   DuckLake answers some reads from catalog metadata alone (columns, row counts, file statistics,

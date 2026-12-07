@@ -145,6 +145,30 @@ after a `!` PR merges, `0.20.0-canary…`.
 `skills` and `create-malloy-package` follow the same rule on their own lines, counting only the PRs
 whose paths are theirs.
 
+#### Choosing the version by hand
+
+A repository admin can give the next Publisher release a version of their own instead of the
+computed one, for example to ship `0.19.1` though `main` carries a `!` PR:
+
+```bash
+gh workflow run release.yml --repo malloydata/publisher --ref main -f task=release -f version=0.19.1
+```
+
+The `version` input applies only to the task `release`, and only to the lockstep Publisher line (the
+sdk, app, server and cli packages, their tag, the Docker image and the bundled examples it pins);
+`skills` and `create-malloy-package` keep their own rule. The plan refuses it, and releases nothing,
+unless it is a plain `X.Y.Z`, above npm's `latest` of every Publisher package and above every
+Publisher tag, finished or not, and not already a tag, a GitHub Release or a version on npm. Anyone
+but an admin is refused, a re-run included. The notes are unchanged: a breaking change is still
+listed under *Breaking changes*, and each package's `CHANGELOG.md` is stamped with the chosen
+version. The plan (`plan.json`'s `override`), the job summary and the tags' record all name the
+computed version and the chosen one.
+
+A version chosen this way is claimed by its tag like any other. A release that fails after its tag
+is finished at the version its record holds, never recomputed; a dispatch naming a different
+`version` while it is unfinished fails, and so does one while releases are held (`hold-release` on
+the "Next release" issue). The scheduled release takes no override.
+
 ### A changeset adds the story
 
 Write a changeset when a change deserves more than its title: a behavior users will notice, a new
