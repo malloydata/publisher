@@ -37,6 +37,28 @@ const fields = (line: string) =>
       >[0]),
    );
 
+describe("persistAnnotationFields: the build plan's annotationFields", () => {
+   it("carries a list-valued key as a list of strings, every other value a string", () => {
+      expect(
+         fields(
+            '#@ persist name="t" refresh="incremental" watermark="d" merge_key=["id", "region"] lookback="2d"',
+         ),
+      ).toEqual({
+         name: "t",
+         refresh: "incremental",
+         watermark: "d",
+         merge_key: ["id", "region"],
+         lookback: "2d",
+      });
+   });
+
+   it("keeps name= and refresh= strings: a list written there is left out", () => {
+      const out = fields('#@ persist name=["t"] refresh=["incremental"]');
+      expect(out.name).toBeUndefined();
+      expect(out.refresh).toBeUndefined();
+   });
+});
+
 describe("storageOf: the destination a storage= names", () => {
    const tagOf = (line: string) => readNotes(notes(line), "@").tag;
 

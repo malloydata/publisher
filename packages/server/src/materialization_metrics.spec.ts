@@ -679,7 +679,8 @@ describe("labels filled from runtime values", () => {
       const { templates } = codeSites();
       expect(templates.sort()).toEqual(Object.keys(TEMPLATED).sort());
       // The pinned templates sit in readRouteTag, and expand to the codes
-      // above only while every caller reads the `#@` or `#(column)` route.
+      // above only while every caller reads the `#@`, `#(column)` or
+      // `#(materialize)` route.
       const callers = [...sourceFiles()].flatMap(([file, text]) =>
          [
             ...text.matchAll(
@@ -689,7 +690,7 @@ describe("labels filled from runtime values", () => {
       );
       expect(callers.length).toBeGreaterThan(0);
       for (const caller of callers) {
-         expect(caller).toMatch(/: "(@|column)"$/);
+         expect(caller).toMatch(/: "(@|column|materialize)"$/);
       }
       for (const code of templatedCodes()) {
          expect(ANNOTATION_FINDING_CODES as readonly string[]).toContain(code);
@@ -986,9 +987,9 @@ describe("one served-copy outcome per source per compile", () => {
 const CODE_FAMILY =
    "(?:persist|materialize|rollup|preaggregate|annotation|materialization|deprecated|column)";
 
-/** The producers of the findings the metric counts: the readers, the `#(column)` check and the planners. */
+/** The producers of the findings the metric counts: the readers, the `#(column)` and index checks and the planners. */
 const COUNTED_PRODUCER =
-   /^service\/(?:annotation_reader|annotation_near_miss|column_note)\.ts$|^service\/materialization\/plan\//;
+   /^service\/(?:annotation_reader|annotation_near_miss|column_note|index_note)\.ts$|^service\/materialization\/plan\//;
 
 const SET_ASIDE =
    "a counted producer writes it, and Package.annotationFindingWarnings leaves it out";
@@ -1030,10 +1031,11 @@ const OTHER_WARNING_CODES: Readonly<Record<string, string>> = {
  */
 const TEMPLATED: Readonly<Record<string, readonly string[]>> = {
    'service/annotation_reader.ts: `${route === "@" ? "persist" : route}-retired-key`':
-      ["persist-retired-key"],
+      ["persist-retired-key", "materialize-retired-key"],
    "service/annotation_reader.ts: `${routeCodeWord(route)}-unknown-key`": [
       "persist-unknown-key",
       "column-unknown-key",
+      "materialize-unknown-key",
    ],
    "service/annotation_placement.ts: `${routeCodeWord(route)}-invalid`":
       placementCodes(),

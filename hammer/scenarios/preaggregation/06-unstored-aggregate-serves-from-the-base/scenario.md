@@ -48,7 +48,7 @@ says `4`.
 
 source: orders is orders_pg.table('public.pu_orders') extend {
   measure:
-    #@ preaggregate grain="category, qty"
+    #@ preaggregate grain=["category", "qty"]
     total is amount.sum()
 }
 ```

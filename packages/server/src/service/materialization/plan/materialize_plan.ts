@@ -57,6 +57,7 @@ import {
    PUBLISHER_ROUTES,
    MATERIALIZE_INVALID_CODE,
    MATERIALIZE_KEYS,
+   OLD_FORM_KEYS,
    MATERIALIZE_NOT_BUILT_CODE,
    nearestKey,
    type PackageAnnotationFinding,
@@ -115,7 +116,7 @@ import type { MalloyRange, TermUse } from "../domain/read_time_terms";
 import { capabilitiesOf, describeDialects } from "../domain/dialect";
 import { bigintKeySides } from "../domain/key_type_probe";
 import { dialectReadsCollations } from "../domain/column_contract";
-import type { RefusedReason } from "../domain/types";
+import { mergeKeyColumns, type RefusedReason } from "../domain/types";
 import {
    rollingWindowTerms,
    leftOutTermReadElsewhere,
@@ -124,9 +125,9 @@ import {
 
 /**
  * The keys carried as a group of string properties (`freshness.window="24h"`,
- * `queryMetadata.team="ops"`), as `#@ persist` reads them.
+ * `query_metadata.team="ops"`), as `#@ persist` reads them.
  */
-const CARRIED_GROUPS = ["freshness", "queryMetadata"] as const;
+const CARRIED_GROUPS = ["freshness", "query_metadata"] as const;
 
 /** The keys of a `freshness` group. */
 const FRESHNESS_PROPERTIES: ReadonlySet<string> = new Set([
@@ -300,7 +301,9 @@ function retiredKeyRefusal(
 function unknownKeyRefusal(
    declaration: NonNullable<ReturnType<typeof readMaterializeDeclaration>>,
 ): string | undefined {
-   const unknown = declaration.keys.filter((key) => !MATERIALIZE_KEYS.has(key));
+   const unknown = declaration.keys.filter(
+      (key) => !MATERIALIZE_KEYS.has(key) && !OLD_FORM_KEYS.has(key),
+   );
    if (unknown.length === 0) return undefined;
    const near = unknown
       .map((k) => nearestKey(k, MATERIALIZE_KEYS))
@@ -318,33 +321,60 @@ function unknownKeyRefusal(
  * otherwise be dropped silently). Unknown keys are refused first
  * ({@link unknownKeyRefusal}).
  */
-function carriedPersistKeys(
-   declaration: NonNullable<ReturnType<typeof readMaterializeDeclaration>>,
+export function carriedPersistKeys(
+   declaration: Pick<
+      NonNullable<ReturnType<typeof readMaterializeDeclaration>>,
+      "tag" | "keys"
+   >,
 ):
-   | { persist: Record<string, string>; watermarks?: string[] }
+   | {
+        persist: Record<string, string>;
+        watermarks?: string[];
+        mergeKeys?: string[];
+     }
    | { reason: string; code?: string } {
    const persist: Record<string, string> = {};
    let watermarks: string[] | undefined;
+   let mergeKeys: string[] | undefined;
    for (const key of CARRIED_KEYS) {
       if (!declaration.keys.includes(key)) continue;
       // A list of watermark fields is a pair table's (see pairIncremental);
-      // the caller refuses it on any other source.
-      const list = key === "watermark" ? declaration.tag.array(key) : undefined;
+      // the caller refuses it on any other source. `merge_key=` is a list of
+      // columns, a scalar standing for one.
+      const list =
+         key === "watermark" || key === "merge_key"
+            ? declaration.tag.array(key)
+            : undefined;
       if (list !== undefined) {
          const names = list.map((i) => i.text());
-         if (names.some((n) => typeof n !== "string" || n.trim() === "")) {
+         if (
+            names.length === 0 ||
+            names.some((n) => typeof n !== "string" || n.trim() === "")
+         ) {
             return {
                reason:
-                  "#(materialize) `watermark=` must be a string, or a list of " +
-                  'field names such as watermark=["updated_at", "items.loaded_at"]',
+                  key === "watermark"
+                     ? "#(materialize) `watermark=` must be a string, or a list of " +
+                       'field names such as watermark=["updated_at", "items.loaded_at"]'
+                     : "#(materialize) `merge_key=` must be a column, or a list of " +
+                       'columns such as merge_key=["order_id", "region"]',
             };
          }
-         watermarks = [...new Set((names as string[]).map((n) => n.trim()))];
+         const unique = [...new Set((names as string[]).map((n) => n.trim()))];
+         if (key === "watermark") watermarks = unique;
+         else mergeKeys = unique;
          continue;
       }
       const value = declaration.tag.text(key);
       if (value === undefined) {
          return { reason: `#(materialize) \`${key}=\` must be a string` };
+      }
+      if (key === "merge_key") {
+         if (value.trim() === "") {
+            return { reason: "#(materialize) `merge_key=` must name a column" };
+         }
+         mergeKeys = [value.trim()];
+         continue;
       }
       persist[key] = value;
    }
@@ -378,7 +408,11 @@ function carriedPersistKeys(
          persist[`${group}.${property}`] = text;
       }
    }
-   return watermarks ? { persist, watermarks } : { persist };
+   return {
+      persist,
+      ...(watermarks ? { watermarks } : {}),
+      ...(mergeKeys ? { mergeKeys } : {}),
+   };
 }
 
 /**
@@ -1929,6 +1963,10 @@ function planSource(
       buildSourceName: build,
       columns,
       persist,
+      // A pair table rebuilt in full has its incremental keys removed.
+      ...(placed.mergeKeys && !pairFullRefresh
+         ? { mergeKeys: placed.mergeKeys }
+         : {}),
       ...(window.terms.length + readTime.terms.length > 0
          ? { readTimeTerms: [...window.terms, ...readTime.terms] }
          : {}),
@@ -2480,7 +2518,11 @@ function placedPersistOf(
    name: string,
    def: PlannedDef,
    declaration: ReadDeclaration,
-): Staged<{ persist: Record<string, string>; watermarks?: string[] }> {
+): Staged<{
+   persist: Record<string, string>;
+   watermarks?: string[];
+   mergeKeys?: string[];
+}> {
    const carried = carriedPersistKeys(declaration);
    if ("reason" in carried) {
       return new Declined(carried.reason, {
@@ -2523,6 +2565,7 @@ function placedPersistOf(
    return {
       persist,
       ...(carried.watermarks ? { watermarks: carried.watermarks } : {}),
+      ...(carried.mergeKeys ? { mergeKeys: carried.mergeKeys } : {}),
    };
 }
 
@@ -2853,7 +2896,7 @@ type ChainVerdict = { link: ChainMode } | { refuse: string };
  */
 export function storedParentOf(plan: MaterializePlan): StoredParent {
    const pairParent = plan.pair !== undefined || plan.pairBlocks !== undefined;
-   const mergeKey = plan.persist.merge_key?.trim() || undefined;
+   const mergeKeys = plan.mergeKeys;
    return {
       sourceID: plan.sourceID,
       sourceName: plan.sourceName,
@@ -2869,7 +2912,7 @@ export function storedParentOf(plan: MaterializePlan): StoredParent {
                  ...(plan.persist.watermark !== undefined
                     ? { watermark: plan.persist.watermark }
                     : {}),
-                 ...(mergeKey !== undefined ? { mergeKey } : {}),
+                 ...(mergeKeys !== undefined ? { mergeKeys } : {}),
               },
            }
          : {}),
@@ -2929,7 +2972,7 @@ export function persistParentOf(
       computed: false,
    }));
    const incremental = INCREMENTAL_KEYS.some((k) => k in declared);
-   const mergeKey = declared.merge_key?.trim() || undefined;
+   const mergeKeys = mergeKeyColumns(declared.merge_key);
    return {
       stored: {
          sourceID: source.sourceID,
@@ -2938,10 +2981,10 @@ export function persistParentOf(
          ...(incremental
             ? {
                  incremental: {
-                    ...(declared.watermark !== undefined
+                    ...(typeof declared.watermark === "string"
                        ? { watermark: declared.watermark }
                        : {}),
-                    ...(mergeKey !== undefined ? { mergeKey } : {}),
+                    ...(mergeKeys !== undefined ? { mergeKeys } : {}),
                  },
               }
             : {}),
@@ -3026,7 +3069,10 @@ function parentTermsLeftOut(
 
 /** Whether a materialized plan declares an incremental refresh. */
 function isIncremental(p: MaterializePlan): boolean {
-   return Object.keys(p.persist).some((k) => INCREMENTAL_KEYS.includes(k));
+   return (
+      p.mergeKeys !== undefined ||
+      Object.keys(p.persist).some((k) => INCREMENTAL_KEYS.includes(k))
+   );
 }
 
 /**
@@ -3061,7 +3107,7 @@ function chainIncremental(
    }
    if (!own) return {};
    if (!parent.incremental) return { incremental: { coordinate: "delta" } };
-   const { watermark: parentWatermark, mergeKey: parentMergeKey } =
+   const { watermark: parentWatermark, mergeKeys: parentMergeKeys } =
       parent.incremental;
    const ownWatermark = plan.persist.watermark;
    return {
@@ -3072,7 +3118,7 @@ function chainIncremental(
                ? "delta"
                : "reseed_on_parent_change",
          ...(parentWatermark !== undefined ? { parentWatermark } : {}),
-         ...(parentMergeKey !== undefined ? { parentMergeKey } : {}),
+         ...(parentMergeKeys !== undefined ? { parentMergeKeys } : {}),
       },
    };
 }
@@ -3440,18 +3486,19 @@ export function inlineColumnLiveFinding(
  * row's old copy the same way.
  */
 export function extensionKeepsMovedRowsFinding(
-   plan: Pick<MaterializePlan, "sourceName" | "persist" | "buildsOver">,
+   plan: Pick<MaterializePlan, "sourceName" | "mergeKeys" | "buildsOver">,
    model: string,
 ): PackageAnnotationFinding | undefined {
    const parent = plan.buildsOver;
    const incremental = parent?.mode.incremental;
    if (
       incremental?.coordinate !== "delta" ||
-      incremental.parentMergeKey === undefined ||
-      plan.persist.merge_key?.trim()
+      incremental.parentMergeKeys === undefined ||
+      plan.mergeKeys !== undefined
    ) {
       return undefined;
    }
+   const parentKey = `merge_key=${JSON.stringify(incremental.parentMergeKeys)}`;
    return {
       route: MATERIALIZE_ROUTE,
       outcome: "unservable",
@@ -3459,12 +3506,12 @@ export function extensionKeepsMovedRowsFinding(
       message:
          `#(materialize) on source "${plan.sourceName}" refreshes by range ` +
          `replace (it declares no merge_key=), over its parent ` +
-         `"${parent!.sourceName}", which merges by merge_key="` +
-         `${incremental.parentMergeKey}": a row whose watermark the parent's ` +
+         `"${parent!.sourceName}", which merges by ${parentKey}: a row ` +
+         `whose watermark the parent's ` +
          `merge moves keeps its old copy in "${plan.sourceName}", since a ` +
          `range replace deletes only the range it reads. That is its own ` +
-         `contract over raw too; declare merge_key="` +
-         `${incremental.parentMergeKey}" on it to replace such a row instead.`,
+         `contract over raw too; declare ${parentKey} on it to replace ` +
+         `such a row instead.`,
       subject: plan.sourceName,
       model,
    };

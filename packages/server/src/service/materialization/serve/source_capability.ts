@@ -72,6 +72,7 @@ import {
 } from "../domain/collation";
 import { DUCKDB_COLLATE_DEFINITIONS } from "../domain/collation";
 import { collationReaderOf } from "./collation";
+import { isExtractBound } from "../../connection_type";
 import {
    BINARY_COLLATION,
    type BigQueryBuildUnread,
@@ -585,10 +586,21 @@ async function readWithin(
    const bigquery = new Map<string, Map<string, SourceCapability>>();
    for (const name of connectionNames) {
       try {
-         const io = await round.io(name, () => args.connection(name));
-         ios.set(name, io);
          const dialect = named.find(([, s]) => s.connection === name)?.[1]
             .dialect as string;
+         // An extract-bound connection refuses every statement but a read
+         // of its own extracts, so a catalog read on it can only fail: it is
+         // recorded as those reads failing record it, with nothing sent.
+         if (isExtractBound(await args.connection(name))) {
+            connections.set(name, {
+               dialect,
+               noDefaultCollation: false,
+               noCollateDefinitions: false,
+            });
+            continue;
+         }
+         const io = await round.io(name, () => args.connection(name));
+         ios.set(name, io);
          const own = named.filter(([, s]) => s.connection === name);
          const capability = await connectionCapability(
             io,

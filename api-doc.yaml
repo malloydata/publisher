@@ -7794,11 +7794,8 @@ components:
             docs/materialization.md). Its former name,
             `stored-native-schema-missing`, is retained, no longer
             produced.
-            `entities-…` (`entities-not-a-dimension`,
-            `entities-parameterized-source`,
+            `entities-…` (`entities-parameterized-source`,
             `entities-multiple-required-filters`,
-            `entities-sharing-not-allowed-on-dimension`,
-            `entities-schedule-not-allowed-on-dimension`,
             `entities-required-filter-missing-dimension`,
             `entities-required-filter-non-public-dimension`): an
             `#(index)` or required `#(filter)` an index cannot honor, left
@@ -8512,7 +8509,8 @@ components:
       description: >-
         Freshness policy declared in publisher.json's
         `materialization.freshness` block. Fields are surfaced verbatim;
-        invalid values are dropped (reported as absent), never defaulted.
+        a `window` that is not a positive duration, or a `fallback` other
+        than `live` or `stale_ok`, fails the package's load.
       properties:
         window:
           type: string
@@ -8522,10 +8520,11 @@ components:
             schedules refreshes to meet it.
         fallback:
           type: string
-          enum: [live, stale_ok, fail]
+          enum: [live, stale_ok]
           description: >-
             Declared query-time behavior when the freshness window is missed:
-            serve live, serve the stale table, or fail the query.
+            serve live, or serve the stale table. `fail` is retired: a package
+            that declares it fails to load.
 
     Model:
       type: object
@@ -8742,7 +8741,7 @@ components:
           description: >-
             Start a new grid row at this tile, from `break` on the tile's entry
             in `tiles=[…]`, or else from a `# break` on the view or query it
-            names; `break=false` on the entry turns off the view's. Named for the tag, so every per-tile field on this
+            names; `break=@false` on the entry turns off the view's. Named for the tag, so every per-tile field on this
             schema is spelled the way an author writes it. A generated client
             escapes the attribute where the word is reserved (a generated Python
             client exposes `break_`) while the wire key stays `break`.
@@ -8831,7 +8830,7 @@ components:
           description:
             False batches control changes behind an Apply button instead of
             re-running on every change. Defaults to true. Read from the
-            notebook's file-level tags (`## autorun=false`). The same flag, with
+            notebook's file-level tags (`## autorun=@false`). The same flag, with
             the same default, that `DashboardManifest.autorun` carries.
         sources:
           type: array
@@ -10076,10 +10075,10 @@ components:
         grammar while other backends keep it.
 
         Layers, most specific wins per property: connection default < package
-        `queryMetadata` < model-file `## queryMetadata.*` < source
-        `#@ queryMetadata.*` < per-request `queryMetadata`. The `materialization.`
-        spellings of the package and model-file layers are deprecated and still
-        read; where a file declares both, the canonical one wins per property. The publisher's own context (`class`,
+        `queryMetadata` < model-file `## query_metadata.*` < source
+        `#@ query_metadata.*` < per-request `queryMetadata`. The package's
+        `materialization.` spelling is deprecated and still read; where it
+        declares both, the canonical one wins per property. The publisher's own context (`class`,
         `environment`, `package`, `model`, `source`, `trigger`, `run_id`,
         `query_id`, `version`) is applied on top and cannot be overwritten — it
         is what the server is actually doing, and a caller must not be able to
@@ -13746,10 +13745,10 @@ components:
             - type: "null"
           description: >-
             The source's EFFECTIVE per-query metadata after most-specific-wins
-            resolution per property (`#@ queryMetadata.*` > model-file
-            `## queryMetadata.*` > package `queryMetadata`; the deprecated
-            `materialization.` spellings of the last two are still read and lose
-            to the canonical ones). Null = declared at no level. The
+            resolution per property (`#@ query_metadata.*` > model-file
+            `## query_metadata.*` > package `queryMetadata`; the package's
+            deprecated `materialization.` spelling is still read and loses to
+            the canonical one). Null = declared at no level. The
             publisher attaches it — merged under its own context — to every
             statement it issues while building this source AND to every query
             served from it, and reports it here so a caller can see how the
@@ -13807,10 +13806,19 @@ components:
         annotationFields:
           type: object
           additionalProperties:
-            type: string
+            oneOf:
+              - type: string
+              - type: array
+                items:
+                  type: string
           description: >-
             All key=value fields of the source's `#@ persist` annotation (e.g.
-            `name`). The control plane uses `name` as the
+            `name`). A list-valued key is a list of strings
+            (`merge_key=["order_id","region"]` appears as
+            `["order_id","region"]`); every other value is a string. The keys
+            the control plane reads, `name` and `refresh`, are always strings
+            (a list written on either is left out). A `freshness` group is never
+            a field here. The control plane uses `name` as the
             materialized table name (it may carry a dialect container path like
             `dataset.table`). The key set is closed: an unrecognized or retired
             key fails the publish and the load (`persist-unknown-key`,
@@ -13829,17 +13837,16 @@ components:
             naming a column of `columns`.
 
 
-            * `merge_key` — comma-separated output dimension names, none of them
-            the watermark. Declares row identity for a source whose rows are
-            restated with a LATER watermark value, which selects a MERGE apply;
-            omitted, the delta replaces the range instead. Compound keys go in one
-            quoted string (`merge_key="order_id, region"`).
+            * `merge_key` — output dimension names, none of them the watermark,
+            as a list (`merge_key=["order_id","region"]`; a single name may be
+            written as a string). Declares row identity for a source whose rows
+            are restated with a LATER watermark value, which selects a MERGE
+            apply; omitted, the delta replaces the range instead.
 
 
-            * `lookback` — a duration (a positive whole number and one unit:
-            `seconds`, `minutes`, `hours`, `days` or `weeks`, singular or
-            plural, or `s`, `m`, `h`, `d` or `w`, as in `"2 days"` or `"36h"`;
-            at most 365 days). Each delta of a `date` or `timestamp` watermark
+            * `lookback` — a duration (a positive whole number and one unit,
+            `s`, `m`, `h`, `d` or `w`, as in `"2d"` or `"36h"`; at most 365
+            days). Each delta of a `date` or `timestamp` watermark
             starts that much below the newest watermark the stored table holds,
             and the merge key matches the rows read again. Valid only with
             `refresh="incremental"`, a `date` or `timestamp` watermark and a
@@ -15140,13 +15147,20 @@ components:
         freshnessWindowSeconds:
           type: integer
           format: int64
-          description: Effective freshness window (SLO). Absent => un-gated (never stale).
+          description: >-
+            Effective freshness window (SLO). Absent => un-gated (never stale).
+            A value that is not a whole number greater than zero is refused: a
+            manifest at a `manifestLocation` carrying one answers 422
+            MANIFEST_INVALID, and nothing of it is applied.
         freshnessFallback:
           type: string
-          enum: [live, stale_ok, fail]
+          enum: [live, stale_ok]
           description: >-
             Per-version read-time policy when the entry is stale. Never combined
             across versions; each version's entries carry its own declared fallback.
+            `fail` is retired: a manifest at a `manifestLocation` with an entry
+            carrying it is refused (422 MANIFEST_INVALID), and nothing of it is
+            applied.
         ledger:
           $ref: "#/components/schemas/LedgerEntry"
           description: >-

@@ -250,7 +250,7 @@ describe("incrementalPolicyRejections", () => {
       });
       const array = messages.find((m) => m.includes("tag ARRAY"))!;
       expect(array).toContain('watermark="order_date"');
-      expect(array).toContain("scalar fields");
+      expect(array).toContain('merge_key=["order_id","region"]');
       // Rule 2 must NOT fire: the key IS declared, just unusably.
       expect(messages.some((m) => m.includes("no watermark="))).toBe(false);
    });
@@ -283,7 +283,7 @@ describe("incrementalPolicyRejections", () => {
          }),
       });
       expect(messages).toHaveLength(1);
-      expect(messages[0]).toContain('merge_key="order_id,,region"');
+      expect(messages[0]).toContain('merge_key=["order_id","","region"]');
       expect(messages[0]).toContain("narrow row identity");
    });
 
@@ -509,7 +509,7 @@ describe("incrementalPolicyRejections", () => {
          ],
          strategy: "merge",
          declaredLookback: true,
-         lookback: { text: "2 days", seconds: 172_800 },
+         lookback: { text: "2d", seconds: 172_800 },
          ...extra,
       });
    }
@@ -529,7 +529,7 @@ describe("incrementalPolicyRejections", () => {
       });
       expect(messages).toHaveLength(1);
       expect(messages[0]).toContain('lookback="2 months"');
-      expect(messages[0]).toContain("hours, days or weeks");
+      expect(messages[0]).toContain("s, m, h, d or w");
    });
 
    it("rule 13: a lookback= longer than 365 days fails, not a silent rebuild", () => {
@@ -579,7 +579,7 @@ describe("incrementalPolicyRejections", () => {
       const messages = rejections({
          declaration: declaration({
             declaredLookback: true,
-            lookback: { text: "2 days", seconds: 172_800 },
+            lookback: { text: "2d", seconds: 172_800 },
          }),
       });
       expect(messages).toHaveLength(1);
@@ -594,7 +594,7 @@ describe("incrementalPolicyRejections", () => {
          }),
       });
       expect(messages).toHaveLength(1);
-      expect(messages[0]).toContain('lookback="2 days"');
+      expect(messages[0]).toContain('lookback="2d"');
    });
 
    // ── Multiple sources ──────────────────────────────────────────────────

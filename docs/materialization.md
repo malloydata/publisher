@@ -640,8 +640,8 @@ that reaches two hops past an inlined join (`c.owners.region`), which keeps the 
 served copy.
 
 A database table in either case whose freshness has no `freshness.window` that falls back to live
-(`freshness.fallback="live"`, `"fail"`, or no fallback, all of which answer live past the window;
-only `"stale_ok"` reads the stale table) loads with the package warning
+(`freshness.fallback="live"` or no fallback, both of which answer live past the window;
+`"stale_ok"` reads the stale table) loads with the package warning
 `gate-field-through-join-no-freshness`,
 naming the source and the gate fields. It is a warning only: the package publishes, loads and builds
 as before. Declare the window on its materialization to clear it, so a table past the window is
@@ -946,7 +946,7 @@ Fix the annotation each line names, then publish or reload. What fails the load:
 
 - A `#@` line that does not parse (`persist-unparseable`), and a `#(materialize)` or `#(rollup)` line that does not parse (`materialize-unparseable`, `rollup-unparseable`).
 - A key the route does not read: every route's key set is closed (`persist-unknown-key`, `materialize-unknown-key`, `rollup-unknown-key`). A retired key, `partition=`, `sharing=` or `schedule=` (`persist-retired-key`, `materialize-retired-key`).
-- A value that is wrong as written (`persist-invalid`, `materialize-invalid`, `rollup-invalid`, `persist-view-invalid`, `persist-query-invalid`): an empty or non-text `storage=`, an `@env.` reference, an unsafe `name=` or one that ends the way Publisher names its own tables, `#(materialize)` beside the source's own `#@ persist`, an `inline=` that is not a list of joins of the source, a carried key of the wrong shape, a list `watermark=` anywhere but an incremental pair table, an incremental key on a persisted view or query, and an invalid [incremental declaration](#incremental-refresh).
+- A value that is wrong as written (`persist-invalid`, `materialize-invalid`, `rollup-invalid`, `persist-view-invalid`, `persist-query-invalid`, `materialize-view-invalid`, `materialize-query-invalid`): an empty or non-text `storage=`, an `@env.` reference, an unsafe `name=` or one that ends the way Publisher names its own tables, `#(materialize)` beside the source's own `#@ persist`, an `inline=` that is not a list of joins of the source, a carried key of the wrong shape, a list `watermark=` anywhere but an incremental pair table, an incremental key on a persisted view or query, and an invalid [incremental declaration](#incremental-refresh).
 - Legacy (v1): `#@ persist` on a source shape Malloy does not plan, such as a filtered pass-through, a table with only added fields (`duckdb.table('x') extend { measure: … }`), or an unbound parameterized source (`persist-not-materializable`). `#(materialize)` stores a source as written, so a filtered pass-through or a table with added fields is fine there.
 - A rollup that cannot be what it says (`rollup-not-a-measure`, `rollup-unknown-grain`, `rollup-not-mergeable`), on every rollup ([preaggregation.md](preaggregation.md)).
 - Two different sources on one table, by their `name=` ([`materialization-table-collision`](#whose-table-it-is)).
@@ -961,7 +961,7 @@ The code says which outcome it is:
 | Outcome                                                                       | Codes                                                                                                                                                                                                                                |
 | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Fails the load, never a warning                                               | `*-invalid`, `*-unknown-key`, `*-retired-key`, `*-unparseable`, `persist-not-materializable`, `rollup-not-a-measure`, `rollup-unknown-grain`, `rollup-not-mergeable`, `materialization-table-collision`, `materialization-near-miss` |
-| Refused alone, severity `warn`, and a `refusedSources` record with its reason | `persist-not-built`, `materialize-not-built`, `rollup-not-built`, `persist-view-not-built`, `persist-query-not-built`                                                                                                                |
+| Refused alone, severity `warn`, and a `refusedSources` record with its reason | `persist-not-built`, `materialize-not-built`, `rollup-not-built`, `persist-view-not-built`, `persist-query-not-built`, `materialize-view-not-built`, `materialize-query-not-built` |
 
 **A source with an unbound parameter is never stored.** A source that declares a parameter with no value (`source: s(x::number) is …`) is refused `free_parameter` on every mechanism (`#@ persist`, `#(materialize)`, a `#(rollup)` of it), whether or not its rows read the parameter, and its queries are answered live. A source whose parameters are all bound (`source: east is s(x is 1) -> { select: * }`) is an ordinary source.
 
@@ -1310,10 +1310,15 @@ from its own tag.
   `h`, `d` or `w` (`90s`, `30m`, `24h`, `7d`). A table is aged from the instant its data is as of
   (the start of the run that built it), not from when the build finished. Age equal to the window is
   still fresh.
-- **`freshness.fallback`** is what a query does once the table is past its window: `live` answers
-  from the warehouse, `stale_ok` keeps reading the table, and `fail` answers live as `live` does.
-  Either way the path report names the table with `STALE` when it did not answer. A table with no
-  window is never stale.
+- **`freshness.fallback`** is what a query does once the table is past its window: `live` (the
+  default) answers from the warehouse, and `stale_ok` keeps reading the table. Under `live` the path
+  report names the table with `STALE` when it did not answer. A table with no window is never stale.
+  `fail` is retired: a package that declares `freshness.fallback="fail"` anywhere (a source's
+  `#@ persist`, `#(materialize)` or `#(rollup)` line, the model file's `##`, or `publisher.json`)
+  fails to load with "`freshness.fallback="fail"` is no longer supported: remove it, or use "live"
+  or "stale_ok"", and a build manifest at a `manifestLocation` whose entry carries
+  `freshnessFallback: "fail"` is refused with 422 `MANIFEST_INVALID`. Any other value outside
+  `live` and `stale_ok` fails the same way (see "One grammar, checked at load" below).
 - A table whose DuckLake catalog the worker cannot reach (a catalog missing from the worker's
   DuckDB instance) answers live whatever the fallback says, and the path report names it
   `READ_FAILED`. The worker logs it at error level with code `ducklake_catalog_unavailable` and
@@ -1341,7 +1346,7 @@ its base's `#@ persist`, which has no table of its own and is served through its
 takes the narrowest window among them, and its fallback is `stale_ok` only when every one of them
 says so: a source with no fallback anywhere in its effective `#@` chain counts as one whose stale
 table answers live, which is what no fallback means (an extension that writes no freshness of its
-own inherits its base's, so it is not one), and `live` comes before `fail` otherwise. So no source is served past its
+own inherits its base's, so it is not one), and `live` otherwise. So no source is served past its
 own window, and one source's `stale_ok` never loosens a table another source serves without one. An extension's own `#@ freshness.window="1h"` over a base declaring `24h` makes the base's
 table a 1h table, and its `freshness.fallback` applies to that table too where it is the stricter one, as when the extension was
 planned at its base's address before `#@ persist` was planned natively. The base's entry in the
@@ -1381,9 +1386,17 @@ control plane to stamp from.
 
 **One grammar, checked at load.** On every mechanism (`#(materialize)`, `#(rollup)`, `#@ persist` on
 a view or a named query, and the v1 source annotations), a window that is not a whole
-number and a unit, or a fallback other than `live`, `stale_ok` or `fail`, fails the load with the
+number and a unit, or a fallback other than `live` or `stale_ok` (the retired `fail` included), fails the load with the
 route's `-invalid` code (`materialize-invalid`, `rollup-invalid`, `persist-view-invalid`, `persist-query-invalid`, `persist-invalid`), and a key
-in the group other than `window` and `fallback` with its unknown-key code.
+in the group other than `window` and `fallback` with its unknown-key code. The same rule holds
+everywhere else a window or a fallback is written: a model file's own `## freshness` or
+`## materialization.freshness` group fails with `materialize-invalid`; a source served through its
+base's table that writes its own `#@ freshness` group fails with `persist-invalid`; a `storage=`
+declaration's fallback fails on its route (`persist-invalid`, `materialize-invalid`) before it is
+rewritten into an extract; `materialization.freshness` in `publisher.json` fails the package's load;
+and a build manifest at a `manifestLocation` whose entry carries any other `freshnessFallback`, or a
+`freshnessWindowSeconds` that is not a whole number greater than zero, is refused with 422
+`MANIFEST_INVALID`. An invalid value is never dropped or read as another one.
 
 ## The persistence policy (the publish gate)
 
@@ -1462,17 +1475,17 @@ Two consequences worth knowing before you test it: a date-watermarked source re-
 **Rows stamped further back: `lookback=`.** A row stamped _below_ the newest stored row, and loaded after that row was stored, is still below where the next delta starts. When rows can arrive that late, declare how late with `lookback=`, and each delta starts that much further back:
 
 ```malloy
-#(materialize) name="events" refresh="incremental" watermark="loaded_at" merge_key="event_id" lookback="2 days"
+#(materialize) name="events" refresh="incremental" watermark="loaded_at" merge_key=["event_id"] lookback="2d"
 source: events is raw_events -> { select: event_id, loaded_at, amount }
 ```
 
-The delta then reads `[newest stored watermark − lookback, frontier)`, and the merge key matches every row it reads again to its stored copy. `lookback=` takes a positive whole number and one unit: `seconds`, `minutes`, `hours`, `days` or `weeks`, spelled out (`"2 days"`, `"1 hour"`) or as one letter (`"36h"`, `"2d"`, `"1w"`); singular and plural both read, and there is no month or year, whose length varies. On a `date` watermark it moves back by whole days, rounding a part day up. There is no lookback unless you declare one. It is valid only on an incremental source with a `date` or `timestamp` watermark and a `merge_key=`, and at most 365 days; anything else fails the load like any other invalid declaration (below), `materialize-invalid` on `#(materialize)` (`persist-invalid` on a `#@ persist` line). Each day of lookback is a day of the source read again on every refresh, so size it to how late rows really arrive.
+The delta then reads `[newest stored watermark − lookback, frontier)`, and the merge key matches every row it reads again to its stored copy. `lookback=` takes a positive whole number and one letter unit, as `freshness.window=` does: `s`, `m`, `h`, `d` or `w` (`"36h"`, `"2d"`, `"1w"`); there is no month or year, whose length varies. A unit spelled out (`"2 days"`) is an old key form: it fails the load (`annotation-old-key-form`) and names the letter rewrite (`"2d"`). On a `date` watermark it moves back by whole days, rounding a part day up. There is no lookback unless you declare one. It is valid only on an incremental source with a `date` or `timestamp` watermark and a `merge_key=`, and at most 365 days; anything else fails the load like any other invalid declaration (below), `materialize-invalid` on `#(materialize)` (`persist-invalid` on a `#@ persist` line). Each day of lookback is a day of the source read again on every refresh, so size it to how late rows really arrive.
 
 **Rows a delta never reads are counted.** After each delta commits, Publisher runs one check: of the source's rows in the window directly below where the delta started, how many does the table lack? The window is as wide as the delta's own range, capped for a `date` or `timestamp` watermark at seven days or the source's `lookback=`, whichever is longer, so a source that went quiet for months does not read months of history on every refresh. With `merge_key=`, a source row counts when no stored row has its keys and its watermark, so a restatement the delta skipped counts as well as a row it never saw; without one, it is the source's rows in that window less the table's. Any it finds are reported on the run's manifest entry as `lateRows` (`count`, and the window `from` and `to`), logged, and raised on the package as a warning (code `persist-incremental-late-rows`). They stay reported, carried from run to run with each later delta's findings added (a slice is checked once, so a row is counted once), until the source is rebuilt in full: those rows are missing from the served table until then. Rebuild it once with `reseed` to recover them, and set `lookback=` to cover how late they arrive. Two limits: the count is a lower bound, since a slice is checked once and a row that lands in a slice already checked is not counted; and the report stays until a full rebuild even when a `lookback=` widened later has since written the rows. A row stamped older than the window is not seen. So the check catches a row that lands within about one refresh of the slice it is stamped in, not an arbitrarily old one. The check does not run for a pair table (whose delta replaces whole parents), or a string watermark (a window has no width). It is best-effort: it gives up after 60 seconds, cancelling its statement where the connection can, and a check that fails or gives up is logged and leaves what was carried, since the delta it checks has already committed.
 
 **A stored watermark that does not read back as a UTC value rebuilds the source.** For a zoned timestamp watermark (Postgres `timestamptz`, DuckDB `TIMESTAMPTZ`) on a connection whose setup sets a session time zone other than UTC, the newest stored value reads back with that zone's offset, which Publisher does not convert (in a zone with daylight saving, one hour a year is two instants), so it rebuilds the table in full rather than guess where a delta starts, and logs why at `warn` on each refresh. A plain `timestamp` or `date` watermark has no zone, reads back the same in any session, and is not affected. On Postgres the value is read with an explicit format, so a changed `DateStyle` does not cause it. A stored `infinity` is above every boundary and is not read. A table whose newest stored value at or below the boundary is `-infinity` reads, on Postgres, as having none (it prints no text for it), so its delta starts at the recorded boundary.
 
-Add `merge_key="col,…"` when a row can be **restated** with a new watermark value — an order that moves to a later day. Publisher then applies the delta as a `MERGE` on the declared identity columns instead of deleting the watermark range and re-inserting it, which is the only strategy that tolerates a row changing which range it belongs to. Without it, a refresh replaces the range wholesale, which is correct exactly when a row's watermark value never changes. A range replace reads and deletes only its range and the NULL-watermark rows, so it cannot see a row whose watermark moves out of the range it was stored under: a row whose watermark becomes NULL, or moves to another date, is inserted under its new value while its old stored copy stays, and the table holds both until a full rebuild. That is this strategy's assumption, that an incremental source's rows do not change after their watermark; declare `merge_key=` for a source whose rows do.
+Add `merge_key=["col", …]` when a row can be **restated** with a new watermark value — an order that moves to a later day. Publisher then applies the delta as a `MERGE` on the declared identity columns instead of deleting the watermark range and re-inserting it, which is the only strategy that tolerates a row changing which range it belongs to. Without it, a refresh replaces the range wholesale, which is correct exactly when a row's watermark value never changes. A range replace reads and deletes only its range and the NULL-watermark rows, so it cannot see a row whose watermark moves out of the range it was stored under: a row whose watermark becomes NULL, or moves to another date, is inserted under its new value while its old stored copy stays, and the table holds both until a full rebuild. That is this strategy's assumption, that an incremental source's rows do not change after their watermark; declare `merge_key=` for a source whose rows do.
 
 **A column widened upstream rebuilds the table.** Malloy reads an `INTEGER` and a `BIGINT`, a `REAL` and a `DOUBLE PRECISION`, all as `number`, so an upstream column widened after the table was built changes nothing a model shows. Before each delta, Publisher reads each delta column's type, without reading a row, and compares it with the stored column's; when the stored type cannot hold the delta's values exactly (a wider integer, a wider float, a float or decimal into an integer, a wider decimal), or the delta's types cannot be read, the source is rebuilt in full at the source's types (reason `shape_mismatch`), and the refreshes after deltas again. It covers number types. The delta's types are read on a database table in Postgres (`pg_typeof` over an empty read) or DuckDB and MotherDuck (`DESCRIBE`, which runs nothing). BigQuery has one integer and one float type, so neither can widen. On Snowflake the delta's types are not read, because describing them there could run the query, so a widened Snowflake column is not caught. A Postgres `numeric`'s precision is not compared.
 
@@ -1895,6 +1908,26 @@ source: top_carriers_result is top_carriers
 
 A misspelled key on the query's `#@` line fails the load as on a source (`persist-unknown-key`). A persisted query that loads never refuses a build run.
 
+### `#(materialize)` on a view or named query
+
+`#(materialize)` on a view or a top-level `query:` declares the same stored result `#@ persist` declares there. What a note does is decided by where it sits, not by which route spells it, so everything in the two sections above holds for it: what it answers, where it is stored, its table name, gates, the path report and the build plan's generated source.
+
+```malloy
+source: flights is duckdb.table('flights') extend {
+  measure: flight_count is count()
+  #(materialize) name="flights_by_carrier"
+  view: by_carrier is { group_by: carrier; aggregate: flight_count }
+}
+
+#(materialize) freshness.window="6h"
+query: top_carriers is flights -> { group_by: carrier; aggregate: flight_count; order_by: flight_count desc; limit: 10 }
+```
+
+- **Keys.** `name=`, `freshness.window=`, `freshness.fallback=` and `query_metadata.*`, as on a source. An unknown key is `materialize-unknown-key`, and a retired one (`partition=`, `sharing=`, `schedule=`) is `materialize-retired-key`.
+- **Fails the publish and the load** (`materialize-view-invalid`, `materialize-query-invalid`): `inline=`, which lays a source's joins into its table; an incremental key (`refresh="incremental"`, `watermark=`, `merge_key=`, `lookback=`), since a result is rebuilt whole; an `@env.` reference; a value of the wrong shape; a `name=` that ends the way Publisher's own names do; and `#(materialize)` beside `#@ persist` on the same view or query. A note that does not parse is `materialize-view-unparseable` or `materialize-query-unparseable`.
+- **`storage=` is refused** (`materialize-retired-key`): it is never rewritten into an extract here. To copy a view's or query's result into a managed database, write `#(extract) into="<connection>.<table>"` on it instead ([extracts.md](extracts.md)).
+- **Not built, with a warning** (`materialize-view-not-built`, `materialize-query-not-built`, severity `warn`): the same cases as `persist-view-not-built` and `persist-query-not-built`, with the same reasons on the `refusedSources` record.
+
 ## Simulated materialization
 
 Simulated materialization is an authoring mode for a local watch-mode server. For every package
@@ -2170,7 +2203,7 @@ Publisher decides what it may build, refresh and serve on a warehouse by one tab
 
 ## Attribute a build's cost
 
-`queryMetadata` at the `publisher.json` root (and the per-source `#(materialize) queryMetadata.*`) tags every statement a build issues — the staging CTAS, the swap, the rename — and every statement a _query_ against the source issues, so the backend's own reporting can attribute both. Separating build cost from query traffic is the context layer's job, not the declaration's: publisher adds `class=materialize` plus the package, source, trigger and run id to a build, and `class=interactive` with none of those to a served query. It sits at the root because it declares what the source is, not only how it is built; its old home, `materialization.queryMetadata`, still works and is deprecated. See [query-metadata.md](query-metadata.md).
+`queryMetadata` at the `publisher.json` root (and the per-source `#(materialize) query_metadata.*`) tags every statement a build issues — the staging CTAS, the swap, the rename — and every statement a _query_ against the source issues, so the backend's own reporting can attribute both. Separating build cost from query traffic is the context layer's job, not the declaration's: publisher adds `class=materialize` plus the package, source, trigger and run id to a build, and `class=interactive` with none of those to a served query. It sits at the root because it declares what the source is, not only how it is built; its old home, `materialization.queryMetadata`, still works and is deprecated. See [query-metadata.md](query-metadata.md).
 
 ## Tune for cost and performance
 

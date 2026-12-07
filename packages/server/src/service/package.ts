@@ -3481,12 +3481,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          // Optional: a model a spec stands in for need not implement it.
          for (const finding of model.annotationNearMisses?.() ?? []) {
             const line = finding.at
-               ? ` (line ${finding.at.range.start.line + 1})`
+               ? `line ${finding.at.range.start.line + 1}: `
                : "";
             warnings.push({
                model: modelPath,
                ...(finding.subject ? { subject: finding.subject } : {}),
-               message: `${finding.message}${line}; ${finding.rewrite}`,
+               message: `${line}${finding.message}; ${finding.rewrite}`,
                code: finding.code,
                severity: findingSeverity(finding),
             });

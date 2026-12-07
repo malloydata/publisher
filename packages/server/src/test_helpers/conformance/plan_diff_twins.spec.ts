@@ -58,7 +58,7 @@ describe("rollupTwinText", () => {
       expect(
          rollupTwinText(
             [
-               '  #@ preaggregate grain="region, order_date" storage="lake"',
+               '  #@ preaggregate grain=["region", "order_date"] storage="lake"',
                '  #@ persist preaggregate grain="c"',
                '  #@ preaggregate grain="c" freshness=1h',
                "  measure: total is amount.sum()",

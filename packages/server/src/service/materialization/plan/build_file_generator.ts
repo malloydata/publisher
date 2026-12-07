@@ -333,17 +333,35 @@ function typedNull(type: string): string {
 
 /** One generated build source's `#@ persist` line. */
 function persistLine(plan: MaterializePlan): string {
+   return persistLineOf(plan.persist, plan.mergeKeys);
+}
+
+/** The `#@ persist` line carrying `persist`'s keys, each by its key path, and `mergeKeys` as `merge_key=`. */
+export function persistLineOf(
+   persist: Readonly<Record<string, string>>,
+   mergeKeys?: readonly string[],
+): string {
    // Key paths are CARRIED_KEYS and PLAIN_PROPERTY-checked group properties,
-   // so they are bare-safe; every value is quoted. A fixed order: the carried
-   // keys as listed, then group properties by path.
+   // so they are bare-safe; every value is quoted, and `merge_key=` is a
+   // list. A fixed order: the carried keys as listed, then group properties
+   // by path.
    const rank = (key: string) => {
       const at = (CARRIED_KEYS as readonly string[]).indexOf(key);
       return at >= 0 ? at : CARRIED_KEYS.length;
    };
+   const values: [string, string][] = Object.entries(persist).map(
+      ([key, value]) => [key, annotationValue(value)],
+   );
+   if (mergeKeys !== undefined) {
+      values.push([
+         "merge_key",
+         `[${mergeKeys.map(annotationValue).join(", ")}]`,
+      ]);
+   }
    // malloy-text: each key is a CARRIED_KEYS or PLAIN_PROPERTY-checked bare path, each value annotationValue
-   const keys = Object.entries(plan.persist)
+   const keys = values
       .sort(([a], [b]) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0))
-      .map(([key, value]) => `${key}=${annotationValue(value)}`)
+      .map(([key, value]) => `${key}=${value}`)
       .join(" ");
    return keys ? `#@ persist ${keys}` : "#@ persist";
 }
