@@ -456,6 +456,50 @@ describe("get_context with the embedding key in a credential file", () => {
       expect(state?.status === "ready" && state.lacked?.embedding).toBe(true);
    });
 
+   it("a first build that loses the embedding key and builds again spends one maxCallsPerSync, not two", async () => {
+      writeCredential(live("key-one"));
+      const llmFile = path.join(dir, "llm.json");
+      fs.writeFileSync(
+         llmFile,
+         JSON.stringify({ baseUrl: base, apiKey: "llm-key" }),
+      );
+      setRetrievalConfig({
+         embedding: {
+            credentialFile: file,
+            queryPrefix: "",
+            documentPrefix: "",
+         },
+         llm: {
+            provider: "openai-compatible",
+            model: "index-model",
+            baseUrl: base,
+            credentialFile: llmFile,
+            timeoutMs: 5_000,
+            concurrency: 1,
+            maxCallsPerSync: 2,
+            maxCallsPerRequest: 10,
+         },
+         dimensionValues: { enabled: false },
+      });
+      // Each chat call fails at once, unretried, so each is one request.
+      chatStatus = 400;
+      // The first call takes the embedding key, so the vectors step fails
+      // and the build runs again without it.
+      onChat = () => {
+         onChat = undefined;
+         writeCredential({ apiKey: null, reason: "rotating" });
+      };
+      const pkg = (await compileFcjFixture(undefined, undefined, noJudge))
+         .pkg as Package;
+      const { payload } = await untilBuilt(
+         harness.handlerFor(pkg),
+         "lost-first-budget",
+      );
+      expect(payload.retrieval_reason).toBe("credential-withheld");
+      // Both attempts together stay inside the one limit.
+      expect(chatCalls).toBe(2);
+   });
+
    it("a key withheld during a rebuild starts no cool-down, and its return starts the rebuild", async () => {
       writeCredential({ apiKey: null, reason: "rotating" });
       const llmFile = path.join(dir, "llm.json");

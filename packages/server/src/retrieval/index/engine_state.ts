@@ -125,10 +125,13 @@ export function kickFcjBuild(args: {
          building.progress = progress;
          building.lastSyncedAt = lastWrittenAt;
       };
+      // Shared by both attempts below, so a build that runs twice still
+      // makes at most one retrieval.llm.maxCallsPerSync of LLM calls.
+      const spend: LlmSpend = {};
       try {
          let built: Awaited<ReturnType<typeof buildFor>>;
          try {
-            built = await buildFor(args, onProgress);
+            built = await buildFor(args, onProgress, undefined, spend);
          } catch (error) {
             // The embedding key left the file partway through a first build.
             // There is no index to keep serving, so build once more as a
@@ -140,7 +143,7 @@ export function kickFcjBuild(args: {
                { environmentName, packageName },
             );
             delete building.progress;
-            built = await buildFor(args, onProgress);
+            built = await buildFor(args, onProgress, undefined, spend);
          }
          if (await droppedDuringBuild(args, states)) return;
          states.set(
@@ -401,6 +404,11 @@ function rebuildBehind(
    });
 }
 
+/** The LLM call budget of one build, kept across its attempts. */
+interface LlmSpend {
+   budget?: SyncRequestBudget;
+}
+
 async function buildFor(
    args: {
       registry: RetrievalRegistry;
@@ -416,6 +424,8 @@ async function buildFor(
    ) => void,
    /** What the credential files lack, when the caller already read it. */
    lackedNow?: CredentialLack,
+   /** The budget an earlier attempt of the same build already drew on. */
+   spend: LlmSpend = {},
 ): Promise<{ index: FcjIndex; lacked: CredentialLack }> {
    const { registry, environmentStore, environmentName, packageName, pkg } =
       args;
@@ -455,11 +465,13 @@ async function buildFor(
    // and ask for nothing, rather than dropping what the index had.
    const baseChat = llmSettings ? fcjChat(registry) : null;
    const chat = baseChat ? noticingNoKey(baseChat, noticeNoKey) : null;
-   // One retrieval.llm.maxCallsPerSync for the whole build: summaries, doc
-   // parts and questions all draw on it.
-   const budget = new SyncRequestBudget(
-      lacked.llm ? 0 : (llmSettings?.maxCallsPerSync ?? 0),
-   );
+   // One retrieval.llm.maxCallsPerSync for the whole build, every attempt
+   // of it: summaries, doc parts and questions all draw on it.
+   const budget = lacked.llm
+      ? new SyncRequestBudget(0)
+      : (spend.budget ??= new SyncRequestBudget(
+           llmSettings?.maxCallsPerSync ?? 0,
+        ));
    const shouldStop = () => !stillServed(args);
    const fetcher =
       registry.valueFetcherOverride ?? indexValueFetcherFor(registry);
