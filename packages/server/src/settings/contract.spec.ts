@@ -2519,7 +2519,7 @@ export const CONTRACT: Record<string, Case[]> = {
       {
          name: "the file",
          file: EMBEDDING({ credentialFile: "/run/secrets/retrieval.json" }),
-         expect: value("/run/secrets/retrieval.json"),
+         expect: value(path.resolve("/run/secrets/retrieval.json")),
       },
       {
          name: "PUBLISHER_RETRIEVAL_EMBEDDING_CREDENTIAL_FILE over the file",
@@ -2528,12 +2528,12 @@ export const CONTRACT: Record<string, Case[]> = {
                "/run/secrets/b.json",
          },
          file: EMBEDDING({ credentialFile: "/run/secrets/a.json" }),
-         expect: value("/run/secrets/b.json"),
+         expect: value(path.resolve("/run/secrets/b.json")),
       },
       {
          name: "the flag",
          argv: ["--retrieval-embedding-credential-file", "/run/secrets/c.json"],
-         expect: value("/run/secrets/c.json"),
+         expect: value(path.resolve("/run/secrets/c.json")),
       },
       {
          name: "an empty one in the file fails",
@@ -2546,7 +2546,7 @@ export const CONTRACT: Record<string, Case[]> = {
       {
          name: "the file",
          file: LLM({ credentialFile: "/run/secrets/retrieval.json" }),
-         expect: value("/run/secrets/retrieval.json"),
+         expect: value(path.resolve("/run/secrets/retrieval.json")),
       },
       {
          name: "PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE over the file",
@@ -2554,7 +2554,7 @@ export const CONTRACT: Record<string, Case[]> = {
             PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE: "/run/secrets/b.json",
          },
          file: LLM({ credentialFile: "/run/secrets/a.json" }),
-         expect: value("/run/secrets/b.json"),
+         expect: value(path.resolve("/run/secrets/b.json")),
       },
       {
          name: "without a provider fails",
