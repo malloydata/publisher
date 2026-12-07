@@ -11,7 +11,7 @@ There are two mechanisms over shared concepts:
 
 - **stored**: a cache in the source's own warehouse that equals live; a
   stale table falls back per its `freshness.fallback` (`live`, the default,
-  and `fail` answer live; `stale_ok` keeps reading the table);
+  answers live; `stale_ok` keeps reading the table);
 - **extract**: a copy in a managed DuckLake catalog that replaces its origin
   and never answers live.
 

@@ -235,6 +235,7 @@ describe("pageAt, a card bigger than a page", () => {
          {
             cards: [huge],
             retrieval: "semantic",
+            judge_model: "off",
             clusters: [
                {
                   picks: { 0: [gone, ids([huge])[0]] },
@@ -331,6 +332,7 @@ describe("withoutDropped", () => {
          {
             cards: [],
             retrieval: "lexical",
+            judge_model: "off",
             clusters: [],
             unresolved_targets: [],
             warnings: [
@@ -353,6 +355,7 @@ describe("HeldResults", () => {
    const result = (n: number): HeldResult => ({
       cards: [bigCard(`s${n}`, 1, 10)],
       retrieval: "lexical",
+      judge_model: "off",
       clusters: [],
       unresolved_targets: [],
       warnings: [],

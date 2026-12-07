@@ -591,7 +591,10 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
 - **Stored readers.** A stored table that is not an extract over a rewritten source is refused alone (its own mechanism's `*-not-built` code, reason `extract_reader_stored`); the package keeps loading. A chained `storage=` source is rewritten into an extract built from its
   upstream's copy, so it is not a stored reader.
 - **Freshness.** `freshness.window` carries over. `freshness.fallback` is ignored, with a warning,
-  and `#@ -persist` on a reader is ignored, with a warning: the reader reads the copy.
+  and `#@ -persist` on a reader is ignored, with a warning: the reader reads the copy. A
+  `freshness.fallback` other than `live` or `stale_ok` (the retired `fail` included) is not
+  ignored: it fails the load on the declaration's route (`persist-invalid`, `materialize-invalid`)
+  before the rewrite.
 - **Load lines and warnings.** Each finding the rewrite itself raises, as a load line
   `<file>:<line>: [<code>] <message>`, `<q>` the declaration's target and `<dest>` its `storage=`:
   - `extract-destination-unconfigured`, with no managed DuckLake connection over the destination's
