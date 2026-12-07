@@ -41,6 +41,7 @@
 import type { AccessIdentity } from "../../service/access_record";
 import type { PackageLookup } from "../../service/environment_ports";
 import type { ValueFetcher } from "./values";
+import { VersionRef } from "../../service/identity";
 import { matchValues } from "./value_match";
 import {
    projectEntity,
@@ -588,11 +589,25 @@ export function uncheckedExamplesWarning(
    return `${field} was picked for ${JSON.stringify(target.text)}, but its values are not indexed for search, so the example value${examples.length === 1 ? "" : "s"} ${list} ${examples.length === 1 ? "was" : "were"} not checked against it. Check with execute_query.`;
 }
 
+/**
+ * The version a gated value lookup reads: the one the request's package
+ * index was built from, so the lookup and the card agree even if `latest`
+ * moves mid-call. None for a package with no versions.
+ */
+function versionOf(versionId: string | undefined): { version?: VersionRef } {
+   return versionId ? { version: VersionRef.of(versionId) } : {};
+}
+
 /** The stored values a dimension pick carries for a value target. */
 async function valuesFor(
    args: Pick<
       FormatArgs,
-      "request" | "environmentStore" | "valueFetcher" | "signal" | "identity"
+      | "request"
+      | "environmentStore"
+      | "valueFetcher"
+      | "signal"
+      | "identity"
+      | "pkgIndex"
    >,
    node: CatalogNode,
    owner: CatalogSource,
@@ -638,6 +653,7 @@ async function valuesFor(
          environmentName: request.environmentName,
          packageName: request.packageName,
          modelPath: via?.modelPath ?? cardModelPath(owner, request),
+         ...versionOf(args.pkgIndex.pkg.getVersionId()),
          source: entered.name,
          // One name stays a string, as it always was; a path is a list.
          dimension: dimensionOf(via ? [...via.path, ...ownPath] : ownPath),

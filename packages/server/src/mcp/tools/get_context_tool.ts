@@ -8,7 +8,7 @@ import {
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerTool } from "../register_tool";
 import type { EnvironmentCatalog } from "../../service/environment_ports";
-import { InvalidArgumentError } from "../../errors";
+import { InvalidArgumentError, PackageVersionError } from "../../errors";
 import { compareNamesIgnoringCase, compareText } from "../../compare_text";
 import { buildMalloyUri, classifyToolError } from "../handler_utils";
 import {
@@ -71,7 +71,7 @@ const GET_CONTEXT_DESCRIPTION = `Find the Malloy entities that answer a plain-En
 - Empty sources: nothing answered; see unresolved_targets.
 
 ## Parameters
-search_targets: {target_type, search_text, example_values}; target_type: source|dimension|measure|view|join|dimensional_value; no search_text enumerates it. dimensional_value: one value as typed; stored strings return in entities[].values (gated: needs givens). scopes: {environment, package} + optional model_path, source, entity_name. user_prompt: the question, for ranking. offset pages sources, entity_offset a scoped source's fields. include_code or entity_name returns code.
+search_targets: {target_type, search_text, example_values}; target_type: source|dimension|measure|view|join|dimensional_value; no search_text enumerates it. dimensional_value: one value as typed; stored strings return in entities[].values (gated: needs givens). scopes: {environment, package} + optional version, model_path, source, entity_name. user_prompt: the question (ranking). offset pages sources, entity_offset a scoped source's fields. include_code/entity_name returns code.
 
 ## Response
 sources[], best first; a source repeats per model_path. source_info: resource_id -> execute_query's environmentName/packageName/version/modelPath/sourceName; docs (… = cut), one_line_summary, complete joins, givens, accessFilter/authorize, filter_params. entities[], matched only: name, entity_type, description, data_type, classifications, relationship (fan-out), join_path, aliases, entity_id, values[], matched_targets[]. No score: the order is the ranking.
@@ -146,12 +146,24 @@ async function nonLatestSearchRefusal(
       parseEnvironmentName(resolved.environmentName),
       false,
    );
-   const latest = await environment.getPackage(
-      parsePackageName(resolved.packageName),
-      false,
-   );
-   if (latest.getVersionId() === pkg.getVersionId()) return undefined;
-   return `A search reads only the package's latest version, and ${named} is not it (latest is ${latest.getVersionId() ?? "unversioned"}). Nothing was searched. Fix: drop scopes[].version to search latest; or list this version's sources and fields by sending the same scopes with no search_text; or make ${named} latest (PUT .../packages/${resolved.packageName}/latest) and search again.`;
+   let latestId: string | undefined;
+   try {
+      const latest = await environment.getPackage(
+         parsePackageName(resolved.packageName),
+         false,
+      );
+      latestId = latest.getVersionId();
+   } catch (error) {
+      // Versions with none made latest: the named one is not latest, so the
+      // search is refused like any other. Every other failure is the
+      // caller's to classify.
+      if (!(error instanceof PackageVersionError && error.noLatest)) {
+         throw error;
+      }
+      return `A search reads only the package's latest version, and this package has none yet. Nothing was searched. Fix: list ${named}'s sources and fields by sending the same scopes with no search_text; or make a version latest (PUT .../packages/${resolved.packageName}/latest) and search again.`;
+   }
+   if (latestId === pkg.getVersionId()) return undefined;
+   return `A search reads only the package's latest version, and ${named} is not it (latest is ${latestId ?? "unversioned"}). Nothing was searched. Fix: drop scopes[].version to search latest; or list this version's sources and fields by sending the same scopes with no search_text; or make ${named} latest (PUT .../packages/${resolved.packageName}/latest) and search again.`;
 }
 
 /**
@@ -449,11 +461,16 @@ async function runContextQuery(
    // rather than answered from `latest`'s index. Its listings read its own
    // loaded model, so they answer for it.
    if (!resolved.listingOnly) {
-      const refusal = await nonLatestSearchRefusal(
-         environmentStore,
-         resolved,
-         pkgIndex.pkg,
-      );
+      let refusal: string | undefined;
+      try {
+         refusal = await nonLatestSearchRefusal(
+            environmentStore,
+            resolved,
+            pkgIndex.pkg,
+         );
+      } catch (error) {
+         return contextError(uri, `${environmentName}/${packageName}`, error);
+      }
       if (refusal) {
          return contextError(
             uri,

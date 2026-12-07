@@ -69,7 +69,7 @@ const executeQueryShape = {
       .string()
       .nullish()
       .describe(
-         "The package version. Matches `source_info.resource_id.version` from `get_context`: copy `source_info.resource_id` verbatim: environment, package, model_path, version and source go in environmentName, packageName, modelPath, version and sourceName. Omit to use the pinned (latest) version. Do NOT prefix with 'v'.",
+         "The package version. Matches `source_info.resource_id.version` from `get_context`: copy `source_info.resource_id` verbatim: environment, package, model_path, version and source go in environmentName, packageName, modelPath, version and sourceName. Omit to use the pinned version, which on this server is always the package's `latest`. Do NOT prefix with 'v'.",
       ),
    query: z
       .string()

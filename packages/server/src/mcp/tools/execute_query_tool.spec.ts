@@ -770,6 +770,7 @@ describe("execute_query on a package with published versions", () => {
          refuse: new PackageVersionError(
             "VERSION_NOT_FOUND",
             "Package pkg has no latest version yet; name a version, or make one latest.",
+            true,
          ),
       });
       const result = await captureHandler(store)(args);

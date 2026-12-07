@@ -32,6 +32,7 @@ import { ModelNotFoundError } from "../../errors";
 import type { Environment } from "../../service/environment";
 import type { Model } from "../../service/model";
 import type { Package } from "../../service/package";
+import { VersionRef } from "../../service/identity";
 import { resolveQueryModel } from "../../service/run_model_query";
 import type { SearchErrorDetails } from "../model/types";
 import type { QuerySlots } from "../../query_concurrency";
@@ -44,12 +45,13 @@ export type QueryModelResolution =
    | { model: Model; environment: Environment; pkg: Package }
    | { error: SearchErrorDetails; cause: unknown };
 
-/** Resolves the model a value lookup queries (the package's `latest`). */
+/** Resolves the model a value lookup queries: `version`, or the package's `latest` when absent. */
 export type QueryModelResolver = (
    environmentStore: PackageLookup,
    environmentName: string,
    packageName: string,
    modelPath: string,
+   version?: VersionRef,
 ) => Promise<QueryModelResolution>;
 
 /**
@@ -73,10 +75,11 @@ const plainQueryModelResolver: QueryModelResolver = async (
    environmentName,
    packageName,
    modelPath,
+   version,
 ) => {
    const { environment, pkg, model } = await resolveQueryModel(
       environmentStore,
-      { environmentName, packageName, modelPath },
+      { environmentName, packageName, modelPath, version },
    );
    if (!model || model.getType() === "notebook") {
       throw new ModelNotFoundError(
@@ -100,6 +103,12 @@ interface ValueFetchRequest {
    environmentName: string;
    packageName: string;
    modelPath: string;
+   /**
+    * The version the lookup reads: the one the request's package index was
+    * built from, so a `latest` that moves mid-call cannot mix two versions
+    * in one answer. Absent: the package's `latest` when the lookup runs.
+    */
+   version?: VersionRef;
    source: string;
    /** The field: one name, or a record member's path, one entry per segment. */
    dimension: string | readonly string[];
@@ -135,6 +144,8 @@ interface DistinctValueQuery {
    environmentName: string;
    packageName: string;
    modelPath: string;
+   /** The version to read; absent: the package's `latest` (see ValueFetchRequest.version). */
+   version?: VersionRef;
    source: string;
    /** The field: one name, or a record member's path, one entry per segment. */
    dimension: string | readonly string[];
@@ -204,6 +215,7 @@ export async function queryDistinctValues(
             request.environmentName,
             request.packageName,
             request.modelPath,
+            request.version,
          );
          if ("error" in found) {
             refusal = found.error;

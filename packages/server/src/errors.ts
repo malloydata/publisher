@@ -289,6 +289,12 @@ export class PackageVersionError extends Error {
    constructor(
       readonly reason: PackageVersionErrorReason,
       message: string,
+      /**
+       * The package has versions but none is `latest`, so a call that names
+       * no version has nothing to read. Its reason stays VERSION_NOT_FOUND,
+       * as REST has always answered it; this says which not-found it is.
+       */
+      readonly noLatest = false,
    ) {
       super(message);
       this.name = "PackageVersionError";
@@ -2995,7 +3001,9 @@ export type McpAdvice<E> =
    | {
         advice: "fixed";
         message?: (error: E, site: McpSite) => string;
-        suggestions: readonly string[] | ((error: E) => readonly string[]);
+        suggestions:
+           | readonly string[]
+           | ((error: E, site: McpSite) => readonly string[]);
         log?: string;
      }
    | { advice: "not_found" }
@@ -3107,6 +3115,45 @@ const CONNECTION = {
 } as const satisfies ErrorMapping<ConnectionError>;
 
 /**
+ * The argument an MCP operation names a package version in, or undefined
+ * for a tool that takes none and reads the package's `latest`.
+ */
+function versionArgumentOf(operation: string): string | undefined {
+   if (operation.startsWith("executeQuery")) return "`version`";
+   if (operation === "getContext") return "`scopes[].version`";
+   return undefined;
+}
+
+/** What a caller of `operation` can do about a package-version refusal. */
+function packageVersionSuggestions(
+   error: PackageVersionError,
+   operation: string,
+): string[] {
+   const notTransient =
+      "This is not transient: retrying fails the same way until the package's versions change.";
+   const argument = versionArgumentOf(operation);
+   if (error.noLatest) {
+      return [
+         notTransient,
+         argument
+            ? `The package has versions but none is latest. Name one in ${argument} (GET .../packages/{package}/versions lists them), or make one latest (PUT .../packages/{package}/latest).`
+            : "The package has versions but none is latest, and this tool reads only latest. Make one latest (PUT .../packages/{package}/latest).",
+      ];
+   }
+   const versionNamed =
+      error.reason === "VERSION_NOT_FOUND" ||
+      error.reason === "VERSION_ARCHIVED" ||
+      error.reason === "VERSION_ID_INVALID";
+   if (versionNamed && argument) {
+      return [
+         notTransient,
+         `Send ${argument} as a version the package has and has not archived, with no 'v' prefix: copy source_info.resource_id.version from get_context, or omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.`,
+      ];
+   }
+   return [notTransient];
+}
+
+/**
  * The table. Typed as a mapped type over every kind, so a kind with no row,
  * or a row for a kind that does not exist, fails the typecheck.
  */
@@ -3118,11 +3165,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          // An unknown, archived or malformed version, or no `latest` yet.
          // Not transient and not the model's fault; the message says which.
          advice: "fixed",
-         suggestions: [
-            "This is not transient: retrying fails the same way until the package's versions change.",
-            "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
-            "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it.",
-         ],
+         suggestions: (error, site) =>
+            packageVersionSuggestions(error, site.operation),
       },
       // A package with versions and no `latest` yet: its own message.
       mcpSetup: "package",

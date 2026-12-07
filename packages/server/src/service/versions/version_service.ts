@@ -375,6 +375,7 @@ export class VersionService<P = unknown> {
          throw new PackageVersionError(
             "VERSION_NOT_FOUND",
             `Package ${packageName} has no latest version yet; name a version, or make one latest.`,
+            true,
          );
       }
       return null;

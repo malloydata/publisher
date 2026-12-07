@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import type { VersionRef } from "../service/identity";
 import type { PackageLookup } from "../service/environment_ports";
 import {
    countDuckDBRefusal,
@@ -78,7 +79,7 @@ function toolErrorDetails(
                : (error as Error).message,
             suggestions: [
                ...(typeof mcp.suggestions === "function"
-                  ? mcp.suggestions(error)
+                  ? mcp.suggestions(error, { operation, identifier })
                   : mcp.suggestions),
             ],
          };
@@ -169,6 +170,8 @@ export async function getModelForQuery(
    environmentName: string,
    packageName: string,
    modelPath: string,
+   /** Absent: the package's `latest`. */
+   version?: VersionRef,
 ): Promise<
    | { model: Model; environment: Environment; pkg: Package }
    // `cause` is what the access record classifies; `error` is what the caller reads.
@@ -177,10 +180,9 @@ export async function getModelForQuery(
    const fields = { environmentName, packageName, modelPath };
    let refusal: ErrorDetails | undefined;
    try {
-      // The MCP tools serve the package's `latest`.
       const { environment, pkg, model } = await resolveQueryTarget(
          environmentStore,
-         { ...fields, identity: {} },
+         { ...fields, ...(version ? { version } : {}), identity: {} },
          {
             ...MCP_MODEL_RESOLUTION,
             modelNotFound: () => {

@@ -83,7 +83,7 @@ export const convergedContextShape = {
                .string()
                .nullish()
                .describe(
-                  "The package version. When omitted, the pinned version is used: on this server, the package's `latest`. Copy it from a source card's `source_info.resource_id.version`. A ranked search reads `latest` only; a listing reads any version.",
+                  "The package version. When omitted, the pinned version is used, which on this server is always the package's `latest`. Copy it from a source card's `source_info.resource_id.version`. A ranked search reads `latest` only; a listing reads any version.",
                ),
             model_path: z
                .string()
