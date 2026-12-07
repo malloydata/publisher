@@ -26,6 +26,7 @@ import {
    type LiveCall,
 } from "./extracts/extract_result_metadata";
 import {
+   assertNoCallerRerootMarker,
    assertRefinementWhere,
    assertTimezoneReads,
    type ExtractQueryTarget,
@@ -659,6 +660,7 @@ export class ModelServing {
    private async prepare(ctx: QueryContext): Promise<Prepared> {
       const { givens } = ctx.request;
       assertNoCallerAnnotations(ctx.request);
+      if (ctx.request.query) assertNoCallerRerootMarker(ctx.request.query);
       let queryString = this.queryStringOf(ctx);
       const injected = this.injectFilters(ctx, queryString);
       queryString = injected.queryString;

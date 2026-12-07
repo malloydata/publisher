@@ -28,11 +28,13 @@
  */
 
 import type { ModelDef } from "@malloydata/malloy";
+import { ParseUtil } from "@malloydata/malloy-tag";
 import {
    ExtractRefinementRefusedError,
    ExtractTimezoneRefusedError,
    type ExtractDeclaredBy,
 } from "../../errors";
+import { lexAll } from "../malloy_lexer_core";
 import { extractTargetTableOf, REROOT_MARKER_PREFIX } from "./extract_scan";
 import {
    fieldOf,
@@ -102,6 +104,35 @@ export function markedTarget(filter: unknown): string | undefined {
    return text.startsWith(prefix)
       ? text.slice(prefix.length).toLowerCase()
       : undefined;
+}
+
+/**
+ * Refuse caller text that writes a re-root marker: a string holding
+ * {@link REROOT_MARKER_PREFIX}, however it is escaped. Only the extracts
+ * compile writes one; a forged one would take a target's live drill
+ * metadata onto another query's answer. Fails closed: text that does not
+ * lex is read whole.
+ */
+export function assertNoCallerRerootMarker(text: string): void {
+   const tokens = lexAll(text);
+   const strings = tokens
+      ? tokens
+           .filter((t) => t.kind === "other" && /["'`]/.test(t.text))
+           .map((t) => t.text)
+      : [text];
+   for (const raw of strings) {
+      const forms = [raw, raw.replaceAll("\\", "")];
+      try {
+         forms.push(ParseUtil.parseString(raw, raw[0]));
+      } catch {
+         // Not one string: its raw forms are read.
+      }
+      if (forms.some((f) => f.toLowerCase().includes(REROOT_MARKER_PREFIX))) {
+         throw new ExtractRefinementRefusedError(
+            `A query may not write ${REROOT_MARKER_PREFIX}: that marker is the extracts compile's own`,
+         );
+      }
+   }
 }
 
 /** A re-root's projection stage, the target it reads, and the filters merged into it. */

@@ -7,7 +7,9 @@
  * path (extract_runner.ts):
  *
  * - a view target's call takes its source's `#(filter)` values, as live
- *   does, in the REST form and as text.
+ *   does, in the REST form and as text;
+ * - a caller may not write the re-root marker, however escaped, so no
+ *   query of theirs takes a target's live drill metadata.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL, for the managed catalog.
  */
@@ -39,6 +41,12 @@ source: s is ${ROWS} extend {
 }
 `;
 
+/** A named query target, and a source a caller may read. */
+const MARKED = `source: s is ${ROWS}
+#(extract) into="credible.q"
+query: q is s -> { where: region = 'b'; group_by: region; aggregate: n is count() }
+`;
+
 describe.skipIf(!URL)("an extract's copy answers a call as live does", () => {
    let x: ExtractEnvironment;
 
@@ -50,7 +58,10 @@ describe.skipIf(!URL)("an extract's copy answers a call as live does", () => {
       expect(await x.addPackage("ext", { "m.malloy": FILTERED(true) })).toBe(
          undefined,
       );
-      expect((await x.build("ext")).status).toBe("MANIFEST_FILE_READY");
+      expect(await x.addPackage("mk", { "m.malloy": MARKED })).toBe(undefined);
+      for (const pkg of ["ext", "mk"]) {
+         expect((await x.build(pkg)).status).toBe("MANIFEST_FILE_READY");
+      }
    });
 
    afterAll(async () => {
@@ -85,5 +96,30 @@ describe.skipIf(!URL)("an extract's copy answers a call as live does", () => {
             live,
          ]);
       }
+   });
+
+   it("refuses a caller's re-root marker, however escaped, and answers the target's own calls", async () => {
+      const marker = "publisher-extract-reroot credible.q";
+      for (const literal of [
+         `'${marker}'`,
+         `"${marker}"`,
+         `'publisher-e\\xtract-reroot credible.q'`,
+         `'publisher\\u002Dextract-reroot credible.q'`,
+         `'PUBLISHER-EXTRACT-REROOT credible.q'`,
+      ]) {
+         const query = `run: s -> { where: ${literal} = ${literal}; group_by: region; aggregate: n is count() }`;
+         const outcome = await x.run("mk", "m.malloy", query, undefined, {});
+         expect([
+            literal,
+            "error" in outcome ? outcome.error : "answered",
+         ]).toEqual([
+            literal,
+            "A query may not write publisher-extract-reroot: that marker is the extracts compile's own",
+         ]);
+      }
+      expect(await rowsOf("mk", "run: q", {})).toEqual([{ region: "b", n: 2 }]);
+      expect(
+         await rowsOf("mk", "run: q + { where: region = 'b' }", {}),
+      ).toEqual([{ region: "b", n: 2 }]);
    });
 });

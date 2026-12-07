@@ -32,6 +32,7 @@ import {
    internalErrorToHttpError,
 } from "../../errors";
 import {
+   assertNoCallerRerootMarker,
    assertRefinementWhere,
    assertTimezoneReads,
    type ExtractQueryTarget,
@@ -711,5 +712,37 @@ describe("a call of a view or named query target, answered from its copy", () =>
       ).toEqual(live);
       // Without live's metadata, no drill is offered.
       expect(await drillRows(served, "run: __publisher_x_big")).toBeUndefined();
+   });
+});
+
+describe("a caller's re-root marker", () => {
+   it("is refused however the string spells it, and nothing else is", () => {
+      for (const literal of [
+         "'publisher-extract-reroot credible.qc_q_copy'",
+         '"publisher-extract-reroot credible.qc_q_copy"',
+         "'publisher-e\\xtract-reroot credible.qc_q_copy'",
+         "'publisher\\u002Dextract-reroot credible.qc_q_copy'",
+         "'Publisher-Extract-Reroot credible.qc_q_copy'",
+         '"""publisher-extract-reroot credible.qc_q_copy"""',
+      ]) {
+         expect(() =>
+            assertNoCallerRerootMarker(
+               `run: base -> { where: ${literal} = ${literal}; select: id }`,
+            ),
+         ).toThrow(ExtractRefinementRefusedError);
+      }
+      // Unbalanced text is read whole.
+      expect(() =>
+         assertNoCallerRerootMarker(
+            "run: base -> { where: 'publisher-extract-reroot",
+         ),
+      ).toThrow(ExtractRefinementRefusedError);
+      for (const query of [
+         "run: q",
+         "run: q + { where: name = 'publisher' }",
+         "run: base -> { select: id } // publisher-extract-reroot in a comment",
+      ]) {
+         expect(() => assertNoCallerRerootMarker(query)).not.toThrow();
+      }
    });
 });
