@@ -41,7 +41,7 @@ import {
    compilerBuildId,
    computeSourceEntityId,
    plannedSources,
-} from "./materialization/plan/build_plan";
+} from "./materialization/plan/addressing";
 import { buildTargetOf } from "./materialization/plan/addressing";
 import {
    duckdbTestConnections,

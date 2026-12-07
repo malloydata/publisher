@@ -138,10 +138,6 @@ import {
    tryCompileMaterializeCompanion,
    type CrossFileCompanions,
 } from "./materialize_compile";
-export {
-   newCrossFileCompanions,
-   type CrossFileCompanions,
-} from "./materialize_compile";
 import {
    PERSIST_VIEW_NOT_BUILT,
    persistedQueryReadsGivenRefusal,
@@ -284,41 +280,31 @@ import {
    type OmittedSourceReason,
 } from "../domain/omitted_sources";
 
-// Addressing, plan layers and eligibility collection live in their own
-// modules; re-exported here for build_plan's importers.
-export {
-   addressSQL,
-   buildSQLOf,
-   compiledSourceIDOf,
-   compilerBuildId,
-   computeSourceEntityId,
-   foldDistinctTableNames,
-   planAddresses,
-   plannedSources,
-   sourceBuildsOf,
-} from "./addressing";
-export {
-   materializePlansOf,
-   type SourceBuild,
-} from "../domain/compiled_build_plan";
-export { sharedTables, tierGateInputs } from "./eligibility_collect";
-export {
-   composeDeclaredQueryMetadata,
-   resolveFreshness,
-   resolveQueryMetadata,
-   type ReadableTag,
-} from "./plan_layers";
-
-export { deriveAnnotationFields, deriveColumns } from "./persist_source_fields";
-export {
-   collectPlanDiagnostics,
-   observeUnscopedPlanDiagnostics,
-} from "./plan_diagnostics";
 import type { WirePackageMaterialization } from "./plan_layers";
 import type {
    BoundTableContract,
    BuildPlanPackage,
 } from "../domain/plan_input";
+
+// What importers outside plan/ read through this module, the one plan/
+// module the import-direction rule admits them to (run_plan.ts, model.ts
+// and the load worker).
+export {
+   collectPlanDiagnostics,
+   observeUnscopedPlanDiagnostics,
+} from "./plan_diagnostics";
+export { deriveAnnotationFields, deriveColumns } from "./persist_source_fields";
+export {
+   composeDeclaredQueryMetadata,
+   resolveQueryMetadata,
+   type ReadableTag,
+   type WirePackageMaterialization,
+} from "./plan_layers";
+export { sharedTables, tierGateInputs } from "./eligibility_collect";
+export {
+   newCrossFileCompanions,
+   type CrossFileCompanions,
+} from "./materialize_compile";
 
 type WireBuildGraph = components["schemas"]["BuildGraph"];
 type WirePersistSourcePlan = components["schemas"]["PersistSourcePlan"];
@@ -326,9 +312,6 @@ type WireTableRead = components["schemas"]["TableRead"];
 type WireRefusedSource = components["schemas"]["RefusedSource"];
 type WireStrippedTerm = components["schemas"]["StrippedTerm"];
 type BuildPlan = components["schemas"]["BuildPlan"];
-export type { WirePackageMaterialization };
-
-export type { BuildPlanPackage };
 
 /**
  * A package's compiled build plan (`domain/compiled_build_plan.ts`), its

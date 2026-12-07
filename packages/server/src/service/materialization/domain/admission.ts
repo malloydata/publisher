@@ -68,7 +68,7 @@ export type ComparisonWhy =
  * byte for byte; `equality`, byte for byte for equality only (the query
  * orders by it).
  */
-export type ComparisonCompare = "unread" | "none" | "equality";
+type ComparisonCompare = "unread" | "none" | "equality";
 
 /**
  * The comparison a probe declined on, structured: the field path of the

@@ -377,7 +377,7 @@ function selectItem(c: MaterializeColumn): string {
  * A generated build source's body: a `select:` of every stored column, or a
  * pair table's build over them ({@link pairBody}).
  */
-export function buildSourceBody(plan: MaterializePlan): string {
+function buildSourceBody(plan: MaterializePlan): string {
    const select = plan.columns.map(selectItem).join(",\n");
    // A two-sided window's lower bound, its term left out of the build copy,
    // written again from its parts: no literal, so the address never moves.
@@ -622,7 +622,7 @@ function checkAlias(check: InlineUniquenessCheck): string {
 }
 
 /** The alias a generated file imports an author source under. */
-export function importAlias(plan: MaterializePlan): string {
+function importAlias(plan: MaterializePlan): string {
    return `${plan.buildSourceName}__base`;
 }
 

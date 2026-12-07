@@ -890,7 +890,7 @@ export function assertTierEligible(
  * window at read; the build this checks is the rest of its relation, the
  * query of a query-shaped source above all, which nothing re-applies.
  */
-export function assertBuildReadsNoCurrentTime(
+function assertBuildReadsNoCurrentTime(
    source: PersistSource,
    plan: TierGateInputs | undefined,
 ): void {

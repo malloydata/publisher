@@ -26,13 +26,12 @@ import { pathToFileURL } from "url";
 import {
    collectModelBuildPlan,
    deriveBuildPlan as wirePlanOf,
-   planAddresses,
    derivePackagePlan,
    finishBuildPlan,
    emptyBuildPlanParts,
-   plannedSources,
    type BuildPlanParts,
 } from "./build_plan";
+import { planAddresses, plannedSources } from "./addressing";
 import { finalizeOmissions, omittedFromFile } from "../domain/omitted_sources";
 import type { TablePlan } from "../domain/table_plans";
 import {

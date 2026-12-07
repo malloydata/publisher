@@ -1275,7 +1275,7 @@ function unprovenGroupingRefusal(
  * distinct columns of a conjunction of equalities. Empty when the
  * condition is neither, which {@link inlineRefusal} has refused.
  */
-export function inlineKeyColumns(join: SourceJoin): string[] {
+function inlineKeyColumns(join: SourceJoin): string[] {
    if (join.keyColumn !== undefined) return [join.keyColumn];
    return "components" in join.keyComponents
       ? keyColumnsOf(join.keyComponents.components)
@@ -2861,14 +2861,14 @@ export function materializedUnbuiltReason(
  * Why an extension of a `#(materialize)` parent refused for an unbound
  * parameter is refused: the parent has no table to build over.
  */
-export const UNBUILT_PARENT =
+const UNBUILT_PARENT =
    "whose table is not built because it has an unbound parameter";
 
 /**
  * Why an extension of a `#(materialize)` parent refused
  * `bound_invocation_unkeyable` is refused: the parent has no table.
  */
-export const UNKEYABLE_PARENT =
+const UNKEYABLE_PARENT =
    "whose table is not built because it extends a bound invocation that cannot be keyed";
 
 /** The parent refusals an extension is refused over, with why. */

@@ -24,7 +24,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { DatabaseTier } from "./database_build_strategy";
 import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
 import { installSettings } from "../../../test_helpers/settings_env";
-import { computeSourceEntityId } from "../plan/build_plan";
+import { computeSourceEntityId } from "../plan/addressing";
 import { compilePackageBuildPlan } from "../plan/build_plan_compile";
 import type { MaterializePlan } from "../domain/table_plans";
 import {

@@ -175,7 +175,7 @@ const BARE_ROUTE_WORDS: ReadonlySet<string> = new Set(
 const PERSIST_DIRECTIVES: readonly string[] = ["persist", "preaggregate"];
 
 /** One annotation as the scan reads it. */
-export interface ScannedNote extends PlacedNote {
+interface ScannedNote extends PlacedNote {
    text: string;
    at?: DocumentLocation;
    /** The source, or `source.field`, the note is on, when known. */

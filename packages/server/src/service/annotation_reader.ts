@@ -338,7 +338,7 @@ export function isIndexFamilyNote(text: string): boolean {
 }
 
 /** The mark that keeps a source out of agent retrieval. Deprecated, still read. */
-export const AGENT_HIDDEN_ROUTE = "agent-hidden";
+const AGENT_HIDDEN_ROUTE = "agent-hidden";
 
 /**
  * Every spelling of the mark that hides, past Malloy's own route: a malformed
@@ -379,7 +379,7 @@ export function byCodepoint(a: string, b: string): number {
 }
 
 /** How a route's payload reads. */
-export type RoutePayload =
+type RoutePayload =
    /** A Malloy expression: `#(authorize) org_id = $ORG`. */
    | "expression"
    /** A quoted string or quoted list: `#(classification) ["phi.x"]`. */
@@ -405,7 +405,7 @@ export type Placement =
    | "join";
 
 /** Every field placement. */
-export const FIELD_PLACEMENTS: readonly Placement[] = [
+const FIELD_PLACEMENTS: readonly Placement[] = [
    "dimension",
    "measure",
    "view",
@@ -541,7 +541,7 @@ export const EXTRACT_KEYS: ReadonlySet<string> = new Set([
  * included, is `column-unknown-key`, which fails the load
  * (service/column_note.ts).
  */
-export const COLUMN_KEYS: ReadonlySet<string> = new Set(["compare"]);
+const COLUMN_KEYS: ReadonlySet<string> = new Set(["compare"]);
 
 /**
  * `#(dbmeta)`'s keys: the database's description of a table or column, the
@@ -1125,7 +1125,7 @@ function motlyAssignments(tag: Tag, prefix = ""): string[] {
  * A source's `#@ persist` line that writes a Publisher key: still read, with
  * this warning and its `#(materialize)` rewrite, for one release.
  */
-export const PERSIST_KEYS_DEPRECATED_CODE = "deprecated-persist-keys";
+const PERSIST_KEYS_DEPRECATED_CODE = "deprecated-persist-keys";
 
 /**
  * A `#@ persist` line that writes a Publisher key (`name=`, `refresh=`,

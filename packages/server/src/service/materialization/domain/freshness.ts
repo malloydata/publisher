@@ -92,7 +92,7 @@ export function freshnessFallbackProblem(value: unknown): string | undefined {
 }
 
 /** What a declaration of the retired `freshness.fallback="fail"` is told. */
-export const FRESHNESS_FALLBACK_FAIL_RETIRED =
+const FRESHNESS_FALLBACK_FAIL_RETIRED =
    '`freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "stale_ok"';
 
 /** The keys of a `freshness` group: `freshness.window=` and `freshness.fallback=`. */

@@ -26,7 +26,7 @@ type ExtractFields = components["schemas"]["ExtractManifestFields"];
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
 /** An incremental extract's declaration (`refresh="incremental"`). */
-export interface ExtractIncremental {
+interface ExtractIncremental {
    /** `watermark=`: the output column the delta is bounded on. */
    watermark: string;
    /** `merge_key=`: the output column a delta's rows replace by; absent, a range replace. */
@@ -321,7 +321,7 @@ export function chainedDataAsOf(
 }
 
 /** One `extract.upstreams` entry: what a build read in its query's place. */
-export type ExtractUpstream = NonNullable<ExtractFields["upstreams"]>[number];
+type ExtractUpstream = NonNullable<ExtractFields["upstreams"]>[number];
 
 /**
  * `storedTable` on an extract's build event: its table's live Parquet files,

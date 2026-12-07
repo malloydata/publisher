@@ -609,7 +609,7 @@ export function materializeParentPlan(
 }
 
 /** The parent an extension table builds over. */
-export interface MaterializeParent {
+interface MaterializeParent {
    /** The parent's identity: its `sourceID` (the keying rule). */
    sourceID: string;
    /** The parent's name in its declaring file; display only. */

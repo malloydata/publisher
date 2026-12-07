@@ -18,7 +18,7 @@ import {
    sourcesIn,
    targetsIn,
 } from "../../../test_helpers/materialization_test_fixtures";
-import { computeSourceEntityId } from "../plan/build_plan";
+import { computeSourceEntityId } from "../plan/addressing";
 import { compilePackageBuildPlan } from "../plan/build_plan_compile";
 import type { MaterializePlan, RollupVariantPlan } from "../domain/table_plans";
 import {

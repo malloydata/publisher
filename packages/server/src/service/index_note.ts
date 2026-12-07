@@ -44,10 +44,10 @@ import {
 import { REFRESH_MODES } from "./materialization/domain/incremental";
 import { parseBounded } from "./motly";
 
-export const INDEX_INVALID_CODE = "index-invalid";
-export const INDEX_UNPARSEABLE_CODE = "index-unparseable";
-export const INDEX_UNKNOWN_KEY_CODE = "index-unknown-key";
-export const INDEX_RETIRED_KEY_CODE = "index-retired-key";
+const INDEX_INVALID_CODE = "index-invalid";
+const INDEX_UNPARSEABLE_CODE = "index-unparseable";
+const INDEX_UNKNOWN_KEY_CODE = "index-unknown-key";
+const INDEX_RETIRED_KEY_CODE = "index-retired-key";
 
 /** `refresh=, freshness.window= and freshness.fallback=`. */
 const KEYS_WORDS = ((paths: string[]) =>

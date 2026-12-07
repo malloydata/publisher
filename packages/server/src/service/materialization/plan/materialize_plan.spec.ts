@@ -13,11 +13,8 @@ import {
    type ModelFiles,
    planPackages,
 } from "../../../test_helpers/materialization_fixture";
-import {
-   addressSQL,
-   computeSourceEntityId,
-   derivePackagePlan,
-} from "./build_plan";
+import { derivePackagePlan } from "./build_plan";
+import { addressSQL, computeSourceEntityId } from "./addressing";
 import { compilePackageBuildPlan } from "./build_plan_compile";
 import {
    materializeRefusalFinding,

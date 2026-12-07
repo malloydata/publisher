@@ -290,7 +290,7 @@ export type DryRunGap =
  * build's log and the `stored-strings-compare-unknown` warning carry: a
  * {@link DryRunGap} folded to what an author can act on.
  */
-export type StringsUnknownReason =
+type StringsUnknownReason =
    | "dry_run_failed"
    | "dry_run_unverified"
    | "dry_run_incomplete"
@@ -466,7 +466,7 @@ export const DUCKDB_COLLATE_DEFINITIONS =
  * did not: a read that failed or saw too little. Bounded, so a log line
  * carries one of these and never a driver's text.
  */
-export type BigQueryBuildUnreadReason =
+type BigQueryBuildUnreadReason =
    /** The build's SQL names a COLLATE, which no catalog read accounts for. */
    | "collate_in_sql"
    /**
