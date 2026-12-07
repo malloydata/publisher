@@ -575,6 +575,14 @@ export const EXTRACT_KEYS: ReadonlySet<string> = new Set([
 export const COLUMN_KEYS: ReadonlySet<string> = new Set(["compare"]);
 
 /**
+ * `#(dbmeta)`'s keys: the database's description of a table or column, the
+ * one key retrieval reads (retrieval/model/package_entities.ts). A closed
+ * set: any other key, or a path under `description`, is
+ * `dbmeta-unknown-key`, which fails the load (service/dbmeta_note.ts).
+ */
+export const DBMETA_KEYS: ReadonlySet<string> = new Set(["description"]);
+
+/**
  * The rewrite for a `partition=` on `#@ persist` or `#(materialize)`, both of
  * which once laid a storage table out by the named columns. Partitioning was a
  * layout choice only, never isolation, so dropping the key costs scan time and
@@ -695,7 +703,8 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "tag",
       attachesTo: ["source", "query", ...FIELD_PLACEMENTS],
       grammar:
-         'MOTLY tag properties, open; `description="…"` is the database\'s description of the table or column.',
+         "MOTLY tag properties. `description` a quoted string, the database's description of the table or column. A connection with `dbmeta` on writes it.",
+      keys: DBMETA_KEYS,
    },
    doc: {
       payload: "prose",

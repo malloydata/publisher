@@ -161,6 +161,8 @@ Set `dbmeta` to copy BigQuery table and column descriptions onto the schema Mall
 ```
 
 Malloy annotates each described table and column with `#(dbmeta) description="..."`.
+`description=` is the only key the route reads, so a `#(dbmeta)` written in a model with any other
+key fails the load as `dbmeta-unknown-key`.
 In `get_context`, a source, join or field with no `#(doc)` or `#"` doc string of its own takes its
 table's or column's description, marked `docs_source` or `description_source` `"dbmeta"` in the
 response. That text is doc text like any other: it is embedded when an embedding provider is
