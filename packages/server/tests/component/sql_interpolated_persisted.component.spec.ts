@@ -45,19 +45,19 @@ const DATA = {
 
 function outreach(): string {
    return `##! experimental { persistence }
-#@ persist name="email_daily"
+#(materialize) name="email_daily"
 source: email_daily_rows is duckdb.table('email.csv') -> {
   group_by: d
   aggregate: sent is sent.sum()
 }
 
-#@ persist name="li_daily"
+#(materialize) name="li_daily"
 source: linkedin_daily_rows is duckdb.table('linkedin.csv') -> {
   group_by: d
   aggregate: sent is sent.sum()
 }
 
-#@ persist name="carriers_copy"
+#(materialize) name="carriers_copy"
 source: carriers_copy is duckdb.table('carriers.csv') -> { select: * } extend {
   measure: carrier_count is count()
 }
@@ -308,7 +308,7 @@ describe("a bare %{ x } of a stored source, in their own database", () => {
 describe("the .sql() source persisted itself, beside what it reads", () => {
    const persisted = outreach().replace(
       "source: outreach_daily is",
-      `#@ persist name="outreach_rows"\nsource: outreach_daily is`,
+      `#(materialize) name="outreach_rows"\nsource: outreach_daily is`,
    );
    // Its rows by day.
    const s = scenario(
@@ -387,8 +387,8 @@ describe("a .sql() source's %{} of a gated stored source", () => {
       try {
          await freshLoadPool();
          const gated = outreach().replace(
-            '#@ persist name="email_daily"',
-            '#(authorize) false\n#@ persist name="email_daily"',
+            '#(materialize) name="email_daily"',
+            '#(authorize) false\n#(materialize) name="email_daily"',
          );
          await expect(
             loadFixture({

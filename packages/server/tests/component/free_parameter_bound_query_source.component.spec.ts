@@ -39,7 +39,7 @@ source: s(x::number) is raw extend { where: amt > x }
 #(materialize) name="fp_m"
 source: s_mat is s(x is 1) -> { select: * }
 
-#@ persist name="fp_p"
+#(materialize) name="fp_p"
 source: s_per is s(x is 1) -> { select: * }
 `;
 

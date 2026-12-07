@@ -49,7 +49,7 @@ import "raw.malloy"
 given: REGIONS :: string[]
 given: ROLE :: string
 
-#@ persist name="base_tbl"
+#(materialize) name="base_tbl"
 source: base is orders_raw -> {
   select: id, region, status, amount
 } extend {

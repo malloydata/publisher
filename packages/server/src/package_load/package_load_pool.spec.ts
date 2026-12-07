@@ -507,7 +507,7 @@ source: orders is duckdb.sql("""
   view: by_category is { group_by: category; aggregate: total }
 }
 
-#@ persist name="by_category_table"
+#(materialize) name="by_category_table"
 source: by_category_table is orders -> by_category
 `,
       );

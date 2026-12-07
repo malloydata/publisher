@@ -52,13 +52,13 @@ ${EVENTS}
 
 // An ungated stored day, scoped per caller by a where: that reads it through
 // a dimension, and inside a query-shaped source over it.
-#@ persist name="tz_open"
+#(materialize) name="tz_open"
 source: open_db is ev -> { where: id > -9; select: id, tenant, amount, ts, dday is ts.day }
 source: scope_dim is open_db extend { dimension: mine is dday = $ON_DAY; where: mine }
 source: scope_qs is open_db extend { where: dday = $ON_DAY } -> { select: id, tenant, amount }
 
 #(access_filter) dday = $ON_DAY
-#@ persist name="tz_v1_db"
+#@ persist
 source: v1_db is ev -> { where: id > -2; select: id, tenant, amount, ts, dday is ts.day }
 
 #(access_filter) dday = $ON_DAY
@@ -67,7 +67,7 @@ source: mz_db is ev -> { where: id > -4; select: id, tenant, amount, ts, dday is
 
 // The gate reads a dimension computed from the stored day, not the day.
 #(access_filter) dday_alias = $ON_DAY
-#@ persist name="tz_derived"
+#(materialize) name="tz_derived"
 source: derived is ev -> { where: id > -5; select: id, tenant, amount, ts, dday is ts.day } extend {
   dimension: dday_alias is dday
 }
@@ -76,7 +76,7 @@ source: derived is ev -> { where: id > -5; select: id, tenant, amount, ts, dday 
 // stored column keeps; read in the default zone, the copy cannot restate it,
 // so a query its gate reads it for answers live.
 #(access_filter) dday = $ON_DAY
-#@ persist name="tz_srctz_v1"
+#@ persist
 source: srctz_v1 is ev extend { timezone: 'America/Los_Angeles' } -> { where: id > -7; select: id, tenant, amount, ts, dday is ts.day }
 
 #(access_filter) dday = $ON_DAY

@@ -207,10 +207,10 @@ describe.skipIf(!url)("the one rename rule, on Postgres", () => {
    });
 
    it("keeps an author's exact name= that changed, lists it, and warns", async () => {
-      await edit('#@ persist name="summary_t"');
+      await edit('#(materialize) name="summary_t"');
       await build();
       expect(await warehouseTables()).toContain("summary_t");
-      await edit('#@ persist name="summary_v2"');
+      await edit('#(materialize) name="summary_v2"');
       const renamed = await build();
       expect(tableOf(renamed)).toBe("summary_v2");
       expect(await warehouseTables()).toEqual(

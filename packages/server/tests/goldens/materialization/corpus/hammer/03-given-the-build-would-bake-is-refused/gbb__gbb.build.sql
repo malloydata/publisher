@@ -5,30 +5,33 @@
 -- ==== source orders
 -- sourceID: orders@<hammer>/gbb/gbb.malloy
 -- connection: orders_pg
--- sourceEntityId: d485f048303fdb733e0d41da0347d8764809c3d7ba8c02fbc8e42948e3e77086
--- compiler key: d485f048303fdb733e0d41da0347d8764809c3d7ba8c02fbc8e42948e3e77086 (the sourceEntityId)
+-- sourceEntityId: 00754065a21f6b226d1b59b24e1e2b58517bc8b9cea5c6720ee51b205ae2712b
+-- compiler key: 00754065a21f6b226d1b59b24e1e2b58517bc8b9cea5c6720ee51b205ae2712b (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."amount" as "amount",
+     base."order_id" as "order_id",
+     base."org_id" as "org_id"
+  FROM (SELECT order_id, org_id, amount FROM public.gbb_orders) as base
+  WHERE base."org_id"=1
+)
 SELECT 
    base."amount" as "amount",
    base."order_id" as "order_id",
    base."org_id" as "org_id"
-FROM (SELECT order_id, org_id, amount FROM public.gbb_orders) as base
-WHERE base."org_id"=1
+FROM __stage0 as base
 
 -- generated files
 
--- ==== <hammer>/gbb/gbb.malloy
+-- ==== <hammer>/gbb/gbb.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-##! experimental.givens
-
-given:
-  ORG_ID :: number is 1
-
-source: raw is orders_pg.sql('SELECT order_id, org_id, amount FROM public.gbb_orders')
-
-                              
-source: orders is raw -> { where: org_id = $ORG_ID; select: * }
+import { orders__mat__base is orders } from 'gbb.malloy'
 
 #@ persist name="gbb_orders_t"
-source: orders__persist is orders
+source: orders__mat is orders__mat__base -> {
+  select:
+    amount,
+    order_id,
+    org_id
+}

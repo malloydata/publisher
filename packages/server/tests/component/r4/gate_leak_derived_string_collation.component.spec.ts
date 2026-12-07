@@ -42,7 +42,7 @@ source: rows is duckdb.sql("""SELECT CAST(id AS BIGINT) AS id, CAST(amount AS DO
   FROM (VALUES (1, 1.0, 'a'), (2, 2.0, 'B'), (3, 4.0, 'm'), (4, 8.0, 'N'), (5, 16.0, 'z')) AS t(id, amount, region)""") extend {
   primary_key: id
 }
-#@ persist name="p_base"
+#(materialize) name="p_base"
 source: p_base is rows extend {}
 #(materialize) name="m_base"
 source: m_base is rows extend {}
@@ -63,7 +63,7 @@ source: m_late is m_base extend { ${DIMENSIONS} }
 // Declared on the persisted source itself: its table stores region,
 // and late is computed when it is read.
 #(access_filter) late = $FLAG
-#@ persist name="p_self"
+#(materialize) name="p_self"
 source: p_self is rows extend { ${DIMENSIONS} }
 // The control: a gate over the string itself.
 #(access_filter) region = $R

@@ -71,7 +71,7 @@ source: e_join is ignores_x(x is 3) extend {
   join_one: j is reads_x(x is 50) on id = j.id
 }
 
-#@ persist name="bi_query"
+#(materialize) name="bi_query"
 source: as_query is reads_x(x is 50) -> { group_by: status; aggregate: n is count() }
 
 #(materialize) name="bi_ignores"
@@ -133,7 +133,7 @@ const CASES: Case[] = [
       servedBy: "live",
    },
    {
-      cell: "a query source over the invocation, #@ persist",
+      cell: "a query source over the invocation, #(materialize)",
       malloy:
          "run: as_query -> { group_by: status; aggregate: t is n.sum(); order_by: status }",
       servedBy: "materialized",

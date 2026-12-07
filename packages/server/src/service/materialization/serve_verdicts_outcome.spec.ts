@@ -21,9 +21,9 @@ const id = (name: string) => `${name}@${URL_OF}`;
 
 const MODEL = `##! experimental.persistence
 source: raw is duckdb.sql("SELECT 1 AS org_id, 10 AS amount")
-#@ persist name="base"
+#(materialize) name="base"
 source: base is raw -> { select: * }
-#@ persist name="refined"
+#(materialize) name="refined"
 source: refined is base extend { measure: total is amount.sum() }
 `;
 
@@ -106,9 +106,9 @@ describe("servedCopyOutcomeOf", () => {
 describe("readThroughBaseIn", () => {
    const QUERY_HOP = `##! experimental.persistence
 source: raw is duckdb.sql("SELECT 1 AS org_id, 10 AS amount")
-#@ persist name="base"
+#(materialize) name="base"
 source: base is raw -> { select: * }
-#@ persist name="rolled"
+#(materialize) name="rolled"
 source: rolled is base -> { group_by: org_id; aggregate: total is amount.sum() }
 `;
    const entities: Record<string, string> = {

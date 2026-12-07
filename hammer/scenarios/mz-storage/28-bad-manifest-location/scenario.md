@@ -44,7 +44,7 @@ load, because of a manifest the host cannot reach.
 
 source: orders is orders_pg.table('public.bml_orders')
 
-#@ persist name="bml_daily"
+#(materialize) name="bml_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

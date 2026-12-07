@@ -38,7 +38,7 @@ materialized snapshot (a later source mutation is invisible).
 
 source: orders is orders_pg.table('public.dop_orders')
 
-#@ persist name="dop_daily"
+#(materialize) name="dop_daily"
 source: daily_orders is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

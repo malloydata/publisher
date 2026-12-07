@@ -48,14 +48,14 @@ source: raw_nocase is duckdb.sql("""
   primary_key: id
 }
 
-#@ persist name="lsc_db"
+#(materialize) name="lsc_db"
 source: db_s is raw -> { select: * }
 
 #(access_filter) category in $ROLES
-#@ persist name="lsc_gated"
+#(materialize) name="lsc_gated"
 source: gated_s is raw -> { select: * }
 
-#@ persist name="lsc_nocase"
+#(materialize) name="lsc_nocase"
 source: nocase_s is raw_nocase -> { select: * }
 `;
 

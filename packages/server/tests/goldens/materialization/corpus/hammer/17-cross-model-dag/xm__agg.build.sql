@@ -5,29 +5,31 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/xm/agg.malloy
 -- connection: orders_pg
--- sourceEntityId: 63d8dd1dc6aeee48cfe006a886d4bae882b9bcca39c2e0bf7708366cecdc0a9f
--- compiler key: 63d8dd1dc6aeee48cfe006a886d4bae882b9bcca39c2e0bf7708366cecdc0a9f (the sourceEntityId)
+-- sourceEntityId: bd83a256b8cb81a4b2adebb9bc9a7e77502d9bf41e001884a9587ae4f4a6b063
+-- compiler key: bd83a256b8cb81a4b2adebb9bc9a7e77502d9bf41e001884a9587ae4f4a6b063 (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total_amount"
+  FROM public.xm_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total_amount"
-FROM public.xm_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."total_amount" as "total_amount"
+FROM __stage0 as base
 
 -- generated files
 
--- ==== <hammer>/xm/agg.malloy
+-- ==== <hammer>/xm/agg.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-
-import "base.malloy"
-
-                          
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-}
+import { daily__mat__base is daily } from 'agg.malloy'
 
 #@ persist name="xm_daily"
-source: daily__persist is daily
+source: daily__mat is daily__mat__base -> {
+  select:
+    order_date,
+    total_amount
+}

@@ -59,7 +59,7 @@ source: events_live is warehouse.table('public.events') -> {
     cancel_count is count() { where: kind = 'cancel' }
 }
 
-#@ persist name="t_status_now"
+#(materialize) name="t_status_now"
 source: status_now is warehouse.table('public.statuses') -> {
   where: status != 'void'
   group_by: order_id, status, seq
@@ -69,13 +69,13 @@ source: status_now is warehouse.table('public.statuses') -> {
   select: order_id, status
 }
 
-#@ persist name="t_attrs"
+#(materialize) name="t_attrs"
 source: attrs is warehouse.table('public.attrs') -> {
   where: region != 'north'
   select: *
 }
 
-#@ persist name="t_accounts"
+#(materialize) name="t_accounts"
 source: accounts is warehouse.table('public.accounts') -> {
   where: active >= 0
   select: *
@@ -88,7 +88,7 @@ source: progress is warehouse.table('public.steps') extend {
   aggregate: step_count is count(), top_rank is step_rank.max()
 }
 
-#@ persist name="t_orders_all"
+#(materialize) name="t_orders_all"
 source: orders_all is progress include {
   public: order_id, is_cancelled, step_count, top_rank
 } extend {
@@ -99,10 +99,10 @@ source: orders_all is progress include {
   measure: order_count is count()
 }
 
-#@ persist name="t_orders"
+#(materialize) name="t_orders"
 source: orders is orders_all extend { where: not is_cancelled }
 
-#@ persist name="t_deep_orders"
+#(materialize) name="t_deep_orders"
 source: deep_orders is orders extend { where: top_rank >= 2 }
 
 #(access_filter) top_rank in $RANKS

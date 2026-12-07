@@ -42,7 +42,7 @@ describe("chainReachesPersisted", () => {
          {
             "m.malloy": `##! experimental.persistence
 source: t is duckdb.table('t')
-#@ persist name="p"
+#(materialize) name="p"
 source: p is t -> { group_by: id }
 source: e is p extend { dimension: id2 is id + 1 }
 `,

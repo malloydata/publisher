@@ -59,10 +59,11 @@ const rows = (conn: string, extra = "") =>
 
 const MODEL = (conn: string) => `##! experimental { persistence }
 
-// Database #@ persist: a bare name places nothing, a dotted one a dataset.
-#@ persist name="bare_t"
+// Database #(materialize) name= (and a bare #@ persist): a bare name places
+// nothing, a dotted one a dataset.
+#(materialize) name="bare_t"
 source: bare is ${rows(conn)} -> { group_by: k; aggregate: total is n.sum() }
-#@ persist name="scratch.placed_t"
+#(materialize) name="scratch.placed_t"
 source: placed is ${rows(conn)} -> { group_by: k; aggregate: placed_total is n.sum() }
 #@ persist
 source: unnamed is ${rows(conn)} -> { group_by: k; aggregate: unnamed_total is n.sum() }
@@ -82,7 +83,7 @@ source: facts is ${rows(conn, ", 2 AS two")} extend {
   #@ preaggregate grain="k"
   measure: v1_none is n.min()
 }
-#@ persist name="scratch.based_t"
+#(materialize) name="scratch.based_t"
 source: based is ${rows(conn, ", 3 AS three")} -> { select: * } extend {
   #(rollup) grain=["k"]
   measure: inherits is n.sum()

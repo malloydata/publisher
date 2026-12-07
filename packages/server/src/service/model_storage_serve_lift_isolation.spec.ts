@@ -49,7 +49,7 @@ afterEach(() => {
 const MODEL = `##! experimental.persistence
 source: other is duckdb.sql("SELECT 1 AS id, 'x' AS label")
 
-#@ persist name="mz_fact"
+#(materialize) name="mz_fact"
 source: fact is duckdb.sql("SELECT 0 AS id, 0 AS amount WHERE false") -> { select: * } extend {
   join_one: j is other on id = j.id
 }

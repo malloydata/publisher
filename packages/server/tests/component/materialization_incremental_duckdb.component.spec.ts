@@ -39,7 +39,7 @@ const PKG = "pkg";
 const MODEL = `##! experimental.persistence
 source: ev is duckdb.table('ev')
 
-#@ persist name="events" refresh="incremental" watermark="loaded_at" merge_key="id"
+#(materialize) name="events" refresh="incremental" watermark="loaded_at" merge_key="id"
 source: events is ev -> { select: id, loaded_at, amt }
 `;
 
@@ -51,7 +51,7 @@ type Entry = {
    lateRows?: { count: number };
 };
 
-describe("an incremental #@ persist source on a DuckDB connection", () => {
+describe("an incremental #(materialize) source on a DuckDB connection", () => {
    let root: string;
    let envPath: string;
    let db: DuckDBConnection;
