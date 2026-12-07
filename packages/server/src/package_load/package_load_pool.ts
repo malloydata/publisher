@@ -351,6 +351,8 @@ export interface LoadPackageJob {
    collectProblems?: boolean;
    /** See {@link LoadPackageRequest.computeBuildPlan}. */
    computeBuildPlan?: boolean;
+   /** See {@link LoadPackageRequest.refuseInvalidAnnotations}. */
+   refuseInvalidAnnotations?: boolean;
    /** See {@link LoadPackageRequest.publishedVersion}. */
    publishedVersion?: boolean;
    /** See {@link LoadPackageRequest.withEntities}. */
@@ -437,6 +439,8 @@ export interface LoadPackageOutcome {
    fileDigests?: Readonly<Record<string, string>>;
    /** See {@link LoadPackageResult.sourceContentSha}. */
    sourceContentSha?: string;
+   /** See {@link LoadPackageResult.refused}. */
+   refused?: LoadPackageResult["refused"];
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -775,6 +779,9 @@ export class PackageLoadPool {
             : {}),
          collectProblems: qj.request.collectProblems,
          computeBuildPlan: qj.request.computeBuildPlan,
+         ...(qj.request.refuseInvalidAnnotations
+            ? { refuseInvalidAnnotations: true }
+            : {}),
          ...(qj.request.publishedVersion ? { publishedVersion: true } : {}),
          // Decided here, for every load that plans, so no caller can miss it.
          ...(qj.request.computeBuildPlan &&
@@ -1987,6 +1994,7 @@ function adaptResult(result: LoadPackageResult): LoadPackageOutcome {
       ...(result.sourceContentSha !== undefined
          ? { sourceContentSha: result.sourceContentSha }
          : {}),
+      ...(result.refused ? { refused: result.refused } : {}),
    };
 }
 

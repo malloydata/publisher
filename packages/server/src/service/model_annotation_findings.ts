@@ -62,3 +62,39 @@ function findingsOfNotes(
    }
    return findings;
 }
+
+/** A `.malloynb` cell as far as placing a finding goes. */
+export interface FindingCell {
+   /** The cell's first line in the file, 0-based. */
+   line?: number;
+   /** The IR the cell compiled to, whose `modelID` its notes' locations name. */
+   modelDef?: { modelID?: string };
+}
+
+/**
+ * A finding's position in the file: a `.malloynb` cell compiles as a
+ * document of its own, so a note in one is placed at its cell's line.
+ */
+export function atFileLine(
+   finding: AnnotationFinding,
+   cells: readonly FindingCell[] | undefined,
+): AnnotationFinding {
+   const at = finding.at;
+   const cell = at
+      ? cells?.find(
+           (c) => c.line !== undefined && c.modelDef?.modelID === at.url,
+        )
+      : undefined;
+   if (!at || cell?.line === undefined) return finding;
+   const shift = (p: { line: number; character: number }) => ({
+      ...p,
+      line: p.line + cell.line!,
+   });
+   return {
+      ...finding,
+      at: {
+         ...at,
+         range: { start: shift(at.range.start), end: shift(at.range.end) },
+      },
+   };
+}

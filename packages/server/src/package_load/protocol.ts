@@ -117,8 +117,11 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  * 14: `SerializedModel.annotationFindings`.
  *
  * 15: `SerializedModel.authorSql`.
+ *
+ * 16: `LoadPackageRequest.refuseInvalidAnnotations` and
+ * `LoadPackageResult.refused`.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 15;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 16;
 
 // ──────────────────────────────────────────────────────────────────────
 // Direction: main ──▶ worker (load-package job)
@@ -217,6 +220,12 @@ export interface LoadPackageRequest {
     * manifest has rewritten.
     */
    computeBuildPlan?: boolean;
+   /**
+    * Refuse the load here when the package's invalid annotations would fail
+    * it (`LoadPackageResult.refused`), so the main thread does not hydrate a
+    * package it then refuses. Needs `computeBuildPlan`.
+    */
+   refuseInvalidAnnotations?: boolean;
    /**
     * How long into the job the worker keeps doing optional work for the main
     * thread (render-tag results, entities, build plan). Checked before each
@@ -460,6 +469,23 @@ export interface LoadPackageResult {
     * thread walks any source it lacks.
     */
    indexReach?: WorkerIndexReach;
+   /**
+    * Set for a `refuseInvalidAnnotations` job the load gate refuses, with
+    * `models` empty: what the main thread fails the load with.
+    */
+   refused?: LoadRefusal;
+}
+
+/**
+ * A load its invalid annotations refuse (load_refusal.ts): the load gate's
+ * text, and each model's author SQL, which the main thread judges first, as
+ * the load gates do.
+ */
+export interface LoadRefusal {
+   /** `Package.formatLoadGateText` of the package; never empty. */
+   gateText: string;
+   /** Each model's `SerializedModel.authorSql`, in the package's model order. */
+   authorSql: [modelPath: string, sql: AuthorSqlInventory][];
 }
 
 /**
