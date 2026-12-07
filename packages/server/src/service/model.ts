@@ -201,7 +201,7 @@ import {
    type QueryBoundaryPolicy,
 } from "./model_policy";
 import { QueryPrivileges, type QueryRequest } from "./model_query_request";
-import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
+import { modelAnnotationFindings } from "./model_annotation_findings";
 import { extractBinderOf } from "./extracts/extract_binding";
 import { GENERATED_PREFIX } from "./extracts/extract_scan";
 import {
@@ -1165,6 +1165,9 @@ export class Model {
          | undefined;
       model.preparedRenderTagResultsDigest = data.renderTagResultsDigest;
       model.gateLoadWarningList = gateWarnings;
+      model.workerAnnotationFindings = data.annotationFindings as
+         | AnnotationFinding[]
+         | undefined;
       return model;
    }
 
@@ -1394,6 +1397,9 @@ export class Model {
    /** Memo for {@link annotationNearMisses}; a model's IR never changes. */
    private nearMissFindings: AnnotationFinding[] | undefined;
 
+   /** `SerializedModel.annotationFindings`: the worker's scan of this IR. */
+   private workerAnnotationFindings: readonly AnnotationFinding[] | undefined;
+
    /**
     * The annotations this model file wrote that do nothing: near misses of a
     * route Publisher owns, and prefixes Malloy cannot route (see
@@ -1401,11 +1407,12 @@ export class Model {
     */
    public annotationNearMisses(): AnnotationFinding[] {
       if (this.nearMissFindings === undefined) {
-         this.nearMissFindings = this.modelDef
-            ? annotationNearMisses(authoredNotes(this.modelDef)).map(
-                 (finding) => this.atFileLine(finding),
-              )
-            : [];
+         const findings =
+            this.workerAnnotationFindings ??
+            (this.modelDef ? modelAnnotationFindings(this.modelDef) : []);
+         this.nearMissFindings = findings.map((finding) =>
+            this.atFileLine(finding),
+         );
       }
       return this.nearMissFindings;
    }
