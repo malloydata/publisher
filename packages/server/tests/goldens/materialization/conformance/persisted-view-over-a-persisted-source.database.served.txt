@@ -28,7 +28,6 @@ source: pv_base is duckdb.virtual('8c98767eac2f2caa728cf31081e45f40c637955c2a62d
 
 import { pv_base__by_region__view__built is pv_base__by_region__view } from "m.malloy.persist-view.malloy"
 source: pv_base is pv_base__by_region__view__built extend {
-  #(materialize) name="pv_base_by_region"
   view: by_region is {
     group_by: region
     aggregate:

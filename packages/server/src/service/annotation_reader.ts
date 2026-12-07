@@ -1019,7 +1019,10 @@ function motlyScalar(value: unknown): string {
    return JSON.stringify(String(value));
 }
 
-/** `tag`'s properties as `key="value"` assignments, a group's as `group.key="value"`. */
+/**
+ * `tag`'s properties as `key="value"` assignments, a group's as
+ * `group.key="value"`, a flag with no value as its bare name.
+ */
 function motlyAssignments(tag: Tag, prefix = ""): string[] {
    const out: string[] = [];
    for (const [key, value] of tag.entries()) {
@@ -1031,6 +1034,9 @@ function motlyAssignments(tag: Tag, prefix = ""): string[] {
          );
       } else if (eq !== undefined) {
          out.push(`${path}=${motlyScalar(eq)}`);
+      } else if (!value.hasProperties()) {
+         // A flag with no value (`queryMetadata`) is written as it was.
+         out.push(path);
       }
       if (value.hasProperties()) out.push(...motlyAssignments(value, path));
    }

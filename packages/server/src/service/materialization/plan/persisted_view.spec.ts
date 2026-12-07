@@ -419,7 +419,7 @@ source: b is a include {
 });
 
 describe("viewNoteTexts", () => {
-   it("carries the render tags an alias or an include inherits, never a #@ line", async () => {
+   it("carries the render tags an alias or an include inherits, never a #@ or #(materialize) line", async () => {
       const duckdb = new DuckDBConnection("duckdb", ":memory:");
       try {
          const url = "file:///pkg/m.malloy";
@@ -442,6 +442,11 @@ source: c is a include {
   #@ persist
   public: v
   public: *
+}
+source: d is a extend {
+  #(materialize) name="d_v3"
+  # line_chart
+  view: v3 is v
 }
 `,
                   ],
@@ -477,6 +482,7 @@ source: c is a include {
          expect(notesOf("a", "v")).toEqual(["# bar_chart"]);
          expect(notesOf("b", "v2")).toEqual(["# bar_chart"]);
          expect(notesOf("c", "v")).toEqual(["# bar_chart"]);
+         expect(notesOf("d", "v3")).toEqual(["# bar_chart", "# line_chart"]);
       } finally {
          await duckdb.close();
       }

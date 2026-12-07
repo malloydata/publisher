@@ -531,7 +531,8 @@ export function emitMeasureExpr(e: MeasureExpr): string {
 
 /**
  * The notes of a view field the variant carries onto its own view: every
- * route but `#@`, inherited levels included (an alias `view: v2 is v`, or an
+ * route but the stored-result declarations (`#@`, `#(materialize)`), which
+ * the copy has no table of its own for, inherited levels included (an alias `view: v2 is v`, or an
  * `include:` re-annotation, keeps the render tags of the view it names on an
  * inherited level, and live renders with them), ancestors first so a later
  * note overrides an earlier one as it does live.
@@ -541,5 +542,10 @@ export function viewNoteTexts(
 ): string[] {
    return (annotationTexts(annotations) ?? [])
       .map((t) => t.trim())
-      .filter((t) => routeOfNote(t) !== "@" && !t.includes("\n"));
+      .filter(
+         (t) =>
+            routeOfNote(t) !== "@" &&
+            routeOfNote(t) !== "materialize" &&
+            !t.includes("\n"),
+      );
 }

@@ -172,4 +172,31 @@ query:
          ["t -> v3", "persist-retired-key"],
       ]);
    });
+
+   it("keeps a flag with no value in the rewrite", async () => {
+      const c = await compiled(`${RAW}source: t is raw extend {
+  #@ persist name="v" queryMetadata
+  view: v is { group_by: c }
+}
+`);
+      const [[, , message]] = retired(c);
+      expect(message).toContain(
+         'write `#(materialize) name="v" queryMetadata` in place of the `#@ persist` line',
+      );
+   });
+
+   it("reports a keyed incremental line on a named query once, as persist-retired-key, and labels a query's findings as a query's", async () => {
+      const c =
+         await compiled(`${RAW}#@ persist refresh="incremental" watermark="id"
+query: q is raw -> { group_by: id }
+#(materialize) refresh="incremental" watermark="id"
+query: q2 is raw -> { group_by: id }
+`);
+      expect(
+         (c.annotationFindings ?? []).map((f) => [f.subject, f.code]).sort(),
+      ).toEqual([
+         ["q", "persist-retired-key"],
+         ["q2", "materialize-query-invalid"],
+      ]);
+   });
 });

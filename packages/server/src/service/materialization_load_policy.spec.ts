@@ -256,8 +256,8 @@ const ROUTE_MISTAKES: [
    [
       "query",
       'a lone refresh="incremental"',
-      '#@ persist refresh="incremental"',
-      "persist-query-invalid",
+      '#(materialize) refresh="incremental"',
+      "materialize-query-invalid",
    ],
    [
       "persist",
