@@ -45,9 +45,11 @@ import { movedSinceBuild } from "./database_column_read";
 import { assertManagedWriteResolvable } from "./managed_build";
 import type {
    GrainJoinKeyCheck,
+   JoinKeyTypeProbe,
    ParentKeyCheck,
    RollupKeyCheck,
 } from "../domain/table_plans";
+import { joiningKeyType } from "./key_type_probe";
 import type { InlineUniquenessCheck } from "../domain/table_plans";
 import { pairLeafContractKeys } from "../domain/table_plans";
 import {
@@ -1760,8 +1762,11 @@ async function storedJoinOf(
  * rows a build from the author's definition groups; the key of each join_one
  * its grain reads, over the joined source's rows there as they are when the
  * check runs (a separate query, so a change since the build is read, not the
- * build's join); and the primary key of
- * each query source that reads a database rollup through a join_many on it.
+ * build's join); the primary key of
+ * each query source that reads a database rollup through a join_many on it;
+ * and the native type each join to the base keyed `bigint` to `bigint`
+ * reads its key as (`join_key_type`), described, never run, and recorded
+ * only when read.
  *
  * A build that stacked on a stored upstream (`upstreamReuse: "reused"`)
  * grouped that table's rows instead, which a check over the base's own rows
@@ -1851,7 +1856,38 @@ async function checkRollupKeys(
          level: "parent",
       };
    }
+   for (const probe of rollupJoinKeyTypeProbesOf(compiled, sourceID)) {
+      const subject = relative?.(probe.sourceID);
+      if (!subject || probe.connectionName !== connectionName) continue;
+      const nativeType = await joiningKeyType(connection, probe.sql);
+      if (nativeType === "unread") {
+         logger.info(
+            "A join to a #(rollup) rollup's base could not have its key type read; where the rollup's key is a 128-bit integer, the join answers live",
+            { rollup: persistSource.name, join: probe.join },
+         );
+         continue;
+      }
+      keys[contractKeyName("join_key_type", subject, probe.join)] = {
+         unique: true,
+         level: "join_key_type",
+         nativeType,
+      };
+   }
    return keys;
+}
+
+/** The join key type probes a run describes for the rollup `sourceID`. */
+function rollupJoinKeyTypeProbesOf(
+   compiled: RunPlan,
+   sourceID: string,
+): JoinKeyTypeProbe[] {
+   return (
+      (
+         compiled.tables[sourceID]?.rollup as
+            | { joinKeyTypeProbes?: JoinKeyTypeProbe[] }
+            | undefined
+      )?.joinKeyTypeProbes ?? []
+   );
 }
 
 /** The key check a run builds for the rollup `sourceID`, if any. */

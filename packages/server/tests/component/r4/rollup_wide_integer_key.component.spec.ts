@@ -17,9 +17,11 @@
  *    and 21 served, 2 and 11 live).
  *
  * Now the join to a rollup whose key column its build stored as a 128-bit
- * integer (or whose type it did not record) answers live, and a grain join
- * key check whose two sides are that pair records the key repeated. Keys of
- * one type are served from the rollup as before.
+ * integer answers live unless the build's key type probe of the join found
+ * the query source's key the same 128-bit type (a mixed pair, or a probe it
+ * could not read, answers live), and a grain join key check whose two sides
+ * are that pair records the key repeated. Keys of one type are served from
+ * the rollup as before.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -44,13 +46,18 @@ function expectServedFromRollup(run: R4Run): void {
 }
 
 /** A scenario of `m.malloy` over `seedSql`, its rollups built and checked. */
-function scenario(model: string, seedSql: string[]) {
+function scenario(
+   model: string,
+   seedSql: string[],
+   options: { joinKeyTypeProbes?: "unread" } = {},
+) {
    let fixture: R4Fixture;
    beforeAll(async () => {
       fixture = await buildScenario({
          files: { "m.malloy": model },
          seedSql,
          preaggregate: true,
+         ...options,
       });
    });
    afterAll(async () => {
@@ -101,14 +108,66 @@ describe("R4: a join to a rollup keyed UHUGEINT against HUGEINT answers live", (
       expectLive(await fixture().run({ name: BY_CARRIER, malloy: BY_CARRIER }));
    });
 
-   it("says why: the rollup stores the key as a 128-bit integer", async () => {
-      fixture().setBindings(fixture().bindings);
-      const { path } = await fixture().runAsIs(TOTAL);
-      const details = (path?.considered ?? [])
-         .filter((c) => c.kind === "rollup")
-         .map((c) => (c as { detail?: string }).detail ?? "");
-      expect(details.join("\n")).toContain(
-         "the rollup's key `segments.flight_id` is a 128-bit integer (HUGEINT), whose comparison with the query's key can't be checked",
+   it("says why: the rollup's key is HUGEINT and the query's UHUGEINT", async () => {
+      expect(await rollupDetails(fixture(), TOTAL)).toContain(
+         "the rollup's key `segments.flight_id` is a 128-bit integer (HUGEINT) and the query's key is UHUGEINT, which DuckDB compares as DOUBLE",
+      );
+   });
+});
+
+/** What the path report says of each rollup it considered for `malloy`. */
+async function rollupDetails(f: R4Fixture, malloy: string): Promise<string> {
+   f.setBindings(f.bindings);
+   const { path } = await f.runAsIs(malloy);
+   return (path?.considered ?? [])
+      .filter((c) => c.kind === "rollup")
+      .map((c) => (c as { detail?: string }).detail ?? "")
+      .join("\n");
+}
+
+/** Flights keyed `type` and segments keyed `type`, with keys one apart past 2^53. */
+function sameTypeSeed(type: string): string[] {
+   return [
+      `CREATE TABLE flights_raw AS SELECT * FROM (VALUES
+         (9007199254740992::${type}, 'AA'), (9007199254740993::${type}, 'BB')
+       ) AS t(id, carrier)`,
+      `CREATE TABLE segs_raw AS SELECT * FROM (VALUES
+         (1, 9007199254740992::${type}, 2.0), (2, 9007199254740992::${type}, 3.0),
+         (3, 9007199254740993::${type}, 4.0)
+       ) AS t(seg_id, flight_id, miles)`,
+   ];
+}
+
+for (const type of ["HUGEINT", "UHUGEINT"]) {
+   describe(`R4: a join to a rollup keyed ${type} against ${type} past 2^53 is served from the rollup`, () => {
+      const fixture = scenario(SEGMENTS, sameTypeSeed(type));
+
+      it("serves a grand total and by carrier from the rollup, equal to live", async () => {
+         const total = await fixture().run({ name: TOTAL, malloy: TOTAL });
+         expectServedFromRollup(total);
+         expect(
+            total.live.map((r) => [Number(r.seg_miles), Number(r.seg_count)]),
+         ).toEqual([[9, 3]]);
+         expectServedFromRollup(
+            await fixture().run({ name: BY_CARRIER, malloy: BY_CARRIER }),
+         );
+      });
+   });
+}
+
+describe("R4: a join to a rollup keyed HUGEINT against HUGEINT whose key type probe could not be read answers live", () => {
+   const fixture = scenario(SEGMENTS, sameTypeSeed("HUGEINT"), {
+      joinKeyTypeProbes: "unread",
+   });
+
+   it("answers a grand total and by carrier live", async () => {
+      expectLive(await fixture().run({ name: TOTAL, malloy: TOTAL }));
+      expectLive(await fixture().run({ name: BY_CARRIER, malloy: BY_CARRIER }));
+   });
+
+   it("says why: the query's key type was not recorded", async () => {
+      expect(await rollupDetails(fixture(), TOTAL)).toContain(
+         "the rollup's key `segments.flight_id` is a 128-bit integer (HUGEINT), and the query's key type was not recorded by its build",
       );
    });
 });

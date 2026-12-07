@@ -812,6 +812,31 @@ export interface RollupVariantPlan extends RollupPlan {
     * table it reads; otherwise it answers live, as `joinOneGrain` says.
     */
    grainJoinKeyChecks?: GrainJoinKeyCheck[];
+   /**
+    * The key type probe of each source that joins this rollup's base on a
+    * `bigint` key, on a dialect with `mixedBigintKeys`: set on a run's plan
+    * and described by the rollup's build, which records the native type the
+    * joining source's key reads as. The join-to-rollup branch reads a rollup
+    * whose key column is a 128-bit integer only through a join whose
+    * recorded type is that same one.
+    */
+   joinKeyTypeProbes?: JoinKeyTypeProbe[];
+}
+
+/**
+ * A key type probe (`domain/key_type_probe.ts`) of a join to a rollup's
+ * base: both sides of the join's key, selected over the joining source by
+ * its name, compiled from the author's model, for a build to describe
+ * (never run).
+ */
+export interface JoinKeyTypeProbe {
+   /** The joining source (the query source). */
+   sourceID: string;
+   /** The join's name on it. */
+   join: string;
+   /** The connection the joining source reads; the probe is described only on it. */
+   connectionName: string | undefined;
+   sql: string;
 }
 
 /**

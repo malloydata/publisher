@@ -45,6 +45,7 @@ export const PLAN_FINDING_CODES = [
    "grain_join_unchecked",
    "grain_join_check_uncompiled",
    "rollup_key_check_uncompiled",
+   "join_key_type_unprobed",
 ] as const;
 export type PlanFindingCode = (typeof PLAN_FINDING_CODES)[number];
 

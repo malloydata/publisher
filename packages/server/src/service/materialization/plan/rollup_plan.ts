@@ -159,9 +159,11 @@ import {
    type AggregateLeaf,
    type Reaggregate,
 } from "../domain/rollup_measures";
+import { bigintKeySides } from "../domain/key_type_probe";
 import {
    splitSourceID,
    type GrainJoinKeyCheck,
+   type JoinKeyTypeProbe,
    type ParentKeyCheck,
    type RollupKeyCheck,
    type RollupMeasure,
@@ -174,7 +176,12 @@ import {
    rollupCompanionURLOf,
 } from "../text/read_text";
 
-export type { GrainJoinKeyCheck, ParentKeyCheck, RollupKeyCheck };
+export type {
+   GrainJoinKeyCheck,
+   JoinKeyTypeProbe,
+   ParentKeyCheck,
+   RollupKeyCheck,
+};
 import type { SourceMap, SourceNode } from "../text/source_map";
 import {
    filterJoinReads,
@@ -2207,6 +2214,69 @@ export function joinedKeyNeedsOf(map: SourceMap): JoinedKeyNeed[] {
       }
    }
    return [...out.values()];
+}
+
+/**
+ * A named source's join to a declared source keyed `bigint` to `bigint` on
+ * one plain field of its own: a join whose key type probe a rollup of the
+ * joined source carries ({@link joinKeyTypeNeedsOf}).
+ */
+export interface JoinKeyTypeNeed {
+   /** The joining source. */
+   sourceID: string;
+   /** Its name in the model it was found in. */
+   name: string;
+   connectionName: string | undefined;
+   /** Its dialect, which the join's `=` compares in; undefined when not recorded. */
+   dialect: unknown;
+   /** The join's name on it. */
+   join: string;
+   /** The joined source's declaration. */
+   joinedSourceID: string;
+   /** The joined side's column the join is keyed on. */
+   joinKeyColumn: string;
+   /** The joining source's field the join is keyed on. */
+   joiningField: string;
+}
+
+/**
+ * Every named source in `map` with a join, keyed `bigint` to `bigint`
+ * between one column of a declared source and one plain field of its own:
+ * the joins whose native key types a build probes for the join-to-rollup
+ * branch, since Malloy records `HUGEINT` and `UHUGEINT` alike. A join keyed
+ * any other way needs no probe, or has no side a probe could select.
+ */
+export function joinKeyTypeNeedsOf(map: SourceMap): JoinKeyTypeNeed[] {
+   const out: JoinKeyTypeNeed[] = [];
+   for (const node of map.nodes()) {
+      if (node.name === undefined) continue;
+      const def = node.def as { connection?: unknown; dialect?: unknown };
+      for (const join of map.joinsOf(node.sourceID)) {
+         const sides = join.keySides;
+         if (
+            join.relationship === "cross" ||
+            join.sourceID === undefined ||
+            join.keyColumn === undefined ||
+            sides === undefined ||
+            !bigintKeySides(sides.joined, sides.joining.type) ||
+            !("field" in sides.joining.label)
+         ) {
+            continue;
+         }
+         out.push({
+            sourceID: node.sourceID,
+            name: node.name,
+            connectionName:
+               typeof def.connection === "string" ? def.connection : undefined,
+            dialect: def.dialect,
+            join: join.name,
+            joinedSourceID: join.sourceID,
+            joinKeyColumn: join.keyColumn,
+            joiningField: sides.joining.label.field,
+         });
+      }
+   }
+   return out;
 }
 
 /**

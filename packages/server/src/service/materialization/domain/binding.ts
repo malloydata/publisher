@@ -488,8 +488,8 @@ export function readsByAddress(
  * A stored entry's `keyUniqueness`, each part kept only when it is well formed
  * and not empty: the rollup's own check (`keyColumn` with `unique`), the
  * primary key checks by sourceID (`parentKeys`), the column each read
- * (`parentKeyColumns`), and the grain join key checks (`grainJoinKeys`).
- * Undefined when no part is.
+ * (`parentKeyColumns`), the grain join key checks (`grainJoinKeys`), and
+ * the join key types (`joinKeyTypes`). Undefined when no part is.
  */
 function parseKeyUniqueness(raw: unknown): KeyUniqueness | undefined {
    if (!raw || typeof raw !== "object") return undefined;
@@ -507,12 +507,22 @@ function parseKeyUniqueness(raw: unknown): KeyUniqueness | undefined {
    const grainJoinKeys = recordOf(k.grainJoinKeys, "boolean") as
       | Record<string, boolean>
       | undefined;
-   if (!own && !parentKeys && !parentKeyColumns && !grainJoinKeys) {
+   const joinKeyTypes = recordOf(k.joinKeyTypes, "string") as
+      | Record<string, string>
+      | undefined;
+   if (
+      !own &&
+      !parentKeys &&
+      !parentKeyColumns &&
+      !grainJoinKeys &&
+      !joinKeyTypes
+   ) {
       return undefined;
    }
    return {
       ...(own ?? {}),
       ...(grainJoinKeys ? { grainJoinKeys } : {}),
+      ...(joinKeyTypes ? { joinKeyTypes } : {}),
       ...(parentKeys ? { parentKeys } : {}),
       ...(parentKeyColumns ? { parentKeyColumns } : {}),
    };

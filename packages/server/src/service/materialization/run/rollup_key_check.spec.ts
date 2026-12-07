@@ -30,7 +30,12 @@ import type {
    KeyUniqueness,
    ManifestEntry,
 } from "../domain/types";
-import { contractKeyName, parseContract } from "../domain/column_contract";
+import {
+   contractKeyName,
+   joiningKeyName,
+   keyUniquenessOfContract,
+   parseContract,
+} from "../domain/column_contract";
 import {
    INLINE_UNIQUENESS_KEY,
    UniquenessLedger,
@@ -54,6 +59,8 @@ const SEED = [
    "CREATE OR REPLACE TABLE segs_src AS SELECT * FROM (VALUES (10, 1, 2.0), (11, 1, 3.0), (12, 3, 4.0)) AS t(seg_id, flight_id, miles)",
    "CREATE OR REPLACE TABLE accounts_src AS SELECT * FROM (VALUES (1, 'EU', true), (2, 'EU', true), (3, 'NA', true)) AS t(account_id, region, active)",
    "CREATE OR REPLACE TABLE subs_src AS SELECT * FROM (VALUES (10, 1, DATE '2026-01-01', 100.0), (11, 2, DATE '2026-02-01', 50.0)) AS t(sub_id, account_id, period, amount)",
+   "CREATE OR REPLACE TABLE wide_flights_src AS SELECT * FROM (VALUES (9007199254740992::UHUGEINT, 'AA')) AS t(id, carrier)",
+   "CREATE OR REPLACE TABLE wide_segs_src AS SELECT * FROM (VALUES (1, 9007199254740992::HUGEINT, 2.0)) AS t(seg_id, flight_id, miles)",
 ];
 
 const CREW = `source: crew is duckdb.table('crew_src') extend {
@@ -191,6 +198,7 @@ async function scenario(model: string) {
       compiled,
       rollup,
       address,
+      packagePath: pkg.getPackagePath(),
       run,
       record,
       parentRecord,
@@ -1038,4 +1046,65 @@ describe("a bind's key checks, read only off the table's contract", () => {
          ).toEqual(row.bound);
       });
    }
+});
+
+/** `flights` (UHUGEINT `id`) joins `segments` (HUGEINT `flight_id`, rolled up at it). */
+const WIDE = `source: segments is duckdb.table('wide_segs_src') extend {
+  primary_key: seg_id
+  #(rollup) grain=["flight_id"]
+  measure: seg_miles is miles.sum()
+}
+source: flights is duckdb.table('wide_flights_src') extend {
+  primary_key: id
+  join_many: segments on segments.flight_id = id
+}
+`;
+
+describe("a join to a rollup's key type probe, on a build", () => {
+   it("is planned for a join keyed bigint to bigint on DuckDB, and not for an integer key", async () => {
+      const wide = await scenario(WIDE);
+      expect(
+         wide.rollup?.joinKeyTypeProbes?.map((p) => [
+            p.sourceID.split("@")[0],
+            p.join,
+            p.connectionName,
+         ]),
+      ).toEqual([["flights", "segments", "duckdb"]]);
+      expect((await scenario(SEGS)).rollup?.joinKeyTypeProbes).toBeUndefined();
+   });
+
+   it(
+      "records the joining key's native type in the rollup's contract, which a bind reads by source and join",
+      async () => {
+         const s = await scenario(WIDE);
+         const built = await s.run(true);
+         const probe = s.rollup!.joinKeyTypeProbes![0];
+         const relative = packageRelativeSourceID(
+            s.packagePath,
+            probe.sourceID,
+         );
+         const contract = parseContract(built.entries[s.address]?.contract);
+         expect(
+            contract?.keys?.[
+               contractKeyName("join_key_type", relative, "segments")
+            ],
+         ).toEqual({
+            unique: true,
+            level: "join_key_type",
+            nativeType: "UHUGEINT",
+         });
+         expect(
+            keyUniquenessOfContract(contract, [
+               {
+                  sourceID: probe.sourceID,
+                  relativeID: relative,
+                  primaryKey: "id",
+               },
+            ])?.joinKeyTypes,
+         ).toEqual({
+            [joiningKeyName(probe.sourceID, "segments")]: "UHUGEINT",
+         });
+      },
+      { timeout: 60000 },
+   );
 });

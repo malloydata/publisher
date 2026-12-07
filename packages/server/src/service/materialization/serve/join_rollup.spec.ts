@@ -710,17 +710,56 @@ describe("wideIntegerKeyDetail", () => {
       ).toBeUndefined();
    });
 
-   it("answers live when the rollup's key is a 128-bit integer, or its type is unknown", () => {
+   it("answers live when the rollup's key is a 128-bit integer and the query's key type is not recorded, or its type is unknown", () => {
       expect(
          wideIntegerKeyDetail(keyed(bigint), "duckdb", typed("HUGEINT")),
       ).toBe(
          "the rollup's key `segments.flight_id` is a 128-bit integer " +
-            "(HUGEINT), whose comparison with the query's key can't be " +
-            "checked (DuckDB compares a HUGEINT with a UHUGEINT as DOUBLE); " +
-            "the join answers live",
+            "(HUGEINT), and the query's key type was not recorded by its " +
+            "build, so their comparison can't be checked (DuckDB compares a " +
+            "HUGEINT with a UHUGEINT as DOUBLE); the join answers live",
       );
       expect(
          wideIntegerKeyDetail(keyed(bigint), "duckdb", typed(undefined)),
+      ).toMatch(/whose native type its rollup did not record/);
+   });
+
+   it("reads the rollup when the query's key is the same 128-bit integer, and answers a mixed pair live", () => {
+      expect(
+         wideIntegerKeyDetail(
+            keyed(bigint),
+            "duckdb",
+            typed("HUGEINT"),
+            "HUGEINT",
+         ),
+      ).toBeUndefined();
+      expect(
+         wideIntegerKeyDetail(
+            keyed(bigint),
+            "duckdb",
+            typed("uhugeint"),
+            "UHUGEINT",
+         ),
+      ).toBeUndefined();
+      expect(
+         wideIntegerKeyDetail(
+            keyed(bigint),
+            "duckdb",
+            typed("HUGEINT"),
+            "UHUGEINT",
+         ),
+      ).toBe(
+         "the rollup's key `segments.flight_id` is a 128-bit integer " +
+            "(HUGEINT) and the query's key is UHUGEINT, which DuckDB " +
+            "compares as DOUBLE; the join answers live",
+      );
+      expect(
+         wideIntegerKeyDetail(
+            keyed(bigint),
+            "duckdb",
+            typed(undefined),
+            "HUGEINT",
+         ),
       ).toMatch(/whose native type its rollup did not record/);
    });
 

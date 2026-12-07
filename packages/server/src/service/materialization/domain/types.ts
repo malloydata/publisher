@@ -252,6 +252,15 @@ export interface KeyUniqueness {
     * served only when its key is known true here.
     */
    grainJoinKeys?: Record<string, boolean>;
+   /**
+    * The native type each join to the rollup's base keyed `bigint` to
+    * `bigint` reads its key as on the joining source, as the build's key
+    * type probe described it, by `joiningKeyName` (the joining source's
+    * sourceID and the join's name). A rollup whose key column is a 128-bit
+    * integer is read through a join only when the join's type here is that
+    * same one.
+    */
+   joinKeyTypes?: Record<string, string>;
 }
 
 /**

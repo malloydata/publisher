@@ -343,14 +343,16 @@ function keyTypeDetail(join: SourceJoin): string | undefined {
  * DOUBLE, so the rollup's one row per key value can meet source rows the
  * join does not. Every other pair of integer types compares exactly, so the
  * rollup is read when its key column's captured native type
- * (`nativeTypeOf`) is known and not a 128-bit integer; the query source's
- * side is not stored anywhere to read. A joined source whose dialect is not
+ * (`nativeTypeOf`) is known and not a 128-bit integer, or is the same
+ * 128-bit integer the query source's key reads as (`joiningType`, its
+ * build's key type probe of the join). A joined source whose dialect is not
  * recorded declines too.
  */
 export function wideIntegerKeyDetail(
    join: SourceJoin,
    dialect: unknown,
    nativeTypeOf: (column: string) => string | undefined,
+   joiningType?: string,
 ): string | undefined {
    const { keyColumn, keySides: sides } = join;
    if (
@@ -371,15 +373,24 @@ export function wideIntegerKeyDetail(
    if (!capabilitiesOf(dialect).mixedBigintKeys) return undefined;
    const stored = nativeTypeOf(keyColumn);
    if (stored !== undefined && !isWideInteger(stored)) return undefined;
-   return stored === undefined
-      ? `${key} is a bigint whose native type its rollup did not record, ` +
-           "so whether it compares exactly with the query's key (DuckDB " +
-           "compares a HUGEINT with a UHUGEINT as DOUBLE) cannot be checked; " +
-           "the join answers live"
-      : `the rollup's key ${key} is a 128-bit integer ` +
-           `(${stored.trim().toUpperCase()}), whose comparison with the ` +
-           "query's key can't be checked (DuckDB compares a HUGEINT with a " +
-           "UHUGEINT as DOUBLE); the join answers live";
+   if (stored === undefined) {
+      return (
+         `${key} is a bigint whose native type its rollup did not record, ` +
+         "so whether it compares exactly with the query's key (DuckDB " +
+         "compares a HUGEINT with a UHUGEINT as DOUBLE) cannot be checked; " +
+         "the join answers live"
+      );
+   }
+   const wide = stored.trim().toUpperCase();
+   if (joiningType?.trim().toUpperCase() === wide) return undefined;
+   return joiningType === undefined
+      ? `the rollup's key ${key} is a 128-bit integer (${wide}), and the ` +
+           "query's key type was not recorded by its build, so their " +
+           "comparison can't be checked (DuckDB compares a HUGEINT with a " +
+           "UHUGEINT as DOUBLE); the join answers live"
+      : `the rollup's key ${key} is a 128-bit integer (${wide}) and the ` +
+           `query's key is ${joiningType.trim().toUpperCase()}, which ` +
+           "DuckDB compares as DOUBLE; the join answers live";
 }
 
 /**

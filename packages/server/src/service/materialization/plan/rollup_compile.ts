@@ -61,6 +61,7 @@ import {
    readsAsJoinMany,
    rollupKeyCheckQuery,
    type JoinedKeyNeed,
+   type JoinKeyTypeNeed,
    type ParentKeyNeed,
    type RollupRefusal,
 } from "./rollup_plan";
@@ -100,6 +101,7 @@ import type { Omission } from "../domain/omitted_sources";
 import {
    splitSourceID,
    type GrainJoinKeyCheck,
+   type JoinKeyTypeProbe,
    type OverStoredBase,
    type ParentKeyCheck,
    type RollupVariantPlan,
@@ -1031,6 +1033,75 @@ async function grainJoinKeyTypes(
             "the probe of the native types its bigint key compares in did not compile",
          ),
       );
+}
+
+/**
+ * Attach to each rollup in `plans` the key type probe of each join to its
+ * base that `needs` lists (`RollupVariantPlan.joinKeyTypeProbes`): both
+ * sides of the join's key, selected over the joining source by its name in
+ * the author's model, compiled once per join, where the joining source's
+ * dialect has `mixedBigintKeys`. A join with no probe (its dialect is not
+ * recorded, or its probe did not compile, logged) is never read as one
+ * whose key types match, and answers live wherever its rollup's key is a
+ * 128-bit integer.
+ */
+export async function compileJoinKeyTypeProbes(
+   plans: Iterable<RollupVariantPlan>,
+   needs: readonly {
+      need: JoinKeyTypeNeed;
+      compile: (text: string) => Promise<string>;
+   }[],
+): Promise<void> {
+   const compiled = new Map<string, Promise<string | undefined>>();
+   for (const plan of plans) {
+      if (plan.variant !== true) continue;
+      const probes: JoinKeyTypeProbe[] = [];
+      for (const { need, compile } of needs) {
+         if (
+            need.joinedSourceID !== plan.baseSourceID ||
+            typeof need.dialect !== "string" ||
+            !capabilitiesOf(need.dialect).mixedBigintKeys
+         ) {
+            continue;
+         }
+         const key = `${need.sourceID}\u0000${need.join}`;
+         let sql = compiled.get(key);
+         if (sql === undefined) {
+            // malloy-text: keyTypeProbePipeline writes its names through identifier and quotedPath
+            const text = `run: ${keyTypeProbePipeline(need.name, [
+               {
+                  joined: [need.join, need.joinKeyColumn],
+                  joining: [need.joiningField],
+               },
+            ])}`;
+            sql = compile(text).catch((error) => {
+               reportPlanDiagnostic(
+                  "info",
+                  "join_key_type_unprobed",
+                  "A join to a #(rollup) rollup's base keyed bigint to bigint has no key type probe; where the rollup's key is a 128-bit integer, the join answers live",
+                  {
+                     rollup: plan.rollupSourceName,
+                     sourceName: need.name,
+                     join: need.join,
+                     code: errorCodeOf(error),
+                  },
+               );
+               return undefined;
+            });
+            compiled.set(key, sql);
+         }
+         const text = await sql;
+         if (text === undefined) continue;
+         probes.push({
+            sourceID: need.sourceID,
+            join: need.join,
+            connectionName: need.connectionName,
+            sql: text,
+         });
+      }
+      if (probes.length > 0) plan.joinKeyTypeProbes = probes;
+      else delete plan.joinKeyTypeProbes;
+   }
 }
 
 /**

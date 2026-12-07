@@ -96,6 +96,11 @@ export type ContractKeyCheck = {
    level?: string;
    unverified?: true;
    rebuiltToVerify?: true;
+   /**
+    * A `join_key_type` check's finding: the native type the joining source's
+    * key reads as, upper case (`unique` is then true: it was read).
+    */
+   nativeType?: string;
 };
 
 /**
@@ -103,17 +108,25 @@ export type ContractKeyCheck = {
  * key (`leaf`), a rollup's own key, its one grain dimension (`rollup`), the
  * primary key of a query source that reads a rollup through a join_many on
  * it (`parent`), the key of a join_one a rollup's grain reads, over the
- * joined source (`grain_join`).
+ * joined source (`grain_join`), the native type the key of a join to a
+ * rollup's base reads as on the joining source (`join_key_type`).
  */
-type ContractKeyLevel = "leaf" | "rollup" | "parent" | "grain_join";
+type ContractKeyLevel =
+   | "leaf"
+   | "rollup"
+   | "parent"
+   | "grain_join"
+   | "join_key_type";
 
 /**
  * The name a key check is recorded under in `ColumnContract.keys`:
  * `<level>:<subject>.<keyColumn>`, or `<level>:<keyColumn>` with no subject.
  * The subject is the join path to a pair leaf (`leaf:items.options.option_id`)
  * the package-relative sourceID of a checked source
- * (`parent:orders@models/orders.malloy.id`), and the join's name on a
- * rollup's base for a grain join (`grain_join:account.account_id`); a
+ * (`parent:orders@models/orders.malloy.id`), the join's name on a
+ * rollup's base for a grain join (`grain_join:account.account_id`), and
+ * the joining source's sourceID with the join's name in place of a key
+ * column for a join key type (`join_key_type:flights@m.malloy.segments`); a
  * rollup's own key has none
  * (`rollup:category`). A reader builds the name it needs and looks it up,
  * never parsing one, so a subject may hold dots.
@@ -153,7 +166,9 @@ export interface KeyedSource {
  * it holds under their current primary key (`parent:`, by sourceID), and the check of each pair leaf `leaves` names (`leaf:` under
  * its join path, by the leaf's sourceID), also under the leaf's current
  * primary key, and each grain join check (`grain_join:`, by its name less the
- * level, `account.account_id`). A check of another key, or of a source the
+ * level, `account.account_id`), and each join key type of `sources`
+ * (`join_key_type:`, by {@link joiningKeyName} of the source's sourceID and
+ * the join). A check of another key, or of a source the
  * model no longer declares, is not one; one that could not run
  * (`unverified`) reads as not passed. Undefined when it records none.
  */
@@ -168,6 +183,7 @@ export function keyUniquenessOfContract(
         parentKeys?: Record<string, boolean>;
         parentKeyColumns?: Record<string, string>;
         grainJoinKeys?: Record<string, boolean>;
+        joinKeyTypes?: Record<string, string>;
      }
    | undefined {
    const keys = parseContract(contract)?.keys;
@@ -204,11 +220,32 @@ export function keyUniquenessOfContract(
          grainJoinKeys[joinKey] = passed(check);
       }
    }
+   const joinKeyTypes: Record<string, string> = {};
+   for (const source of sources) {
+      const prefix = contractKeyName("join_key_type", source.relativeID, "");
+      for (const [name, check] of Object.entries(keys)) {
+         const join = name.startsWith(prefix)
+            ? name.slice(prefix.length)
+            : undefined;
+         // A join's name is one identifier: a longer remainder is another source's.
+         if (!join || join.includes(".") || check.level !== "join_key_type") {
+            continue;
+         }
+         if (passed(check) && check.nativeType !== undefined) {
+            joinKeyTypes[joiningKeyName(source.sourceID, join)] =
+               check.nativeType;
+         }
+      }
+   }
    const anyParent = Object.keys(parentKeys).length > 0;
    const anyGrainJoin = Object.keys(grainJoinKeys).length > 0;
-   if (!own && !anyParent && !anyGrainJoin) return undefined;
+   const anyJoinKeyType = Object.keys(joinKeyTypes).length > 0;
+   if (!own && !anyParent && !anyGrainJoin && !anyJoinKeyType) {
+      return undefined;
+   }
    return {
       ...(anyGrainJoin ? { grainJoinKeys } : {}),
+      ...(anyJoinKeyType ? { joinKeyTypes } : {}),
       ...(own
          ? {
               keyColumn: contractKeyWithoutLevel(own[0], "rollup")!,
@@ -217,6 +254,11 @@ export function keyUniquenessOfContract(
          : {}),
       ...(anyParent ? { parentKeys, parentKeyColumns } : {}),
    };
+}
+
+/** The name `KeyUniqueness.joinKeyTypes` holds a join's key type under: its joining source's sourceID and the join's name. */
+export function joiningKeyName(sourceID: string, join: string): string {
+   return `${sourceID}\u0000${join}`;
 }
 
 /** Whether `check` ran and found its key unique and never NULL. */
@@ -321,6 +363,9 @@ export function parseContract(raw: unknown): ColumnContract | undefined {
             ...(check.unverified === true ? { unverified: true } : {}),
             ...(check.unverified === true && check.rebuiltToVerify === true
                ? { rebuiltToVerify: true }
+               : {}),
+            ...(typeof check.nativeType === "string" && check.nativeType !== ""
+               ? { nativeType: check.nativeType }
                : {}),
          };
       }

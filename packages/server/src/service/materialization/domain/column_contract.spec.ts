@@ -10,6 +10,7 @@ import {
    keyCheckPassed,
    parseContract,
    contractKeyName,
+   joiningKeyName,
    keyUniquenessOfContract,
 } from "./column_contract";
 
@@ -356,6 +357,52 @@ describe("the key checks a contract records", () => {
       ).toBeUndefined();
       expect(keyUniquenessOfContract(contract({}), [ORDERS])).toBeUndefined();
       expect(keyUniquenessOfContract(undefined, [ORDERS])).toBeUndefined();
+   });
+
+   it("reads each join key type recorded for a source by its join, and nothing unread or of another source", () => {
+      expect(
+         keyUniquenessOfContract(
+            contract({
+               "join_key_type:orders@m/orders.malloy.lines": {
+                  unique: true,
+                  level: "join_key_type",
+                  nativeType: "HUGEINT",
+               },
+               "join_key_type:users@m/users.malloy.lines": {
+                  unique: false,
+                  level: "join_key_type",
+                  unverified: true,
+               },
+               // A source the models do not declare, and a level that does not match.
+               "join_key_type:gone@m/gone.malloy.lines": {
+                  unique: true,
+                  level: "join_key_type",
+                  nativeType: "HUGEINT",
+               },
+               "join_key_type:orders@m/orders.malloy.other": {
+                  unique: true,
+                  level: "parent",
+                  nativeType: "HUGEINT",
+               },
+            }),
+            [ORDERS, USERS],
+         ),
+      ).toEqual({
+         joinKeyTypes: {
+            [joiningKeyName(ORDERS.sourceID, "lines")]: "HUGEINT",
+         },
+      });
+   });
+
+   it("keeps a join key type's native type when the contract is read back", () => {
+      const check = {
+         unique: true,
+         level: "join_key_type",
+         nativeType: "UHUGEINT",
+      };
+      expect(
+         parseContract(contract({ "join_key_type:o@m.malloy.j": check }))?.keys,
+      ).toEqual({ "join_key_type:o@m.malloy.j": check });
    });
 
    const ITEMS = {

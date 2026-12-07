@@ -25,8 +25,10 @@
 import { captureTableContract } from "../../../src/service/materialization/run/column_contract_capture";
 import {
    type ColumnContract,
+   joiningKeyName,
    parseContract,
 } from "../../../src/service/materialization/domain/column_contract";
+import { joiningKeyType } from "../../../src/service/materialization/run/key_type_probe";
 import { refreshStringCapabilities } from "../../../src/service/materialization/serve/source_capability";
 import { recordScopeFacts } from "../../../src/service/materialization/serve/scope_facts";
 import { expect, it } from "bun:test";
@@ -37,6 +39,7 @@ import {
 } from "../../../src/service/materialization/run/inline_uniqueness";
 import {
    compileGrainJoinKeyChecks,
+   compileJoinKeyTypeProbes,
    compileParentKeyChecks,
    parentKeyCheckCompiler,
    tryCompileRollupCompanion,
@@ -45,6 +48,7 @@ import {
    joinOneKey,
    joinOneKeysOf,
    joinedKeyNeedsOf,
+   joinKeyTypeNeedsOf,
    parentKeyNeedsOf,
 } from "../../../src/service/materialization/plan/rollup_plan";
 import { SourceMap } from "../../../src/service/materialization/text/source_map";
@@ -184,6 +188,13 @@ export interface R4Scenario {
     * running the check, as a check over earlier rows would have left it.
     */
    rollupKeyChecks?: boolean | "unique";
+   /**
+    * With {@link preaggregate}: how each rollup's join key type probes are
+    * described once its table is built, as an auto-run describes them.
+    * `"unread"` fails every describe, as a probe the warehouse cannot
+    * describe. Default: described on the scenario's database.
+    */
+   joinKeyTypeProbes?: "unread";
    /**
     * With {@link materialize}: run each pair table's leaf key check (known
     * limitation 40) once its table is built, on the source's connection, as
@@ -642,6 +653,14 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          },
          new Set(),
       );
+      // The join key type probes, as a run's plan compiles them.
+      await compileJoinKeyTypeProbes(
+         rollups.generated.plans,
+         joinKeyTypeNeedsOf(authorMap).map((need) => ({
+            need,
+            compile: parentKeyCheckCompiler(materializer),
+         })),
+      );
    }
    // A rollup's grain join key checks run once its table is built, as an
    // auto-run runs them (`checkRollupKeys`), by `<join>.<keyColumn>`.
@@ -749,6 +768,30 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
             databaseEntries[target.buildId].keyUniqueness = {
                ...databaseEntries[target.buildId].keyUniqueness,
                grainJoinKeys,
+            };
+         }
+         // Its join key type probes, described as an auto-run describes
+         // them (`checkRollupKeys`); an unread one records nothing.
+         const joinKeyTypes: Record<string, string> = {};
+         for (const probe of plan.joinKeyTypeProbes ?? []) {
+            const type = await joiningKeyType(
+               scenario.joinKeyTypeProbes === "unread"
+                  ? {
+                       runSQL: async () => {
+                          throw new Error("the probe cannot be described");
+                       },
+                    }
+                  : duckdb,
+               probe.sql,
+            );
+            if (type !== "unread") {
+               joinKeyTypes[joiningKeyName(probe.sourceID, probe.join)] = type;
+            }
+         }
+         if (Object.keys(joinKeyTypes).length > 0) {
+            databaseEntries[target.buildId].keyUniqueness = {
+               ...databaseEntries[target.buildId].keyUniqueness,
+               joinKeyTypes,
             };
          }
          rollupPlanned.push([

@@ -39,13 +39,16 @@ import {
    joinOneKey,
    joinOneKeysOf,
    joinedKeyNeedsOf,
+   joinKeyTypeNeedsOf,
    parentKeyNeedsOf,
    type JoinedKeyNeed,
+   type JoinKeyTypeNeed,
    type ParentKeyNeed,
 } from "./rollup_plan";
 import type { RollupVariantPlan } from "../domain/table_plans";
 import {
    compileGrainJoinKeyChecks,
+   compileJoinKeyTypeProbes,
    compileParentKeyChecks,
    parentKeyCheckCompiler,
    type GrainJoinKeySource,
@@ -73,6 +76,11 @@ interface KeyCheckInputs {
       need: JoinedKeyNeed;
       compile: (text: string) => Promise<string>;
    }[];
+   /** Every join keyed `bigint` to `bigint` on a field, with its model's compiler. */
+   joinKeyTypeNeeds: {
+      need: JoinKeyTypeNeed;
+      compile: (text: string) => Promise<string>;
+   }[];
    /** Every declared primary key, by sourceID. */
    primaryKeys: Map<string, string>;
    /** Every declaration's joins, by sourceID, as the first model declaring it has them. */
@@ -88,6 +96,7 @@ function emptyKeyCheckInputs(): KeyCheckInputs {
       joinOneKeys: new Set(),
       parentKeyNeeds: [],
       joinedKeyNeeds: [],
+      joinKeyTypeNeeds: [],
       primaryKeys: new Map(),
       joins: new Map(),
       namedSources: new Map(),
@@ -137,6 +146,9 @@ function addKeyCheckInputs(
          compile,
       });
    }
+   for (const need of joinKeyTypeNeedsOf(map)) {
+      into.joinKeyTypeNeeds.push({ need, compile });
+   }
 }
 
 /**
@@ -180,6 +192,7 @@ async function compileRunKeyChecks(
          ),
       ),
    );
+   await compileJoinKeyTypeProbes(rollupPlans, inputs.joinKeyTypeNeeds);
 }
 
 /**

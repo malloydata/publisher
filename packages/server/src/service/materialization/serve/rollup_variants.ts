@@ -91,6 +91,7 @@
 import { ROLLUP_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
 import { requireUnique, verdictOf, type KeyVerdict } from "../domain/key_check";
+import { joiningKeyName } from "../domain/column_contract";
 import {
    givenWhereCodes,
    primaryKeyOf,
@@ -950,6 +951,7 @@ export class RollupVariantServe {
          join,
          (childDef as { dialect?: unknown } | undefined)?.dialect,
          nativeTypeLookup(table.nativeSchema),
+         this.joiningKeyType(plan, q.struct, name, q.args.pinned),
       );
       if (wide) throw new LegDecline("rollup_count_semantics", wide);
       return this.answerJoinDatabase(branch, q, table);
@@ -1468,6 +1470,25 @@ export class RollupVariantServe {
             ? undefined
             : pinned.snapshot.entries[id]?.keyUniqueness?.grainJoinKeys;
       return verdictOf(checks?.[`${join}.${keyColumn}`]);
+   }
+
+   /**
+    * The native type the query source's key of its join `join` reads as, as
+    * the build of `plan`'s table recorded it (its join key type probe), or
+    * undefined when not recorded.
+    */
+   private joiningKeyType(
+      plan: RollupVariantPlan,
+      struct: unknown,
+      join: string,
+      pinned: Pinned,
+   ): string | undefined {
+      const sourceID = (struct as { sourceID?: unknown } | undefined)?.sourceID;
+      const id = this.tableOf(plan, pinned)?.sourceEntityId;
+      if (typeof sourceID !== "string" || id === undefined) return undefined;
+      return pinned.snapshot.entries[id]?.keyUniqueness?.joinKeyTypes?.[
+         joiningKeyName(sourceID, join)
+      ];
    }
 
    /**

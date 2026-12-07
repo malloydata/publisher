@@ -5,8 +5,9 @@
  * Every way a key type probe can go unread fails closed: an undescribed or
  * incomplete probe never reads as two exact types, an inline plan with no
  * compiled probe never builds, a grain join check whose probe is unread
- * records nothing rather than counting, and a probe that does not compile
- * leaves the grain join unchecked.
+ * records nothing rather than counting, a probe that does not compile
+ * leaves the grain join unchecked, and a join to a rollup whose key type
+ * probe is unread or uncompiled records no type, so it answers live.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -17,13 +18,17 @@ import type {
    MaterializePlan,
    RollupVariantPlan,
 } from "../domain/table_plans";
-import { mixedKeyTypes } from "./key_type_probe";
+import { joiningKeyType, mixedKeyTypes } from "./key_type_probe";
 import {
    assertInlinedJoinsUnique,
    InlinedJoinKeyTypeError,
    runGrainJoinKeyCheck,
 } from "./inline_uniqueness";
-import { compileGrainJoinKeyChecks } from "../plan/rollup_compile";
+import {
+   compileGrainJoinKeyChecks,
+   compileJoinKeyTypeProbes,
+} from "../plan/rollup_compile";
+import type { JoinKeyTypeNeed } from "../plan/rollup_plan";
 
 /** A connection whose DESCRIBE answers `columns` (or throws), and whose every other statement finds no row. */
 function connection(columns: Record<string, string> | "throws") {
@@ -227,5 +232,107 @@ describe("compiling a grain join key check's probe", () => {
             keyTypesSql: "SELECT probe",
          },
       ]);
+   });
+});
+
+describe("joiningKeyType", () => {
+   it("reads the joining side's native type, upper case", async () => {
+      expect(
+         await joiningKeyType(
+            connection({ k0_joined: "HUGEINT", k0_joining: "uhugeint" }),
+            "SELECT 1",
+         ),
+      ).toBe("UHUGEINT");
+   });
+
+   it("reads a describe that fails, or misses the column, as unread", async () => {
+      expect(await joiningKeyType(connection("throws"), "SELECT 1")).toBe(
+         "unread",
+      );
+      expect(
+         await joiningKeyType(connection({ k0_joined: "HUGEINT" }), "SELECT 1"),
+      ).toBe("unread");
+   });
+});
+
+describe("compiling a join to a rollup's key type probe", () => {
+   const plan = () =>
+      ({
+         variant: true,
+         baseSourceID: "segments@m.malloy",
+         rollupSourceName: "segments__rollup",
+      }) as unknown as RollupVariantPlan;
+   const need = (over: Partial<JoinKeyTypeNeed> = {}): JoinKeyTypeNeed => ({
+      sourceID: "flights@m.malloy",
+      name: "flights",
+      connectionName: "duckdb",
+      dialect: "duckdb",
+      join: "segments",
+      joinedSourceID: "segments@m.malloy",
+      joinKeyColumn: "flight_id",
+      joiningField: "id",
+      ...over,
+   });
+
+   it("compiles both sides of the key over the joining source, once per join", async () => {
+      const texts: string[] = [];
+      const p = plan();
+      await compileJoinKeyTypeProbes(
+         [p],
+         [need(), need()].map((n) => ({
+            need: n,
+            compile: async (text: string) => {
+               texts.push(text);
+               return "SELECT probe";
+            },
+         })),
+      );
+      expect(texts).toHaveLength(1);
+      expect(texts).toEqual([
+         "run: flights -> {\n  select:\n    k0_joined is `segments`.`flight_id`\n    k0_joining is `id`\n}",
+      ]);
+      expect(p.joinKeyTypeProbes).toEqual([
+         {
+            sourceID: "flights@m.malloy",
+            join: "segments",
+            connectionName: "duckdb",
+            sql: "SELECT probe",
+         },
+         {
+            sourceID: "flights@m.malloy",
+            join: "segments",
+            connectionName: "duckdb",
+            sql: "SELECT probe",
+         },
+      ]);
+   });
+
+   it("probes no join to another source, on a dialect that compares every integer pair exactly, or with no dialect recorded", async () => {
+      const p = plan();
+      await compileJoinKeyTypeProbes(
+         [p],
+         [
+            need({ joinedSourceID: "other@m.malloy" }),
+            need({ dialect: "postgres" }),
+            need({ dialect: undefined }),
+         ].map((n) => ({ need: n, compile: async () => "SELECT probe" })),
+      );
+      expect(p.joinKeyTypeProbes).toBeUndefined();
+   });
+
+   it("leaves no probe when it does not compile", async () => {
+      const p = plan();
+      await compileJoinKeyTypeProbes(
+         [p],
+         [
+            {
+               need: need(),
+               compile: async () => {
+                  throw new Error("does not compile");
+               },
+            },
+         ],
+      );
+      expect(p.joinKeyTypeProbes).toBeUndefined();
    });
 });
