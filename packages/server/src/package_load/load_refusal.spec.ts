@@ -78,11 +78,15 @@ source: by_region is orders -> { group_by: region }
 source: by_amount is orders -> { group_by: amount }
 `,
    },
-   "author SQL that is not one SELECT, ahead of an invalid annotation": {
-      "m.malloy": `source: two is duckdb.sql("SELECT 1 AS a; SELECT 2 AS a")
+   "refused author SQL, ahead of an invalid annotation": {
+      "raw.malloy": RAW,
+      "m.malloy": `##! experimental.sql_functions
+import "raw.malloy"
 
 #@ persits
-source: by_a is two -> { group_by: a }
+source: by_category is orders extend {
+  dimension: settings is sql_number("(SELECT count(*) FROM duckdb_settings())")
+} -> { group_by: category }
 `,
    },
 };
@@ -174,12 +178,10 @@ describe("a load its invalid annotations refuse", () => {
          "book.malloynb line 6: `#@ persits`",
       );
       const authorSql = (await refusalOf(
-         REFUSED[
-            "author SQL that is not one SELECT, ahead of an invalid annotation"
-         ],
+         REFUSED["refused author SQL, ahead of an invalid annotation"],
          "author-sql",
       )) as { message: string };
-      expect(authorSql.message).toContain("must read as one SELECT");
+      expect(authorSql.message).toContain("which author SQL may not use");
       expect(authorSql.message).not.toContain("persits");
    }, 60000);
 

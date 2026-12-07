@@ -141,14 +141,18 @@ describe("the worker's annotation findings", () => {
 
    /**
     * The worker's outcome for a load of `packagePath`, as a package load
-    * asks for it. A load the gate refuses still has its outcome.
+    * asks for it, with its models even when the gate refuses it (a refused
+    * load's result otherwise carries none: load_refusal.ts).
     */
    async function loadInWorker(packagePath: string) {
       const pool = loads.pool;
       const loadPackage = pool.loadPackage.bind(pool);
       let outcome: Awaited<ReturnType<typeof loadPackage>> | undefined;
       pool.loadPackage = async (request) =>
-         (outcome = await loadPackage(request));
+         (outcome = await loadPackage({
+            ...request,
+            refuseInvalidAnnotations: false,
+         }));
       try {
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          duckdbs.push(duckdb);
