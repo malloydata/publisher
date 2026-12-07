@@ -20,7 +20,6 @@ import {
    planAddresses,
    emptyBuildPlanParts,
    plannedSources,
-   projectToStoredColumns,
    resolveFreshness,
    resolveQueryMetadata,
    resolvePackageConnections,
@@ -29,7 +28,6 @@ import {
 } from "./materialization/plan/build_plan";
 import { sourcesInBuildOrder } from "./materialization/domain/compiled_build_plan";
 import { computePackageBuildPlan } from "./materialization/plan/build_plan_compile";
-import { MaterializationEligibilityError } from "../errors";
 import {
    compilePersistSources,
    duckdbTestConnections,
@@ -260,7 +258,7 @@ source: filtered is duckdb.table('t_env') extend { where: a > 0 }
       expect(
          (parts.annotationFindings ?? [])
             .filter((f) => f.code === "persist-not-materializable")
-            .map((f) => [f.subject, f.tier]),
+            .map((f) => [f.subject, f.outcome]),
       ).toEqual([["filtered", "malformed"]]);
    });
 
@@ -280,7 +278,7 @@ source: rolled is duckdb.table('t') -> { group_by: a }
       expect(
          (parts.annotationFindings ?? [])
             .filter((f) => f.code === "persist-not-materializable")
-            .map((f) => [f.subject, f.tier]),
+            .map((f) => [f.subject, f.outcome]),
       ).toEqual([["filtered", "malformed"]]);
    });
 });
@@ -305,6 +303,7 @@ describe("deriveAnnotationFields", () => {
                   has: (...path: string[]) =>
                      path.length === 1 &&
                      (path[0] === "name" || path[0] === "realization"),
+                  array: () => undefined,
                },
             }),
          },
@@ -373,88 +372,6 @@ source: leaky_metadata is raw -> { select: * }
    });
 });
 
-describe("projectToStoredColumns", () => {
-   // A source whose column surface (intrinsic atomic fields, public or
-   // hidden) is `cols`: an `except:`-ed column is already absent here, as
-   // Malloy reflects it. `renamed` maps a column's name to the one a
-   // `rename:` gives it.
-   const sourceWithCols = (
-      cols: string[],
-      renamed: Record<string, string> = {},
-   ): PersistSource =>
-      ({
-         dialectName: "postgres",
-         _sourceDef: {
-            fields: cols.map((name) => ({
-               name,
-               ...(renamed[name] ? { as: renamed[name] } : {}),
-            })),
-         },
-         _explore: {
-            intrinsicFields: cols.map((name) => ({
-               name: renamed[name] ?? name,
-               isAtomicField: () => true,
-               type: "string",
-            })),
-         },
-      }) as unknown as PersistSource;
-
-   it("wraps the build SQL to project the source's columns, leaving out one it drops", () => {
-      // `region` dropped with `except:` → absent; `secret` hidden → present.
-      const src = sourceWithCols(["order_date", "secret", "amount"]);
-      const out = projectToStoredColumns(
-         src,
-         "SELECT order_date, region, secret, amount FROM t",
-      );
-      expect(out).toMatch(/^SELECT\b/);
-      expect(out).toContain(
-         "FROM (SELECT order_date, region, secret, amount FROM t) AS __public",
-      );
-      const outerProjection = out.slice(0, out.indexOf("FROM ("));
-      expect(outerProjection).toContain("order_date");
-      expect(outerProjection).toContain("secret");
-      expect(outerProjection).toContain("amount");
-      expect(outerProjection).not.toContain("region");
-   });
-
-   it("projects a renamed column by the name its build SQL emits", () => {
-      const src = sourceWithCols(["id", "home_region"], {
-         home_region: "region_raw",
-      });
-      const out = projectToStoredColumns(src, "SELECT id, home_region FROM t");
-      const outerProjection = out.slice(0, out.indexOf("FROM ("));
-      expect(outerProjection).toContain("home_region");
-      expect(outerProjection).not.toContain("region_raw");
-   });
-
-   // Fails closed, like the rest of the eligibility surface: a column surface
-   // we can't determine refuses the build rather than widening to everything
-   // getSQL projects (which is where the dropped columns are).
-   it("refuses the build when the field list can't be read", () => {
-      const noExplore = {} as unknown as PersistSource;
-      expect(() => projectToStoredColumns(noExplore, "SELECT 1")).toThrow(
-         /column surface could not be determined/,
-      );
-   });
-
-   it("refuses the build when the source declares no atomic columns", () => {
-      expect(() =>
-         projectToStoredColumns(sourceWithCols([]), "SELECT 1"),
-      ).toThrow(/no atomic columns/);
-   });
-
-   it("refuses with an eligibility error (422), naming the source", () => {
-      const src = { ...sourceWithCols([]), name: "daily" };
-      try {
-         projectToStoredColumns(src as unknown as PersistSource, "SELECT 1");
-         throw new Error("expected a refusal");
-      } catch (err) {
-         expect(err).toBeInstanceOf(MaterializationEligibilityError);
-         expect((err as Error).message).toContain("'daily'");
-      }
-   });
-});
-
 describe("computeSourceEntityId", () => {
    it("hashes the connection digest with its build target's SQL, as the compiler keys a BuildID", () => {
       const source = { connectionName: "duckdb" } as unknown as PersistSource;
@@ -509,7 +426,7 @@ describe("resolvePackageConnections", () => {
 });
 
 describe("deriveBuildPlan", () => {
-   it("reports a join to a given-scoped persisted source as joinedTerms, apart from strippedTerms", async () => {
+   it("reports a given-scoped persisted source's terms as strippedTerms, and none for a source that joins one", async () => {
       const { restore } = installSettings({
          env: {},
       });
@@ -523,11 +440,11 @@ given:
   USER_ID :: number is 7
 source: raw is duckdb.sql("""SELECT * FROM (VALUES (1,10)) AS t(org_id, opp_id)""")
 source: grants_raw is duckdb.sql("""SELECT * FROM (VALUES (1,7,10)) AS g(org_id, user_id, opp_id)""")
-#@ persist name="grants" storage=lake
+#@ persist name="grants"
 source: grants is grants_raw -> { select: * } extend {
   where: org_id = $ORG_ID and user_id = $USER_ID
 }
-#@ persist name="opps" storage=lake
+#@ persist name="opps"
 source: opps is raw -> { select: * } extend {
   where: org_id = $ORG_ID
   join_one: g is grants on opp_id = g.opp_id
@@ -551,25 +468,19 @@ source: opps is raw -> { select: * } extend {
          const opps = Object.values(plan.sources).find(
             (p) => p.name === "opps",
          );
-         expect(opps?.strippedTerms).toEqual([
-            { code: "org_id = $ORG_ID", givens: ["ORG_ID"] },
-         ]);
-         expect(opps?.joinedTerms).toEqual([
-            {
-               alias: "g",
-               source: "grants",
-               terms: [
-                  {
-                     code: "org_id = $ORG_ID and user_id = $USER_ID",
-                     givens: ["ORG_ID", "USER_ID"],
-                  },
-               ],
-            },
-         ]);
+         // A join to a given-scoped source is not admitted, so the plan
+         // reports no terms for it rather than a wrong list.
+         expect(opps).toBeDefined();
+         expect(opps?.strippedTerms).toBeUndefined();
          const grants = Object.values(plan.sources).find(
             (p) => p.name === "grants",
          );
-         expect(grants?.joinedTerms).toBeUndefined();
+         expect(grants?.strippedTerms).toEqual([
+            {
+               code: "org_id = $ORG_ID and user_id = $USER_ID",
+               givens: ["ORG_ID", "USER_ID"],
+            },
+         ]);
       } finally {
          restore();
       }
@@ -693,7 +604,7 @@ describe("resolveFreshness", () => {
          name: "s",
          sourceEntityId: "bid",
          freshnessSchedule: { freshness: { window: "1h" } },
-         modelFreshnessSchedule: { freshness: { fallback: "fail" } },
+         modelFreshnessSchedule: { freshness: { fallback: "stale_ok" } },
       });
       const pkg = {
          schedule: null,
@@ -701,7 +612,7 @@ describe("resolveFreshness", () => {
       };
       expect(resolveFreshness(source, pkg)).toEqual({
          window: "1h",
-         fallback: "fail",
+         fallback: "stale_ok",
       });
    });
 
@@ -745,12 +656,12 @@ describe("resolveFreshness", () => {
       const source = fakeSource({
          name: "s",
          sourceEntityId: "bid",
-         modelFreshnessSchedule: { freshness: { fallback: "fail" } },
+         modelFreshnessSchedule: { freshness: { fallback: "stale_ok" } },
          modelMaterialization: { freshness: { freshness: { window: "12h" } } },
       });
       expect(resolveFreshness(source, null)).toEqual({
          window: "12h",
-         fallback: "fail",
+         fallback: "stale_ok",
       });
    });
 
@@ -788,7 +699,7 @@ describe("resolveQueryMetadata", () => {
       ).toBeNull();
    });
 
-   it("reads the source's `#@ persist queryMetadata.*` properties", () => {
+   it("reads the source's `#@ query_metadata.*` properties", () => {
       const source = fakeSource({
          name: "s",
          sourceEntityId: "bid",
@@ -800,17 +711,15 @@ describe("resolveQueryMetadata", () => {
       });
    });
 
-   it("resolves most-specific-wins PER PROPERTY across all four layers", () => {
-      // Package declares team+tier, the model-file envelope overrides tier and
-      // adds one of its own, the source overrides only workload: every property
-      // nothing more specific overrides has to survive.
+   it("resolves most-specific-wins PER PROPERTY across all three layers", () => {
+      // Package declares team+tier, the model file overrides tier and adds one
+      // of its own, the source overrides only workload: every property nothing
+      // more specific overrides has to survive.
       const source = fakeSource({
          name: "s",
          sourceEntityId: "bid",
          queryMetadata: { workload: "orders" },
-         modelMaterialization: {
-            queryMetadata: { tier: "gold", surface: "marts" },
-         },
+         modelQueryMetadata: { tier: "gold", surface: "marts" },
       });
       expect(
          resolveQueryMetadata(source, {
@@ -826,26 +735,16 @@ describe("resolveQueryMetadata", () => {
       });
    });
 
-   it("prefers the CANONICAL model-file form over the deprecated envelope", () => {
-      // Inverted deliberately. The envelope used to win, mirroring freshness —
-      // but freshness migrates the other way (there the envelope is canonical
-      // and the bare form legacy). For query metadata the bare `##
-      // queryMetadata.*` is what an author is now told to write, so the envelope
-      // winning meant the spelling we deprecate silently overrode the one we
-      // recommend, in a file that declares both.
+   it("reads no query metadata from the `## materialization.queryMetadata` envelope", () => {
+      // The envelope is an old key form: the load refuses it with its
+      // rewrite (`## query_metadata.*`), so nothing reads it here.
       const source = fakeSource({
          name: "s",
          sourceEntityId: "bid",
-         modelQueryMetadata: { tier: "bronze", legacy: "kept" },
+         modelQueryMetadata: { tier: "bronze" },
          modelMaterialization: { queryMetadata: { tier: "gold", old: "seen" } },
       });
-      expect(resolveQueryMetadata(source, null)).toEqual({
-         tier: "bronze",
-         legacy: "kept",
-         // A property only the envelope declares still resolves — the
-         // deprecated home keeps working, it just stops overriding.
-         old: "seen",
-      });
+      expect(resolveQueryMetadata(source, null)).toEqual({ tier: "bronze" });
    });
 
    it("keeps a contract-violating property for the validator to report", () => {
@@ -939,7 +838,7 @@ source: base is duckdb.sql("SELECT 1 AS amount")
 #@ persist
 source: ok is base -> { aggregate: c is count() }
 
-#@ persist name="leaky" storage="dest"
+#@ persist name="leaky"
 #@ queryMetadata { owner=@env.PUBLISHER_SPEC_UNSET_VAR }
 source: leaky is base -> { aggregate: c is count() }
 `);
@@ -964,7 +863,7 @@ source: leaky is base -> { aggregate: c is count() }
       "refuses a source whose #@ route reads the server's environment, instead of building it into the warehouse",
       async () => {
          // Publisher drops that source's whole `#@` route, so it reads no
-         // `storage=` while Malloy still plans the source. Built, it would land
+         // `name=` while Malloy still plans the source. Built, it would land
          // in the source warehouse; refused, it serves live.
          const pkg = await packages.create(`##! experimental.persistence
 source: base is duckdb.sql("SELECT 1 AS amount")
@@ -972,7 +871,7 @@ source: base is duckdb.sql("SELECT 1 AS amount")
 #@ persist name="ok"
 source: ok is base -> { aggregate: n is count() }
 
-#@ persist name="leaky" storage="dest"
+#@ persist name="leaky"
 #@ queryMetadata { owner=@env.PUBLISHER_SPEC_UNSET_VAR }
 source: leaky is base -> { aggregate: c is count() }
 `);
@@ -995,8 +894,7 @@ source: leaky is base -> { aggregate: c is count() }
    it(
       "reports a package where EVERY persist source is refused as a completed plan carrying refusedSources, not a thrown error",
       async () => {
-         // Both sources are storage-tier (declare `storage=`) and both are
-         // ineligible: `mz_given` references a given, `mz_free` declares an
+         // Both sources are ineligible: `mz_given` references a given, `mz_free` declares an
          // unbound parameter. Classified from the compiled source's IR alone
          // (Parameter.value/refSummary.givenUsage), independent of whether
          // `getSQL()` itself would succeed for this particular shape — see
@@ -1008,10 +906,10 @@ source: leaky is base -> { aggregate: c is count() }
 given: tenant :: string is 'acme'
 source: base is duckdb.sql("SELECT 1 AS amount, 'acme' AS tenant")
 
-#@ persist name="mz_given" storage="dest"
+#@ persist name="mz_given"
 source: mz_given is base -> { where: tenant = $tenant; aggregate: c is count() }
 
-#@ persist name="mz_free" storage="dest"
+#@ persist name="mz_free"
 source: mz_free(threshold::number) is base -> { aggregate: c is count() }
 `);
 
@@ -1023,12 +921,12 @@ source: mz_free(threshold::number) is base -> { aggregate: c is count() }
          expect(refused).toHaveLength(2);
          const byName = Object.fromEntries(refused.map((r) => [r.name, r]));
          expect(byName.mz_given).toMatchObject({
-            tier: "storage",
+            tier: "database",
             reason: "reads_given",
          });
          expect(byName.mz_given.message).toMatch(/given/i);
          expect(byName.mz_free).toMatchObject({
-            tier: "storage",
+            tier: "database",
             reason: "free_parameter",
          });
          expect(byName.mz_free.message).toMatch(/unbound parameter/i);
@@ -1051,7 +949,7 @@ source: mz_free(threshold::number) is base -> { aggregate: c is count() }
 given: tenant :: string is 'acme'
 source: base is duckdb.sql("SELECT 1 AS amount, 'acme' AS tenant")
 
-#@ persist name="mz_given" storage="dest"
+#@ persist name="mz_given"
 source: mz_given is base -> { where: tenant = $tenant; aggregate: c is count() }
 `);
 
@@ -1062,7 +960,7 @@ source: mz_given is base -> { where: tenant = $tenant; aggregate: c is count() }
          const [refused] = Object.values(plan?.refusedSources ?? {});
          expect(refused).toMatchObject({
             name: "mz_given",
-            tier: "storage",
+            tier: "database",
             reason: "reads_given",
          });
          // No SQL/content-address fields leak onto the refused entry — it is
@@ -1234,7 +1132,7 @@ export { notes }
    );
 
    it(
-      "plans a storage rollup over a storage= base, which the rollup leg builds over the stored base (#6293)",
+      "plans a rollup over a persisted base, which the rollup leg builds over the stored base (#6293)",
       async () => {
          // The composite could neither build nor serve this, so it was left
          // out with a warning. The rollup leg reads the line as its own
@@ -1242,9 +1140,9 @@ export { notes }
          // #6293, phase 4), so nothing is left out.
          const pkg =
             await packages.create(`##! experimental { persistence composite_sources }
-#@ persist storage="lake"
+#@ persist
 source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A')) AS t(amount, category)""") -> { select: * } extend {
-  #@ preaggregate grain="category" storage="lake"
+  #@ preaggregate grain="category"
   measure: total is amount.sum()
 }
 `);
@@ -1267,19 +1165,19 @@ source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A')) AS t(amount, ca
    );
 
    it(
-      "plans both models' storage rollups, one over a stored base, with no collision",
+      "plans both models' rollups, one over a stored base, with no collision",
       async () => {
          const pkg = await packages.create({
             "a.malloy": `##! experimental { persistence composite_sources }
-#@ persist storage="lake"
+#@ persist
 source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A')) AS t(amount, category)""") -> { select: * } extend {
-  #@ preaggregate grain="category" storage="lake"
+  #@ preaggregate grain="category"
   measure: total is amount.sum()
 }
 `,
             "b.malloy": `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""SELECT * FROM (VALUES (99, 'A')) AS t(amount, category)""") extend {
-  #@ preaggregate grain="category" storage="lake"
+  #@ preaggregate grain="category"
   measure: total is amount.sum()
 }
 `,
@@ -1303,12 +1201,12 @@ source: orders is duckdb.sql("""SELECT * FROM (VALUES (99, 'A')) AS t(amount, ca
    );
 
    it(
-      "still plans a storage rollup over a base that is not storage-persisted",
+      "still plans a rollup over a base that is not persisted",
       async () => {
          const pkg =
             await packages.create(`##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""SELECT * FROM (VALUES (10, 'A')) AS t(amount, category)""") extend {
-  #@ preaggregate grain="category" storage="lake"
+  #@ preaggregate grain="category"
   measure: total is amount.sum()
 }
 `);

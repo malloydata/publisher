@@ -97,7 +97,7 @@ source: daily is orders -> {
   join_one: c is counts on order_date = c.order_date
 }
 
-                                         
+                            
 source: rollup is daily -> {
   aggregate:
     grand_total is total_amount.sum()
@@ -110,7 +110,7 @@ source: counts__persist is counts
 #@ persist name="dcr_daily"
 source: daily__persist is daily
 
-#@ persist name="dcr_rollup" storage=lake
+#@ persist name="dcr_rollup"
 source: rollup__persist is rollup
 
 -- ==== <hammer>/dcr/dcr.malloy (text 2 of 2)
@@ -133,7 +133,7 @@ source: daily is orders -> {
   join_one: c is counts on order_date = c.order_date
 }
 
-                                         
+                            
 source: rollup is daily -> {
   aggregate:
     grand_total is total_amount.sum()
@@ -143,5 +143,5 @@ source: rollup is daily -> {
 #@ persist name="dcr_daily"
 source: daily__persist is daily
 
-#@ persist name="dcr_rollup" storage=lake
+#@ persist name="dcr_rollup"
 source: rollup__persist is rollup

@@ -16,8 +16,8 @@ Three claims that only hold together.
 served under the base's name with none of the source's field visibility applying to it —
 so a rollup on a hidden measure would publish what the source hides. The planner refuses
 to plan one, which is what makes that true regardless of who reads any message. (Pinned
-directly in `preaggregation_synthesis.spec.ts`; here it shows as the destination never
-being created at all, since nothing was ever written to it.)
+directly in `preaggregation_synthesis.spec.ts`; here it shows as the rollup's table never
+being created at all.)
 
 **The package still loads.** Before this rule existed such a package loaded, so making
 the violation fatal would stop an already-published package from loading because a server
@@ -45,7 +45,7 @@ either failing or working. A publish is still refused — this is the load path 
 
 source: orders is orders_pg.table('public.ph_orders') extend {
   measure:
-    #@ preaggregate grain="category" storage=lake
+    #@ preaggregate grain="category"
     total is amount.sum()
 } include {
   public: category, amount, order_id
@@ -74,14 +74,14 @@ cites: rollup-not-built
 ## Build refusals (pkg=ph)
 
 The refusal is a record in the plan like any other, keyed by the measure's path on its
-base. Its tier is where the rollup's table would have lived, the `storage=` it declares;
+base. Its tier is where the rollup's table would have lived;
 `origin: rollup` is what says it is a rollup.
 
 Expect:
 
 | source       | tier    | reason       | origin |
 | ------------ | ------- | ------------ | ------ |
-| orders.total | storage | hidden_field | rollup |
+| orders.total | database | hidden_field | rollup |
 
 ## Query by category
 

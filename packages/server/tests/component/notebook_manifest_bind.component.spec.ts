@@ -85,7 +85,7 @@ beforeEach(async () => {
          await fs.promises.cp(location, stagingPath, { recursive: true });
       },
    });
-   env.setStorageBindingResolver(async () => ({}));
+   env.setRunStoreBindingResolver(async () => ({}));
 });
 
 afterEach(async () => {

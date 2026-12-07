@@ -204,7 +204,7 @@ describe("runContainedLeg", () => {
             p.tables[`half@${M}`] = { kind: "persist" } as never;
             p.builds.push({ order: [] } as never);
             p.accessReads = ["t0", "t1"];
-            p.stringCapabilityReads["x"] = "y";
+            p.persistedViews["x"] = {} as never;
             throw new Error("leg failed");
          },
       );
@@ -294,7 +294,7 @@ describe("runContainedLeg", () => {
       const p = parts();
       const malformed = {
          route: "@",
-         tier: "malformed",
+         outcome: "malformed",
          code: "persist-not-materializable",
          message: "bad",
       };
@@ -303,7 +303,7 @@ describe("runContainedLeg", () => {
             malformed as never,
             {
                route: "@",
-               tier: "unservable",
+               outcome: "unservable",
                code: "persist-not-built",
                message: "refused",
             } as never,

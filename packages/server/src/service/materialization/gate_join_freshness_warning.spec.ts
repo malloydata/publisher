@@ -220,16 +220,6 @@ source: orders is ${ORDERS} extend {
          expect(warnings()).toEqual([]);
       });
 
-      it("with a freshness window that falls back to fail, which answers live past it", async () => {
-         await load(
-            model(
-               '#(materialize) name="t" inline=["a"] freshness.window="1h" freshness.fallback="fail"',
-            ),
-         );
-         expect(kept()).toHaveLength(1);
-         expect(warnings()).toEqual([]);
-      });
-
       it("for a query-shaped table with a freshness window that falls back to live", async () => {
          await load(
             queryShaped(
@@ -265,11 +255,6 @@ source: orders_ext is orders extend { measure: n is count() }
          // Only the gated source itself is admitted; the extension is not.
          expect(kept()).toHaveLength(1);
          expect(warnings().map((w) => w.subject)).toEqual(["orders"]);
-      });
-
-      it("for a storage= table", async () => {
-         await load(model('#(materialize) storage="lake" inline=["a"]'));
-         expect(warnings()).toEqual([]);
       });
    });
 });

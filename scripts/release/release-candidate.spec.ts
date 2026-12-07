@@ -4,13 +4,20 @@
 // Choosing what a release run does: finish a tagged draft, delete a staging
 // that never reached its tag, or take the newest commit whose marks pass.
 
-import { describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { RELEASE_BOT } from "./draft.mjs";
+import { formatRecord, verifyRecord } from "./record.mjs";
 import {
   destinations,
   newestPassing,
   reconcile,
   releasesOfTags,
+  resumeConflict,
+  versionSummary,
 } from "./release-candidate.mjs";
 import { GATES, latestByContext, passed } from "./statuses.mjs";
 
@@ -169,5 +176,76 @@ describe("reconcile", () => {
     const { resume, stale } = reconcile([release("notes-draft")], state([]));
     expect(resume).toBeNull();
     expect(stale).toEqual([]);
+  });
+});
+
+describe("resuming a release whose version was overridden", () => {
+  let dir: string;
+  const tags = ["v0.19.1", "@malloy-publisher/create-malloy-package@0.0.95"];
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "a",
+        GIT_AUTHOR_EMAIL: "a@example.com",
+        GIT_COMMITTER_NAME: "a",
+        GIT_COMMITTER_EMAIL: "a@example.com",
+      },
+    }).trim();
+
+  beforeAll(() => {
+    dir = mkdtempSync(path.join(tmpdir(), "resume-override-"));
+    git("init", "-q", "-b", "main");
+    writeFileSync(path.join(dir, "a.txt"), "a");
+    git("add", "-A");
+    git("commit", "-q", "-m", "feat(server)!: breaking (#1)");
+    const sha = git("rev-parse", "HEAD");
+    const message = formatRecord({
+      sha,
+      tags,
+      tarballs: [],
+      override: { computed: "0.20.0", version: "0.19.1" },
+    });
+    for (const tag of tags) git("tag", "-a", tag, sha, "-m", message);
+  });
+
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("takes the version from the record, never recomputing it", () => {
+    const { record, problems } = verifyRecord("v0.19.1", "main", dir);
+    expect(problems).toEqual([]);
+    expect(record?.override).toEqual({ computed: "0.20.0", version: "0.19.1" });
+    expect(destinations(releasesOfTags(record!.tags)).publisher_version).toBe(
+      "0.19.1",
+    );
+  });
+
+  it("goes on when the dispatch names no version or the recorded one", () => {
+    expect(resumeConflict(tags, null)).toBeNull();
+    expect(resumeConflict(tags, "0.19.1")).toBeNull();
+  });
+
+  it("fails a second dispatch that names a different version", () => {
+    expect(resumeConflict(tags, "0.19.2")).toBe(
+      "v0.19.1 is tagged and not finished as Publisher 0.19.1; it is finished at that version before any other is released, so version 0.19.2 cannot be used now",
+    );
+    expect(
+      resumeConflict(["@malloy-publisher/skills@0.2.0"], "0.19.2"),
+    ).toContain("@malloy-publisher/skills@0.2.0 is tagged and not finished;");
+  });
+
+  it("says in the job summary that the version was overridden, with both values", () => {
+    const summary = versionSummary({
+      action: "resume",
+      primary: "v0.19.1",
+      override: { computed: "0.20.0", version: "0.19.1" },
+    });
+    expect(summary).toContain("resuming v0.19.1");
+    expect(summary).toContain("computed **0.20.0**, released as **0.19.1**");
+    expect(
+      versionSummary({ action: "release", primary: "v0.19.1", override: null }),
+    ).not.toContain("overridden");
   });
 });

@@ -58,7 +58,7 @@ FROM (
 import { orders_day__mat__base is orders_day } from 'm.malloy'
 import { orders_day__mat__unique__d__source is region_day } from 'm.malloy'
 
-#@ persist name="orders_day" storage="lake"
+#@ persist name="orders_day"
 source: orders_day__mat is orders_day__mat__base -> {
   select:
     id,

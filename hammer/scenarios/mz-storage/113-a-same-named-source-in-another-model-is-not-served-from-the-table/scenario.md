@@ -12,7 +12,7 @@ SPDX-License-Identifier: MIT
 # A same-named source in another model is never served from the persisted table
 
 Source names are not unique in a package. Here `persisted.malloy` materializes
-`daily` (a sum) into the lake, and `report.malloy` declares an unrelated `daily`
+`daily` (a sum) in the warehouse, and `report.malloy` declares an unrelated `daily`
 (a max) with the same column names. Serve bindings are pushed to every model by
 name, and schema narrowing only intersects columns, so before
 malloydata/publisher#1001 the report's `daily` was answered from the persisted
@@ -42,7 +42,7 @@ source: daily is orders -> {
 
 source: orders is orders_pg.table('public.shadow_orders')
 
-#@ persist name="shadow_daily" storage=lake
+#@ persist name="shadow_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -62,7 +62,7 @@ source: daily is orders -> {
 
 The persisted `daily` builds and binds.
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Query report daily
 

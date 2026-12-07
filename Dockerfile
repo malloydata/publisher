@@ -139,7 +139,7 @@ RUN bun scripts/set-version.mjs 0.0.0 packages/*/package.json
 # next until one of those changes. An install in the final stage would
 # sit after the dist/ copies and on top of base-deps (which APT_REFRESH rebuilds
 # daily), so it would rerun, and its layer re-ship, on every release. The final
-# stage ships the real package.json files from the builder.
+# stage ships only packages/server/package.json from the builder.
 FROM oven/bun:1.4.4-slim AS prod-deps
 WORKDIR /publisher
 COPY package.json bun.lock ./

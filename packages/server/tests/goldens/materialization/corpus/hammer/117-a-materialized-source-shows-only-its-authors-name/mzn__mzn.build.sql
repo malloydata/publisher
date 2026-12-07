@@ -22,7 +22,7 @@ FROM public.mzn_orders as base
 ##! experimental.persistence
 import { mzn_orders__mat__base is mzn_orders } from 'mzn.malloy'
 
-#@ persist name="mzn_orders_t" storage="lake"
+#@ persist name="mzn_orders_t"
 source: mzn_orders__mat is mzn_orders__mat__base -> {
   select:
     order_id,

@@ -26,19 +26,19 @@ SELECT deal_id, amount, is_deleted, is_open FROM public.fch_deals
 
 source: all_deals is orders_pg.sql('SELECT deal_id, amount, is_deleted, is_open FROM public.fch_deals')
 
-                                            
+                               
 source: deals is all_deals extend {
   where: not is_deleted
 }
 
-                                           
+                              
 source: pipeline_now is deals extend {
   where: is_open
 }
 
-#@ persist name="fch_deals_tbl" storage=lake
+#@ persist name="fch_deals_tbl"
 source: deals__persist is deals
 
-#@ persist name="fch_deals_tbl" storage=lake
-#@ persist name="fch_open_tbl" storage=lake
+#@ persist name="fch_deals_tbl"
+#@ persist name="fch_open_tbl"
 source: pipeline_now__persist is pipeline_now

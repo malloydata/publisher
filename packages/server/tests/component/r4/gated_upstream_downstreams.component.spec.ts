@@ -9,8 +9,8 @@
  *
  * The upstream is gated three ways (`#(access_filter)` in the same file and in
  * an imported one, `#(authorize)`, and an extend-block `where:` over a
- * given), and each downstream shape is stored four ways (v1 `#@ persist`
- * database and `storage=`, `#(materialize)` database and `storage=`):
+ * given), and each downstream shape is stored two ways (v1 `#@ persist` and
+ * `#(materialize)`, both in the database):
  *
  *  - a query over it (`a -> { group_by … }`, `a -> { aggregate … }`,
  *    `a -> { select: * }`), an `extend` of it, a query two hops away, and
@@ -52,9 +52,7 @@ source: az_a is raw -> { where: amount > -1; select: * }`,
 /** How each downstream is stored, by prefix. */
 const STORED: Record<string, (name: string) => string> = {
    pc: (n) => `#@ persist name="${n}"`,
-   ps: (n) => `#@ persist name="${n}" storage="lake"`,
    mc: (n) => `#(materialize) name="${n}_t"`,
-   ms: () => `#(materialize) storage="lake"`,
 };
 
 const SHAPES = [
@@ -98,7 +96,7 @@ source: ${p}_nq is ${p}_nqq extend { dimension: k is opp_id + 1 }
 `;
 }
 
-const ROLLUPS = ["pre1_q", "pre2_q", "pre2s_q", "pre2_ext"] as const;
+const ROLLUPS = ["pre1_q", "pre2_q", "pre2_ext"] as const;
 
 function rollups(g: string): string {
    return `
@@ -108,10 +106,6 @@ source: ${g}_pre1_q is ${g}_a -> { select: * } extend {
 }
 source: ${g}_pre2_q is ${g}_a -> { select: * } extend {
   #(rollup) grain=["org_id"]
-  measure: total is amount.sum()
-}
-source: ${g}_pre2s_q is ${g}_a -> { select: * } extend {
-  #(rollup) grain=["org_id"] storage="lake"
   measure: total is amount.sum()
 }
 source: ${g}_pre2_ext is ${g}_a extend {
@@ -146,11 +140,11 @@ ${Object.keys(GATES)
    .flatMap((g) => Object.keys(STORED).map((v) => downstreams(g, v)))
    .join("\n")}
 ${Object.keys(GATES).map(rollups).join("\n")}
-source: rd_author is orgs extend { join_many: s is af_ms_sel on org_id = s.org_id }
+source: rd_author is orgs extend { join_many: s is af_mc_sel on org_id = s.org_id }
 source: rd_author_pc is orgs extend { join_many: s is af_pc_sel on org_id = s.org_id }
-source: rd_ext is af_ms_sel extend { dimension: z is 1 }
+source: rd_ext is af_mc_sel extend { dimension: z is 1 }
 source: rd_ext_pc is af_pc_sel extend { dimension: z is 1 }
-source: rd_xf is xf_ms_sel extend { dimension: z is 1 }
+source: rd_xf is xf_mc_sel extend { dimension: z is 1 }
 `;
 
 /** Readers of a stored gated downstream that are not stored themselves. */
@@ -168,7 +162,7 @@ const READERS: [string, string][] = [
    ["an extension, cross-file upstream", "run: rd_xf -> { select: * }"],
    [
       "a caller join to it",
-      "run: orgs extend { join_many: s is af_ms_sel on org_id = s.org_id } -> { group_by: org_id; aggregate: t is s.amount.sum() }",
+      "run: orgs extend { join_many: s is af_mc_sel on org_id = s.org_id } -> { group_by: org_id; aggregate: t is s.amount.sum() }",
    ],
    [
       "a caller join to its v1 database form",
@@ -176,11 +170,11 @@ const READERS: [string, string][] = [
    ],
    [
       "a caller derivation of it",
-      "run: af_ms_sel -> { group_by: org_id; aggregate: t is amount.sum() }",
+      "run: af_mc_sel -> { group_by: org_id; aggregate: t is amount.sum() }",
    ],
    [
       "a caller derivation, cross-file upstream",
-      "run: xf_ms_q -> { group_by: org_id; aggregate: t is total.sum() }",
+      "run: xf_mc_q -> { group_by: org_id; aggregate: t is total.sum() }",
    ],
 ];
 
@@ -225,8 +219,8 @@ const sameOutcome = (live: Outcome, served: Outcome): string | undefined => {
  * the gate live either, so the table equals live). A downstream that inherits
  * a row filter (`af`, `xf`) is refused in every form, so no table holds every
  * caller's rows that nothing reads. One that inherits a lock (`az`) is
- * admitted on both tiers, v1 and `#(materialize)` alike (G3), and refused
- * only through a join.
+ * admitted, v1 and `#(materialize)` alike (G3), and refused only through a
+ * join.
  */
 function expectedGateRefusals(): string[] {
    const out: string[] = [];
@@ -240,17 +234,15 @@ function expectedGateRefusals(): string[] {
          }
          // A gate reached only through a join is never the entry point's own;
          // a row filter over a dropped gate column classifies rejected; an
-         // inherited row filter is refused database and stored, either way.
+         // inherited row filter is refused, either way.
          if (s === "join" || g !== "az") {
             // Named by the gate's kind: a row filter or a lock.
             const reason = g === "az" ? "authorize" : "access_filter";
             out.push(`${g}_pc_${s}:database:${reason}`);
-            out.push(`${g}_ps_${s}:storage:${reason}`);
             out.push(`${g}_mc_${s}:database:${reason}`);
-            out.push(`${g}_ms_${s}:storage:${reason}`);
          }
-         // The authorize-route lock is admitted on both tiers (it is decided
-         // before any row is read): G3.
+         // The authorize-route lock is admitted (it is decided before any
+         // row is read): G3.
       }
    }
    return out.sort();
@@ -304,7 +296,7 @@ describe("a stored downstream of a gated upstream", () => {
 
    it("refuses the gated downstreams it cannot prove at read", () => {
       const gateRefusals = refused
-         .filter((r) => /^(af|az|xf)_(pc|ps|mc|ms)_/.test(r))
+         .filter((r) => /^(af|az|xf)_(pc|mc)_/.test(r))
          .sort();
       expect(gateRefusals).toEqual(expectedGateRefusals());
       // A downstream that bakes the upstream's given into its build is
@@ -320,7 +312,7 @@ describe("a stored downstream of a gated upstream", () => {
             if (s === "ext") {
                expect([name, hit]).toEqual([
                   name,
-                  `${name}:${v.endsWith("c") ? "database" : "storage"}:inherited_where_with_given`,
+                  `${name}:database:inherited_where_with_given`,
                ]);
                expect([name, built.includes(name)]).toEqual([name, false]);
             } else expect(hit).toEndWith(":reads_given");
@@ -330,7 +322,7 @@ describe("a stored downstream of a gated upstream", () => {
       // the build cannot be planned with a value and the eligibility gate
       // refuses it, under the reason every mechanism gives a build that
       // reads a given.
-      for (const r of ["pre1_q", "pre2_q", "pre2s_q"]) {
+      for (const r of ["pre1_q", "pre2_q"]) {
          const hit = refused.find((x) => x.startsWith(`gv_${r}__rollup__`));
          expect([r, hit?.split(":").pop()]).toEqual([r, "reads_given"]);
       }
@@ -350,7 +342,7 @@ describe("a stored downstream of a gated upstream", () => {
    }
 
    it("the callers' live answers differ, so one caller's rows could not pass for another's", () => {
-      for (const name of ["af_pc_sel", "xf_ms_q", "gv_ms_ext"]) {
+      for (const name of ["af_pc_sel", "xf_mc_q", "gv_mc_ext"]) {
          const a = live.get(`${name}#0`)!;
          const b = live.get(`${name}#1`)!;
          if ("error" in a || "error" in b) throw new Error(`${name} failed`);
@@ -368,16 +360,16 @@ describe("a stored downstream of a gated upstream", () => {
          "af_pc_ext",
          "af_pc_hop2",
          "xf_pc_sel",
-         "af_ms_q",
-         "af_ms_sel",
-         "af_ms_ext",
-         "af_ms_hop2",
-         "xf_ms_sel",
+         "af_mc_q",
+         "af_mc_sel",
+         "af_mc_ext",
+         "af_mc_hop2",
+         "xf_mc_sel",
          // Through a named query: refused as its `->` form is.
          "af_pc_nq",
          "xf_pc_nq",
-         "af_ms_nq",
-         "xf_ms_nq",
+         "af_mc_nq",
+         "xf_mc_nq",
       ];
       const built = fixture.built.map((b) => b.name);
       for (const name of inherited) {
@@ -418,11 +410,9 @@ describe("a stored downstream of a gated upstream", () => {
       }
    });
 
-   it("still builds and serves the gated downstreams it can read: an annotated join, an authorize lock (on either tier, G3)", () => {
+   it("still builds and serves the gated downstreams it can read: an annotated join, an authorize lock (G3)", () => {
       const built = fixture.built.map((b) => b.name);
-      // `az_ps_sel` and `az_mc_sel` share their tables' content address
-      // with `az_ms_sel` and `az_pc_sel`, which the fixture builds once.
-      for (const name of ["af_ms_ajoin", "az_pc_sel", "az_ms_sel"]) {
+      for (const name of ["af_mc_ajoin", "az_pc_sel", "az_mc_sel"]) {
          expect([name, built.includes(name)]).toEqual([name, true]);
          const out = served.get(`${name}#0`)!;
          if ("error" in out) throw new Error(`${name}: ${out.error}`);
@@ -433,7 +423,7 @@ describe("a stored downstream of a gated upstream", () => {
    it("serves an extend of a named query under an authorize lock from its own table, with the lock kept", () => {
       // The v1 form re-roots on its table as `az_pc_sel` does; the viewer is
       // denied exactly as live (the matrix above).
-      for (const name of ["az_pc_nq", "az_ps_nq"]) {
+      for (const name of ["az_pc_nq", "az_mc_nq"]) {
          for (const i of [0, 1]) {
             const out = served.get(`${name}#${i}`)!;
             if ("error" in out) throw new Error(`${name}: ${out.error}`);

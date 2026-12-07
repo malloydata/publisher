@@ -33,17 +33,20 @@ source: raw is duckdb.sql("""
 #@ persist name="db_live" freshness.window="1h" freshness.fallback="live"
 source: db_live is raw -> { group_by: cat; aggregate: total is amt.sum() }
 
-#@ persist name="st_live" storage="lake" freshness.window="1h" freshness.fallback="live"
-source: st_live is raw -> { group_by: cat; aggregate: total is amt.sum() }
+#@ persist name="db_ok" freshness.window="1h" freshness.fallback="stale_ok"
+source: db_ok is raw -> { group_by: cat; aggregate: total is amt.sum() }
 
-#@ persist name="st_ok" storage="lake" freshness.window="1h" freshness.fallback="stale_ok"
-source: st_ok is raw -> { group_by: cat; aggregate: total is amt.sum() }
+#(materialize) name="mz_live" freshness.window="1h" freshness.fallback="live"
+source: mz_live is raw -> {
+  group_by: cat
+  aggregate: total is amt.sum(), n is count()
+}
 
-#@ persist name="plain" storage="lake"
+#@ persist name="plain"
 source: plain is raw -> { group_by: cat; aggregate: total is amt.sum() }
 `;
 
-const SOURCES = ["db_live", "st_live", "st_ok", "plain"] as const;
+const SOURCES = ["db_live", "db_ok", "mz_live", "plain"] as const;
 const query = (s: string) =>
    `run: ${s} -> { group_by: cat; aggregate: t is total.sum(); order_by: cat }`;
 
@@ -72,23 +75,21 @@ describe("the package runner stamps declared freshness", () => {
       await freshLoadPool();
    });
 
-   it("stamps a storage= entry's window, fallback and anchor; none on a table that declares none", () => {
+   it("stamps an entry's window, fallback and anchor; a table that declares none gets only the anchor", () => {
       const byName = Object.fromEntries(
-         Object.values(fixture.stored).map((e) => [e.sourceName, e]),
+         Object.values(fixture.database).map((e) => [e.tableName, e]),
       );
-      expect(byName.st_ok).toMatchObject({
+      expect(byName.db_ok).toMatchObject({
          freshnessWindowSeconds: 3600,
          freshnessFallback: "stale_ok",
       });
-      const anchor = Date.parse(String(byName.st_ok.dataAsOf));
+      const anchor = Date.parse(String(byName.db_ok.dataAsOf));
       expect(anchor).toBeGreaterThanOrEqual(builtBefore - 1000);
       expect(anchor).toBeLessThanOrEqual(builtAfter);
       expect(byName.plain).toBeDefined();
-      for (const key of [
-         "dataAsOf",
-         "freshnessWindowSeconds",
-         "freshnessFallback",
-      ]) {
+      // Every database entry carries the start of the run that built it.
+      expect(Date.parse(String(byName.plain.dataAsOf))).toBe(anchor);
+      for (const key of ["freshnessWindowSeconds", "freshnessFallback"]) {
          expect(byName.plain).not.toHaveProperty(key);
       }
    });
@@ -110,8 +111,8 @@ describe("the package runner stamps declared freshness", () => {
       }
       expect(past).toEqual({
          db_live: "live",
-         st_live: "live",
-         st_ok: "materialized",
+         db_ok: "materialized",
+         mz_live: "live",
          plain: "materialized",
       });
    });

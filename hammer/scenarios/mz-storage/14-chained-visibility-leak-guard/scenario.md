@@ -12,7 +12,7 @@ SPDX-License-Identifier: MIT
 
 Coverage for the chained case — a downstream persist source built from an
 upstream's materialized table — where the downstream hides a column with
-`except:`: it must not be reachable over storage.
+`except:`: it must not be reachable over the stored table.
 
 > NOTE: unlike the raw-`.sql()` source case (`visibility-leak-guard`), this does
 > NOT reproduce a leak even without the downstream build-side projection —
@@ -41,13 +41,13 @@ upstream's materialized table — where the downstream hides a column with
 
 source: orders is orders_pg.table('public.chv_orders')
 
-#@ persist name="chv_daily" storage=lake
+#@ persist name="chv_daily"
 source: daily is orders -> {
   group_by: order_date, region
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="chv_rollup" storage=lake
+#@ persist name="chv_rollup"
 source: rollup is daily -> {
   group_by: order_date, region
   aggregate: t is total_amount.sum()
@@ -60,8 +60,8 @@ source: rollup is daily -> {
 
 Both persist; the downstream (`rollup`) builds from `daily`'s materialized table.
 
-expect binding: daily -> lake
-expect binding: rollup -> lake
+expect binding: daily -> orders_pg
+expect binding: rollup -> orders_pg
 
 ## Query rollup public
 
@@ -92,7 +92,7 @@ run: rollup -> { group_by: region }
 
 ## Query rollup public (again)
 
-Stale ⇒ the downstream is served from its storage snapshot.
+Stale ⇒ the downstream is served from its stored snapshot.
 
 Expect:
 

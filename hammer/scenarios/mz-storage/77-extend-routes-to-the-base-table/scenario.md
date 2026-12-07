@@ -10,8 +10,8 @@ The design intent, now that inheritance is understood to be deliberate: an
 extension of a persisted source adds query-time fields and therefore must NOT get
 a materialized table of its own — but it MUST be able to serve from the base's.
 
-`extended-source-inherits-persist` asserts both sources answer correctly and report
-`servedFrom: storage`, without mutating the warehouse. This scenario mutates, so a routed
+`extended-source-inherits-persist-database` asserts both sources answer correctly and report
+`servedFrom: database`, without mutating the warehouse. This scenario mutates, so a routed
 read is also distinguishable from a live recompute by its rows.
 
 `daily` declares the persist; `daily_with_avg` extends it with a query-time average and
@@ -35,7 +35,7 @@ has no annotation of its own, so it is not a build target (rule E1,
 
 source: orders is orders_pg.table('public.erb_orders')
 
-#@ persist name="erb_daily" storage=lake
+#@ persist name="erb_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate:
@@ -50,7 +50,7 @@ source: daily_with_avg is daily extend {
 
 ## Publish
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Query daily
 
@@ -101,7 +101,7 @@ Expect:
 
 ## Query daily (again)
 
-STALE — the declaring source keeps its routing to the lake table.
+STALE — the declaring source keeps its routing to the stored table.
 
 Expect:
 

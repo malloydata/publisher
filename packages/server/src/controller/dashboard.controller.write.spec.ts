@@ -45,7 +45,7 @@ const BEFORE = '## artifact { title="Before" tiles=["a -> x"] }';
 const AFTER = '## artifact { title="After" tiles=["a -> x"] }';
 const NOTEBOOK_PATH = "notebooks/tour.malloy";
 const NOTEBOOK =
-   "## artifact { layout=linear tiles=[hello { kind=text }] }\n##|(markdown) hello\nHello\n|##\n";
+   '## artifact { layout="linear" tiles=["hello" { kind="text" }] }\n##|(markdown) hello\nHello\n|##\n';
 
 function harness(
    options: {
@@ -264,7 +264,7 @@ describe("ReportController.putReportSource", () => {
          source: NOTEBOOK,
       });
       await controller.putReportSource("env", "pkg", NOTEBOOK_PATH, {
-         source: '## artifact { layout=grid tiles=["a -> x"] }\n',
+         source: '## artifact { layout="grid" tiles=["a -> x"] }\n',
       });
       expect(environment.writeModelFileTransactional.calledTwice).toBe(true);
    });
@@ -282,7 +282,7 @@ describe("ReportController.putReportSource", () => {
       const { controller, environment } = harness();
       await controller.putReportSource("env", "pkg", NOTEBOOK_PATH, {
          source:
-            '## dashboard { columns=2 } artifact { layout=linear tiles=["s -> v"] }\n',
+            '## dashboard { columns=2 } artifact { layout="linear" tiles=["s -> v"] }\n',
       });
       expect(environment.compileSource.called).toBe(true);
    });
@@ -402,7 +402,7 @@ describe("ReportController.putReportSource", () => {
 
    it("refuses a tagged write over a file whose only tag is inside a block comment, as discovery reads it", async () => {
       const include =
-         "/*\n## artifact { layout=linear }\n*/\nsource: s is duckdb.sql('select 1')\n";
+         "/*\n## artifact { layout=\"linear\" }\n*/\nsource: s is duckdb.sql('select 1')\n";
       const { controller } = harness({
          current: include,
          loadedReport: false,
@@ -444,7 +444,7 @@ describe("ReportController.putReportSource", () => {
       await expect(
          controller.putReportSource("env", "pkg", NOTEBOOK_PATH, {
             source:
-               "/*\n## artifact { layout=linear }\n*/\n##(markdown) Hello\n",
+               '/*\n## artifact { layout="linear" }\n*/\n##(markdown) Hello\n',
          }),
       ).rejects.toBeInstanceOf(BadRequestError);
       expect(environment.compileSource.called).toBe(false);
@@ -453,10 +453,10 @@ describe("ReportController.putReportSource", () => {
    it("accepts a tile-less grid report, which has no manifest, when the reloaded model carries the artifact tag", async () => {
       const { controller } = harness({
          served: false,
-         reloadedNotes: ["## artifact { layout=grid tiles=[] }"],
+         reloadedNotes: ['## artifact { layout="grid" tiles=[] }'],
       });
       const result = await controller.putReportSource("env", "pkg", PATH, {
-         source: "## artifact { layout=grid tiles=[] }\n",
+         source: '## artifact { layout="grid" tiles=[] }\n',
       });
       expect(result.created).toBe(true);
    });
@@ -465,7 +465,7 @@ describe("ReportController.putReportSource", () => {
       const { controller } = harness({ served: false, reloadedNotes: [] });
       await expect(
          controller.putReportSource("env", "pkg", PATH, {
-            source: "## artifact { layout=grid tiles=[] }\n",
+            source: '## artifact { layout="grid" tiles=[] }\n',
          }),
       ).rejects.toBeInstanceOf(WriteRolledBackError);
    });

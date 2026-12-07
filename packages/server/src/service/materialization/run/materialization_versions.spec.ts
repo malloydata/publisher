@@ -35,7 +35,7 @@ import {
    SUPERSEDED_TABLES_KEY,
    ServingReader,
    WRITES_TABLES_KEY,
-   storageBindingResolverFor,
+   runStoreBindingResolverFor,
 } from "../../versions/materialization_scope";
 import { autoRunTableName } from "../../../test_helpers/readable_table_name";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
@@ -131,7 +131,7 @@ async function newEnvironment(): Promise<Environment> {
       },
    });
    // As EnvironmentStore.bindVersionRegistry sets it.
-   created.setStorageBindingResolver(storageBindingResolverFor(repo, ENV_ID));
+   created.setRunStoreBindingResolver(runStoreBindingResolverFor(repo, ENV_ID));
    return created;
 }
 
@@ -830,18 +830,18 @@ describe('scope "package": the versions share the package\'s tables', () => {
       service = newService(env);
       const resolve = (
          env as unknown as {
-            storageBindingResolver: (
+            runStoreBindingResolver: (
                p: string,
                r: ServingReader,
             ) => Promise<unknown>;
          }
-      ).storageBindingResolver;
+      ).runStoreBindingResolver;
       let release!: () => void;
       const gate = new Promise<void>((resolve) => (release = resolve));
       let held = false;
       let reached!: () => void;
       const reading = new Promise<void>((resolve) => (reached = resolve));
-      env.setStorageBindingResolver(async (packageName, reader) => {
+      env.setRunStoreBindingResolver(async (packageName, reader) => {
          const entries = await resolve(packageName, reader);
          if (!held) {
             held = true;
@@ -1180,7 +1180,7 @@ describe('scope "package": the versions share the package\'s tables', () => {
             fetchManifestEntriesWithTimeout: () => Promise<unknown>;
          },
          "fetchManifestEntriesWithTimeout",
-      ).mockResolvedValue({});
+      ).mockResolvedValue({ tableNameManifest: {}, extractEntries: {} });
       try {
          const location = writePackage("1.0.0", 1, "package");
          await env.getVersionService()!.publish(
@@ -1996,13 +1996,13 @@ describe("what a run's load binds, read back from the store", () => {
          versionId: "1.0.0",
          database: {},
          // As the committer passes them: every entry, the stored one with its key check.
-         storage: { rollup: { ...stored, keyUniqueness } as never },
+         extracts: { rollup: { ...stored, keyUniqueness } as never },
          commit: async () => {},
       });
       const reloads = spyOn(pkg, "reloadAllModels");
       const bind = spyOn(pkg.materialization(), "bindCompiled");
       const storageBinds = () =>
-         bind.mock.calls.filter(([update]) => update.storage !== undefined)
+         bind.mock.calls.filter(([update]) => update.extracts !== undefined)
             .length;
       try {
          // The store gives the same entry back with its keys in another order.

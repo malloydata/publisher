@@ -48,8 +48,7 @@
     "sources": {
       "daily@<hammer>/uag/uag.malloy": {
         "annotationFields": {
-          "name": "uag_daily",
-          "storage": "lake"
+          "name": "uag_daily"
         },
         "columns": [
           {

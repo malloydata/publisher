@@ -12,8 +12,7 @@ SPDX-License-Identifier: MIT
 
 Manifest-driven GC only drops names a manifest records. So the danger in a build
 that fails half way is not the failure — it is a table an earlier source already
-wrote that no manifest ever names. For DuckLake that is data plus Parquet files at
-rest, unreachable forever: no manifest names it, so no sweep can ever find it.
+wrote that no manifest ever names: a table at rest, unreachable forever: no manifest names it, so no sweep can ever find it.
 
 **The rule: every table a run writes ends up named by a manifest, or gone.** There
 are two ways to honour it, and the publisher uses each where it fits.
@@ -46,13 +45,13 @@ fails because its caller-assigned name points at a schema nobody provisioned.
 
 source: orders is orders_pg.table('public.prt_orders')
 
-#@ persist name="prt_a" storage=lake
+#@ persist name="prt_a"
 source: a is orders -> {
   group_by: k
   aggregate: total is amount.sum()
 }
 
-#@ persist name="prt_b" storage=lake
+#@ persist name="prt_b"
 source: b is a -> {
   aggregate: grand is total.sum()
 }
@@ -64,10 +63,10 @@ source: b is a -> {
 fail — it reaches `MANIFEST_FILE_READY` and commits a manifest recording `a`'s
 table and `b`'s reason.
 
-- a -> prt_a__g1 @ lake
-- b -> nosuchschema.prt_b__g1 @ lake (failed)
+- a -> prt_a__g1
+- b -> nosuchschema.prt_b__g1 (failed)
 
-## Connection lake_probe (rows=1)
+## Connection orders_pg (rows=1)
 
 `prt_a__g1` SURVIVES, and that is the point: the committed manifest names it, so
 it is reachable to manifest-driven GC like any other recorded table. Dropping it
@@ -77,7 +76,7 @@ would also have thrown away a source that built perfectly well.
 SELECT table_name FROM information_schema.tables WHERE table_name = 'prt_a__g1'
 ```
 
-## Connection lake_probe (rows=0)
+## Connection orders_pg (rows=0)
 
 Nothing was left behind for `b`. Its entry is a recorded FAILURE carrying the name
 it was headed for, not a table that exists — which is why the step above has to
@@ -93,9 +92,9 @@ Instructing ONLY the source that cannot build. Every instructed source fails, so
 the run produced nothing — and a build with no output must not report itself as a
 success with errors attached. It reaches FAILED.
 
-- b -> nosuchschema.prt_b__g2 @ lake
+- b -> nosuchschema.prt_b__g2
 
-## Connection lake_probe (rows=1)
+## Connection orders_pg (rows=1)
 
 The earlier run's table is untouched by the failed one. A run reclaims only what
 IT created, never a table an earlier successful run wrote and a live manifest may
@@ -115,9 +114,9 @@ SELECT table_name FROM information_schema.tables WHERE table_name = 'prt_a__g1'
 > — the throw that ends a run producing nothing — always implies there is nothing
 > to reclaim. The only remaining trigger is an error that escapes the per-source
 > `try` AFTER a source has already built, and the per-source `try` wraps
-> `buildOneSource` entirely: a bad destination, a failed CTAS and a missing schema
+> `buildOneSource` entirely: a failed CTAS and a missing schema
 > are all captured as per-source failures. What is left is
-> `assertMaterializationEligible` on a later storage-targeted source — real in
+> `assertMaterializationEligible` on a later source — real in
 > production, where a host instructs by `sourceID` a source that a model edit has
 > since made ineligible, but not expressible here: `## Build (orchestrated)`
 > resolves every source through the build plan's `sourceEntityId`, and a refused
@@ -131,7 +130,7 @@ SELECT table_name FROM information_schema.tables WHERE table_name = 'prt_a__g1'
 >
 > Those guards: reclaim is ORCHESTRATED-ONLY. The
 > still-referenced check reads this environment and package only, and a BuildID
-> carries no environment input — so two environments sharing a destination can
+> carries no environment input — so two environments sharing a warehouse can
 > resolve a source to the same physical name, and a reclaim trusting a
 > per-environment check could drop a table another environment is serving. That
 > exact shape caused a cross-environment data-loss incident on the hosted side.

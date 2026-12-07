@@ -94,16 +94,18 @@ interface Mistake {
 
 const MISTAKES: Mistake[] = [
    {
-      name: "a storage= that names nothing",
+      name: "a key that names nothing",
       lines: {
          persist: ['#@ persist name="t" storage=""', "persist-invalid"],
          materialize: ['#(materialize) storage=""', "materialize-invalid"],
+         // A rollup drops its storage= with a warning: its empty name= is the
+         // same mistake.
          preaggregate: [
-            '#(rollup) grain=["category"] storage=""',
+            '#(rollup) grain=["category"] name=""',
             "rollup-invalid",
          ],
          v1Preaggregate: [
-            '#@ preaggregate grain="category" storage=""',
+            '#@ preaggregate grain="category" name=""',
             "rollup-invalid",
          ],
          view: ['#@ persist storage=""', "persist-view-invalid"],
@@ -166,16 +168,13 @@ const MISTAKES: Mistake[] = [
       lines: {
          // An unquoted name=@env. is the same mistake, not a quoting one.
          persist: ["#@ persist name=@env.TABLE", "persist-invalid"],
-         materialize: [
-            "#(materialize) storage=@env.LAKE",
-            "materialize-invalid",
-         ],
+         materialize: ["#(materialize) name=@env.TABLE", "materialize-invalid"],
          preaggregate: [
-            '#(rollup) grain=["category"] storage=@env.LAKE',
+            '#(rollup) grain=["category"] name=@env.TABLE',
             "rollup-invalid",
          ],
          v1Preaggregate: [
-            '#@ preaggregate grain="category" storage=@env.LAKE',
+            '#@ preaggregate grain="category" name=@env.TABLE',
             "rollup-invalid",
          ],
          view: ["#@ persist name=@env.TABLE", "persist-view-invalid"],
@@ -257,7 +256,7 @@ const ROUTE_MISTAKES: [
    [
       "persist",
       "a lookback= without merge_key=",
-      '#@ persist name="t" refresh="incremental" watermark="category" lookback="2 days"',
+      '#@ persist name="t" refresh="incremental" watermark="category" lookback="2d"',
       "persist-invalid",
    ],
    [
@@ -269,19 +268,19 @@ const ROUTE_MISTAKES: [
    [
       "materialize",
       "a lookback= without merge_key=",
-      '#(materialize) refresh="incremental" watermark="id" lookback="2 days"',
+      '#(materialize) refresh="incremental" watermark="id" lookback="2d"',
       "materialize-invalid",
    ],
    [
       "view",
       "a lookback= on a result rebuilt whole",
-      '#@ persist lookback="2 days"',
+      '#@ persist lookback="2d"',
       "persist-view-invalid",
    ],
    [
       "query",
       "a lookback= on a result rebuilt whole",
-      '#@ persist lookback="2 days"',
+      '#@ persist lookback="2d"',
       "persist-query-invalid",
    ],
 ];
@@ -592,22 +591,22 @@ source: orders is ${ROWS} extend {
       );
 
       it(
-         "an incremental #(materialize) on a dialect that cannot refresh incrementally: refused alone, its sibling planned",
+         "an incremental source whose window field no refresh can honour: refused alone, its sibling planned",
          async () => {
             const pkg = await load(`${HEADER}source: raw is ${ROWS}
-#(materialize) refresh="incremental" watermark="id"
-source: inc is raw extend { dimension: big is amount > 6 }
+#@ persist refresh="incremental" watermark="id"
+source: inc is raw -> { group_by: id, category; calculate: prev is lag(id) }
 
 #(materialize)
 source: whole is raw extend { dimension: small is amount < 6 }
 `);
             const notBuilt = (pkg.getPackageMetadata().warnings ?? []).filter(
-               (w) => w.code === "materialize-not-built",
+               (w) => /-not-built$/.test(w.code ?? ""),
             );
             expect(notBuilt.map((w) => [w.subject, w.severity])).toEqual([
                ["inc", "warn"],
             ]);
-            expect(notBuilt[0].message).toContain('dialect "duckdb"');
+            expect(notBuilt[0].message).toContain("calculate:");
             // The sibling is planned, so a run builds it.
             expect(
                Object.values(pkg.getBuildPlan()?.sources ?? {}).some((s) =>

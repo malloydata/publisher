@@ -7,14 +7,13 @@
  * is read through what orders and partitions the window: it compares
  * `category` as an ordering does. Over a source that compares bytes, as the
  * copy does, the dimensional indexer's shard-boundary query is then served
- * from a `storage=` table and from a database table, equal to live.
+ * from its table, equal to live.
  *
  * Before the fix the window function's output was read as a column with no
  * path to a stored one, the filter check read the query's filters as unread,
  * and every such query answered live: "the query filters on a column a
  * stored table does not compare as its source does: gate reads unread".
- * (The database table here was served before too: DuckDB judges it by its
- * definition. The Postgres half is database_query_filter_collation_alter.)
+ * (The Postgres half is database_query_filter_collation_alter.)
  *
  * Still judged: a later stage's string comparison on a value an earlier
  * stage computes from a stored string, which over a source whose column
@@ -49,17 +48,14 @@ source: raw_nocase is duckdb.sql("""
   primary_key: id
 }
 
-#@ persist name="lsc_stored" storage="lake"
-source: stored_s is raw -> { select: * }
-
 #@ persist name="lsc_db"
 source: db_s is raw -> { select: * }
 
 #(access_filter) category in $ROLES
-#@ persist name="lsc_gated" storage="lake"
+#@ persist name="lsc_gated"
 source: gated_s is raw -> { select: * }
 
-#@ persist name="lsc_nocase" storage="lake"
+#@ persist name="lsc_nocase"
 source: nocase_s is raw_nocase -> { select: * }
 `;
 
@@ -97,18 +93,13 @@ const CASES: Case[] = [
       declined: /./,
    },
    {
-      name: "the indexer query over a storage= table",
-      query: indexer("stored_s"),
-      expected: "served",
-   },
-   {
       name: "the indexer query over a database table",
       query: indexer("db_s"),
       expected: "served",
    },
    {
-      name: "a later-stage rank over a partition, over a storage= table",
-      query: "run: stored_s -> { group_by: value is category, id calculate: r is rank() { partition_by: value order_by: id } } -> { where: r = 1 select: value, id order_by: value }",
+      name: "a later-stage rank over a partition, over a database table",
+      query: "run: db_s -> { group_by: value is category, id calculate: r is rank() { partition_by: value order_by: id } } -> { where: r = 1 select: value, id order_by: value }",
       expected: "served",
    },
    {

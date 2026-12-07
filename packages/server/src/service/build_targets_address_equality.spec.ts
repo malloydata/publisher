@@ -20,10 +20,7 @@
 // `BuildTarget.buildId` is documented as "a hash of the connection digest and
 // `sql`" over a fully-inlined, substitution-free `sql`; `computeSourceEntityId`
 // is `source.makeBuildId(digest, source.getSQL())` under the same no-options
-// invariant. This asserts they are in fact the same number. A `storage=`
-// destination folded into the address (PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION)
-// moves the address alone, so for such a source it is `compilerBuildId` that
-// equals the target's, and the builder addresses each source itself.
+// invariant. This asserts they are in fact the same number.
 //
 // Kept permanently rather than run once and deleted. It is cheap, and a later
 // compiler bump is exactly the event that could move an address without anything

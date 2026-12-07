@@ -7,8 +7,7 @@
  * kept, so its build reads the source's table. Its content address is
  * unchanged by the kept line (Malloy keys a target on its fully inlined
  * SQL), and its build SQL reads the upstream's table once the manifest
- * holds it. A view in a `storage=` destination is offered it too (its build
- * runs in the warehouse); one over a `storage=` source is not.
+ * holds it.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -83,42 +82,6 @@ query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
             buildSQLOf(table.source, manifest.buildManifest, table.target),
          ).not.toContain("os_a_table");
       }
-   });
-
-   it("is offered for a storage= view over a database table, whose build runs in the warehouse", async () => {
-      packages.settings({});
-      const { c } = await packages.plan({
-         "m.malloy": `${RAW}
-#@ persist storage="lake"
-source: a is raw -> { select: cat, amt }
-
-source: s is a extend {
-  #@ persist name="os_v"
-  view: by_cat is { group_by: cat; aggregate: total is amt.sum() }
-}
-
-#@ persist name="os_b"
-source: b is raw -> { select: cat, amt }
-
-source: t is b extend {
-  #@ persist storage="lake"
-  view: by_cat is { group_by: cat; aggregate: total is amt.sum() }
-}
-`,
-      });
-      // Over a `storage=` source: refused at plan (downstream_refusals.spec).
-      expect(
-         Object.values(c.tables).some(
-            (t) => t.source.name === "s__by_cat__view",
-         ),
-      ).toBe(false);
-      const table = Object.values(c.tables).find(
-         (t) => t.source.name === "t__by_cat__view",
-      );
-      expect(table).toBeDefined();
-      expect(
-         (table as { overStoredBase?: unknown }).overStoredBase,
-      ).toBeDefined();
    });
 
    it("re-roots a database #(materialize) source, and refuses one read in another zone", async () => {
@@ -280,7 +243,7 @@ query: q2 is s -> { timezone: 'America/New_York'; group_by: cat; aggregate: tota
       ).toBe(true);
    });
 
-   it("decides each view alone: a storage= view first on the same source leaves a database view over the table", async () => {
+   it("decides each view alone: two views on the same source each read the table", async () => {
       packages.settings({});
       const { c } = await packages.plan({
          "m.malloy": `${RAW}
@@ -288,17 +251,19 @@ query: q2 is s -> { timezone: 'America/New_York'; group_by: cat; aggregate: tota
 source: a is raw extend { dimension: cat2 is cat }
 
 source: s is a extend {
-  #@ persist storage="lake"
+  #@ persist name="os_first"
   view: a_first is { group_by: cat; aggregate: total is amt.sum() }
   #@ persist name="os_db"
   view: b_second is { group_by: cat; aggregate: n is count() }
 }
 `,
       });
-      const db = Object.values(c.tables).find(
-         (t) => t.source.name === "s__b_second__view",
-      ) as { overStoredBase?: unknown } | undefined;
-      expect(db?.overStoredBase).toBeDefined();
+      for (const name of ["s__a_first__view", "s__b_second__view"]) {
+         const db = Object.values(c.tables).find(
+            (t) => t.source.name === name,
+         ) as { overStoredBase?: unknown } | undefined;
+         expect(db?.overStoredBase).toBeDefined();
+      }
       expect(
          (c.annotationFindings ?? []).filter(
             (f) => f.refused?.reason === "generated_build_failed",

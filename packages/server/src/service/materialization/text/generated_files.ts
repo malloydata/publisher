@@ -9,8 +9,7 @@
  *
  * Every generated companion (a rollup, `#(materialize)` or persisted-view
  * build source, a v1 build copy), every serve variant (the served copy, the
- * rollup and view legs' declaring-file variants) and every stand-in compile
- * (a chained build's text on its destination) is compiled through it:
+ * rollup and view legs' declaring-file variants) is compiled through it:
  *
  *  - {@link GeneratedFiles.over} gives a compiler over a package's files
  *    through a runtime factory: a host's (the load worker's, which reads its
@@ -24,14 +23,12 @@
  *    an entry file over them and an overlay, served at URLs inside the
  *    package so a generated file's `import` of the author's model resolves
  *    while it never appears among the package's models;
- *  - {@link compileInMemory} compiles text that names nothing on disk, over
- *    the connections it is handed;
  *  - {@link companionOmissions} turns a companion's failure into the
  *    `omittedSources` and `omittedFiles` it stands for, one reason per
  *    companion kind.
  *
- * With `package_files.ts`, the module's only caller of `createModelRuntime`
- * and of `new Runtime`. Kept apart from it so the load worker, which
+ * With `package_files.ts`, the module's only caller of `createModelRuntime`.
+ * Kept apart from it so the load worker, which
  * compiles through its own factory, never loads the server's model runtime.
  * It is the one writer of an overlay's keys: a caller names each file by its
  * URL however it holds it, and every overlay is keyed here as the compiler
@@ -41,12 +38,10 @@
 
 import * as path from "path";
 import { fileURLToPath } from "url";
-import {
-   InMemoryURLReader,
+import type {
    Runtime,
-   type FixedConnectionMap,
-   type Model as MalloyModel,
-   type ModelMaterializer,
+   Model as MalloyModel,
+   ModelMaterializer,
 } from "@malloydata/malloy";
 import {
    omittedByID,
@@ -190,11 +185,17 @@ export class GeneratedFiles {
       entry: URL,
       overlay: ReadonlyMap<string, string> = new Map(),
    ): Promise<LoadedFiles> {
-      const { runtime, importBaseURL } = await this.runtimeFor(
-         keyedOverlay(overlay),
-      );
-      const materializer = runtime.loadModel(entry, { importBaseURL });
-      return { runtime, importBaseURL, materializer };
+      const { runtime } = await this.runtimeFor(keyedOverlay(overlay));
+      // The entry's own folder, not the runtime's: Malloy resolves the
+      // entry's relative imports against `importBaseURL`, and the runtime's is
+      // the folder of the model it was made for. A generated file is written
+      // for its own folder, and a cross-file parent's companion is compiled
+      // over the runtime of an extension's model in another folder.
+      const entryBase = new URL(".", entry);
+      const materializer = runtime.loadModel(entry, {
+         importBaseURL: entryBase,
+      });
+      return { runtime, importBaseURL: entryBase, materializer };
    }
 
    /** Compile `entry` over the author files and `overlay`. Throws on a Malloy error. */
@@ -205,35 +206,6 @@ export class GeneratedFiles {
       const loaded = await this.load(entry, overlay);
       return { ...loaded, model: await loaded.materializer.getModel() };
    }
-}
-
-/**
- * A runtime over `files` alone, by URL, with `connections`: for text that
- * names nothing on disk, such as a build's text on a stand-in for its
- * destination.
- */
-export function inMemoryRuntime(
-   files: ReadonlyMap<string, string>,
-   connections: FixedConnectionMap,
-): Runtime {
-   return new Runtime({
-      urlReader: new InMemoryURLReader(new Map(files)),
-      connections,
-   });
-}
-
-/** Compile `entry` from `files` alone (see {@link inMemoryRuntime}). */
-export async function compileInMemory(
-   files: ReadonlyMap<string, string>,
-   entry: string,
-   connections: FixedConnectionMap,
-   options: { importBaseURL?: URL } = {},
-): Promise<{ runtime: Runtime; model: MalloyModel }> {
-   const runtime = inMemoryRuntime(files, connections);
-   const model = await runtime
-      .loadModel(new URL(entry), options.importBaseURL ? options : undefined)
-      .getModel();
-   return { runtime, model };
 }
 
 /**

@@ -393,7 +393,7 @@ source: published is duckdb.sql("select 1 as id") extend {
 
    describe('scope "append" refuses render tags in text that is a document', () => {
       // The refusal is for document text, which other viewers run; a plain fragment is the caller's own compile.
-      const DOCUMENT = "## artifact { layout=linear tiles=[] }\n";
+      const DOCUMENT = '## artifact { layout="linear" tiles=[] }\n';
       const docRefusalFor = (source: string, scope: "append") =>
          refusalFor(DOCUMENT + source, scope);
       const docErrorsFor = (source: string, scope: "append") =>
@@ -530,7 +530,7 @@ source: published is duckdb.sql("select 1 as id") extend {
                "@env.",
             ],
             "an @env. value in the ## artifact tag": [
-               `## artifact { layout=grid title=@env.HOME tiles=["base_source -> v"] }\nrun: base_source -> { aggregate: c }`,
+               `## artifact { layout="grid" title=@env.HOME tiles=["base_source -> v"] }\nrun: base_source -> { aggregate: c }`,
                "@env.",
             ],
             "an @env. value in a tile string": [
@@ -702,7 +702,7 @@ source: published is duckdb.sql("select 1 as id") extend {
          "a label that mentions a less-than sign": `run: base_source -> {\n  group_by:\n  # label="a < b"\n  id\n}`,
          "a label with an unclosed angle bracket in text": `run: base_source -> {\n  group_by:\n  # label="Actual<Target"\n  id\n}`,
          "a label that compares a<b": `run: base_source -> {\n  group_by:\n  # label="a<b"\n  id\n}`,
-         "a field-level artifact tag with a bare filter literal": `# artifact { autorun=false givens { REGION=f'US' } }\nquery: regions is base_source -> { group_by: id }`,
+         "a field-level artifact tag with a bare filter literal": `# artifact { autorun=@false givens { REGION=f'US' } }\nquery: regions is base_source -> { group_by: id }`,
       };
       for (const [name, source] of Object.entries(accepted)) {
          it(`accepts ${name}`, async () => {
@@ -736,7 +736,7 @@ source: published is duckdb.sql("select 1 as id") extend {
 
          it("is read as a document, so a render tag in it is refused", async () => {
             const error = await refusalFor(
-               `run: base_source -> { group_by: id } ## artifact { layout=linear }\n${LEAK_FIELD}`,
+               `run: base_source -> { group_by: id } ## artifact { layout="linear" }\n${LEAK_FIELD}`,
                "append",
             );
             expect(error.message).toContain(RENDER);
@@ -744,7 +744,7 @@ source: published is duckdb.sql("select 1 as id") extend {
 
          it("is not read as a document when the ## sits in a string", async () => {
             const outcome = await compile(
-               `run: base_source -> { group_by: x is '## artifact { layout=linear }' }\n${LEAK_FIELD}`,
+               `run: base_source -> { group_by: x is '## artifact { layout="linear" }' }\n${LEAK_FIELD}`,
                "append",
             ).then(
                () => undefined,

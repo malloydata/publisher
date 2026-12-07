@@ -64,8 +64,7 @@
     "sources": {
       "daily@<hammer>/xwr/xwr.malloy": {
         "annotationFields": {
-          "name": "xwr_daily",
-          "storage": "lake"
+          "name": "xwr_daily"
         },
         "columns": [
           {
@@ -98,8 +97,7 @@
       },
       "monthly@<hammer>/xwr/xwr.malloy": {
         "annotationFields": {
-          "name": "xwr_monthly",
-          "storage": "lake"
+          "name": "xwr_monthly"
         },
         "columns": [
           {

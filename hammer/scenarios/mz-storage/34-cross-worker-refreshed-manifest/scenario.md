@@ -12,13 +12,13 @@ SPDX-License-Identifier: MIT
 
 The flow we actually expect to work (James):
 
-- 2 publishers p1, p2; 1 package, 2 `storage=` sources: `daily`, `monthly`
+- 2 publishers p1, p2; 1 package, 2 persisted sources: `daily`, `monthly`
   (`monthly` reads `daily`).
 - `daily` is built on p1. The orchestrator refreshes the manifest on BOTH p1 and
   p2 (a `manifestLocation` bind — the same distribution channel scenarios 21/24
   use).
 - `monthly` is built on p2. It SHOULD resolve+build from `daily`'s materialized
-  lake table, because p2 holds `daily`'s entry via the refreshed manifest — even
+  stored table, because p2 holds `daily`'s entry via the refreshed manifest — even
   though p2 never built `daily` itself.
 
 The reuse probe: mutate the source after `daily` builds; if `monthly` reused
@@ -40,13 +40,13 @@ recompute from the warehouse sees the mutation (`1350`). Wiring in `hooks.ts`.
 
 source: orders is orders_pg.table('public.xwr_orders')
 
-#@ persist name="xwr_daily" storage=lake
+#@ persist name="xwr_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="xwr_monthly" storage=lake
+#@ persist name="xwr_monthly"
 source: monthly is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
@@ -58,7 +58,7 @@ source: monthly is daily -> {
 
 p1 builds the upstream.
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Publisher p2
 
@@ -87,7 +87,7 @@ would pick this up.
 p2 builds the downstream with NO reference couriered — it must resolve `daily`
 from the refreshed manifest it holds.
 
-- monthly -> xwr_monthly__g1 @ lake
+- monthly -> xwr_monthly__g1
 
 ## Bind xwr (pub=p2)
 

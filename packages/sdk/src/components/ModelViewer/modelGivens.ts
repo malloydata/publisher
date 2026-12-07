@@ -214,12 +214,13 @@ function tokenizeFilterBody(body: string): string[] {
 }
 
 /**
- * The `#(index)` / `#(index_values)` tag, with or without parameters
- * (`#(index freshness.window="24h")`). `\b` keeps `#(indexed)` from matching.
+ * The `#(index)` tag, with or without keys (`#(index) freshness.window="24h"`):
+ * the one spelling the server reads. The lookahead keeps `#(indexed)` and a
+ * glued `#(index)x` from matching.
  */
-const INDEX_ANNOTATION = /^#\(index(_values)?\b/;
+const INDEX_ANNOTATION = /^#\(index\)(?=\s|$)/;
 
-/** True if the field carries an `#(index_values)` or `#(index)` annotation. */
+/** True if the field carries an `#(index)` annotation. */
 export function isFieldIndexed(field: Malloy.FieldInfo): boolean {
    if (!("annotations" in field) || !field.annotations) return false;
    return field.annotations.some((annotation) =>

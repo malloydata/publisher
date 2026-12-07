@@ -48,8 +48,7 @@
     "sources": {
       "daily@<hammer>/shp/shp.malloy": {
         "annotationFields": {
-          "name": "shp_daily",
-          "storage": "lake"
+          "name": "shp_daily"
         },
         "columns": [
           {

@@ -326,11 +326,6 @@ describe("a table takes the narrowest freshness of every source served through i
          { freshnessWindowSeconds: 5, freshnessFallback: "live" },
       ],
       [
-         "a base's fail over an extension's stale_ok: fail",
-         `${FLAGS}${T}#@ persist freshness.window="5s" freshness.fallback="fail"\nsource: q is ${QUERY}\n#@ freshness.fallback="stale_ok"\nsource: e is q extend { dimension: z is 1 }\n`,
-         { freshnessWindowSeconds: 5, freshnessFallback: "fail" },
-      ],
-      [
          "a base's stale_ok and an extension's narrower window: stale_ok kept, the extension inheriting it",
          `${FLAGS}${T}#@ persist freshness.window="1d" freshness.fallback="stale_ok"\nsource: q is ${QUERY}\n#@ freshness.window="5s"\nsource: e is q extend { dimension: z is 1 }\n`,
          { freshnessWindowSeconds: 5, freshnessFallback: "stale_ok" },

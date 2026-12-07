@@ -1,0 +1,6 @@
+{
+  "loadError": [
+    "m.malloy: [extract-invalid] declares an extract the package's load did not bind, so it is never compiled: import the file by its relative path in a plain quoted string, from a model or a notebook cell of the package"
+  ],
+  "rounds": []
+}

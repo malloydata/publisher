@@ -64,14 +64,12 @@
     "memoryLimit": null,
     "threads": null,
     "sessionsPerDestination": null,
+    "storageReadStats": true,
     "tempDirectory": null
   },
   "ducklake": {
     "rowGroupSizeBytes": null,
     "targetFileSizeBytes": null
-  },
-  "persist": {
-    "addressIncludesDestination": false
   },
   "materialization": {
     "schedulerEnabled": false,
@@ -106,6 +104,7 @@
       "concurrency": null,
       "maxCallsPerSync": null,
       "maxCallsPerRequest": null,
+      "credentialFile": null,
       "apiKey": null
     },
     "embedding": {
@@ -119,7 +118,8 @@
       "baseUrl": null,
       "dimensions": null,
       "minSimilarity": null,
-      "connectionSchemaIndexingEnabled": null
+      "connectionSchemaIndexingEnabled": null,
+      "credentialFile": null
     },
     "dimensionValues": {
       "enabled": null,

@@ -8,11 +8,11 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# Deleting a package while it serves from storage stops serving
+# Deleting a package while it serves from its table stops serving
 
-A package materialized and serving from DuckLake is deleted (`DELETE
+A package materialized and serving from its tables is deleted (`DELETE
 /packages/:pkg`). It must unload: the package no longer resolves and queries
-against it are refused. (The DuckLake table is orchestrator-owned; a package
+against it are refused. (The stored table is orchestrator-owned; a package
 unload stops *serving* — it is not a garbage-collect of the stored data.)
 
 ## Publisher
@@ -31,7 +31,7 @@ unload stops *serving* — it is not a garbage-collect of the stored data.)
 
 source: orders is orders_pg.table('public.puw_orders')
 
-#@ persist name="puw_daily" storage=lake
+#@ persist name="puw_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -40,11 +40,11 @@ source: daily is orders -> {
 
 ## Publish
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Query rollup
 
-Serving from storage.
+Serving from its table.
 
 ```malloy
 run: daily -> { select: order_date, total_amount; order_by: order_date asc }

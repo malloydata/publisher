@@ -4,7 +4,11 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { logger } from "../../../logger";
 import type { Materialization } from "../../../storage/DatabaseInterface";
-import type { BuildPlan, ManifestEntry } from "../domain/types";
+import {
+   entryDestination,
+   type BuildPlan,
+   type ManifestEntry,
+} from "../domain/types";
 import { keptTableWarnings, TABLE_KEPT_CODE } from "../package_warnings";
 import {
    KEPT_TABLES_KEY,
@@ -182,7 +186,7 @@ async function reclaim(
                continue;
             }
             dropped.push(
-               `${e.storageDestinationName ?? CONN}:${e.physicalTableName}`,
+               `${entryDestination(e) ?? CONN}:${e.physicalTableName}`,
             );
          }
          return [];
@@ -972,6 +976,20 @@ describe("the table-kept warning", () => {
       expect(warnings[0].message).toContain("never drops");
       expect(warnings[1].message).toContain("no longer configured");
       expect(keptTableWarnings(plan, [])).toEqual([]);
+   });
+
+   it("names an extract generation's destination, from the entry's destination", () => {
+      const [warning] = keptTableWarnings(null, [
+         {
+            sourceEntityId: "x1",
+            sourceName: "orders_extract",
+            physicalTableName: "orders__x0123456789abcdef__g1",
+            connectionName: CONN,
+            destination: "lake",
+            reason: "may_be_served",
+         },
+      ]);
+      expect(warning.message).toContain("in storage destination `lake`");
    });
 
    it("for a table that may be the one served: says so, says to check, and never advises dropping it", () => {

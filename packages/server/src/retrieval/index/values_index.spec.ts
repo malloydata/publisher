@@ -758,21 +758,39 @@ describe("value matching", () => {
             dimension: "d3",
             score: 1,
             matches: [
-               { value: "Gold", dimension: "d3", score: 1, how: "exact" },
+               {
+                  value: "Gold",
+                  dimension: "d3",
+                  score: 1,
+                  how: "exact",
+                  phrase: "Gold",
+               },
             ],
          },
          {
             dimension: "d1",
             score: 0.5,
             matches: [
-               { value: "N/A", dimension: "d1", score: 1, how: "exact" },
+               {
+                  value: "N/A",
+                  dimension: "d1",
+                  score: 1,
+                  how: "exact",
+                  phrase: "N/A",
+               },
             ],
          },
          {
             dimension: "d2",
             score: 0.5,
             matches: [
-               { value: "N/A", dimension: "d2", score: 1, how: "exact" },
+               {
+                  value: "N/A",
+                  dimension: "d2",
+                  score: 1,
+                  how: "exact",
+                  phrase: "N/A",
+               },
             ],
          },
       ]);
@@ -872,6 +890,7 @@ describe("value matching by meaning", () => {
                   dimension: "city",
                   score: 0.8014,
                   how: "meaning",
+                  phrase: "NYC",
                },
             ],
          },
@@ -884,6 +903,7 @@ describe("value matching by meaning", () => {
                   dimension: "state",
                   score: 0.8014,
                   how: "meaning",
+                  phrase: "NYC",
                },
             ],
          },

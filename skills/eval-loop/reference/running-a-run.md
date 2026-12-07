@@ -51,12 +51,24 @@ eval.py check --set <set>
 #    --warm-retrieval also waits for the embedding index to settle and exits 3
 #    if it does not reach `ready`: while the index builds, get_context returns
 #    `retrieval: "indexing"` with no sources, so without the wait the first
-#    cases would record empty answers as retrieval misses.
+#    cases would record empty answers as retrieval misses. run_baseline.py's
+#    own gate waits too, for as long as `retrieval_progress.embedded` rises,
+#    and fails only after two minutes with no progress. It stops at once on
+#    `retrieval_reason: "no-credential"` (the Publisher has no key) and on a
+#    `lexical` answer with a reason: `credential-withheld` (its credential
+#    file has no key for now) or `vectors-rebuild-failed` (building the
+#    vectors with a new key failed). A `lexical` answer with
+#    `vectors-rebuilding` is waited on, as `indexing` is.
 #    Semantic retrieval needs PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY in the server's environment
 #    (the Publisher does not read OPENAI_API_KEY). The script warns when it is
-#    unset; without it the status is `lexical` and every ranking is lexical.
-#    A key the provider rejects shows as status `error`; the warm-up prints
-#    its `reason` and `lastError.message`.
+#    unset; without it the status is `lexical` with no `reason`, and every
+#    ranking is lexical. A `lexical` with a `reason` is not that: the
+#    server has a provider and the key is the problem. `credential-withheld`
+#    means its credential file holds no key for now. `cooldown` means
+#    building the vectors with a new key failed, and is tried again at
+#    `lastError.retryAt`. A key the provider rejects on a first build shows
+#    as status `error`. The warm-up prints the `reason` and
+#    `lastError.message` in every case.
 eval.py serve model --set <set> --warm-retrieval \
   [--allow-proxy]   # required for a `publisher`-type (proxied) connection
 eval.py serve truth --set <set> [--allow-proxy]

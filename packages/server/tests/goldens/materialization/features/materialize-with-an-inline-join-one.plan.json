@@ -113,10 +113,26 @@
         "inline": [
           "customers"
         ],
+        "keyTypeProbe": {
+          "keys": [
+            {
+              "column": "id",
+              "join": "customers",
+              "joined": [
+                "customers",
+                "id"
+              ],
+              "joining": [
+                "customer_id"
+              ]
+            }
+          ],
+          "queryName": "orders_wide__mat__key_types",
+          "sql": "SELECT \n   customers_0.\"id\" as \"k0_joined\",\n   base.\"customer_id\" as \"k0_joining\"\nFROM (\n  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,\n         region, status,\n         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,\n         CAST(order_date AS DATE) AS order_date,\n         CAST(created_at AS TIMESTAMP) AS created_at,\n         CAST(\"order\" AS BIGINT) AS \"order\"\n  FROM read_csv('data/orders.csv', header=true, all_varchar=true)\n) as base\n LEFT JOIN (\n  SELECT CAST(id AS BIGINT) AS id, name, segment, home_region,\n         CAST(signup_date AS DATE) AS signup_date\n  FROM read_csv('data/customers.csv', header=true, all_varchar=true)\n) AS customers_0\n  ON customers_0.\"id\"=base.\"customer_id\"\n"
+        },
         "nameDefaulted": true,
         "persist": {
-          "name": "orders_wide",
-          "storage": "lake"
+          "name": "orders_wide"
         },
         "sourceID": "orders_wide@<pkg>/m.malloy",
         "sourceName": "orders_wide",
@@ -300,6 +316,23 @@
         "inline": [
           "customers"
         ],
+        "keyTypeProbe": {
+          "keys": [
+            {
+              "column": "id",
+              "join": "customers",
+              "joined": [
+                "customers",
+                "id"
+              ],
+              "joining": [
+                "customer_id"
+              ]
+            }
+          ],
+          "queryName": "orders_wide_local__mat__key_types",
+          "sql": "SELECT \n   customers_0.\"id\" as \"k0_joined\",\n   base.\"customer_id\" as \"k0_joining\"\nFROM (\n  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,\n         region, status,\n         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,\n         CAST(order_date AS DATE) AS order_date,\n         CAST(created_at AS TIMESTAMP) AS created_at,\n         CAST(\"order\" AS BIGINT) AS \"order\"\n  FROM read_csv('data/orders.csv', header=true, all_varchar=true)\n) as base\n LEFT JOIN (\n  SELECT CAST(id AS BIGINT) AS id, name, segment, home_region,\n         CAST(signup_date AS DATE) AS signup_date\n  FROM read_csv('data/customers.csv', header=true, all_varchar=true)\n) AS customers_0\n  ON customers_0.\"id\"=base.\"customer_id\"\n"
+        },
         "persist": {
           "name": "orders_wide_local"
         },
@@ -431,8 +464,7 @@
     "sources": {
       "orders_wide@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "orders_wide",
-          "storage": "lake"
+          "name": "orders_wide"
         },
         "columns": [
           {

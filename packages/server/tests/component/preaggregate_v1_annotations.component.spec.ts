@@ -111,7 +111,7 @@ describe("a v1 #@ preaggregate rollup's annotations", () => {
       writePackageFiles(
          path.join(envPath, "pkg"),
          {
-            "model.malloy": model('#@ preaggregate grain="cat_tag,m"'),
+            "model.malloy": model('#@ preaggregate grain=["cat_tag", "m"]'),
             "truth.malloy": model(""),
          },
          { manifest: { name: "pkg", description: "fixture" } },

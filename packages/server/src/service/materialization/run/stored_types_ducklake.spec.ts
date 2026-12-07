@@ -84,22 +84,27 @@ describe("a declared-type cast on a DuckLake build", () => {
       ]);
    }, 120000);
 
-   it("falls back to the warehouse's types when a cast cannot convert a value", async () => {
+   it("fails the build when a cast cannot convert a value, and writes no table", async () => {
       const conn = await lake();
-      const schema = await createTableWithDeclaredTypes(
-         conn,
-         "lake.t",
-         `SELECT 1 AS id, DATE '2026-01-15' AS d, 'open' AS flag`,
-         { columns: DECLARED },
+      await expect(
+         createTableWithDeclaredTypes(
+            conn,
+            "lake.t",
+            `SELECT 1 AS id, DATE '2026-01-15' AS d, 'open' AS flag`,
+            { columns: DECLARED },
+         ),
+      ).rejects.toThrow(/could not be cast to its column's declared type/);
+      const tables = await conn.runSQL(
+         "SELECT table_name FROM duckdb_tables() WHERE database_name = 'lake'",
       );
-      expect(schema.find((c) => c.name === "flag")?.type).toBe("VARCHAR");
+      expect(tables.rows).toEqual([]);
    }, 120000);
 });
 
 // P4-01: DuckLake writes a 128-bit integer to Parquet as a DOUBLE. A build
 // that computes one in DuckDB (no passthrough) stores it as DECIMAL(38,0),
-// which keeps every digit; past 38 digits the cast fails and the build stores
-// the 128-bit type, which the serve side answers live.
+// which keeps every digit; past 38 digits the cast fails, and so does the
+// build.
 describe("a DuckDB-computed 128-bit integer on a DuckLake build (P4-01)", () => {
    it("is stored as DECIMAL(38,0), every digit kept", async () => {
       const conn = await lake();
@@ -126,34 +131,21 @@ describe("a DuckDB-computed 128-bit integer on a DuckLake build (P4-01)", () => 
       expect(stored.rows).toEqual([{ total: "4530000000000225187" }]);
    }, 120000);
 
-   it("past 38 digits, keeps the other columns' declared casts", async () => {
+   it("past 38 digits, fails the build", async () => {
       const conn = await lake();
-      const schema = await createTableWithDeclaredTypes(
-         conn,
-         "lake.t",
-         "SELECT 150000000000000000000000000000000000001::HUGEINT AS h, 1 AS flag",
-         {
-            columns: [
-               { name: "h", type: "number" },
-               { name: "flag", type: "boolean" },
-            ],
-         },
-      );
-      expect(schema).toEqual([
-         { name: "h", type: "HUGEINT" },
-         { name: "flag", type: "BOOLEAN" },
-      ]);
-   }, 120000);
-
-   it("past 38 digits, stores the 128-bit type it computed", async () => {
-      const conn = await lake();
-      const schema = await createTableWithDeclaredTypes(
-         conn,
-         "lake.t",
-         "SELECT 150000000000000000000000000000000000001::HUGEINT AS h",
-         { columns: [{ name: "h", type: "number" }] },
-      );
-      expect(schema).toEqual([{ name: "h", type: "HUGEINT" }]);
+      await expect(
+         createTableWithDeclaredTypes(
+            conn,
+            "lake.t",
+            "SELECT 150000000000000000000000000000000000001::HUGEINT AS h, 1 AS flag",
+            {
+               columns: [
+                  { name: "h", type: "number" },
+                  { name: "flag", type: "boolean" },
+               ],
+            },
+         ),
+      ).rejects.toThrow(/could not be cast to its column's declared type/);
    }, 120000);
 
    it("leaves a passthrough's columns as they arrive", async () => {

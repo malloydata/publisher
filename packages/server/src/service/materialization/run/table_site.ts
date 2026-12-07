@@ -16,6 +16,7 @@ import {
    destinationSchemaOf,
    storageTablePath,
 } from "../domain/storage_table_path";
+import { onWritableConnection } from "./managed_build";
 import { withDestinationSession } from "./materialization_build_session";
 import { pathSegments } from "./table_mark_sql";
 import { STORAGE_DIALECT } from "../domain/dialect";
@@ -74,6 +75,14 @@ export interface TableSiteContext {
    environmentPath: string;
    /** Options every database statement carries (query metadata). */
    runOptions?(connectionName: string): Record<string, unknown>;
+   /**
+    * A connection's config, which says whether it is a managed DuckLake
+    * catalog: a write at its site runs on a read-write session
+    * ({@link onWritableConnection}). Absent, every site is the connection.
+    */
+   apiConnectionFor?(connectionName: string): ApiConnection;
+   /** The storage destinations a managed connection's write may take credentials from (managed_build.ts). */
+   storageDestinations?(): readonly ApiConnection[];
 }
 
 /**
@@ -86,6 +95,13 @@ export async function atTableSite<T>(
    target: { connectionName: string; storageDestinationName?: string },
    context: TableSiteContext,
    fn: (site: TableSite) => Promise<T>,
+   options: {
+      /**
+       * `fn` writes (an ownership mark): on a managed DuckLake connection,
+       * whose serve attach is read-only, it runs on a read-write session.
+       */
+      write?: boolean;
+   } = {},
 ): Promise<T | undefined> {
    const destinationName = target.storageDestinationName;
    if (destinationName) {
@@ -110,10 +126,19 @@ export async function atTableSite<T>(
    }
    const connection = await context.connectionFor(target.connectionName);
    if (!connection) return undefined;
-   return fn(
-      databaseTableSite(
-         connection,
-         context.runOptions?.(target.connectionName),
-      ),
+   const runOptions = context.runOptions?.(target.connectionName);
+   const apiConnectionFor = context.apiConnectionFor;
+   if (!options.write || !apiConnectionFor) {
+      return fn(databaseTableSite(connection, runOptions));
+   }
+   return onWritableConnection(
+      {
+         getApiConnection: (name) => apiConnectionFor(name),
+         getEnvironmentPath: () => context.environmentPath,
+         listStorageDestinations: () => context.storageDestinations?.() ?? [],
+      },
+      target.connectionName,
+      connection,
+      (writable) => fn(databaseTableSite(writable, runOptions)),
    );
 }

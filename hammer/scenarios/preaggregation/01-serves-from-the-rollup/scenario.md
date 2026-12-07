@@ -172,7 +172,5 @@ rejects an unqualified `CREATE` outright — pre-aggregation could not build the
 Nothing in `#@ preaggregate` or `#@ persist` offered a way to supply a dataset, which is
 what `namespace=` now does.
 
-The placement half is why this runs database rather than into a storage destination: a
-synthesized rollup is written to the source warehouse today regardless of the base's
-`storage=`, so that is where the table can be found. Letting a rollup follow its base
-into a `storage=` destination is separate work.
+The placement half runs in the source warehouse, where a synthesized rollup is
+written, so that is where the table can be found.

@@ -185,8 +185,11 @@ export function originColumn(
    };
 }
 
-/** What a cast does to a value: keeps it as text, as a decimal, or as a double. */
-export type CastFamily = "text" | "numeric" | "float";
+/**
+ * What a cast does to a value: keeps it as text, as a decimal, as a double,
+ * or as a timestamp at the cast's precision.
+ */
+export type CastFamily = "text" | "numeric" | "float" | "timestamp";
 
 /** Widest DECIMAL DuckDB holds. */
 export const DUCKDB_MAX_PRECISION = 38;
@@ -260,6 +263,13 @@ export function castText(code: string, cast: OriginCast): string {
    }
    return `${castHead(code)}${cast.cast}`;
 }
+
+/** The cast a 128-bit integer column takes: the BIGINT an extract holds integers as. */
+const HUGEINT_FIX: OriginCast = {
+   cast: '::"bigint"',
+   changesValues: true,
+   note: "the extract holds the value as a BIGINT, since DuckLake holds no 128-bit integer exactly; a value outside BIGINT's range cannot be held",
+};
 
 /** The fix a numeric with no fixed scale takes when nothing fixes one. */
 const UNCONSTRAINED_NUMERIC_FIX: OriginCast = {
@@ -335,7 +345,16 @@ export function judgeExtractColumns(
       let refused = false;
       const strings: ExtractStringPath[] = [];
       for (const leaf of leavesOf(column.type, column.name)) {
-         const t = leaf.type;
+         // No describer may store a 128-bit integer: DuckLake writes one as a
+         // double. Refused, with a cast to BIGINT.
+         const t: OriginType =
+            leaf.type.kind === "scalar" && /^U?HUGEINT$/i.test(leaf.type.duckdb)
+               ? {
+                    kind: "unmapped",
+                    origin: leaf.type.origin,
+                    fix: HUGEINT_FIX,
+                 }
+               : leaf.type;
          const top = leaf.path === column.name;
          if (t.kind === "unmapped") {
             refused = true;

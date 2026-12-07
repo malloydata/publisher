@@ -1,0 +1,202 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The watermark and lookback rule of an incremental table, for both
+ * mechanisms: which column types may be a watermark, which `lookback=` each
+ * takes, and which rows a delta reads.
+ *
+ * The two mechanisms share the declaration (`refresh="incremental"`,
+ * `watermark=`, `merge_key=`, `lookback=`) and one NULL rule: a row whose
+ * watermark is NULL falls in no range, so it is in every delta, and a range
+ * replace deletes the same. They differ, by design, in what follows from a
+ * table's being stored live-equal or being a write-once generation:
+ *
+ * | | stored table | extract |
+ * |---|---|---|
+ * | watermark types | {@link STORED_WATERMARK_TYPES} | a date, timestamp or timestamptz, a number, or a `compare="exact"` string ({@link watermarkLookback}) |
+ * | `lookback=` | a duration, on a date or timestamp watermark, with a `merge_key=` ({@link STORED_LOOKBACK_TYPES}, at most {@link MAX_LOOKBACK_SECONDS}; the planner's rule 13, plan/incremental_policy.ts) | a duration on a temporal watermark, a number in the column's own units on a numeric one, none on a string; no `merge_key=` needed |
+ * | delta range | half-open `[start, end)`, `end` the run's clock, recorded in the run store's ledger (run/incremental_apply.ts), plus the NULL rows | `wm IS NULL OR wm >= <mark>` with no upper bound ({@link deltaPredicate}); NaN and ±Infinity are in it as NULL is |
+ * | mark | the ledger's recorded boundary, capped by the newest stored value | derived from the data at the base snapshot, less `lookback=` ({@link markSql}) |
+ *
+ * For an extract:
+ *
+ * - The mark is computed in DuckDB over the stored copy and read back as
+ *   text, so a number never passes through a JavaScript `Number` and a
+ *   timestamp keeps its microseconds.
+ * - A `timestamptz` mark is a UTC instant, and its literal names its zone in
+ *   every dialect, so no session zone at the origin decides what it means.
+ *   A naive `timestamp` literal is compared with a naive column as written.
+ *
+ * Pure.
+ */
+
+import { duckdbIdent } from "./duckdb_sql";
+import { freshnessWindowSeconds } from "./freshness";
+
+/**
+ * The Malloy types a stored table's watermark may be: a `<`/`>=` range is
+ * built over it and its bound rendered as a literal in every dialect.
+ * Struct and array columns never reach the output schema, so they fail name
+ * resolution instead.
+ */
+export const STORED_WATERMARK_TYPES: ReadonlySet<string> = new Set([
+   "number",
+   "string",
+   "date",
+   "timestamp",
+]);
+
+/** Whether a stored table's watermark of Malloy type `malloyType` can be bounded. */
+export function isRenderableWatermarkType(malloyType: string): boolean {
+   return STORED_WATERMARK_TYPES.has(malloyType);
+}
+
+/**
+ * The watermark types a stored table's `lookback=` may move back: a
+ * duration is time.
+ */
+export const STORED_LOOKBACK_TYPES: ReadonlySet<string> = new Set([
+   "date",
+   "timestamp",
+]);
+
+/** The longest `lookback=` a stored table may declare: 365 days. */
+export const MAX_LOOKBACK_SECONDS = 365 * 86_400;
+
+/** The temporal Malloy types an extract's watermark may be. */
+const TEMPORAL = new Set(["date", "timestamp", "timestamptz"]);
+
+/** A `lookback=` written as a number, in the column's own units. */
+const NUMERIC_LOOKBACK = /^\d+(\.\d+)?$/;
+
+/**
+ * The watermark type a column of Malloy type `type` is read as: its Malloy
+ * type, except a civil (zone-less) datetime Malloy has no type for (a `sql
+ * native` column whose origin type is `datetime`, as BigQuery's DATETIME
+ * arrives), which is a naive `timestamp`: its mark is a naive timestamp, and
+ * its literal the origin's own (`DATETIME '…'`).
+ */
+export function watermarkType(
+   type: string,
+   originType: string | undefined,
+): string {
+   return type === "sql native" && originType === "datetime"
+      ? "timestamp"
+      : type;
+}
+
+/** A watermark's `lookback=`, read for its type. */
+export type Lookback = { seconds?: number; number?: string };
+
+/**
+ * What an extract's column of Malloy type `type` takes as a watermark with `lookback`
+ * (as written), or why it cannot be one (`extract-watermark-unsupported`):
+ *
+ * - `type`: a date, a timestamp or a timestamptz, a number, or a string
+ *   declared `compare="exact"` (`exact`), so the origin and the copy order
+ *   it alike; any other type is refused;
+ * - `lookback`: a duration on a temporal watermark (`seconds`, read by
+ *   `freshnessWindowSeconds`), a number in the column's own units on a numeric
+ *   one, and none on a string; one that does not fit is refused.
+ */
+export function watermarkLookback(
+   type: string,
+   exact: boolean,
+   lookback: string | undefined,
+): { problem: "type" | "lookback" } | { lookback: Lookback } {
+   if (TEMPORAL.has(type)) {
+      if (lookback === undefined) return { lookback: {} };
+      const seconds = freshnessWindowSeconds(lookback);
+      return seconds === undefined
+         ? { problem: "lookback" }
+         : { lookback: { seconds } };
+   }
+   if (type === "number") {
+      if (lookback === undefined) return { lookback: {} };
+      return NUMERIC_LOOKBACK.test(lookback)
+         ? { lookback: { number: lookback } }
+         : { problem: "lookback" };
+   }
+   if (type === "string" && exact) {
+      return lookback === undefined
+         ? { lookback: {} }
+         : { problem: "lookback" };
+   }
+   return { problem: "type" };
+}
+
+/**
+ * `max(column)` (`column` quoted, DuckDB) over the values a watermark of
+ * Malloy type `type` can be bounded by: never NaN or ±Infinity.
+ */
+export function finiteMaxSql(column: string, type: string): string {
+   const finite =
+      type === "number"
+         ? `isfinite(${column}::DOUBLE)`
+         : TEMPORAL.has(type)
+           ? `isfinite(${column})`
+           : undefined;
+   return finite ? `max(${column}) FILTER (WHERE ${finite})` : `max(${column})`;
+}
+
+/**
+ * The DuckDB statement answering one row, `mark`, the high-water mark of
+ * `column` in `relation` (quoted, read at `snapshot`) less `lookback`, as
+ * text: a date `YYYY-MM-DD`; a timestamp `YYYY-MM-DD HH:MM:SS.ffffff` (a
+ * timestamptz in UTC); a number as DuckDB writes it exactly; a string as
+ * it is. NULL when every value is NULL. The session reads in UTC.
+ */
+export function markSql(
+   relation: string,
+   snapshot: number,
+   column: string,
+   type: string,
+   lookback: Lookback,
+): string {
+   const max = finiteMaxSql(duckdbIdent(column), type);
+   const back = lookback.seconds ?? 0;
+   let expr: string;
+   switch (type) {
+      case "date":
+         expr = `strftime(${max} - INTERVAL (${Math.ceil(back / 86400)}) DAY, '%Y-%m-%d')`;
+         break;
+      case "timestamp":
+         expr = `strftime(${max} - INTERVAL (${back}) SECOND, '%Y-%m-%d %H:%M:%S.%f')`;
+         break;
+      case "timestamptz":
+         expr = `strftime(timezone('UTC', ${max}) - INTERVAL (${back}) SECOND, '%Y-%m-%d %H:%M:%S.%f')`;
+         break;
+      case "number":
+         expr =
+            lookback.number !== undefined &&
+            NUMERIC_LOOKBACK.test(lookback.number)
+               ? `(${max} - ${lookback.number})::VARCHAR`
+               : `${max}::VARCHAR`;
+         break;
+      default:
+         expr = `${max}::VARCHAR`;
+   }
+   return `SELECT ${expr} AS mark FROM ${relation} AT (VERSION => ${snapshot})`;
+}
+
+/** How a delta's bound reads its column, in the dialect it runs in. */
+export interface DeltaBound {
+   /** The predicate for a non-finite watermark (NaN, ±Infinity), which is in every delta as a NULL is. */
+   nonFinite?: string;
+   /** The column as compared with the mark, when not as is: a string's bytewise form. */
+   compared?: string;
+}
+
+/**
+ * The rows a delta holds, and a range replace deletes: at or past
+ * `literal`, and every one whose watermark is NULL or (with `nonFinite`)
+ * NaN or infinite, which no mark bounds.
+ */
+export function deltaPredicate(
+   quotedColumn: string,
+   literal: string,
+   bound: DeltaBound = {},
+): string {
+   return `${quotedColumn} IS NULL${bound.nonFinite ? ` OR ${bound.nonFinite}` : ""} OR ${bound.compared ?? quotedColumn} >= ${literal}`;
+}

@@ -1,0 +1,461 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The two query-time refusals of a query an extract's copy answers
+ * differently from live, decided from compiled queries:
+ *
+ * - a refinement's `where:` on a target's call names only plain projections
+ *   of same-named source fields (`EXTRACT_REFINEMENT_REFUSED` otherwise);
+ * - a `timezone:` query that reads a stored zone-dependent truncation, by
+ *   any route (a field, a dimension over it, a join, a reader source), is
+ *   `EXTRACT_TIMEZONE_REFUSED`, naming the field.
+ *
+ * Two DuckDB connections stand in for the origin (`pg`) and the managed
+ * database (`credible`); the served model reads each target's copy as the
+ * binding re-roots it, `credible.table('<target>')`.
+ */
+
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import {
+   FixedConnectionMap,
+   InMemoryURLReader,
+   Runtime,
+   type ModelDef,
+} from "@malloydata/malloy";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import {
+   ExtractRefinementRefusedError,
+   ExtractTimezoneRefusedError,
+   internalErrorToHttpError,
+} from "../../errors";
+import {
+   assertRefinementWhere,
+   assertTimezoneReads,
+   type ExtractQueryTarget,
+} from "./extract_query_checks";
+import { testFileURL } from "../../test_helpers/test_file_url";
+import { extractQueryShape } from "./extract_target_shape";
+
+/** The extract queries, as the author wrote them over the origin. */
+const ORIGINAL = `
+source: s is pg.table('qc_t') extend {
+  measure: total is amount.sum()
+  dimension: dbl is amount * 2
+  dimension: d_month is ts.month
+  view: by_name is {
+    group_by: name, d is ts.day
+    aggregate: total
+  }
+}
+query: q is s -> {
+  group_by: name, account_id, dbl, renamed is name, dt_month is dt.month
+  aggregate: total, n is count()
+  calculate: r is rank()
+  limit: 10
+}
+query: z is s -> { select: id, name, ts, d_month, c is ts::date }
+`;
+
+/** The served model: each target re-rooted on its copy. */
+const SERVED_URL = testFileURL("pkg", "m.malloy");
+const SERVED = `source: base is credible.table('qc_base_copy')
+query: q is credible.table('qc_q_copy') -> { select: name, account_id, dbl, renamed, dt_month, total, n, r; where: 'publisher-extract-reroot credible.qc_q_copy' = 'publisher-extract-reroot credible.qc_q_copy' }
+query: z is credible.table('qc_z_copy') -> { select: id, name, ts, d_month, c; where: 'publisher-extract-reroot credible.qc_z_copy' = 'publisher-extract-reroot credible.qc_z_copy' }
+query: __publisher_x_by_name is credible.table('qc_v_copy') -> { select: *; where: 'publisher-extract-reroot credible.qc_v_copy' = 'publisher-extract-reroot credible.qc_v_copy' }
+source: reader is z extend {
+  dimension: m2 is d_month
+}
+source: joined is credible.table('qc_base_copy') extend {
+  join_many: zz is z on zz.id = id
+}
+query: q_alias is q
+query: v_alias is __publisher_x_by_name
+source: zoned is z extend { timezone: 'America/New_York' }
+`;
+
+let runtime: Runtime;
+let targets: ExtractQueryTarget[];
+const connections: DuckDBConnection[] = [];
+
+beforeAll(async () => {
+   const pg = new DuckDBConnection("pg", ":memory:");
+   const credible = new DuckDBConnection("credible", ":memory:");
+   connections.push(pg, credible);
+   await pg.runSQL(
+      "CREATE OR REPLACE TABLE qc_t AS SELECT 1 AS id, 7 AS account_id, 'a' AS name, TIMESTAMP '2024-01-01 03:00:00' AS ts, DATE '2024-01-01' AS dt, 5.0 AS amount",
+   );
+   await credible.runSQL(
+      "CREATE OR REPLACE TABLE qc_base_copy AS SELECT 1 AS id; " +
+         "CREATE OR REPLACE TABLE qc_q_copy AS SELECT 'a' AS name, 7 AS account_id, 10.0 AS dbl, 'a' AS renamed, DATE '2024-01-01' AS dt_month, 5.0 AS total, 1 AS n, 1 AS r; " +
+         "CREATE OR REPLACE TABLE qc_z_copy AS SELECT 1 AS id, 'a' AS name, TIMESTAMP '2024-01-01 03:00:00' AS ts, TIMESTAMP '2024-01-01' AS d_month, DATE '2024-01-01' AS c; " +
+         "CREATE OR REPLACE TABLE qc_v_copy AS SELECT 'a' AS name, TIMESTAMP '2024-01-01' AS d, 5.0 AS total",
+   );
+   runtime = new Runtime({
+      urlReader: new InMemoryURLReader(new Map([[SERVED_URL, SERVED]])),
+      connections: new FixedConnectionMap(
+         new Map([
+            ["pg", pg],
+            ["credible", credible],
+         ]),
+         "pg",
+      ),
+   });
+   const original = (await runtime.loadModel(ORIGINAL).getModel())._modelDef;
+   const view = (
+      await runtime
+         .loadModel(`${ORIGINAL}\nquery: vq is s -> by_name`)
+         .getModel()
+   )._modelDef;
+   const shapeOf = (def: ModelDef, name: string) =>
+      extractQueryShape(def.contents[name] as never, def);
+   targets = [
+      {
+         declaredBy: {
+            target: "credible.qc_q_copy",
+            queryName: "q",
+            modelPath: "m.malloy",
+         },
+         connection: "credible",
+         table: "qc_q_copy",
+         kind: "query",
+         shape: shapeOf(original, "q"),
+      },
+      {
+         declaredBy: {
+            target: "credible.qc_z_copy",
+            queryName: "z",
+            modelPath: "m.malloy",
+         },
+         connection: "credible",
+         table: "qc_z_copy",
+         kind: "query",
+         shape: shapeOf(original, "z"),
+      },
+      {
+         declaredBy: {
+            target: "credible.qc_v_copy",
+            sourceName: "s",
+            viewName: "by_name",
+            modelPath: "m.malloy",
+         },
+         connection: "credible",
+         table: "qc_v_copy",
+         kind: "view",
+         shape: shapeOf(view, "vq"),
+      },
+   ];
+});
+
+afterAll(async () => {
+   for (const c of connections) await c.close();
+});
+
+async function compiled(query: string) {
+   const prepared = (await runtime
+      .loadModel(new URL(SERVED_URL))
+      .loadQuery(query)
+      .getPreparedQuery()) as unknown as {
+      _query: unknown;
+      _modelDef: ModelDef;
+   };
+   return prepared;
+}
+
+async function refusalOf(
+   query: string,
+   check: typeof assertRefinementWhere,
+   among: readonly ExtractQueryTarget[] = targets,
+): Promise<Error | undefined> {
+   const { _query, _modelDef } = await compiled(query);
+   try {
+      check(_query, _modelDef, among);
+   } catch (error) {
+      return error as Error;
+   }
+   return undefined;
+}
+
+describe("an extract query's shape", () => {
+   it("reads the plain projections a refinement's where: may name", () => {
+      const q = targets[0].shape!;
+      expect([...q.whereable].sort()).toEqual(["account_id", "dbl", "name"]);
+      expect(q.outputs).toEqual([
+         "name",
+         "account_id",
+         "dbl",
+         "renamed",
+         "dt_month",
+         "total",
+         "n",
+         "r",
+      ]);
+   });
+
+   it("names its output-filtering constructs in first-use order", () => {
+      expect(targets[0].shape!.filtersOutput).toEqual(["limit", "calculate"]);
+      expect(targets[1].shape!.filtersOutput).toEqual([]);
+   });
+
+   it("reads zone-dependent outputs through dimensions, never a date's truncation or a raw timestamp", () => {
+      expect([...targets[1].shape!.zoneDependent].sort()).toEqual([
+         "c",
+         "d_month",
+      ]);
+      expect([...targets[2].shape!.zoneDependent]).toEqual(["d"]);
+      expect(targets[0].shape!.zoneDependent.has("dt_month")).toBe(false);
+   });
+
+   it("reads all() and exclude(), and a nest, as filtering the output", async () => {
+      const def = (
+         await runtime
+            .loadModel(
+               `${ORIGINAL}\nquery: w is s -> { group_by: name; aggregate: pct is total / all(total); nest: by_name }`,
+            )
+            .getModel()
+      )._modelDef;
+      expect(
+         extractQueryShape(def.contents.w as never, def).filtersOutput,
+      ).toEqual(["all()", "nest"]);
+   });
+});
+
+describe("a refinement's where: on a target's call", () => {
+   it("admits a where: on plain projections, and a refinement with no where:", async () => {
+      for (const query of [
+         "run: q + { where: name = 'a' and account_id > 0 }",
+         "run: q + { where: dbl > 1 }",
+         "run: q + { limit: 3 }",
+         "run: q -> { where: total > 1; select: * }",
+         "run: q",
+         "run: __publisher_x_by_name + { where: name = 'a' }",
+      ]) {
+         expect([query, await refusalOf(query, assertRefinementWhere)]).toEqual(
+            [query, undefined],
+         );
+      }
+   });
+
+   it("refuses a where: on a measure output, a renamed output, or a computed one", async () => {
+      for (const [query, field] of [
+         ["run: q + { where: total > 1 }", "total"],
+         ["run: q + { where: n > 1 }", "n"],
+         ["run: q + { where: renamed = 'a' }", "renamed"],
+         ["run: q + { where: name = 'a' or r = 1 }", "r"],
+         ["run: q + { where: dt_month = @2024-01 }", "dt_month"],
+         ["run: __publisher_x_by_name + { where: d = @2024-01-01 }", "d"],
+         ["run: __publisher_x_by_name + { where: total > 0 }", "total"],
+      ] as const) {
+         const refusal = await refusalOf(query, assertRefinementWhere);
+         expect([query, refusal?.constructor]).toEqual([
+            query,
+            ExtractRefinementRefusedError,
+         ]);
+         expect(refusal!.message).toContain(`names ${field},`);
+      }
+   });
+
+   it("answers in the contract's words, with the target's form in the body", async () => {
+      const refusal = (await refusalOf(
+         "run: q + { where: total > 1 }",
+         assertRefinementWhere,
+      )) as ExtractRefinementRefusedError;
+      expect(refusal.message).toBe(
+         "EXTRACT_REFINEMENT_REFUSED: the extract into credible.qc_q_copy (query q in m.malloy) cannot answer: a refinement of it cannot be answered from its stored copy (its where: names total, which q outputs as something other than s's total (a measure, its own definition, or another value under that name), so it would filter the stored output where live filters s's rows; filter in a later stage (q -> { where: … }) instead). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+      );
+      const answer = internalErrorToHttpError(refusal, { log: false });
+      expect([answer.status, answer.json.reason, answer.json.extract]).toEqual([
+         400,
+         "EXTRACT_REFINEMENT_REFUSED",
+         {
+            target: "credible.qc_q_copy",
+            queryName: "q",
+            modelPath: "m.malloy",
+         },
+      ]);
+      const view = (await refusalOf(
+         "run: __publisher_x_by_name + { where: d = @2024-01-01 }",
+         assertRefinementWhere,
+      )) as ExtractRefinementRefusedError;
+      expect(view.message).toContain("(view s.by_name in m.malloy)");
+      expect(view.details()).toEqual({
+         target: "credible.qc_v_copy",
+         sourceName: "s",
+         viewName: "by_name",
+         modelPath: "m.malloy",
+      });
+   });
+
+   it("follows a call through an alias, in the model or the caller's text, by what it compiled to", async () => {
+      for (const [query, field] of [
+         ["run: q_alias + { where: total > 1 }", "total"],
+         ["query: al is q\nrun: al + { where: n > 1 }", "n"],
+         ["query: al2 is q + { where: total > 1 }\nrun: al2", "total"],
+         ["run: v_alias + { where: total > 0 }", "total"],
+         // A first stage that adds an output still merges into the re-root.
+         [
+            "query: al is q + { select: n2 is n }\nrun: al + { where: n > 1 }",
+            "n",
+         ],
+         [
+            "query: al is q + { calculate: r2 is rank() }\nrun: al + { where: total > 1 }",
+            "total",
+         ],
+         [
+            "query: al is v_alias + { select: t2 is total }\nrun: al + { where: total > 1 }",
+            "total",
+         ],
+         // A later stage after the refinement does not hide it.
+         ["run: q + { where: total > 1 } -> { select: * }", "total"],
+         // Nor does a source built on it.
+         [
+            "source: sx is q + { where: total > 1 }\nrun: sx -> { select: * }",
+            "total",
+         ],
+      ] as const) {
+         const refusal = await refusalOf(query, assertRefinementWhere);
+         expect([query, refusal?.constructor]).toEqual([
+            query,
+            ExtractRefinementRefusedError,
+         ]);
+         expect(refusal!.message).toContain(`names ${field},`);
+      }
+      for (const query of [
+         "run: q_alias + { where: name = 'a' }",
+         "run: q_alias -> { where: total > 1; select: * }",
+      ]) {
+         expect([query, await refusalOf(query, assertRefinementWhere)]).toEqual(
+            [query, undefined],
+         );
+      }
+   });
+
+   it("reads every marked stage, and refuses one whose marker names no target of the package, or more than one", async () => {
+      const fake = (t: string) =>
+         `'publisher-extract-reroot ${t}' = 'publisher-extract-reroot ${t}'`;
+      for (const query of [
+         // A fake marker after the real stage does not hide it, nor pass itself.
+         `source: qs is q + { where: total > 1 }\nrun: qs -> { where: ${fake("credible.zzz")}, name = 'a'; select: * }`,
+         `run: q -> { where: ${fake("credible.zzz")}; select: * }`,
+         // Inside a nest.
+         `source: qs is q + { where: total > 1 }\nrun: qs -> { group_by: name; nest: x is { where: ${fake("credible.zzz")}; group_by: n } }`,
+         // The view form.
+         `source: vs is v_alias + { where: total > 0 }\nrun: vs -> { where: ${fake("credible.zzz")}; select: * }`,
+         // A fake marker in the real stage, before or after the real one.
+         `run: q + { where: ${fake("credible.zzz")} }`,
+         `run: q + { where: ${fake("credible.qc_z_copy")} }`,
+      ]) {
+         expect([
+            query,
+            (await refusalOf(query, assertRefinementWhere))?.constructor,
+         ]).toEqual([query, ExtractRefinementRefusedError]);
+      }
+      // A fake marker naming a real target holds its stage to that target's rule.
+      expect(
+         await refusalOf(
+            `run: q -> { where: ${fake("credible.qc_q_copy")}, total > 1; select: * }`,
+            assertRefinementWhere,
+         ),
+      ).toBeInstanceOf(ExtractRefinementRefusedError);
+      expect(
+         await refusalOf(
+            `run: q -> { where: ${fake("credible.qc_q_copy")}, name = 'a'; select: * }`,
+            assertRefinementWhere,
+         ),
+      ).toBeUndefined();
+   });
+
+   it("fails closed when the target's shape could not be read", async () => {
+      const unread = targets.map((t) => ({ ...t, shape: undefined }));
+      expect(
+         await refusalOf(
+            "run: q + { where: name = 'a' }",
+            assertRefinementWhere,
+            unread,
+         ),
+      ).toBeInstanceOf(ExtractRefinementRefusedError);
+   });
+
+   it("is told by what the query compiled to: a query of other outputs over the same copy is its own", async () => {
+      expect(
+         await refusalOf(
+            "run: credible.table('qc_q_copy') -> { select: name, total; where: total > 1 }",
+            assertRefinementWhere,
+         ),
+      ).toBeUndefined();
+   });
+});
+
+describe("a timezone: query over a stored truncation", () => {
+   it("refuses one that reads a zone-dependent output, by any route", async () => {
+      for (const [query, field] of [
+         ["run: z + { timezone: 'America/New_York' }", "d_month"],
+         ["run: z -> { timezone: 'UTC'; group_by: c }", "c"],
+         [
+            "run: reader -> { timezone: 'America/New_York'; group_by: m2 }",
+            "d_month",
+         ],
+         [
+            "run: joined -> { timezone: 'America/New_York'; group_by: zz.d_month }",
+            "d_month",
+         ],
+         ["run: __publisher_x_by_name + { timezone: 'America/New_York' }", "d"],
+         // A source built on the copy that sets its own zone: a storage=
+         // source over a head, rewritten, reads the head's truncations so.
+         ["run: zoned -> { group_by: d_month }", "d_month"],
+      ] as const) {
+         const refusal = await refusalOf(query, assertTimezoneReads);
+         expect([query, refusal?.constructor]).toEqual([
+            query,
+            ExtractTimezoneRefusedError,
+         ]);
+         expect((refusal as ExtractTimezoneRefusedError).field).toBe(field);
+      }
+   });
+
+   it("admits one that reads no zone-dependent output, and any query without timezone:", async () => {
+      for (const query of [
+         "run: z -> { timezone: 'America/New_York'; group_by: id, name, ts }",
+         "run: z -> { group_by: d_month }",
+         "run: reader -> { group_by: m2 }",
+         "run: q + { timezone: 'America/New_York' }",
+      ]) {
+         expect([query, await refusalOf(query, assertTimezoneReads)]).toEqual([
+            query,
+            undefined,
+         ]);
+      }
+   });
+
+   it("answers in the contract's words, with extract.field", async () => {
+      const refusal = (await refusalOf(
+         "run: z -> { timezone: 'UTC'; group_by: c }",
+         assertTimezoneReads,
+      )) as ExtractTimezoneRefusedError;
+      expect(refusal.message).toBe(
+         "EXTRACT_TIMEZONE_REFUSED: the extract into credible.qc_z_copy (query z in m.malloy) cannot answer: a timezone: query reads a stored truncation its copy holds in the build's zone (c). Its readers are answered only from its own table, never from its origin or from another table of credible.",
+      );
+      const answer = internalErrorToHttpError(refusal, { log: false });
+      expect([answer.status, answer.json.reason, answer.json.extract]).toEqual([
+         400,
+         "EXTRACT_TIMEZONE_REFUSED",
+         {
+            target: "credible.qc_z_copy",
+            queryName: "z",
+            modelPath: "m.malloy",
+            field: "c",
+         },
+      ]);
+   });
+
+   it("holds every column zone-dependent when the target's shape could not be read", async () => {
+      const unread = targets.map((t) => ({ ...t, shape: undefined }));
+      expect(
+         await refusalOf(
+            "run: z -> { timezone: 'UTC'; group_by: id }",
+            assertTimezoneReads,
+            unread,
+         ),
+      ).toBeInstanceOf(ExtractTimezoneRefusedError);
+   });
+});

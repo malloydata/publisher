@@ -1,0 +1,7 @@
+{
+  "loadError": [
+    "The package's #(extract) declarations cannot be bound:",
+    "m.malloy:4: [extract-collation-unacknowledged] people.name compares under ci, a nondeterministic collation on pg, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare=\"exact\" on name to accept that"
+  ],
+  "rounds": []
+}

@@ -144,8 +144,7 @@
       },
       "rollup@<hammer>/ujp/ujp.malloy": {
         "annotationFields": {
-          "name": "ujp_rollup",
-          "storage": "lake"
+          "name": "ujp_rollup"
         },
         "columns": [
           {

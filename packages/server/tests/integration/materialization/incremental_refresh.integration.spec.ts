@@ -17,16 +17,14 @@ const PROJECT_NAME = "incremental-refresh-project";
 // publish test gets its own environment rather than tearing down the one the
 // load tests are reading.
 const PUBLISH_PROJECT_NAME = "incremental-publish-project";
-const REFUSED_ALONE_PACKAGE = "persist-incremental-test";
+const INCREMENTAL_PACKAGE = "persist-incremental-test";
 const INVALID_PACKAGE = "persist-advisory-test";
 
 // The incremental gate's SEVERITY over the real REST surface: a rejected
 // declaration fails the load and a publish of it, while an advisory rides the
 // package's warnings and fails nothing.
 //
-// Both fixtures run on DuckDB, which the incremental dialect allowlist EXCLUDES,
-// and that is what makes them the right fixtures at this level: they reach a
-// rejection without needing a live Postgres or BigQuery. The two paths matter
+// Both fixtures run on DuckDB, so they need no live warehouse. The two paths matter
 // separately because a package can arrive by either — `POST /packages` for a
 // publish, and environment creation (as here) for the load a control plane's
 // worker performs, which never passes through the publish endpoint.
@@ -53,8 +51,8 @@ describe("Incremental refresh over REST", () => {
             name: PROJECT_NAME,
             packages: [
                {
-                  name: REFUSED_ALONE_PACKAGE,
-                  location: fixtureDir(REFUSED_ALONE_PACKAGE),
+                  name: INCREMENTAL_PACKAGE,
+                  location: fixtureDir(INCREMENTAL_PACKAGE),
                },
                {
                   name: INVALID_PACKAGE,
@@ -71,7 +69,7 @@ describe("Incremental refresh over REST", () => {
       }
 
       await waitUntilOk(
-         `${baseUrl}/api/v0/environments/${PROJECT_NAME}/packages/${REFUSED_ALONE_PACKAGE}`,
+         `${baseUrl}/api/v0/environments/${PROJECT_NAME}/packages/${INCREMENTAL_PACKAGE}`,
          "Test package",
       );
    });
@@ -121,10 +119,10 @@ describe("Incremental refresh over REST", () => {
       expect(failure).toBeDefined();
       expect(failure?.environment).toBe(PROJECT_NAME);
       expect(failure?.message).toContain("[persist-unknown-key]");
-      // The valid declaration refused alone is not a load error.
+      // The valid declaration is not a load error.
       expect(
          (status.loadErrors ?? []).some(
-            (e) => e.package === REFUSED_ALONE_PACKAGE,
+            (e) => e.package === INCREMENTAL_PACKAGE,
          ),
       ).toBe(false);
    });
@@ -158,34 +156,20 @@ describe("Incremental refresh over REST", () => {
       expect(body.message).toContain("[persist-unknown-key]");
    });
 
-   it("LOADS a package whose incremental declaration DuckDB cannot honour, refusing that source alone", async () => {
-      // Valid but unbuildable here: the source is not built and answers live,
-      // and the package serves.
+   it("LOADS a package with a valid incremental declaration on DuckDB, and plans its source", async () => {
       const res = await fetch(
-         `${baseUrl}/api/v0/environments/${PROJECT_NAME}/packages/${REFUSED_ALONE_PACKAGE}`,
+         `${baseUrl}/api/v0/environments/${PROJECT_NAME}/packages/${INCREMENTAL_PACKAGE}`,
       );
       expect(res.status).toBe(200);
       const pkg = (await res.json()) as {
-         warnings?: {
-            message: string;
-            subject?: string;
-            code?: string;
-            severity?: string;
-         }[];
+         warnings?: { code?: string }[];
          buildPlan?: { sources?: Record<string, { name?: string }> };
       };
-      const refused = (pkg.warnings ?? []).find(
-         (w) => w.code === "persist-not-built",
-      );
-      expect(refused).toMatchObject({
-         severity: "warn",
-         subject: "daily_orders",
-      });
-      expect(refused?.message).toContain('dialect "duckdb"');
-      expect(refused?.message).toContain(
-         "postgres, snowflake, standardsql (BigQuery)",
-      );
-      // Not built: off the build plan.
-      expect(Object.values(pkg.buildPlan?.sources ?? {})).toEqual([]);
+      expect(
+         (pkg.warnings ?? []).filter((w) => w.code === "persist-not-built"),
+      ).toEqual([]);
+      expect(
+         Object.values(pkg.buildPlan?.sources ?? {}).map((s) => s.name),
+      ).toEqual(["daily_orders"]);
    });
 });

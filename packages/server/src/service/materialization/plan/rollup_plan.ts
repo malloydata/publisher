@@ -74,12 +74,11 @@
  * readers are `governance/ir/source_graph.ts`'s single walk).
  */
 
-import { refusalKey, tierOf } from "./refusal_key";
+import { refusalKey } from "./refusal_key";
 import { keyCheckPipeline } from "../text/key_check_text";
 import {
    primaryKeyOf,
    recordedTimezoneOf,
-   stageZonedTruncations,
    timezoneOf,
 } from "../../governance/ir/compiled_model";
 import type { ModelDef, SourceDef } from "@malloydata/malloy";
@@ -97,11 +96,7 @@ import { rowFilterOnComposite } from "../../composite_row_filter";
 import { collectEntryPointGates } from "../../gate_classification";
 import { rowFilterFieldsRedefined } from "../../filter_binding_guard";
 import { createHash } from "node:crypto";
-import {
-   ownLevelNotes,
-   type AnnotationNote,
-   type AnnotationsDef,
-} from "../../annotations";
+import { ownLevelNotes, type AnnotationNote } from "../../annotations";
 import {
    declaredFieldNotes,
    declaredNotes,
@@ -130,15 +125,7 @@ import {
    unboundParameterNamesOf,
    unboundParameterReason,
 } from "./persist_source_fields";
-import { STORAGE_DIALECT } from "../domain/dialect";
-import { storedMalloyType } from "../stored_column_types";
-import {
-   destinationOf,
-   placementOf,
-   readNotes,
-   readNotesIfAny,
-   readRouteIfAny,
-} from "./declaration";
+import { emptyStorageOf, readNotes, readRouteIfAny } from "./declaration";
 import { Annotations } from "@malloydata/malloy";
 import type { DeclaredFreshness } from "../domain/freshness";
 import {
@@ -228,18 +215,15 @@ export interface ParentKeyNeed {
 }
 
 /**
- * Whether a rollup at `placement` over a gated base may be read past its
- * base's gate (and so is worth building), by the gate policy: on either
- * tier, under own-gate keeping (gated sources stay off) when every gate is the base's `own`, or a lock reading no row field.
+ * Whether a rollup over a gated base may be read past its base's gate (and
+ * so is worth building), by the gate policy: under own-gate keeping (gated
+ * sources stay off) when every gate is the base's `own`, or a lock reading
+ * no row field.
  */
-function rollupsServeGatedBases(
-   placement: { storage?: string },
-   own: boolean,
-   lockOnly: boolean,
-): boolean {
+function rollupsServeGatedBases(own: boolean, lockOnly: boolean): boolean {
    return tableKeepsGates({
       kind: "rollup",
-      tier: placement.storage === undefined ? "database" : "storage",
+      tier: "database",
       declaredByPersist: false,
       baseGateProven: true,
       gate: baseGateOf(own, lockOnly),
@@ -283,8 +267,8 @@ function isRollupVariantPlan(plan: unknown): plan is RollupVariantPlan {
 /**
  * Whether a planned rollup's base gate is enforced when it is read (route, then
  * govern, for rollups): `govern()` grafts and proves the base's gates on the
- * rollup variant, so the tier checks that refuse a gated build (the database
- * and storage `authorize` refusals) do not apply to it. True only for a rollup
+ * rollup variant, so the tier check that refuses a gated build (the database
+ * `authorize` refusal) does not apply to it. True only for a rollup
  * the rollup leg planned (a `#(rollup)` one, or a v1 `#@ preaggregate` line
  * read as one) over a gated base, whose every gate the planner proved exact on
  * the rollup (table 1: each field a grain dimension, no gated join), at a
@@ -298,10 +282,7 @@ export function rollupGateEnforcedAtRead(plan: unknown): boolean {
    const variant = isRollupVariantPlan(plan);
    return tableKeepsGates({
       kind: "rollup",
-      tier:
-         (plan as { storage?: unknown }).storage === undefined
-            ? "database"
-            : "storage",
+      tier: "database",
       declaredByPersist: !variant,
       baseGateProven: variant && plan.baseGated === true,
       gate: baseGateOf(
@@ -323,9 +304,9 @@ export type RollupRefusal = {
    sourceName: string;
    measure?: string;
 } & (
-   | { tier: "malformed" }
-   | { tier: "deprecated" }
-   | { tier: "unservable"; refused: RefusalKey }
+   | { outcome: "malformed" }
+   | { outcome: "deprecated" }
+   | { outcome: "unservable"; refused: RefusalKey }
 );
 
 /**
@@ -333,7 +314,7 @@ export type RollupRefusal = {
  * planned: named by the measure's path on its base (the base alone for a
  * refusal of every rollup on it), and keyed, in the base file's rollup
  * companion where no author source is declared, by that name and the table
- * it would have had (its grain and destination), so two refused
+ * it would have had (its grain), so two refused
  * declarations on one measure are two records.
  */
 export function measureRefusalKey(
@@ -341,20 +322,18 @@ export function measureRefusalKey(
    baseName: string,
    measure: string | undefined,
    reason: RefusedReason,
-   table?: { grain: readonly string[]; storage?: string },
+   table?: { grain: readonly string[] },
 ): RefusalKey {
    const url = splitSourceID(baseSourceID)?.url ?? "";
    const name = measure !== undefined ? `${baseName}.${measure}` : baseName;
-   const at = table
-      ? `[${[...table.grain].sort().join(",")}${table.storage !== undefined ? ` in ${table.storage}` : ""}]`
-      : "";
+   const at = table ? `[${[...table.grain].sort().join(",")}]` : "";
    // The tier its table would live in; a refusal of every rollup on a
    // source names no table, and reads as the database's.
    return refusalKey(
       `${name}${at}@${rollupCompanionURLOf(url)?.href ?? `${url}${ROLLUP_COMPANION_SUFFIX}`}`,
       name,
       reason,
-      tierOf(table?.storage),
+      "database",
    );
 }
 
@@ -464,7 +443,6 @@ function declaredRollupNotes(
 interface Declaration {
    measure: string;
    grain: string[];
-   storage?: string;
    /**
     * The schema or dataset its table is created in: its `name=`'s container,
     * its deprecated `namespace=`, or its base's `name=` container.
@@ -481,8 +459,8 @@ interface Declaration {
 /**
  * Read one note as a declaration, or a refusal. Unknown keys are malformed on
  * this route (the key set is closed); so is a grain that is not a list of
- * names, a `name=` with no container to place its table in, a container
- * beside a storage destination, and an `@env.` reference,
+ * names, a `name=` with no container to place its table in, and an `@env.`
+ * reference,
  * which is never read from a route Publisher owns. Each fails the load.
  */
 function readDeclaration(
@@ -491,7 +469,7 @@ function readDeclaration(
    sourceName: string,
 ): Declaration | RollupRefusal {
    const refuse = (code: string, why: string): RollupRefusal => ({
-      tier: "malformed",
+      outcome: "malformed",
       code,
       message: `#(rollup) on measure "${measure}" of source "${sourceName}" ${why}`,
       sourceName,
@@ -519,7 +497,7 @@ function readDeclaration(
    if (unknown.length > 0) {
       return refuse(
          "rollup-unknown-key",
-         `has ${unknown.map((k) => `\`${k}=\``).join(", ")}, which it does not read; it reads grain=, storage=, name= and freshness.window= / freshness.fallback=`,
+         `has ${unknown.map((k) => `\`${k}=\``).join(", ")}, which it does not read; it reads grain=, name= and freshness.window= / freshness.fallback=`,
       );
    }
    const fresh = readFreshnessGroup(tag, ["freshness"]);
@@ -547,11 +525,10 @@ function readDeclaration(
          "has a grain=[…] that names nothing, or holds something other than quoted dimension names",
       );
    }
-   const placed = placementOf(tag);
-   if ("refused" in placed) {
+   if (emptyStorageOf(tag)) {
       return refuse(
          ROLLUP_INVALID_CODE,
-         "has a storage= that is not a destination name",
+         "has a storage= that names nothing; remove it, since a rollup is built in its base's own warehouse",
       );
    }
    const keyText = (key: string) =>
@@ -564,22 +541,11 @@ function readDeclaration(
       return refuse(ROLLUP_INVALID_CODE, placedIn.invalid);
    }
    const namespace = placedIn.container;
-   const storage =
-      "placement" in placed && placed.placement.tier === "storage"
-         ? placed.placement.destination
-         : undefined;
-   if (storage !== undefined && namespace !== undefined) {
-      return refuse(
-         ROLLUP_INVALID_CODE,
-         `names both storage= and ${placedIn.deprecatedNamespace ? "namespace=" : "name="}; a destination places its own tables`,
-      );
-   }
    return {
       measure,
       grain: [...new Set((grain as string[]).map((g) => g.trim()))].sort(
          byCodepoint,
       ),
-      ...(storage !== undefined ? { storage } : {}),
       ...(namespace !== undefined ? { namespace } : {}),
       ...(placedIn.deprecatedNamespace ? { deprecatedNamespace: true } : {}),
       ...(placedIn.prefix !== undefined ? { prefix: placedIn.prefix } : {}),
@@ -613,14 +579,15 @@ export function rollupName(
    baseDeclaredName: string,
    packageRelativeSourceID: string,
    grain: readonly string[],
-   placement: { storage?: string; namespace?: string },
+   placement: { namespace?: string },
 ): string {
    const slug = grain.join("_").replace(/[^A-Za-z0-9_]/g, "_");
    return `${baseDeclaredName}__rollup__${slug.slice(0, NAME_SLUG_LIMIT)}__${digest(
       [
          packageRelativeSourceID,
          ...grain,
-         `storage=${placement.storage ?? ""}`,
+         // Kept in the digest so a rollup's name is stable across releases.
+         "storage=",
          `namespace=${placement.namespace ?? ""}`,
       ],
    )}`;
@@ -632,7 +599,7 @@ interface RollupPlanContext {
    packageRelativeSourceID(sourceID: string): string;
    /**
     * For tests: whether a gated base's rollups are read past its gate,
-    * standing in for {@link rollupsServeGatedBases} at every placement.
+    * standing in for {@link rollupsServeGatedBases}.
     */
    readUnderGates?: boolean;
    /**
@@ -693,15 +660,13 @@ export function planSourceRollups(
          decomposed.set(decl.measure, d);
       }
       const measure = rollupMeasureOf(decl, d, facts);
-      if ("tier" in measure) {
+      if ("outcome" in measure) {
          refused.push(measure);
          continue;
       }
-      const key = [
-         ...decl.grain,
-         `storage=${decl.storage ?? ""}`,
-         `namespace=${decl.namespace ?? ""}`,
-      ].join("\u0000");
+      const key = [...decl.grain, `namespace=${decl.namespace ?? ""}`].join(
+         "\u0000",
+      );
       const group = groups.get(key) ?? {
          decl,
          measures: [],
@@ -726,7 +691,7 @@ export function planSourceRollups(
       );
       if ("conflict" in merged) {
          refused.push({
-            tier: "malformed",
+            outcome: "malformed",
             code: ROLLUP_INVALID_CODE,
             message: `rollups of source "${sourceName}" declare a different freshness.${merged.conflict}= on measures at the grain [${group.decl.grain.join(", ")}]; one grain is one rollup table, so give every measure at it the same one`,
             sourceName,
@@ -738,7 +703,7 @@ export function planSourceRollups(
       const prefixes = new Set(group.declarations.map((d) => d.prefix ?? ""));
       if (prefixes.size > 1) {
          refused.push({
-            tier: "malformed",
+            outcome: "malformed",
             code: ROLLUP_INVALID_CODE,
             message: `rollups of source "${sourceName}" name different tables (name=) on measures at the grain [${group.decl.grain.join(", ")}]; one grain is one rollup table, so give every measure at it the same name=`,
             sourceName,
@@ -788,7 +753,7 @@ function rollupDeclarationsOf(
    const sources = scopeOf(map);
    const declarations: Declaration[] = [];
    // One placement rule for both spellings: a grain with no container of its
-   // own (and no storage=) is created beside its base's database `name=`,
+   // own is created beside its base's database `name=`,
    // and a deprecated `namespace=` is read with a warning naming `name=`.
    const inherited = basePersistNamespace(
       { annotations: def.annotations },
@@ -801,7 +766,7 @@ function rollupDeclarationsOf(
          if (!deprecationWarned.has(key)) {
             deprecationWarned.add(key);
             refused.push({
-               tier: "deprecated",
+               outcome: "deprecated",
                code: ROLLUP_NAMESPACE_DEPRECATED_CODE,
                message: `Measure "${decl.measure}" of source "${sourceName}" places its rollup with namespace="${decl.namespace}": ${namespaceRewrite(decl.namespace)}.`,
                sourceName,
@@ -809,9 +774,7 @@ function rollupDeclarationsOf(
             });
          }
       }
-      return decl.namespace === undefined &&
-         decl.storage === undefined &&
-         inherited !== undefined
+      return decl.namespace === undefined && inherited !== undefined
          ? { ...decl, namespace: inherited }
          : decl;
    };
@@ -831,7 +794,7 @@ function rollupDeclarationsOf(
          // One spelling per measure: two would read as two declarations of
          // one rollup, and an author editing one would miss the other.
          refused.push({
-            tier: "malformed",
+            outcome: "malformed",
             code: ROLLUP_INVALID_CODE,
             message: `measure "${name}" of source "${sourceName}" carries both #(rollup) and #(preaggregate); #(preaggregate) is #(rollup)'s deprecated spelling, so write each of its lines as #(rollup)`,
             sourceName,
@@ -841,7 +804,7 @@ function rollupDeclarationsOf(
       }
       if (aliased.length > 0) {
          refused.push({
-            tier: "deprecated",
+            outcome: "deprecated",
             code: DEPRECATED_PREAGGREGATE_ANNOTATION_CODE,
             message: `Measure "${name}" of source "${sourceName}" is annotated #(preaggregate), a deprecated synonym of #(rollup) that takes the same keys and is read exactly as #(rollup). Write #(rollup).`,
             sourceName,
@@ -850,7 +813,7 @@ function rollupDeclarationsOf(
       }
       for (const note of notes) {
          const read = readDeclaration(note, name, sourceName);
-         if ("tier" in read) refused.push(read);
+         if ("outcome" in read) refused.push(read);
          else declarations.push(placed(read));
       }
    }
@@ -872,7 +835,7 @@ function rollupDeclarationsOf(
          }
          for (const line of lines) {
             const read = readDeclaration(line.note, name, sourceName);
-            if ("tier" in read) refused.push(read);
+            if ("outcome" in read) refused.push(read);
             else declarations.push(placed(read));
          }
       }
@@ -888,7 +851,7 @@ function rollupDeclarationsOf(
    );
    if (new Set(sourceNotes.map((note) => routeOfNote(note.text))).size > 1) {
       refused.push({
-         tier: "malformed",
+         outcome: "malformed",
          code: ROLLUP_INVALID_CODE,
          message: `source "${sourceName}" carries both #(rollup) and #(preaggregate); #(preaggregate) is #(rollup)'s deprecated spelling, and neither goes on a source: each goes on the measure to store`,
          sourceName,
@@ -923,13 +886,13 @@ function notAMeasure(
 ): RollupRefusal {
    return field === undefined
       ? {
-           tier: "malformed",
+           outcome: "malformed",
            code: "rollup-not-a-measure",
            message: `${spelling} is on source "${sourceName}"; it goes on a measure, with the dimensions to store it at in its grain=[…]`,
            sourceName,
         }
       : {
-           tier: "malformed",
+           outcome: "malformed",
            code: "rollup-not-a-measure",
            message: `${spelling} is on "${field}" of source "${sourceName}", which is not a measure; it goes on the measure to store, and the dimensions to store it at go in its grain=[…]`,
            sourceName,
@@ -978,13 +941,8 @@ interface RollupFacts {
    /** The time zone the source sets, and whether a source in it joins it. */
    zone: ReturnType<typeof timezoneOf>;
    joinedInZone: boolean;
-   /**
-    * The timestamp truncations the source's query computed in a zone of its
-    * own ({@link stageZonedTruncations}).
-    */
-   stageZoned: ReadonlySet<string>;
-   /** Whether a same-zone joiner reads a rollup placed in `storage` (none: database). */
-   readInZone(storage: string | undefined): boolean;
+   /** Whether a source in the same zone joins it, the only reader of its rollup. */
+   readInZone: boolean;
    scope: Parameters<typeof decomposeMeasure>[1];
    /** The joins a field path reads, or undefined when unknown. */
    joinsRead(path: readonly string[]): string[] | undefined;
@@ -1064,9 +1022,7 @@ function rollupFactsOf(
    // times in that zone, and the base branch reads no query on it from a
    // rollup (`TIME_ZONE`), whose variant is redeclared without the zone. The
    // only reader left is the join branch: through a join from a source
-   // in the same zone, to a database rollup or to one in a `storage=`
-   // destination the joining source is stored in too (the branch reads no
-   // other: `CROSS_CONNECTION`). Anything else is never read.
+   // in the same zone. Anything else is never read.
    // rollup_plan.spec.ts pins both.
    const zone = timezoneOf(def);
    const joinersInZone =
@@ -1080,13 +1036,7 @@ function rollupFactsOf(
                     .joinsOf(n.sourceID)
                     .some((j) => j.sourceID === node.sourceID),
            );
-   /** Whether a same-zone joiner reads a rollup placed in `storage` (none: database). */
-   const readInZone = (storage: string | undefined) =>
-      storage === undefined
-         ? joinersInZone.length > 0
-         : joinersInZone.some((n) =>
-              storedDestinationsOf(map, n.def).has(storage),
-           );
+   const readInZone = joinersInZone.length > 0;
    const scope = {
       measureCode: (n: string) => {
          const f = byName.get(n);
@@ -1113,7 +1063,7 @@ function rollupFactsOf(
       decl: Declaration,
       why: string,
    ): RollupRefusal => ({
-      tier: "unservable",
+      outcome: "unservable",
       code: ROLLUP_NOT_BUILT_CODE,
       message: `#(rollup) on measure "${decl.measure}" of source "${sourceName}" is not built, so the measure is served live: ${why}.`,
       sourceName,
@@ -1141,7 +1091,6 @@ function rollupFactsOf(
       timeFields,
       zone,
       joinedInZone: joinersInZone.length > 0,
-      stageZoned: stageZonedTruncations(def),
       readInZone,
       scope,
       joinsRead,
@@ -1168,8 +1117,7 @@ function unboundParametersOf(def: unknown): string[] {
 /**
  * Why `decl` is not built, as a refusal; undefined when it may be built. Checked in order: a hidden
  * measure, a grain that is not the source's dimensions, the current time, the
- * source's own time zone, a hidden grain dimension, a `storage=` grain no
- * stored read declares, and the source's gates.
+ * source's own time zone, a hidden grain dimension, and the source's gates.
  */
 function declarationRefusal(
    decl: Declaration,
@@ -1188,7 +1136,7 @@ function declarationRefusal(
    const grainProblem = grainProblemOf(decl.grain, facts);
    if (grainProblem) {
       return {
-         tier: "malformed",
+         outcome: "malformed",
          code: "rollup-unknown-grain",
          message: `#(rollup) on measure "${decl.measure}" of source "${sourceName}": ${grainProblem}`,
          sourceName,
@@ -1227,31 +1175,11 @@ function declarationRefusal(
          `${timeRead}, which a rollup would fix at build time while a live query reads it again at every read`,
       );
    }
-   if (zone !== undefined && !facts.readInZone(decl.storage)) {
-      const noJoin =
-         decl.storage === undefined || !facts.joinedInZone
-            ? "no source in the same zone joins it"
-            : `no source in the same zone that joins it is stored in \`${decl.storage}\`, the only place a join reads a rollup there from`;
+   if (zone !== undefined && !facts.readInZone) {
       return unservable(
          "time_zone",
          decl,
-         `the source sets its own time zone (\`timezone: '${zone}'\`), and a query on it is never read from a rollup, whose stored times would be read in another zone, nor through a join (${noJoin}), so its table would cost a build no query reads`,
-      );
-   }
-   // A `storage=` rollup is read through a declaration that restates each
-   // timestamp truncation over its stored value in the reading query's zone,
-   // which truncates one its source's query computed in a zone of its own
-   // again and serves a wrong value, so such a rollup is not planned and its
-   // reads are answered live.
-   const stageZoned =
-      decl.storage === undefined
-         ? undefined
-         : decl.grain.find((g) => facts.stageZoned.has(g));
-   if (stageZoned !== undefined) {
-      return unservable(
-         "time_zone",
-         decl,
-         `its grain dimension \`${stageZoned}\` is a truncation its source's query computed in a zone of its own, which a \`storage=\` rollup would truncate again in the reading query's zone`,
+         `the source sets its own time zone (\`timezone: '${zone}'\`), and a query on it is never read from a rollup, whose stored times would be read in another zone, nor through a join (no source in the same zone joins it), so its table would cost a build no query reads`,
       );
    }
    // A hidden grain dimension is stored and redeclared with its modifier on
@@ -1274,25 +1202,6 @@ function declarationRefusal(
          "hidden_field",
          decl,
          `its grain dimension \`${hiddenGrain}\` is private on a source it extends, declared in another file, which a rollup's build copy cannot lift`,
-      );
-   }
-   const unreadableGrain =
-      decl.storage === undefined
-         ? undefined
-         : unreadableStoredGrain(
-              decl.grain,
-              (g) => {
-                 if (!g.includes(".")) return byName.get(g);
-                 const path = pathGrainOf(g, facts);
-                 return "problem" in path ? undefined : path.joined;
-              },
-              facts.dialect,
-           );
-   if (unreadableGrain) {
-      return unservable(
-         "unreadable_grain",
-         decl,
-         `its grain dimension \`${unreadableGrain.name}\` is stored as ${unreadableGrain.storedType}, which no read of a storage destination declares, so its table would cost a build no query reads; leave out storage= to build it in the source's own warehouse, which reads it`,
       );
    }
    if ("refused" in facts.given) {
@@ -1328,7 +1237,7 @@ function declarationRefusal(
       gate.declared &&
       !(
          ctx.readUnderGates ??
-         rollupsServeGatedBases(decl, gate.own, lockOnlyAt(decl, facts))
+         rollupsServeGatedBases(gate.own, facts.gate.lockOnly)
       )
    ) {
       return unservable(
@@ -1605,31 +1514,6 @@ function exactPathRead(e: unknown): [string, string] | undefined {
 }
 
 /**
- * The first grain dimension a `storage=` rollup's table would store as a type
- * no stored read declares ({@link storedMalloyType}: a BLOB, an INTERVAL, a
- * MAP or a JSON), with that type. Every read of the rollup groups by its
- * grain, so such a table is never read. Judged only for a DuckDB-dialect
- * base, whose warehouse type is the type the destination stores; another
- * warehouse's native type may arrive as another type, which serve judges.
- */
-function unreadableStoredGrain(
-   grain: readonly string[],
-   fieldOf: (grain: string) => FieldLike | undefined,
-   dialect: string | undefined,
-): { name: string; storedType: string } | undefined {
-   if (dialect !== STORAGE_DIALECT) return undefined;
-   for (const name of grain) {
-      const f = fieldOf(name);
-      if (f?.type !== "sql native" || typeof f.rawType !== "string") continue;
-      const storedType = f.rawType.toUpperCase();
-      if (storedMalloyType(storedType) === undefined) {
-         return { name, storedType };
-      }
-   }
-   return undefined;
-}
-
-/**
  * The measure `decl` stores, its partials and merge, or the refusal of a
  * measure whose partials cannot be merged or read, that aggregates through a
  * join its grain does not key, or whose partial's column is taken.
@@ -1643,7 +1527,7 @@ function rollupMeasureOf(
    if (isMeasureRefusal(d)) {
       return d.kind === "not_mergeable"
          ? {
-              tier: "malformed",
+              outcome: "malformed",
               code: "rollup-not-mergeable",
               message: `#(rollup) on measure "${decl.measure}" of source "${sourceName}": its partials cannot be merged (${d.detail}). Store sum, count, min and max measures, and derive the rest from them`,
               sourceName,
@@ -1665,7 +1549,7 @@ function rollupMeasureOf(
    );
    if (unstored !== undefined) {
       return {
-         tier: "malformed",
+         outcome: "malformed",
          code: "rollup-not-mergeable",
          message: `#(rollup) on measure "${decl.measure}" of source "${sourceName}": it counts the distinct values of \`${unstored}\` (\`count(${unstored})\`), which its grain [${decl.grain.join(", ")}] does not store, so its partials cannot be merged. Put \`${unstored}\` in the grain to store it`,
          sourceName,
@@ -1788,7 +1672,6 @@ function rollupPlanOf(
       baseSourceID: node.sourceID,
       rollupSourceName: name,
       grainDimensions: decl.grain,
-      ...(decl.storage !== undefined ? { storage: decl.storage } : {}),
       ...(decl.namespace !== undefined ? { namespace: decl.namespace } : {}),
       ...(decl.prefix !== undefined ? { prefix: decl.prefix } : {}),
       // The v1 shape the build plan's wire entry reads (measure names).
@@ -1800,7 +1683,7 @@ function rollupPlanOf(
       rollupMeasures: sorted,
       baseGated: gate.declared,
       ...(gate.declared && gate.own ? { baseGateOwn: true as const } : {}),
-      ...(gate.declared && lockOnlyAt(decl, facts)
+      ...(gate.declared && facts.gate.lockOnly
          ? { baseGateLocksOnly: true as const }
          : {}),
       internalGrain: decl.grain.filter(
@@ -2051,24 +1934,6 @@ function notOwnGate(gate: {
 }
 
 /**
- * Whether a rollup at `decl`'s placement is read past its base's locks as a
- * lock-only base's ({@link locksReadNoRowField}). On `storage=`, only when
- * the base re-applies no given-reading `where:` of its own: the router counts
- * such a term's columns as gate columns (`reads/gate_reads.ts`), so an entry
- * point with one is not a lock-only answer there and every query would
- * answer live. In the database, the router keeps any answer, so the terms do not
- * matter.
- */
-function lockOnlyAt(
-   decl: Pick<Declaration, "storage">,
-   facts: Pick<RollupFacts, "gate" | "given">,
-): boolean {
-   if (!facts.gate.lockOnly) return false;
-   if (decl.storage === undefined) return true;
-   return !("terms" in facts.given) || facts.given.terms.length === 0;
-}
-
-/**
  * Whether every gate in `entries` is an `#(authorize)` lock that reads no row
  * field: each was read off a resolved entry point, is on the lock route,
  * names no field of `def` (`dimensions` and `unkeepable` empty: the same
@@ -2185,12 +2050,11 @@ export function rollupReadsGivenRefusal(
    plan: {
       baseSourceName: string;
       grainDimensions: readonly string[];
-      storage?: string;
    },
    source: { sourceID: string; name: string },
 ): RollupRefusal {
    return {
-      tier: "unservable",
+      outcome: "unservable",
       code: ROLLUP_NOT_BUILT_CODE,
       message:
          `${rollupLabel(plan)} is not built, so its measures ` +
@@ -2203,7 +2067,7 @@ export function rollupReadsGivenRefusal(
          source.sourceID,
          source.name,
          "reads_given",
-         tierOf(plan.storage),
+         "database",
       ),
    };
 }
@@ -2215,14 +2079,14 @@ export function rollupRefusalFinding(
 ): PackageAnnotationFinding {
    return {
       route: ROLLUP_ROUTE,
-      tier: refusal.tier,
+      outcome: refusal.outcome,
       code: refusal.code,
       message: refusal.message,
       subject: refusal.measure
          ? `${refusal.sourceName}.${refusal.measure}`
          : refusal.sourceName,
       model,
-      ...(refusal.tier === "unservable" ? { refused: refusal.refused } : {}),
+      ...(refusal.outcome === "unservable" ? { refused: refusal.refused } : {}),
    };
 }
 
@@ -2231,38 +2095,11 @@ export function rollupRefusalFinding(
 // ---------------------------------------------------------------------------
 
 /**
- * The `storage=` destinations a source's table, or the table of a source it is
- * built on, is declared in: by `#(materialize) storage=` or
- * `#@ persist storage=` on a source of its chain. The join branch reads a rollup
- * in a destination only for a query source the served copy reads from there.
- */
-function storedDestinationsOf(map: SourceMap, struct: unknown): Set<string> {
-   const out = new Set<string>();
-   for (const id of map.chainOf(struct)) {
-      const notes = ownLevelNotes(
-         (map.node(id)?.def as { annotations?: AnnotationsDef } | undefined)
-            ?.annotations,
-      );
-      const read = (route: string, key?: string) => {
-         const own = notes.filter((n) => routeOfNote(n.text) === route);
-         const tag = own.length > 0 ? readNotesIfAny(own, route) : undefined;
-         if (tag && (key === undefined || tag.has(key))) {
-            const destination = destinationOf(tag, key);
-            if (destination !== undefined) out.add(destination);
-         }
-      };
-      read("materialize");
-      read("@", "persist");
-   }
-   return out;
-}
-
-/**
  * The Malloy text of a rollup's key check, or undefined
  * when the rollup's grain is not one dimension. Run against the rollup
  * companion, which imports the base under {@link rollupBaseAlias}, so it reads
  * exactly the rows the rollup's build groups: the base's, on its own
- * connection, for a database and a `storage=` rollup alike. A NULL key meets
+ * connection. A NULL key meets
  * no joining row, so its repeats do not count.
  */
 export function rollupKeyCheckQuery(
@@ -2391,36 +2228,6 @@ export function readsAsJoinMany(
       plan.grainDimensions.length === 1 &&
       plan.grainDimensions[0] === need.joinKeyColumn;
    return need.relationship === "many" || !keyGrain;
-}
-
-/**
- * The stored-table key checks a build runs (each table's `storedKeyCheck`):
- * each of `sourceIDs` (the planned sources, the rollups left out) with a declared
- * primary key, by sourceID, when some `storage=` rollup in `plans` is read
- * through a join keyed on a source's primary key as a join_many. That branch
- * reads the query source's stored table in the destination, so the
- * key is checked over that table at its own build. Empty otherwise: no scan
- * for nothing.
- */
-export function storedKeyChecksOf(
-   plans: readonly RollupVariantPlan[],
-   needs: readonly ParentKeyNeed[],
-   primaryKeyOf: (sourceID: string) => string | undefined,
-   sourceIDs: Iterable<string>,
-): Record<string, string> {
-   const out: Record<string, string> = {};
-   const needed = plans.some(
-      (plan) =>
-         plan.variant === true &&
-         plan.storage !== undefined &&
-         needs.some((need) => readsAsJoinMany(plan, need)),
-   );
-   if (!needed) return out;
-   for (const sourceID of sourceIDs) {
-      const key = primaryKeyOf(sourceID);
-      if (key !== undefined) out[sourceID] = key;
-   }
-   return out;
 }
 
 /**

@@ -28,9 +28,8 @@ tenant's refresh overwrites another tenant's stored rows.
 
 The rule is that a refresh may only write rows the author's filter admits.
 
-Database on purpose (`#@ persist` with no `storage=`). The database gate has
-never refused a given reference, and incremental runs on database tables, so this
-combination needs nothing from the storage tier to be reachable.
+The database gate has never refused a given reference, and incremental runs on
+database tables, so this combination is reachable.
 
 ## Publisher
 
@@ -148,5 +147,5 @@ Expect:
 >
 > Before the fix this build FAILED rather than corrupting: Postgres raises
 > `MERGE command cannot affect row a second time` on the ambiguous match. That
-> guard is the target warehouse's and not ours, which is why the storage sibling
-> exists — DuckDB has no such guard and corrupted both tenants silently.
+> guard is the target warehouse's and not ours: DuckDB has no such guard and
+> corrupted both tenants silently.

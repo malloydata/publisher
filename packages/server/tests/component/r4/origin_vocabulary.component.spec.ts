@@ -3,12 +3,10 @@
 
 /**
  * One mechanism word per table, everywhere a table is reported: the build
- * plan's `origin`, a refusal record's `origin`, a storage serve binding's
- * `origin` and the path report's. Each is the annotation that declared the
- * table: `persist`, `materialize`, `view`, `query` or `preaggregate`. Before,
- * every table that was not a rollup said `persist` on the plan and the
- * binding, a refusal record said nothing, and the path report's
- * `materialized` kind could not tell `#@ persist` from `#(materialize)`.
+ * plan's `origin`, a refusal record's `origin`, a serve verdict's `origin`
+ * and the path report's. Each is the annotation that declared the table:
+ * `persist`, `materialize`, `view`, `query` or `rollup`, so the path report's
+ * `materialized` kind tells `#@ persist` from `#(materialize)`.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -29,38 +27,36 @@ given: ROLE :: string
 #@ persist name="p_db"
 source: p_db is orders_raw extend {}
 
-#@ persist name="p_lake" storage="lake"
-source: p_lake is orders_raw extend {}
-
-#(materialize) storage="lake"
-source: m_lake is orders_raw extend {
+#(materialize)
+source: m_db is orders_raw extend {
+  dimension: twice is amount * 2
   measure: n is count()
 }
 
 source: v_base is orders_raw extend {
-  #@ persist storage="lake"
+  #@ persist
   view: by_region is { group_by: region; aggregate: n is count() }
 }
 
-#@ persist storage="lake"
-query: q_lake is orders_raw -> { group_by: status; aggregate: n is count() }
+#@ persist
+query: q_db is orders_raw -> { group_by: status; aggregate: n is count() }
 
 source: rolled is orders_raw extend {
-  #(rollup) grain=["region"] storage="lake"
+  #(rollup) grain=["region"]
   measure: total is amount.sum()
   #(rollup) grain=["region"]
   private measure: secret is amount.sum()
 }
 
-// Refused: a stored table holds one given value's rows.
-#@ persist name="p_given" storage="lake"
+// Refused: a table holds one given value's rows.
+#@ persist name="p_given"
 source: p_given is orders_raw -> { where: status = $ROLE; select: * }
 
-#(materialize) storage="lake"
+#(materialize)
 source: m_given is orders_raw -> { where: status = $ROLE; select: * }
 
 source: v_given is orders_raw extend {
-  #@ persist storage="lake"
+  #@ persist
   view: by_role is { where: status = $ROLE; group_by: region }
 }
 `;
@@ -95,10 +91,9 @@ describe("the origin of every reported table", () => {
       );
       expect(byName).toMatchObject({
          p_db: "persist",
-         p_lake: "persist",
-         m_lake: "materialize",
+         m_db: "materialize",
          v_base__by_region__view: "view",
-         q_lake__query: "query",
+         q_db__query: "query",
       });
       const rollups = Object.values(plan?.sources ?? {}).filter(
          (s) => s.preaggregate,
@@ -115,15 +110,15 @@ describe("the origin of every reported table", () => {
          refused.find(pred);
       expect(of((r) => r.name === "p_given")).toMatchObject({
          origin: "persist",
-         tier: "storage",
+         tier: "database",
       });
       expect(of((r) => r.name === "m_given")).toMatchObject({
          origin: "materialize",
-         tier: "storage",
+         tier: "database",
       });
       expect(of((r) => r.name === "v_given__by_role__view")).toMatchObject({
          origin: "view",
-         tier: "storage",
+         tier: "database",
       });
       expect(of((r) => r.reason === "hidden_field")).toMatchObject({
          origin: "rollup",
@@ -132,11 +127,9 @@ describe("the origin of every reported table", () => {
       for (const r of refused) expect(r.origin).toBeDefined();
    });
 
-   it("names each storage serve binding by its mechanism", () => {
-      const bindings = fixture!.pkg
-         .materialization()
-         .bindingState().storageServeBindings;
-      const origins = new Set(bindings.map((b) => b.origin));
+   it("names each serve verdict by its mechanism", () => {
+      const verdicts = fixture!.pkg.materialization().serveVerdicts();
+      const origins = new Set(verdicts.map((v) => v.origin));
       expect(origins).toContain("persist");
       expect(origins).toContain("materialize");
       expect(origins).toContain("rollup");
@@ -144,10 +137,10 @@ describe("the origin of every reported table", () => {
 
    it("names the answering table's mechanism in the path report", async () => {
       const cases: [string, string, string][] = [
-         ["run: p_lake -> { group_by: region }", "materialized", "persist"],
-         ["run: m_lake -> { aggregate: n }", "materialized", "materialize"],
+         ["run: p_db -> { group_by: region }", "materialized", "persist"],
+         ["run: m_db -> { aggregate: n }", "materialized", "materialize"],
          ["run: v_base -> by_region", "view", "view"],
-         ["run: q_lake", "query", "query"],
+         ["run: q_db", "query", "query"],
          [
             "run: rolled -> { group_by: region; aggregate: total }",
             "rollup",

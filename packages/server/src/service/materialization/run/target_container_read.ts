@@ -27,6 +27,7 @@
  * refuses nothing: it is logged, and the build finds out. Never throws.
  */
 
+import { runBounded } from "../domain/bounded_pool";
 import type { RunSQLOptions } from "@malloydata/malloy";
 import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
@@ -319,21 +320,4 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
          timer = setTimeout(() => reject(new ContainerReadTimeout(ms)), ms);
       }),
    ]).finally(() => clearTimeout(timer));
-}
-
-/** Run `tasks`, at most `limit` at once. */
-async function runBounded(
-   tasks: (() => Promise<void>)[],
-   limit: number,
-): Promise<void> {
-   let next = 0;
-   const worker = async () => {
-      while (next < tasks.length) {
-         const task = tasks[next++];
-         await task();
-      }
-   };
-   await Promise.all(
-      Array.from({ length: Math.min(limit, tasks.length) }, worker),
-   );
 }

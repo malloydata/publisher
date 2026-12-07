@@ -60,8 +60,7 @@
     "sources": {
       "daily@<hammer>/rfs/rfs.malloy": {
         "annotationFields": {
-          "name": "rfs_daily",
-          "storage": "lake"
+          "name": "rfs_daily"
         },
         "columns": [
           {
@@ -94,8 +93,7 @@
       },
       "weekly@<hammer>/rfs/rfs.malloy": {
         "annotationFields": {
-          "name": "rfs_weekly",
-          "storage": "lake"
+          "name": "rfs_weekly"
         },
         "columns": [
           {

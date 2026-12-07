@@ -136,7 +136,7 @@ displace answers that already worked.
 |---|---|
 | 1 | Disambiguating doc on confusable siblings: "use X for …, Y when …" |
 | 2 | Named dimension or measure in user vocabulary |
-| 3 | Doc reword, rename, or `#(index)` annotation |
+| 3 | Doc reword, rename, or `#(index)` annotation (on a dimension, on its own line) |
 | 4 | Declared join on a *probed* key |
 | 5 | A new source: last resort, at most one |
 

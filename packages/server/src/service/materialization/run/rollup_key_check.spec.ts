@@ -38,17 +38,9 @@ import {
 } from "./inline_uniqueness";
 import { InstructedBuild } from "./instructed_build";
 import { splitManifestEntries } from "./manifest_loader";
-import { deriveServeBindings } from "../domain/binding";
-import { storedKeyChecksOf } from "../plan/rollup_plan";
 import { type BuildEnvironment } from "./build_upstreams";
 import { buildSource } from "./source_build";
-import * as fs from "node:fs";
-import * as path from "node:path";
-import { storageDestinationRoot } from "../../connection_config";
-import {
-   contractFor,
-   storageContractFor,
-} from "../../../test_helpers/contract_fixture";
+import { contractFor } from "../../../test_helpers/contract_fixture";
 import { packageRelativeSourceID } from "../text/read_text";
 
 const packages = tempBuildPlanPackages();
@@ -99,7 +91,7 @@ source: flights is duckdb.table('flights_src') extend {
  */
 function contractCheck(
    entry: ManifestEntry | undefined,
-   level: "rollup" | "parent" | "stored" | "grain_join",
+   level: "rollup" | "parent" | "grain_join",
    subject: string,
    keyColumn: string,
 ): { keyColumn: string; unique: boolean } | undefined {
@@ -130,21 +122,14 @@ async function scenario(model: string) {
       : "";
    const environment = {
       getApiConnection: () => ({ name: "duckdb", type: "duckdb" }),
-      getStorageDestination: () => {
-         throw new Error("no storage in this spec");
-      },
       getEnvironmentName: () => "env",
       getEnvironmentPath: () => pkg.getPackagePath(),
       // Contract keys name a checked source by its package-relative sourceID.
       getPackagePath: () => pkg.getPackagePath(),
    } as unknown as BuildEnvironment;
-   const storage: Parameters<typeof buildSource>[1] = async () => {
-      throw new Error("no storage in this spec");
-   };
    const build = new InstructedBuild({
-      buildOneSource: (options) => buildSource(options, storage),
+      buildOneSource: buildSource,
       tableNotOwned: async () => undefined,
-      reclaimStorageTablesFromFailedRun: async () => {},
    });
    const instruction = {
       sourceEntityId: address,
@@ -532,235 +517,6 @@ describe("the joined source's own primary key check, on a build", () => {
    );
 });
 
-/**
- * A source stored in a destination, checked over its table at its own build
- * (the join-to-rollup branch in a destination reads that table). The destination
- * is a plain DuckDB file under the environment, as a `storage=` destination
- * of type duckdb is; the stand-in build writes the source's rows there.
- */
-async function storedScenario(
-   /** Base key checks to attach to the rollup's plan, as for a storage rollup. */
-   baseChecks: { sourceID: string; keyColumn: string; sql: string }[] = [],
-   /** Whether each build stacks on a stored upstream, as over a stored base. */
-   stacked = false,
-) {
-   const pkg = await packages.create(JOINED);
-   const duckdb = (await pkg.getMalloyConnection(
-      "duckdb",
-   )) as unknown as MalloyConnection;
-   for (const sql of SEED) await duckdb.runSQL(sql);
-   const compiled = await compilePackageBuildPlan(pkg);
-   const [sourceID] = Object.keys(rollupPlansIn(compiled) ?? {});
-   const source = sourcesIn(compiled)[sourceID ?? ""];
-   if (!sourceID || !source) throw new Error("no planned source");
-   compiled.tables[sourceID].storedKeyCheck = "flight_id";
-   if (baseChecks.length > 0) {
-      (
-         rollupPlansIn(compiled)?.[sourceID] as RollupVariantPlan
-      ).parentKeyChecks = baseChecks.map((c) => ({
-         ...c,
-         connectionName: "duckdb",
-      }));
-   }
-   const address = computeSourceEntityId(
-      source,
-      compiled.connectionDigests,
-      targetsIn(compiled)?.[sourceID],
-   );
-   const root = storageDestinationRoot(pkg.getPackagePath());
-   fs.mkdirSync(root, { recursive: true });
-   const file = path.join(root, "lake.duckdb");
-   const environment = {
-      getApiConnection: () => ({ name: "duckdb", type: "duckdb" }),
-      getStorageDestination: () => ({ name: "lake", type: "duckdb" }),
-      getEnvironmentName: () => "env",
-      getEnvironmentPath: () => pkg.getPackagePath(),
-      // As a build's package-scoped environment does: contract keys name a
-      // checked source by its package-relative sourceID.
-      getPackagePath: () => pkg.getPackagePath(),
-   } as unknown as BuildEnvironment;
-   // The stored rows: the base's, so a duplicate in it reaches the table.
-   const storage: Parameters<typeof buildSource>[1] = async (request) => {
-      const table = request.instruction.physicalTableName;
-      // Its own alias: the scenario's connection may be shared, and the
-      // check attaches the file as `lake` in a session of its own.
-      const alias = `stored_${Math.random().toString(36).slice(2)}`;
-      await duckdb.runSQL(`ATTACH '${file}' AS ${alias}`);
-      try {
-         await duckdb.runSQL(
-            `CREATE OR REPLACE TABLE ${alias}.${table} AS SELECT * FROM crew_src`,
-         );
-      } finally {
-         await duckdb.runSQL(`DETACH ${alias}`);
-      }
-      return {
-         sourceEntityId: request.contentSourceEntityId ?? "",
-         sourceName: request.persistSource.name,
-         physicalTableName: table,
-         connectionName: "duckdb",
-         storageDestinationName: "lake",
-         schema: [
-            { name: "flight_id", type: "INTEGER" },
-            { name: "size", type: "INTEGER" },
-         ],
-         // Its column contract, as a storage build records it: the run
-         // writes its key checks into it.
-         contract: storageContractFor([
-            { name: "flight_id", type: "INTEGER" },
-            { name: "size", type: "INTEGER" },
-         ]),
-         ...(stacked ? { upstreamReuse: "reused" } : {}),
-      } as ManifestEntry;
-   };
-   const build = new InstructedBuild({
-      buildOneSource: (options) => buildSource(options, storage),
-      tableNotOwned: async () => undefined,
-      reclaimStorageTablesFromFailedRun: async () => {},
-   });
-   const instruction = {
-      sourceEntityId: address,
-      materializedTableId: "mt-stored",
-      physicalTableName: "crew_stored_t",
-      realization: "COPY",
-      destination: "lake",
-   } as BuildInstruction;
-   let previous: Record<string, ManifestEntry> = {};
-   let runs = 0;
-   async function run(rebuild: boolean) {
-      runs += 1;
-      const ledger = new UniquenessLedger(undefined, `run-${runs}`);
-      const result = await build.run({
-         compiled,
-         environment,
-         instructions: rebuild ? [instruction] : [],
-         seedEntries: rebuild ? {} : previous,
-         signal: new AbortController().signal,
-         priorRefusals: [],
-         hostInstructed: false,
-         uniqueness: ledger,
-      });
-      expect(result.failures).toEqual({});
-      previous = result.entries;
-      return result;
-   }
-   const relativeID = packageRelativeSourceID(pkg.getPackagePath(), sourceID);
-   /**
-    * The check of `id`'s primary key the table's contract records: the
-    * stored source's own (`stored:`), or a query source's beside the
-    * rollup (`parent:`).
-    */
-   const record = (
-      r: Awaited<ReturnType<typeof run>>,
-      id: string = sourceID,
-   ) => {
-      const entry = r.entries[address];
-      if (id === sourceID) {
-         return contractCheck(entry, "stored", relativeID, "flight_id");
-      }
-      const check = (
-         compiled.tables[sourceID]?.rollup as RollupVariantPlan
-      ).parentKeyChecks?.find((c) => c.sourceID === id);
-      return check
-         ? contractCheck(
-              entry,
-              "parent",
-              packageRelativeSourceID(pkg.getPackagePath(), id),
-              check.keyColumn,
-           )
-         : undefined;
-   };
-   /** The rollup's own key check the table's contract records. */
-   const own = (r: Awaited<ReturnType<typeof run>>) =>
-      contractCheck(r.entries[address], "rollup", "", "flight_id");
-   const baseSourceID = (compiled.tables[sourceID]?.rollup as RollupVariantPlan)
-      .baseSourceID;
-   return {
-      duckdb,
-      run,
-      record,
-      own,
-      address,
-      baseSourceID,
-      compiled,
-      sourceID,
-      relativeID,
-   };
-}
-
-describe("a stored source's primary key check, on a build into a destination", () => {
-   it(
-      "records unique over the stored rows, carries it with the table, and checks again on a rebuild",
-      async () => {
-         const s = await storedScenario();
-         const first = await s.run(true);
-         expect(s.record(first)).toEqual({
-            keyColumn: "flight_id",
-            unique: true,
-         });
-         const second = await s.run(false);
-         expect(s.record(second)).toEqual(s.record(first));
-         // A repeated key and a NULL one, each found when the table is rebuilt.
-         await s.duckdb.runSQL("INSERT INTO crew_src VALUES (1, 9)");
-         expect(s.record(await s.run(true))?.unique).toBe(false);
-         await s.duckdb.runSQL("DELETE FROM crew_src WHERE size = 9");
-         await s.duckdb.runSQL("INSERT INTO crew_src VALUES (NULL, 9)");
-         expect(s.record(await s.run(true))?.unique).toBe(false);
-      },
-      { timeout: 60000 },
-   );
-});
-
-describe("a storage rollup's base key check, on a build into a destination", () => {
-   it(
-      "runs on the base's connection, records in the table's contract, and carries it with the table",
-      async () => {
-         const s = await storedScenario([
-            {
-               sourceID: "base@x",
-               keyColumn: "seg_id",
-               sql: "SELECT 1 AS k WHERE false",
-            },
-            {
-               sourceID: "nulls@x",
-               keyColumn: "seg_id",
-               sql: "SELECT 1 AS k",
-            },
-         ]);
-         const first = await s.run(true);
-         expect(s.record(first, "base@x")?.unique).toBe(true);
-         expect(s.record(first, "nulls@x")?.unique).toBe(false);
-         const second = await s.run(false);
-         // Carried with the table, under the source's relative sourceID.
-         const keys = parseContract(second.entries[s.address]?.contract)?.keys;
-         expect(keys?.[contractKeyName("parent", "base@x", "seg_id")]).toEqual({
-            unique: true,
-            level: "parent",
-         });
-         expect(keys?.[contractKeyName("parent", "nulls@x", "seg_id")]).toEqual(
-            { unique: false, level: "parent" },
-         );
-      },
-      { timeout: 60000 },
-   );
-});
-
-describe("a storage rollup's own key check, on a build into a destination", () => {
-   it(
-      "runs over the base's rows, records in the table's contract, carries it with the table, and checks again on a rebuild",
-      async () => {
-         const s = await storedScenario();
-         const first = await s.run(true);
-         expect(s.own(first)).toEqual({ keyColumn: "flight_id", unique: true });
-         const second = await s.run(false);
-         expect(s.own(second)).toEqual(s.own(first));
-         // A rebuild over a duplicate checks again and says so.
-         await s.duckdb.runSQL("INSERT INTO crew_src VALUES (1, 9)");
-         expect(s.own(await s.run(true))?.unique).toBe(false);
-      },
-      { timeout: 60000 },
-   );
-});
-
 /** `crew`'s rows are a persisted source's: the rollup's build reads its table. */
 const STACKED = `##! experimental { persistence }
 #@ persist name="crew_p"
@@ -814,19 +570,12 @@ describe("a database rollup over a base that is itself stored", () => {
             }) as BuildInstruction;
          const environment = {
             getApiConnection: () => ({ name: "duckdb", type: "duckdb" }),
-            getStorageDestination: () => {
-               throw new Error("no storage in this spec");
-            },
             getEnvironmentName: () => "env",
             getEnvironmentPath: () => pkg.getPackagePath(),
          } as unknown as BuildEnvironment;
-         const storage: Parameters<typeof buildSource>[1] = async () => {
-            throw new Error("no storage in this spec");
-         };
          const build = new InstructedBuild({
-            buildOneSource: (options) => buildSource(options, storage),
+            buildOneSource: buildSource,
             tableNotOwned: async () => undefined,
-            reclaimStorageTablesFromFailedRun: async () => {},
          });
          const run = (
             instructions: BuildInstruction[],
@@ -868,32 +617,6 @@ describe("a database rollup over a base that is itself stored", () => {
                contractKeyName("rollup", "", "flight_id")
             ],
          ).toBeUndefined();
-      },
-      { timeout: 60000 },
-   );
-});
-
-describe("a rollup built over a stored base, on a build into a destination", () => {
-   it(
-      "records no verdict over the base's own rows, which are not the rows it grouped",
-      async () => {
-         const s = await storedScenario([], true);
-         const check = {
-            keyColumn: "flight_id",
-            sql: "SELECT 1 AS k WHERE false",
-         };
-         (
-            s.compiled.tables[s.sourceID]?.rollup as RollupVariantPlan
-         ).parentKeyChecks = [
-            { ...check, sourceID: s.baseSourceID, connectionName: "duckdb" },
-            { ...check, sourceID: "other@x", connectionName: "duckdb" },
-         ];
-         const first = await s.run(true);
-         // Neither the rollup's own check nor its base's runs.
-         expect(s.own(first)).toBeUndefined();
-         expect(s.record(first, s.baseSourceID)).toBeUndefined();
-         // Another source's rows are not the rollup's: its check still runs.
-         expect(s.record(first, "other@x")?.unique).toBe(true);
       },
       { timeout: 60000 },
    );
@@ -963,205 +686,13 @@ describe("a key check, bound for serving", () => {
          connectionName: "duckdb",
          keyUniqueness: { keyColumn: "k", unique: true },
       } as unknown as ManifestEntry;
-      const stored = {
-         sourceEntityId: "h",
-         sourceName: "flights",
-         physicalTableName: "flights_t",
-         connectionName: "duckdb",
-         storageDestinationName: "lake",
-         schema: [{ name: "id", type: "INTEGER" }],
-         keyUniqueness: {
-            parentKeys: { flights: true },
-            parentKeyColumns: { flights: "id" },
-         },
-      } as unknown as ManifestEntry;
       // The contract is the one store of key verdicts: one an entry carries
       // is stripped, whoever sent it.
-      const split = splitManifestEntries({ a: database, h: stored }, "store");
-      expect(split.tableNameManifest.a?.keyUniqueness).toBeUndefined();
-      expect(
-         (split.storageEntries.h as { keyUniqueness?: unknown }).keyUniqueness,
-      ).toBeUndefined();
-      expect(
-         deriveServeBindings(split.storageEntries, {})[0]?.primaryKeys,
-      ).toBeUndefined();
-      // Read off the contract and set on the entry, a check reaches the binding.
-      expect(deriveServeBindings({ h: stored }, {})[0]?.primaryKeys).toEqual({
-         flights: true,
-      });
-   });
-
-   it("forgets a storage binding's passed key check when a run is about to write its table, and a reload does not read it back", () => {
-      const materialization = new PackageMaterialization({
-         models: () => new Map(),
-         packageName: () => "pkg",
-         packagePath: () => "/nowhere",
-      } as unknown as PackageMaterializationOwner);
-      const held = (
-         materialization as unknown as {
-            binding: {
-               storageEntries: Record<string, ManifestEntry>;
-               storageBindings: ReturnType<typeof deriveServeBindings>;
-            };
-         }
-      ).binding;
-      const entry = (id: string, unique: boolean) =>
-         ({
-            sourceEntityId: id,
-            sourceName: `crew_${id}__rollup`,
-            physicalTableName: `crew_${id}_t`,
-            connectionName: "duckdb",
-            storageDestinationName: "lake",
-            origin: "rollup",
-            contract: rollupChecked("flight_id", unique),
-         }) as unknown as ManifestEntry;
-      const binding = (id: string, unique: boolean) =>
-         ({
-            kind: "rollup",
-            tier: "storage",
-            sourceName: `crew_${id}__rollup`,
-            destinationName: "lake",
-            virtualHandle: id,
-            tablePath: `lake.crew_${id}_t`,
-            schema: [],
-            rollupKey: { keyColumn: "flight_id", unique },
-         }) as ReturnType<typeof deriveServeBindings>[number];
-      held.storageEntries = {
-         h: entry("h", true),
-         r: entry("r", false),
-         o: entry("o", true),
-      };
-      held.storageBindings = [
-         binding("h", true),
-         binding("r", false),
-         binding("o", true),
-      ];
-      const keys = () =>
-         held.storageBindings.map((b) => [b.virtualHandle, b.rollupKey]);
-      materialization.forgetKeyUniqueness(["h", "r"]);
-      const forgotten = [
-         ["h", undefined],
-         // A repeat stays: it only declines.
-         ["r", { keyColumn: "flight_id", unique: false }],
-         // Not written by the run.
-         ["o", { keyColumn: "flight_id", unique: true }],
-      ];
-      expect(keys()).toEqual(forgotten);
-      // A reload binds with models only and reads the contracts again,
-      // under the keys the models declare now: the run's table stays
-      // forgotten until the run binds its own check.
-      materialization.bind({ models: "installed" });
-      expect(keys()).toEqual(forgotten);
-   });
-
-   it("binds a stored rollup's own key check, warns while it says repeated, and forgets it", () => {
-      const stored = (id: string, unique: boolean) =>
-         ({
-            sourceEntityId: id,
-            sourceName: `crew_${id}__rollup`,
-            physicalTableName: `crew_${id}_t`,
-            connectionName: "duckdb",
-            storageDestinationName: "lake",
-            origin: "rollup",
-            schema: [{ name: "flight_id", type: "INTEGER" }],
-            contract: rollupChecked("flight_id", unique),
-            keyUniqueness: { keyColumn: "flight_id", unique },
-         }) as unknown as ManifestEntry;
-      // Each entry carries its check as a bind reads it off the contract.
-      const bindings = deriveServeBindings(
-         { a: stored("a", false), b: stored("b", true) },
-         {},
-      );
-      expect(bindings.map((b) => [b.virtualHandle, b.rollupKey])).toEqual([
-         ["a", { keyColumn: "flight_id", unique: false }],
-         ["b", { keyColumn: "flight_id", unique: true }],
-      ]);
-      // A manifest split never brings one.
-      expect(
-         deriveServeBindings(
-            splitManifestEntries({ a: stored("a", false) }, "host")
-               .storageEntries,
-            {},
-         )[0]?.rollupKey,
-      ).toBeUndefined();
-      const materialization = new PackageMaterialization({
-         models: () => new Map(),
-         packageName: () => "pkg",
-         packagePath: () => "/nowhere",
-      } as unknown as PackageMaterializationOwner);
-      materialization.plan.buildPlan = {
-         sources: {
-            "ra@m": {
-               name: "crew_a__rollup",
-               sourceEntityId: "a",
-               modelPath: "m.malloy",
-               preaggregate: {
-                  baseSourceName: "crew",
-                  grainDimensions: ["flight_id"],
-                  measures: ["crew_size"],
-               },
-            },
-         },
-      } as never;
-      const held = (
-         materialization as unknown as {
-            binding: {
-               storageEntries: Record<string, ManifestEntry>;
-               storageBindings: typeof bindings;
-            };
-         }
-      ).binding;
-      held.storageEntries = { a: stored("a", false), b: stored("b", true) };
-      held.storageBindings = bindings;
-      const warned = () =>
-         materialization
-            .repeatedJoinOneKeyWarnings()
-            .map((w) => [w.subject, w.code]);
-      expect(warned()).toEqual([["crew", "rollup-join-one-key-repeated"]]);
-      // A run about to rewrite both tables forgets the passed check only:
-      // the repeat, and its warning, stay until the run binds its own.
-      materialization.forgetKeyUniqueness(["a", "b"]);
-      expect(warned()).toEqual([["crew", "rollup-join-one-key-repeated"]]);
-      expect(
-         held.storageBindings.map((b) => [b.virtualHandle, b.rollupKey]),
-      ).toEqual([
-         ["a", { keyColumn: "flight_id", unique: false }],
-         ["b", undefined],
-      ]);
-   });
-
-   it("asks for stored-table key checks only when a storage rollup is read as a join_many", () => {
-      const need = {
-         sourceID: "flights",
-         name: "flights",
-         keyColumn: "id",
-         connectionName: "duckdb",
-         joinedSourceID: "segments",
-         joinKeyColumn: "flight_id",
-         relationship: "many" as const,
-      };
-      const rollup = (storage?: string) =>
-         ({
-            variant: true,
-            baseSourceID: "segments",
-            grainDimensions: ["flight_id"],
-            ...(storage ? { storage } : {}),
-         }) as unknown as RollupVariantPlan;
-      const pk = (id: string) => (id === "flights" ? "id" : undefined);
-      expect(
-         storedKeyChecksOf([rollup("lake")], [need], pk, ["flights", "x"]),
-      ).toEqual({ flights: "id" });
-      expect(storedKeyChecksOf([rollup()], [need], pk, ["flights"])).toEqual(
-         {},
-      );
-      expect(
-         storedKeyChecksOf(
-            [rollup("lake")],
-            [{ ...need, relationship: "one" }],
-            pk,
-            ["flights"],
-         ),
-      ).toEqual({});
+      for (const source of ["store", "host"]) {
+         const split = splitManifestEntries({ a: database }, source);
+         expect(split.tableNameManifest.a).toBeDefined();
+         expect(split.tableNameManifest.a?.keyUniqueness).toBeUndefined();
+      }
    });
 
    it("forgets a bound record when a run is about to write its table", () => {

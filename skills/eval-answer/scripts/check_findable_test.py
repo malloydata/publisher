@@ -491,6 +491,21 @@ class IndexWait(unittest.TestCase):
         self.assertIn("no embedding provider", msg)
         self.assertIn("measures the lexical matcher", msg)
 
+    def test_lexical_with_a_withheld_key_is_not_called_a_missing_provider(self):
+        msg = check_findable.index_message(
+            {"status": "lexical", "reason": "credential-withheld"}, 300)
+        self.assertNotIn("no embedding provider", msg)
+        self.assertIn("holds no key for now", msg)
+        self.assertIn("Re-run", msg)
+
+    def test_lexical_after_a_failed_rebuild_says_to_re_run(self):
+        msg = check_findable.index_message(
+            {"status": "lexical", "reason": "cooldown",
+             "lastError": {"message": "429 from provider"}}, 300)
+        self.assertNotIn("no embedding provider", msg)
+        self.assertIn("429 from provider", msg)
+        self.assertIn("Re-run", msg)
+
     def test_error_is_terminal_not_waited_on(self):
         _index, n = self.wait([{"status": "error", "reason": "cooldown"}])
         self.assertEqual(n, 1)
