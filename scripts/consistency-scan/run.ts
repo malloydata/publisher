@@ -16,12 +16,15 @@ import { spawn } from "node:child_process";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
-/** The codes that load with a warning; every other code fails the load. */
+/**
+ * The codes that load with a warning when a scanner does not say; every other
+ * code fails the load. annotation-placement.ts gives each finding's severity
+ * as the server decides it.
+ */
 const WARNING_CODES = new Set([
   "deprecated-persist-keys",
   "storage-rewritten",
   "reserved",
-  "reserved-near-miss",
 ]);
 
 /** The code the server fails a bad freshness declaration with, by where it is written. */
@@ -112,11 +115,12 @@ async function scan(checkout: string, root: string) {
     line: number,
     code: string,
     message: string,
+    severity: Finding["severity"] = severityOf(code),
   ): Finding => ({
     file: shown(root, file),
     line,
     code,
-    severity: severityOf(code),
+    severity,
     message,
     scanners: [scanner],
   });
@@ -199,6 +203,7 @@ async function scan(checkout: string, root: string) {
         r.line,
         r.kind,
         `\`${r.note}\`: ${r.message}`,
+        r.severity,
       ),
     );
   }
@@ -213,13 +218,16 @@ async function scan(checkout: string, root: string) {
  * Drops what the server does not report beside another finding on the same
  * `#@ persist` line: an old key form beside `persist-retired-key` (its rewrite
  * already moves every key), and `deprecated-persist-keys` beside an old key
- * form (annotation_near_miss.ts, annotation_reader.ts).
+ * form (annotation_near_miss.ts, annotation_reader.ts). Also drops the
+ * `reserved` note on a line that fails: the failure says what to do.
  */
 function reconcile(findings: Finding[]): Finding[] {
   const codesAt = new Map<string, Set<string>>();
+  const failsAt = new Set<string>();
   for (const f of findings) {
     const at = `${f.file}\0${f.line}`;
     codesAt.set(at, (codesAt.get(at) ?? new Set()).add(f.code));
+    if (f.severity === "fail") failsAt.add(at);
   }
   return findings.filter((f) => {
     const codes = codesAt.get(`${f.file}\0${f.line}`)!;
@@ -229,6 +237,7 @@ function reconcile(findings: Finding[]): Finding[] {
     if (f.code === "deprecated-persist-keys") {
       return !codes.has("annotation-old-key-form");
     }
+    if (f.code === "reserved") return !failsAt.has(`${f.file}\0${f.line}`);
     return true;
   });
 }
@@ -239,8 +248,10 @@ function dedupe(findings: Finding[]): Finding[] {
   for (const f of findings) {
     const key = `${f.file}\0${f.line}\0${f.code}`;
     const seen = byKey.get(key);
-    if (seen) seen.scanners.push(...f.scanners);
-    else byKey.set(key, { ...f });
+    if (seen) {
+      seen.scanners.push(...f.scanners);
+      if (f.severity === "fail") seen.severity = "fail";
+    } else byKey.set(key, { ...f });
   }
   return [...byKey.values()].sort(
     (a, b) =>
@@ -342,14 +353,13 @@ async function main(argv: string[]): Promise<number> {
   > = {};
   for (const p of packages) {
     for (const code of new Set(p.findings.map((f) => f.code))) {
-      byCode[code] ??= {
-        severity: severityOf(code),
-        findings: 0,
-        packages: 0,
-      };
+      byCode[code] ??= { severity: "warn", findings: 0, packages: 0 };
       byCode[code].packages++;
     }
-    for (const f of p.findings) byCode[f.code].findings++;
+    for (const f of p.findings) {
+      byCode[f.code].findings++;
+      if (f.severity === "fail") byCode[f.code].severity = "fail";
+    }
   }
   const codes = Object.keys(byCode).sort();
 

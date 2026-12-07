@@ -1,19 +1,27 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Annotation placement and parse (#2302).
+// Annotation notes: placement and parse (#2302), and every other check the load runs on one note.
 //
-// Lists every note on a route Publisher owns that Publisher refuses
-// at load:
-//   - <route>-invalid      the note sits where its route does not attach
-//   - <route>-unparseable  the note's tag does not parse
-// and, for information only (warnings, never a load failure):
-//   - reserved             a note on a newly reserved route (#(test), #(dbt), #(ingest), #(contract))
-//   - reserved-near-miss   a note the near-miss scan now warns is a misspelling of a reserved route
+// Each note is placed (model, source, query, given, dimension, measure, view, join, or a query's
+// output) and handed to the server's own per-note scan (annotation_near_miss.ts
+// `annotationNearMisses`), which fails the load on:
+//   - <route>-invalid            a note where its route does not attach, a bare `# doc` tag named
+//                                for an owned route, an #(index) or #(column) problem
+//   - <route>-unparseable        a note whose tag does not parse
+//   - materialization-near-miss  a misspelled materialization route or directive (`#(materialise)`,
+//                                `#@ persits`, `# persist`)
+//   - annotation-old-key-form    an old key or value spelling
+// Its warnings (`annotation-near-miss`, `annotation-malformed-route`) leave the package loading
+// and are left out. It also reports
+//   - annotation-gate-near-miss  a misspelled #(authorize) or #(access_filter), which fails the load
+//   - extract-unparseable        an #(extract) whose tag does not parse
+//   - reserved                   a note on a reserved route (#(test), #(dbt), #(ingest),
+//                                #(contract)): a warning; it loads and nothing reads it yet
 //
 // It reads text only: no connection, no schema, no compile. Placement comes from Malloy's own
-// parser tokens, the rules (which routes attach where, which parse) from the Publisher checkout
-// itself, so the scan and the server agree.
+// parser tokens, the rules from the Publisher checkout itself, so the scan and the server agree.
+// A statement note's field count is not known here; statement-notes.ts checks that rule.
 //
 // Usage, from a Publisher checkout (0.19.1 or later) with `bun install` run:
 //   bun <this file> <publisher-checkout> <packages-dir> [--json]
@@ -45,18 +53,13 @@ const { MalloyTranslator } = await import(
 const reader = await import(
   path.join(server, "src/service/annotation_reader.ts")
 );
-const placement = await import(
-  path.join(server, "src/service/annotation_placement.ts")
-);
 const nearMiss = await import(
   path.join(server, "src/service/annotation_near_miss.ts")
 );
 const notebook = await import(
   path.join(server, "src/service/deprecated/malloynb.ts")
 );
-const columnNote = await import(
-  path.join(server, "src/service/column_note.ts")
-);
+const authorize = await import(path.join(server, "src/service/authorize.ts"));
 const motly = await import(path.join(server, "src/service/motly.ts"));
 
 type Placement =
@@ -136,6 +139,7 @@ interface Row {
   placement?: string;
   note: string;
   message: string;
+  severity: "fail" | "warn";
 }
 
 function* malloyFiles(dir: string): Generator<string> {
@@ -331,12 +335,11 @@ function extractUnparseable(text: string): string | undefined {
     : undefined;
 }
 
-/** The load-failing codes this scan reports; any other the server has is not checked here. */
+/** What this scan checks; any other check the load makes is not run here. */
 const COVERED = [
-  "<route>-invalid (every owned route, by where it is written)",
-  "<route>-unparseable for #(dbmeta) and #(index)",
+  "the server's per-note scan (annotationNearMisses): placement, parse, near misses, bare route tags, #(index), #(column) and old key forms",
+  "annotation-gate-near-miss",
   "extract-unparseable",
-  "column-invalid, column-unknown-key, column-unparseable (on any field, outputs included)",
 ];
 
 const rows: Row[] = [];
@@ -374,77 +377,58 @@ for (const file of malloyFiles(path.resolve(root))) {
   const rel = path.relative(root, file);
   for (const note of notes) {
     const shown = note.text.trim().split(/\r?\n/)[0].slice(0, 120);
-    const route0 = reader.publisherRouteOf(note.text.trimStart());
-    for (const f of [
-      ...(note.output
-        ? []
-        : [
-            ...placement.misplacedRouteFindings([note]),
-            ...placement.unparseableRouteFindings([note]),
-          ]),
-      // `#(column)` on any field, outputs included: its keys, value and parse.
-      ...(reader.routeOfNote(note.text.trimStart()) === "column"
-        ? columnNote
-            .readColumnNote(note.text)
-            .findings.filter(
-              (f: { outcome: string }) => f.outcome === "malformed",
-            )
-        : []),
-      // An `#(extract)` whose tag does not parse.
-      ...(route0 === "extract" && !note.output && extractUnparseable(note.text)
-        ? [
-            {
-              code: "extract-unparseable",
-              route: "extract",
-              message: extractUnparseable(note.text),
-            },
-          ]
-        : []),
-    ]) {
-      rows.push({
-        package: pkg,
-        file: rel,
-        line: note.line,
-        kind: f.code,
-        route: f.route,
-        placement: note.placement,
-        note: shown,
-        message: f.message,
-      });
-    }
     const route = reader.publisherRouteOf(note.text.trimStart());
-    if (route !== undefined && RESERVED.includes(route)) {
+    const add = (
+      kind: string,
+      findingRoute: string,
+      message: string,
+      severity: Row["severity"],
+    ) =>
       rows.push({
         package: pkg,
         file: rel,
         line: note.line,
-        kind: "reserved",
-        route,
+        kind,
+        route: findingRoute,
         placement: note.placement,
         note: shown,
-        message: "on a reserved route: still loads, read by nothing",
+        message,
+        severity,
       });
+    // Every check the load runs on one authored note (annotation_near_miss.ts):
+    // near misses, bare route tags, #(index) and #(column), placement, parse
+    // and old key forms. Only a malformed finding fails the load. The others
+    // are warnings that leave the package loading, so they are left out.
+    for (const f of nearMiss.annotationNearMisses([note])) {
+      if (f.outcome !== "malformed") continue;
+      add(
+        f.code,
+        f.route,
+        f.rewrite ? `${f.message}; ${f.rewrite}` : f.message,
+        "fail",
+      );
     }
-    for (const f of nearMiss.annotationNearMisses([{ text: note.text }])) {
-      if (RESERVED.includes(f.route)) {
-        rows.push({
-          package: pkg,
-          file: rel,
-          line: note.line,
-          kind: "reserved-near-miss",
-          route: f.route,
-          placement: note.placement,
-          note: shown,
-          message: `${f.message} (a warning, never a load failure)`,
-        });
-      }
+    // A misspelled gate, which the load refuses (authorize.ts).
+    const gate = authorize.gateNearMissOf(note.text.trimStart());
+    if (gate) add("annotation-gate-near-miss", "authorize", gate, "fail");
+    // An `#(extract)` whose tag does not parse.
+    const extract =
+      route === "extract" && !note.output
+        ? extractUnparseable(note.text)
+        : undefined;
+    if (extract) add("extract-unparseable", "extract", extract, "fail");
+    if (route !== undefined && RESERVED.includes(route)) {
+      add(
+        "reserved",
+        route,
+        "on a reserved route: still loads, read by nothing",
+        "warn",
+      );
     }
   }
 }
 
-const failing = rows.filter(
-  (r) => r.kind !== "reserved" && r.kind !== "reserved-near-miss",
-);
+const failing = rows.filter((r) => r.severity === "fail");
 if (json) {
   console.log(
     JSON.stringify(
@@ -462,7 +446,7 @@ if (json) {
 } else {
   console.log(`Covers: ${COVERED.join("; ")}.`);
   console.log(
-    "Not covered (the server checks these too): other key and value errors on #@, #(materialize), #(rollup), #(extract) and the gates, near misses, and compile errors.\n",
+    "Not covered (the server checks these too): other key and value errors on #@, #(materialize), #(rollup), #(extract) and the gates, and compile errors.\n",
   );
   for (const r of rows) {
     console.log(

@@ -5,6 +5,15 @@ FAILS org/env/mixed
   org/env/mixed/model.malloy:7 carries-invalid
   org/env/mixed/model.malloy:11 annotation-old-key-form
   org/env/mixed/model.malloy:14 materialize-invalid
+FAILS org/env/near-miss
+  org/env/near-miss/model.malloy:2 materialization-near-miss
+  org/env/near-miss/model.malloy:3 materialization-near-miss
+  org/env/near-miss/model.malloy:5 materialization-near-miss
+  org/env/near-miss/model.malloy:7 materialization-near-miss
+  org/env/near-miss/model.malloy:9 materialization-near-miss
+  org/env/near-miss/model.malloy:11 materialization-near-miss
+  org/env/near-miss/model.malloy:13 annotation-gate-near-miss
+  org/env/near-miss/model.malloy:15 test-invalid
 FAILS org/env/persist-keys
   org/env/persist-keys/positions.malloy:1 deprecated-persist-keys
   org/env/persist-keys/positions.malloy:5 deprecated-persist-keys
