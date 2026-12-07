@@ -13,7 +13,7 @@
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
 import { logger } from "../../../logger";
-import { quoteManifestTablePath } from "../../quoting";
+import { quoteIdentifier, quoteManifestTablePath } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { duckdbString } from "../domain/duckdb_sql";
 import {
@@ -41,6 +41,11 @@ import {
    ExtractUnconfirmedError,
    isBuildConflict,
 } from "./extract_build_errors";
+import {
+   addedColumns,
+   refuseOnFindings,
+   type ExtractOriginRead,
+} from "./extract_origin_read";
 import { withDestinationSession } from "./materialization_build_session";
 import { readStoredTableFactsOn } from "./stored_table_facts";
 
@@ -455,6 +460,64 @@ async function landedWithoutReply(
       );
    }
    return verdict === "own";
+}
+
+/**
+ * The commit step of `order`'s full generation, written once to `target`
+ * from `read`: in the transaction, a finding of the read rolls the table
+ * back, the read's added columns are dropped, and the generation is
+ * claimed; a failure of the step is settled ({@link settleCommit}).
+ */
+export function fullGenerationCommit(
+   order: ExtractBuildOrder,
+   site: Site,
+   nonce: string,
+   read: ExtractOriginRead,
+) {
+   const target = quoted(site.destinationName, site.schema, order.table);
+   const added = addedColumns(read);
+   const state = { claimed: false, committed: false };
+   return {
+      target,
+      beforeCommit: async (session: DuckDBConnection) => {
+         await refuseOnFindings(session, target, read);
+         for (const column of added) {
+            await session.runSQL(
+               `ALTER TABLE ${target} DROP COLUMN ${quoteIdentifier(column, STORAGE_DIALECT)}`,
+            );
+         }
+         await claimGeneration(
+            session,
+            site,
+            order.planned.address,
+            order.generation,
+            nonce,
+            order.planned.decision,
+         );
+         state.claimed = true;
+      },
+      afterCommit: () => {
+         state.committed = true;
+      },
+      settle: (error: unknown) =>
+         settleCommit(error, order, site, nonce, state),
+      /** The written table's columns, less the read's added ones. */
+      columns: (
+         schema: readonly { name?: string; type?: string }[],
+      ): { name: string; type: string }[] =>
+         schema.flatMap((c) =>
+            c.name && c.type && !added.includes(c.name)
+               ? [{ name: c.name, type: c.type }]
+               : [],
+         ),
+   };
+}
+
+/** `order`'s committed generation, confirmed apart, with its row count. */
+export function confirmedWithRowCount(site: Site, order: ExtractBuildOrder) {
+   return confirmedApart(site, order, (session, snapshot) =>
+      rowCountOf(session, site, order, snapshot),
+   );
 }
 
 /**

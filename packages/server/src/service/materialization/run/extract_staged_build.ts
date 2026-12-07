@@ -30,8 +30,6 @@ import {
    type OriginRowStream,
    type StagedOrigin,
 } from "../../extracts/staged_origin_read";
-import { quoteIdentifier } from "../../quoting";
-import { STORAGE_DIALECT } from "../domain/dialect";
 import { subselectFor } from "../subselect";
 import {
    extractTargetFormOf,
@@ -40,12 +38,9 @@ import {
 import type { OriginDescribe } from "../host";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
 import {
-   claimGeneration,
-   confirmedApart,
-   quoted,
-   rowCountOf,
-   settleCommit,
    type Site,
+   confirmedWithRowCount,
+   fullGenerationCommit,
 } from "./extract_catalog";
 import {
    commitDelta,
@@ -53,10 +48,8 @@ import {
    type GenerationWritten,
 } from "./extract_delta";
 import {
-   addedColumns,
    originReadFor,
    refuseReservedOutputs,
-   refuseOnFindings,
    type ExtractOriginRead,
    type ExtractOriginReads,
 } from "./extract_origin_read";
@@ -142,12 +135,7 @@ export async function buildStagedGeneration(
       const schema = await onSession((session) =>
          writeFull(order, site, session, select, read, nonce),
       );
-      return {
-         ...(await confirmedApart(site, order, (session, snapshot) =>
-            rowCountOf(session, site, order, snapshot),
-         )),
-         schema,
-      };
+      return { ...(await confirmedWithRowCount(site, order)), schema };
    } finally {
       await staging.remove();
    }
@@ -166,41 +154,16 @@ async function writeFull(
    read: ExtractOriginRead,
    nonce: string,
 ): Promise<{ name: string; type: string }[]> {
-   const target = quoted(site.destinationName, site.schema, order.table);
-   const checks = new Set(addedColumns(read));
-   const state = { claimed: false, committed: false };
-   const schema = await createTableAndDescribe(session, target, select, {
+   const commit = fullGenerationCommit(order, site, nonce, read);
+   const schema = await createTableAndDescribe(session, commit.target, select, {
       writeOnce: true,
-      beforeCommit: async () => {
-         // In the transaction: a finding rolls the table back.
-         await refuseOnFindings(session, target, read);
-         for (const added of addedColumns(read)) {
-            await session.runSQL(
-               `ALTER TABLE ${target} DROP COLUMN ${quoteIdentifier(added, STORAGE_DIALECT)}`,
-            );
-         }
-         await claimGeneration(
-            session,
-            site,
-            order.planned.address,
-            order.generation,
-            nonce,
-            order.planned.decision,
-         );
-         state.claimed = true;
-      },
-      afterCommit: () => {
-         state.committed = true;
-      },
+      beforeCommit: () => commit.beforeCommit(session),
+      afterCommit: commit.afterCommit,
    }).catch(async (error: unknown) => {
-      await settleCommit(error, order, site, nonce, state);
+      await commit.settle(error);
       return [];
    });
-   return schema.flatMap((c) =>
-      c.name && c.type && !checks.has(c.name)
-         ? [{ name: c.name, type: c.type }]
-         : [],
-   );
+   return commit.columns(schema);
 }
 
 /**
