@@ -930,37 +930,22 @@ export class ModelServing {
                   : "no stored table answers its query",
          };
       }
-      const buildManifest = pinnedManifest(pinned);
-      const runManifest = runManifestOf(answer, {
-         pinned: buildManifest,
-         withoutRollups: this.host.withoutPreaggregateEntries(buildManifest),
-         live: EMPTY_BUILD_MANIFEST,
-      });
-      const keyed = answer.answer.keyedTable;
-      const keyedTable =
-         keyed && runManifest?.entries[keyed.tableId] ? keyed : undefined;
-      const compilerKeys = pinned.snapshot.compilerKeys;
+      const routed = routedRead(
+         answer,
+         pinned,
+         this.host.withoutPreaggregateEntries(pinnedManifest(pinned)),
+      );
       const read = new Set<string>();
       // As the run stage compiles it, with no default row limit.
       const compiled = await answer.answer.runnable.getPreparedResult({
-         buildManifest: recordingManifest(
-            manifestUnderCompilerKey(
-               underCompilerKeys(runManifest, compilerKeys),
-               keyedTable,
-            ),
-            read,
-         ),
+         buildManifest: recordingManifest(routed.effectiveBuildManifest, read),
          ...(answer.answer.virtualMap
             ? { virtualMap: answer.answer.virtualMap }
             : {}),
          defaultRowLimit: undefined,
       });
       const reads = new Set<string>([
-         ...readsUnderCompilerKeys(
-            readsByAddress(read, keyedTable),
-            runManifest,
-            compilerKeys,
-         ),
+         ...readAddresses(routed, read),
          ...(answer.answer.tablesRead ?? []).map((b) => b.virtualHandle),
       ]);
       return {
@@ -1271,32 +1256,7 @@ export class ModelServing {
       const { abortSignal, queryMetadataInput } = ctx.request;
       const { prepared, governed, admitted } = args;
       let answer = args.answer;
-      const buildManifest = pinnedManifest(args.pinned);
-      const runManifest = runManifestOf(answer, {
-         pinned: buildManifest,
-         withoutRollups: args.viewManifest,
-         // The live compile reads no table at all: an explicit empty
-         // manifest, since with none Malloy falls back to the manifest the
-         // model's runtime was reloaded with, which no freshness window
-         // filters and no path report names.
-         live: EMPTY_BUILD_MANIFEST,
-      });
-      // A stored answer's table that Malloy files under a key not its address
-      // is read under that key, as the leg compiled it; a read of the key is
-      // a read of that table.
-      const keyed =
-         answer.leg !== "live" && !answer.runFailed
-            ? answer.answer.keyedTable
-            : undefined;
-      const keyedTable =
-         keyed && runManifest?.entries[keyed.tableId] ? keyed : undefined;
-      // As Malloy reads it: each entry also under its compiler key, and the
-      // answer's own table under its key over any sibling's.
-      const compilerKeys = args.pinned.snapshot.compilerKeys;
-      const effectiveBuildManifest = manifestUnderCompilerKey(
-         underCompilerKeys(runManifest, compilerKeys),
-         keyedTable,
-      );
+      const routed = routedRead(answer, args.pinned, args.viewManifest);
       const maxRows = getMaxQueryRows();
       const maxBytes = getMaxResponseBytes();
       let executionTime = 0;
@@ -1326,12 +1286,7 @@ export class ModelServing {
             governed,
             prepared,
             answer,
-            read: {
-               effectiveBuildManifest,
-               runManifest,
-               keyedTable,
-               compilerKeys,
-            },
+            read: routed,
             runOptions,
             maxRows,
             maxBytes,
@@ -1347,7 +1302,7 @@ export class ModelServing {
             {
                givens: prepared.surfaceGivens,
                buildManifest: recordingManifest(
-                  effectiveBuildManifest,
+                  routed.effectiveBuildManifest,
                   runRead,
                ),
                virtualMap:
@@ -1358,14 +1313,7 @@ export class ModelServing {
          // AFTER run(), so it includes the warehouse round trip.
          executionTime = performance.now() - ctx.startTime;
          if (answer.leg !== "live") tableSql = run.result.sql;
-         answer = answeredWith(
-            answer,
-            readsUnderCompilerKeys(
-               readsByAddress(runRead, keyedTable),
-               runManifest,
-               compilerKeys,
-            ),
-         );
+         answer = answeredWith(answer, readAddresses(routed, runRead));
       } catch (error) {
          // `freshnessFallback=live` marks the tier as an optimisation, not a
          // dependency, so a store failing UNDER a routed query degrades to
@@ -1500,14 +1448,7 @@ export class ModelServing {
             error: error instanceof Error ? error.message : String(error),
          });
       }
-      const answer = answeredWith(
-         args.answer,
-         readsUnderCompilerKeys(
-            readsByAddress(runRead, read.keyedTable),
-            read.runManifest,
-            read.compilerKeys,
-         ),
-      );
+      const answer = answeredWith(args.answer, readAddresses(read, runRead));
       const retried = await this.retryLive(
          ctx,
          governed,
@@ -1913,6 +1854,54 @@ export class ModelServing {
 /** The pinned build manifest, or undefined when nothing database is bound. */
 function pinnedManifest(pinned: Pinned): BuildManifest | undefined {
    return pinned.hasEntries ? pinned.compilerManifest : undefined;
+}
+
+/**
+ * What a routed answer's run reads over `pinned`: the manifest it runs with
+ * (its leg's, {@link runManifestOf}; `withoutRollups` for a view or query
+ * leg), as Malloy reads it, each entry also under its compiler key and the
+ * answer's own table under its key over any sibling's. A stored answer's
+ * table that Malloy files under a key not its address is read under that
+ * key, as the leg compiled it; a run that failed reads none. The live
+ * compile reads no table at all: an explicit empty manifest, since with none
+ * Malloy falls back to the manifest the model's runtime was reloaded with,
+ * which no freshness window filters and no path report names.
+ */
+function routedRead(
+   answer: Answer,
+   pinned: Pinned,
+   withoutRollups: BuildManifest | undefined,
+): RoutedRead {
+   const runManifest = runManifestOf(answer, {
+      pinned: pinnedManifest(pinned),
+      withoutRollups,
+      live: EMPTY_BUILD_MANIFEST,
+   });
+   const keyed =
+      answer.leg !== "live" && !answer.runFailed
+         ? answer.answer.keyedTable
+         : undefined;
+   const keyedTable =
+      keyed && runManifest?.entries[keyed.tableId] ? keyed : undefined;
+   const compilerKeys = pinned.snapshot.compilerKeys;
+   return {
+      runManifest,
+      keyedTable,
+      compilerKeys,
+      effectiveBuildManifest: manifestUnderCompilerKey(
+         underCompilerKeys(runManifest, compilerKeys),
+         keyedTable,
+      ),
+   };
+}
+
+/** The table addresses a routed run read, from the entries it recorded. */
+function readAddresses(read: RoutedRead, recorded: ReadonlySet<string>) {
+   return readsUnderCompilerKeys(
+      readsByAddress(recorded, read.keyedTable),
+      read.runManifest,
+      read.compilerKeys,
+   );
 }
 
 /**
