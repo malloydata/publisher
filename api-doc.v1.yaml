@@ -8171,7 +8171,7 @@ components:
                   type: string
           description: "The `#@ persist` keys the server does not recognize, as `key=value` values read from the effective merged
             tag (a source extending a persisted parent inherits its keys, its own merging over them per key), so a new
-            directive needs no server change. Each value is a string or, for a list-valued key, a list of strings. Each is also reported as a `VersionStatus.warnings` entry, never a
+            directive needs no server change. Each value is a string or, for a list-valued key, a list of strings; `name` and `refresh`, when present, are always strings (a list written on either is left out). Each is also reported as a `VersionStatus.warnings` entry, never a
             rejection. Every key the server recognizes has its own field (`tableName`, `realization`, `destinationName`,
             `refresh`, `watermark`, `mergeKeys`) and is not repeated here. For a synthesized rollup (`kind:
             rollup`) the annotation was generated rather than typed, and is reported the same way."

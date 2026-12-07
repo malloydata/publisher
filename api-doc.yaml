@@ -13803,8 +13803,9 @@ components:
             `name`). A list-valued key is a list of strings
             (`merge_key=["order_id","region"]` appears as
             `["order_id","region"]`); every other value is a string. The keys
-            the control plane reads, `name`, `refresh` and the `freshness.*`
-            keys, are always strings. The control plane uses `name` as the
+            the control plane reads, `name` and `refresh`, are always strings
+            (a list written on either is left out). A `freshness` group is never
+            a field here. The control plane uses `name` as the
             materialized table name (it may carry a dialect container path like
             `dataset.table`). The key set is closed: an unrecognized or retired
             key fails the publish and the load (`persist-unknown-key`,
