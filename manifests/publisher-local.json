@@ -10,6 +10,7 @@
     "eval-judge",
     "eval-loop",
     "eval-report",
+    "eval-transcript-review",
     "malloy-analysis",
     "malloy-analysis-report",
     "malloy-charts",
@@ -83,7 +84,8 @@
       "eval-diagnose",
       "eval-improve",
       "eval-report",
-      "eval-judge"
+      "eval-judge",
+      "eval-transcript-review"
     ],
     "governance": [
       "malloy-compliance-review",

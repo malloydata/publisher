@@ -1,0 +1,142 @@
+import io
+import json
+import pathlib
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout, redirect_stderr
+
+import review_transcripts as rt
+import transcript_facts_test as fixtures
+
+IDS = rt.check_ids(rt.DEFAULT_RUBRIC.read_text())
+
+
+def write_run(root: pathlib.Path, qids: list[str]) -> pathlib.Path:
+    run = root / "run-1"
+    for q in qids:
+        d = run / "artifacts" / q
+        d.mkdir(parents=True)
+        events = fixtures.transcript("West sold $48,213.50 across 812 orders.")
+        (d / "answerer.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n")
+    return run
+
+
+def fake_reviewer(verdicts: dict[str, str]):
+    calls = []
+
+    def review(prompt: str, workdir: pathlib.Path) -> str:
+        calls.append(prompt)
+        assert (workdir / "transcript.jsonl").is_file()
+        checks = [{"id": i, "result": verdicts.get(i, "pass"), "owner": "agent-skill",
+                   "confidence": 8, "reason": f"{i} reason",
+                   "evidence": [{"call": "#2", "quote": "aggregate"}]} for i in IDS]
+        checks.append({"id": "made_up", "result": "fail"})
+        return "Thinking...\n" + json.dumps({"checks": checks, "summary": "fine"})
+    review.calls = calls
+    return review
+
+
+class RubricTest(unittest.TestCase):
+    def test_default_rubric_checks(self):
+        self.assertEqual(IDS, ["faithful", "used_retrieved", "efficient", "recovered",
+                               "scope", "ambiguity", "refusal"])
+
+    def test_every_check_states_its_six_parts(self):
+        text = rt.DEFAULT_RUBRIC.read_text()
+        for block in text.split("\n## ")[1:]:
+            for part in ("**Asks:**", "**Passes:**", "**Fails:**", "**N/a:**", "**Evidence:**", "**Owner:**"):
+                self.assertIn(part, block, block.splitlines()[0])
+
+
+class ParseTest(unittest.TestCase):
+    def test_unknown_values_and_skipped_checks(self):
+        text = json.dumps({"checks": [
+            {"id": "faithful", "result": "fail", "owner": "nobody", "confidence": 42},
+            {"id": "scope", "result": "maybe"}]})
+        r = rt.parse_review(text, IDS)
+        by = {c["id"]: c for c in r["checks"]}
+        self.assertEqual(by["faithful"]["owner"], None)
+        self.assertEqual(by["faithful"]["confidence"], 10)
+        self.assertEqual(by["scope"]["result"], "missing")
+        self.assertEqual(by["refusal"]["result"], "missing")
+        self.assertIsNone(rt.parse_review("no json here", IDS))
+
+    def test_a_long_reason_is_cut_at_a_word(self):
+        long = "word " * 200
+        r = rt.parse_review(json.dumps({"checks": [{"id": "faithful", "result": "pass", "reason": long}]}), IDS)
+        reason = r["checks"][0]["reason"]
+        self.assertLessEqual(len(reason), 400)
+        self.assertTrue(reason.endswith("word..."))
+
+
+class RunnerTest(unittest.TestCase):
+    def run_main(self, args, reviewer=None):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            return rt.main(args, reviewer=reviewer)
+
+    def test_review_writes_reviews_summary_and_issues(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            run = write_run(root, ["q1", "q2", "q3"])
+            out, ledger = root / "out", root / "events.jsonl"
+            rev = fake_reviewer({"faithful": "fail", "refusal": "na"})
+            self.assertEqual(self.run_main(
+                ["--out", str(out), "--run", str(run), "--sample", "2", "--ledger", str(ledger)], rev), 0)
+            self.assertEqual(len(rev.calls), 2)
+            self.assertIn("no data tools", rev.calls[0])
+            self.assertIn("THE FACTS", rev.calls[0])
+            reviews = [json.loads(x) for x in (out / "reviews.jsonl").read_text().splitlines()]
+            self.assertEqual(len(reviews), 2)
+            self.assertEqual([c["id"] for c in reviews[0]["checks"]], IDS)
+            s = json.loads((out / "summary.json").read_text())
+            self.assertEqual(s["per_check"]["faithful"]["fail"], 2)
+            self.assertEqual(s["per_check"]["faithful"]["pass_rate"], 0.0)
+            self.assertEqual(s["per_check"]["refusal"]["pass_rate"], None)
+            self.assertEqual(s["failures"][0]["check"], "faithful")
+            self.assertEqual(s["failures"][0]["count"], 2)
+            self.assertEqual(s["facts"]["transcripts"], 3)
+            self.assertIn("faithful, owner agent-skill: 2", (out / "summary.md").read_text())
+            issues = [json.loads(x) for x in ledger.read_text().splitlines()]
+            self.assertEqual(len(issues), 1)
+            self.assertEqual(issues[0]["kind"], "issue")
+            self.assertEqual(issues[0]["owner"], "agent-skill")
+            self.assertEqual(issues[0]["diagnosedBy"], "eval-transcript-review")
+
+    def test_facts_only_spawns_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            run = write_run(root, ["q1"])
+            out = root / "out"
+
+            def boom(prompt, workdir):
+                raise AssertionError("no reviewer in facts-only")
+            self.assertEqual(self.run_main(["--out", str(out), "--run", str(run), "--facts-only"], boom), 0)
+            self.assertFalse((out / "reviews.jsonl").exists())
+            self.assertEqual(json.loads((out / "summary.json").read_text())["facts"]["transcripts"], 1)
+
+    def test_set_rubric_and_question(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            run = write_run(root, ["q1"])
+            s = root / "set"
+            s.mkdir()
+            (s / "cases.jsonl").write_text(json.dumps({"qid": "q1", "question": "Revenue by region?"}) + "\n")
+            (s / "review-rubric.md").write_text("# Mine\n\n## only_check\n\n- **Asks:** x\n")
+            rev = fake_reviewer({})
+            self.assertEqual(self.run_main(["--out", str(root / "o"), "--run", str(run), "--set", str(s)], rev), 0)
+            self.assertIn("Revenue by region?", rev.calls[0])
+            self.assertIn("only_check", rev.calls[0])
+            r = json.loads((root / "o" / "reviews.jsonl").read_text())
+            self.assertEqual([c["id"] for c in r["checks"]], ["only_check"])
+
+    def test_no_transcripts_is_an_actionable_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                self.assertEqual(rt.main(["--out", d, "--transcripts", f"{d}/none/*.jsonl"]), 2)
+            self.assertIn("Fix:", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

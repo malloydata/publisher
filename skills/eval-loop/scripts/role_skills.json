@@ -16,7 +16,8 @@
     "eval-diagnose",
     "eval-improve",
     "eval-report",
-    "eval-judge"
+    "eval-judge",
+    "eval-transcript-review"
   ],
   "publisher-local#governance": [
     "malloy-compliance-review",
