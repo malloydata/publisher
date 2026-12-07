@@ -22,6 +22,10 @@
  */
 
 import {
+   restoreTargetOutputMetadata,
+   type LiveCall,
+} from "./extracts/extract_result_metadata";
+import {
    assertRefinementWhere,
    assertTimezoneReads,
    type ExtractQueryTarget,
@@ -434,6 +438,12 @@ interface QueryContext {
    readonly privileges: QueryPrivileges;
    readonly startTime: number;
    /**
+    * A call of a view target re-rooted on its copy: the call's drill
+    * metadata as live gives it (extract_result_metadata.ts), read while
+    * the query runs; undefined when it could not be read.
+    */
+   readonly viewCallLive?: Promise<LiveCall | undefined>;
+   /**
     * How the pinned tables came to be (`Snapshot.mode`), once pinned: on
     * every metric, so a simulated table's answer is never counted as a
     * stored one.
@@ -482,6 +492,7 @@ export class ModelServing {
       audit: QueryAudit,
       request: QueryRequest,
       privileges: QueryPrivileges,
+      viewCallLive?: Promise<LiveCall | undefined>,
    ): Promise<ModelQueryResults> {
       // A stored table is read only by a leg that reports it in the path
       // report: the served copy, the rollup leg or the view leg. The live
@@ -492,6 +503,7 @@ export class ModelServing {
          request,
          privileges,
          startTime: performance.now(),
+         ...(viewCallLive ? { viewCallLive } : {}),
       };
       this.assertCompiled();
       if (
@@ -1670,6 +1682,13 @@ export class ModelServing {
       // unguarded.
       // A wrap failure is mapped as a run failure is (error metric, status);
       // a cap's 413 keeps its own answer.
+      // A call of an extract's view or named query target answers with its
+      // outputs' result metadata as live gives it.
+      restoreTargetOutputMetadata(
+         queryResults,
+         this.host.extractQueryTargets?.() ?? [],
+         await ctx.viewCallLive,
+      );
       let serializedWithinCaps: ReturnType<typeof serializeWithinCaps>;
       try {
          serializedWithinCaps = serializeWithinCaps(queryResults, {

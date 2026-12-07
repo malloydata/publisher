@@ -875,6 +875,10 @@
   ],
   "prompts": [
     {
+      "name": "dlt-sync",
+      "description": "Use to build a dlt sync, check its output against a hosted sync runner's load rules, and load it into a local DuckLake through Publisher to read it in Malloy."
+    },
+    {
       "name": "eval-answer",
       "description": "Score one analytical answer against a verified golden, and score which of the entities the golden depends on retrieval delivered to the answerer. Run the contamination checklist, re-execute the submitted query yourself, then spawn a judge subagent per skill:eval-judge. Append attempt, tool_call, score, and retrieval_score events to the file ledger (reference/ledger-schema.md). Never explain the failure (eval-diagnose) or edit the model (eval-improve). Use when asked whether an answer was correct, to score a run, or to baseline a model."
     },

@@ -27,7 +27,7 @@ compared to live.
 | v1 spelling | v2 spelling | On `main` today |
 | --- | --- | --- |
 | `#@ persist name="t"` on a source | [`#(materialize) name="t"`](#database-build-into-the-sources-own-warehouse) | Required by the next release: the v1 line warns now (`deprecated-persist-keys`) and fails the load then. Keep `name=` to keep the table's name ([below](#a-v1-source-with-name)); the source rebuilds once. Watch for [a base with measures, views or joins](#a-base-with-measures-views-or-joins) |
-| `storage="lake"` on a source, view or named query | [`#(materialize)` in the warehouse, or `#(extract)` for a copy in a lake](#storage-a-copy-in-a-lake) | Rewritten into an extract at load |
+| `storage="lake"` on a source, view or named query | [`#(materialize)` in the warehouse, or `#(extract)` for a copy in a lake](#storage-a-copy-in-a-lake) | Rewritten into an extract at load, with a warning; fails the load in the next release |
 | `#@ persist … refresh="incremental" watermark="col"` | [the same keys on `#(materialize)`](#incremental-refresh) | Required by the next release: on a source the v1 line warns now (`deprecated-persist-keys`) |
 | `#@ preaggregate grain=["a", "b"]` on a measure | [`#(rollup) grain=["a", "b"]`](#preaggregate), one line per grain | Works; the comma string `grain="a, b"` fails the load with that rewrite |
 | `#@ persist name="t"` on a view or a named query | [`#(materialize) name="t"`](#persist-on-a-view) | Required: the v1 line fails the load (`persist-retired-key`). A bare `#@ persist` there is unchanged |
@@ -128,7 +128,7 @@ package builds or serves: `#@ preaggregate` keeps working, and its rollups still
 | `materialize-pair-full-refresh` | An incremental pair table rebuilds in full on every refresh: a pair table has no delta, or its declaration is incomplete; the message names which. | Nothing, for the first; for the second, what the message names. |
 | `persist-view-not-built` | A persisted view cannot be built. | See [persisted views](materialization.md#persisted-views-materialization-v2). |
 | `deprecated-preaggregate-annotation` | A measure still uses `#@ preaggregate`. | Rewrite it as `#(rollup)`. |
-| `storage-rewritten` | A `storage=` declaration on a source, view or named query was rewritten into an extract, read only from its copy ([below](#storage-a-copy-in-a-lake)); or a rollup's `storage=` was dropped, and the rollup builds in its base's warehouse. | Drop `storage=`, or write the `#(extract)` you mean. |
+| `storage-rewritten` | A `storage=` declaration on a source, view or named query was rewritten into an extract, read only from its copy ([below](#storage-a-copy-in-a-lake)); or a rollup's `storage=` was dropped, and the rollup builds in its base's warehouse. `storage=` fails the load in the next release. | Write the `#(extract)` the warning names, or drop `storage=`. |
 
 A run can also refuse one source before writing anything, in the run's `failures` rather than as a
 package warning: `table-owned-elsewhere` when its `name=` holds a table another package marked, or

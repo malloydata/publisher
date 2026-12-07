@@ -44,7 +44,7 @@ measure:
 
 ### `#(index)`: values for value search
 
-`#(index)` on a dimension puts its distinct values in value search, so a question that names a value ("orders from Denver") finds the field that holds it. Write it exactly `#(index)`, on its own line, on a dimension only. Its keys are `refresh=`, `freshness.window=` and `freshness.fallback=`. Anything else fails the load, naming the line and the fix: `#(index_values)` (write `#(index)`), a bare word such as `#(index) primary_key` (a primary key is declared with `primary_key:` on the source), an unknown key such as `n=`, and `#(index)` on a measure, a view or a join.
+`#(index)` on a dimension puts its distinct values in value search, so a question that names a value ("orders from Denver") finds the field that holds it. Write it exactly `#(index)`, on its own line, on a dimension only. Its keys are `refresh=` (`"full"` or `"incremental"`), `freshness.window=` (a whole number and one unit, such as `"24h"`) and `freshness.fallback=` (`"live"` or `"stale_ok"`). Anything else, or another value, fails the load, naming the line and the fix: `#(index_values)` (write `#(index)`), a bare word such as `#(index) primary_key` (a primary key is declared with `primary_key:` on the source), an unknown key such as `n=`, and `#(index)` on a measure, a view or a join.
 
 ```malloy
 dimension:

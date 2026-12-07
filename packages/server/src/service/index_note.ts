@@ -13,7 +13,11 @@
  *  - a bare word or a value list, `#(index) primary_key` (`index-invalid`);
  *  - a payload that does not parse (`index-unparseable`);
  *  - a key outside the set (`index-unknown-key`), or one the route retired
- *    (`index-retired-key`).
+ *    (`index-retired-key`);
+ *  - a value the key does not take (`index-invalid`): a `refresh=` other
+ *    than `full` or `incremental`, or a `freshness.window=` or
+ *    `freshness.fallback=` the freshness grammar refuses, the retired
+ *    `fallback="fail"` named as such (materialization/domain/freshness.ts).
  *
  * Where the note sits is the registry's placement check: `index` attaches
  * to dimensions only (annotation_placement.ts).
@@ -33,6 +37,13 @@ import {
    tagPayloadKeys,
    type AnnotationFinding,
 } from "./annotation_reader";
+import {
+   FRESHNESS_FALLBACKS,
+   FRESHNESS_WINDOW_PROBLEM,
+   freshnessFallbackProblem,
+   freshnessWindowSeconds,
+} from "./materialization/domain/freshness";
+import { REFRESH_MODES } from "./materialization/domain/incremental";
 import { parseBounded } from "./motly";
 
 export const INDEX_INVALID_CODE = "index-invalid";
@@ -56,6 +67,46 @@ const PRIMARY_KEY_WORDS: ReadonlySet<string> = new Set([
 
 const PRIMARY_KEY_FIX =
    "remove it; a primary key is declared with `primary_key:` on the source";
+
+const quoted = (values: readonly string[]) =>
+   values.map((value) => `"${value}"`).join(" or ");
+
+/**
+ * Why `#(index)` refuses the value it read at `path`, and its fix, or
+ * undefined for a value the key takes. The freshness keys give the message
+ * every mechanism gives (materialization/domain/freshness.ts), split at its
+ * fix.
+ */
+function valueProblem(
+   path: string,
+   text: string | undefined,
+): { why: string; fix: string } | undefined {
+   let problem: string | undefined;
+   if (path === "refresh") {
+      problem =
+         text !== undefined &&
+         (REFRESH_MODES as readonly string[]).includes(text)
+            ? undefined
+            : `has a refresh= that is not one of ${REFRESH_MODES.join(", ")}: use ${quoted(REFRESH_MODES)}`;
+   } else if (path === "freshness.window") {
+      problem =
+         text !== undefined && freshnessWindowSeconds(text) !== undefined
+            ? undefined
+            : FRESHNESS_WINDOW_PROBLEM;
+   } else if (path === "freshness.fallback") {
+      problem = freshnessFallbackProblem(text);
+      if (problem !== undefined && !problem.includes(": ")) {
+         problem = `${problem}: use ${quoted(FRESHNESS_FALLBACKS)}`;
+      }
+   }
+   if (problem === undefined) return undefined;
+   const split = problem.indexOf(": ");
+   const why = problem.slice(0, split);
+   return {
+      why: why.startsWith("has a ") ? `#(index) ${why}` : why,
+      fix: problem.slice(split + 2),
+   };
+}
 
 /**
  * Where trailing text starts in `payload`: the first `#`, `--` or `//`
@@ -235,8 +286,40 @@ function keyFindings(
          );
          continue;
       }
-      if (INDEX_KEY_PATHS.includes(path)) continue;
-      if (INDEX_KEY_PATHS.some((known) => known.startsWith(`${path}.`))) {
+      if (INDEX_KEY_PATHS.includes(path)) {
+         const problem = valueProblem(path, tag.text(key));
+         if (problem) {
+            findings.push(
+               malformed(INDEX_INVALID_CODE, problem.why, problem.fix),
+            );
+         }
+         // A key's value takes no properties of its own.
+         for (const [nested] of value.entries()) {
+            if (!value.has(nested)) continue;
+            findings.push(
+               malformed(
+                  INDEX_UNKNOWN_KEY_CODE,
+                  `\`${path}.${nested}=\` is not a key #(index) reads, so it does nothing`,
+                  REMOVE_IT,
+               ),
+            );
+         }
+         continue;
+      }
+      const grouped = INDEX_KEY_PATHS.filter((known) =>
+         known.startsWith(`${path}.`),
+      );
+      if (grouped.length > 0) {
+         // A group holds keys; a value written on it is never read.
+         if (value.getEq() !== undefined) {
+            findings.push(
+               malformed(
+                  INDEX_INVALID_CODE,
+                  `\`${path}=\` has a value of its own, which #(index) does not read`,
+                  `write ${grouped.map((known) => `\`${known}=…\``).join(" or ")}`,
+               ),
+            );
+         }
          findings.push(...keyFindings(value, path, malformed));
          continue;
       }

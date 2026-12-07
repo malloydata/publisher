@@ -91,7 +91,7 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "./test_helpers/metrics_harness";
-import { parseCodes, placementCodes } from "./service/annotation_placement";
+import { invalidCodes, parseCodes } from "./service/annotation_placement";
 import { withoutMetrics } from "./telemetry";
 
 describe("materialization_metrics", () => {
@@ -1038,7 +1038,7 @@ const TEMPLATED: Readonly<Record<string, readonly string[]>> = {
       "materialize-unknown-key",
    ],
    "service/annotation_placement.ts: `${routeCodeWord(route)}-invalid`":
-      placementCodes(),
+      invalidCodes(),
    "service/annotation_placement.ts: `${routeCodeWord(route)}-unparseable`":
       parseCodes(),
 };

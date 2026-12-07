@@ -108,7 +108,7 @@ A table that is not dropped is logged with the check that kept it (`Keeping a ta
 
 ### `storage=` is rewritten into an extract
 
-`storage=` on a source, a view or a named query is rewritten at load into an extract of that destination's catalog, read only from its copy, never live ([extracts.md](extracts.md#rewritten-storage-declarations)). On a rollup, `storage=` is dropped with a `storage-rewritten` warning, and the rollup is built in its base's warehouse. A `storage=` that names nothing (empty, only whitespace, a list or a block) fails the publish and the load with the route's `*-invalid` code. A source on a `managed` DuckLake connection is built in that connection, like any database table.
+`storage=` on a source, a view or a named query is rewritten at load into an extract of that destination's catalog, read only from its copy, never live ([extracts.md](extracts.md#rewritten-storage-declarations)). On a rollup, `storage=` is dropped with a `storage-rewritten` warning, and the rollup is built in its base's warehouse. Each `storage-rewritten` warning names its rewrite: **`storage=` fails the load in the next release.** A `storage=` that names nothing (empty, only whitespace, a list or a block) fails the publish and the load with the route's `*-invalid` code. A source on a `managed` DuckLake connection is built in that connection, like any database table.
 
 ### Opting a reader out: `#@ -persist`
 

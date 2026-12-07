@@ -35,7 +35,13 @@ const model = (
 ) => `##! experimental.access_modifiers
 source: orders is duckdb.table('orders_raw') include {
   #(classification) "none"
-  public: id, amount, region, order_time
+  public: id
+  #(classification) "none"
+  public: amount
+  #(classification) "none"
+  public: region
+  #(classification) "none"
+  public: order_time
   #(classification) "pii"
   # label="Buyer"
   public: buyer

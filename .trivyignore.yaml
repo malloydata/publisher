@@ -4,9 +4,14 @@
 #
 # Entries here are scoped acceptances, not blanket suppressions: each is pinned to
 # a specific finding id and (where the finding is file-bound) a path, so it cannot
-# relax policy for anything else. The CRITICAL gates fail the build on any critical
-# finding NOT listed here, so this file is the complete set of criticals the repo
-# currently tolerates.
+# relax policy for anything else. Code compiled into the server bundle, or in the
+# Console's dependency closure, has no path in an image scan: Trivy reads it from
+# dist/bundled-packages.cdx.json under the target `Node.js`, so it is scoped by
+# "Node.js" plus a version-pinned purl.
+# That entry covers every copy of the exact version anywhere in the image, installed
+# or bundled, so its statement must hold for all of them.
+# The CRITICAL gates fail the build on any critical finding NOT listed here, so this
+# file is the complete set of criticals the repo currently tolerates.
 #
 # Anything that will be fixed by an upgrade carries `expired_at` -- on that date Trivy
 # stops honouring the entry and the gate goes red again, so the acceptance lapses
@@ -19,6 +24,10 @@
 #   vulnerabilities:
 #     - id: CVE-YYYY-NNNNN
 #       paths: ["bun.lock"]
+#       # A package compiled into the server bundle or the Console also takes "Node.js" in
+#       # paths (alone, when the bun.lock scan does not report it: it skips nested copies)
+#       # and `purls: ["pkg:npm/<name>@<version>"]`, one per version accepted. A
+#       # node_modules path still matches an installed copy.
 #       expired_at: YYYY-MM-DD
 #       statement: >
 #         Package and version, how it is reached, why the vulnerable path is not
@@ -62,7 +71,8 @@ vulnerabilities:
   # compensating control. The expiry forces a decision on replacing extract-zip with
   # yauzl directly rather than carrying the guard indefinitely.
   - id: CVE-2026-19693
-    paths: ["bun.lock", "publisher/node_modules/extract-zip/package.json"]
+    paths: ["bun.lock", "Node.js"]
+    purls: ["pkg:npm/extract-zip@2.0.1"]
     expired_at: 2027-03-31
     statement: >
       extract-zip 2.0.1, a direct dependency of packages/server, used to unzip
@@ -71,7 +81,8 @@ vulnerabilities:
       archive with a symlink entry before extracting it, and removes the partial
       extract. No patched extract-zip release exists.
   - id: CVE-2026-56876
-    paths: ["bun.lock", "publisher/node_modules/extract-zip/package.json"]
+    paths: ["bun.lock", "Node.js"]
+    purls: ["pkg:npm/extract-zip@2.0.1"]
     expired_at: 2027-03-31
     statement: >
       extract-zip 2.0.1, a direct dependency of packages/server, used to unzip
@@ -129,28 +140,38 @@ vulnerabilities:
   # @malloydata/render, which pins vega-lite ^5.2.0 through 0.0.434) declares a peer on
   # vega ^5.24, which the root vega 6 does not satisfy, so Bun nests a vega 5 copy
   # under vega-lite. The lockfile scan does not see nested copies; the image scan does.
+  # Nothing imports these copies: @malloydata/render ships its own inlined vega, so
+  # they reach the image's node_modules and the SBOM through dependency closures only.
   # Retire when @malloydata/render moves to vega-lite 6 (peer vega ^6).
   - id: CVE-2025-59840
-    paths:
-      - "publisher/node_modules/vega-lite/node_modules/vega/package.json"
-      - "publisher/node_modules/vega-lite/node_modules/vega-expression/package.json"
+    paths: ["Node.js"]
+    purls: ["pkg:npm/vega@5.33.0", "pkg:npm/vega-expression@5.1.2"]
     expired_at: 2026-12-31
     statement: >
       vega 5.33.0 and vega-expression 5.1.2, nested under vega-lite 5.23.0 via
-      @malloydata/render. Cross-site scripting through expressions that abuse
-      toString, in environments that set the VEGA_DEBUG global. The server process
-      renders no charts and sets no VEGA_DEBUG. Fixed in vega 6.2.0 and
-      vega-expression 5.2.1 / 6.1.0, which vega-lite 5 does not admit.
+      @malloydata/render, installed in the image's node_modules and listed in
+      dist/bundled-packages.cdx.json through the Console's dependency closure.
+      Cross-site scripting through expressions that abuse toString, in environments
+      that set the VEGA_DEBUG global. Nothing loads either copy: the server and the
+      Console reach vega only through @malloydata/render, whose dist/module bundle
+      inlines its own vega and imports none, and the Console build's sourcemaps list
+      no source under node_modules/vega*. Nothing in dist/app references VEGA_DEBUG,
+      and the server sets none. Fixed in vega 6.2.0 and vega-expression 5.2.1 /
+      6.1.0, which vega-lite 5 does not admit.
   - id: CVE-2025-66648
-    paths:
-      - "publisher/node_modules/vega-lite/node_modules/vega/node_modules/vega-functions/package.json"
+    paths: ["Node.js"]
+    purls: ["pkg:npm/vega-functions@5.18.0"]
     expired_at: 2026-12-31
     statement: >
       vega-functions 5.18.0, nested under vega 5.33.0 under vega-lite 5.23.0 via
-      @malloydata/render. Cross-site scripting through untrusted input to vega
-      expression functions, a browser-side concern; the server process renders no
-      charts. Fixed in vega-functions 6.1.1, reached only through the vega-lite 6
-      migration (see CVE-2025-59840).
+      @malloydata/render, installed in the image's node_modules and listed in
+      dist/bundled-packages.cdx.json through the Console's dependency closure.
+      Cross-site scripting through untrusted input to vega expression functions.
+      Nothing loads this copy: the server and the Console reach vega only through
+      @malloydata/render, whose dist/module bundle inlines its own vega and imports
+      none, and the Console build's sourcemaps list no source under node_modules/vega*.
+      Fixed in vega-functions 6.1.1, reached only through the vega-lite 6 migration
+      (see CVE-2025-59840).
   # HIGH, Debian packages in the base image, no fixed version published (Trivy status
   # `affected` or `fix_deferred`). Debian findings carry no package path, so these
   # entries cannot be path-scoped; they are safe as bare ids because the filesystem
@@ -404,38 +425,19 @@ vulnerabilities:
       whose peer opens and resets streams. Nothing in the image runs a QUIC server
       on the system OpenSSL. Debian has deferred the fix.
   # CVE-2026-41907 is rated MEDIUM by the uuid advisory; GitHub surfaces it as high.
-  # The nested uuid 8.3.2 and 9.0.1 copies come from parent ranges that stop below 11
-  # (snowflake-sdk declares ^8; gaxios, teeny-request, @google-cloud/bigquery and
-  # @databricks/sql declare ^9), and Bun has no nested overrides. Retire as the
-  # parents move to uuid 11.1.1 or later.
+  # The nested uuid 9.0.1 copies come from parent ranges that stop below 11 (gaxios,
+  # teeny-request, @google-cloud/bigquery and @databricks/sql declare ^9), and Bun has
+  # no nested overrides. Retire as the parents move to uuid 11.1.1 or later.
   - id: CVE-2026-41907
-    paths:
-      - "publisher/node_modules/@databricks/sql/node_modules/uuid/package.json"
-      - "publisher/node_modules/@google-cloud/bigquery/node_modules/uuid/package.json"
-      - "publisher/node_modules/gaxios/node_modules/uuid/package.json"
-      - "publisher/node_modules/snowflake-sdk/node_modules/uuid/package.json"
-      - "publisher/node_modules/teeny-request/node_modules/uuid/package.json"
+    paths: ["Node.js"]
+    purls: ["pkg:npm/uuid@9.0.1"]
     expired_at: 2026-12-31
     statement: >
-      uuid 8.3.2 and 9.0.1 (runtime, nested under the packages above). Missing buffer bounds
-      check in v3(), v5() and v6() when the caller passes an output buffer; v1(),
-      v4() and v7() already throw on out-of-range writes. A search of each parent's
-      installed sources finds no v3(), v5() or v6() call, only v4(). Fixed in uuid
-      11.1.1, 12.0.1 and 13.0.1, majors the parents do not admit.
-  # HIGH, no fixed version: braces 3.0.3 is the latest release and the advisory covers
-  # "through 3.0.3". Reached through micromatch 4.0.8 from fast-glob (lint and build
-  # tooling) and http-proxy-middleware.
-  - id: CVE-2026-93687
-    paths:
-      - "bun.lock"
-      - "publisher/node_modules/braces/package.json"
-    expired_at: 2027-01-31
-    statement: >
-      braces 3.0.3. Stack overflow on deeply nested brace patterns in a recursive
-      walker. Every caller passes a pattern this repository wrote: fast-glob in
-      lint and build tooling, and http-proxy-middleware, whose only use is the
-      dev-mode Vite proxy in packages/server/src/server.ts with a `pathFilter`
-      function rather than a glob, so no request input reaches a brace pattern.
-      Retire when braces publishes a release past 3.0.3.
+      uuid 9.0.1 (runtime), installed under @databricks/sql, @google-cloud/bigquery,
+      gaxios and teeny-request, and compiled into the server bundle from the last
+      three. Missing buffer bounds check in v3(), v5() and v6() when the caller passes
+      an output buffer; v1(), v4() and v7() already throw on out-of-range writes. A
+      search of each parent's sources finds no v3(), v5() or v6() call, only v4().
+      Fixed in uuid 11.1.1, 12.0.1 and 13.0.1, majors the parents do not admit.
 misconfigurations: []
 secrets: []

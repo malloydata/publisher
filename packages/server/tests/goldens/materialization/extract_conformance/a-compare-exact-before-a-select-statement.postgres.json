@@ -1,7 +1,48 @@
 {
-  "loadError": [
-    "The package's #(extract) declarations cannot be bound:",
-    "m.malloy:4: [extract-collation-unacknowledged] people.name compares under ci, a nondeterministic collation on pg, so 'Acme' = 'ACME' may hold there; the stored copy compares exactly, where 'Acme' != 'ACME'. Declare #(column) compare=\"exact\" on name to accept that"
+  "extracts": [
+    {
+      "target": "credible.people",
+      "targetKind": "source",
+      "queryName": "people",
+      "modelPath": "m.malloy",
+      "origin": "pg (postgres)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "name",
+          "type": "string"
+        }
+      ],
+      "upstreams": []
+    }
   ],
-  "rounds": []
+  "rounds": [
+    [
+      {
+        "query": "grouped by the column",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "name": "al",
+            "n": 1
+          },
+          {
+            "name": "bob",
+            "n": 1
+          },
+          {
+            "name": "Bob",
+            "n": 1
+          },
+          {
+            "name": "BOB",
+            "n": 1
+          }
+        ]
+      }
+    ]
+  ]
 }

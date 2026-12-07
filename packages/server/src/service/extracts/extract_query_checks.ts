@@ -50,6 +50,26 @@ type Node = Record<string, unknown>;
 const isNode = (v: unknown): v is Node =>
    typeof v === "object" && v !== null && !Array.isArray(v);
 
+/**
+ * What a client's drill reads of a call's answer as live gives it
+ * (extract_result_metadata.ts): each output's result metadata, by name, the
+ * root's (its filters, whether it is drillable), and the source a drill runs
+ * on.
+ */
+export interface LiveCall {
+   outputs: ReadonlyMap<string, unknown>;
+   root:
+      | {
+           filterList?: unknown[];
+           drillable?: boolean;
+           limit?: unknown;
+           orderBy?: unknown;
+        }
+      | undefined;
+   sourceExplore?: string;
+   sourceArguments?: unknown;
+}
+
 /** An extract's target, as a query's checks read it. */
 export interface ExtractQueryTarget {
    declaredBy: ExtractDeclaredBy;
@@ -60,10 +80,15 @@ export interface ExtractQueryTarget {
    kind: "query" | "view" | "source";
    /** What its copy holds; undefined when it could not be read. */
    shape?: ExtractQueryShape;
+   /**
+    * A named query target's drill metadata as live gives it
+    * (extract_result_metadata.ts); undefined when it could not be read.
+    */
+   liveCall?: LiveCall;
 }
 
 /** The target a filter marks as its re-root's projection stage, lower case, when it is that marker. */
-function markedTarget(filter: unknown): string | undefined {
+export function markedTarget(filter: unknown): string | undefined {
    const e = isNode(filter) ? filter.e : undefined;
    if (!isNode(e) || e.node !== "=" || !isNode(e.kids)) return undefined;
    const { left, right } = e.kids as { left?: unknown; right?: unknown };

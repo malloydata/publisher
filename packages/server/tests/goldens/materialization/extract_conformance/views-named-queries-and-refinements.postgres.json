@@ -66,29 +66,29 @@
         "servedBy": "extract",
         "rows": [
           {
-            "n": "11n",
             "region": "east",
-            "total": 885
+            "total": 885,
+            "n": "11n"
           },
           {
-            "n": "11n",
             "region": "north",
-            "total": 1316
+            "total": 1316,
+            "n": "11n"
           },
           {
-            "n": "11n",
             "region": "south",
-            "total": 1257.5
+            "total": 1257.5,
+            "n": "11n"
           },
           {
-            "n": "11n",
             "region": "west",
-            "total": 1112.5
+            "total": 1112.5,
+            "n": "11n"
           },
           {
-            "n": "4n",
             "region": null,
-            "total": 71.5
+            "total": 71.5,
+            "n": "4n"
           }
         ]
       },
@@ -97,64 +97,64 @@
         "servedBy": "extract",
         "rows": [
           {
-            "region": "east",
-            "status": "placed"
+            "status": "placed",
+            "region": "east"
           },
           {
-            "region": "east",
-            "status": "returned"
+            "status": "placed",
+            "region": "north"
           },
           {
-            "region": "east",
-            "status": "shipped"
+            "status": "placed",
+            "region": "south"
           },
           {
-            "region": "north",
-            "status": "placed"
+            "status": "placed",
+            "region": "west"
           },
           {
-            "region": "north",
-            "status": "returned"
+            "status": "placed",
+            "region": null
           },
           {
-            "region": "north",
-            "status": "shipped"
+            "status": "returned",
+            "region": "east"
           },
           {
-            "region": "south",
-            "status": "placed"
+            "status": "returned",
+            "region": "north"
           },
           {
-            "region": "south",
-            "status": "returned"
+            "status": "returned",
+            "region": "south"
           },
           {
-            "region": "south",
-            "status": "shipped"
+            "status": "returned",
+            "region": "west"
           },
           {
-            "region": "west",
-            "status": "placed"
+            "status": "returned",
+            "region": null
           },
           {
-            "region": "west",
-            "status": "returned"
+            "status": "shipped",
+            "region": "east"
           },
           {
-            "region": "west",
-            "status": "shipped"
+            "status": "shipped",
+            "region": "north"
           },
           {
-            "region": null,
-            "status": "placed"
+            "status": "shipped",
+            "region": "south"
           },
           {
-            "region": null,
-            "status": "returned"
+            "status": "shipped",
+            "region": "west"
           },
           {
-            "region": null,
-            "status": "shipped"
+            "status": "shipped",
+            "region": null
           }
         ]
       },
@@ -189,9 +189,9 @@
         "servedBy": "extract",
         "rows": [
           {
-            "n": "11n",
             "region": "north",
-            "total": 1316
+            "total": 1316,
+            "n": "11n"
           }
         ]
       },
@@ -269,7 +269,7 @@
       },
       {
         "query": "a refinement the copy cannot compile",
-        "refused": "line 1:27 'amount' is not defined"
+        "refused": "EXTRACT_REFINEMENT_REFUSED"
       }
     ]
   ]

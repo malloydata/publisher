@@ -535,7 +535,11 @@ source: ${rerootDeclaration(flightsDeclaration, {
 const classified = `##! experimental.access_modifiers
 source: segments is duckdb.table('segments') include {
   #(classification) "none"
-  public: seg_id, flight_id, miles
+  public: seg_id
+  #(classification) "none"
+  public: flight_id
+  #(classification) "none"
+  public: miles
 } extend {
   primary_key: seg_id
   #(classification) "none"
@@ -546,7 +550,11 @@ source: segments is duckdb.table('segments') include {
 #(materialize) inline=["segments"]
 source: flights is duckdb.table('flights') include {
   #(classification) "none"
-  public: id, carrier, distance
+  public: id
+  #(classification) "none"
+  public: carrier
+  #(classification) "none"
+  public: distance
 } extend {
   primary_key: id
   join_many: segments on segments.flight_id = id
@@ -560,7 +568,11 @@ source: flights is duckdb.table('flights') include {
 #(materialize) inline=["segments"]
 source: flights_one is duckdb.table('flights') include {
   #(classification) "none"
-  public: id, carrier, distance
+  public: id
+  #(classification) "none"
+  public: carrier
+  #(classification) "none"
+  public: distance
 } extend {
   primary_key: id
   join_one: segments with id
@@ -631,7 +643,9 @@ describe("R4: a pair table keeps the joined source's classifications", () => {
 const inherited = `##! experimental.access_modifiers
 source: seg_base is duckdb.table('segments') include {
   #(classification) "none"
-  public: seg_id, flight_id
+  public: seg_id
+  #(classification) "none"
+  public: flight_id
   #(classification) "sensitive"
   public: miles
 } extend {
@@ -651,7 +665,11 @@ source: segments is seg_base extend {
 #(materialize) inline=["segments"]
 source: flights is duckdb.table('flights') include {
   #(classification) "none"
-  public: id, carrier, distance
+  public: id
+  #(classification) "none"
+  public: carrier
+  #(classification) "none"
+  public: distance
 } extend {
   primary_key: id
   join_many: segments on segments.flight_id = id
@@ -664,7 +682,11 @@ source: flights is duckdb.table('flights') include {
 #(materialize) inline=["segments"]
 source: flights_one is duckdb.table('flights') include {
   #(classification) "none"
-  public: id, carrier, distance
+  public: id
+  #(classification) "none"
+  public: carrier
+  #(classification) "none"
+  public: distance
 } extend {
   primary_key: id
   join_one: segments with id

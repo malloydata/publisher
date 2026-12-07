@@ -32,6 +32,7 @@ import {
    type ExtractEnvironment,
    type ExtractManifestEntry,
 } from "./extract_binding";
+import { extractTextDigest } from "./extract_scan";
 import { generatedTableName } from "./storage_rewrite";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "storage-rewrite-bind-"));
@@ -282,7 +283,7 @@ describe("a rewritten storage= declaration, bound", () => {
             code: "storage-rewritten",
             modelPath: "m.malloy",
             subject: "order_rows",
-            message: `m.malloy:2: [storage-rewritten] order_rows's storage="lake" is retired: it is read only from its extract into credible.${table("m.malloy", "order_rows")}, never live.`,
+            message: `m.malloy:2: [storage-rewritten] order_rows: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("m.malloy", "order_rows")}" freshness.window="1h"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release.`,
          },
       ]);
    });
@@ -309,8 +310,9 @@ describe("a rewritten storage= declaration, bound", () => {
       expect(lines[0]).toBe(
          `#(extract) into="credible.${table("m.malloy", "orders")}" freshness.window="1h"`,
       );
+      // Read through a stage that gives its outputs in the order live does.
       expect(lines[1]).toBe(
-         `source: orders is credible.table('${table("m.malloy", "orders")}') extend {`,
+         `source: orders is credible.table('${table("m.malloy", "orders")}') -> { select: id, name, amount } extend {`,
       );
       expect(lines.length).toBe(ORDERS.split("\n").length);
       expect(binder.rerootedModelPaths()).toEqual(["m.malloy"]);
@@ -378,7 +380,7 @@ describe("a rewritten storage= declaration, bound", () => {
       expect(planned.sql).toContain("DECIMAL(38,9)");
       expect(binder.noticeWarnings()[0].message).toBe(
          [
-            `m.malloy:2: [storage-rewritten] order_rows's storage="lake" is retired: it is read only from its extract into credible.${table("m.malloy", "order_rows")}, never live.`,
+            `m.malloy:2: [storage-rewritten] order_rows: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("m.malloy", "order_rows")}" freshness.window="1h"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release.`,
             'compare="exact" is inferred on name: each compares case-insensitively at the origin, or its comparison could not be read, and the copy compares it exactly.',
             "amount is cast to DECIMAL(38,9): the origin gives it no fixed scale.",
          ].join(" "),
@@ -1776,6 +1778,22 @@ source: named_rows is q extend { dimension: upper_name is upper(name) }
       expect(planned.map((p) => p.columns.map((c) => c.name))).toEqual([
          ["id", "name"],
          ["id", "name"],
+      ]);
+   });
+
+   it("binds the file as it is on disk, which the load's compile reads, not as copied", async () => {
+      const text = `#(extract) into="credible.raw_rows"
+source: raw_rows is pg.sql("SELECT id, name FROM main.src_orders_r") extend {
+  measure: n is count()
+}
+`;
+      const dir = packageDir({ "m.malloy": text });
+      const binder = binderFor(dir);
+      await binder.adopt(await binder.scan());
+      // The compile refuses any text holding an extract note whose digest
+      // the load did not bind (package_load_worker.ts).
+      expect(await binder.boundFiles()).toEqual([
+         { modelPath: "m.malloy", sha256: extractTextDigest(text) },
       ]);
    });
 

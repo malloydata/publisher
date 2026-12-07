@@ -12,9 +12,10 @@ usual form is a query-shaped source with a source extension:
 ```malloy
 #(extract) into="credible.orders" freshness.max="1d"
 source: orders is pg.table('public.orders') -> {
-  select: id, account_id, amount
-  #(column) compare="exact"
-  select: name
+  select:
+    id, account_id, amount
+    #(column) compare="exact"
+    name
 } extend {
   measure: revenue is amount.sum()
 }
@@ -28,9 +29,10 @@ A reader can also build on a named-query target:
 ```malloy
 #(extract) into="credible.orders" freshness.max="1d"
 query: orders_extract is pg.table('public.orders') -> {
-  select: id, account_id, amount
-  #(column) compare="exact"
-  select: name
+  select:
+    id, account_id, amount
+    #(column) compare="exact"
+    name
 }
 
 source: orders is orders_extract extend { measure: revenue is amount.sum() }
@@ -163,6 +165,30 @@ Running the target answers from its stored copy, never live; readers may still w
 `<connection>.table('<name>')`. Another definition that reads the target (`source: x is q extend
 { … }`) reads the copy too. The rule is about the target's name: a query that writes a view's body
 out inline is a different query, and runs as its source runs.
+
+The copy is read back with the outputs live gives: in the target's order, each with its timeframe
+(`order_date.month` stays a month) and the notes it carries as written, its source fields' included:
+render tags, `#(doc)`, `#(classification)` and any app's own route. A note that directs a build or a
+gate (`#@`, `#(rollup)`), and `#(column)`, are not carried. A call of a view or named query target
+(`run: s -> v`, `run: q`, either refined) also answers with the drill metadata live gives it, so a
+client's "rows behind this value" are live's: each output's `#(malloy)` metadata (an aggregate's
+`calculation` marker, its drill expression, a view's naming the view: `path = [v]`), and the
+result's own (the source a drill runs on, and the filters it applies, the target's own `where:`
+among them). A view call's is read by compiling the caller's own call live, never running it; a
+named query's when the package loads. When any of it cannot be given (it cannot be read, the call
+outputs something the target does not, or a named query's call adds a `where:` of its own), the
+answer is marked not drillable, so a client offers no rows behind a value rather than wrong ones.
+A refinement that aggregates the copy (`run: q + { aggregate: c is count() }`) is refused, as any
+refinement that does not compile against it. Three limits, none of which changes a row:
+
+- Each note takes a line of its own, and the re-root of a named query or a query-shaped source
+  keeps every later line where it is, so when the target's query part has fewer line breaks than its
+  notes need, its outputs are read without notes. A view target's notes always fit, unless its own
+  file calls it at the head of a definition (`query: r is s -> v`).
+- A timestamp truncated under a `timezone:` is read without its timeframe: the copy holds it
+  truncated in that zone, and reading it back truncates in UTC.
+- A retired `storage=` declaration's copy carries no notes (its `storage-rewritten` warning names
+  them).
 
 **Refinements.** A refined call (`run: s -> v + { where: … }`, `run: q + { limit: 3 }`) is answered
 from the copy, compiled over it. Text that names the target outside the call is treated the same
@@ -477,6 +503,9 @@ It takes a query slot (503 when none is free).
 `storage=` on a source, a view or a named query (`#(materialize) storage=`, `#@ persist storage=`)
 is retired. At load each one is rewritten into a generated extract and a target re-rooted on its
 copy, so it is never answered live. The rewrite is never written to disk; a dry run shows it.
+**In the next release `storage=` fails the load**: each `storage-rewritten` warning names the
+`#(extract)` to write in its place. (`#(materialize) storage=` on a view or a named query already
+fails the load, as `materialize-retired-key`.)
 
 - **The target.** `into=` names the managed DuckLake connection over the `storage=` destination's
   catalog, and the name is `<file>__<target>__<4 hex of the model path>`, or `name=`'s leaf when one
@@ -537,8 +566,10 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   names none); and a cast on an unconstrained numeric, at the widest scale read. A hand-written
   `#(extract)` infers none of these: it still requires the declaration.
 - **The warning,** one per rewritten declaration, a package load warning in the notice's line form
-  (code `storage-rewritten`, severity `warn`): `<file>:<line>: [storage-rewritten] <source>'s
-  storage="<dest>" is retired: it is read only from its extract into <managed>.<target>, never live.`,
+  (code `storage-rewritten`, severity `warn`): `` <file>:<line>: [storage-rewritten] <source>:
+  `storage="<dest>"` is retired: write `#(extract) into="<managed>.<target>" …`. It is served as
+  that extract now, so it never answers live and answers only once its extract is built; on a host
+  that does not build extracts yet it will not answer. This fails the load in the next release. ``,
   followed, each part only when it applies, by the columns given `compare="exact"`, the ordering
   that changed, the outputs whose annotations (`#(doc)` and the like) the copy does not carry, and
   what was not applied (`freshness.fallback`, `#@ -persist` on a reader).
@@ -657,8 +688,11 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
     load line): `<q> stores a table over <q>, which reads the extract into <target>: an extract's
     refresh would not rebuild it. Drop the rollup, or drop storage= from <q>`.
 
-  The `storage-rewritten` warning is `<file>:<line>: [storage-rewritten] <q>'s storage="<dest>" is
-  retired: it is read only from its extract into <target>, never live.`, then each part that applies,
+  The `storage-rewritten` warning is `` <file>:<line>: [storage-rewritten] <q>: `storage="<dest>"` is
+  retired: write `<the #(extract) note>`. It is served as that extract now, so it never answers live
+  and answers only once its extract is built; on a host that does not build extracts yet it will
+  not answer. This fails the load in the next release. ``, the note `#(extract) into="<target>"`
+  with the declaration's `freshness.window=` and incremental keys, then each part that applies,
   in this order: `compare="exact" is inferred on <columns>: each compares case-insensitively at the
   origin, or its comparison could not be read, and the copy compares it exactly.`; `<columns>
   order(s) by code point in the copy, not by the origin's collation.`; per cast `<column> is cast to
@@ -666,9 +700,10 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   <project>, the connection's default.`; then `freshness.fallback="<value>" is not applied: an
   extract is never answered live.`, `queryMetadata= is not applied: an extract's build carries
   none.` and, per reader, `#@ -persist on <reader> is not applied: <reader> reads the copy.` A
-  `#(rollup) storage=` or `#@ preaggregate storage=` over a source that is not rewritten raises
-  `<file>:<line>: [storage-rewritten] a rollup on <source> declares storage=, which is retired: it
-  is built in <source>'s own warehouse instead`. Any other key on a `storage=` declaration is
+  `#(rollup) storage=` or `#@ preaggregate storage=` over a source that is not rewritten is not an
+  extract: its `storage=` is dropped, and it raises `` <file>:<line>: [storage-rewritten] a rollup on
+  <source>: `storage="<dest>"` on a rollup is retired and is dropped: the rollup is built in its
+  base's own warehouse. Remove it. This fails the load in the next release. `` Any other key on a `storage=` declaration is
   carried onto `#(extract)` as written, so a key it does not read fails as `extract-unknown-key`.
   A generated extract on an origin with no describer (every dialect but Postgres, BigQuery,
   Snowflake, DuckDB, SQL Server and a `publisher` proxy) fails its load (`extract-origin-unsupported`).
