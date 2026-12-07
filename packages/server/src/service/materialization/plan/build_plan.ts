@@ -250,8 +250,10 @@ import {
    collectDatabaseSourceEligibility,
    EligibilityCheckFailed,
    planVerdicts,
-   refuseCollidingMaterialize,
-   refuseRewrittenNames,
+   collidingMaterialize,
+   NO_REFUSALS,
+   rewrittenNames,
+   type Refusals,
    sharedTables,
    withoutSources,
    type TableVerdict,
@@ -2569,8 +2571,8 @@ export function connectionTypesOf(ctx: {
  * worker): each author `name=` its own table, decided over every source
  * before any is refused, and every address once, then the sources refused
  * alone, in one order: a `name=` the readable name would rewrite
- * ({@link refuseRewrittenNames}, invalid), an author collision
- * ({@link refuseCollidingMaterialize}, invalid whatever else is wrong with
+ * ({@link rewrittenNames}, invalid), an author collision
+ * ({@link collidingMaterialize}, invalid whatever else is wrong with
  * the source), then a valid incremental declaration this deployment cannot
  * honour.
  */
@@ -2582,7 +2584,7 @@ export function finishBuildPlan(
       upstreamSchemas?: UpstreamSchemaReadings;
       /**
        * Whether each database table's container exists
-       * ({@link refuseMissingContainers}); absent, none is checked.
+       * ({@link missingContainers}); absent, none is checked.
        */
       targetContainers?: TargetContainerReadings;
       connections: Map<string, MalloyConnection>;
@@ -2590,7 +2592,7 @@ export function finishBuildPlan(
       versionScoped: boolean;
       /**
        * The stored sources over extract readers the package's extract scan
-       * found ({@link refuseExtractReaderStored}); none when absent.
+       * found ({@link extractReaderStored}); none when absent.
        */
       extractReaderStored?: readonly ExtractReaderStoredSource[];
       keyCheckCompilers?: ReadonlyMap<string, KeyCheckCompiler>;
@@ -2651,24 +2653,48 @@ export function finishBuildPlan(
       tableFolds,
       addresses: planAddresses({ ...plan, tableFolds, alsoKeyed }),
    };
-   const refused = refuseExtractReaderStored(
-      refuseCollidingMaterialize(refuseRewrittenNames(full)),
-      ctx.extractReaderStored ?? [],
-   );
-   const known = refuseMissingContainers(
-      refuseUpstreamUnread(refused),
-      ctx.targetContainers,
-   );
-   return refuseOverMissingUpstreams(
-      refuseUnusableUpstreams(
-         ctx.keepIncrementalUnbuildable
-            ? known
-            : refuseIncrementalUnbuildable(known),
-      ),
+   type Full = typeof full;
+   return applyRefusals<Full>(full, [
+      rewrittenNames,
+      collidingMaterialize,
+      (p) => extractReaderStored(p, ctx.extractReaderStored ?? []),
+      upstreamUnread,
+      (p) => missingContainers(p, ctx.targetContainers),
+      ...(ctx.keepIncrementalUnbuildable ? [] : [incrementalUnbuildable]),
+      unusableUpstreams,
       // Every table and edge before any refusal dropped one, so a
       // downstream of a source refused above still names it.
-      full,
-   );
+      (p) => overMissingUpstreams(p, full),
+   ]);
+}
+
+/** One refusal pass of {@link finishBuildPlan}, over the plan the passes before it left. */
+type RefusalPass<T> = (plan: T) => Refusals & {
+   missingContainers?: Record<string, TargetContainer>;
+};
+
+/**
+ * The plan less what each pass refuses, applied in order: each pass reads
+ * the plan the passes before it left, with their findings added.
+ */
+function applyRefusals<T extends Omit<FinishedBuildPlan, "connections">>(
+   plan: T,
+   passes: readonly RefusalPass<T>[],
+): T {
+   return passes.reduce((current, pass) => {
+      const { findings, dropped, missingContainers } = pass(current);
+      if (dropped.size === 0) return current;
+      const kept = withoutSources(current, findings, dropped);
+      return missingContainers
+         ? {
+              ...kept,
+              missingContainers: {
+                 ...kept.missingContainers,
+                 ...missingContainers,
+              },
+           }
+         : kept;
+   }, plan);
 }
 
 /**
@@ -2678,9 +2704,9 @@ export function finishBuildPlan(
  * which refuses it unless it rebuilds the parent first (instructed_build.ts,
  * `assertPairLeafKeysOfParent`).
  */
-function refuseUnusableUpstreams<
-   T extends Omit<FinishedBuildPlan, "connections">,
->(compiled: T): T {
+function unusableUpstreams(
+   compiled: Omit<FinishedBuildPlan, "connections">,
+): Refusals {
    const findings: PackageAnnotationFinding[] = [];
    const dropped = new Set<string>();
    for (const [sourceID, table] of Object.entries(compiled.tables)) {
@@ -2701,9 +2727,7 @@ function refuseUnusableUpstreams<
          ),
       );
    }
-   return dropped.size === 0
-      ? compiled
-      : withoutSources(compiled, findings, dropped);
+   return { findings, dropped };
 }
 
 /** Why a downstream refused over its upstreams' tables is not built otherwise. */
@@ -2787,9 +2811,10 @@ export function buildReadsTable(
  * of a refused downstream is refused too. Decided here, once every table and
  * its eligibility is known, so a run never finds out.
  */
-function refuseOverMissingUpstreams<
-   T extends Omit<FinishedBuildPlan, "connections">,
->(compiled: T, full: Omit<FinishedBuildPlan, "connections"> = compiled): T {
+function overMissingUpstreams(
+   compiled: Omit<FinishedBuildPlan, "connections">,
+   full: Omit<FinishedBuildPlan, "connections">,
+): Refusals {
    const verdicts = planVerdicts(compiled);
    const findings: PackageAnnotationFinding[] = [];
    const dropped = new Set<string>();
@@ -2866,9 +2891,7 @@ function refuseOverMissingUpstreams<
          }
       }
    }
-   return dropped.size === 0
-      ? compiled
-      : withoutSources(compiled, findings, dropped);
+   return { findings, dropped };
 }
 
 /**
@@ -2900,7 +2923,7 @@ function omittedIn(
  * (its string reads), so the source stays omitted, as its declaring file
  * left it, rather than planned from the importer with no trace of the
  * failure. Its downstreams keep their edges to it, and are refused as over
- * an upstream that is not planned ({@link refuseOverMissingUpstreams}).
+ * an upstream that is not planned ({@link overMissingUpstreams}).
  */
 function withoutFailedPersistLegSources(parts: BuildPlanParts): BuildPlanParts {
    const failed = omittedIn(parts.omittedSources, "persist_companion_failed");
@@ -3244,9 +3267,9 @@ function compilerKeysOf(
  * and the rest of the package loads. An invalid declaration is left in, for
  * the load's incremental gate to fail.
  */
-function refuseIncrementalUnbuildable<
-   T extends Omit<FinishedBuildPlan, "connections">,
->(compiled: T): T {
+function incrementalUnbuildable(
+   compiled: Omit<FinishedBuildPlan, "connections">,
+): Refusals {
    const declarations = collectIncrementalDeclarations(compiled.tables);
    const findings: PackageAnnotationFinding[] = [];
    const dropped = new Set<string>();
@@ -3299,7 +3322,7 @@ function refuseIncrementalUnbuildable<
          more = true;
       }
    }
-   return withoutSources(compiled, findings, dropped);
+   return { findings, dropped };
 }
 
 /**
@@ -3311,10 +3334,11 @@ function refuseIncrementalUnbuildable<
  * [<code>] <message>`. It is not stored: a query on it runs over the
  * extract's copy, never the origin. The package keeps loading.
  */
-function refuseExtractReaderStored<
-   T extends Omit<FinishedBuildPlan, "connections">,
->(compiled: T, found: readonly ExtractReaderStoredSource[]): T {
-   if (found.length === 0) return compiled;
+function extractReaderStored(
+   compiled: Omit<FinishedBuildPlan, "connections">,
+   found: readonly ExtractReaderStoredSource[],
+): Refusals {
+   if (found.length === 0) return NO_REFUSALS;
    // By model and name together: two models may declare the same name.
    const byDeclaration = new Map(
       found.map((f) => [`${f.modelPath}\u0000${f.sourceName}`, f]),
@@ -3380,7 +3404,7 @@ function refuseExtractReaderStored<
          },
       });
    }
-   return withoutSources(compiled, findings, dropped);
+   return { findings, dropped };
 }
 
 /**
@@ -3426,11 +3450,11 @@ const ANSWERED_FROM_EXTRACT =
  * A reading of what the catalog holds (`no_catalog`, `not_found`,
  * `ambiguous`) is a stable fold and refuses nothing.
  */
-function refuseUpstreamUnread<T extends Omit<FinishedBuildPlan, "connections">>(
-   compiled: T,
-): T {
+function upstreamUnread(
+   compiled: Omit<FinishedBuildPlan, "connections">,
+): Refusals {
    const readings = compiled.upstreamSchemas;
-   if (!readings) return compiled;
+   if (!readings) return NO_REFUSALS;
    const findings: PackageAnnotationFinding[] = [];
    const dropped = new Set<string>();
    for (const [sourceID, { source }] of Object.entries(compiled.tables)) {
@@ -3473,7 +3497,7 @@ function refuseUpstreamUnread<T extends Omit<FinishedBuildPlan, "connections">>(
               ),
       );
    }
-   return withoutSources(compiled, findings, dropped);
+   return { findings, dropped };
 }
 
 /**
@@ -3487,17 +3511,18 @@ function refuseUpstreamUnread<T extends Omit<FinishedBuildPlan, "connections">>(
  * it writes anything (`DatabaseTier`). Nor does a source that shares its
  * table with another, whose collision is judged first.
  */
-function refuseMissingContainers<
-   T extends Omit<FinishedBuildPlan, "connections">,
->(compiled: T, readings: TargetContainerReadings | undefined): T {
-   if (!readings) return compiled;
+function missingContainers(
+   compiled: Omit<FinishedBuildPlan, "connections">,
+   readings: TargetContainerReadings | undefined,
+): Refusals & { missingContainers: Record<string, TargetContainer> } {
+   const missing: Record<string, TargetContainer> = {};
+   if (!readings) return { ...NO_REFUSALS, missingContainers: missing };
    // A source whose table another source's also is keeps its collision,
    // which fails the load (an invalid annotation outranks an unbuildable
    // one): refusing it here would hide its partner's collision.
    const shared = sharedTables(compiled);
    const findings: PackageAnnotationFinding[] = [];
    const dropped = new Set<string>();
-   const missing: Record<string, TargetContainer> = {};
    for (const [sourceID, { source }] of Object.entries(compiled.tables)) {
       if (shared.has(sourceID)) continue;
       const target = targetContainerOf(source);
@@ -3515,13 +3540,7 @@ function refuseMissingContainers<
          ),
       );
    }
-   const kept = withoutSources(compiled, findings, dropped);
-   return dropped.size === 0
-      ? kept
-      : {
-           ...kept,
-           missingContainers: { ...kept.missingContainers, ...missing },
-        };
+   return { findings, dropped, missingContainers: missing };
 }
 
 /**

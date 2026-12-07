@@ -482,7 +482,7 @@ export interface MaterializePlan {
    /**
     * The table takes Publisher's readable default name because the
     * declaration has no `name=`, which the refusal of a colliding table name says (see
-    * `refuseCollidingMaterialize`).
+    * `collidingMaterialize`).
     */
    nameDefaulted?: true;
    /**
