@@ -807,8 +807,9 @@ the specs are the source of truth for these shapes and their wording.
 
 ### The build plan
 
-The target's `PersistSourcePlan` carries `extract` (`ExtractPlan`). Its mechanism (`origin` in v0,
-`kind` in v1) names the target's kind: `query` for a named query, `view` for a view, `persist` for a
+The target's plan entry (v0 `PersistSourcePlan`, v1 `BuildPlanEntry`, whose `mechanism` is
+`extract`) carries `extract` (`ExtractPlan`). Its `origin` (v0) or `kind` (v1) names the target's
+kind: `query` for a named query, `view` for a view, `persist` for a
 query-shaped source.
 
 | Field | | Meaning |
@@ -836,7 +837,7 @@ then the model file's `## freshness.window`, then `publisher.json`'s
 layer sets one; an extract with no window anywhere is never late.
 
 The max is the plan entry's own too, beside the window rather than in `extract`: v0
-`PersistSourcePlan.freshnessMaxSeconds`, v1 `PersistSourcePlan.freshness.maxSeconds` (v1 nests it
+`PersistSourcePlan.freshnessMaxSeconds`, v1 `BuildPlanEntry.freshness.maxSeconds` (v1 nests it
 in the `freshness` object, as it does `windowSeconds`). It is the declaration's `freshness.max=` in
 seconds, optional, and read from the tag only: never inherited from the model file or the
 package. Publisher enforces this and nothing else; there is never a default, from
@@ -848,7 +849,7 @@ An extract never answers live, so it has no fallback. A `freshness.fallback=` wr
 `#(extract)` is refused (`extract-unknown-key`, which fails the load); one inherited from the model
 file or the package is ignored.
 
-`neverLive` (an optional boolean on `PersistSourcePlan` and on each `refusedSources[]` entry, v0
+`neverLive` (an optional boolean on the plan entry and on each `refusedSources[]` entry, v0
 and v1, absent meaning false) says a plan entry's table is the only answer its readers get, so a
 host never plans or serves it with a live fallback. It is set on every extract's entry, planned or
 refused, and on no entry that caches a live source; a control plane's fleet gate keys on the
