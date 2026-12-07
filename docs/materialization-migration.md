@@ -9,7 +9,7 @@ SPDX-License-Identifier: MIT
 > every server reads them. A `#(materialize)`
 > source is built in, and served from, its own warehouse.
 > **Required for `#@ persist` with a key.** A `#@ persist` line that writes one of Publisher's keys
-> (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `queryMetadata`) on a
+> (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) on a
 > view or a named query fails the publish and the load as `persist-retired-key`. On a source it still
 > builds and serves in this release, with a `deprecated-persist-keys` warning, and fails the load in
 > the next release. Either message prints the `#(materialize)` line to write instead. A bare `#@ persist`, Malloy's own

@@ -1188,7 +1188,7 @@ export function persistKeysRetiredFindings(
    const line = `#(materialize) ${motlyAssignments(carried).join(" ")}`;
    if (position === "source") {
       // An old key form on the line (`#@ persist { name= }`,
-      // `queryMetadata`) fails the load with its own `#(materialize)`
+      // `queryMetadata`, a retired spelling) fails the load with its own `#(materialize)`
       // rewrite (old_key_forms.ts): that finding stands alone.
       const oldForm = annotations.texts("@").some(
          (text) =>

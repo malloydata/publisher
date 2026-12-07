@@ -4,7 +4,7 @@
 
 `#@ persist` with a Publisher key fails on a view or named query, and warns on a source; write the keys on `#(materialize)`
 
-**[breaking] A `#@ persist` line on a view or a named query that writes one of Publisher's keys fails the publish and the load (`persist-retired-key`).** The keys are `name=`, `refresh=`, `freshness.window=`, `freshness.fallback=`, `watermark=`, `merge_key=`, `lookback=` and `queryMetadata.*`, whether written beside `persist` or inside `persist { … }`. The message gives the exact rewrite: `#@ persist name="by_carrier"` becomes `#(materialize) name="by_carrier"`. `#(materialize)` on a view or a named query stores the same result under the same table and the same entity id, so a moved view or query rebuilds nothing.
+**[breaking] A `#@ persist` line on a view or a named query that writes one of Publisher's keys fails the publish and the load (`persist-retired-key`).** The keys are `name=`, `refresh=`, `freshness.window=`, `freshness.fallback=`, `watermark=`, `merge_key=`, `lookback=` and `query_metadata.*`, whether written beside `persist` or inside `persist { … }`. The message gives the exact rewrite: `#@ persist name="by_carrier"` becomes `#(materialize) name="by_carrier"`. `#(materialize)` on a view or a named query stores the same result under the same table and the same entity id, so a moved view or query rebuilds nothing.
 
 **[deprecation] On a source, the same line warns `deprecated-persist-keys` (severity `warn`) and fails the load in the next release.** The source still builds and serves as written. The warning carries the `#(materialize)` rewrite. A bare `#@ persist`, Malloy's own directive, keeps working everywhere, and so does `#@ -persist`.
 
