@@ -856,7 +856,6 @@ describe("diffPlans", () => {
                { window: "1h", fallback: "live" },
                { window: "1h", fallback: "stale_ok" },
             ],
-            [{ window: "1h", fallback: "fail" }, { window: "1h" }],
             [{ window: "soon" }, { window: "1h" }],
          ]) {
             expect(

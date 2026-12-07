@@ -137,6 +137,8 @@ export interface ModelGateLines {
 export interface PersistedViewName {
    sourceName: string;
    viewName: string;
+   /** `materialize` for a view declared with `#(materialize)`. */
+   spelling?: "materialize";
 }
 
 /**

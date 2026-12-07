@@ -8509,7 +8509,8 @@ components:
       description: >-
         Freshness policy declared in publisher.json's
         `materialization.freshness` block. Fields are surfaced verbatim;
-        invalid values are dropped (reported as absent), never defaulted.
+        a `window` that is not a positive duration, or a `fallback` other
+        than `live` or `stale_ok`, fails the package's load.
       properties:
         window:
           type: string
@@ -8519,10 +8520,11 @@ components:
             schedules refreshes to meet it.
         fallback:
           type: string
-          enum: [live, stale_ok, fail]
+          enum: [live, stale_ok]
           description: >-
             Declared query-time behavior when the freshness window is missed:
-            serve live, serve the stale table, or fail the query.
+            serve live, or serve the stale table. `fail` is retired: a package
+            that declares it fails to load.
 
     Model:
       type: object
@@ -15137,13 +15139,20 @@ components:
         freshnessWindowSeconds:
           type: integer
           format: int64
-          description: Effective freshness window (SLO). Absent => un-gated (never stale).
+          description: >-
+            Effective freshness window (SLO). Absent => un-gated (never stale).
+            A value that is not a whole number greater than zero is refused: a
+            manifest at a `manifestLocation` carrying one answers 422
+            MANIFEST_INVALID, and nothing of it is applied.
         freshnessFallback:
           type: string
-          enum: [live, stale_ok, fail]
+          enum: [live, stale_ok]
           description: >-
             Per-version read-time policy when the entry is stale. Never combined
             across versions; each version's entries carry its own declared fallback.
+            `fail` is retired: a manifest at a `manifestLocation` with an entry
+            carrying it is refused (422 MANIFEST_INVALID), and nothing of it is
+            applied.
         ledger:
           $ref: "#/components/schemas/LedgerEntry"
           description: >-

@@ -43,6 +43,7 @@
  * destination.
  */
 
+import { freshnessFallbackProblem } from "../materialization/domain/freshness";
 import { createHash } from "crypto";
 import { Annotations } from "@malloydata/malloy";
 import type { Tag } from "@malloydata/malloy-tag";
@@ -294,7 +295,10 @@ function storageDeclaration(def: StorageDefinition):
      }
    | undefined {
    const notes = [...def.blockNotes, ...def.notes];
-   const materialize = routeTag(notes, "materialize");
+   // `#(materialize)` on a view or named query refuses `storage=` itself
+   // (plan/materialize_result.ts): never rewritten.
+   const materialize =
+      def.kind === "source" ? routeTag(notes, "materialize") : undefined;
    if (materialize) {
       const destination = storageOf(materialize);
       if (destination) {
@@ -333,7 +337,8 @@ function storageDeclaration(def: StorageDefinition):
 function storageAnnotations(def: StorageDefinition): string[] {
    const notes = [...def.blockNotes, ...def.notes];
    const out: string[] = [];
-   const materialize = routeTag(notes, "materialize");
+   const materialize =
+      def.kind === "source" ? routeTag(notes, "materialize") : undefined;
    if (materialize && storageOf(materialize)) out.push("#(materialize)");
    const persist = routeTag(notes, "@");
    // Inside `persist` when it is text there, else beside it: which
@@ -628,6 +633,22 @@ export function rewriteStorage(
                message,
             });
          const retired = `${subject}'s storage="${decl.destination}" is retired`;
+         // A fallback the grammar refuses fails the load on its own route,
+         // whatever the rewrite would make of the rest.
+         const fallback = decl.at("freshness", "fallback");
+         const fallbackProblem =
+            fallback !== undefined || decl.has("freshness", "fallback")
+               ? freshnessFallbackProblem(fallback)
+               : undefined;
+         if (fallbackProblem !== undefined) {
+            fail(
+               decl.annotation === "persist"
+                  ? "persist-invalid"
+                  : "materialize-invalid",
+               `#${decl.annotation === "persist" ? "@ persist" : "(materialize)"} on ${subject}: ${fallbackProblem}`,
+            );
+            continue;
+         }
          const declaring = storageAnnotations(def);
          if (declaring.length > 1) {
             fail(
@@ -819,7 +840,9 @@ export function rewriteStorage(
             if (!isRollupNote(n)) continue;
             const text = file.text.slice(n.start, n.end);
             const found = ROLLUP_STORAGE.exec(text);
-            if (!found) continue;
+            // An empty value names nothing: left for the rollup planner to
+            // refuse (`rollup-invalid`).
+            if (!found || /=\s*(?:""|'')$/.test(found[0])) continue;
             const kept =
                text.slice(0, found.index) +
                text.slice(found.index + found[0].length);
