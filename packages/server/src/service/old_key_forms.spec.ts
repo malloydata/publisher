@@ -42,13 +42,23 @@ const OLD: Case[] = [
       "@",
       'persist queryMetadata.team="ops"',
       undefined,
-      [['queryMetadata.team="ops"', 'write `#(materialize) query_metadata.team="ops"`']],
+      [
+         [
+            'queryMetadata.team="ops"',
+            'write `#(materialize) query_metadata.team="ops"`',
+         ],
+      ],
    ],
    [
       "@",
       'queryMetadata.team="ops"',
       undefined,
-      [['queryMetadata.team="ops"', 'write `#(materialize) query_metadata.team="ops"`']],
+      [
+         [
+            'queryMetadata.team="ops"',
+            'write `#(materialize) query_metadata.team="ops"`',
+         ],
+      ],
    ],
    [
       "materialize",

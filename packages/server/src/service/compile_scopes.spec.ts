@@ -323,10 +323,7 @@ source: events is ev -> { select: id, loaded_at }
       // cannot refresh it incrementally, which refuses it alone: a warning).
       const valid = await compile(
          "base.malloy",
-         persisted.replace(
-            'lookback="2d"',
-            'merge_key="id" lookback="2d"',
-         ),
+         persisted.replace('lookback="2d"', 'merge_key="id" lookback="2d"'),
          "package",
       );
       expect(

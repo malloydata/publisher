@@ -2517,7 +2517,7 @@ describe("service/report_manifest text tile entries", () => {
 
 describe("service/report_manifest layout", () => {
    const text = (layout: string) =>
-      `## artifact { layout=${layout} tiles=["note" { kind="text" }] } dashboard { columns=6 }\n`;
+      `## artifact { layout="${layout}" tiles=["note" { kind="text" }] } dashboard { columns=6 }\n`;
 
    it("reads the layout off the tag, whichever folder the file is in", () => {
       expect(
@@ -2587,7 +2587,7 @@ describe("service/report_manifest layout", () => {
             facts({
                modelPath,
                modelAnnotations: [
-                  `## artifact { layout=${layout} tiles=[] }\n`,
+                  `## artifact { layout="${layout}" tiles=[] }\n`,
                ],
             }),
          );

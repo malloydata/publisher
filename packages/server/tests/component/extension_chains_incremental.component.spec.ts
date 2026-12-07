@@ -586,7 +586,7 @@ for (const tier of databaseTiers) {
          // ext_mg merges by key; ext_wm follows on another watermark.
          expect(warned.map((w) => w.subject)).toEqual(["ext_rr"]);
          expect(warned[0].message).toMatch(
-            /"ext_rr" refreshes by range replace.*parent "ev", which merges by merge_key="id".*keeps its old copy/,
+            /"ext_rr" refreshes by range replace.*parent "ev", which merges by merge_key=\["id"\].*keeps its old copy/,
          );
       });
    });
@@ -737,9 +737,7 @@ for (const tier of databaseTiers) {
          await build("afterNine", { sourceNames: ["ext_rr"] });
          (logger as { warn: unknown }).warn = warn;
          // The parent's lookback edited, then a late row it re-reads alone.
-         await f.rewrite(
-            MODEL.replace('lookback="7d"', 'lookback="3d"'),
-         );
+         await f.rewrite(MODEL.replace('lookback="7d"', 'lookback="3d"'));
          const late = { id: 999, ts: at(2 * DAY), amt: 5 };
          added.push(late);
          await f.insert([late]);

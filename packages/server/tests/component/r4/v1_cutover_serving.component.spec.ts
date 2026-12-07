@@ -541,7 +541,9 @@ source: wide_tz is wide_raw -> { select: id, tz }
             for (const s of Object.values(
                f.pkg.getBuildPlan()?.sources ?? {},
             )) {
-               const table = (s.annotationFields?.name || s.name).trim();
+               const table = (
+                  (s.annotationFields?.name as string | undefined) || s.name
+               ).trim();
                const d = await wh.runSQL(`DESCRIBE "${table}"`, {
                   rowLimit: 1000,
                });
@@ -1168,7 +1170,9 @@ source: dropped is orders_raw -> {
             for (const s of Object.values(
                f.pkg.getBuildPlan()?.sources ?? {},
             )) {
-               const table = (s.annotationFields?.name || s.name).trim();
+               const table = (
+                  (s.annotationFields?.name as string | undefined) || s.name
+               ).trim();
                const d = await wh.runSQL(`DESCRIBE "${table}"`, {
                   rowLimit: 1000,
                });
