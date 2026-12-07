@@ -202,8 +202,12 @@ export const RATCHET_IR_WALKS = {
       count: 5,
       step: "table",
    },
+   "service/materialization/serve/rollup_gates.ts": {
+      count: 2,
+      step: "table",
+   },
    "service/materialization/serve/rollup_variants.ts": {
-      count: 9,
+      count: 7,
       step: "table",
    },
    "service/materialization/serve/served_copy_checks.ts": {
