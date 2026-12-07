@@ -640,8 +640,8 @@ that reaches two hops past an inlined join (`c.owners.region`), which keeps the 
 served copy.
 
 A database table in either case whose freshness has no `freshness.window` that falls back to live
-(`freshness.fallback="live"`, `"fail"`, or no fallback, all of which answer live past the window;
-only `"stale_ok"` reads the stale table) loads with the package warning
+(`freshness.fallback="live"` or no fallback, both of which answer live past the window;
+`"stale_ok"` reads the stale table) loads with the package warning
 `gate-field-through-join-no-freshness`,
 naming the source and the gate fields. It is a warning only: the package publishes, loads and builds
 as before. Declare the window on its materialization to clear it, so a table past the window is
@@ -1310,10 +1310,14 @@ from its own tag.
   `h`, `d` or `w` (`90s`, `30m`, `24h`, `7d`). A table is aged from the instant its data is as of
   (the start of the run that built it), not from when the build finished. Age equal to the window is
   still fresh.
-- **`freshness.fallback`** is what a query does once the table is past its window: `live` answers
-  from the warehouse, `stale_ok` keeps reading the table, and `fail` answers live as `live` does.
-  Either way the path report names the table with `STALE` when it did not answer. A table with no
-  window is never stale.
+- **`freshness.fallback`** is what a query does once the table is past its window: `live` (the
+  default) answers from the warehouse, and `stale_ok` keeps reading the table. Under `live` the path
+  report names the table with `STALE` when it did not answer. A table with no window is never stale.
+  `fail` is retired: a package that declares `freshness.fallback="fail"` anywhere (a source's
+  `#@ persist`, `#(materialize)` or `#(rollup)` line, the model file's `##`, or `publisher.json`)
+  fails to load with "`freshness.fallback="fail"` is no longer supported: remove it, or use "live"
+  or "stale_ok"", and a build manifest at a `manifestLocation` whose entry carries
+  `freshnessFallback: "fail"` is refused with 422 `MANIFEST_INVALID`.
 - A table whose DuckLake catalog the worker cannot reach (a catalog missing from the worker's
   DuckDB instance) answers live whatever the fallback says, and the path report names it
   `READ_FAILED`. The worker logs it at error level with code `ducklake_catalog_unavailable` and
@@ -1341,7 +1345,7 @@ its base's `#@ persist`, which has no table of its own and is served through its
 takes the narrowest window among them, and its fallback is `stale_ok` only when every one of them
 says so: a source with no fallback anywhere in its effective `#@` chain counts as one whose stale
 table answers live, which is what no fallback means (an extension that writes no freshness of its
-own inherits its base's, so it is not one), and `live` comes before `fail` otherwise. So no source is served past its
+own inherits its base's, so it is not one), and `live` otherwise. So no source is served past its
 own window, and one source's `stale_ok` never loosens a table another source serves without one. An extension's own `#@ freshness.window="1h"` over a base declaring `24h` makes the base's
 table a 1h table, and its `freshness.fallback` applies to that table too where it is the stricter one, as when the extension was
 planned at its base's address before `#@ persist` was planned natively. The base's entry in the
@@ -1381,9 +1385,12 @@ control plane to stamp from.
 
 **One grammar, checked at load.** On every mechanism (`#(materialize)`, `#(rollup)`, `#@ persist` on
 a view or a named query, and the v1 source annotations), a window that is not a whole
-number and a unit, or a fallback other than `live`, `stale_ok` or `fail`, fails the load with the
+number and a unit, or a fallback other than `live` or `stale_ok` (the retired `fail` included), fails the load with the
 route's `-invalid` code (`materialize-invalid`, `rollup-invalid`, `persist-view-invalid`, `persist-query-invalid`, `persist-invalid`), and a key
-in the group other than `window` and `fallback` with its unknown-key code.
+in the group other than `window` and `fallback` with its unknown-key code. A model file's own
+`## freshness.fallback="fail"` or `## materialization.freshness.fallback="fail"` fails it with
+`materialize-invalid`, and `"fallback": "fail"` in `publisher.json`'s `materialization.freshness`
+fails the package's load.
 
 ## The persistence policy (the publish gate)
 
