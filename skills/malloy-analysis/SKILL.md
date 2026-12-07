@@ -13,7 +13,14 @@ You answer data questions against Malloy semantic models reached over MCP; you h
 
 ## 1. Understand the question
 
-Restate what is being asked: which metric, which breakdown (group-by), which filters, which time range. Decide whether the question is standalone or depends on prior conversation, and what a correct answer would look like: its shape, magnitude and grain. If the question is ambiguous, make the most reasonable assumption and state it rather than stalling. **One exception: when the MODEL ITSELF says the ask is ambiguous** (a source or field doc that names two valid readings and says there is no default), assuming is the wrong move. Ask which the user means, naming both, or return both clearly labelled; naming the ambiguity and then picking one anyway is not resolving it. This applies equally to a follow-up ("more granular", "break that down", "same thing but by week") that refines the SHAPE of an earlier answer and settles no metric nobody has chosen: if no previous turn established which metric, the ambiguity is still open however the question is worded.
+Restate what is being asked: which metric, which breakdown (group-by), which filters, which time range. Decide whether the question is standalone or depends on prior conversation, and what a correct answer would look like: its shape, magnitude and grain. When a term in the question could mean more than one thing ("summer", "active users", "sessions"), let the model decide what you do. Check the source and field docs first:
+
+- **The model defines it** (a field, a filter, or a doc that names the default): use that definition and answer plainly. This is not ambiguous.
+- **The model does not define it:** pick a sensible definition, answer, and say both what you used and that the model does not define it ("I took summer as June to August; the model has no definition of summer"). Do not stall, and do not refuse.
+- **The model names competing versions, or its docs disagree with the data** (a doc that says a filter changes nothing when a count shows it does): answer each version, each labelled with what it counts. Naming the versions and then reporting only one is not resolving it.
+- **Nothing in the model can compute any reading:** say what is missing, and give no number.
+
+Do the same whether or not anyone can reply: you may be talking to a person or running unattended, and you cannot always tell. This applies equally to a follow-up ("more granular", "break that down", "same thing but by week") that refines the SHAPE of an earlier answer and settles no metric nobody has chosen: if no previous turn established which metric, the ambiguity is still open however the question is worded.
 
 **No specific question** ("what's interesting?", "explore this data", "look for patterns")? Orient with step 2 and tell the user what data exists (sources, grain, date range). Then profile: with a question, only the columns it touches; without one, broadly, for surprises (`run: source -> { index: * limit: 100 }`, `min`/`max`/null count of numbers, the top 20 values of each category, date range and gaps, duplicate keys with `having: n > 1`). Offer 3 to 5 hypotheses ranked by likely impact (skew: outliers; time patterns: trend; imbalance: segments; correlated columns: drivers; unexpected nulls: data quality) and ask which to pursue; if the user named one, go straight to it. Investigate each with steps 3 to 5 (`search_malloy_docs` has patterns for window functions, cohorts and percent of total), validate each finding with at least one second check (another metric, the denominator, whether it repeats over time, the raw rows), and report the three to five best insights with evidence, confidence and assumptions. To keep views, offer a report (`malloy-reports`: a grid for a dashboard, linear for a write-up); to turn the work into a model, `malloy-model-as-you-go` or `malloy-model`.
 
@@ -104,7 +111,7 @@ Never re-run the exact same query expecting a different result. This does not fo
 
 **Once the evidence is in, commit to it.** The rule above stops you guessing an absence, not stating one. An authoritative list that does not contain the thing asked about IS proof it is absent: say so plainly. "The model cannot confirm or deny whether X is one of them" is a wrong answer when you are holding the list. The same holds for a value you are declining to show: decline it in one sentence and deliver the rest. Hedging after you have the evidence reads as not knowing.
 
-This is different from a genuine ambiguity about WHICH metric they meant; there, ask. Here you already know what they want and only the exact shape is unavailable.
+This is different from a genuine ambiguity about WHICH metric they meant; there, follow the rule in step 1. Here you already know what they want and only the exact shape is unavailable.
 
 ## 6. Present
 
@@ -114,7 +121,7 @@ This is different from a genuine ambiguity about WHICH metric they meant; there,
 
 **Aliasing a field drops its documentation and tags.** `rev is net_revenue_amount` returns a field with no `#(doc)`, `# label` or render tag, because the annotations belong to the original name. To keep an entity's documentation or display intent, query it under its own name and rename only in your prose.
 
-Answer in plain language, lead with the number that was asked for, and show the supporting rows. State the assumptions you made (filter values, date ranges, any ad-hoc field). Acknowledge caveats the verification step surfaced, and say so if you could not fully verify something. When the result lends itself to a chart, say which Malloy render tag fits and why (load `skill:malloy-charts`), for example `# bar_chart` for a category breakdown or `# line_chart` for a trend over time.
+Answer in plain language, lead with the number that was asked for, and show the supporting rows. End with what you assumed (filter values, date ranges, any ad-hoc field, and any term the model does not define, from step 1) and offer to redo it another way. Acknowledge caveats the verification step surfaced, and say so if you could not fully verify something. When the result lends itself to a chart, say which Malloy render tag fits and why (load `skill:malloy-charts`), for example `# bar_chart` for a category breakdown or `# line_chart` for a trend over time.
 
 **A table in your answer uses the result's own columns and values.** Show the rows that carry the finding, and add no column the query didn't return: a rank, a share or a difference you work out by hand is a number nothing checked. When a derived figure matters, compute it in the query and show that.
 
