@@ -1131,6 +1131,65 @@ describe("get_context with the embedding key in a credential file", () => {
       });
    }
 
+   it("an LLM key that arrives while the embedding file has no key starts the rebuild", async () => {
+      const llmFile = path.join(dir, "llm.json");
+      const writeLlm = (content: unknown) => {
+         fs.writeFileSync(`${llmFile}.tmp`, JSON.stringify(content));
+         fs.renameSync(`${llmFile}.tmp`, llmFile);
+      };
+      writeLlm({ apiKey: null, reason: "rotating" });
+      setRetrievalConfig({
+         embedding: {
+            credentialFile: file,
+            queryPrefix: "",
+            documentPrefix: "",
+         },
+         llm: {
+            provider: "openai-compatible",
+            model: "index-model",
+            baseUrl: base,
+            credentialFile: llmFile,
+            timeoutMs: 5_000,
+            concurrency: 1,
+            maxCallsPerSync: 1_000,
+            maxCallsPerRequest: 10,
+         },
+         dimensionValues: { enabled: false },
+      });
+      // No reason: no embedding key at all, so every search is an error.
+      writeCredential({ apiKey: null });
+      // Index-time chat calls fail at once, unretried.
+      chatStatus = 400;
+      const pkg = (await compileFcjFixture(undefined, undefined, noJudge))
+         .pkg as Package;
+      const handler = harness.handlerFor(pkg);
+      const stateIs = (lacked: { embedding: boolean; llm: boolean }) => () => {
+         const state = harness.registry.engineStates.get(pkg);
+         return (
+            state?.status === "ready" &&
+            !state.rebuilding &&
+            JSON.stringify(state.lacked) === JSON.stringify(lacked)
+         );
+      };
+      // The search is an error, but it still builds the index, lacking both keys.
+      const first = await callPayload(handler, params("llm-arrives"));
+      expect(first.payload.retrieval_reason).toBe("no-credential");
+      expect(
+         await pollUntil(stateIs({ embedding: true, llm: true }), 10_000),
+      ).toBe(true);
+      expect(chatCalls).toBe(0);
+
+      // The LLM key arrives. The next search is still a no-credential
+      // error, and it rebuilds the index with the LLM key.
+      writeLlm({ baseUrl: base, apiKey: "llm-key" });
+      const next = await callPayload(handler, params("llm-arrives"));
+      expect(next.payload.retrieval_reason).toBe("no-credential");
+      expect(
+         await pollUntil(stateIs({ embedding: true, llm: false }), 10_000),
+      ).toBe(true);
+      expect(chatCalls).toBeGreaterThan(0);
+   });
+
    it("an LLM key that leaves the file mid-judge answers unjudged, not an error", async () => {
       const llmFile = path.join(dir, "llm.json");
       const writeLlm = (content: unknown) => {
