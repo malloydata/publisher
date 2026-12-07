@@ -1198,14 +1198,48 @@ describe("planIncrementalStep", () => {
          expect(step.reason).toContain('"revenue" (integer → bigint)');
       });
 
-      it("deltas when the types are unchanged, or narrower", async () => {
-         for (const revenue of ["integer", "smallint"]) {
+      it("deltas when the types are unchanged, however the catalog spells them", async () => {
+         for (const types of [
+            ["date", "text", "integer"],
+            ["DATE", "Text", "INTEGER"],
+         ]) {
             const step = await plan(
                {},
-               { storedTypes: STORED, deltaTypes: ["date", "text", revenue] },
+               { storedTypes: STORED, deltaTypes: types },
             );
             expect(step.mode).toBe("delta");
          }
+      });
+
+      it("rebuilds when a type is narrower or another type altogether, as an extract's delta does", async () => {
+         for (const [types, changed] of [
+            [["date", "text", "smallint"], '"revenue" (integer → smallint)'],
+            [["date", "date", "integer"], '"region" (text → date)'],
+         ] as const) {
+            const step = await plan(
+               {},
+               { storedTypes: STORED, deltaTypes: [...types] },
+            );
+            expect(step).toMatchObject({
+               mode: "seed",
+               reasonCode: "shape_mismatch",
+            });
+            if (step.mode !== "seed") return;
+            expect(step.reason).toBe(
+               `the delta's column types differ from the table's: ${changed} (stored → source). A delta would change its values to fit, so the table is rebuilt at the source's types`,
+            );
+         }
+      });
+
+      it("leaves a catalog spelling that names no one type to the delta", async () => {
+         const step = await plan(
+            {},
+            {
+               storedTypes: ["date", "USER-DEFINED", "ARRAY"],
+               deltaTypes: ["date", "mood", "integer[]"],
+            },
+         );
+         expect(step.mode).toBe("delta");
       });
 
       it("rebuilds when the delta's types cannot be read", async () => {

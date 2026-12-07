@@ -44,7 +44,7 @@ import {
    watermarkTextSql,
    withStatementTimeout,
 } from "./warehouse_sql";
-import { widenedColumns } from "../domain/lossless_widening";
+import { changedColumns, widenedColumns } from "../domain/lossless_widening";
 import { fromSubselect } from "../subselect";
 import type { LateRows } from "../domain/types";
 import {
@@ -1900,9 +1900,10 @@ export async function planIncrementalStep(inputs: {
  * Why the stored table cannot hold the delta's values as they are, or
  * undefined when it can: a column whose stored type is narrower than the
  * delta's (an upstream widened after the table was built, which Malloy's
- * types do not show; see domain/lossless_widening.ts), or a delta whose types
- * could not be read, which is not proven to fit (`failedCheck`, which the
- * package warns of). Either rebuilds the table in full, at the source's
+ * types do not show; see domain/lossless_widening.ts), a column of any other
+ * type than the delta's (narrowed, or another type altogether), or a delta
+ * whose types could not be read, which is not proven to fit (`failedCheck`,
+ * which the package warns of). Either rebuilds the table in full, at the source's
  * types. Not judged when the target reads no types.
  */
 async function storedColumnsNarrower(
@@ -1932,12 +1933,21 @@ async function storedColumnsNarrower(
    }
    if (!delta.types) return undefined;
    const widened = widenedColumns(storedTypes, delta.types);
-   if (widened.length === 0) return undefined;
+   if (widened.length > 0) {
+      return {
+         reason:
+            `the table's columns cannot hold the delta's values exactly: ` +
+            `${widened.join(", ")} (stored → source). The source's column was ` +
+            `widened after the table was built, so the table is rebuilt at its type`,
+      };
+   }
+   const changed = changedColumns(storedTypes, delta.types);
+   if (changed.length === 0) return undefined;
    return {
       reason:
-         `the table's columns cannot hold the delta's values exactly: ` +
-         `${widened.join(", ")} (stored → source). The source's column was ` +
-         `widened after the table was built, so the table is rebuilt at its type`,
+         `the delta's column types differ from the table's: ` +
+         `${changed.join(", ")} (stored → source). A delta would change its ` +
+         `values to fit, so the table is rebuilt at the source's types`,
    };
 }
 
