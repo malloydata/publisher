@@ -107,7 +107,7 @@ describe("the build plan for #@ persist views", () => {
    const model = `##! experimental.persistence
 source: ops is ${TABLE} extend {
   measure: n is count()
-  #@ persist name="ops_by_carrier"
+  #(materialize) name="ops_by_carrier"
   view: by_carrier is { group_by: carrier; aggregate: n }
   view: plain is { group_by: carrier }
 }
@@ -127,9 +127,9 @@ source: ops_ext is ops extend { where: carrier = 'aa' }
 given: CARRIER :: string is "aa"
 source: ops is ${TABLE} extend {
   measure: n is count()
-  #@ persist name="by_given"
+  #(materialize) name="by_given"
   view: by_given is { where: carrier = $CARRIER; group_by: carrier; aggregate: n }
-  #@ persist name="recent"
+  #(materialize) name="recent"
   view: recent is { where: ts > now - 1 day; group_by: carrier; aggregate: n }
 }
 `);
@@ -146,12 +146,12 @@ source: ops is ${TABLE} extend {
       const c = await compiled(`##! experimental.persistence
 source: ops is ${TABLE} extend {
   dimension: past is ts < now
-  #@ persist name="star"
+  #(materialize) name="star"
   view: star is { select: * }
 }
 source: ops2 is ${TABLE} extend {
   dimension: plain is carrier
-  #@ persist name="star2"
+  #(materialize) name="star2"
   view: star2 is { select: * }
 }
 `);
@@ -169,7 +169,7 @@ source: ops2 is ${TABLE} extend {
       const c = await compiled(`##! experimental.persistence
 source: ops is ${TABLE} extend {
   dimension: past is ts < now
-  #@ persist name="later"
+  #(materialize) name="later"
   view: later is { group_by: carrier, past is ts > @2000-01-01 } -> { select: carrier, past }
 }
 `);
@@ -182,7 +182,7 @@ source: ops is ${TABLE} extend {
 source: qb is ${TABLE} -> { where: ts < now; select: * }
 source: ops is qb extend {
   measure: n is count()
-  #@ persist name="by_carrier"
+  #(materialize) name="by_carrier"
   view: by_carrier is { group_by: carrier; aggregate: n }
 }
 `);
@@ -196,7 +196,7 @@ given: CARRIER :: string is "aa"
 #(access_filter) carrier = $CARRIER
 source: ops is ${TABLE} extend {
   measure: n is count()
-  #@ persist name="recent"
+  #(materialize) name="recent"
   view: recent is { where: ts > now - 1 day; group_by: carrier; aggregate: n }
 }
 `);
@@ -210,9 +210,9 @@ source: ops is ${TABLE} extend {
       const c = await compiled(`##! experimental.persistence
 source: ops is ${TABLE} extend {
   measure: n is count()
-  #@ persist name="w" watermark="ts"
+  #(materialize) name="w" watermark="ts"
   view: w is { group_by: carrier; aggregate: n }
-  #@ persist name=@env.TABLE_NAME
+  #(materialize) name=@env.TABLE_NAME
   view: e is { group_by: carrier; aggregate: n }
 }
 `);
@@ -231,7 +231,7 @@ source: ops is ${TABLE} extend {
       const c = await compiled(`##! experimental.persistence
 source: ops is ${TABLE} extend {
   measure: n is count()
-  #@ persist name="p" partition="carrier"
+  #(materialize) name="p" partition="carrier"
   view: p is { group_by: carrier; aggregate: n }
 }
 `);
@@ -268,7 +268,7 @@ source: ops is ${TABLE} extend {
       const c = await compiled(`##! experimental.persistence
 source: ops is ${TABLE} extend {
   measure: n is count()
-  #@ persist name="database_nest"
+  #(materialize) name="database_nest"
   view: database is { group_by: carrier; nest: t is { group_by: tenant; aggregate: n } }
 }
 `);
@@ -289,13 +289,13 @@ given: TENANT :: string is ""
 #(access_filter) tenant = $TENANT
 source: ops is ${TABLE} extend {
   measure: n is count()
-  #@ persist name="by_tenant"
+  #(materialize) name="by_tenant"
   view: by_tenant is { group_by: tenant, carrier; aggregate: n }
-  #@ persist name="by_carrier"
+  #(materialize) name="by_carrier"
   view: by_carrier is { group_by: carrier; aggregate: n }
-  #@ persist name="top"
+  #(materialize) name="top"
   view: top is { group_by: tenant, carrier; aggregate: n; limit: 1 }
-  #@ persist name="share"
+  #(materialize) name="share"
   view: share is { group_by: tenant; aggregate: n, all_n is all(n) }
 }
 `;

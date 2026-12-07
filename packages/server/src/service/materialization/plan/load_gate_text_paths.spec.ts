@@ -36,7 +36,7 @@ const ROWS = `duckdb.sql("""SELECT * FROM (VALUES (1, 'A', 10), (2, 'B', 20)) AS
 /** A persisted view whose incremental declaration is invalid: no watermark=. */
 const VIEW_INCREMENTAL = `${HEADER}source: orders is ${ROWS} extend {
   measure: total is amount.sum()
-  #@ persist refresh="incremental"
+  #(materialize) refresh="incremental"
   view: by_category is { group_by: category; aggregate: total }
 }
 `;

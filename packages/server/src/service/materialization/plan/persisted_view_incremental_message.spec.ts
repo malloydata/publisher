@@ -38,7 +38,7 @@ afterEach(async () => {
 
 const MODEL = `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""SELECT 1 AS amount, 'A' AS category""") extend {
-  #@ persist name="by_category_t" refresh="incremental"
+  #(materialize) name="by_category_t" refresh="incremental"
   view: by_category is { group_by: category; aggregate: total is amount.sum() }
 }
 `;

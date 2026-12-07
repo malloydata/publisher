@@ -128,7 +128,7 @@ source: a is raw -> { select: cat, amt } extend {
 }
 
 source: s is a extend {
-  #@ persist name="dr_v"
+  #(materialize) name="dr_v"
   view: by_cat is { group_by: cat; aggregate: total is amt.sum() }
 }
 `,
