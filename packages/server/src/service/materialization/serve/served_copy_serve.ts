@@ -15,7 +15,7 @@
  */
 
 import { isDuckLakeCatalogUnavailable } from "../../ducklake_catalog_unavailable";
-import { CompiledCopyLanes, readsLapsedAt } from "./served_copy_lanes";
+import { CompiledCopyLanes } from "./served_copy_lanes";
 import { createHash } from "crypto";
 import { requireUnique, verdictOf } from "../domain/key_check";
 import {
@@ -92,6 +92,7 @@ import {
    checkedKeyIs,
    type Pinned,
    pinNothing,
+   readAt,
    type Snapshot,
 } from "../domain/binding";
 import {
@@ -518,7 +519,7 @@ export class ServedCopyServe {
    private rerootedAt(compiled: Compiled, atMs: number | undefined): Binding[] {
       return atMs === undefined
          ? compiled.rerooted
-         : compiled.rerooted.filter((b) => !readsLapsedAt([b], atMs));
+         : compiled.rerooted.filter((b) => readAt(b, new Date(atMs)));
    }
 
    /**
