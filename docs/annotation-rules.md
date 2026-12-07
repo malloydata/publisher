@@ -44,6 +44,7 @@ and `markdown` for its alias `#(text)`.
 | An old key form: a comma-string `merge_key=`, `queryMetadata.*` (and `## materialization.queryMetadata.*`), `#@ preaggregate grain="a, b"`, keys inside `#@ persist { }`, a quoted number, a word-unit duration | `annotation-old-key-form`, with the rewrite | fails the load |
 | The index rule: only `#(index)`, exactly, on a line of its own, on a dimension, with `refresh=`, `freshness.window=` and `freshness.fallback=`; `#(index_values)`, a spaced or glued spelling, a bare word, text after it on the line, or a value its key does not take | `index-invalid` (`index-unparseable`, `index-unknown-key`, `index-retired-key` as above) | fails the load |
 | `#(column)` on any field, outputs included: only `compare="exact"` | `column-unparseable`, `column-unknown-key`, `column-invalid` | fails the load |
+| `#(dbmeta)` with a key other than `description=`, or a path under it (`description.lang=`) | `dbmeta-unknown-key` | fails the load |
 | `freshness.fallback` other than `live` or `stale_ok` (`"fail"` is retired), or a `freshness.window` that is not a whole number above zero and one unit, on any route that takes them | the route's `-invalid` (`persist-invalid`, `materialize-invalid`, `rollup-invalid`, `index-invalid`); `materialize-invalid` on a model file's `##` | fails the load |
 | `#@ persist` with a Publisher key (`name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) on a view or named query | `persist-retired-key`, with the `#(materialize)` rewrite | fails the load |
 | The same keyed `#@ persist` on a source | `deprecated-persist-keys`, with the rewrite and a note that the source rebuilds once | warns; fails the load in the next release |
@@ -147,8 +148,9 @@ Inside a route's payload:
 - **Each key has one home.** `#(materialize) name=…`, never a key inside `#@ persist { }`.
 
 Where it is enforced: the closed key sets are `MATERIALIZE_KEYS`, `ROLLUP_ROUTE_KEYS`,
-`EXTRACT_KEYS`, `INDEX_KEYS`, `COLUMN_KEYS` and the `@` route's keys in `annotation_reader.ts`,
-checked by `readRouteTag`, which also checks the keys inside a `freshness` group (`FRESHNESS_KEYS`).
+`EXTRACT_KEYS`, `INDEX_KEYS`, `COLUMN_KEYS`, `DBMETA_KEYS` and the `@` route's keys in
+`annotation_reader.ts`, checked by `readRouteTag`, which also checks the keys inside a `freshness`
+group (`FRESHNESS_KEYS`); `#(dbmeta)`'s are checked by `dbmeta_note.ts`.
 The old forms are found by `old_key_forms.ts`, which reads each note with MOTLY's own statement
 parser, because the parsed tag cannot tell `"100"` from `100`; each fails the load as
 `annotation-old-key-form` and prints its rewrite. On `#(extract)` an old form can fail first as
@@ -159,9 +161,9 @@ parser, because the parsed tag cannot tell `"100"` from `100`; each fails the lo
 - Quoting a string or an enum is a writing rule, not a check: an unquoted enum on a materialization
   route (`refresh=incremental`, `freshness.fallback=live`) parses as the quoted one and loads. So do
   the held renderer and report tags (see [the rules](#the-rules-one-per-decision)).
-- Below the top level, only the `freshness` group and `#(index)`'s keys are checked. Any other
+- Below the top level, only the `freshness` group, `#(index)`'s keys and `#(dbmeta)`'s `description`
+  are checked. Any other
   dotted key under an accepted key is not.
-- `#(dbmeta)` has no closed key set: an unknown key there does nothing.
 - A model file's `## freshness.*` and `## materialization.freshness.*` both stay read: the second is
   not yet an old form.
 

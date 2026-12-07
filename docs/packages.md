@@ -349,6 +349,9 @@ with the line and the spelling it meant:
   note on any field, a query's or view's output included, that does not parse, sets a key other than
   `compare=`, or sets a `compare=` other than `"exact"` ([extracts.md](extracts.md#declaring-how-a-column-compares)).
   On a query's or view's output, `#(column)` is the only route this check reads.
+- `dbmeta-unknown-key` (a load failure): a `#(dbmeta)` note with a key other than `description=`,
+  such as `owner=` or `descripton=` (the message suggests `description=` when it is close), or a
+  path under it, such as `description.lang=`. Nothing reads any other key.
 - `index-invalid`, `index-unparseable`, `index-unknown-key` and `index-retired-key` (load
   failures): the index rule. The only spelling the dimension index reads is `#(index)`, on a line of
   its own, and its keys are `refresh=`, `freshness.window=` and `freshness.fallback=`. Each of these

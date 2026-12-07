@@ -719,6 +719,9 @@ jobs:
     permissions:
       contents: read
     steps:
+      # Workflows, besides Contents: GitHub refuses an App a release, draft or
+      # not, at a commit whose .github/workflows/ differ from main's without it,
+      # and the release is often a commit behind main.
       - name: Release App token
         id: app
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
@@ -726,6 +729,7 @@ jobs:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
+          permission-workflows: write
 
       - uses: actions/checkout@v4
         with:
@@ -779,6 +783,9 @@ jobs:
       contents: read
       statuses: read
     steps:
+      # Workflows, besides Contents: GitHub refuses an App a tag ref at a commit
+      # whose .github/workflows/ differ from main's without it, and the release
+      # is often a commit behind main (scripts/release/record.mjs).
       - name: Release App token
         id: app
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
@@ -786,6 +793,7 @@ jobs:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
+          permission-workflows: write
 
       - uses: actions/checkout@v4
         with:

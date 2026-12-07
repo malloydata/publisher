@@ -7562,7 +7562,8 @@ components:
             `access-filter-invalid`, and `persist-invalid`,
             `materialize-invalid` and `rollup-invalid` there too), and on
             a tag that does not parse, with its `-unparseable` code
-            (`dbmeta-unparseable`, `index-unparseable`);
+            (`dbmeta-unparseable`, `index-unparseable`); a `#(dbmeta)`
+            key other than `description=` is `dbmeta-unknown-key`;
             docs/annotation-reference.md lists where each route attaches.
             `preaggregate-malformed` is retained and no
             longer produced: it is `rollup-invalid` or

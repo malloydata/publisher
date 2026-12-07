@@ -408,7 +408,9 @@ nobody move or delete one:
   `release.yml`. There is no npm token in this repository.
 - **Two GitHub Apps do the bot work, each installed on this repository only.** The **release App**
   creates the tags and the GitHub Releases, and writes the release-status comment on each PR; it can
-  write contents and pull requests. The **CI evidence App** posts the marks and can write commit
+  write contents, pull requests and workflows. Workflows is only for tagging: GitHub refuses an App
+  a tag or a release at a commit whose workflow files differ from `main`'s without it, and a release
+  is often a commit behind `main`. The **CI evidence App** posts the marks and can write commit
   statuses and nothing else.
   They are separate so the job that publishes cannot vouch for its own checks. The "Next release"
   issue is written by the workflow's own token. npm publishing, image signing and provenance use
