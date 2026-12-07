@@ -179,7 +179,7 @@ the target's model names, never the generated re-root or a physical name:
 
 A later stage (`-> { … }`) always compiles. A refinement runs after the target's own constructs,
 where live applies it before them, so it filters the stored output. Each extract-backed view or
-query that uses `limit:`, `all()`/`exclude()`, `calculate:`, a window function or a nest is named
+query that uses `limit:`, `all()`/`exclude()`, `calculate:` or a window function is named
 at load by the package warning `extract-refinement-filters-output` (severity `warn`, the same line
 form as the notice below): `<file>:<line>: [extract-refinement-filters-output] <view or query> uses
 <construct>: a refinement of it filters the stored output, not <source>'s rows, so it can answer
@@ -340,8 +340,9 @@ Origin rules the type mapping and the collation reads carry:
   as exact text at the origin. SQL Server has no session time zone, so a `datetime2` watermark's
   naive bound compares as written.
 - **Local DuckDB and DuckLake origins** are described by Publisher's lockdown single-SELECT parse (`assertDuckdbOneSelect`), then `DESCRIBE <sql>` on the environment's shared connection; nothing is prepared. A describe past its budget (`timeoutMs`) waits for the statement to finish, with no upper bound, then reports the timeout: it is never interrupted, since the shared connection may be running another caller's statement.
-- **Nested results.** A `nest:` output and a repeated record (an array of records) are refused
-  (`extract-type-unmapped`): no DuckDB type the copy writes holds one exactly.
+- **Nested results.** A `nest:` result in an extract's target is refused (`extract-type-unmapped`).
+  An origin column that is an array or a record is copied as a list or a struct, under the rules
+  above.
 - **Package-file globs.** A file read by a package-relative path may use three glob forms, `*`,
   `**` and `?`, each matched within the package over the package listing, never by the filesystem,
   so a glob reaches no file outside the package. Any other glob syntax (`[…]`, `{…}`) is refused as
@@ -730,7 +731,7 @@ givens, incremental generations and chains. Each is built by a standalone run ov
 DuckLake whose catalog is in Postgres, and each query is compared with the same shape with its
 declarations dropped, under each column's declared comparison. Where the contract says the
 extract must not answer, the variant checks that it refuses. A known bug is recorded with its
-shape and runs as `test.failing`, so it turns red when the bug is fixed.
+shape, and its test asserts the wrong output it gives today, so it turns red when the bug is fixed.
 
 It runs in CI on a DuckDB and a Postgres origin, in the `Postgres-gated extract conformance` job.
 Locally, from `packages/server`, with a throwaway Postgres for the catalog:

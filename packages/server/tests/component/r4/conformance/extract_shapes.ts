@@ -16,12 +16,15 @@ import type { Materialization } from "../../../../src/storage/DatabaseInterface"
 import { DATA_FILES, POSTGRES_RAW_MODEL, RAW_MODEL } from "./data";
 import {
    EXTRACT_ANNOTATIONS_DROPPED,
+   EXTRACT_ARRAY_COLUMN_UNMAPPED,
    EXTRACT_REFINEMENT_COMPILE_ERROR,
    EXTRACT_STATEMENT_COMPARE_UNREAD,
    EXTRACT_TIMESTAMP_NS_UNMAPPED,
    EXTRACT_VIEW_OUTPUT_ORDER,
    type ExtractOrigin,
+   type KnownBug,
 } from "./extract_expectations";
+import type { Tolerance } from "./field_difference";
 
 export interface ExtractQuery {
    name: string;
@@ -37,8 +40,10 @@ export interface ExtractQuery {
    expect?: "extract" | "live" | "refused" | "denied";
    /** With `refused` or `denied`: text the served refusal's message holds. */
    refusal?: string;
-   /** A known bug its answer shows; run as `test.failing`. */
-   bug?: string;
+   /** A known bug its answer shows. */
+   bug?: KnownBug;
+   /** Metadata differences it may have from live's, each named; none by default. */
+   tolerate?: Tolerance[];
    /** The origins it runs on (default the shape's). */
    origins?: ExtractOrigin[];
 }
@@ -57,8 +62,8 @@ export interface ExtractShape {
    queries: ExtractQuery[];
    /** The extract package must fail to load, its error holding this text. */
    loadRefusal?: string | Partial<Record<ExtractOrigin, string>>;
-   /** A known bug keeps it from loading; it names the bug. */
-   bug?: string;
+   /** A known bug keeps it from loading. */
+   bug?: KnownBug;
    /** Each build must fail every extract with this text, and nothing else. */
    buildFailure?: string;
    /**
@@ -123,13 +128,13 @@ function extractEntries(run: Materialization): {
 }
 
 const TYPED_DUCKDB = `SELECT * FROM (VALUES
-  (1, 9223372036854775807::BIGINT, 4611686018427387904::HUGEINT,
+  (1::BIGINT, 9223372036854775807::BIGINT, 4611686018427387904::HUGEINT,
    12345678901234.5678::DECIMAL(18,4), TIMESTAMP '2024-01-01 12:34:56.123456',
    TIMESTAMPTZ '2024-01-01 12:34:56.654321+02', DATE '2024-02-29', true, 'Ab'),
-  (2, '-9223372036854775808'::BIGINT, '-5'::HUGEINT, -0.0001::DECIMAL(18,4),
+  (2::BIGINT, '-9223372036854775808'::BIGINT, '-5'::HUGEINT, -0.0001::DECIMAL(18,4),
    TIMESTAMP '1999-12-31 23:59:59.999999', TIMESTAMPTZ '1970-01-01 00:00:00+00',
    DATE '1900-01-01', false, ''),
-  (3, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)
+  (3::BIGINT, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)
 ) t(id, big, huge, dec, ts, tstz, d, b, s)`;
 
 const EVENTS_HEADER = "id,updated_at,amount";
@@ -220,7 +225,7 @@ source: typed is typed_raw -> {
             // live as a rounded number, where the copy holds it exactly.
             name: "every value of every type",
             malloy:
-               "run: typed -> { select: id, dec, dec_text is dec::string, ts, tstz, d, b, s, big_text is big::string; order_by: id }",
+               "run: typed -> { select: id, dec, dec_text is dec::string, ts, ts_text is ts::string, tstz, tstz_text is tstz::string, d, b, s, big_text is big::string; order_by: id }",
          },
          {
             name: "a HUGEINT inside BIGINT's range",
@@ -236,7 +241,7 @@ source: typed is typed_raw -> {
          {
             name: "a filter to the microsecond",
             malloy:
-               "run: typed -> { where: ts > @1999-12-31 23:59:59; select: id, ts }",
+               "run: typed -> { where: ts > @1999-12-31 23:59:59; select: id, ts_text is ts::string }",
          },
          {
             name: "a filter on an empty string and on NULL",
@@ -283,7 +288,10 @@ source: endless is endless_raw -> { select: id, v }
       name: "a timestamp past the microsecond",
       about: "A DuckDB TIMESTAMP_NS with a digit past the microsecond: docs/extracts.md maps it to TIMESTAMP and fails its build extract-precision-lost",
       origins: ["duckdb"],
-      bug: EXTRACT_TIMESTAMP_NS_UNMAPPED,
+      bug: {
+         bug: EXTRACT_TIMESTAMP_NS_UNMAPPED,
+         today: String.raw`[extract-type-unmapped] fine.v is sql native on duckdb`,
+      },
       packages: (origin) =>
          pair(
             (
@@ -301,6 +309,55 @@ source: fine is fine_raw -> { select: id, v }
             malloy: "run: fine -> { select: id }",
             expect: "refused",
             refusal: "EXTRACT_AWAITING_BUILD",
+         },
+      ],
+   },
+   {
+      name: "origin array and record columns",
+      about: "An origin column that is an array (a DuckDB list, a Postgres array) and one that is a record (a DuckDB struct), which docs/extracts.md copies: read back whole, through .each, and by a record's member",
+      origins: ["duckdb", "postgres"],
+      seed: [
+         "CREATE TABLE public.arrs (id bigint, nums bigint[])",
+         "INSERT INTO public.arrs VALUES (1, ARRAY[1, 2]), (2, ARRAY[]::bigint[]), (3, NULL)",
+      ],
+      packages: (origin) =>
+         pair(
+            (x) => `${
+               origin === "postgres"
+                  ? sqlSource(
+                       origin,
+                       "arrs_raw",
+                       "SELECT id, nums FROM public.arrs",
+                    )
+                  : sqlSource(
+                       origin,
+                       "arrs_raw",
+                       "SELECT * FROM (VALUES (1, [1, 2]::BIGINT[], {'a': 1, 'b': 'x'}), (2, []::BIGINT[], {'a': 2, 'b': 'y'}), (3, NULL, NULL)) t(id, nums, rec)",
+                    )
+            }
+
+${x('#(extract) into="credible.arrs"')}
+source: arrs is arrs_raw -> { select: id, nums${origin === "duckdb" ? ", rec" : ""} }
+`,
+         ),
+      bug: {
+         bug: EXTRACT_ARRAY_COLUMN_UNMAPPED,
+         today: {
+            duckdb: "[extract-type-unmapped] arrs.nums is array on duckdb",
+            postgres: "[extract-type-unmapped] arrs.nums is array on pg",
+         },
+      },
+      queries: [
+         {
+            name: "each array value",
+            malloy:
+               "run: arrs -> { group_by: v is nums.each; aggregate: c is count(); order_by: v }",
+         },
+         {
+            name: "a record's member",
+            origins: ["duckdb"],
+            malloy:
+               "run: arrs -> { select: id, a is rec.a, b is rec.b; order_by: id }",
          },
       ],
    },
@@ -348,7 +405,7 @@ source: loose is loose_raw -> { select: id, amount }
                   : sqlSource(
                        origin,
                        "people_raw",
-                       "SELECT id, name COLLATE NOCASE AS name FROM (VALUES (1, 'Bob'), (2, 'bob'), (3, 'BOB'), (4, 'al')) t(id, name)",
+                       "SELECT id, name COLLATE NOCASE AS name FROM (VALUES (1::BIGINT, 'Bob'), (2::BIGINT, 'bob'), (3::BIGINT, 'BOB'), (4::BIGINT, 'al')) t(id, name)",
                     )
             }
 
@@ -385,7 +442,7 @@ source: people is people_raw -> { select: id, name }
                : sqlSource(
                     origin,
                     "people_raw",
-                    `SELECT id, name${exact ? "" : " COLLATE NOCASE"} AS name FROM (VALUES (1, 'Bob'), (2, 'bob'), (3, 'BOB'), (4, 'al')) t(id, name)`,
+                    `SELECT id, name${exact ? "" : " COLLATE NOCASE"} AS name FROM (VALUES (1::BIGINT, 'Bob'), (2::BIGINT, 'bob'), (3::BIGINT, 'BOB'), (4::BIGINT, 'al')) t(id, name)`,
                  );
          const model = (on: boolean) => `${raw(!on)}
 
@@ -420,7 +477,10 @@ ${on ? '#(extract) into="credible.people"\n' : ""}source: people is people_raw -
       name: 'a compare="exact" before a select: statement',
       about: 'The case-insensitive column declared compare="exact" in the form docs/extracts.md shows, before a select: statement: it must load and answer as the field form does',
       origins: ["postgres"],
-      bug: EXTRACT_STATEMENT_COMPARE_UNREAD,
+      bug: {
+         bug: EXTRACT_STATEMENT_COMPARE_UNREAD,
+         today: String.raw`[extract-collation-unacknowledged] people.name compares under ci`,
+      },
       seed: [
          "CREATE COLLATION IF NOT EXISTS ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)",
          "CREATE TABLE public.people_s (id bigint, name text COLLATE ci)",
@@ -521,6 +581,8 @@ source: ov is orders_raw extend {
   measure: total is amount.sum()
   ${x('#(extract) into="credible.ov_by_region"')}
   view: by_region is { group_by: region; aggregate: total, n is count() }
+  ${x('#(extract) into="credible.ov_pairs"')}
+  view: pairs is { group_by: status, region }
 }
 
 ${x('#(extract) into="credible.by_status"')}
@@ -538,17 +600,33 @@ source: status_reader is by_status extend { measure: grand is total.sum() }
          {
             name: "the view called",
             malloy: "run: ov -> by_region",
-            bug: `${EXTRACT_ANNOTATIONS_DROPPED}; ${EXTRACT_VIEW_OUTPUT_ORDER}`,
+            bug: {
+               bug: `${EXTRACT_VIEW_OUTPUT_ORDER}; ${EXTRACT_ANNOTATIONS_DROPPED}`,
+               today: String.raw`fields: region.name: "region" against "n"`,
+            },
+         },
+         {
+            // No aggregate output, so no annotation bug 2 drops: its order alone.
+            name: "a view of dimensions only",
+            malloy: "run: ov -> pairs",
+            bug: {
+               bug: EXTRACT_VIEW_OUTPUT_ORDER,
+               today: String.raw`fields: status.name: "status" against "region"`,
+            },
          },
          {
             name: "a later stage after the view",
+            tolerate: ["number-subtype"],
             malloy:
                "run: ov -> by_region -> { select: region, n; order_by: region }",
          },
          {
             name: "the view refined on a projection",
             malloy: "run: ov -> by_region + { where: region = 'north' }",
-            bug: `${EXTRACT_ANNOTATIONS_DROPPED}; ${EXTRACT_VIEW_OUTPUT_ORDER}`,
+            bug: {
+               bug: `${EXTRACT_VIEW_OUTPUT_ORDER}; ${EXTRACT_ANNOTATIONS_DROPPED}`,
+               today: String.raw`fields: region.name: "region" against "n"`,
+            },
          },
          {
             name: "a nest of the view",
@@ -564,12 +642,18 @@ source: status_reader is by_status extend { measure: grand is total.sum() }
          {
             name: "the named query",
             malloy: "run: by_status",
-            bug: EXTRACT_ANNOTATIONS_DROPPED,
+            bug: {
+               bug: EXTRACT_ANNOTATIONS_DROPPED,
+               today: String.raw`fields: total.annotations: ["#(malloy)  calculation"] against ["#(malloy)  drill_expression { kind = field_reference name = total code = total }"]`,
+            },
          },
          {
             name: "the named query refined by limit:",
             malloy: "run: by_status + { limit: 2 }",
-            bug: EXTRACT_ANNOTATIONS_DROPPED,
+            bug: {
+               bug: EXTRACT_ANNOTATIONS_DROPPED,
+               today: String.raw`fields: total.annotations: ["#(malloy)  calculation"] against ["#(malloy)  drill_expression { kind = field_reference name = total code = total }"]`,
+            },
          },
          {
             name: "a later stage after the named query",
@@ -584,7 +668,10 @@ source: status_reader is by_status extend { measure: grand is total.sum() }
             malloy: "run: by_status + { where: amount > 1 }",
             expect: "refused",
             refusal: "EXTRACT_REFINEMENT_REFUSED",
-            bug: EXTRACT_REFINEMENT_COMPILE_ERROR,
+            bug: {
+               bug: EXTRACT_REFINEMENT_COMPILE_ERROR,
+               today: String.raw`refused, but not with EXTRACT_REFINEMENT_REFUSED: line 1:27 'amount' is not defined`,
+            },
          },
       ],
    },
@@ -808,12 +895,18 @@ query: over_stored is stored -> {
          {
             name: "the downstream extract",
             malloy: "run: down",
-            bug: EXTRACT_ANNOTATIONS_DROPPED,
+            bug: {
+               bug: EXTRACT_ANNOTATIONS_DROPPED,
+               today: String.raw`fields: total.annotations: ["#(malloy)  calculation"] against ["#(malloy)  drill_expression { kind = field_reference name = total code = total }"]`,
+            },
          },
          {
             name: "the extract over the stored table",
             malloy: "run: over_stored",
-            bug: EXTRACT_ANNOTATIONS_DROPPED,
+            bug: {
+               bug: EXTRACT_ANNOTATIONS_DROPPED,
+               today: String.raw`fields: t.annotations: ["#(malloy)  calculation"] against ["#(malloy)  drill_expression { kind = field_reference name = t code = t }"]`,
+            },
          },
          {
             name: "the upstream extract",

@@ -13,6 +13,27 @@
 /** The origins the variant runs on. */
 export type ExtractOrigin = "duckdb" | "postgres";
 
+/**
+ * A known bug, and what it answers today: the exact text the variant's
+ * check reports for a query (its `failure()`), or a substring of the load
+ * error for a shape that does not load, on every origin or per origin. With
+ * `today`, the test asserts today's wrong output, so a fix, or a change to
+ * another wrong output, turns it red; without it, it runs as `test.failing`.
+ */
+export interface KnownBug {
+   bug: string;
+   today?: string | Partial<Record<ExtractOrigin, string>>;
+}
+
+/** What `bug` answers today on `origin`, if recorded. */
+export function todayOn(
+   bug: KnownBug | undefined,
+   origin: ExtractOrigin,
+): string | undefined {
+   const today = bug?.today;
+   return typeof today === "string" ? today : today?.[origin];
+}
+
 export interface ExtractExpect {
    /**
     * The extract package's load fails, its error holding this text: on every
@@ -21,8 +42,8 @@ export interface ExtractExpect {
    refusal?: string | Partial<Record<ExtractOrigin, string>>;
    /** Why the refusal is the contract's, in its words. */
    reason?: string;
-   /** A known bug keeps the shape from loading; it names the bug. */
-   bug?: string;
+   /** A known bug keeps the shape from loading. */
+   bug?: KnownBug;
 }
 
 /** The refusal `expect` names on `origin`, if any. */
@@ -101,6 +122,16 @@ export const EXTRACT_REFINEMENT_COMPILE_ERROR =
 export const EXTRACT_TIMESTAMP_NS_UNMAPPED =
    "bug: a DuckDB TIMESTAMP_NS fails the load extract-type-unmapped instead of mapping to TIMESTAMP";
 
+/**
+ * Bug: an origin column that is an array or a record (a DuckDB list or
+ * struct), which docs/extracts.md copies, fails the load
+ * extract-type-unmapped ("is array on duckdb; no DuckDB type holds it
+ * exactly"): the type predictor (`duckdbTypeOf`, extract_columns.ts) has no
+ * array or record case, the same gap as a `TIMESTAMP_NS`.
+ */
+export const EXTRACT_ARRAY_COLUMN_UNMAPPED =
+   "bug: an origin array or record column fails the load extract-type-unmapped";
+
 /** Malloy's cross-connection rule, between an extract and its origin. */
 export const CROSS_CONNECTION =
    "an extract reads on the managed connection, so a warehouse source joined to it, or joined into its extension, is refused by Malloy's cross-connection rule (docs/extracts.md, Joining extracts from two connections)";
@@ -109,6 +140,6 @@ export const CROSS_CONNECTION =
 export const NOT_QUERY =
    "a source written as a refinement copies its head as a query, and a head whose definition holds what a copy of its rows cannot carry (a primary_key, measures, views, a timezone) fails the load (extract-not-query; docs/extracts.md, Targets)";
 
-/** `extract-type-unmapped`, on a nest or a repeated record. */
+/** `extract-type-unmapped`, on a `nest:` result. */
 export const NESTED_REFUSED =
-   "nest: outputs and repeated records are refused (extract-type-unmapped; docs/extracts.md, Origins)";
+   "a nest: result in an extract's target is refused (extract-type-unmapped; docs/extracts.md, Origins)";

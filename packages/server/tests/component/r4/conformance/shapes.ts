@@ -35,6 +35,7 @@
  */
 
 import { COVERAGE_SHAPES } from "./coverage_shapes";
+import type { Tolerance } from "./field_difference";
 import { RAW_MODEL } from "./data";
 import {
    CROSS_CONNECTION,
@@ -42,6 +43,7 @@ import {
    EXTRACT_SQL_SOURCE_UNBOUND,
    EXTRACT_TIMEFRAME_LOST,
    type ExtractExpect,
+   type KnownBug,
    NESTED_REFUSED,
    NOT_QUERY,
 } from "./extract_expectations";
@@ -82,8 +84,13 @@ export interface ConformanceQuery {
     * Parquet run (`<variant>@parquet`) when that differs again.
     */
    expect?: Expect | Partial<Record<Variant | `${Variant}@parquet`, Expect>>;
-   /** The `extract` variant: a known bug its answer shows; run as `test.failing`. */
-   extractBug?: string;
+   /** The `extract` variant: a known bug its answer shows. */
+   extractBug?: KnownBug;
+   /**
+    * The `extract` variant: metadata differences its answer may have from
+    * live's, each named (field_difference.ts); none by default.
+    */
+   extractTolerate?: Tolerance[];
 }
 
 /**
@@ -359,6 +366,7 @@ source: by_status is d -> {
          },
          {
             name: "an extension through the re-export",
+            extractTolerate: ["number-subtype"],
             malloy: "run: daily_ext -> { group_by: status; aggregate: orders }",
          },
          {
@@ -509,13 +517,19 @@ source: annotated is orders_raw -> {
       queries: [
          {
             name: "an annotated output field and an annotated measure",
-            extractBug: EXTRACT_ANNOTATIONS_DROPPED,
+            extractBug: {
+               bug: EXTRACT_ANNOTATIONS_DROPPED,
+               today: String.raw`fields: region.annotations: ["#(doc) \"The order's region\"","# label=\"Region\"","#(malloy)  drill_expression { kind = field_reference name = region code = region }"] against ["#(malloy)  drill_expression { kind = field_reference name = region code = region }"]`,
+            },
             malloy:
                "run: annotated -> { group_by: region, order_month; aggregate: grand }",
          },
          {
             name: "a stored measure column re-aggregated",
-            extractBug: EXTRACT_TIMEFRAME_LOST,
+            extractBug: {
+               bug: EXTRACT_TIMEFRAME_LOST,
+               today: String.raw`fields: order_month.type: {"kind":"date_type","timeframe":"month"} against {"kind":"date_type"}`,
+            },
             malloy:
                "run: annotated -> { group_by: order_month; aggregate: t is total.sum() }",
          },
@@ -564,6 +578,7 @@ source: two_stage is orders_raw -> {
       queries: [
          {
             name: "the second stage's columns",
+            extractTolerate: ["number-subtype"],
             malloy:
                "run: two_stage -> { group_by: region; aggregate: c is customers.sum(), t is t2.sum() }",
          },
@@ -602,6 +617,7 @@ query: top_regions is from_view -> {
       queries: [
          {
             name: "the view's output",
+            extractTolerate: ["number-subtype"],
             malloy:
                "run: from_view -> { group_by: status; aggregate: n2 is n.sum() }",
          },
@@ -677,11 +693,13 @@ source: \`month\` is orders_raw -> {
       queries: [
          {
             name: "reserved-word fields",
+            extractTolerate: ["number-subtype"],
             malloy:
                "run: `order` -> { group_by: `select`, `order`; aggregate: c is `count`.sum(), `group` }",
          },
          {
             name: "stored columns named month and group",
+            extractTolerate: ["number-subtype"],
             malloy:
                "run: `month` -> { group_by: `month`, `group`; aggregate: t is total.sum(); order_by: `month`, `group` }",
          },
@@ -1035,13 +1053,19 @@ source: monthly is orders_raw -> {
       queries: [
          {
             name: "a stored month, with its doc",
-            extractBug: EXTRACT_TIMEFRAME_LOST,
+            extractBug: {
+               bug: EXTRACT_TIMEFRAME_LOST,
+               today: String.raw`fields: order_month.type: {"kind":"date_type","timeframe":"month"} against {"kind":"date_type"}`,
+            },
             malloy:
                "run: monthly -> { group_by: order_month; aggregate: share }",
          },
          {
             name: "a stored hour and week",
-            extractBug: EXTRACT_TIMEFRAME_LOST,
+            extractBug: {
+               bug: EXTRACT_TIMEFRAME_LOST,
+               today: String.raw`fields: created_hour.type: {"kind":"timestamp_type","timeframe":"hour"} against {"kind":"timestamp_type"}`,
+            },
             malloy:
                "run: monthly -> { group_by: created_hour, order_week; aggregate: t is total.sum() }",
          },
@@ -1052,7 +1076,10 @@ source: monthly is orders_raw -> {
          },
          {
             name: "a percent column selected",
-            extractBug: EXTRACT_ANNOTATIONS_DROPPED,
+            extractBug: {
+               bug: EXTRACT_ANNOTATIONS_DROPPED,
+               today: String.raw`fields: discount_rate.annotations: ["# percent","#(malloy)  drill_expression { kind = field_reference name = discount_rate code = discount_rate }"] against ["#(malloy)  drill_expression { kind = field_reference name = discount_rate code = discount_rate }"]`,
+            },
             malloy:
                "run: monthly -> { select: region, discount_rate; order_by: region, discount_rate }",
          },
@@ -1338,12 +1365,14 @@ source: orders_rollup is orders_base -> {
       queries: [
          {
             name: "the downstream source in the same file",
+            extractTolerate: ["number-subtype"],
             model: "base.malloy",
             malloy:
                "run: orders_rollup -> { group_by: status; aggregate: r is regions.sum(), t2 is t.sum() }",
          },
          {
             name: "the downstream source in another file",
+            extractTolerate: ["number-subtype"],
             malloy:
                "run: orders_rollup_x -> { group_by: region; aggregate: s is statuses.sum(), t2 is t.sum() }",
          },
@@ -1356,7 +1385,12 @@ source: orders_rollup is orders_base -> {
    },
    {
       name: "persist on a raw SQL source",
-      extract: { bug: EXTRACT_SQL_SOURCE_UNBOUND },
+      extract: {
+         bug: {
+            bug: EXTRACT_SQL_SOURCE_UNBOUND,
+            today: String.raw`[extract-invalid] declares an extract the package's load did not bind`,
+         },
+      },
       about: "The persist annotation directly on a duckdb.sql(...) source, with no -> query",
       files: {
          "m.malloy": `${HEADER}
@@ -1843,19 +1877,29 @@ source: ov is orders_raw extend {
       queries: [
          {
             name: "the view called",
-            extractBug: EXTRACT_ANNOTATIONS_DROPPED,
+            extractTolerate: ["drill-metadata"],
+            extractBug: {
+               bug: EXTRACT_ANNOTATIONS_DROPPED,
+               today: String.raw`fields: total.annotations: ["# currency","#(doc) \"Revenue\"",{"calculation":{}}] against [{}]`,
+            },
             malloy: "run: ov -> by_region",
             expect: "view",
          },
          {
             name: "a later stage after the view",
-            extractBug: EXTRACT_ANNOTATIONS_DROPPED,
+            extractBug: {
+               bug: EXTRACT_ANNOTATIONS_DROPPED,
+               today: String.raw`fields: total.annotations: ["# currency","#(doc) \"Revenue\"","#(malloy)  drill_expression { kind = field_reference name = total code = total }"] against ["#(malloy)  drill_expression { kind = field_reference name = total code = total }"]`,
+            },
             malloy: "run: ov -> by_region -> { select: region, total }",
             expect: "view",
          },
          {
             name: "a refinement (live)",
-            extractBug: EXTRACT_ANNOTATIONS_DROPPED,
+            extractBug: {
+               bug: EXTRACT_ANNOTATIONS_DROPPED,
+               today: String.raw`fields: total.annotations: ["# currency","#(doc) \"Revenue\"","#(malloy)  calculation drill_expression { kind = field_reference name = total }"] against ["#(malloy)  drill_expression { kind = field_reference name = total code = total }"]`,
+            },
             malloy: "run: ov -> by_region + { limit: 2 }",
             expect: "live",
          },

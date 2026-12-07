@@ -39,6 +39,24 @@
         }
       ],
       "upstreams": []
+    },
+    {
+      "target": "credible.ov_pairs",
+      "targetKind": "view",
+      "queryName": "ov.pairs",
+      "modelPath": "m.malloy",
+      "origin": "pg (postgres)",
+      "columns": [
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "region",
+          "type": "string"
+        }
+      ],
+      "upstreams": []
     }
   ],
   "rounds": [
@@ -71,6 +89,72 @@
             "n": "4n",
             "region": null,
             "total": 71.5
+          }
+        ]
+      },
+      {
+        "query": "a view of dimensions only",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "status": "placed"
+          },
+          {
+            "region": "east",
+            "status": "returned"
+          },
+          {
+            "region": "east",
+            "status": "shipped"
+          },
+          {
+            "region": "north",
+            "status": "placed"
+          },
+          {
+            "region": "north",
+            "status": "returned"
+          },
+          {
+            "region": "north",
+            "status": "shipped"
+          },
+          {
+            "region": "south",
+            "status": "placed"
+          },
+          {
+            "region": "south",
+            "status": "returned"
+          },
+          {
+            "region": "south",
+            "status": "shipped"
+          },
+          {
+            "region": "west",
+            "status": "placed"
+          },
+          {
+            "region": "west",
+            "status": "returned"
+          },
+          {
+            "region": "west",
+            "status": "shipped"
+          },
+          {
+            "region": null,
+            "status": "placed"
+          },
+          {
+            "region": null,
+            "status": "returned"
+          },
+          {
+            "region": null,
+            "status": "shipped"
           }
         ]
       },
