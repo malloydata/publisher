@@ -283,7 +283,7 @@ describe("a rewritten storage= declaration, bound", () => {
             code: "storage-rewritten",
             modelPath: "m.malloy",
             subject: "order_rows",
-            message: `m.malloy:2: [storage-rewritten] order_rows's storage="lake" is retired: it is read only from its extract into credible.${table("m.malloy", "order_rows")}, never live.`,
+            message: `m.malloy:2: [storage-rewritten] order_rows: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("m.malloy", "order_rows")}" freshness.window="1h"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release.`,
          },
       ]);
    });
@@ -380,7 +380,7 @@ describe("a rewritten storage= declaration, bound", () => {
       expect(planned.sql).toContain("DECIMAL(38,9)");
       expect(binder.noticeWarnings()[0].message).toBe(
          [
-            `m.malloy:2: [storage-rewritten] order_rows's storage="lake" is retired: it is read only from its extract into credible.${table("m.malloy", "order_rows")}, never live.`,
+            `m.malloy:2: [storage-rewritten] order_rows: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("m.malloy", "order_rows")}" freshness.window="1h"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release.`,
             'compare="exact" is inferred on name: each compares case-insensitively at the origin, or its comparison could not be read, and the copy compares it exactly.',
             "amount is cast to DECIMAL(38,9): the origin gives it no fixed scale.",
          ].join(" "),

@@ -62,6 +62,86 @@ describe("annotationNearMisses", () => {
       });
    }
 
+   it("fails a bare tag that opens with an owned route's name, with the #(route) rewrite", () => {
+      const cases: [string, string, string | null][] = [
+         [
+            "# doc Revenue, net of refunds",
+            "doc-invalid",
+            "#(doc) Revenue, net of refunds",
+         ],
+         [
+            '# materialize name="t"',
+            "materialize-invalid",
+            '#(materialize) name="t"',
+         ],
+         [
+            '## materialize name="t"',
+            "materialize-invalid",
+            '##(materialize) name="t"',
+         ],
+         [
+            '# extract into="credible.t"',
+            "extract-invalid",
+            '#(extract) into="credible.t"',
+         ],
+         ["# rollup grain=[a]", "rollup-invalid", "#(rollup) grain=[a]"],
+         [
+            '# classification "phi.x"',
+            "classification-invalid",
+            '#(classification) "phi.x"',
+         ],
+         ["# index", "index-invalid", "#(index)"],
+         ["# secure", "secure-invalid", "#(secure)"],
+         ["## markdown prose", "markdown-invalid", "##(markdown) prose"],
+         ["## text prose", "markdown-invalid", "##(text) prose"],
+         ["# index=false", "index-invalid", null],
+         ['# doc="Revenue, net"', "doc-invalid", '#(doc) "Revenue, net"'],
+         [
+            '# materialize { name="t" }',
+            "materialize-invalid",
+            '#(materialize) name="t"',
+         ],
+         ["# index.n=1", "index-invalid", "#(index) n=1"],
+      ];
+      for (const [text, code, rewrite] of cases) {
+         const findings = scan(text);
+         expect(findings).toHaveLength(1);
+         expect(findings[0]).toMatchObject({ code, outcome: "malformed" });
+         expect(findings[0]?.rewrite).toBe(
+            rewrite === null
+               ? `write the route as \`${text.startsWith("##") ? "##" : "#"}(${code.replace(/-invalid$/, "")})\` on its own line`
+               : `write \`${rewrite}\``,
+         );
+      }
+   });
+
+   it("fails a bare tag opening with a reserved route word, saying the route is reserved", () => {
+      for (const word of ["test", "dbt", "ingest", "contract"]) {
+         const [finding, ...rest] = scan(`# ${word} unique`);
+         expect(rest).toEqual([]);
+         expect(finding).toMatchObject({
+            code: `${word}-invalid`,
+            outcome: "malformed",
+            message: `\`# ${word} unique\` uses the reserved route word \`${word}\``,
+            rewrite: `write \`#(${word})\` (reserved: Publisher does not read it yet) or rename your tag`,
+         });
+      }
+   });
+
+   it("leaves a bare tag the renderer reads, or one opening with another word, alone", () => {
+      for (const text of [
+         "# column { width=3 }",
+         '# label="Revenue"',
+         "# documentation",
+         "# Doc",
+         "# bar_chart",
+         '## artifact layout="grid"',
+         "##| markdown\nProse under a mistyped opener.",
+      ]) {
+         expect(scan(text)).toEqual([]);
+      }
+   });
+
    it("leaves a misspelled gate to the load's refusal, which sees it", () => {
       for (const [text, route] of [
          ["#(authorise) org_id = $ORG", "authorize"],

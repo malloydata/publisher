@@ -61,6 +61,7 @@ import {
    type Placement,
 } from "./annotation_reader";
 import {
+   invalidCode,
    misplacedRouteFindings,
    unparseableRouteFindings,
    type PlacedNote,
@@ -139,6 +140,24 @@ const ONE_EDIT_ROUTES: ReadonlySet<string> = new Set(["extract", "column"]);
  */
 const BRACKETED_ROUTES: ReadonlySet<string> = new Set(["column"]);
 
+/**
+ * The bare tag words the Malloy renderer reads as its own, which a bare `#`
+ * tag may open with although Publisher owns a route of the same name:
+ * `# column { width=… }`.
+ */
+const RENDERER_TAG_WORDS: ReadonlySet<string> = new Set(["column"]);
+
+/**
+ * The words a bare `#` or `##` tag may not open with: each route Publisher
+ * owns (reserved routes and aliases included), the renderer's own tag words
+ * excepted. `# doc …` is a render tag nothing reads; `#(doc) …` is meant.
+ */
+const BARE_ROUTE_WORDS: ReadonlySet<string> = new Set(
+   Object.keys(PUBLISHER_ROUTES).filter(
+      (route) => /^[A-Za-z_]\w*$/.test(route) && !RENDERER_TAG_WORDS.has(route),
+   ),
+);
+
 /** The `#@` directives that make a source persist or roll up. */
 const PERSIST_DIRECTIVES: readonly string[] = ["persist", "preaggregate"];
 
@@ -168,6 +187,8 @@ interface Intended {
    route: string;
    /** Spelled right, with its payload glued to it: `#(extract)into="…"`. */
    glued?: true;
+   /** Written as a bare tag opening with the route's name: `# doc …`. */
+   bare?: true;
 }
 
 /**
@@ -249,6 +270,16 @@ function intendedRoute(text: string): Intended | "malformed" | undefined {
       if (word !== undefined && PERSIST_DIRECTIVES.includes(word)) {
          return { spelling: `#@ ${word}`, route: "@" };
       }
+      // `# doc …`, `## materialize name="t"`: a line tag named for an owned
+      // route. A block note (`##| …`) is the notebook lint's to report.
+      const opening = firstWord(payload);
+      if (
+         opening !== undefined &&
+         BARE_ROUTE_WORDS.has(opening) &&
+         !/^##?\|/.test(trimmed)
+      ) {
+         return { spelling: `#(${opening})`, route: opening, bare: true };
+      }
       // `# (doc) …`: a bracketed route word after a space.
       const bracketed = /^\s*[([{<]\s*([^)\]}>\s]+)\s*[)\]}>]/.exec(payload);
       if (bracketed?.[1] !== undefined) {
@@ -306,6 +337,32 @@ function intendedRoute(text: string): Intended | "malformed" | undefined {
    // handled above.
    if (isReservedRoute(route)) return undefined;
    return misspelledOwnedRoute(route);
+}
+
+/**
+ * What to write for a bare tag named for a route: the route, then what
+ * followed the word. A value given to the word itself (`# doc="x"`,
+ * `# index=false`) is the payload of a prose route (`#(doc) "x"`); a tag
+ * route has no value of its own, so the route goes on a line by itself. A
+ * group (`# materialize { name="t" }`) or a path (`# index.n=1`) gives the
+ * route its keys.
+ */
+function bareRouteRewrite(
+   spelled: string,
+   route: string,
+   rest: string,
+): string {
+   const valued = /^\s*=\s*(.*)$/s.exec(rest);
+   if (valued) {
+      return PUBLISHER_ROUTES[route]?.payload === "prose"
+         ? `write \`${spelled} ${valued[1].trim()}\``
+         : `write the route as \`${spelled}\` on its own line`;
+   }
+   const group = /^\s*\{(.*)\}\s*$/s.exec(rest);
+   if (group) return `write \`${spelled} ${group[1].trim()}\``;
+   const path = /^\.(.*)$/s.exec(rest);
+   if (path) return `write \`${spelled} ${path[1].trim()}\``;
+   return `write \`${spelled}${rest ? ` ${rest.trim()}` : ""}\``;
 }
 
 /** The first line of a note, shortened for a message. */
@@ -372,6 +429,40 @@ export function annotationNearMisses(
          continue;
       }
       const written = shown(note.text);
+      if (intended !== "malformed" && intended.bare) {
+         const level = note.text.trimStart().startsWith("##") ? "##" : "#";
+         const spelled = `${level}(${intended.route})`;
+         // A reserved route is read by nothing yet: the message says so, and
+         // offers renaming the tag beside the route.
+         if (PUBLISHER_ROUTES[intended.route]?.reserved) {
+            findings.push({
+               route: intended.route,
+               outcome: "malformed",
+               code: invalidCode(intended.route),
+               message: `\`${written}\` uses the reserved route word \`${intended.route}\``,
+               rewrite: `write \`${spelled}\` (reserved: Publisher does not read it yet) or rename your tag`,
+               ...where,
+            });
+            continue;
+         }
+         findings.push({
+            route: intended.route,
+            outcome: "malformed",
+            code: invalidCode(intended.route),
+            message:
+               `\`${written}\` is a render tag named for \`${spelled}\`, ` +
+               `which nothing reads, so it does nothing`,
+            rewrite: bareRouteRewrite(
+               spelled,
+               intended.route,
+               payloadOfNote(note.text.trimStart())
+                  .replace(/^\s*[A-Za-z_]\w*/, "")
+                  .trimEnd(),
+            ),
+            ...where,
+         });
+         continue;
+      }
       if (intended === "malformed") {
          findings.push({
             route: "",
