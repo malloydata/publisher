@@ -119,10 +119,13 @@ export const STORAGE_READ_LOG_TYPES = ["HTTP", "PhysicalOperator"];
 
 /**
  * Rows the log may hold before a read empties it even under other reads in
- * flight on its instance. A row is about 1 KB (an HTTP row carries its
- * headers), so this bounds the log near 20 MB; a cold scan of a 366-row-group
- * table writes about 1,100 for its requests and row groups, plus its other
- * operators' events.
+ * flight on its instance. It is checked only after a statement finishes, so
+ * it bounds what piles up across statements, not what one statement writes.
+ * A row is about 1 KB (an HTTP row carries its headers), so the log stays
+ * near 20 MB plus whatever the statements running at that moment write. A
+ * cold scan of a 366-row-group table writes about 1,100 rows for its
+ * requests and row groups, plus its other operators' events; a scan that
+ * considers 50,000 row groups writes 50,000 before anything checks.
  */
 export const STORAGE_READ_LOG_MAX_ROWS = 20_000;
 
@@ -224,13 +227,30 @@ const truncations = new Map<object, Promise<void>>();
  */
 const lastEmptied = new WeakMap<object, { start: number; end?: number }>();
 
-/** The instance a read's statements run on; undefined until one is granted. */
-function instanceOfRead(read: InFlight): object | undefined {
-   for (const hold of read.timing?.holds ?? []) {
-      const instance = duckDBInstanceOf(hold.connection);
-      if (instance) return instance;
-   }
-   return undefined;
+/**
+ * Whether `read` has been granted a session of `instance`. A read with no
+ * session there yet does not hold back emptying its log: if it is granted
+ * one while the log is being emptied, {@link cutByTruncation} says so.
+ */
+function holdsSessionOf(read: InFlight, instance: object): boolean {
+   return (read.timing?.holds ?? []).some(
+      (hold) => duckDBInstanceOf(hold.connection) === instance,
+   );
+}
+
+/**
+ * Whether the instance's latest truncation may have taken rows of a hold
+ * granted at `grantedAt`, judged at `now`. One still running cut it,
+ * whatever the clock says. One that has finished cut it if it ran at any
+ * point between the grant and now.
+ */
+export function cutByTruncation(
+   last: { start: number; end?: number },
+   grantedAt: number,
+   now: number,
+): boolean {
+   if (last.end === undefined) return true;
+   return last.start < now && last.end > grantedAt;
 }
 
 /** Whether any log is being emptied right now; for tests. */
@@ -286,13 +306,12 @@ export interface StorageReadTicket {
  * `log_emptied` rather than a short count.
  *
  * Each hold of the run is read as it ends, after its result went back and
- * before the gate hands its session on. When no other read in flight is on
- * that instance, or could yet be (one not granted a session), the log is
- * emptied there too.
+ * before the gate hands its session on. When no other read in flight holds
+ * a session of that instance, the log is emptied there too.
  */
 export function beginStorageRead(): StorageReadTicket {
-   // Counted before the run asks for a session, so no truncation starts on
-   // an instance it may be granted.
+   // Holds back emptying a log only once it holds a session of that log's
+   // instance. Until then it may be on any destination, or none.
    const me: InFlight = {};
    inFlight.add(me);
    const measured: Measured = {
@@ -344,14 +363,8 @@ export function beginStorageRead(): StorageReadTicket {
          for (const file of filesOf(row.files)) measured.files.add(file);
          measured.read.add(hold);
          logRows = count(row.log_rows);
-         // A truncation of this instance that ran at any point between the
-         // grant and the end of this read may have taken rows of the hold.
          const last = instance ? lastEmptied.get(instance) : undefined;
-         if (
-            last &&
-            last.start < wallClockMs() &&
-            (last.end === undefined || last.end > hold.grantedAt)
-         ) {
+         if (last && cutByTruncation(last, hold.grantedAt, wallClockMs())) {
             measured.emptied = true;
          }
       } catch (error) {
@@ -370,9 +383,7 @@ export function beginStorageRead(): StorageReadTicket {
       if (!instance || truncations.has(instance)) return;
       if (logRows < logMaxRows) {
          for (const other of inFlight) {
-            if (other === me) continue;
-            const theirs = instanceOfRead(other);
-            if (theirs === undefined || theirs === instance) return;
+            if (other !== me && holdsSessionOf(other, instance)) return;
          }
       }
       const emptying: { start: number; end?: number } = {

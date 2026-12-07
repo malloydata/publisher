@@ -17,6 +17,7 @@ import { installDuckDBStatementGate } from "./duckdb_statement_gate";
 import { wallClockMs, withStatementTiming } from "./statement_timing";
 import {
    beginStorageRead,
+   cutByTruncation,
    enableStorageReadLogging,
    isStorageReadLogEmptyingForTesting,
    setStorageReadLogMaxRowsForTesting,
@@ -253,6 +254,25 @@ describe("a storage read's numbers", () => {
       const { sessions } = await destination(1);
       await measured(sessions[0], `SELECT count(*) FROM '${url("b.parquet")}'`);
       // The truncation runs after the read, behind the session's gate.
+      const rows = await sessions[0].runSQL(
+         "SELECT count(*) AS n FROM duckdb_logs",
+      );
+      expect(Number((rows.rows[0] as { n: unknown }).n)).toBe(0);
+   });
+
+   it("empty the log while another read has begun but holds no session yet", async () => {
+      const { sessions } = await destination(1);
+      // Begun and not yet granted a session: it may never reach this
+      // instance, so it must not keep the log from being emptied.
+      const waiting = beginStorageRead();
+      try {
+         await measured(
+            sessions[0],
+            `SELECT count(*) FROM '${url("b.parquet")}?q=${randomUUID()}'`,
+         );
+      } finally {
+         waiting.end();
+      }
       const rows = await sessions[0].runSQL(
          "SELECT count(*) AS n FROM duckdb_logs",
       );
@@ -569,5 +589,28 @@ describe("a storage read's numbers", () => {
          // Re-sync the clock to the restored Date.now before the next test.
          wallClockMs();
       }
+   });
+});
+
+describe("cutByTruncation", () => {
+   it("says a truncation still running cut the hold, whatever the clock says", () => {
+      // The clock stepped back a few milliseconds: now is before the start.
+      expect(cutByTruncation({ start: 1_000 }, 990, 995)).toBe(true);
+      expect(cutByTruncation({ start: 1_000 }, 1_005, 1_010)).toBe(true);
+   });
+
+   it("judges a finished truncation by when it ran", () => {
+      // Ended before the grant: it took none of the hold's rows.
+      expect(cutByTruncation({ start: 900, end: 950 }, 1_000, 1_100)).toBe(
+         false,
+      );
+      // Ran during the hold.
+      expect(cutByTruncation({ start: 1_010, end: 1_020 }, 1_000, 1_100)).toBe(
+         true,
+      );
+      // Ended at the grant: the span is half-open, so nothing of the hold.
+      expect(cutByTruncation({ start: 900, end: 1_000 }, 1_000, 1_100)).toBe(
+         false,
+      );
    });
 });

@@ -124,10 +124,13 @@ Each statement goes like this:
 
 1. The statement runs, and its result goes back to the caller.
 2. The query keeps its session, and one statement on that session reads the rows back.
-3. If no other read in flight is on that instance, or could yet be, the log is emptied too. A
+3. If no other read in flight holds a session of that instance, the log is emptied too. A
    destination whose reads always overlap never gets there, so once its log holds 20,000 rows (about
    20 MB) it is emptied anyway. A query that held a session while that happened says `log_emptied`
-   rather than give a short count.
+   rather than give a short count. The count is checked only after a statement finishes, so the cap
+   limits what piles up across statements, not what one statement writes. The log can reach 20 MB
+   plus whatever the statements running at that moment write: a scan that considers 50,000 row
+   groups writes 50,000 rows before anything checks.
 4. The session is handed to the next statement queued on it.
 
 Steps 2 and 3 also run after a statement that failed, so a destination whose reads keep failing
