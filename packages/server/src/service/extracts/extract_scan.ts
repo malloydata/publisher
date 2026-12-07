@@ -2051,14 +2051,11 @@ function gateRoutesOf(
 
 /**
  * The `compare=` each output field of `node` (an extract query's own text)
- * declares in its `#(column)` notes, read from the notes before the field
- * and, for each field its statement names, the notes before the statement
- * (`#(column) compare="exact"` before `select: name`), as Malloy attaches
- * them. Only a field whose every `#(column)` note reads cleanly declares
- * one; a note that does not (it does not parse, sets another key or another
- * value) fails the load in the package's `#(column)` check
- * (service/column_note.ts), which owns every such finding, on an extract's
- * output as on any field.
+ * declares in its `#(column)` notes, read from the notes before the field.
+ * Only a field whose every `#(column)` note reads cleanly declares one; a
+ * note that does not (it does not parse, sets another key or another value)
+ * fails the load in the package's `#(column)` check (service/column_note.ts),
+ * which owns every such finding, on an extract's output as on any field.
  */
 function compareDeclarations(
    file: ParsedFile,
@@ -2067,12 +2064,6 @@ function compareDeclarations(
    if (!node.start || !node.stop) return [];
    const out: { field: string; compare: string }[] = [];
    let pending: string[] = [];
-   // A field statement's notes, and the depth its fields are named at.
-   let block: string[] = [];
-   let blockDepth = -1;
-   let expectField = false;
-   let curly = 0;
-   let paren = 0;
    for (let i = node.start.tokenIndex; i <= node.stop.tokenIndex; i++) {
       const token = file.tokens[i];
       if (!token || (token.channel ?? 0) !== 0) continue;
@@ -2084,38 +2075,8 @@ function compareDeclarations(
       if (NOTE_TOKENS.has(symbol)) continue;
       const notes = pending;
       pending = [];
-      if (symbol === "OCURLY") curly++;
-      else if (symbol === "CCURLY") curly--;
-      else if (symbol === "OPAREN") paren++;
-      else if (symbol === "CPAREN") paren--;
-      const atBlock = curly === blockDepth && paren === 0;
-      if (FIELD_STATEMENTS.has(symbol)) {
-         block = notes;
-         blockDepth = curly;
-         expectField = true;
-         continue;
-      }
-      if (symbol === "COMMA" && atBlock) {
-         expectField = true;
-         continue;
-      }
-      if (
-         curly < blockDepth ||
-         (atBlock &&
-            (symbol === "SEMI" ||
-               (/^[A-Z_]+$/.test(symbol) && (token.text ?? "").endsWith(":"))))
-      ) {
-         block = [];
-         blockDepth = -1;
-         expectField = false;
-      }
-      if (symbol !== "IDENTIFIER" && symbol !== "BQ_STRING") {
-         if (atBlock) expectField = false;
-         continue;
-      }
-      const field = expectField && atBlock;
-      expectField = false;
-      const read = [...(field ? block : []), ...notes]
+      if (symbol !== "IDENTIFIER" && symbol !== "BQ_STRING") continue;
+      const read = notes
          .filter((n) => /^#\(column\)/.test(n))
          .map((n) => readColumnNote(n));
       if (read.length === 0 || read.some((r) => r.findings.length > 0)) {
@@ -2132,16 +2093,6 @@ function compareDeclarations(
    }
    return out;
 }
-
-/** The query statements whose fields take the statement's notes. */
-const FIELD_STATEMENTS = new Set([
-   "GROUP_BY",
-   "AGGREGATE",
-   "SELECT",
-   "NEST",
-   "CALCULATE",
-   "PROJECT",
-]);
 
 /** One target of a `#(extract)`: what it is, and the expression its query is. */
 interface TargetOf {

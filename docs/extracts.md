@@ -12,9 +12,10 @@ usual form is a query-shaped source with a source extension:
 ```malloy
 #(extract) into="credible.orders" freshness.max="1d"
 source: orders is pg.table('public.orders') -> {
-  select: id, account_id, amount
-  #(column) compare="exact"
-  select: name
+  select:
+    id, account_id, amount
+    #(column) compare="exact"
+    name
 } extend {
   measure: revenue is amount.sum()
 }
@@ -28,9 +29,10 @@ A reader can also build on a named-query target:
 ```malloy
 #(extract) into="credible.orders" freshness.max="1d"
 query: orders_extract is pg.table('public.orders') -> {
-  select: id, account_id, amount
-  #(column) compare="exact"
-  select: name
+  select:
+    id, account_id, amount
+    #(column) compare="exact"
+    name
 }
 
 source: orders is orders_extract extend { measure: revenue is amount.sum() }
