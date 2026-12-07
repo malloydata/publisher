@@ -359,12 +359,21 @@ describe("service/package_manifest", () => {
          });
       });
 
-      it("drops an invalid window rather than defaulting it", () => {
-         // A bad window is reported as absent — never substituted — so the
-         // control plane sees exactly what was (validly) declared.
+      it("refuses a window that is not a positive duration, which fails the load", () => {
+         for (const window of [24, "a day", "0h", "1.5h"]) {
+            expect(() =>
+               parsePackageMaterialization({ freshness: { window } }),
+            ).toThrow(
+               "materialization.freshness in publisher.json: has a freshness.window= that is not a positive duration",
+            );
+         }
          expect(
-            parsePackageMaterialization({ freshness: { window: 24 } }),
-         ).toEqual({ schedule: null, freshness: {}, queryMetadata: null });
+            parsePackageMaterialization({ freshness: { window: "24h" } }),
+         ).toEqual({
+            schedule: null,
+            freshness: { window: "24h" },
+            queryMetadata: null,
+         });
       });
 
       it("refuses a fallback outside live and stale_ok, fail included, which fails the load", () => {

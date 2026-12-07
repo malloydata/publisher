@@ -487,3 +487,73 @@ source: ext is daily extend { dimension: z is 1 }
       }
    });
 });
+
+describe("an invalid freshness.window fails the load in the places that once dropped it", () => {
+   const WINDOW = "has a freshness.window= that is not a positive duration";
+   const cases: [string, string, string][] = [
+      [
+         "the model file's ## freshness.window",
+         `${HEAD}
+## freshness.window="a day"
+#(materialize)
+source: m is ${ROWS} extend { dimension: big is amount > 0 }
+`,
+         "materialize-invalid",
+      ],
+      [
+         "the model file's ## materialization.freshness.window",
+         `${HEAD}
+## materialization.freshness.window="0h"
+#@ persist
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+`,
+         "materialize-invalid",
+      ],
+      [
+         "a source served through its persisted base, as #@ freshness",
+         `${HEAD}
+#@ persist freshness.window="1h"
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+#@ freshness.window="soon"
+source: ext is daily extend { dimension: z is 1 }
+`,
+         "persist-invalid",
+      ],
+   ];
+   for (const [where, model, code] of cases) {
+      it(`on ${where}, with [${code}]`, async () => {
+         const loaded = load(model);
+         await expect(loaded).rejects.toThrow(`[${code}]`);
+         await expect(loaded).rejects.toThrow(WINDOW);
+      });
+   }
+
+   it("in publisher.json's materialization.freshness", async () => {
+      await expect(
+         load(
+            `${HEAD}
+#@ persist
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+`,
+            { freshness: { window: "1.5h" } },
+         ),
+      ).rejects.toThrow(WINDOW);
+   });
+
+   it("leaves a valid window loading in every place", async () => {
+      const pkg = await load(
+         `${HEAD}
+## materialization.freshness.window="12h"
+#@ persist freshness.window="1h"
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+#@ freshness.window="30m"
+source: ext is daily extend { dimension: z is 1 }
+`,
+         { freshness: { window: "24h" } },
+      );
+      const daily = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
+         (s) => s.name === "daily",
+      );
+      expect(daily?.freshness?.window).toBe("30m");
+   });
+});

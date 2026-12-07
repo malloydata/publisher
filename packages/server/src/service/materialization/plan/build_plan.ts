@@ -236,7 +236,6 @@ import {
    isFreshnessFallback,
    narrowestFreshness,
    type DeclaredFreshness,
-   freshnessFallbackProblem,
 } from "../domain/freshness";
 import {
    databaseRefusalsByAddress,
@@ -1362,9 +1361,10 @@ export async function collectModelBuildPlan(
 type CollectArgs = Parameters<typeof collectModelBuildPlan>[1];
 
 /**
- * The model file's own `## freshness.fallback` (or
- * `## materialization.freshness.fallback`) with a value other than `live`
- * or `stale_ok` (the retired `fail` included), as a `materialize-invalid`
+ * The model file's own `## freshness` group (or
+ * `## materialization.freshness`) with a value the grammar refuses (a
+ * window that is not a positive duration, or a fallback other than `live`
+ * or `stale_ok`, the retired `fail` included), as a `materialize-invalid`
  * finding: it fails the publish and the load, as on every source route.
  */
 function addModelFreshnessFindings(
@@ -1374,18 +1374,16 @@ function addModelFreshnessFindings(
 ): void {
    const tag = readNotesIfAny(ownModelNoteObjects(modelDefOf(model)), "");
    if (!tag) return;
-   for (const path of [
-      ["freshness", "fallback"],
-      ["materialization", "freshness", "fallback"],
-   ]) {
-      if (!tag.has(...path)) continue;
-      const problem = freshnessFallbackProblem(tag.text(...path));
+   for (const path of [["freshness"], ["materialization", "freshness"]]) {
+      const group = tag.tag(...path);
+      if (!group) continue;
+      const problem = freshnessValueProblem(group);
       if (problem === undefined) continue;
       addAnnotationFinding(parts, {
          route: "materialize",
          outcome: "malformed",
          code: MATERIALIZE_INVALID_CODE,
-         message: `## ${path.slice(0, -1).join(".")}: ${problem}`,
+         message: `## ${path.join(".")}: ${problem}`,
          model: modelPath,
       });
    }

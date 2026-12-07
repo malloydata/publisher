@@ -1388,14 +1388,15 @@ control plane to stamp from.
 a view or a named query, and the v1 source annotations), a window that is not a whole
 number and a unit, or a fallback other than `live` or `stale_ok` (the retired `fail` included), fails the load with the
 route's `-invalid` code (`materialize-invalid`, `rollup-invalid`, `persist-view-invalid`, `persist-query-invalid`, `persist-invalid`), and a key
-in the group other than `window` and `fallback` with its unknown-key code. The same fallback rule
-holds everywhere else a fallback is written: a model file's own `## freshness.fallback` or
-`## materialization.freshness.fallback` fails with `materialize-invalid`; a source served through its
-base's table that writes its own `#@ freshness.fallback` fails with `persist-invalid`; a `storage=`
-declaration fails on its route (`persist-invalid`, `materialize-invalid`) before it is rewritten into
-an extract; `materialization.freshness.fallback` in `publisher.json` fails the package's load; and a
-build manifest at a `manifestLocation` whose entry carries any other `freshnessFallback` is refused
-with 422 `MANIFEST_INVALID`.
+in the group other than `window` and `fallback` with its unknown-key code. The same rule holds
+everywhere else a window or a fallback is written: a model file's own `## freshness` or
+`## materialization.freshness` group fails with `materialize-invalid`; a source served through its
+base's table that writes its own `#@ freshness` group fails with `persist-invalid`; a `storage=`
+declaration's fallback fails on its route (`persist-invalid`, `materialize-invalid`) before it is
+rewritten into an extract; `materialization.freshness` in `publisher.json` fails the package's load;
+and a build manifest at a `manifestLocation` whose entry carries any other `freshnessFallback`, or a
+`freshnessWindowSeconds` that is not a whole number greater than zero, is refused with 422
+`MANIFEST_INVALID`. An invalid value is never dropped or read as another one.
 
 ## The persistence policy (the publish gate)
 

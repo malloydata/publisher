@@ -167,6 +167,29 @@ describe("fetchManifestEntries", () => {
       );
    });
 
+   it("refuses a manifest whose entry carries a freshnessWindowSeconds that is not a positive whole number", async () => {
+      for (const window of [0, -60, 1.5, "3600"]) {
+         const file = await writeManifest({
+            entries: {
+               odd: {
+                  sourceEntityId: "odd",
+                  physicalTableName: "schema.odd_mz",
+                  freshnessWindowSeconds: window,
+               },
+            },
+         });
+         const refused = await fetchManifestEntries(file).then(
+            () => undefined,
+            (error: unknown) => error,
+         );
+         expect(refused).toBeInstanceOf(ManifestUnusableError);
+         expect((refused as ManifestUnusableError).problem).toBe("invalid");
+         expect((refused as Error).message).toContain(
+            `(odd) whose freshnessWindowSeconds is ${JSON.stringify(window)}, which is not a whole number of seconds greater than zero`,
+         );
+      }
+   });
+
    it("refuses a manifest whose entry carries any other freshnessFallback outside live and stale_ok", async () => {
       const file = await writeManifest({
          entries: {

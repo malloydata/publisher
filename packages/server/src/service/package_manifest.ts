@@ -13,7 +13,9 @@ import {
 } from "../constants";
 import { PackageManifestError } from "../errors";
 import {
+   FRESHNESS_WINDOW_PROBLEM,
    freshnessFallbackProblem,
+   freshnessWindowSeconds,
    type FreshnessFallback,
    isFreshnessFallback,
 } from "./materialization/domain/freshness";
@@ -219,9 +221,10 @@ export interface PackageMaterializationConfig {
 }
 
 /**
- * The manifest's `materialization.freshness`. A `fallback` other than `live`
- * or `stale_ok` (the retired `fail` included) throws, which fails the load:
- * it is refused, never dropped or read as another fallback.
+ * The manifest's `materialization.freshness`. A `window` that is not a
+ * positive duration, or a `fallback` other than `live` or `stale_ok` (the
+ * retired `fail` included), throws, which fails the load: it is refused,
+ * never dropped or read as another value.
  */
 function parseFreshness(raw: unknown): PackageFreshnessConfig | null {
    if (!raw || typeof raw !== "object") {
@@ -229,7 +232,15 @@ function parseFreshness(raw: unknown): PackageFreshnessConfig | null {
    }
    const { window, fallback } = raw as { window?: unknown; fallback?: unknown };
    const freshness: PackageFreshnessConfig = {};
-   if (typeof window === "string") {
+   if (window !== undefined && window !== null) {
+      if (
+         typeof window !== "string" ||
+         freshnessWindowSeconds(window) === undefined
+      ) {
+         throw new PackageManifestError(
+            `materialization.freshness in ${PACKAGE_MANIFEST_NAME}: ${FRESHNESS_WINDOW_PROBLEM}`,
+         );
+      }
       freshness.window = window;
    }
    if (fallback !== undefined && fallback !== null) {

@@ -224,9 +224,26 @@ export async function fetchManifestEntries(
          `The build manifest at ${uri} has an "entries" that is not an object`,
       );
    }
-   // A fallback outside live and stale_ok (the retired `fail` included) is
-   // refused, never dropped or read as another one.
+   // A window that is not a positive whole number of seconds, or a fallback
+   // outside live and stale_ok (the retired `fail` included), is refused,
+   // never dropped or read as another value.
    for (const [id, entry] of Object.entries(entries ?? {})) {
+      const window = (entry as { freshnessWindowSeconds?: unknown } | null)
+         ?.freshnessWindowSeconds;
+      if (
+         window !== undefined &&
+         window !== null &&
+         !(
+            typeof window === "number" &&
+            Number.isSafeInteger(window) &&
+            window > 0
+         )
+      ) {
+         throw new ManifestUnusableError(
+            "invalid",
+            `The build manifest at ${uri} has an entry (${id}) whose freshnessWindowSeconds is ${JSON.stringify(window)}, which is not a whole number of seconds greater than zero`,
+         );
+      }
       const fallback = (entry as { freshnessFallback?: unknown } | null)
          ?.freshnessFallback;
       if (
