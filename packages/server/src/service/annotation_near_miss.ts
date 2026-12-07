@@ -328,6 +328,32 @@ function intendedRoute(text: string): Intended | "malformed" | undefined {
    return misspelledOwnedRoute(route);
 }
 
+/**
+ * What to write for a bare tag named for a route: the route, then what
+ * followed the word. A value given to the word itself (`# doc="x"`,
+ * `# index=false`) is the payload of a prose route (`#(doc) "x"`); a tag
+ * route has no value of its own, so the route goes on a line by itself. A
+ * group (`# materialize { name="t" }`) or a path (`# index.n=1`) gives the
+ * route its keys.
+ */
+function bareRouteRewrite(
+   spelled: string,
+   route: string,
+   rest: string,
+): string {
+   const valued = /^\s*=\s*(.*)$/s.exec(rest);
+   if (valued) {
+      return PUBLISHER_ROUTES[route]?.payload === "prose"
+         ? `write \`${spelled} ${valued[1].trim()}\``
+         : `write the route as \`${spelled}\` on its own line`;
+   }
+   const group = /^\s*\{(.*)\}\s*$/s.exec(rest);
+   if (group) return `write \`${spelled} ${group[1].trim()}\``;
+   const path = /^\.(.*)$/s.exec(rest);
+   if (path) return `write \`${spelled} ${path[1].trim()}\``;
+   return `write \`${spelled}${rest ? ` ${rest.trim()}` : ""}\``;
+}
+
 /** The first line of a note, shortened for a message. */
 function shown(text: string): string {
    const line = text.trimStart().split(/[\r\n]/, 1)[0] ?? "";
@@ -393,9 +419,13 @@ export function annotationNearMisses(
             message:
                `\`${written}\` is a render tag named for \`${spelled}\`, ` +
                `which nothing reads, so it does nothing`,
-            rewrite: `write \`${spelled}${payloadOfNote(note.text.trimStart())
-               .replace(/^\s*[A-Za-z_]\w*/, "")
-               .trimEnd()}\``,
+            rewrite: bareRouteRewrite(
+               spelled,
+               intended.route,
+               payloadOfNote(note.text.trimStart())
+                  .replace(/^\s*[A-Za-z_]\w*/, "")
+                  .trimEnd(),
+            ),
             ...where,
          });
          continue;

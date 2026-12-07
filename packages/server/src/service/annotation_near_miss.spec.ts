@@ -63,7 +63,7 @@ describe("annotationNearMisses", () => {
    }
 
    it("fails a bare tag that opens with an owned route's name, with the #(route) rewrite", () => {
-      const cases: [string, string, string][] = [
+      const cases: [string, string, string | null][] = [
          [
             "# doc Revenue, net of refunds",
             "doc-invalid",
@@ -95,12 +95,24 @@ describe("annotationNearMisses", () => {
          ["## markdown prose", "markdown-invalid", "##(markdown) prose"],
          ["## text prose", "markdown-invalid", "##(text) prose"],
          ["# test unique", "test-invalid", "#(test) unique"],
+         ["# index=false", "index-invalid", null],
+         ['# doc="Revenue, net"', "doc-invalid", '#(doc) "Revenue, net"'],
+         [
+            '# materialize { name="t" }',
+            "materialize-invalid",
+            '#(materialize) name="t"',
+         ],
+         ["# index.n=1", "index-invalid", "#(index) n=1"],
       ];
       for (const [text, code, rewrite] of cases) {
          const findings = scan(text);
          expect(findings).toHaveLength(1);
          expect(findings[0]).toMatchObject({ code, outcome: "malformed" });
-         expect(findings[0]?.rewrite).toBe(`write \`${rewrite}\``);
+         expect(findings[0]?.rewrite).toBe(
+            rewrite === null
+               ? `write the route as \`${text.startsWith("##") ? "##" : "#"}(${code.replace(/-invalid$/, "")})\` on its own line`
+               : `write \`${rewrite}\``,
+         );
       }
    });
 
