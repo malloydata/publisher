@@ -46,4 +46,4 @@ source: daily is orders -> {
 }
 ```
 
-cites: persist annotation name must be a plain identifier path
+cites: is not a plain identifier path
