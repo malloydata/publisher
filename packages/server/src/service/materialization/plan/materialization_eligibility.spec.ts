@@ -7,6 +7,7 @@
 // it is pinned against the real compiler rather than hand-built stubs — a
 // Malloy change to either shape must fail here, not leak an ineligible source
 // (a frozen tenant-filtered table) into the tier.
+import type { AnnotationFields } from "../domain/types";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { PersistSource } from "@malloydata/malloy";
 import {
@@ -71,7 +72,7 @@ async function persistSources(
  */
 function assertOwnBuildEligible(
    source: PersistSource,
-   annotationFields: Record<string, string>,
+   annotationFields: AnnotationFields,
 ): void {
    assertNoUnboundParameter(source);
    assertTierEligible(source, undefined, annotationFields);

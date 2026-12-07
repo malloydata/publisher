@@ -1000,8 +1000,10 @@ async function buildAll(
       )[entry.sourceID];
       const declared = plan
          ? !plan.nameDefaulted
-         : !!entry.annotationFields?.name?.trim();
-      const base = (entry.annotationFields?.name || entry.name).trim();
+         : !!stringField(entry.annotationFields?.name)?.trim();
+      const base = (
+         stringField(entry.annotationFields?.name) || entry.name
+      ).trim();
       const table =
          declared || entry.origin === "rollup"
             ? base
@@ -1117,4 +1119,9 @@ function skipOf(
          ...(typeof skip.detail === "string" ? { detail: skip.detail } : {}),
       },
    };
+}
+
+/** A build-plan `annotationFields` value that is a string (`name` always is). */
+function stringField(value: string | string[] | undefined): string | undefined {
+   return typeof value === "string" ? value : undefined;
 }

@@ -70,6 +70,7 @@ import {
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
 import { declares, tableOwnerOf } from "./declaration";
+import type { AnnotationFields } from "../domain/types";
 import {
    persistDeclarationProblems,
    persistNameProblems,
@@ -2172,7 +2173,7 @@ export function deriveBuildPlan(
  */
 function wireSourceOf(
    table: TablePlan,
-   annotationFields: Record<string, string>,
+   annotationFields: AnnotationFields,
    sourceEntityId: string,
    packageMaterialization: WirePackageMaterialization | null | undefined,
    upstreamSchemaReadings: UpstreamSchemaReadings | undefined,

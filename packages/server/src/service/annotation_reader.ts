@@ -390,8 +390,15 @@ const PERSIST_KEYS: ReadonlySet<string> = new Set([
    "merge_key",
    "lookback",
    "freshness",
-   "queryMetadata",
+   "query_metadata",
 ]);
+
+/**
+ * Keys a route's key-set check leaves alone because they are an old key form
+ * (old_key_forms.ts), which fails the load with its rewrite: one finding,
+ * not an unknown key beside it. Read by nothing.
+ */
+export const OLD_FORM_KEYS: ReadonlySet<string> = new Set(["queryMetadata"]);
 
 /** The keys of a `freshness` group (`freshness.window=`, `freshness.fallback=`). */
 const FRESHNESS_KEYS: ReadonlySet<string> = new Set(["window", "fallback"]);
@@ -442,7 +449,7 @@ export const MATERIALIZE_KEYS: ReadonlySet<string> = new Set([
    "merge_key",
    "lookback",
    "freshness",
-   "queryMetadata",
+   "query_metadata",
    "inline",
 ]);
 
@@ -637,7 +644,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "tag",
       attachesTo: ["source"],
       grammar:
-         'MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2 days"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.fallback` `live`, `stale_ok` or `fail`; `inline` a list of the source\'s joins; `storage` a destination name, rewritten to an extract.',
+         'MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2d"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.fallback` `live`, `stale_ok` or `fail`; `inline` a list of the source\'s joins; `storage` a destination name, rewritten to an extract.',
       keys: MATERIALIZE_KEYS,
       retiredKeys: {
          sharing: SHARING_RETIRED,
@@ -875,7 +882,7 @@ export function readRouteTag(
                rewrite: retired,
                key,
             });
-         } else if (!accepted.has(key)) {
+         } else if (!accepted.has(key) && !OLD_FORM_KEYS.has(key)) {
             const near = nearestKey(key, accepted);
             findings.push({
                route,
@@ -907,7 +914,7 @@ export function readRouteTag(
                   key,
                   nested: true,
                });
-            } else if (!nestedKeys.has(key)) {
+            } else if (!nestedKeys.has(key) && !OLD_FORM_KEYS.has(key)) {
                const near = nearestKey(key, nestedKeys);
                findings.push({
                   route,

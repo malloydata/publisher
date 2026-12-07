@@ -149,8 +149,8 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 ### `#(materialize)`
 
 - **Attaches to:** A source. Anywhere else: `materialize-invalid`, which fails the load.
-- **Payload:** MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2 days"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.fallback` `live`, `stale_ok` or `fail`; `inline` a list of the source's joins; `storage` a destination name, rewritten to an extract.
-- **Keys:** `freshness`, `inline`, `lookback`, `merge_key`, `name`, `queryMetadata`, `refresh`, `storage`, `watermark`. Closed: any other key is `materialize-unknown-key`, which fails the load.
+- **Payload:** MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2d"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.fallback` `live`, `stale_ok` or `fail`; `inline` a list of the source's joins; `storage` a destination name, rewritten to an extract.
+- **Keys:** `freshness`, `inline`, `lookback`, `merge_key`, `name`, `query_metadata`, `refresh`, `storage`, `watermark`. Closed: any other key is `materialize-unknown-key`, which fails the load.
 - **Retired keys** (`materialize-retired-key`, which fails the load):
   - `sharing=`: set materialization.scope in publisher.json; a source no longer chooses its own sharing.
   - `schedule=`: set materialization.schedule in publisher.json; a source no longer sets its own schedule.
@@ -209,7 +209,7 @@ An older spelling of `#(markdown)`, read as it is. Its codes are spelled `markdo
 
 - **Attaches to:** `#@ persist` attaches to a source, a named query or a view; `#@ preaggregate` attaches to a measure. A source, a dimension, a view or a join, among a source's own fields: `rollup-not-a-measure` for a `#@ preaggregate` line. Anywhere else: `persist-invalid`, which fails the load.
 - **Payload:** MOTLY tag properties: the `persist` or `preaggregate` directive and its keys. Values as on `#(materialize)` and `#(rollup)`.
-- **Keys:** `freshness`, `grain`, `lookback`, `merge_key`, `name`, `namespace`, `persist`, `preaggregate`, `queryMetadata`, `refresh`, `storage`, `watermark`. Closed: any other key is `persist-unknown-key`, which fails the load.
+- **Keys:** `freshness`, `grain`, `lookback`, `merge_key`, `name`, `namespace`, `persist`, `preaggregate`, `query_metadata`, `refresh`, `storage`, `watermark`. Closed: any other key is `persist-unknown-key`, which fails the load.
 - **Retired keys** (`persist-retired-key`, which fails the load):
   - `sharing=`: set materialization.scope in publisher.json; a source no longer chooses its own sharing.
   - `schedule=`: set materialization.schedule in publisher.json; a source no longer sets its own schedule.

@@ -110,7 +110,7 @@ describe("the #@ route's keys", () => {
             "merge_key",
             "lookback",
             "freshness",
-            "queryMetadata",
+            "query_metadata",
             "partition",
             "sharing",
             "schedule",
@@ -122,6 +122,17 @@ describe("the #@ route's keys", () => {
       for (const key of ["preaggregate", "grain", "namespace"]) {
          expect(PUBLISHER_ROUTES["@"]?.keys?.has(key)).toBe(true);
       }
+   });
+
+   it("leaves the camelCase queryMetadata key to the old-form check, top level or inside persist", () => {
+      const { findings } = readRouteTag(
+         annotationsOf([
+            `#@ persist { queryMetadata.team="ops" } queryMetadata.tier="gold" query_metadata.region="us"`,
+         ]),
+         "@",
+         RECOGNIZED_PERSIST_KEYS,
+      );
+      expect(findings).toEqual([]);
    });
 
    it("finds an unknown key written inside persist, or in a freshness group", () => {

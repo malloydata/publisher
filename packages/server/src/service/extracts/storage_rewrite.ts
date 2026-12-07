@@ -26,7 +26,7 @@
  *   catalog, and the table `<file>__<target>__<4 hex of the model path>`, or
  *   `name=`'s leaf when one is declared.
  * - `freshness.window=`, `refresh=`, `watermark=`, `merge_key=` and
- *   `lookback=` carry over. `freshness.fallback=` and `queryMetadata=` are
+ *   `lookback=` carry over. `freshness.fallback=` and `query_metadata=` are
  *   not applied (an extract is never answered live), each named in the
  *   declaration's `storage-rewritten` warning, as is `#@ -persist` on a
  *   source built on it, which reads the copy.
@@ -219,7 +219,7 @@ const READ = new Set([
    "storage",
    "name",
    "freshness",
-   "queryMetadata",
+   "query_metadata",
    "inline",
    ...CARRIED,
 ]);
@@ -281,6 +281,25 @@ export function generatedTableName(
 /** A tag value as `#(extract)` takes it: a double-quoted string. */
 const quoted = (value: string) => JSON.stringify(value);
 
+/**
+ * A key's value as the style rule writes it: a list as `["a","b"]`, a number
+ * unquoted, anything else a quoted string; undefined when it has no value.
+ * An old form a string carries (`merge_key="a,b"`, `lookback="2 days"`) is
+ * carried as written, so the load refuses it on the extract with its rewrite.
+ */
+function written(node: Tag | undefined): string | undefined {
+   if (!node) return undefined;
+   const list = node.array();
+   if (list !== undefined) {
+      const texts = list.map((item) => item.text());
+      if (!texts.every((t): t is string => t !== undefined)) return undefined;
+      return `[${texts.map(quoted).join(",")}]`;
+   }
+   const text = node.text();
+   if (text === undefined) return undefined;
+   return node.scalarType() === "number" ? text : quoted(text);
+}
+
 /** What one definition declares on `storage=`, or undefined when it declares none. */
 function storageDeclaration(def: StorageDefinition):
    | {
@@ -289,6 +308,8 @@ function storageDeclaration(def: StorageDefinition):
         tag: Tag;
         /** Where its keys are: the tag itself, or `persist { … }` inside it. */
         at: (key: string, ...rest: string[]) => string | undefined;
+        /** The key's value as the style rule writes it ({@link written}). */
+        value: (key: string) => string | undefined;
         has: (key: string, ...rest: string[]) => boolean;
         destination: string;
      }
@@ -303,6 +324,7 @@ function storageDeclaration(def: StorageDefinition):
             route: "materialize",
             tag: materialize,
             at: (...path) => materialize.text(...path),
+            value: (key) => written(materialize.tag(key)),
             has: (...path) => materialize.has(...path),
             destination,
          };
@@ -321,6 +343,8 @@ function storageDeclaration(def: StorageDefinition):
             route: "@",
             tag: persist,
             at,
+            value: (key) =>
+               written(persist.tag("persist", key) ?? persist.tag(key)),
             has,
             destination,
          };
@@ -541,14 +565,14 @@ function extractNote(
    const window = decl.at("freshness", "window");
    if (window !== undefined) parts.push(`freshness.window=${quoted(window)}`);
    for (const key of CARRIED) {
-      const value = decl.at(key);
-      if (value !== undefined) parts.push(`${key}=${quoted(value)}`);
+      const value = decl.value(key);
+      if (value !== undefined) parts.push(`${key}=${value}`);
    }
    // Anything else is carried as written, so #(extract) refuses what it
    // does not read (extract-unknown-key) rather than drop it unread.
    for (const key of otherKeys(decl.tag, decl.annotation)) {
-      const value = decl.at(key);
-      parts.push(value !== undefined ? `${key}=${quoted(value)}` : key);
+      const value = decl.value(key);
+      parts.push(value !== undefined ? `${key}=${value}` : key);
    }
    const notApplied: string[] = [];
    const fallback = decl.at("freshness", "fallback");
@@ -557,9 +581,9 @@ function extractNote(
          `freshness.fallback="${fallback}" is not applied: an extract is never answered live`,
       );
    }
-   if (decl.has("queryMetadata")) {
+   if (decl.has("query_metadata")) {
       notApplied.push(
-         "queryMetadata= is not applied: an extract's build carries none",
+         "query_metadata= is not applied: an extract's build carries none",
       );
    }
    return { note: parts.join(" "), notApplied };

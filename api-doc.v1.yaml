@@ -8164,10 +8164,14 @@ components:
         annotationFields:
           type: object
           additionalProperties:
-            type: string
-          description: "The `#@ persist` keys the server does not recognize, as `key=value` strings read from the effective merged
+            oneOf:
+              - type: string
+              - type: array
+                items:
+                  type: string
+          description: "The `#@ persist` keys the server does not recognize, as `key=value` values read from the effective merged
             tag (a source extending a persisted parent inherits its keys, its own merging over them per key), so a new
-            directive needs no server change. Each is also reported as a `VersionStatus.warnings` entry, never a
+            directive needs no server change. Each value is a string or, for a list-valued key, a list of strings. Each is also reported as a `VersionStatus.warnings` entry, never a
             rejection. Every key the server recognizes has its own field (`tableName`, `realization`, `destinationName`,
             `refresh`, `watermark`, `mergeKeys`) and is not repeated here. For a synthesized rollup (`kind:
             rollup`) the annotation was generated rather than typed, and is reported the same way."
@@ -8495,10 +8499,9 @@ components:
         its label grammar while other backends keep it.
 
         Layers, most specific wins per property: connection default < package `queryMetadata` < model-file `##
-        queryMetadata.*` < source `#@ queryMetadata.*` < per-request `queryMetadata`, and over all of them the
-        connection's `queryMetadataEnforced`, which none can override. The `materialization.` spellings of the package
-        and model-file layers are deprecated and still read; where a file declares both, the canonical one wins per
-        property. The publisher's own context (`class`, `environment`, `package`, `model`, `source`, `trigger`,
+        query_metadata.*` < source `#@ query_metadata.*` < per-request `queryMetadata`, and over all of them the
+        connection's `queryMetadataEnforced`, which none can override. The package's `materialization.` spelling is
+        deprecated and still read; where it declares both, the canonical one wins per property. The publisher's own context (`class`, `environment`, `package`, `model`, `source`, `trigger`,
         `run_id`, `query_id`, `version`) is applied on top and cannot be overwritten — it is what the server is actually
         doing, and a caller must not be able to relabel it. Those names are also RESERVED against a MODEL-SIDE
         declaration: a package block, a model file or a `#@ persist` annotation declaring one has it DROPPED rather than
@@ -9204,7 +9207,7 @@ components:
         break:
           type: boolean
           description: Start a new grid row at this tile, from `break` on the tile's entry in `tiles=[…]`, or else from a `#
-            break` on the view or query it names; `break=false` on the entry turns off the view's. Named for the tag, so
+            break` on the view or query it names; `break=@false` on the entry turns off the view's. Named for the tag, so
             every per-tile field on this schema is spelled the way an author writes it. A generated client escapes the
             attribute where the word is reserved (the Python client exposes `break_`) while the wire key stays `break`.
         borderless:

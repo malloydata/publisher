@@ -409,9 +409,12 @@ export interface MaterializePlan {
    storedColumns?: StoredColumn[];
    /**
     * The `#@ persist` keys carried from the declaration, by key path: `name`,
-    * or `freshness.window` for a property of a carried group.
+    * or `freshness.window` for a property of a carried group. `merge_key=`,
+    * a list, is {@link mergeKeys}.
     */
    persist: Record<string, string>;
+   /** The declaration's `merge_key=` columns (a scalar is one), when it declares one. */
+   mergeKeys?: string[];
    /**
     * The source's read-time `where:` terms: the ones the served copy applies
     * again over the stored table at every read. Absent when it has none.
@@ -515,8 +518,8 @@ export interface ChainMode {
       coordinate: "delta" | "reseed_on_parent_change";
       /** The parent's watermark, when the parent is incremental. */
       parentWatermark?: string;
-      /** The parent's `merge_key=`, when the parent declares one. */
-      parentMergeKey?: string;
+      /** The parent's `merge_key=` columns, when the parent declares one. */
+      parentMergeKeys?: string[];
    };
 }
 
@@ -544,7 +547,7 @@ export interface StoredParent {
     * Its incremental declaration, when its table is refreshed incrementally:
     * the watermark and merge key it declares, each when it does.
     */
-   incremental?: { watermark?: string; mergeKey?: string };
+   incremental?: { watermark?: string; mergeKeys?: string[] };
    /**
     * The `where:` terms whose rows depend on the caller's given, by their
     * text: an extension of such a parent cannot share one table. None for

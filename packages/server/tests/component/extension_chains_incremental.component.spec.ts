@@ -89,7 +89,7 @@ const valuesOf = (rows: Row[]) =>
 const MODEL = `##! experimental { persistence }
 source: raw is warehouse.table('__RAW__')
 
-#(materialize) name="__P__ev" refresh="incremental" watermark="ts" merge_key="id" lookback="7 days"
+#(materialize) name="__P__ev" refresh="incremental" watermark="ts" merge_key="id" lookback="7d"
 source: ev is raw
 
 #(materialize) name="__P__ext_rr" refresh="incremental" watermark="ts"
@@ -738,7 +738,7 @@ for (const tier of databaseTiers) {
          (logger as { warn: unknown }).warn = warn;
          // The parent's lookback edited, then a late row it re-reads alone.
          await f.rewrite(
-            MODEL.replace('lookback="7 days"', 'lookback="3 days"'),
+            MODEL.replace('lookback="7d"', 'lookback="3d"'),
          );
          const late = { id: 999, ts: at(2 * DAY), amt: 5 };
          added.push(late);
@@ -835,7 +835,7 @@ for (const tier of databaseTiers) {
       const ORCH = `##! experimental { persistence }
 source: raw is warehouse.table('__RAW__')
 
-#(materialize) refresh="incremental" watermark="ts" merge_key="id" lookback="7 days"
+#(materialize) refresh="incremental" watermark="ts" merge_key="id" lookback="7d"
 source: ev is raw
 
 #(materialize) refresh="incremental" watermark="ts"
@@ -1055,7 +1055,7 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
       const ORCH = `##! experimental { persistence }
 source: raw is warehouse.table('__RAW__')
 
-#(materialize) refresh="incremental" watermark="ts" merge_key="id" lookback="7 days"
+#(materialize) refresh="incremental" watermark="ts" merge_key="id" lookback="7d"
 source: ev is raw
 
 #(materialize) refresh="incremental" watermark="ts"
@@ -1199,7 +1199,7 @@ for (const tier of databaseTiers) {
       const ORCH = `##! experimental { persistence }
 source: raw is warehouse.table('__RAW__')
 
-#(materialize) refresh="incremental" watermark="ts" merge_key="id" lookback="7 days"
+#(materialize) refresh="incremental" watermark="ts" merge_key="id" lookback="7d"
 source: ev is raw
 
 #(materialize) refresh="incremental" watermark="ts"
@@ -1413,7 +1413,7 @@ source: ext_rr is ev extend { dimension: big is amt > 5 }
          const DUP_MODEL = `##! experimental { persistence }
 source: raw is warehouse.table('__RAW__')
 
-#(materialize) name="__P__ev" refresh="incremental" watermark="ts" merge_key="id" lookback="7 days"
+#(materialize) name="__P__ev" refresh="incremental" watermark="ts" merge_key="id" lookback="7d"
 source: ev is raw
 
 #(materialize) name="__P__ext_amt" refresh="incremental" watermark="ts" merge_key="amt"

@@ -320,7 +320,7 @@ describe.skipIf(!POSTGRES_URL)(
       }
 
       it("reads a lookback= window below the boundary, so the merge key catches the row", async () => {
-         await writeModel(`lookback="1 hour"`);
+         await writeModel(`lookback="1h"`);
          await build();
          await sql(`INSERT INTO ${q("ev")} VALUES
            (4, LOCALTIMESTAMP(0) - INTERVAL '150 minutes', 400.0)`);
