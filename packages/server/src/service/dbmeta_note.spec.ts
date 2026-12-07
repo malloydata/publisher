@@ -11,7 +11,10 @@ import { dbmetaAnnotations } from "@malloydata/malloy/connection";
 import { afterAll, describe, expect, it } from "bun:test";
 import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
 import { PUBLISHER_ROUTES } from "./annotation_reader";
-import { DBMETA_UNKNOWN_KEY_CODE } from "./dbmeta_note";
+import {
+   DBMETA_CONNECTION_NOTE_URL,
+   DBMETA_UNKNOWN_KEY_CODE,
+} from "./dbmeta_note";
 import { nearMissGateLines } from "./materialization/plan/load_gate_text";
 import { testFileURL } from "../test_helpers/test_file_url";
 
@@ -65,6 +68,18 @@ describe("the #(dbmeta) key check", () => {
          .annotations?.notes?.[0]?.text;
       expect(written).toBeDefined();
       expect(shown(written ?? "")).toEqual([]);
+   });
+
+   it("leaves the notes a connection writes to Malloy, whatever keys they carry", () => {
+      const written = dbmetaAnnotations({ description: "orders" }).annotations
+         ?.notes?.[0];
+      expect(written?.at.url).toBe(DBMETA_CONNECTION_NOTE_URL);
+      const at = written?.at;
+      expect(
+         annotationNearMisses([
+            { text: '#(dbmeta) description="orders" owner="finance"', at },
+         ]),
+      ).toEqual([]);
    });
 
    it("fails an unknown key, with a did-you-mean where one is close", () => {

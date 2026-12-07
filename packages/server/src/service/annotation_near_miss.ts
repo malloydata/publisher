@@ -87,7 +87,7 @@ import {
 } from "./annotations";
 import { collectAuthorizeNearMissesAllRoutes } from "./authorize";
 import { readColumnNote } from "./column_note";
-import { dbmetaNoteFindings } from "./dbmeta_note";
+import { DBMETA_CONNECTION_NOTE_URL, dbmetaNoteFindings } from "./dbmeta_note";
 import {
    ANNOTATION_OLD_KEY_FORM_CODE,
    oldKeyFormMessage,
@@ -528,14 +528,20 @@ export function annotationNearMisses(
    ];
 }
 
-/** The `#(dbmeta)` key check (dbmeta_note.ts) on each note on that route. */
+/**
+ * The `#(dbmeta)` key check (dbmeta_note.ts) on each authored note on that
+ * route. A note the connection wrote is Malloy's, not the author's, so a key
+ * a newer Malloy adds never fails a package's load.
+ */
 function dbmetaKeyFindings(notes: readonly ScannedNote[]): AnnotationFinding[] {
-   return notes.flatMap((note) =>
-      dbmetaNoteFindings(note.text, note.at).map((f) => ({
-         ...f,
-         ...(note.subject ? { subject: note.subject } : {}),
-      })),
-   );
+   return notes
+      .filter((note) => note.at?.url !== DBMETA_CONNECTION_NOTE_URL)
+      .flatMap((note) =>
+         dbmetaNoteFindings(note.text, note.at).map((f) => ({
+            ...f,
+            ...(note.subject ? { subject: note.subject } : {}),
+         })),
+      );
 }
 
 /**

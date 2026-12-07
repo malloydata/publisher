@@ -23,6 +23,9 @@ import { hasEnvReference, parseBounded } from "./motly";
 
 export const DBMETA_UNKNOWN_KEY_CODE = "dbmeta-unknown-key";
 
+/** Where Malloy places the `#(dbmeta)` note a connection writes (`dbmetaAnnotations`). */
+export const DBMETA_CONNECTION_NOTE_URL = "internal://dbmeta";
+
 const REMOVE_IT = "remove it: #(dbmeta) reads only description=";
 
 /** A `dbmeta-unknown-key` finding for each key one `#(dbmeta)` note sets that is not read. */
