@@ -256,8 +256,8 @@ export class ReportController {
       if (!carriesArtifactTag(body.source)) {
          throw new ReportWriteRefusedError(
             "untagged",
-            `\`${modelPath}\` has no artifact tag (\`## artifact { layout=grid … }\` ` +
-               `or \`## artifact { layout=linear … }\`), so it is not a report. ` +
+            `\`${modelPath}\` has no artifact tag (\`## artifact { layout="grid" … }\` ` +
+               `or \`## artifact { layout="linear" … }\`), so it is not a report. ` +
                `Only a report can be written here.`,
          );
       }
