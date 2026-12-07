@@ -230,7 +230,7 @@ export function gateJoinFreshnessWarnings(
       const [modelPath, map] = found;
       const node = map.node(sourceID)!;
       // A window bounds the staleness when a table past it is not read:
-      // any fallback but `stale_ok` (`live`, `fail`, or none) answers live.
+      // any fallback but `stale_ok` (`live`, or none) answers live.
       if (
          freshness?.window !== undefined &&
          freshness.fallback !== "stale_ok"

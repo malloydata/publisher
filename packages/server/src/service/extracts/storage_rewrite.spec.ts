@@ -245,6 +245,32 @@ source: fresh is orders extend { dimension: two is id * 2 }
       ]);
    });
 
+   it("fails the load, on its own route, for a fallback outside live and stale_ok, before the rewrite", async () => {
+      const s = await scan({
+         "m.malloy": `#@ persist storage="lake" freshness.fallback="fail"
+query: retired_rows is pg.table('public.orders') -> { select: id }
+
+#(materialize) storage="lake" freshness.fallback="bogus"
+source: bogus_rows is pg.table('public.orders') -> { select: id }
+
+#(materialize) storage="lake" freshness.fallback="stale_ok"
+source: kept is pg.table('public.orders') -> { select: id }
+`,
+      });
+      expect(s.findings.map((f) => [f.code, f.line, f.message])).toEqual([
+         [
+            "persist-invalid",
+            1,
+            '#@ persist on retired_rows: `freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "stale_ok"',
+         ],
+         [
+            "materialize-invalid",
+            4,
+            "#(materialize) on bogus_rows: has a freshness.fallback= that is not one of live, stale_ok",
+         ],
+      ]);
+   });
+
    it("fails the load for what it cannot convert, one line per declaration", async () => {
       const s = await scan(
          {
@@ -464,6 +490,31 @@ source: orders is orders_raw -> { select: * } extend {
 `;
       const s = await scan({ "m.malloy": text });
       expect(s.storageWarnings ?? []).toEqual([]);
+      expect(s.texts?.get("m.malloy") ?? text).toBe(text);
+   });
+
+   it('leaves a rollup\'s empty storage="" for the rollup planner to refuse', async () => {
+      const text = `source: other is pg.table('public.other') extend {
+  #(rollup) grain=[id] storage=""
+  measure: total is amount.sum()
+}
+`;
+      const s = await scan({ "m.malloy": text });
+      expect(s.storageWarnings ?? []).toEqual([]);
+      expect(s.texts?.get("m.malloy") ?? text).toBe(text);
+   });
+
+   it("never rewrites #(materialize) storage= on a view or a named query, which refuses it itself", async () => {
+      const text = `source: orders is pg.table('public.orders') extend {
+  #(materialize) storage="lake"
+  view: by_id is { group_by: id }
+}
+#(materialize) storage="lake"
+query: q is orders -> { group_by: id }
+`;
+      const s = await scan({ "m.malloy": text });
+      expect(s.declarations).toEqual([]);
+      expect(s.findings).toEqual([]);
       expect(s.texts?.get("m.malloy") ?? text).toBe(text);
    });
 

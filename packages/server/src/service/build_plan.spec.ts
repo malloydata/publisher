@@ -604,7 +604,7 @@ describe("resolveFreshness", () => {
          name: "s",
          sourceEntityId: "bid",
          freshnessSchedule: { freshness: { window: "1h" } },
-         modelFreshnessSchedule: { freshness: { fallback: "fail" } },
+         modelFreshnessSchedule: { freshness: { fallback: "stale_ok" } },
       });
       const pkg = {
          schedule: null,
@@ -612,7 +612,7 @@ describe("resolveFreshness", () => {
       };
       expect(resolveFreshness(source, pkg)).toEqual({
          window: "1h",
-         fallback: "fail",
+         fallback: "stale_ok",
       });
    });
 
@@ -656,12 +656,12 @@ describe("resolveFreshness", () => {
       const source = fakeSource({
          name: "s",
          sourceEntityId: "bid",
-         modelFreshnessSchedule: { freshness: { fallback: "fail" } },
+         modelFreshnessSchedule: { freshness: { fallback: "stale_ok" } },
          modelMaterialization: { freshness: { freshness: { window: "12h" } } },
       });
       expect(resolveFreshness(source, null)).toEqual({
          window: "12h",
-         fallback: "fail",
+         fallback: "stale_ok",
       });
    });
 

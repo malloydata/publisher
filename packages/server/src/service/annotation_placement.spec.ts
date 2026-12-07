@@ -66,7 +66,7 @@ describe("a note where its route does not attach", () => {
 #(secure)
 source: s is raw extend {
   #(materialize) name="t"
-  view: v is { group_by: a }
+  dimension: m is a
   #(index) n=1
   dimension: d is a
 }
@@ -86,7 +86,7 @@ given: OTHER :: string
          ["rollup-invalid", "q"],
          ["secure-invalid", "s"],
          ["markdown-invalid", "s2"],
-         ["materialize-invalid", "s.v"],
+         ["materialize-invalid", "s.m"],
       ]);
    });
 
@@ -123,9 +123,13 @@ source: s is raw extend {
   dimension: d is a
   #@ persist name="v"
   view: v is { group_by: a }
+  #(materialize) name="v2"
+  view: v2 is { group_by: a }
 }
 #@ persist name="q"
 query: q is raw -> { group_by: a }
+#(materialize) name="q2"
+query: q2 is raw -> { group_by: a }
 ##(text) old prose
 ##(markdown) prose
 #(markdown) prose

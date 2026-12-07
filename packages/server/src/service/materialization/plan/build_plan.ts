@@ -63,14 +63,16 @@ import {
    MATERIALIZE_INVALID_CODE,
    MATERIALIZE_NOT_BUILT_CODE,
    PERSIST_INVALID_CODE,
+   freshnessValueProblem,
    PERSIST_NOT_BUILT_CODE,
    PERSIST_VIEW_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
    persistAnnotationFindings,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
-import { declares, tableOwnerOf } from "./declaration";
+import { declares, readNotesIfAny, tableOwnerOf } from "./declaration";
 import type { AnnotationFields } from "../domain/types";
+import { ownModelNoteObjects } from "../../annotations";
 import {
    persistDeclarationProblems,
    persistNameProblems,
@@ -1068,12 +1070,14 @@ async function collectGeneratedPersistedViews(
       name(persistedViewRefusalSourceID(r), {
          sourceName: r.sourceName,
          viewName: r.viewName,
+         ...(r.spelling ? { spelling: r.spelling } : {}),
       });
    }
    for (const plan of generated?.plans ?? []) {
       name(plan.buildSourceID, {
          sourceName: plan.sourceName,
          viewName: plan.viewName,
+         ...(plan.spelling ? { spelling: plan.spelling } : {}),
       });
    }
    for (const [sourceID, view] of names) {
@@ -1328,6 +1332,7 @@ export async function collectModelBuildPlan(
    },
 ): Promise<void> {
    addAccessReads(parts, args.malloyModel);
+   addModelFreshnessFindings(parts, args.malloyModel, args.modelPath);
    await collectGeneratedTables(parts, args);
    // Contained like every other leg: a throw costs this file's `#@ persist`
    // sources, never the package's plan.
@@ -1357,6 +1362,35 @@ export async function collectModelBuildPlan(
 }
 
 type CollectArgs = Parameters<typeof collectModelBuildPlan>[1];
+
+/**
+ * The model file's own `## freshness` group (or
+ * `## materialization.freshness`) with a value the grammar refuses (a
+ * window that is not a positive duration, or a fallback other than `live`
+ * or `stale_ok`, the retired `fail` included), as a `materialize-invalid`
+ * finding: it fails the publish and the load, as on every source route.
+ */
+function addModelFreshnessFindings(
+   parts: BuildPlanParts,
+   model: MalloyModel,
+   modelPath: string,
+): void {
+   const tag = readNotesIfAny(ownModelNoteObjects(modelDefOf(model)), "");
+   if (!tag) return;
+   for (const path of [["freshness"], ["materialization", "freshness"]]) {
+      const group = tag.tag(...path);
+      if (!group) continue;
+      const problem = freshnessValueProblem(group);
+      if (problem === undefined) continue;
+      addAnnotationFinding(parts, {
+         route: "materialize",
+         outcome: "malformed",
+         code: MATERIALIZE_INVALID_CODE,
+         message: `## ${path.join(".")}: ${problem}`,
+         model: modelPath,
+      });
+   }
+}
 
 /**
  * One model's arguments to {@link collectModelBuildPlan}: its compile, the
@@ -1632,10 +1666,49 @@ function recordServedThroughFreshness(
       if (owner === undefined || owner === sourceID) continue;
       const source = persistSourceOf(file.model, sourceID);
       if (!source) continue;
+      addOwnFreshnessFindings(parts, def.annotations, name, file.modelPath);
       parts.servedThroughFreshness[sourceID] = {
          owner,
          freshness: resolveFreshness(source, null),
       };
+   }
+}
+
+/**
+ * A source served through its base's table writes its own `#@ freshness`
+ * group, which no route reads as a declaration of its own: a value in it the
+ * grammar refuses (`freshnessValueProblem`) is a `persist-invalid` finding,
+ * so it fails the publish and the load as on the base. Its own notes only:
+ * the base's line is checked where the base is planned.
+ */
+function addOwnFreshnessFindings(
+   parts: BuildPlanParts,
+   annotations: unknown,
+   name: string,
+   modelPath: string,
+): void {
+   const { notes = [], blockNotes = [] } = (annotations ?? {}) as {
+      notes?: readonly unknown[];
+      blockNotes?: readonly unknown[];
+   };
+   const own = [...blockNotes, ...notes];
+   const tag = own.length > 0 ? readNotesIfAny(own, "@") : undefined;
+   if (!tag) return;
+   for (const group of [
+      tag.tag("freshness"),
+      tag.tag("persist", "freshness"),
+   ]) {
+      if (!group) continue;
+      const problem = freshnessValueProblem(group);
+      if (problem === undefined) continue;
+      addAnnotationFinding(parts, {
+         route: "@",
+         outcome: "malformed",
+         code: PERSIST_INVALID_CODE,
+         message: `#@ persist source "${name}" is invalid: \`#@\` ${problem}`,
+         subject: name,
+         model: modelPath,
+      });
    }
 }
 

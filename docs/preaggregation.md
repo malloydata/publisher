@@ -297,7 +297,8 @@ is appended to it and the two halves would then be quoted inconsistently.
 
 A rollup is built in its base's warehouse, beside the base. A `storage=` on a rollup line
 (`#(rollup) storage=`, `#@ preaggregate storage=`) is dropped, with a `storage-rewritten`
-warning, and the rollup builds there all the same. A rollup over a base whose own `storage=`
+warning, and the rollup builds there all the same. An empty `storage=""` names nothing and is
+not dropped: it fails the publish and the load (`rollup-invalid`). A rollup over a base whose own `storage=`
 is rewritten into an extract ([Rewritten `storage=` declarations](extracts.md#rewritten-storage-declarations))
 is refused alone (`rollup-not-built`, reason `extract_reader_stored`): an extract's refresh would not rebuild it. Drop the
 rollup, or drop `storage=` from the base.
@@ -366,7 +367,7 @@ source: orders is duckdb.table('orders.parquet') extend {
 }
 ```
 
-Each key resolves on its own: the rollup's own declaration, then its base's own `#(materialize)` declaration, then the model file's, then the package's. Undeclared, a rollup goes stale with its base. Measures stored in one rollup (one grain and placement) share one table, so they share one freshness: a measure that says nothing takes the others', and two that disagree fail the load (`rollup-invalid`; windows compare as durations, so `24h` and `1d` agree). A key in the group other than `window` and `fallback` fails the load with `rollup-unknown-key`, and a window that is not a whole number and a unit (`s`, `m`, `h`, `d`, `w`), or a fallback other than `live`, `stale_ok` or `fail`, with `rollup-invalid`.
+Each key resolves on its own: the rollup's own declaration, then its base's own `#(materialize)` declaration, then the model file's, then the package's. Undeclared, a rollup goes stale with its base. Measures stored in one rollup (one grain and placement) share one table, so they share one freshness: a measure that says nothing takes the others', and two that disagree fail the load (`rollup-invalid`; windows compare as durations, so `24h` and `1d` agree). A key in the group other than `window` and `fallback` fails the load with `rollup-unknown-key`, and a window that is not a whole number and a unit (`s`, `m`, `h`, `d`, `w`), or a fallback other than `live` or `stale_ok` (the retired `fail` included), with `rollup-invalid`.
 
 ## What it costs
 

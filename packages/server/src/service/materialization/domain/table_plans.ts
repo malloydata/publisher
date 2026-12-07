@@ -116,10 +116,15 @@ export interface PersistedViewPlan {
    buildSourceName: string;
    /** The generated build source's `sourceID`, as the companion compiles it. */
    buildSourceID: string;
-   /** The author's `#@` lines on the view, verbatim, trimmed. */
+   /**
+    * The author's `#@` lines on the view, verbatim, trimmed; for a
+    * `#(materialize)` view, the one `#@ persist` line it stands for.
+    */
    persistLines: string[];
    /** The declaring file's URL. */
    declaringURL: string;
+   /** `materialize` for a view declared with `#(materialize)`. */
+   spelling?: "materialize";
 }
 
 /** One `#@ persist` named query, as planned. */
@@ -144,10 +149,15 @@ export interface PersistedQueryPlan {
    buildSourceName: string;
    /** The generated build source's `sourceID`, as the companion compiles it. */
    buildSourceID: string;
-   /** The author's `#@` lines on the query, verbatim, trimmed. */
+   /**
+    * The author's `#@` lines on the query, verbatim, trimmed; for a
+    * `#(materialize)` query, the one `#@ persist` line it stands for.
+    */
    persistLines: string[];
    /** The declaring file's URL. */
    declaringURL: string;
+   /** `materialize` for a query declared with `#(materialize)`. */
+   spelling?: "materialize";
 }
 
 /** One join past the first of an inlined path of join_manys. */
