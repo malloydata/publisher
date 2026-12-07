@@ -199,8 +199,14 @@ const MISTAKES: Mistake[] = [
             '#@ preaggregate grain="category" name="t__p0123abcd"',
             "rollup-invalid",
          ],
-         view: ['#(materialize) name="t__p0123abcd"', "materialize-view-invalid"],
-         query: ['#(materialize) name="t__p0123abcd"', "materialize-query-invalid"],
+         view: [
+            '#(materialize) name="t__p0123abcd"',
+            "materialize-view-invalid",
+         ],
+         query: [
+            '#(materialize) name="t__p0123abcd"',
+            "materialize-query-invalid",
+         ],
       },
    },
 ];
@@ -274,14 +280,14 @@ const ROUTE_MISTAKES: [
    [
       "view",
       "a lookback= on a result rebuilt whole",
-      '#@ persist lookback="2 days"',
-      "persist-view-invalid",
+      '#(materialize) lookback="2 days"',
+      "materialize-view-invalid",
    ],
    [
       "query",
       "a lookback= on a result rebuilt whole",
-      '#@ persist lookback="2 days"',
-      "persist-query-invalid",
+      '#(materialize) lookback="2 days"',
+      "materialize-query-invalid",
    ],
 ];
 
