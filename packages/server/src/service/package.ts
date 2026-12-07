@@ -2182,7 +2182,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             packageName,
             await Package.authorSqlRefusalText(
                packagePath,
-               malloyConfig,
+               (connectionName) =>
+                  malloyConfig.connections.lookupConnection(connectionName),
                refused.authorSql,
             ),
             [],
@@ -3299,7 +3300,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public formatAuthorSqlRefusals(): Promise<string> {
       return Package.authorSqlRefusalText(
          this.packagePath,
-         this.malloyConfig,
+         (connectionName) => this.getMalloyConnection(connectionName),
          [...this.models].map(([modelPath, model]) => [
             modelPath,
             model.authorSqlInventory(),
@@ -3313,12 +3314,10 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     */
    private static async authorSqlRefusalText(
       packagePath: string,
-      malloyConfig: MalloyConfig,
+      connectionOf: (connectionName: string) => Promise<Connection>,
       authorSql: readonly (readonly [string, AuthorSqlInventory])[],
    ): Promise<string> {
       const lines: string[] = [];
-      const connectionOf = (connectionName: string) =>
-         malloyConfig.connections.lookupConnection(connectionName);
       // A connection the model compiled against resolves; one that no longer
       // does is held to the narrowest managed scope, failing closed.
       const schemasOf = (connectionName: string) =>
