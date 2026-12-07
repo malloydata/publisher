@@ -94,8 +94,21 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
+      # A caller's `ref` that is not the commit the run is on (a patch branch's
+      # head, gated from main) only restores: its install must never seed the
+      # cache of the ref the run is on.
       - name: Cache Bun dependencies
+        if: ${{ !inputs.ref || inputs.ref == github.sha }}
         uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ env.BUN_VERSION }}-${{ hashFiles('**/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-${{ env.BUN_VERSION }}-
+
+      - name: Restore Bun dependencies (read-only)
+        if: ${{ inputs.ref && inputs.ref != github.sha }}
+        uses: actions/cache/restore@v4
         with:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-bun-${{ env.BUN_VERSION }}-${{ hashFiles('**/bun.lock') }}

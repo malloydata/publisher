@@ -5,7 +5,7 @@
 // Choose what a release run does, and plan it.
 //
 //   node scripts/release/release-candidate.mjs --creator <login> --out <dir> --staged <dir> \
-//        [--branch release/<major>.<minor>.x]
+//        [--branch release/<major>.<minor>.x --sha <the branch head>]
 //
 // GH_TOKEN (the workflow's token) reads commit statuses and PR authors;
 // RELEASE_TOKEN (the release App's) reads, downloads and deletes drafts, which
@@ -30,15 +30,17 @@
 //     tarball taken from the release has to match the integrity the record
 //     holds. Its plan and notes go to --out (for the notes and PR comments
 //     only), its tarballs to --staged. Its commit is on main or a patch
-//     branch.
+//     branch. With --branch, only a release on that branch is resumed: one
+//     of main's is left to main's own runs, which honour main's hold.
 //  3. Otherwise the candidate is the newest commit on main since the newest
 //     release tag that carries every gate mark (statuses.mjs) from the CI
 //     evidence App, and it is planned (next-release.mjs). Its notes count from
 //     the last finished release, so the changes of a version that was tagged
-//     and abandoned are in them. With --branch, the candidate is the newest
-//     marked commit on that patch branch since the newest release tag on its
-//     own history, and the plan must be patches of the branch's line
-//     (branchProblems); anything else fails the run.
+//     and abandoned are in them. With --branch, the branch must be protected
+//     (missingBranchRules), its head must be --sha and carry the gate marks,
+//     the plan counts only the release tags on the branch's own history, and
+//     it must be patches of the branch's line (branchProblems); anything
+//     else fails the run.
 //
 // Prints the GitHub Actions outputs: `action` (release, resume or none),
 // `sha`, `primary`, `tags`, `publisher_version`, `dist_tag`,
@@ -88,9 +90,13 @@ const PUBLISHER_LINE = LINES.find((line) => line.id === "publisher");
  * first, when there are several), and `stale`, the drafts to delete. Only the
  * release App's releases named for a release tag count. `tagExists` says
  * whether a git tag exists, `firstTagOf` names the first tag of the record a
- * tag carries (null for none), and `finished` holds the finished tags.
+ * tag carries (null for none), `finished` holds the finished tags, and
+ * `mayResume` says whether this run may finish a tagged release.
  */
-export function reconcile(releases, { tagExists, firstTagOf, finished }) {
+export function reconcile(
+  releases,
+  { tagExists, firstTagOf, finished, mayResume = () => true },
+) {
   const ours = releases.filter(
     (r) =>
       r.author === RELEASE_BOT &&
@@ -100,7 +106,10 @@ export function reconcile(releases, { tagExists, firstTagOf, finished }) {
   const resumable = ours
     .filter(
       (r) =>
-        tagExists(r.tag) && firstTagOf(r.tag) === r.tag && !finished.has(r.tag),
+        tagExists(r.tag) &&
+        firstTagOf(r.tag) === r.tag &&
+        !finished.has(r.tag) &&
+        mayResume(r.tag),
     )
     .sort((a, b) => a.id - b.id);
   return { resume: resumable[0] ?? null, stale };
@@ -144,6 +153,19 @@ export function destinations(plan, tagged = []) {
     publisher_version: publisher?.version ?? "",
     latest: String(plan.primary?.line === "publisher"),
   };
+}
+
+/** The rule types a patch branch's rulesets must carry before it releases. */
+export const BRANCH_RULES = ["pull_request", "non_fast_forward", "deletion"];
+
+/**
+ * Which of BRANCH_RULES the rules in force on a branch lack, from the API's
+ * list (`GET /repos/{repo}/rules/branches/{branch}`). Anyone who can push
+ * straight to the branch could otherwise choose what a release builds.
+ */
+export function missingBranchRules(rules) {
+  const types = new Set(rules.map((rule) => rule.type));
+  return BRANCH_RULES.filter((type) => !types.has(type));
 }
 
 /**
@@ -197,14 +219,34 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   // A patch branch instead of main. The workflow allows it only for a
   // repository admin's dispatch, and never with --skip-gates.
   const branch = option("branch");
-  if (branch !== undefined && (!releaseBranchLine(branch) || skipGates)) {
-    console.error(
-      `::error title=Release::--branch takes release/<major>.<minor>.x, without --skip-gates; got "${branch}"`,
-    );
+  const named = option("sha");
+  const fail = (message) => {
+    console.error(`::error title=Release::${message}`);
     process.exit(1);
+  };
+  if (branch !== undefined) {
+    if (!releaseBranchLine(branch) || skipGates || !named) {
+      fail(
+        `--branch takes release/<major>.<minor>.x and --sha, without --skip-gates; got "${branch}"`,
+      );
+    }
+    const missing = missingBranchRules(
+      await request(
+        "GET",
+        `/repos/${repo()}/rules/branches/${branch}?per_page=100`,
+      ),
+    );
+    if (missing.length) {
+      fail(
+        `${branch} is not protected: no ruleset gives it ${missing.join(", ")}. Add the release/* ruleset (RELEASING.md) before releasing from it.`,
+      );
+    }
   }
   const source = branch ?? "main";
   const head = git("rev-parse", `origin/${source}`);
+  if (branch !== undefined && head !== named) {
+    fail(`${branch}'s head is ${head}, not the --sha ${named} named`);
+  }
   const tagged = releaseTags(PUBLISHER_LINE).map((t) => t.version);
 
   const releases = await listReleases({ token: RELEASE_TOKEN });
@@ -217,6 +259,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     tagExists: (tag) => tags.has(tag),
     firstTagOf: (tag) => localRecord(tag)?.tags[0] ?? null,
     finished,
+    mayResume: (tag) => !branch || isAncestor(localRecord(tag).sha, head),
   });
 
   // A release tagged but not finished is resumed from its GitHub Release. One
@@ -303,12 +346,18 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     )
       .split("\n")
       .filter(Boolean);
+    // A patch branch releases exactly the head an admin named, or nothing.
     const candidate = skipGates
       ? (shas[0] ?? null)
-      : await newestPassing(shas, async (sha) =>
+      : await newestPassing(branch ? shas.slice(0, 1) : shas, async (sha) =>
           latestByContext(await readStatuses(sha), creator),
         );
     let plan = null;
+    if (!candidate && branch && shas.length) {
+      fail(
+        `${named.slice(0, 7)}, ${branch}'s head, does not carry a passing ${GATES.join(" and ")}: run Release gates with this branch first`,
+      );
+    }
     if (!candidate) {
       console.error(
         `No commit on ${source} since ${newest.tag} carries a passing ${GATES.join(" and ")}; nothing to release.`,

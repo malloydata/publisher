@@ -25,9 +25,10 @@
 #                     (publisher/canary), and the comment on every PR in it
 #
 # A patch release comes from a patch branch, release/<major>.<minor>.x, made
-# from a release tag: a repository admin dispatches `release` from main with
-# `branch` naming it, after release-gates.yml (dispatched with the same
-# `branch`) marked its newest commit. Every job still runs from main's copy of
+# from a release tag and protected by the release/* ruleset: a repository admin
+# dispatches `release` from main with `branch` naming it and `sha` naming its
+# head, after release-gates.yml (dispatched with the same `branch`) marked
+# that head. Every job still runs from main's copy of
 # this file, so the environments keep admitting only main.
 #
 # Nothing on the merge path waits on a gate: a commit that fails one is passed
@@ -70,7 +71,11 @@ on:
         type: boolean
         default: false
       branch:
-        description: "release only: release the patch branch release/<major>.<minor>.x it names instead of main, from its newest marked commit (repo admins only)"
+        description: "release only: release the patch branch release/<major>.<minor>.x it names instead of main (repo admins only; the branch must be protected by the release/* ruleset)"
+        type: string
+        required: false
+      sha:
+        description: "with branch: the full sha of the branch head to release, which release-gates.yml marked"
         type: string
         required: false
       tag:
@@ -124,11 +129,13 @@ jobs:
           SCHEDULE: ${{ github.event.schedule }}
           TASK: ${{ inputs.task }}
           BRANCH: ${{ inputs.branch }}
+          SHA: ${{ inputs.sha }}
         run: |
           set -euo pipefail
-          if [ -n "$BRANCH" ]; then
-            if [ "$TASK" != release ] || ! [[ "$BRANCH" =~ ^release/[0-9]+\.[0-9]+\.x$ ]]; then
-              echo "::error title=Release::branch takes release/<major>.<minor>.x, with task release only; got '$BRANCH' with '$TASK'"
+          if [ -n "$BRANCH$SHA" ]; then
+            if [ "$TASK" != release ] || ! [[ "$BRANCH" =~ ^release/[0-9]+\.[0-9]+\.x$ ]] \
+              || ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error title=Release::branch takes release/<major>.<minor>.x and sha the full sha of its head, with task release only; got '$BRANCH' '$SHA' with '$TASK'"
               exit 1
             fi
           fi
@@ -558,7 +565,8 @@ jobs:
       # bash, so pipefail holds: a `held` that errors fails the run rather
       # than releasing past a hold it could not read.
       # A patch branch's release does not read the hold: the label holds what
-      # main would ship next.
+      # main would ship next, and a branch run finishes only its own branch's
+      # releases, never one of main's (release-candidate.mjs).
       - name: Held?
         id: hold
         if: ${{ !inputs.branch }}
@@ -577,6 +585,7 @@ jobs:
           HELD: ${{ steps.hold.outputs.held }}
           SKIP_GATES: ${{ inputs.skip_gates }}
           BRANCH: ${{ inputs.branch }}
+          SHA: ${{ inputs.sha }}
         run: |
           set -euo pipefail
           # Fails unless the person who started this attempt is a repository
@@ -598,7 +607,7 @@ jobs:
             fi
             admin branch
             echo "::notice title=Release::releasing $BRANCH, started by $GITHUB_TRIGGERING_ACTOR"
-            set -- --branch "$BRANCH"
+            set -- --branch "$BRANCH" --sha "$SHA"
             HELD=false
           fi
           case "$HELD" in

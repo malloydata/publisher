@@ -91,12 +91,14 @@ patch of the current line from `release/<major>.<minor>.x` (RELEASING.md, *Fixes
 versions*). An agent never pushes the branch, a tag or a release; it opens the cherry-pick PRs into
 the branch. The maintainer then:
 
-1. `git push origin v0.19.0:refs/heads/release/0.19.x` (the line's last release tag).
+1. `git push origin v0.19.0:refs/heads/release/0.19.x` (the line's last release tag), and, once,
+   the `release/*` ruleset (pull request required, no force-push, no deletion): the release
+   refuses a branch without it. RELEASING.md has the `gh api` command.
 2. Merges a PR per fix into `release/0.19.x`, each a cherry-pick of its squash commit from `main`,
    its title the original's (`fix(...)`, never `!`), so its changeset comes along.
 3. Runs `release-gates.yml` from `main` with `branch: release/0.19.x`, and waits for both marks.
-4. Runs `release.yml` from `main` with task `release` and `branch: release/0.19.x` (repository
-   admins only; `skip_gates` is refused with it).
+4. Runs `release.yml` from `main` with task `release`, `branch: release/0.19.x` and `sha` set to
+   the gated head (repository admins only; `skip_gates` is refused with it).
 
 The plan refuses a branch plan that is not a patch of its line. Nothing merges back: each fix is on
 `main` already.

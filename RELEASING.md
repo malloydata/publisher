@@ -346,15 +346,48 @@ always ships from `main`.
 **Only the current line is supported,** with one exception a maintainer decides on: when `main`
 already carries a breaking change and a fix cannot wait for that minor, the fix ships as a patch of
 the current line from a patch branch, `release/<major>.<minor>.x`, made from the line's last
-release tag. The fix lands on `main` first, or is heading there, and is cherry-picked onto the
-branch by a PR. A repository admin gates the branch by running `release-gates.yml` from `main` with
-`branch` set, then runs the `Release` workflow from `main` with task `release` and the same
-`branch`. The release takes the branch's newest marked commit, counts from the newest release tag
-on the branch's own history, and refuses anything but patches of the branch's line. It moves npm
+release tag. A repository ruleset on `refs/heads/release/*` must require a pull request and refuse
+force-pushes and deletion; the release checks for it and refuses an unprotected branch, since
+whoever can push to the branch chooses what the release builds. The fix lands on `main` first, or
+is heading there, and is cherry-picked onto the branch by a PR. A repository admin gates the branch
+by running `release-gates.yml` from `main` with `branch` set, then runs the `Release` workflow from
+`main` with task `release`, the same `branch`, and `sha` naming the gated head. The release takes
+exactly that commit, counts from the newest release tag on the branch's own history, and refuses
+anything but patches of the branch's line. It finishes an unfinished release only on its own
+branch, leaving one of `main`'s to `main`'s runs, which honour the hold. It moves npm
 `latest`, the Docker `latest` and GitHub's latest release only when its version is newer than every
 tagged one; otherwise its npm packages publish under `release-<major>.<minor>` and only the image's
 `<major>.<minor>` tag moves. The hold label does not apply to it, and nothing merges back: the next
 release from `main` counts from the merge base, so it lists the fix again, under its version.
+
+The ruleset, created once by a repository admin:
+
+```bash
+gh api -X POST repos/malloydata/publisher/rulesets --input - <<'JSON'
+{
+  "name": "release-branches",
+  "target": "branch",
+  "enforcement": "active",
+  "bypass_actors": [],
+  "conditions": { "ref_name": { "include": ["refs/heads/release/*"], "exclude": [] } },
+  "rules": [
+    { "type": "deletion" },
+    { "type": "non_fast_forward" },
+    {
+      "type": "pull_request",
+      "parameters": {
+        "required_approving_review_count": 1,
+        "dismiss_stale_reviews_on_push": false,
+        "require_code_owner_review": false,
+        "require_last_push_approval": false,
+        "required_review_thread_resolution": true,
+        "allowed_merge_methods": ["squash"]
+      }
+    }
+  ]
+}
+JSON
+```
 
 ## Release notes
 

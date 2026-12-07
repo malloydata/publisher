@@ -264,7 +264,8 @@ it is the merge base and not the tag.
   dispatch. A dispatch from `main` with `branch: release/<major>.<minor>.x` gates that patch
   branch's head instead: **`target`** resolves the commit once, both gates check it out (their
   `ref` input) and `mark` marks it, all from `main`'s copy of the workflows, so `ci-evidence` still
-  admits only `main`. Its workflow-level `concurrency` group (`release-gates-<branch or ref>`,
+  admits only `main`. A branch run's main-thread job only restores the Bun cache
+  (`actions/cache/restore`), so the branch's install never seeds `main`'s cache. Its workflow-level `concurrency` group (`release-gates-<branch or ref>`,
   `cancel-in-progress: false`) is the debounce: one run at a time, and GitHub keeps at most one pending run, a newer one replacing it, so after a run of
   about an hour the next one tests the newest commit. When a run on `main` ends, **`preview`**
   rewrites the "Next release" issue from `main`'s head. It is `continue-on-error` and outside
@@ -286,10 +287,13 @@ was staged).
 not the ref the run is on, so every job runs `main`'s copy of the workflow and scripts, the
 environments admit only `main`, and the image's signing identity stays `@refs/heads/main`. Only the
 planned commit (built by `stage-npm` and `stage-docker`, which hold no key) comes from the branch.
-`route` refuses `branch` with any task but `release`, or a name other than
-`release/<major>.<minor>.x`; `plan` refuses it with `skip_gates` or from a non-admin, and skips the
-hold. `release-candidate.mjs --branch` takes the newest marked commit on the branch since the
-newest release tag on the branch's own history, plans it counting only those tags
+`route` refuses `branch` with any task but `release`, a name other than
+`release/<major>.<minor>.x`, or without `sha`, a full sha; `plan` refuses it with `skip_gates` or
+from a non-admin, and skips the hold. `release-candidate.mjs --branch` refuses a branch whose rules
+(`GET /repos/{repo}/rules/branches/{branch}`) lack `pull_request`, `non_fast_forward` or `deletion`
+(`missingBranchRules`), and a head other than `--sha`. It resumes only an unfinished release whose
+commit is on the branch, so a held `main`'s half-done release is left alone. It takes that head when
+it carries both marks, plans it counting only the release tags on the branch's own history
 (`next-release.mjs`, `reachableOnly`; the version still goes past every tag), and fails unless the
 plan is patches with a Publisher version in the branch's line (`branchProblems`). A release's
 commit, resumed or verified, may be on `main` or any `origin/release/<major>.<minor>.x`

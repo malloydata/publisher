@@ -9,6 +9,7 @@ import { RELEASE_BOT } from "./draft.mjs";
 import {
   branchProblems,
   destinations,
+  missingBranchRules,
   newestPassing,
   reconcile,
   releasesOfTags,
@@ -115,6 +116,26 @@ describe("where a release goes", () => {
   });
 });
 
+describe("missingBranchRules", () => {
+  it("names each protection the branch's rulesets lack", () => {
+    expect(missingBranchRules([])).toEqual([
+      "pull_request",
+      "non_fast_forward",
+      "deletion",
+    ]);
+    expect(
+      missingBranchRules([{ type: "deletion" }, { type: "pull_request" }]),
+    ).toEqual(["non_fast_forward"]);
+    expect(
+      missingBranchRules(
+        ["pull_request", "non_fast_forward", "deletion", "merge_queue"].map(
+          (type) => ({ type }),
+        ),
+      ),
+    ).toEqual([]);
+  });
+});
+
 describe("branchProblems", () => {
   const release = (line: string, version: string, level = "patch") => ({
     line,
@@ -171,6 +192,23 @@ describe("reconcile", () => {
     );
     expect(resume?.tag).toBe("v0.19.5");
     expect(stale.map((d) => d.tag)).toEqual(["v0.19.6"]);
+  });
+
+  it("finishes only a release this run may resume: a patch branch leaves main's alone", () => {
+    const releases = [release("v0.20.0", 2), release("v0.19.1", 3)];
+    const onBranch = (tag: string) => tag === "v0.19.1";
+    expect(
+      reconcile(releases, {
+        ...state(["v0.20.0", "v0.19.1"]),
+        mayResume: onBranch,
+      }).resume?.tag,
+    ).toBe("v0.19.1");
+    expect(
+      reconcile([release("v0.20.0", 2)], {
+        ...state(["v0.20.0"]),
+        mayResume: onBranch,
+      }).resume,
+    ).toBeNull();
   });
 
   it("finishes a release someone published by hand, since its mark is missing", () => {
