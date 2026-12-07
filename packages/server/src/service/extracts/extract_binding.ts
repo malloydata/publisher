@@ -5001,7 +5001,6 @@ export class ExtractBinder {
       try {
          const prepared = await runtime
             .loadModel(pathToFileURL(nodePath.join(root, d.modelPath)))
-            // malloy-text: the author's own target, by its quoted names
             .loadQuery(run)
             .getPreparedResult();
          const fields = (
