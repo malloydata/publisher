@@ -10098,7 +10098,7 @@ components:
                 connection.
             reason:
               description: "Present when the source was refused, or failed for a reason a client may branch on: the
-                eligibility check's codes, the two build-time shape codes, and the extract build codes: `EXTRACT_PRECISION_LOST`, which the origin's
+                eligibility check's codes, the two build-time shape codes, the managed-build code `MANAGED_BUILD_DESTINATION_AMBIGUOUS`, and the extract build codes: `EXTRACT_PRECISION_LOST`, which the origin's
                 data decides, so a rebuild can succeed once the data changes, `EXTRACT_MERGE_KEY_INVALID`, `EXTRACT_GENERATION_UNCONFIRMED` and `EXTRACT_BUILD_CONFLICT`. A refusal by the eligibility check, before
                 any build ran, returns the same answer until the model changes. One flat list: `RefusalReason`'s
                 compile-time codes, which it repeats and adds to as `RefusalReason` does, and two build-time ones: `NOT_DUCKDB_PORTABLE`
