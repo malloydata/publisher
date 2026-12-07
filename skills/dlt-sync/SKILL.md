@@ -41,7 +41,7 @@ uv run <skill>/scripts/dlt_sync.py reset shop                     # drop the syn
 `<file.py>:<source>` names your file and the `@dlt.source` in it. `check` and `run` take `--sync` (the sync name, default the source's name), `--streams a,b`, `--start` and `--end`. `run` and `reset` take `--admin` (default `http://127.0.0.1:4050/api/v0`) and `--catalog` (default `dlt_sync`).
 
 - A sync is a dlt source and lands as one DuckLake schema. A stream is one resource and lands as one table, `<sync>.<stream>`.
-- The tool keeps no state. The table and its newest load in Publisher are the only record. A merge stream's next run starts one hour before the newest load's `cursorMax`, as Credible does, so the window always contains Credible's. The rows it reads twice load idempotently.
+- The tool keeps no state. The table and its newest load in Publisher are the only record. A merge stream's next run starts one hour before the newest load's `cursorMax`, so the window always contains Credible's. The rows it reads twice load idempotently.
 - After a `--end` backfill the next run starts one hour before the newest load's `cursorMax`, which is the backfill's newest row; a backfill that changed nothing leaves the old start. `reset` and run again to pull everything.
 - A first run, a renamed cursor, or a table with no load starts at 2000-01-01, and the run says why. A run that changes nothing records no load, so the next one starts from the same point.
 - A second `run` while one is loading gets `LOAD_BUSY`. Wait and run again.

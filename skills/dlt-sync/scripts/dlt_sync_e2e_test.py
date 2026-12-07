@@ -134,6 +134,16 @@ class DltBehaviorTests(unittest.TestCase):
             files = self.stage(resource, BASE + timedelta(hours=3), BASE + timedelta(hours=6), resource.name)
             self.assertEqual(sum(f.rows for f in files), 3, resource.name)  # half-open: hours 3, 4 and 5
 
+    def test_a_row_with_a_null_cursor_is_staged_as_credible_loads_it(self):
+        dlt = self.dlt
+
+        @dlt.resource(name="nullres", write_disposition="merge", primary_key="id")
+        def nullres(updated_at=dlt.sources.incremental("updated_at", initial_value=BASE)):
+            yield from [*utc_rows(2), {"id": 99, "updated_at": None}]
+
+        files = self.stage(nullres, BASE, BASE + timedelta(hours=6))
+        self.assertEqual(sum(f.rows for f in files), 3)
+
     def test_the_bare_extract_reads_no_dlt_state_between_runs(self):
         resource = self.arg_declared()
         self.stage(resource, BASE + timedelta(hours=3), BASE + timedelta(hours=6), "first")

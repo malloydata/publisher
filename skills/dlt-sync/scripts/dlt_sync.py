@@ -39,7 +39,8 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 UTC = timezone.utc
 
-# Credible's runner, service PR #8440 head 4df0c6257e (sync-runner/): pins, destination, env, limits.
+RERUN_FIX = "fix the error above in the source, or run again if it was transient"
+# Credible's runner: pins, destination, env, limits; see references/contract.md for the pinned commits.
 PINS = {"dlt": "1.33.0", "pyarrow": "26.0.1"}
 MIN_PYARROW_MAJOR = 19  # pa.json_ arrives in pyarrow 19
 DLT_COLUMNS = frozenset({"_dlt_id", "_dlt_load_id"})
@@ -391,7 +392,7 @@ def explain_failure(chain: Sequence[tuple[str, str]]) -> Refusal:
         found = next((line.strip() for line in message.splitlines() if "Contract on" in line), None)
         if found:
             return Refusal(f"a column changed type within this run: {found[:400]}", "make the field one type in an add_map")
-    return Refusal(f"dlt failed: {chain[-1][0] if chain else 'error'}: {innermost}")
+    return Refusal(f"dlt failed: {chain[-1][0] if chain else 'error'}: {innermost}", RERUN_FIX)
 
 
 def fix_for(error: ApiError) -> str | None:
@@ -400,8 +401,11 @@ def fix_for(error: ApiError) -> str | None:
         column, table_type, load_type = detail.get("column"), detail.get("tableType"), detail.get("loadType")
         violation = detail.get("violation")
         if violation == "type_change":
-            if not table_type:  # the server sends no table type when two objects of one load disagree
-                return f"`{column}` has two types across this run's rows: make it one type in an add_map"
+            if not table_type:  # also sent when DuckLake refuses to widen the stored column, so the cause is not known
+                return (
+                    f"`{column}`: make it one type across this run's rows in an add_map; "
+                    f"if it already is, the table cannot widen it to {load_type}: `reset` the sync to rebuild the table with the new type"
+                )
             return (
                 f"`{column}` is {table_type} in the table and {load_type} in this run: "
                 "cast it back in an add_map, or `reset` the sync to rebuild its tables with the new type"
@@ -650,7 +654,8 @@ def introspect(resource: Any) -> Facts:
 def apply_window(resource: Any, cursor_path: str, start: datetime | int, end: datetime | int) -> None:
     import dlt
 
-    resource.apply_hints(incremental=dlt.sources.incremental(cursor_path, initial_value=start, end_value=end))
+    # "include" because Credible's runner uses no dlt incremental, so a NULL-cursor row loads there.
+    resource.apply_hints(incremental=dlt.sources.incremental(cursor_path, initial_value=start, end_value=end, on_cursor_value_missing="include"))
 
 
 @dataclass
@@ -873,7 +878,7 @@ def extract_stream(resource: Any, stream: str, out_dir: Path, workdir: Path) -> 
         reason = failed_job_reason(info)
         raise Refusal(
             f"dlt could not stage every file of {stream}, so the rows are partial" + (f": {reason}" if reason else ""),
-            "run again; if it repeats, check the source's rows",
+            RERUN_FIX,
         )
     return sink.files, seen
 
@@ -904,15 +909,21 @@ def short(value: Any, limit: int = 200) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
+def stream_name(resource: Any, normalize: Callable[[str], str]) -> str:
+    """A resource's stream: its static table name, else its name, as `spec_from_hints` reads it from the table schema."""
+    table_name = getattr(resource, "table_name", None)
+    return normalize(table_name if isinstance(table_name, str) else resource.name)
+
+
 def select_streams(source: Any, wanted: str | None, normalize: Callable[[str], str]) -> list[Any]:
     available = list(source.selected_resources.values())
     if wanted:
         names = list(dict.fromkeys(normalize(name.strip()) for name in wanted.split(",") if name.strip()))
-        present = {normalize(resource.name) for resource in available}
+        present = {stream_name(resource, normalize) for resource in available}
         unknown = [name for name in names if name not in present]
         if unknown:
             raise Refusal(f"no stream named {', '.join(unknown)}", f"the source has: {', '.join(sorted(present))}")
-        available = [resource for name in names for resource in available if normalize(resource.name) == name]
+        available = [resource for name in names for resource in available if stream_name(resource, normalize) == name]
     return available
 
 

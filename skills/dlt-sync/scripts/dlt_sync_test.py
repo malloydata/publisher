@@ -426,6 +426,9 @@ class FailureTests(unittest.TestCase):
         self.assertIn("ValueError: boom", str(explain_failure([("PipelineStepFailed", "outer"), ("ValueError", "boom")])))
         self.assertIn("dlt failed", str(explain_failure([])))
 
+    def test_a_generic_failure_and_a_partial_load_share_one_fix(self):
+        self.assertEqual(explain_failure([("OSError", "No space left on device")]).fix, dlt_sync.RERUN_FIX)
+
 
 class FixTests(unittest.TestCase):
     def error(self, reason, detail=None):
@@ -450,8 +453,8 @@ class FixTests(unittest.TestCase):
     def test_a_type_change_against_a_null_table_type_does_not_say_none(self):
         fix = fix_for(self.error("LOAD_COLUMN_MISMATCH", {"column": "doc", "tableType": None, "loadType": "JSON", "violation": "type_change"}))
         self.assertNotIn("None", fix)
-        self.assertEqual(fix, "`doc` has two types across this run's rows: make it one type in an add_map")
-        self.assertNotIn("reset", fix)
+        self.assertIn("make it one type across this run's rows in an add_map", fix)
+        self.assertIn("cannot widen it to JSON: `reset` the sync", fix)
 
     def test_the_lost_files_conflict_destination_and_key_refusals_say_what_to_do(self):
         expected = {
@@ -514,6 +517,13 @@ class SelectStreamsTests(unittest.TestCase):
 
     def test_resources_that_snake_case_to_one_name_are_both_kept_for_the_stream_check(self):
         self.assertEqual(self.names(self.source("Order Items", "order_items"), "order_items"), ["Order Items", "order_items"])
+
+    def test_a_stream_is_named_by_its_static_table_name(self):
+        source = types.SimpleNamespace(selected_resources={"orders": types.SimpleNamespace(name="orders", table_name="order_rows")})
+        self.assertEqual(self.names(source, "order_rows"), ["orders"])
+        with self.assertRaises(Refusal) as refused:
+            self.names(source, "orders")
+        self.assertIn("order_rows", refused.exception.fix)
 
     def test_an_unknown_stream_is_refused_naming_the_ones_the_source_has(self):
         with self.assertRaises(Refusal) as refused:
