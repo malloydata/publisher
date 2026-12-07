@@ -10,6 +10,10 @@
  *    `<route>-invalid`: `#(secure)` on a source, `#(materialize)` on a view.
  *  - **Parse.** A `tag` payload the tag parser cannot read fails the load as
  *    `<route>-unparseable`, where a reader would otherwise drop it.
+ *  - **Statement.** A note written before a statement that declares two or
+ *    more fields (`#(index)` over `dimension: c is d, e is f`) applies to
+ *    each of them, so it fails the load as `<route>-invalid`: written before
+ *    each field, it says which.
  *
  * A route with a check of its own keeps it, and this one skips what that
  * check reports, so a note gets one finding: see {@link OWN_PLACEMENT_CHECKS}
@@ -44,6 +48,19 @@ export interface PlacedNote {
     * route's own reader of a source's fields does not read.
     */
    nested?: true;
+   /**
+    * Written before the statement that declares the field, not on the
+    * field: Malloy applies it to every field the statement declares.
+    */
+   statement?: NoteStatement;
+}
+
+/** The statement a statement-level note was written before. */
+export interface NoteStatement {
+   /** As written: `dimension:`, `group_by:`, `join_one:`. */
+   keyword: string;
+   /** The fields it declares, by name. */
+   fields: readonly string[];
 }
 
 /** A check a route's own reader makes, which this module leaves to it. */
@@ -220,6 +237,58 @@ export function misplacedRouteFindings(
    return findings;
 }
 
+/** An include's access lists, which name fields rather than declare them. */
+const ACCESS_LISTS: ReadonlySet<string> = new Set([
+   "public:",
+   "private:",
+   "internal:",
+]);
+
+/**
+ * A `<route>-invalid` finding for each note on an owned route written before
+ * a statement that declares two or more fields (`#(classification) "pii"`
+ * over `dimension: x is …, y is …`), which applies it to each of them. A
+ * note before a statement that declares one field is that field's. A note whose route does not attach there at all is
+ * left to {@link misplacedRouteFindings}, so it gets one finding.
+ */
+export function statementRouteFindings(
+   notes: Iterable<PlacedNote>,
+): AnnotationFinding[] {
+   const findings: AnnotationFinding[] = [];
+   for (const note of notes) {
+      const { statement } = note;
+      if (!statement || statement.fields.length < 2) continue;
+      const owned = ownedRoute(note.text);
+      if (!owned) continue;
+      if (
+         note.placement !== undefined &&
+         !attachesToOf(owned.route, note.text).placements.includes(
+            note.placement,
+         )
+      ) {
+         continue;
+      }
+      const line = note.text.trim().split(/\r?\n/, 1)[0] ?? "";
+      const shown = line.length > 80 ? `${line.slice(0, 77)}...` : line;
+      const names = statement.fields;
+      const listedNames =
+         names.length > 4
+            ? `${names.slice(0, 3).join(", ")}, …`
+            : names.join(", ");
+      findings.push({
+         route: owned.route,
+         outcome: "malformed",
+         code: invalidCode(owned.route),
+         message:
+            `\`${shown}\` before \`${statement.keyword}\` applies to all ` +
+            `${names.length} fields it ${ACCESS_LISTS.has(statement.keyword) ? "names" : "declares"} (${listedNames})`,
+         rewrite: "write it before each field",
+         ...whereOf(note),
+      });
+   }
+   return findings;
+}
+
 /**
  * A `<route>-unparseable` finding for each note on an owned `tag` route
  * whose payload the tag parser cannot read. A note that reads the
@@ -267,6 +336,23 @@ export function placementCodes(): string[] {
       return reported.length > 0 ? [invalidCode(route)] : [];
    });
    return [...new Set(codes)].sort();
+}
+
+/** Whether {@link statementRouteFindings} checks notes on `route`. */
+export function checksStatementNotes(route: string): boolean {
+   const spec = PUBLISHER_ROUTES[route];
+   return spec !== undefined && !spec.reserved && route !== "" && route !== "!";
+}
+
+/**
+ * Every `<route>-invalid` code: {@link placementCodes}, and those
+ * {@link statementRouteFindings} can write.
+ */
+export function invalidCodes(): string[] {
+   const statement = Object.keys(PUBLISHER_ROUTES)
+      .filter(checksStatementNotes)
+      .map(invalidCode);
+   return [...new Set([...placementCodes(), ...statement])].sort();
 }
 
 /** Every `<route>-unparseable` code {@link unparseableRouteFindings} can write. */
