@@ -28,8 +28,13 @@ serving from its table.
 Here `weekly` is stamped `fallback=stale_ok`, the fallback under which a failed stored
 read returns its error, but its table is gone before the bind, so the bind does not
 serve from it and it answers live. `daily` is fresh with `fallback=live`. Its table is
-then dropped out-of-band. `daily` says the tier is optional, and nothing serving
-alongside it says otherwise, so the query is recomputed live.
+then replaced out-of-band by a view of the same columns whose read fails with a
+division by zero: a run-time failure that is not a schema error, so it degrades to
+live only when every binding that serves alongside `daily` allows it (a table that is
+gone, or has lost a column, answers live whatever the bindings say, and so could not
+show the rule). `daily` says the tier is optional, and nothing serving alongside it
+says otherwise, so the query is recomputed live. Were `weekly` serving, its
+`stale_ok` would keep the error.
 
 ## Publisher
 
@@ -121,16 +126,20 @@ Expect:
 
 ## Operator orders_pg
 
-An operator drops the table `daily` is bound to — a reclaimed generation the binding
-has not caught up with.
+An operator replaces the table `daily` is bound to with a view of the same columns
+whose read fails at run time: the columns match its contract, so this is no schema
+error, and only the bindings' fallbacks decide whether it degrades.
 
 ```sql
 DROP TABLE IF EXISTS public.rfs_daily;
+CREATE VIEW public.rfs_daily AS
+  SELECT order_date, total / (SELECT count(*) - count(*) FROM public.rfs_orders) AS total
+  FROM (VALUES (DATE '2026-01-01', 150::numeric)) AS t(order_date, total);
 ```
 
 ## Query daily (again)
 
-The routed query fails against the missing table. `daily` declares the tier optional,
+The routed query fails with a division by zero. `daily` declares the tier optional,
 and the only other binding in the manifest is not serving from a table at all, so it
 has no say. 1050 proves the answer came from the warehouse.
 
