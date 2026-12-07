@@ -2380,9 +2380,20 @@ function storedColumnsOf(
    ];
    const clash = joinedColumns.find((c) => ownColumns.has(nameOf(c.column)));
    if (clash) {
+      const own = columns.find(
+         (c) => nameOf(c.column) === nameOf(clash.column),
+      );
+      // Say when only case makes them one name, or the message reads as
+      // a clash the author cannot see.
+      const byCase =
+         own !== undefined && own.column !== clash.column
+            ? ` (\`${own.column}\`): a ` +
+              `${describeDialects(new Set([String(def.dialect)]))} table ` +
+              "ignores the case of a column's name"
+            : "";
       return new Declined(
          `the inlined column \`${clash.column}\` has the name of one of the ` +
-            "source's own dimensions",
+            `source's own dimensions${byCase}`,
          { refused: "inline_unsupported" },
       );
    }

@@ -626,6 +626,30 @@ source: orders is orders_raw extend {
    );
 
    it(
+      "says when an inlined column clashes with one of the source's own only by case",
+      async () => {
+         const c = await compiled(`${JOINED}
+#(materialize) inline=["regions"]
+source: orders is orders_raw extend {
+  join_one: regions with region
+  dimension: REGIONS__LABEL is upper(region)
+}
+`);
+         expect(generatedPlans(c)).toEqual([]);
+         const findings = (c.annotationFindings ?? []).filter(
+            (f) => f.code === "materialize-not-built",
+         );
+         expect(findings.map((f) => f.subject)).toEqual(["orders"]);
+         expect(findings[0].message).toContain(
+            "`regions__label` has the name of one of the source's own " +
+               "dimensions (`REGIONS__LABEL`): a duckdb table ignores the " +
+               "case of a column's name",
+         );
+      },
+      { timeout: 30000 },
+   );
+
+   it(
       "names a table after the author's source when name= is absent",
       async () => {
          const c = await compiled(`${BASE}

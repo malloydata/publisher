@@ -1383,6 +1383,19 @@ describe("publisher proxy introspection", () => {
          expect(relayed?.columns?.some((c) => "collation" in c)).toBe(false);
          // Before, the list relayed as complete and every string binary.
          expect(hostCollated(relayed)).toBeUndefined();
+         // With no default collation the answer never claimed one, so it
+         // reads as a host that does not report collations: still unproved.
+         stubFetch({
+            asOf: "2026-11-28T00:00:00.000Z",
+            relationKind: "table",
+            collationRead: "information_schema",
+            columns,
+         });
+         const bare = await forwardedTableCollations(conn, "s", "s.t");
+         expect(bare?.collationUnsupported).toBe(
+            "The remote connection does not report collations",
+         );
+         expect(hostCollated(bare)).toBeUndefined();
       }
       // The same answer with nothing cut still proves.
       stubFetch({

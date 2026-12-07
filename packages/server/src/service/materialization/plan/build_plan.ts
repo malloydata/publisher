@@ -2899,8 +2899,7 @@ export function derivePackagePlan(
       compiled.annotationFindings,
       counts,
    );
-   const { refusalNotices } = projected;
-   const { annotationFindings } = projected;
+   const { annotationFindings, refusalNotices } = projected;
    const refusedPlan = withRefusalOrigins(
       projected.plan,
       compiled.tables,
