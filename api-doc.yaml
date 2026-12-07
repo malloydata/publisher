@@ -2888,6 +2888,12 @@ paths:
         spelling: an import rename is refused like the source, but a rename in a model file, an
         inline `extend` in the query, and a `compose(…)` resolving to a stored member run live.
 
+        A query whose answer reads a stored table past its freshness window, under
+        `freshness.fallback="fail"`, answers 409 with `reason` STALE_TABLE_REFUSED: it is not run
+        against the stale table and not answered live, and the same query succeeds once a build
+        refreshes the table. The 404s and 403s of the published surface and the source's gates
+        decide first.
+
         A query that reads an extract (a
         `.table()` of a target the package declares with `#(extract) into=`) is answered only from the extract's own table, never from its origin
         or from a same-named table of the managed database. When that table cannot answer, the
@@ -4954,6 +4960,10 @@ components:
             that declares a stored table of its own, with no ready table of it
             bound. Retry once the table is built; `unbuiltReason` says why it
             is not ready.
+          * STALE_TABLE_REFUSED: a query whose answer reads a stored table
+            past its freshness window, whose source declares
+            `freshness.fallback="fail"`. Never answered live or from the stale
+            table; retry once a build refreshes it.
           * EXTRACT_AWAITING_BUILD: a query read an extract (`#(extract) into=`)
             with no table for its target here: not built yet, or not yet bound
             on this server. Retry once it is built.
@@ -8511,7 +8521,8 @@ components:
           enum: [live, stale_ok, fail]
           description: >-
             Declared query-time behavior when the freshness window is missed:
-            serve live, serve the stale table, or fail the query.
+            serve live, serve the stale table, or fail the query (409
+            STALE_TABLE_REFUSED).
 
     Model:
       type: object
@@ -12003,6 +12014,13 @@ components:
             or not at all, never run live against the warehouse; it is
             deferred, not wrong, and the same query succeeds once the table is
             built. The body's `unbuiltReason` says why the table is not ready.
+
+            STALE_TABLE_REFUSED, on a 409 from a model query, means the query's
+            answer reads a stored table past its freshness window, and the
+            table's source declares `freshness.fallback="fail"`: the query is
+            run neither against the stale table nor live. It is deferred, not
+            wrong, and the same query succeeds once a build refreshes the
+            table.
             Only `queryClass: index` is refused this way: the same query in any
             other class is answered as before. Every governance check (the
             package's published surface, `#(authorize)`, row-level gates)
@@ -12199,7 +12217,7 @@ components:
             CONNECTION_REPLACING, CONNECTION_UNRECOVERABLE, STORE_UNRECOVERABLE,
             CONNECTION_CRASHED_BY_QUERY, CONNECTION_SETUP_CRASHED, RESULT_TRUNCATED,
             RESULT_SHAPE_MISMATCH, STORAGE_ACCESS_DENIED, PATH_ACCESS_DENIED, ACCESS_DENIED,
-            INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT,
+            INHERITED_FILTER_UNVERIFIED, INDEX_SOURCE_UNBUILT, STALE_TABLE_REFUSED,
             EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED, EXTRACT_EXPIRED,
             EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED, EXTRACT_SQL_REFUSED,
             EXTRACT_TARGET_REFUSED, EXTRACT_DESCRIBE_ORIGIN_REFUSED,
@@ -15131,8 +15149,10 @@ components:
           type: string
           enum: [live, stale_ok, fail]
           description: >-
-            Per-version read-time policy when the entry is stale. Never combined
-            across versions; each version's entries carry its own declared fallback.
+            Per-version read-time policy when the entry is stale: `live` answers
+            live, `stale_ok` reads the stale table, and `fail` refuses a query
+            that reads it (409 STALE_TABLE_REFUSED). Never combined across
+            versions; each version's entries carry its own declared fallback.
         ledger:
           $ref: "#/components/schemas/LedgerEntry"
           description: >-

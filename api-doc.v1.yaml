@@ -6056,6 +6056,7 @@ components:
         - ACCESS_DENIED
         - INHERITED_FILTER_UNVERIFIED
         - INDEX_SOURCE_UNBUILT
+        - STALE_TABLE_REFUSED
         - EXTRACT_AWAITING_BUILD
         - EXTRACT_REFUSED
         - EXTRACT_EXPIRED
@@ -7219,7 +7220,7 @@ components:
             - serve_expired
             - fail
           description: "What a query does when the freshness window is missed: serve from the warehouse (`publisher.json` spells
-            it `live`), serve the table past its window (`publisher.json` spells it `stale_ok`), or fail the query."
+            it `live`), serve the table past its window (`publisher.json` spells it `stale_ok`), or fail the query (409 `STALE_TABLE_REFUSED`)."
         windowSeconds:
           type: integer
           description: The maximum acceptable staleness of the package's materialized sources, in seconds. An orchestrator
