@@ -86,8 +86,10 @@ function signatureOf(stat: fs.Stats): string {
 
 /**
  * A header name as HTTP allows one (a token), and a value of printable ASCII
- * and tabs. fetch refuses a value outside Latin-1 (a pasted curly quote), and
- * that refusal would read as a provider error on every call.
+ * and tabs. This is narrower than fetch on purpose: fetch also sends Latin-1
+ * bytes (`café`), but a value outside ASCII is more often a paste error (a
+ * curly quote) than meant. Refusing it here makes the whole file unusable,
+ * which the log names, rather than a provider error on every call.
  */
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const HEADER_VALUE = /^[\t\x20-\x7e]*$/;
@@ -178,7 +180,9 @@ export function readCredentialFile(
    let stat: fs.Stats | undefined;
    const cached = cache.get(file);
    try {
-      stat = statOnce(file);
+      // One stat. A symlink caught dangling mid-swap reads as missing for
+      // this call only; the next call sees the swapped file.
+      stat = fs.statSync(file);
       signature = signatureOf(stat);
    } catch (error) {
       // A stat that fails for any reason but "not there" (EACCES, EIO) says
@@ -211,19 +215,6 @@ export function readCredentialFile(
    cache.set(file, { signature, read, logged: summary });
    if (summary !== cached?.logged) logChange(file, label, read);
    return read;
-}
-
-/**
- * Stat `file`, once more after a "not there": a mounted secret is swapped by
- * repointing a symlink, and a stat can land in the instant it dangles.
- */
-function statOnce(file: string): fs.Stats {
-   try {
-      return fs.statSync(file);
-   } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
-      return fs.statSync(file);
-   }
 }
 
 /** What a log line says about a read: never the key, a header value or the base URL. */
