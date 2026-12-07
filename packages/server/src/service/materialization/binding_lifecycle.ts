@@ -92,6 +92,7 @@ import {
    incrementalEntriesOf,
 } from "./run/incremental_upstream";
 import { pairLeavesOf } from "./domain/table_plans";
+import { HOST_COLLATIONS } from "./simulation_facts";
 import type {
    BuildManifest,
    FreshnessManifest,
@@ -2138,4 +2139,5 @@ const readStringCapabilitiesLogged: typeof refreshStringCapabilities = (
       ...args,
       onUnread: logStringCapabilityUnread,
       onDryRunFallback: logDryRunFallback,
+      host: HOST_COLLATIONS,
    });

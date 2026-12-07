@@ -65,6 +65,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "admin.port": "PUBLISHER_ADMIN_PORT",
    "admin.host": "PUBLISHER_ADMIN_HOST",
    "admin.requestTimeoutMs": "PUBLISHER_ADMIN_REQUEST_TIMEOUT_MS",
+   "admin.loadSlots": "PUBLISHER_ADMIN_LOAD_SLOTS",
    "admin.memoryLimit": "PUBLISHER_ADMIN_MEMORY_LIMIT",
    "admin.maxTempDirectorySize": "PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE",
    "admin.catalogDatabase": "PUBLISHER_ADMIN_CATALOG_DATABASE",
@@ -96,6 +97,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "duckdb.tempDirectory": "PUBLISHER_DUCKDB_TEMP_DIRECTORY",
    "ducklake.rowGroupSizeBytes": "PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES",
    "ducklake.targetFileSizeBytes": "PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES",
+   "duckdb.storageReadStats": "PUBLISHER_DUCKDB_STORAGE_READ_STATS",
    "materialize.simulate": "PUBLISHER_MATERIALIZE_SIMULATE",
    "materialization.schedulerEnabled":
       "PUBLISHER_MATERIALIZATION_SCHEDULER_ENABLED",
@@ -142,6 +144,9 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
       "PUBLISHER_RETRIEVAL_EMBEDDING_QUERY_PREFIX",
    "retrieval.embedding.documentPrefix":
       "PUBLISHER_RETRIEVAL_EMBEDDING_DOCUMENT_PREFIX",
+   "retrieval.embedding.credentialFile":
+      "PUBLISHER_RETRIEVAL_EMBEDDING_CREDENTIAL_FILE",
+   "retrieval.llm.credentialFile": "PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE",
    "retrieval.dimensionValues.enabled":
       "PUBLISHER_RETRIEVAL_DIMENSION_VALUES_ENABLED",
 };

@@ -11,6 +11,7 @@ import {
   checkTarballs,
   finishedTags,
   formatRecord,
+  overrideOf,
   parseRecord,
   unfinishedTags,
   verifyRecord,
@@ -29,11 +30,27 @@ const record = {
     },
   ],
   digest: `sha256:${"a".repeat(64)}`,
+  override: null,
 };
 
 describe("the release record", () => {
   it("reads back what it wrote", () => {
     expect(parseRecord(formatRecord(record))).toEqual(record);
+  });
+
+  it("carries an admin's version override, and reads it back", () => {
+    const overridden = {
+      ...record,
+      override: overrideOf(record.tags, "0.20.0"),
+    };
+    expect(overridden.override).toEqual({
+      computed: "0.20.0",
+      version: "0.19.5",
+    });
+    expect(formatRecord(overridden)).toContain("override 0.20.0 0.19.5");
+    expect(parseRecord(formatRecord(overridden))).toEqual(overridden);
+    expect(parseRecord(formatRecord(record))?.override).toBeNull();
+    expect(overrideOf(record.tags, "")).toBeNull();
   });
 
   it("is not read from a message that is not one", () => {

@@ -45,7 +45,11 @@ const seedSql = [
 const model = `##! experimental.access_modifiers
 source: lines is duckdb.table('lines_raw') include {
   #(classification) "none"
-  public: line_id, order_id, qty
+  public: line_id
+  #(classification) "none"
+  public: order_id
+  #(classification) "none"
+  public: qty
   #(classification) "none"
   # label="Line kind"
   public: kind
@@ -61,7 +65,13 @@ source: lines is duckdb.table('lines_raw') include {
 #(carries) ["none", "pii"]
 source: orders is duckdb.table('orders_raw') include {
   #(classification) "none"
-  public: id, amount, region, order_time
+  public: id
+  #(classification) "none"
+  public: amount
+  #(classification) "none"
+  public: region
+  #(classification) "none"
+  public: order_time
   #(classification) "pii"
   # label="Buyer"
   public: buyer
@@ -88,7 +98,11 @@ source: orders is duckdb.table('orders_raw') include {
 #(carries) ["none"]
 source: open_orders is duckdb.table('orders_raw') include {
   #(classification) "none"
-  public: id, amount, region
+  public: id
+  #(classification) "none"
+  public: amount
+  #(classification) "none"
+  public: region
   #(classification) "pii"
   internal: buyer
 } extend {

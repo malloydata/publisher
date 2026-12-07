@@ -196,14 +196,14 @@ source: a is one extend {
       const source = `## artifact { title="T" tiles=["a -> by_cat", "a -> by_brand"] }
 source: a is one extend {
   view: by_cat is by_category
-  # drill { to=self }
+  # drill { to="self" }
   view: by_brand is by_brand_view
 }`;
       const out = await spliced(source, (d) => {
          d.tiles = d.tiles.filter((t) => t.name !== "by_cat");
       });
       expect(out).toContain(
-         "source: a is one extend {\n  # drill { to=self }\n  view: by_brand is by_brand_view\n}",
+         'source: a is one extend {\n  # drill { to="self" }\n  view: by_brand is by_brand_view\n}',
       );
       expect(out).not.toContain("by_cat");
    });

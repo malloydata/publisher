@@ -16,6 +16,7 @@ Add `#(doc)` tags to describe sources and fields in plain language so they are e
 | ----------- | -------------------------------------------------------------------------- | -------------------------------------- |
 | `#(doc)`    | Plain-language description for natural-language search                     | source, dimension, measure, view, join |
 | `#(filter)` | Deprecated. Never add one; declare a `given:` instead (see `malloy-model`) | source                                 |
+| `#(index)`  | Puts the dimension's values in value search (see below)                    | dimension                              |
 
 `#(doc)` is a standard Malloy annotation. It documents a field or source with a human-readable description that downstream tools can surface and search against.
 
@@ -37,6 +38,19 @@ measure:
   #(doc) Total revenue from all orders in USD
   # currency
   revenue is sum(total)
+```
+
+**One annotation per line.** After `#(index)` (or any tag route), the rest of the line is read as tag properties, and a `#` starts a comment, so `#(index) #(doc) "…"` documents nothing. Publisher fails the load on it: put `#(doc)` on its own line.
+
+### `#(index)`: values for value search
+
+`#(index)` on a dimension puts its distinct values in value search, so a question that names a value ("orders from Denver") finds the field that holds it. Write it exactly `#(index)`, on its own line, on a dimension only. Its keys are `refresh=` (`"full"` or `"incremental"`), `freshness.window=` (a whole number and one unit, such as `"24h"`) and `freshness.fallback=` (`"live"` or `"stale_ok"`). Anything else, or another value, fails the load, naming the line and the fix: `#(index_values)` (write `#(index)`), a bare word such as `#(index) primary_key` (a primary key is declared with `primary_key:` on the source), an unknown key such as `n=`, and `#(index)` on a measure, a view or a join.
+
+```malloy
+dimension:
+  #(index)
+  #(doc) City the store is in
+  store_city is city
 ```
 
 ### Writing Doc Strings for Retrieval

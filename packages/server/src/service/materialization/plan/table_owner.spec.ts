@@ -94,7 +94,7 @@ describe("tableOwnerOf", () => {
    it("never counts queryMetadata as claiming a table", async () => {
       expect(
          await ownersOf(
-            `${FLAG}${T}#@ queryMetadata.team="ops"\nsource: tq is duckdb.table('x')\n#@ queryMetadata.team="ops"\nsource: qq is t -> { select: * }\n#(materialize)\n#@ queryMetadata.team="ops"\nsource: mq is t extend { dimension: c is a + 1 }\n`,
+            `${FLAG}${T}#@ query_metadata.team="ops"\nsource: tq is duckdb.table('x')\n#@ query_metadata.team="ops"\nsource: qq is t -> { select: * }\n#(materialize)\n#@ query_metadata.team="ops"\nsource: mq is t extend { dimension: c is a + 1 }\n`,
          ),
       ).toMatchObject({ tq: "none", qq: "none", mq: "materialize" });
    });

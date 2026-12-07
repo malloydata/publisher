@@ -292,6 +292,8 @@ export interface ValueMatch {
    score: number;
    /** Spelling: exact, words or ngram. Meaning: the score is the cosine. */
    how: "exact" | "words" | "ngram" | "meaning";
+   /** On a nomination's match: the phrase it matched (the first, if several did). */
+   phrase?: string;
 }
 
 /** A dimension a phrase nominated, with the values that did it. */
@@ -556,7 +558,11 @@ export class ValueIndex {
       phrases: readonly string[],
       allow: ValueAllow = () => true,
    ): ValueNomination[] {
-      return this.nominateFrom(phrases.map((p) => this.search(p, allow)));
+      return this.nominateFrom(
+         phrases.map((p) =>
+            this.search(p, allow).map((m) => ({ ...m, phrase: p })),
+         ),
+      );
    }
 
    /**
@@ -568,7 +574,12 @@ export class ValueIndex {
       allow: ValueAllow = () => true,
    ): ValueNomination[] {
       return this.nominateFrom(
-         phrases.map((p) => this.searchByMeaning(p.phrase, p.vec, allow)),
+         phrases.map((p) =>
+            this.searchByMeaning(p.phrase, p.vec, allow).map((m) => ({
+               ...m,
+               phrase: p.phrase,
+            })),
+         ),
       );
    }
 
@@ -813,7 +824,7 @@ export async function buildValueIndex(args: {
       ms: 0,
    };
    for (const node of args.catalog.nodes.values()) {
-      if (node.kind !== "dimension" || node.copyOf) continue;
+      if (node.kind !== "dimension") continue;
       for (const value of args.parts.get(node.key)?.values ?? []) {
          const normalized = normalizeText(value);
          if (!normalized) continue;

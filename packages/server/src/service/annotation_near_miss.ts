@@ -17,38 +17,87 @@
  * gate such as `#(authorise)` (`misspelledGateRoute`), are left to that
  * refusal, and the matching itself is shared with it (`isRouteAttempt`).
  *
+ * A note on the `#(column)` route is checked here too, on every field
+ * (service/column_note.ts): one that does not parse, sets a key other than
+ * `compare=`, or sets another value fails the load. On a query's or view's
+ * output field only `#(column)` and its near misses are checked.
+ *
+ * A note that reaches for the dimension index is held to the index rule
+ * (service/index_note.ts): only `#(index)`, with its own keys, is read, and
+ * anything else fails the load.
+ *
  * A note whose prefix Malloy cannot route at all (`#percent`) is reported too
  * (`annotation-malformed-route`): Malloy warns at compile, but nothing carried
  * that warning to the package until now.
  *
  * Glued prefixes Publisher reads (`#(carries)["x"]`, `#"Orders`) are on their
  * route, so they are never reported as doing nothing.
+ *
+ * The same scan carries the registry's placement and parse checks
+ * (`annotation_placement.ts`): a note on an owned route where the route does
+ * not attach, or whose tag does not parse, fails the load.
  */
 
-import type { DocumentLocation, ModelDef, StructDef } from "@malloydata/malloy";
-import { isSourceDef } from "@malloydata/malloy";
+import type {
+   DocumentLocation,
+   FieldDef,
+   ModelDef,
+   PipeSegment,
+   QueryFieldDef,
+   StructDef,
+} from "@malloydata/malloy";
+import {
+   expressionIsAggregate,
+   expressionIsAnalytic,
+   isSourceDef,
+} from "@malloydata/malloy";
 import {
    editDistance,
    foldRouteName,
+   isIndexFamilyNote,
    MATERIALIZATION_NEAR_MISS_CODE,
    MATERIALIZE_V2_ROUTES,
    payloadOfNote,
    PUBLISHER_ROUTES,
    publisherRouteOf,
+   ROUTES_READ_BY_MALLOY,
    routeOfNote,
    type AnnotationFinding,
+   type Placement,
 } from "./annotation_reader";
+import {
+   invalidCode,
+   misplacedRouteFindings,
+   statementRouteFindings,
+   unparseableRouteFindings,
+   type NoteStatement,
+   type PlacedNote,
+} from "./annotation_placement";
 import {
    isReservedRoute,
    notePositionKey,
    ownLevelNotes,
    ownModelNoteObjects,
    type AnnotationNote,
+   type AnnotationsDef,
 } from "./annotations";
 import { collectAuthorizeNearMissesAllRoutes } from "./authorize";
+import { readColumnNote } from "./column_note";
+import {
+   ANNOTATION_OLD_KEY_FORM_CODE,
+   oldKeyFormMessage,
+   oldKeyForms,
+} from "./old_key_forms";
+import { indexNoteFindings } from "./index_note";
 
 /** The code of a finding for an annotation that was reaching for one of Publisher's routes. */
 export const ANNOTATION_NEAR_MISS_CODE = "annotation-near-miss";
+
+/**
+ * The code of the load failure for a model whose annotation walk ran out of
+ * budget, so some of its notes were never checked.
+ */
+export const ANNOTATION_WALK_INCOMPLETE_CODE = "annotation-walk-incomplete";
 
 /** The code of a finding for an annotation whose prefix Malloy cannot route. */
 export const ANNOTATION_MALFORMED_ROUTE_CODE = "annotation-malformed-route";
@@ -59,9 +108,14 @@ export const ANNOTATION_MALFORMED_ROUTE_CODE = "annotation-malformed-route";
  */
 export const ANNOTATION_GATE_NEAR_MISS_CODE = "annotation-gate-near-miss";
 
-/** The bracketed app routes Publisher owns, as `#(name)`, v2's included. */
-const OWNED_ROUTES: readonly string[] = Object.keys(PUBLISHER_ROUTES)
-   .filter((route) => !isReservedRoute(route))
+/**
+ * The bracketed app routes Publisher owns, as `#(name)`, v2's and the
+ * reserved ones included. An alias is never suggested: `#(text)` is read as
+ * itself, and must not be what a near miss of `#(test)` is pointed at.
+ */
+const OWNED_ROUTES: readonly string[] = Object.entries(PUBLISHER_ROUTES)
+   .filter(([route, spec]) => !isReservedRoute(route) && !spec.aliasOf)
+   .map(([route]) => route)
    .sort();
 
 /** Whether Publisher reads `route`. */
@@ -69,29 +123,68 @@ function routeIsRead(route: string): boolean {
    return route in PUBLISHER_ROUTES;
 }
 
-/** The routes a materialization declaration is written on. */
+/**
+ * The routes a materialization declaration is written on, `#(column)`
+ * included: an extract's output column declares its comparison there.
+ */
 const MATERIALIZATION_ROUTES: ReadonlySet<string> = new Set([
    "@",
    ...MATERIALIZE_V2_ROUTES,
    "extract",
+   "column",
 ]);
 
 /**
- * Routes a near miss must come within one edit of. `extract` sits two edits
- * from ordinary words another app may route on (`#(exact)`, `#(extra)`,
- * `#(retract)`, `#(attract)`), and its near miss fails the load.
+ * Routes a near miss must come within one edit of, because each sits two
+ * edits from ordinary words another app may route on (`#(exact)`,
+ * `#(extra)`, `#(retract)`, `#(volume)`), and its near miss fails the load.
  */
-const ONE_EDIT_ROUTES: ReadonlySet<string> = new Set(["extract"]);
+const ONE_EDIT_ROUTES: ReadonlySet<string> = new Set(["extract", "column"]);
+
+/**
+ * Routes whose near miss must be bracketed: `#column` is far likelier the
+ * renderer's `# column { width=… }` tag with its space dropped than an
+ * attempt at `#(column)`, so it stays a malformed-prefix warning.
+ */
+const BRACKETED_ROUTES: ReadonlySet<string> = new Set(["column"]);
+
+/**
+ * The bare tag words the Malloy renderer reads as its own, which a bare `#`
+ * tag may open with although Publisher owns a route of the same name:
+ * `# column { width=… }`.
+ */
+const RENDERER_TAG_WORDS: ReadonlySet<string> = new Set(["column"]);
+
+/**
+ * The words a bare `#` or `##` tag may not open with: each route Publisher
+ * owns (reserved routes and aliases included), the renderer's own tag words
+ * excepted. `# doc …` is a render tag nothing reads; `#(doc) …` is meant.
+ */
+const BARE_ROUTE_WORDS: ReadonlySet<string> = new Set(
+   Object.keys(PUBLISHER_ROUTES).filter(
+      (route) => /^[A-Za-z_]\w*$/.test(route) && !RENDERER_TAG_WORDS.has(route),
+   ),
+);
 
 /** The `#@` directives that make a source persist or roll up. */
 const PERSIST_DIRECTIVES: readonly string[] = ["persist", "preaggregate"];
 
 /** One annotation as the scan reads it. */
-export interface ScannedNote {
+export interface ScannedNote extends PlacedNote {
    text: string;
    at?: DocumentLocation;
    /** The source, or `source.field`, the note is on, when known. */
    subject?: string;
+   /**
+    * On a query's or view's output field, where only the `#(column)` route
+    * is checked: the scan of every other route stops at a source's fields.
+    */
+   output?: true;
+   /**
+    * Not a note: the walk ran out of budget at `subject`, so its fields and
+    * every field after them are unread (`annotation-walk-incomplete`).
+    */
+   unread?: true;
 }
 
 /** What a near miss was reaching for. */
@@ -100,6 +193,10 @@ interface Intended {
    spelling: string;
    /** Its route, for the finding. */
    route: string;
+   /** Spelled right, with its payload glued to it: `#(extract)into="…"`. */
+   glued?: true;
+   /** Written as a bare tag opening with the route's name: `# doc …`. */
+   bare?: true;
 }
 
 /**
@@ -181,6 +278,16 @@ function intendedRoute(text: string): Intended | "malformed" | undefined {
       if (word !== undefined && PERSIST_DIRECTIVES.includes(word)) {
          return { spelling: `#@ ${word}`, route: "@" };
       }
+      // `# doc …`, `## materialize name="t"`: a line tag named for an owned
+      // route. A block note (`##| …`) is the notebook lint's to report.
+      const opening = firstWord(payload);
+      if (
+         opening !== undefined &&
+         BARE_ROUTE_WORDS.has(opening) &&
+         !/^##?\|/.test(trimmed)
+      ) {
+         return { spelling: `#(${opening})`, route: opening, bare: true };
+      }
       // `# (doc) …`: a bracketed route word after a space.
       const bracketed = /^\s*[([{<]\s*([^)\]}>\s]+)\s*[)\]}>]/.exec(payload);
       if (bracketed?.[1] !== undefined) {
@@ -197,6 +304,16 @@ function intendedRoute(text: string): Intended | "malformed" | undefined {
 
    const route = routeOfNote(trimmed);
    if (route === undefined) {
+      // `#(extract)into="…"`: an owned route Malloy reads, its payload glued
+      // on, which declares nothing (`ROUTES_READ_BY_MALLOY`).
+      const gluedRoute = /^##?\(([A-Za-z_]\w*)\)(?=\S)/.exec(trimmed)?.[1];
+      if (gluedRoute !== undefined && ROUTES_READ_BY_MALLOY.has(gluedRoute)) {
+         return {
+            spelling: `#(${gluedRoute})`,
+            route: gluedRoute,
+            glued: true,
+         };
+      }
       // `#@persist`: the sigil glued to the directive.
       const glued = /^##?@([A-Za-z_]\w*)/.exec(trimmed);
       if (glued?.[1] !== undefined) {
@@ -207,10 +324,20 @@ function intendedRoute(text: string): Intended | "malformed" | undefined {
          if (directive) return { spelling: `#@ ${directive}`, route: "@" };
       }
       // `#( doc )`, `#(doc)X`, `#doc`: the first word after the prefix.
-      const attempt = /^##?\|?\s*[([{<]?\s*([A-Za-z_][\w-]*)/.exec(trimmed);
-      if (attempt?.[1] !== undefined) {
-         const intended = misspelledOwnedRoute(attempt[1]);
-         if (intended) return intended;
+      const attempt = /^##?\|?\s*([([{<]?)\s*([A-Za-z_][\w-]*)/.exec(trimmed);
+      // A reserved route spelled exactly but glued (`#(test)x`) is a
+      // malformed prefix, as it was before the name was reserved.
+      if (
+         attempt?.[2] !== undefined &&
+         !PUBLISHER_ROUTES[attempt[2]]?.reserved
+      ) {
+         const intended = misspelledOwnedRoute(attempt[2]);
+         if (
+            intended &&
+            (attempt[1] !== "" || !BRACKETED_ROUTES.has(intended.route))
+         ) {
+            return intended;
+         }
       }
       return "malformed";
    }
@@ -220,6 +347,32 @@ function intendedRoute(text: string): Intended | "malformed" | undefined {
    return misspelledOwnedRoute(route);
 }
 
+/**
+ * What to write for a bare tag named for a route: the route, then what
+ * followed the word. A value given to the word itself (`# doc="x"`,
+ * `# index=false`) is the payload of a prose route (`#(doc) "x"`); a tag
+ * route has no value of its own, so the route goes on a line by itself. A
+ * group (`# materialize { name="t" }`) or a path (`# index.n=1`) gives the
+ * route its keys.
+ */
+function bareRouteRewrite(
+   spelled: string,
+   route: string,
+   rest: string,
+): string {
+   const valued = /^\s*=\s*(.*)$/s.exec(rest);
+   if (valued) {
+      return PUBLISHER_ROUTES[route]?.payload === "prose"
+         ? `write \`${spelled} ${valued[1].trim()}\``
+         : `write the route as \`${spelled}\` on its own line`;
+   }
+   const group = /^\s*\{(.*)\}\s*$/s.exec(rest);
+   if (group) return `write \`${spelled} ${group[1].trim()}\``;
+   const path = /^\.(.*)$/s.exec(rest);
+   if (path) return `write \`${spelled} ${path[1].trim()}\``;
+   return `write \`${spelled}${rest ? ` ${rest.trim()}` : ""}\``;
+}
+
 /** The first line of a note, shortened for a message. */
 function shown(text: string): string {
    const line = text.trimStart().split(/[\r\n]/, 1)[0] ?? "";
@@ -227,22 +380,97 @@ function shown(text: string): string {
 }
 
 /**
- * The near-miss and malformed-route findings among `notes`, one per note.
- * The gate spellings the load refuses are skipped: that refusal names them.
+ * The near-miss and malformed-route findings among `notes`, one per note,
+ * then the registry's placement and parse findings. The gate spellings the
+ * load refuses are skipped: that refusal names them.
  */
 export function annotationNearMisses(
-   notes: Iterable<ScannedNote>,
+   scanned: Iterable<ScannedNote>,
 ): AnnotationFinding[] {
+   const notes = [...scanned];
    const findings: AnnotationFinding[] = [];
    for (const note of notes) {
-      if (collectAuthorizeNearMissesAllRoutes([note.text]).length > 0) continue;
-      const intended = intendedRoute(note.text);
-      if (intended === undefined) continue;
-      const written = shown(note.text);
       const where = {
          ...(note.subject ? { subject: note.subject } : {}),
          ...(note.at ? { at: note.at } : {}),
       };
+      if (note.unread) {
+         findings.push({
+            route: "",
+            outcome: "malformed",
+            code: ANNOTATION_WALK_INCOMPLETE_CODE,
+            message:
+               `the annotations on the fields of "${note.subject}", and on ` +
+               `every field read after them, were not checked: the model ` +
+               `has more fields than one load reads`,
+            rewrite:
+               "split the model into smaller files, or report it: no real model should reach this",
+            ...where,
+         });
+         continue;
+      }
+      if (routeOfNote(note.text.trimStart()) === "column") {
+         findings.push(
+            ...readColumnNote(note.text, note.at).findings.map((f) => ({
+               ...f,
+               ...where,
+            })),
+         );
+         continue;
+      }
+      if (!note.output && isIndexFamilyNote(note.text)) {
+         findings.push(
+            ...indexNoteFindings(note.text, note.at).map((f) => ({
+               ...f,
+               ...where,
+            })),
+         );
+         continue;
+      }
+      if (collectAuthorizeNearMissesAllRoutes([note.text]).length > 0) continue;
+      const intended = intendedRoute(note.text);
+      if (intended === undefined) continue;
+      if (
+         note.output &&
+         (intended === "malformed" || intended.route !== "column")
+      ) {
+         continue;
+      }
+      const written = shown(note.text);
+      if (intended !== "malformed" && intended.bare) {
+         const level = note.text.trimStart().startsWith("##") ? "##" : "#";
+         const spelled = `${level}(${intended.route})`;
+         // A reserved route is read by nothing yet: the message says so, and
+         // offers renaming the tag beside the route.
+         if (PUBLISHER_ROUTES[intended.route]?.reserved) {
+            findings.push({
+               route: intended.route,
+               outcome: "malformed",
+               code: invalidCode(intended.route),
+               message: `\`${written}\` uses the reserved route word \`${intended.route}\``,
+               rewrite: `write \`${spelled}\` (reserved: Publisher does not read it yet) or rename your tag`,
+               ...where,
+            });
+            continue;
+         }
+         findings.push({
+            route: intended.route,
+            outcome: "malformed",
+            code: invalidCode(intended.route),
+            message:
+               `\`${written}\` is a render tag named for \`${spelled}\`, ` +
+               `which nothing reads, so it does nothing`,
+            rewrite: bareRouteRewrite(
+               spelled,
+               intended.route,
+               payloadOfNote(note.text.trimStart())
+                  .replace(/^\s*[A-Za-z_]\w*/, "")
+                  .trimEnd(),
+            ),
+            ...where,
+         });
+         continue;
+      }
       if (intended === "malformed") {
          findings.push({
             route: "",
@@ -270,24 +498,248 @@ export function annotationNearMisses(
          code: materialization
             ? MATERIALIZATION_NEAR_MISS_CODE
             : ANNOTATION_NEAR_MISS_CODE,
-         message:
-            `\`${written}\` is not read as \`${intended.spelling}\`, so it does ` +
-            `nothing (did you mean \`${intended.spelling}\`?)`,
-         rewrite: `write \`${intended.spelling}\``,
+         message: intended.glued
+            ? `\`${written}\` is not read: nothing glued to ` +
+              `\`${intended.spelling}\` is, so it does nothing`
+            : `\`${written}\` is not read as \`${intended.spelling}\`, so it does ` +
+              `nothing (did you mean \`${intended.spelling}\`?)`,
+         rewrite: intended.glued
+            ? `put a space after \`${intended.spelling}\``
+            : `write \`${intended.spelling}\``,
          ...where,
       });
    }
-   return findings;
+   // An output field's notes are checked for `#(column)` above, and only
+   // that: placement and parse are for what a model declares.
+   const declared = notes.filter((note) => !note.output && !note.unread);
+   return [
+      ...findings,
+      ...misplacedRouteFindings(declared),
+      ...unparseableRouteFindings(declared),
+      ...statementRouteFindings(notes.filter((note) => !note.unread)),
+      ...oldKeyFormFindings(notes.filter((note) => !note.unread)),
+   ];
 }
 
 /**
- * Every annotation a model file wrote itself, once each: its `##` notes, and
- * the notes on each source, field, view, join and named query it declares.
- * A note from an imported file is that file's to report (every `.malloy` file
+ * Each old key form among `notes` (old_key_forms.ts), which fails the load
+ * with its rewrite. An output field's notes are checked as a field's: a
+ * renderer `# break` or a `# drill` is read there too.
+ */
+function oldKeyFormFindings(
+   notes: readonly ScannedNote[],
+): AnnotationFinding[] {
+   return notes.flatMap((note) => {
+      const route = routeOfNote(note.text.trimStart());
+      if (route === undefined) return [];
+      const placement =
+         note.placement === "model" || note.placement === "given"
+            ? note.placement
+            : "field";
+      return oldKeyForms({
+         route,
+         payload: payloadOfNote(note.text),
+         placement,
+      }).map((form) => ({
+         route,
+         outcome: "malformed" as const,
+         code: ANNOTATION_OLD_KEY_FORM_CODE,
+         message: oldKeyFormMessage(form),
+         rewrite: form.rewrite,
+         ...(note.subject ? { subject: note.subject } : {}),
+         ...(note.at ? { at: atLine(note.at, form.line) } : {}),
+      }));
+   });
+}
+
+/** `at` moved down `lines` lines, to the line an old form is on within its note. */
+function atLine(at: DocumentLocation, lines: number): DocumentLocation {
+   if (lines === 0) return at;
+   const line = at.range.start.line + lines;
+   return {
+      ...at,
+      range: {
+         start: { line, character: 0 },
+         end: { line, character: 0 },
+      },
+   };
+}
+
+/**
+ * The index rule's findings on `notes` alone: the check of each note that
+ * reaches for the index, and the placement of each on its route. For text
+ * appended to a saved model (`compile_model` at "append"), whose own notes
+ * the model reports.
+ */
+export function indexRuleFindings(
+   scanned: Iterable<ScannedNote>,
+): AnnotationFinding[] {
+   const declared = [...scanned].filter((note) => !note.output && !note.unread);
+   const onRoute = declared.filter((note) => {
+      const route = publisherRouteOf(note.text.trimStart());
+      return route === "index" || route === "index_values";
+   });
+   return [
+      ...declared
+         .filter((note) => isIndexFamilyNote(note.text))
+         .flatMap((note) =>
+            indexNoteFindings(note.text, note.at).map((f) => ({
+               ...f,
+               ...(note.subject ? { subject: note.subject } : {}),
+            })),
+         ),
+      ...misplacedRouteFindings(onRoute),
+   ];
+}
+
+/**
+ * How many fields one model's walk reads at most, far past any real model's:
+ * a guard against a pathological one, which fails its load rather than
+ * leave notes unread.
+ */
+const MAX_WALKED_FIELDS = 2_000_000;
+
+/** Where a field of a source sits: a view, a join, a measure or a dimension. */
+function fieldPlacement(field: FieldDef): Placement {
+   if (field.type === "turtle") return "view";
+   // A record or array column is a join in the IR, and a dimension to its author.
+   if ("join" in field && field.type !== "record" && field.type !== "array") {
+      return "join";
+   }
+   return "expressionType" in field &&
+      expressionIsAggregate(field.expressionType)
+      ? "measure"
+      : "dimension";
+}
+
+/**
+ * The keyword of the statement `note` was written before, on a source's
+ * field: the statement that declares the field, or an `include`'s access
+ * list (`public: a, b`), which names a field declared before it, or
+ * elsewhere.
+ */
+function fieldStatement(field: FieldDef, note: AnnotationNote): string {
+   const declared = field.location;
+   const written = note.at;
+   if (
+      written &&
+      (!declared ||
+         written.url !== declared.url ||
+         written.range.start.line > declared.range.start.line)
+   ) {
+      return `${field.accessModifier ?? "public"}:`;
+   }
+   const placement = fieldPlacement(field);
+   if (placement === "join" && "join" in field) return `join_${field.join}:`;
+   if (placement === "dimension" && field.as !== undefined) return "rename:";
+   return `${placement}:`;
+}
+
+/** The keyword of the statement a query's output field is declared in. */
+function outputStatement(
+   segment: PipeSegment,
+   field: QueryFieldDef,
+   input: readonly FieldDef[] | undefined,
+): string {
+   if (segment.type === "project") return "select:";
+   if (field.type === "turtle") return "nest:";
+   const def =
+      field.type === "fieldref"
+         ? fieldAt(input, field.path)
+         : (field as FieldDef);
+   if (def && "expressionType" in def) {
+      if (expressionIsAnalytic(def.expressionType)) return "calculate:";
+      if (expressionIsAggregate(def.expressionType)) return "aggregate:";
+   }
+   return "group_by:";
+}
+
+/** The field `path` names among `fields`, through joins, or `undefined`. */
+function fieldAt(
+   fields: readonly FieldDef[] | undefined,
+   path: readonly string[],
+): FieldDef | undefined {
+   let found: FieldDef | undefined;
+   let scope = fields;
+   for (const name of path) {
+      found = scope?.find((f) => (f.as ?? f.name) === name);
+      scope = found && "fields" in found ? found.fields : undefined;
+   }
+   return found;
+}
+
+/**
+ * For a source defined by a query (`raw -> { group_by: a }`), the statement
+ * each of its fields is declared in: its query's last stage's outputs.
+ */
+function queryStatements(
+   struct: StructDef,
+): ReadonlyMap<string, string> | undefined {
+   if (struct.type !== "query_source") return undefined;
+   const last = struct.query.pipeline.at(-1);
+   if (!last || !("queryFields" in last)) return undefined;
+   const input = struct.query.structRef;
+   const fields =
+      input && typeof input === "object" && isSourceDef(input as StructDef)
+         ? (input as StructDef).fields
+         : undefined;
+   // A stage after the first runs on the one before it, whose fields this
+   // does not read: its outputs that name a field are `group_by:`.
+   const inputOf = struct.query.pipeline.length === 1 ? fields : undefined;
+   return new Map(
+      last.queryFields.map((field) => [
+         field.type === "fieldref"
+            ? (field.path.at(-1) ?? "")
+            : (field.as ?? field.name),
+         outputStatement(last, field, inputOf),
+      ]),
+   );
+}
+
+/**
+ * The names of `fields` that carry each statement-level note, by where it
+ * was written: the fields the statement after it declares.
+ */
+function statementFields(
+   fields: readonly {
+      annotations?: AnnotationsDef;
+      name?: string;
+      as?: string;
+      path?: readonly string[];
+   }[],
+): Map<string, string[]> {
+   const declared = new Map<string, string[]>();
+   for (const field of fields) {
+      const name = field.as ?? field.name ?? field.path?.join(".") ?? "";
+      for (const note of field.annotations?.blockNotes ?? []) {
+         if (!note.at) continue;
+         const key = notePositionKey(note.at);
+         declared.set(key, [...(declared.get(key) ?? []), name]);
+      }
+   }
+   return declared;
+}
+
+/**
+ * Every annotation a model file wrote itself, once each, with the place it
+ * was written: its `##` notes, and the notes on each source, field, view,
+ * join, named query and given it declares, and on the fields a join's
+ * `extend {}` or an inline query source (`t extend { … } -> …`) declares. A
+ * note from an imported file is that file's to report (every `.malloy` file
  * in a package is a model), so it is left out; a notebook's cells compile as
  * `internal://` documents and are kept.
+ *
+ * Malloy copies a note by reference onto what derives from its object (an
+ * unannotated join of a source, an extension, a query's output), so the walk
+ * reads every declaration before what can copy it, and a note is placed
+ * where it is first found: the model, givens, named queries and sources,
+ * then their own fields, then the fields inside joins and inline query
+ * sources, which are `nested`.
  */
-export function authoredNotes(modelDef: ModelDef): ScannedNote[] {
+export function authoredNotes(
+   modelDef: ModelDef,
+   fieldBudget = MAX_WALKED_FIELDS,
+): ScannedNote[] {
    const own = (note: AnnotationNote): boolean => {
       const url = note.at?.url;
       return (
@@ -298,28 +750,112 @@ export function authoredNotes(modelDef: ModelDef): ScannedNote[] {
    };
    const seen = new Set<string>();
    const out: ScannedNote[] = [];
-   const add = (notes: readonly AnnotationNote[], subject?: string) => {
+   const add = (
+      notes: readonly AnnotationNote[],
+      where: {
+         placement?: Placement;
+         subject?: string;
+         nested?: true;
+         output?: true;
+         statement?: NoteStatement;
+      },
+   ) => {
       for (const note of notes) {
          if (!own(note)) continue;
          const key = note.at
             ? notePositionKey(note.at)
-            : `${subject ?? ""}#${note.text}`;
+            : `${where.subject ?? ""}#${note.text}`;
          if (seen.has(key)) continue;
          seen.add(key);
          out.push({
             text: note.text,
             ...(note.at ? { at: note.at } : {}),
-            ...(subject ? { subject } : {}),
+            ...where,
          });
       }
    };
-   add(ownModelNoteObjects(modelDef));
+   // A field's notes: those written before its statement (`blockNotes`),
+   // which carry the statement, then its own.
+   const addField = (
+      annotations: AnnotationsDef | undefined,
+      where: Parameters<typeof add>[1],
+      keyword: (note: AnnotationNote) => string,
+      declared: ReadonlyMap<string, readonly string[]>,
+   ) => {
+      for (const note of annotations?.blockNotes ?? []) {
+         const statement: NoteStatement = {
+            keyword: keyword(note),
+            fields: (note.at && declared.get(notePositionKey(note.at))) || [
+               where.subject ?? "",
+            ],
+         };
+         add([note], { ...where, statement });
+      }
+      add(annotations?.notes ?? [], where);
+   };
+   // A query's or view's output fields, nested views included. `input` is
+   // the source the pipeline runs on, when known, to tell `aggregate:` from
+   // `group_by:` for a field it names.
+   const addOutputs = (
+      pipeline: readonly PipeSegment[],
+      subject: string,
+      input: readonly FieldDef[] | undefined,
+   ) => {
+      for (const segment of pipeline) {
+         if (!("queryFields" in segment)) continue;
+         const declared = statementFields(segment.queryFields);
+         for (const field of segment.queryFields) {
+            const name =
+               field.type === "fieldref"
+                  ? field.path.join(".")
+                  : (field.as ?? field.name);
+            addField(
+               field.annotations,
+               { subject: `${subject}.${name}`, output: true },
+               () => outputStatement(segment, field, input),
+               declared,
+            );
+            if (field.type === "turtle") {
+               addOutputs(field.pipeline, `${subject}.${name}`, input);
+            }
+         }
+      }
+   };
+   add(ownModelNoteObjects(modelDef), { placement: "model" });
+   for (const given of Object.values(modelDef.givens ?? {})) {
+      add(ownLevelNotes(given.annotations), {
+         placement: "given",
+         subject: given.name,
+      });
+   }
    const structs: { name: string; struct: StructDef }[] = [];
+   // The source an inline `t extend { … } -> …` query runs on, whose fields
+   // a query source or a named query declares in that extension.
+   const queryBases: { name: string; struct: StructDef }[] = [];
+   // The pipelines whose outputs are read last, after every declaration,
+   // with the fields of the source each runs on, when known.
+   const outputs: {
+      name: string;
+      pipeline: readonly PipeSegment[];
+      input?: readonly FieldDef[];
+   }[] = [];
+   const baseOf = (structRef: unknown): StructDef | undefined =>
+      structRef &&
+      typeof structRef === "object" &&
+      isSourceDef(structRef as StructDef)
+         ? (structRef as StructDef)
+         : undefined;
    for (const [name, obj] of Object.entries(modelDef.contents)) {
       if (isSourceDef(obj)) {
          structs.push({ name, struct: obj as StructDef });
       } else if (obj.type === "query") {
-         add(ownLevelNotes(obj.annotations), name);
+         add(ownLevelNotes(obj.annotations), {
+            placement: "query",
+            subject: name,
+         });
+         const base = baseOf(obj.structRef);
+         if (base) queryBases.push({ name, struct: base });
+         outputs.push({ name, pipeline: obj.pipeline, input: base?.fields });
       }
    }
    for (const value of Object.values(modelDef.sourceRegistry ?? {})) {
@@ -330,13 +866,114 @@ export function authoredNotes(modelDef: ModelDef): ScannedNote[] {
       structs.push({ name: struct.as ?? struct.name, struct });
    }
    for (const { name, struct } of structs) {
-      add(ownLevelNotes(struct.annotations), name);
-      for (const field of struct.fields) {
-         add(
-            ownLevelNotes(field.annotations),
-            `${name}.${field.as ?? field.name}`,
+      add(ownLevelNotes(struct.annotations), {
+         placement: "source",
+         subject: name,
+      });
+      if (struct.type === "query_source") {
+         const base = baseOf(struct.query.structRef);
+         if (base) queryBases.push({ name, struct: base });
+         outputs.push({
+            name,
+            pipeline: struct.query.pipeline,
+            input: base?.fields,
+         });
+      }
+   }
+   // Breadth first: every source's own fields before any join's, so a join's
+   // copy of a field is never where that field's note is placed. Every join
+   // is read, at any depth; a struct's fields are read once, which also
+   // ends a cycle. A walk past its budget stops reading fields and says so
+   // with an error finding (`unread`), so no note goes unchecked unseen.
+   let level: {
+      owner: string;
+      fields: readonly FieldDef[];
+      /** The statement each field is declared in, by name, when not its own. */
+      statements?: ReadonlyMap<string, string>;
+   }[] = structs.map(({ name, struct }) => ({
+      owner: name,
+      fields: struct.fields,
+      statements: queryStatements(struct),
+   }));
+   // A struct's fields, keyed by what declares them and the notes each
+   // carries, so a join to a named source is read once even when its copy
+   // is not the same object (a model that crossed a JSON boundary), and two
+   // sets that differ only in a note (`include { #(secure) public: a }`)
+   // are both read.
+   const walked = new Set<string>();
+   const position = (at: DocumentLocation | undefined) =>
+      at ? `${at.url}#${at.range.start.line}:${at.range.start.character}` : "";
+   const keyOf = (fields: readonly FieldDef[]) =>
+      fields
+         .map((f) =>
+            [
+               f.as ?? f.name,
+               position(f.location),
+               ...ownLevelNotes(f.annotations).map(
+                  (n) => `${position(n.at)}${n.text}`,
+               ),
+            ].join("\u0001"),
+         )
+         .join("\u0000");
+   let budget = fieldBudget;
+   for (let depth = 0; level.length > 0 && budget > 0; depth++) {
+      const next: typeof level = [];
+      for (const { owner, fields, statements } of level) {
+         const key = keyOf(fields);
+         if (walked.has(key)) continue;
+         walked.add(key);
+         if (budget < fields.length) {
+            out.push({ text: "", subject: owner, unread: true });
+            budget = 0;
+            break;
+         }
+         budget -= fields.length;
+         const declared = statementFields(fields);
+         for (const field of fields) {
+            const subject = `${owner}.${field.as ?? field.name}`;
+            addField(
+               field.annotations,
+               {
+                  placement: fieldPlacement(field),
+                  subject,
+                  ...(depth > 0 ? { nested: true as const } : {}),
+               },
+               (note) =>
+                  statements?.get(field.as ?? field.name) ??
+                  fieldStatement(field, note),
+               declared,
+            );
+            if (field.type === "turtle") {
+               outputs.push({
+                  name: subject,
+                  pipeline: field.pipeline,
+                  input: fields,
+               });
+            }
+            if ("join" in field && "fields" in field) {
+               next.push({
+                  owner: subject,
+                  fields: field.fields,
+                  statements: queryStatements(field as StructDef),
+               });
+            }
+         }
+      }
+      // The sources inline queries run on are read with the joins of every
+      // source, whether or not any source has a join.
+      if (depth === 0) {
+         next.push(
+            ...queryBases.map(({ name, struct }) => ({
+               owner: name,
+               fields: struct.fields,
+               statements: queryStatements(struct),
+            })),
          );
       }
+      level = next;
+   }
+   for (const { name, pipeline, input } of outputs) {
+      addOutputs(pipeline, name, input);
    }
    return out;
 }

@@ -130,6 +130,7 @@ warning.
 | `admin.port` | `PUBLISHER_ADMIN_PORT` | `--admin-port <n>` | `--admin_port` | _unset_ (off) | Port for the admin API (`admin-api-doc.yaml`): the operator's surface: the DuckLake catalogs in `PUBLISHER_ADMIN_CATALOG_DATABASE` as resources (create a catalog, load a file into a table, list and drop tables, reclaim old snapshots' storage), and watch mode as one resource, `GET`/`PUT`/`DELETE /watch-mode` (the main API's `/watch-mode/status`, `start` and `stop` are deprecated). Off unless set. Unauthenticated, like the main API. See [ducklake.md](ducklake.md#managing-ducklake-catalogs-the-admin-api). |
 | `admin.host` | `PUBLISHER_ADMIN_HOST` | `--admin-host <addr>` | `--admin_host` | `127.0.0.1` | Host binding for the admin API. Deliberately not moved by `PUBLISHER_HOST`: putting the main API on every interface does not expose the admin operations. Widen it only inside the network the orchestrator calls from, never behind a public ingress. |
 | `admin.requestTimeoutMs` | `PUBLISHER_ADMIN_REQUEST_TIMEOUT_MS` | `--admin-request-timeout-ms <n>` |  | `600000` (10 min) | How long the admin listener lets a request run before closing its connection. A table PUT or a load answers only when the table is written, so a large table needs longer than the main API's ten minutes; raise this for the caller's largest write, and keep the caller's own timeout above it. Applies to the admin listener alone: the main API and MCP listeners keep ten minutes. |
+| `admin.loadSlots` | `PUBLISHER_ADMIN_LOAD_SLOTS` | `--admin-load-slots <n>` |  | `1` | How many admin table loads, table copies (`PUT` of a `source`) and compactions this process runs at once. Each is its own DuckDB session capped at `PUBLISHER_ADMIN_MEMORY_LIMIT` and `PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE`, so size the pod for this many of them together. One that finds every slot busy waits up to 60 seconds for one, then answers `503 LOAD_BUSY` with `detail.cause` `slot`. |
 | `admin.memoryLimit` | `PUBLISHER_ADMIN_MEMORY_LIMIT` | `--admin-memory-limit <value>` |  | `1.5GB` | The `memory_limit` of the DuckDB session an admin table load or table PUT runs in, as a flat DuckDB size (`1.5GB`, `512MB`). The session uses the lower of this and `PUBLISHER_DUCKDB_MEMORY_LIMIT`, so a pod whose general limit is smaller is never raised by the default: to give a load more than 1.5GB, raise both. A keyed load and a keyless replace both size their comparison passes to half of the session's effective limit. Validated at startup. |
 | `admin.maxTempDirectorySize` | `PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE` | `--admin-max-temp-directory-size <value>` |  | `6GiB` | The `max_temp_directory_size` of the DuckDB session an admin table load or table PUT runs in, as a flat DuckDB size (`6GiB`, `20GB`). Keep it under the pod's ephemeral storage. A load or table PUT that outgrows it (or the memory limit) answers `422 LOAD_TOO_LARGE`; a full disk is a `500`. Validated at startup. |
 | `admin.catalogDatabase` | `PUBLISHER_ADMIN_CATALOG_DATABASE` |  |  | _unset_ | A libpq connection string (keyword or `postgres://` form) for the Postgres database holding the catalogs the admin API manages. Unset, the admin API's catalog routes answer `503 CATALOG_DATABASE_NOT_CONFIGURED`. The string also opens the connection that holds a table load's advisory lock, so it must name one host (no `service`, `hostaddr` or list of hosts, and no `PGSERVICE` or `PGHOSTADDR` in the environment; either fails startup). It also refuses what the lock connection cannot honor: `channel_binding=require`, `gssencmode=require`, any `require_auth`, `sslcrl`, `sslcrldir`, an `ssl_min_protocol_version` of `TLSv1.3` (from the string or the matching `PG*` variable), a missing or unreadable `sslrootcert`, `sslcert` or `sslkey` file, and `sslmode=verify-ca` with no `sslrootcert` while `NODE_EXTRA_CA_CERTS` is unset. It must reach Postgres directly or through a session-mode pooler, not a transaction-mode one such as PgBouncer. |
@@ -158,6 +159,7 @@ warning.
 | `duckdb.memoryLimit` | `PUBLISHER_DUCKDB_MEMORY_LIMIT` | `--duckdb-memory-limit <value>` |  | _unset_ | DuckDB `memory_limit` applied to **every** DuckDB session and instance Publisher owns, as a flat value (`1GB`, `512MB`) passed to DuckDB verbatim. `off` or unset leaves DuckDB's own default, which is roughly 80% of the container's memory computed **per instance** — so N instances in one process commit N times that share, and the kernel kills the process while each of them still believes it is inside its budget. Measured in a 3 GiB container: three instances each reported a 2.3 GiB limit, 6.9 GiB of committed budget against 3 GiB of real memory. **Sizing:** the divisor is not a number of builds. Count 1 metadata store + 1 serve-shape gate session + 1 environment lookup funnel + one sandbox per loaded package × `PUBLISHER_PACKAGE_LOAD_WORKERS` (package loads run in `worker_threads`, so same address space and same cgroup) + one per in-flight materialization build, and nothing bounds concurrent builds. Budget roughly (container memory − resident baseline) ÷ that count. DuckDB does not reserve the limit up front, so an idle instance costs far less than its budget — the limit caps what it may reach, and it is the sum of the caps that has to fit. Too low fails a query with a DuckDB out-of-memory error and leaves the process up, which is the intended trade against losing the pod and every package on it. An instance a fatal error abandons is never closed, so it keeps up to this limit until a restart: the abandon cap holds connections down, not memory, and the worst case is the abandoned count times this limit on top of the live instances. Unset, each may hold about 80% of the container, so set it, and alert on any non-zero `publisher_duckdb_abandoned_instances`. Validated at startup. |
 | `duckdb.threads` | `PUBLISHER_DUCKDB_THREADS` | `--duckdb-threads <value>` |  | `4`, or the CPUs available when fewer | The size of the thread pool each DuckDB instance Publisher opens starts with, unless the connection sets its own `threads`. DuckDB's own default is one thread per core **per instance**, and Publisher opens many instances in one process: one sandbox per loaded package (and per version), one per file-backed DuckDB, DuckLake or Azure connection, one per in-flight materialization build, plus the metadata store. Measured on an 18-core host: about 15 threads per loaded package. The pools are fixed when each instance opens, so they add up, and the process fails when they reach the thread limit (`kern.num_taskthreads`, 12,288 per process on macOS; on Linux the cgroup `pids.max`, which Kubernetes and `docker run --pids-limit` often set to a few thousand): DuckDB reports `thread constructor failed: Resource temporarily unavailable`, and under Bun the process aborts with `panic: A C++ exception occurred`, taking every package with it. **Sizing:** count the instances as for `PUBLISHER_DUCKDB_MEMORY_LIMIT` and keep (instances × this) well under the limit. A higher value buys parallelism within one large local query (a scan of package-local Parquet or CSV); a dashboard's small queries rarely use more than a few threads. The default is `4`, or the CPUs the process may use when fewer (the host's, bounded by a cgroup v1 or v2 CPU quota), so it never starts a larger pool than DuckDB itself would. `off` restores DuckDB's one-per-core default, the behaviour before this setting existed. Applies at instance open, so a change takes effect for instances opened after a restart. Validated at startup. |
 | `duckdb.sessionsPerDestination` | `PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION` | `--duckdb-sessions-per-destination <n>` |  | half the native worker pool (`8` under the Docker image's `UV_THREADPOOL_SIZE=16`), at least `1`, and at most `query.maxConcurrent` when that is above `0` | How many sessions each DuckLake storage destination keeps on its one DuckDB instance, so that many statements over the destination (a dashboard's stored reads) run at once instead of one after another. The sessions share the instance's `memory_limit`, `threads`, attach and lockdown. Environment connections keep their one session. `1` restores the behaviour before this setting: every statement over a destination waits for the one before it. **The ceiling is the native worker pool** (`UV_THREADPOOL_SIZE`, `GOMAXPROCS` or the CPUs, see [deployment.md](deployment.md#the-native-worker-pool)): every blocking DuckDB call in the process runs on it, so sessions beyond it only queue there. The default is half of it, so one busy destination leaves workers for the others, package sandboxes and builds. Once the boot load is done, the server warns if the sessions summed over every destination of every environment could exceed the pool (a ceiling: a destination joins its sessions as reads arrive), and again, at most every 10 minutes, when a destination added later raises that sum; never at `1`. **Catalog connections:** each running statement holds one Postgres backend of the destination's catalog, so a destination opens about `min(this, native pool) + 1` backends per worker at peak, and DuckDB's postgres extension keeps them open, idle, for 60 s after a burst. Size it against the catalog's `max_connections`, times workers, times destinations. **Memory:** statements that used to queue now run together within one `memory_limit`. With `PUBLISHER_DUCKDB_MEMORY_LIMIT` unset, each instance sizes its own limit from the container, so heavy concurrent reads can exhaust it and the process be OOM-killed; set the memory limit before raising this. A destination edit drains the old generation's sessions while the new one serves, so up to twice this per destination for that time. **No per-session interrupt:** db-duckdb cannot cancel one session's statement, so a statement abandoned by its caller (a timeout) holds its session until it finishes, and reads picked onto that session wait behind it ([malloydata/malloy#3298](https://github.com/malloydata/malloy/issues/3298)). Read at startup; a positive integer. |
+| `duckdb.storageReadStats` | `PUBLISHER_DUCKDB_STORAGE_READ_STATS` | `--duckdb-storage-read-stats`, `--no-duckdb-storage-read-stats` |  | `true` | Every query an extract answers gets a `storageRead` block in its access record (see [access-record.md](access-record.md#storageread)): the HTTP requests it made, the bytes they fetched, and the Parquet row groups and files it read. An extract's statements run on sessions of its storage destination, and each destination's DuckDB instance logs its HTTP requests and Parquet row-group reads to an in-memory log, turned on before the instance is locked. After each statement, its result goes back at once; then, before the session is handed on, one statement on that session reads the query's rows back, and empties the log when no other read is on the instance. **Cost**, measured over a 366-row-group Parquet file over HTTP: reading back and emptying took 2.6 to 4.1 ms after the response, which the next statement on that session waits for and the caller does not. A full scan making 367 requests showed no difference within noise. A selective query was about 2.5 ms slower with the log on, because DuckDB writes a log row for every row group a scan considers, skipped ones included: the cost grows with the table's row groups (about 7 µs each), not with what the query reads. The log is emptied once it holds 20,000 rows (about 20 MB) even under overlapping reads, and a query that held a session while that happened records `storageReadUnavailable: "log_emptied"` rather than a short count. The access record's log line waits at most 2 seconds for the read. **The log holds each request's URL and headers, so a signed request's credentials** (an S3 `Authorization` signature, a session token), in the instance's memory only, readable by no caller or author SQL (see access-record.md). Off, nothing is logged or read, and the access record carries no `storageRead`. An extract's build event carries `storedTable` (its files and bytes) whatever this setting says: it is one catalog query on the build's own session. Read when a destination's DuckDB instance opens: a change takes effect on the next instance (a restart, or a destination edit). |
 | `duckdb.tempDirectory` | `PUBLISHER_DUCKDB_TEMP_DIRECTORY` | `--duckdb-temp-directory <value>` |  | _unset_ | Where DuckDB spills. A materialization build overrides this with its own disposable working directory (unique per build, removed with the build); every other session and instance uses this. Unset leaves DuckDB's default of `.tmp` relative to the process working directory, whose default `max_temp_directory_size` is 90% of whatever filesystem that lands on — on a container with no ephemeral-storage limit, the node's shared disk. Created at startup if missing, since `SET temp_directory` accepts a path that does not exist and only fails at the first spill. Unlike the memory limit there is no `off` sentinel, because a directory named `off` is a legal path. An extract's build pushes its SQL to the origin warehouse and streams the result into the destination with nothing to spill. Local compute, and so spill, is the serve path. |
 | `ducklake.rowGroupSizeBytes` | `PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES` | `--ducklake-row-group-size-bytes <value>` |  | _unset_ | Bytes DuckLake buffers per Parquet row group before flushing, applied as a **catalog** option on each writable lake at attach. Unset issues nothing and leaves DuckLake's default of 122,880 ROWS. A DuckLake write buffers a whole row group per COLUMN, so its memory is driven by the table's width rather than its row count, and `PUBLISHER_DUCKDB_MEMORY_LIMIT` does not bound it — those buffers sit outside the buffer manager, so a low limit and a large row group OOM together. Measured on a 72-column, 5M-row write, sampling cgroup `memory.stat` anon: 2772 MiB at the default, 1530 MiB at `64MB`, 1006 MiB at `16MB`. Bytes rather than a row count because one row count cannot suit a 9-column and a 110-column table at once; the byte form derives rows-per-group from the data actually buffered, so it tracks width with nobody estimating it. Smaller is not free: more row groups cost Parquet metadata and read-side pruning quality, and the read cost has not been measured here. Requires `preserve_insertion_order=false`, which Publisher sets on the attaching session — DuckLake plans its copy parallel unconditionally and does not honour insertion order regardless (measured: 15 adjacent inversions per 1.5M rows with it on, 10 with it off), so the guarantee being waived is not one that was being provided. Written to `ducklake_metadata`, so it outlives the connection and is seen by every writer of that lake; skipped on a read-only attach. A catalog that refuses the option is logged and attaches anyway. Validated at startup. |
 | `ducklake.targetFileSizeBytes` | `PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES` | `--ducklake-target-file-size-bytes <value>` |  | _unset_ | Bytes DuckLake writes into one Parquet file before rotating to the next, applied as a **catalog** option on each writable lake at attach. Unset issues nothing and leaves DuckLake's own default of roughly 512MB. A separate term from `PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES`, not a replacement: that bounds the per-column buffer _within_ a file, this bounds how much of the file stays resident. Writing to object storage, DuckDB copies each multipart part into a buffer it allocates itself and holds it until the file completes, so a file's bytes are resident however they are grouped inside it — and `PUBLISHER_DUCKDB_MEMORY_LIMIT` bounds neither, since both sit outside the buffer manager. The same write to a local path streams and shows none of this, so the cost is invisible to testing that does not target a cloud destination. Measured on a 72-column, 20M-row DuckLake write to GCS, all cells in one batch: 650 MiB at DuckLake's default, 550 MiB at `512MB`, 373 MiB at `256MB`, 262 MiB at `128MB`, 255 MiB at `64MB`. **Pick the largest value that clears your memory ceiling, not the smallest** — memory is the only axis where smaller wins and it stops improving below ~`128MB`, while write throughput, full-scan time and catalog size all get worse (a full scan measured 13.0s at `512MB` against 21.6s at `64MB`; the catalog holds one row per file per column, in a database every writer of that lake shares). Where sources carry a required equality filter, scan time is the least binding of the three: a selective lookup ran in 17–63 ms at every size tested. Unlike the row-group bound it does **not** require `preserve_insertion_order=false`, and the order the two are applied in does not matter. Written to `ducklake_metadata`, so it outlives the connection and is seen by every writer of that lake; skipped on a read-only attach. **Unsetting this variable does not revert it** — the last value written stays in the catalog; to change it back, run `CALL <lake>.set_option('target_file_size', '<value>')` against the catalog. A catalog that refuses the option is logged and attaches anyway. Validated at startup. |
@@ -179,10 +181,10 @@ warning.
 | `retrieval.llm.baseUrl` | `PUBLISHER_RETRIEVAL_LLM_BASE_URL` | `--retrieval-llm-base-url <value>` |  | the provider's | Base URL of the chat API; required for openai-compatible, else the provider's. |
 | `retrieval.llm.projectId` | `PUBLISHER_RETRIEVAL_LLM_PROJECT_ID` | `--retrieval-llm-project-id <value>` |  | _unset_ | Google Cloud project of a vertex chat model. |
 | `retrieval.llm.location` | `PUBLISHER_RETRIEVAL_LLM_LOCATION` | `--retrieval-llm-location <value>` |  | _unset_ | Google Cloud region of a vertex chat model. |
-| `retrieval.llm.timeoutMs` | `PUBLISHER_RETRIEVAL_LLM_TIMEOUT_MS` | `--retrieval-llm-timeout-ms <n>` |  | `30000` with a provider | Milliseconds one chat call may take. |
-| `retrieval.llm.concurrency` | `PUBLISHER_RETRIEVAL_LLM_CONCURRENCY` | `--retrieval-llm-concurrency <n>` |  | `4` with a provider | Chat calls in flight at once. |
+| `retrieval.llm.timeoutMs` | `PUBLISHER_RETRIEVAL_LLM_TIMEOUT_MS` | `--retrieval-llm-timeout-ms <n>` |  | `30000` with a provider | Milliseconds one chat call may take. A get_context judge attempt gets a fifth of it, at least 6 s and at most this. |
+| `retrieval.llm.concurrency` | `PUBLISHER_RETRIEVAL_LLM_CONCURRENCY` | `--retrieval-llm-concurrency <n>` |  | `4` with a provider | Chat calls in flight at once, counted per `get_context` call and per index build: two running together each get this many. |
 | `retrieval.llm.maxCallsPerSync` | `PUBLISHER_RETRIEVAL_LLM_MAX_CALLS_PER_SYNC` | `--retrieval-llm-max-calls-per-sync <n>` |  | `300` with a provider | Most chat calls one index build may make; the spend ceiling. |
-| `retrieval.llm.maxCallsPerRequest` | `PUBLISHER_RETRIEVAL_LLM_MAX_CALLS_PER_REQUEST` | `--retrieval-llm-max-calls-per-request <n>` |  | `20` with a provider | Most chat calls one get_context request may make; a request past it fails, naming this setting. |
+| `retrieval.llm.maxCallsPerRequest` | `PUBLISHER_RETRIEVAL_LLM_MAX_CALLS_PER_REQUEST` | `--retrieval-llm-max-calls-per-request <n>` |  | `20` with a provider | Most chat requests one get_context request may send; a judge call past it is not sent, and that source is served its top search matches, unchecked. |
 | `retrieval.embedding.provider` | `PUBLISHER_RETRIEVAL_EMBEDDING_PROVIDER` | `--retrieval-embedding-provider <value>` |  | _unset_ (OpenAI-compatible) | Which provider serves embeddings. Unset: an OpenAI-compatible endpoint, set by `retrieval.embedding.baseUrl` and the rest. It decides which other `retrieval.embedding` fields apply: every provider but `openai` needs `model`, `openai-compatible` needs `baseUrl`, and `vertex` needs `projectId` and `location`. A `google` or `vertex` provider never reads `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL`, `PUBLISHER_RETRIEVAL_EMBEDDING_BASE_URL` or `PUBLISHER_RETRIEVAL_EMBEDDING_DIMENSIONS`, which were only ever the OpenAI-compatible provider's. |
 | `retrieval.embedding.projectId` | `PUBLISHER_RETRIEVAL_EMBEDDING_PROJECT_ID` | `--retrieval-embedding-project-id <value>` |  | _unset_ | Google Cloud project of a vertex embedding model. |
 | `retrieval.embedding.location` | `PUBLISHER_RETRIEVAL_EMBEDDING_LOCATION` | `--retrieval-embedding-location <value>` |  | _unset_ | Google Cloud region of a vertex embedding model. |
@@ -195,6 +197,8 @@ warning.
 | `retrieval.embedding.dimensions` | `PUBLISHER_RETRIEVAL_EMBEDDING_DIMENSIONS` | `--retrieval-embedding-dimensions <n>` | `EMBEDDING_DIMENSIONS` | _unset_ | Optional `dimensions` request parameter (e.g. `512` to shrink `text-embedding-3-small` vectors). When unset the parameter is omitted, which suits providers that do not support it. Precedence is the same as for every setting: a flag, then a variable, then `retrieval.embedding.dimensions` in `publisher.config.json`. |
 | `retrieval.embedding.minSimilarity` | `PUBLISHER_RETRIEVAL_EMBEDDING_MIN_SIMILARITY` | `--retrieval-embedding-min-similarity <n>` | `EMBEDDING_MIN_SIMILARITY` | `0.2` | Cosine-similarity floor a table must clear to be returned by `search_database_schema`. `get_context` has no floor. Tunable because cosine similarity is not calibrated across embedding models, so the right floor belongs to the endpoint you point at, not to Publisher. Must be in `[0, 1)`; `0` disables the floor, and an out-of-range or non-numeric value is a startup error rather than a silent clamp. |
 | `retrieval.embedding.connectionSchemaIndexingEnabled` | `PUBLISHER_RETRIEVAL_EMBEDDING_CONNECTION_SCHEMA_INDEXING_ENABLED` | `--retrieval-embedding-connection-schema-indexing-enabled`, `--no-retrieval-embedding-connection-schema-indexing-enabled` | `EMBEDDING_INDEX_CONNECTION_SCHEMA` | `false` | Allows `search_database_schema` to send a connection's schema name, table names, column names and column types, plus the agent's search text, to the embedding endpoint for semantic ranking. Never row values. A second switch on top of `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY`, which alone covers only your own model text; unset, schema search still works and ranks lexically. Accepts `1`/`true`/`yes`/`on` and `0`/`false`/`no`/`off`. It is read when the tool is called, not at startup, so an unrecognised value does not stop the server: the tool logs a warning and ranks lexically for that call. See "Semantic ranking for search_database_schema" below. |
+| `retrieval.embedding.credentialFile` | `PUBLISHER_RETRIEVAL_EMBEDDING_CREDENTIAL_FILE` | `--retrieval-embedding-credential-file <value>` |  | _unset_ | Path to a JSON file that holds the embedding provider's credential, for a key that arrives after startup or rotates (a mounted secret, say). Publisher checks the file's modification time, size and inode at each embedding call and reads it again when one changed, so a file replaced by an atomic rename is always seen. Its `apiKey` wins over `retrieval.embedding.apiKey`, its `baseUrl` over `retrieval.embedding.baseUrl`, and its `headers` are sent on every embedding request. `"apiKey": null` with a `reason` means no key for now. Not read for a `vertex` provider. Unset: the key comes from `retrieval.embedding.apiKey` as before. See "Credentials from a file" below. |
+| `retrieval.llm.credentialFile` | `PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE` | `--retrieval-llm-credential-file <value>` |  | _unset_ | Path to a JSON file that holds the retrieval LLM's credential, in the same format as `retrieval.embedding.credentialFile` (both may name one file). Its modification time, size and inode are checked at each chat call, and it is read again when one changed. Its `apiKey` wins over `retrieval.llm.apiKey`, its `baseUrl` over `retrieval.llm.baseUrl`, and its `headers` are sent on every chat request. Needs `retrieval.llm.provider`. Not read for a `vertex` provider. Unset: the key comes from `retrieval.llm.apiKey` as before. See "Credentials from a file" below. |
 | `retrieval.llm.apiKey` | `PUBLISHER_RETRIEVAL_LLM_API_KEY` |  | `LLM_API_KEY` | _unset_ | API key for the chat model named by `retrieval.llm` in `publisher.config.json` (OpenAI, an OpenAI-compatible server, Anthropic or Google; not needed for `ollama` or `vertex`). Used for index-time keyphrases and source summaries. Unset with a keyed provider: every LLM feature is off and nothing errors. In `publisher.config.json` only as one `${VAR}` reference; never logged. See "Providers and the retrieval settings" below. |
 
 <!-- settings-reference:end -->
@@ -306,24 +310,52 @@ The Docker image sets `PUBLISHER_MCP_CONFIG_FILE_ENABLED=false`, since no agent 
 
 Every ranked `get_context` request (a target with `search_text`) is answered by one engine, for every
 package. A request with no `search_text` is a listing: it enumerates what its targets name, needs no
-index and no model, and works in every state. The engine answers in four steps:
+index and no model, and works in every state. The engine answers in six steps, each with one job:
 
-1. **Find.** For each target, ranked lists over the whole package are fused by rank: embedding closeness
-   (when an embedding provider is configured), keyword match (BM25), and matches against the stored
-   values of `#(index)` dimensions. The best `fcj.perTarget` candidates per target go on.
-2. **List.** The judge is shown every target's best candidates (`fcj.listTopK`, plus any candidate
-   ranked high in one list alone, `fcj.listUnion`), grouped by the source that owns them, and for each
-   field the join routes by which another listed source reaches it (`fcj.listRoutes`). Set
-   `fcj.connect` to `"clusters"` to group candidates into the few sources whose joins explain the
-   targets together, one judge call per group.
-3. **Judge.** One chat model call per request picks, for each target, which candidates to return, and
-   names the caveats it applied. With no LLM configured, or `fcj.judge: false`, each target gets its
-   best few candidates and the call is skipped.
-4. **Respond.** The picks are returned as source cards with their fields nested in them. Beside
-   `sources` the response carries `clusters` (the sources one query can combine, with what each
-   answers), `coverage` (target by cluster, when there is more than one), `unresolved_targets` and
-   `engine: "fcj"`. An answer longer than one page carries `next_offset`; call again with the same
-   arguments and that `offset` for the next page of the same result (held for 10 minutes).
+1. **Authorize.** The request's scope (model, source, field), with the sources the caller may not see
+   taken out: deny-all and `#(agent-hidden)` sources, and those whose `#(authorize)` lock cannot admit
+   the caller's givens. The givens also say which stored values the caller may match. A given that
+   no source in the scope declares is refused, naming it; a `filter_params` name none declares gets
+   a warning.
+2. **Build queries.** Every target's text is embedded in one call (when an embedding provider is
+   configured).
+3. **Search.** For each target, ranked lists over the scope are fused by rank: embedding closeness,
+   keyword match (BM25), and matches against the stored values of `#(index)` dimensions (a
+   `dimensional_value` target's text, and a `dimension` target's `example_values`). A `source`
+   target's hits are sources, each scored by the best embedding row of the source or of any field it
+   holds. The best 30 hits per target go on.
+4. **Group by source.** The hits are grouped by the source that holds them, and at most seven sources
+   are kept: the source of each target's best hit first, then the rest by how high their hits rank
+   across the targets (the sum of 1 / rank). A tie goes to the source seen first: by target in the
+   request's order, then by its rank in that target's list, then by source key. A `source` target's
+   hits count like any target's. A request scoped to one source keeps that one. Each kept source
+   offers its own hits and, through its joins (up to three deep), the hits on the other kept sources
+   it reaches, under the path a query from it types (`customers.state` on `order_items`), with the
+   stored values they matched. When `user_prompt` or a target names a period (a year, a month,
+   "monthly", ...), each kept source also offers its own date and time fields.
+5. **Rerank.** With an LLM configured, one judge call per kept source that has a field of its own
+   for a field target, all at once, is shown that source's doc, the fields search found on it for
+   each target (eight targets per call; a source with more gets one call per eight), every target
+   and the caller's question (`user_prompt`), and picks the fields of that source that answer each
+   target, best first. It is asked for no reason and no score. A `source` target is in no judge
+   call. Beside them, one ordering call puts the kept sources in order for the question; it ranks
+   the source targets too. The judge chooses and orders; it never adds a field search did not find.
+   With no LLM configured, or `fcj.judge: false`, each target gets its top few hits and no call is
+   made.
+6. **Format.** One card per source, in that order, each field naming the targets it answers in
+   `matched_targets`. There is no score and no reason: the order of the cards, and of the fields on
+   a card, is the ranking. The first source keeps every field its call picked; every other source
+   keeps at most two per target. A field reached through a join counts like the source's own, and
+   carries its `join_path`, a sentence on the rows it follows, and the stored values it matched. A
+   target returns at most eight fields in all. A `source` target's results are every card its own
+   search found, in this order, each naming it in the card's `matched_targets`. A field served
+   without the judge's check (its call failed) says so in its `matched_targets` entry. A date field
+   picked for a period the question names is marked `also_likely`, at most one per card. No warning
+   names a field the response does not carry. Beside `sources` the response carries `clusters` (one
+   entry per card: the source to query from and what it answers), `coverage` (target by entry, when
+   there is more than one), `unresolved_targets` and `engine: "fcj"`. An answer longer than one page
+   carries `next_offset`; call again with the same arguments and that `offset` for the next page of
+   the same result (held for 10 minutes).
 
 The engine builds its own index when a package loads (and on reload): a catalog of the package, search
 text for each field, a keyword index, a value index of `#(index)` dimensions and the embedding vectors.
@@ -359,9 +391,11 @@ What to know before turning it on:
   honouring `Retry-After`; a rejected key or another 4xx fails at once. A failed build is tried again by
   the next question after a 60 second cool-down.
 - What a search returns while the index is building: a normal result (not an error) with empty
-  `sources`, `retrieval: "indexing"` and a warning that says to ask again in a few seconds. A listing
+  `sources`, `retrieval: "indexing"`, `retrieval_progress` (`embedded` of `total` vector rows) and a
+  warning that says to ask again in a few seconds. A listing
   works now. When the query text cannot be embedded, or the build cannot finish, the response is an
-  error whose `retrieval_reason` (`provider-error`, `unavailable`) says why. A server with an embedding
+  error whose `retrieval_reason` (`provider-error`, `unavailable`, or `no-credential`; see "Credentials
+  from a file") says why. A server with an embedding
   provider never answers with a ranking that differs from the finished index's.
 - Checking readiness without watching the log: `GET /api/v0/environments/{env}/packages/{pkg}/embedding-index`
   returns the index's state (an older server carries the same object as `embeddingIndex` on
@@ -421,9 +455,9 @@ credentials, what may leave the machine and the spend ceilings are all in the op
 | `llm.model`                                                         | The chat model name your provider serves. Required.                                                                                                                                                                                    |
 | `llm.baseUrl`                                                       | Required for `openai-compatible`. Defaults: `openai` `https://api.openai.com/v1`, `ollama` `http://localhost:11434/v1`, `anthropic` `https://api.anthropic.com`, `google` `https://generativelanguage.googleapis.com`.                 |
 | `llm.projectId`, `llm.location`                                     | Required for `vertex` (for example `us-central1`, or `global`).                                                                                                                                                                        |
-| `llm.timeoutMs` / `concurrency`                                     | Per-attempt timeout (default `30000`) and how many calls run at once (default `4`).                                                                                                                                                    |
+| `llm.timeoutMs` / `concurrency`                                     | Per-attempt timeout (default `30000`) and how many calls run at once (default `4`). A `get_context` judge attempt gets a fifth of it, at least 6 s (see "The judge").                                                                 |
 | `llm.maxCallsPerSync`                                               | Spend ceiling. At most this many chat requests in one index build, across source summaries and the index-time question and doc-part steps (default `300`). A retry and the re-ask that repairs a JSON reply each count. A package cannot raise it. |
-| `llm.maxCallsPerRequest`                                            | Spend ceiling. At most this many chat calls in one `get_context` request (default `20`; a positive integer). A package cannot raise it. See "The judge".                                                                              |
+| `llm.maxCallsPerRequest`                                            | Spend ceiling. At most this many chat calls in one `get_context` request (default `20`; a positive integer). A package cannot raise it. A pick call it refuses is a failed call (see "The judge").                                                                              |
 | `embedding.provider`                                                | One of `openai`, `openai-compatible`, `ollama`, `google`, `vertex` (Anthropic has no embeddings API). Omitted: the `EMBEDDING_*` variables decide, as before.                                                                          |
 | `embedding.model`, `dimensions`, `baseUrl`, `projectId`, `location` | As for `llm`. `model` defaults to `text-embedding-3-small` for `openai` and is required for the other providers. `dimensions` is omitted from requests when unset.                                                                     |
 | `embedding.queryPrefix` / `documentPrefix`                          | Text put before a search query / before indexed text (default empty). `nomic-embed-text` wants `search_query: ` and `search_document: `. Changing `documentPrefix` re-embeds; changing `queryPrefix` does not.                         |
@@ -479,6 +513,96 @@ with the validation error if wrong. Calls, failures, retries, tokens and latency
 \* Batch limits are constants in the adapters, to be verified against the vendor's current
 documentation; a vendor that lowers its limit fails the request with a 400 that names it.
 
+### Credentials from a file
+
+A key in a variable is read once, at startup. When the key arrives after the server starts, or
+changes while it runs (a mounted secret that rotates, say), name a JSON file instead:
+`retrieval.embedding.credentialFile` (`PUBLISHER_RETRIEVAL_EMBEDDING_CREDENTIAL_FILE`) for the
+embedding model and `retrieval.llm.credentialFile` (`PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE`) for the
+chat model. Both may name the same file. Unset, nothing changes.
+
+The file is one JSON object:
+
+```json
+{
+  "baseUrl": "https://gateway.example.com/v1",
+  "apiKey": "sk-...",
+  "headers": { "x-example-header": "example-value" }
+}
+```
+
+- `apiKey` (a string, or `null`): wins over `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY` or
+  `PUBLISHER_RETRIEVAL_LLM_API_KEY`. Left out, the variable's key is used. `null` (or `""`) with a
+  `reason` means there is no key for now. `null` with no `reason` counts as no key at all.
+- `reason` (a string): why `apiKey` is `null`, in your own words. `get_context` quotes it in a
+  warning; its `retrieval_reason` is always `credential-withheld`.
+- `baseUrl` (optional): wins over `retrieval.<kind>.baseUrl`.
+- `headers` (optional, names to strings): sent on every embedding request (the embedding file) or
+  chat request (the LLM file). A value must be printable ASCII on one line. A header the client
+  already sends, `Authorization` among them, is never replaced. A value of 8 characters or more is masked in errors; a shorter one is not treated
+  as a secret.
+- Any other field is ignored.
+
+Write the file atomically: write a temporary file, then rename it over this one. Give it mode `0600`.
+
+At each embedding or chat call, Publisher checks the file's modification time, size and inode, and
+reads the file again only when one of them changed. So a new key reaches the next call with no restart.
+Stored vectors are keyed by their text and the model name, not the key, so a new key never embeds
+anything again. A file that is missing, cannot be read, or is not a JSON object of this shape counts as
+no key; the log says so once per change, naming the file and never quoting it (a bad header is named
+by its position). The key is masked in errors, as a key from a variable is.
+
+A key the provider refuses (401 or 403) is a provider error, not a missing key: the build fails, or
+the search answers `error`, as with a bad key in a variable. To take a key away, write
+`"apiKey": null` with a `reason` to the file before the key stops working, not after. A `null`
+with no `reason` counts as no key at all, so every search answers `error`.
+
+A package whose index was built while the embedding file held no key has no vectors. Once the file
+holds a key, the package's next `get_context` search, or the next read of its
+`GET …/packages/{pkg}/embedding-index`, starts the build again. Each package is built again at its
+own next search or read, not all at once. The same happens for a package built while the LLM file
+held no key, at the start of the build or at any index-time LLM call during it, whose index then
+lacks some questions, doc parts or summaries; the check reads the LLM file even when the package's
+judge is off. A key that arrives while a build is running is used too: that build lands without
+it, and the next search starts the build again. A key that leaves the file while a build runs,
+including while it embeds stored values, is recorded the same way, with no cool-down, so its
+return starts the build again. A status read starts a rebuild only for a key that arrived, and
+only for the package version being served, never for an older one read by `versionId`. An index
+that has vectors is not rebuilt while the embedding file holds no key, for any reason: it waits
+for the key, so its vectors answer as soon as the key is back. A rebuild that runs while the LLM
+file holds no key reuses the questions and doc parts already stored, and asks the LLM for nothing. Either way the package keeps answering from the
+index it has while the new one builds. If that build fails, the old index keeps answering and the
+build is tried again after a cool-down: a minute, doubling with each failure in a row, up to an
+hour.
+
+What `get_context` answers with an embedding credential file configured:
+
+| The file                                              | `retrieval`                                                | `retrieval_reason`    |
+| ----------------------------------------------------- | ---------------------------------------------------------- | --------------------- |
+| holds a key                                           | `semantic`, or `indexing` with `retrieval_progress`         | none                  |
+| gained a key, and the vectors are building            | `lexical`, with `retrieval_progress` once embedding starts | `vectors-rebuilding`  |
+| gained a key, and building the vectors failed         | `lexical`, until the build is tried again                  | `vectors-rebuild-failed` |
+| says `"apiKey": null` with a `reason`                 | `lexical`, with the file's `reason` in `warnings`          | `credential-withheld` |
+| is missing, unreadable, or holds no key and no reason | `error`                                                    | `no-credential`       |
+| holds a key, and the provider call fails (401 and 403 included) | `error`                                          | `provider-error`      |
+
+`retrieval_reason` is always one of these server codes. `GET …/packages/{pkg}/embedding-index`
+agrees: `lexical` with `reason: "credential-withheld"` while the file withholds the key, `error` while it is missing, `indexing`, with
+the counts rising, while the vectors are built, and `lexical` with `reason: "cooldown"` while a
+failed build waits to be tried again (`lastError.retryAt` says when).
+
+With the LLM file holding no key, `get_context` answers without the judge, as with no LLM. The same
+holds when the key leaves the file during the search: the answer is unjudged, with a warning that
+says so. A key the LLM provider refuses is a judge failure, as any judge error is: the answer keeps
+search's order, with `ranking: "search"` and a warning.
+
+Every ranked answer also carries `retrieval_model`, the embedding model and its width
+(`text-embedding-3-small@512`), and `judge_model`: the judge's `provider/model` when a judge is on
+for the search, `off` when none is (the package turned it off, no LLM, or the LLM file holds no key),
+or `failed` when every ranking call failed. An answer with no ranking (still indexing, an error, out
+of time) says `off`. It is decided when the search runs, so every page of one search says the
+same.
+
 ### Package settings (`retrieval` in publisher.json)
 
 How one package is searched and indexed. It is read when the package loads, so a change takes effect
@@ -488,7 +612,7 @@ on reload (and a reload that changes nothing keeps the warm index):
 {
   "name": "storefront",
   "retrieval": {
-    "fcj": { "perTarget": 30, "listTopK": 15 },
+    "fcj": { "valueCap": 2000 },
     "sourceSummary": { "enabled": "auto" },
     "prompts": { "judge": "prompts/judge.md" }
   }
@@ -504,52 +628,46 @@ on reload (and a reload that changes nothing keeps the warm index):
 An unknown key is an error that names the valid keys, and the package is not served until it is
 fixed (HTTP 424, like any unusable publisher.json).
 
-**Deprecated: keys that no longer do anything.** `engine`, `representation`, `keyphrases`, `refine`, `rerank`,
+**Deprecated: keys that no longer do anything.** `representation`, `keyphrases`, `refine`, `rerank`,
 `sourceMatch`, and the prompts `prompts.keyphrase`, `prompts.refine`, `prompts.rerank` and
 `prompts.sourceMatch` belong to the search that this engine replaced. A package that still sets one
 loads, whatever the value; the key is ignored (a prompt file it names is not read), and the package's
 `warnings` carry one entry for each, naming the key and saying it no longer does anything. Remove them:
 they are deprecated, and a later release refuses them like any other unknown `retrieval` key
 ([#1540](https://github.com/malloydata/publisher/issues/1540)).
+`engine` is not one of them: no release read it, so it is an unknown key and fails the load.
 The judge replaces `refine`, `rerank` and `sourceMatch`: turn it off with `fcj.judge: false`, or give
 it other instructions with `prompts.judge`.
 
-The `fcj` keys, with their defaults. Those marked provisional are still being measured and can change
-between releases.
+The `fcj` keys, with their defaults:
 
-| Key                    | Default       | Meaning                                                                                                                                                                                                                                                                                                                                              |
-| ---------------------- | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fcj.perTarget`        | `30`          | Candidates kept per target after the find step.                                                                                                                                                                                                                                                                                                      |
-| `fcj.keyword`          | `true`        | Rank by keyword (BM25) beside embedding closeness.                                                                                                                                                                                                                                                                                                   |
-| `fcj.values`           | `true`        | Use the value index of `#(index)` dimensions and the value lists docs give.                                                                                                                                                                                                                                                                          |
-| `fcj.valueCap`         | `5000`        | Most values indexed per dimension, the most frequent kept.                                                                                                                                                                                                                                                                                           |
-| `fcj.valueEmbeddings`  | `true`        | Provisional. Also embed the stored values at index time, so a phrase finds a dimension by the meaning of its values (`sneakers` finds the dimension that stores `Athletic Shoes`). A gated source's values are never embedded.                                                                                                                       |
-| `fcj.connect`          | `list`        | Provisional. `list`: one judge call sees every target's best `fcj.listTopK` candidates, grouped by source. `clusters`: candidates are first grouped into at most `fcj.maxClusters` sources whose joins explain the targets together, and the judge picks inside each group.                                                                           |
-| `fcj.listTopK`         | `30`          | Provisional. With `connect: "list"`, candidates per target the judge sees.                                                                                                                                                                                                                                                                           |
-| `fcj.listUnion`        | `30`          | Provisional. With `connect: "list"`, a candidate ranked this high or better in the meaning list or the keyword list alone is also shown to the judge. `0` shows the fused top alone.                                                                                                                                                                 |
-| `fcj.listRoutes`       | `3`           | Provisional. With `connect: "list"`, routes shown under each candidate field from the other listed sources (shortest first, any depth). A picked route is returned on the joining source's card. `0` shows none.                                                                                                                                      |
-| `fcj.dropRoutesAt`     | `4`           | Provisional. After the judge, when one target's picks hold this many routes beside their own fields, the routes are dropped. `0` keeps every pick.                                                                                                                                                                                                   |
-| `fcj.judge`            | `auto`        | The judge call. `auto`: on when an LLM is configured. `false` returns each target's best few candidates instead.                                                                                                                                                                                                                                      |
-| `fcj.readingsRule`     | `true`        | Provisional. Tells the judge to return a field for each plausible reading of a phrase the model docs do not settle, and the measures a rate is computed from.                                                                                                                                                                                         |
-| `fcj.alsoLikely`       | `auto`        | Provisional. After the judge, also return, marked `also_likely` with a reason, the same-named fields on other sources and the fields the judge's notes name. `auto`: on with `connect: "list"`. `fcj.alsoLikelyTwins` (`2`) caps the same-named fields per pick.                                                                                      |
-| `fcj.joinedCopies`     | `indexed`     | Provisional. `indexed`: a joined field the compiled model copies onto the joining source is a searchable row of its own. `routes`: each field is searched once, on its own source, and shown with its routes.                                                                                                                                        |
-| `fcj.unservedCopies`   | `3`           | Provisional. A field whose own source is not served (an unpublished source, a raw table) gets a searchable joined copy on each served source that reaches it, up to this many per field. `0` turns it off.                                                                                                                                          |
-| `fcj.twinRule`         | `false`       | Provisional. After the judge, among one target's picks that are the same inherited field on near-identical sources, keep only the judge's best pick unless it said the question could mean either.                                                                                                                                                    |
-| `fcj.collapseCopies`   | `false`       | Provisional. A field an extension inherits unchanged is searched once, as the same field on the source it extends, but only when both sources hold the same rows.                                                                                                                                                                                      |
-| `fcj.splitBundles`     | `false`       | Provisional. A target whose `search_text` is a list ("state, city and zip of the venue") is also searched item by item. `fcj.splitItemPicks` (`0`, no cap) caps the picks kept per item.                                                                                                                                                              |
-| `fcj.dateRange`        | `false`       | Provisional. When the request names a date or time range, add up to two date or time fields of each source a returned measure sits on.                                                                                                                                                                                                               |
-| `fcj.questions`        | `auto`        | Index-time questions written by the LLM for each field, embedded as extra rows. As for `sourceSummary.enabled`. `fcj.questionsPrompt` (`questions`, `phrases` or `values`) picks the wording (`values` shows a field's stored values to the LLM) and `fcj.questionsPerNode` (`3`) the count.                                                                                                              |
-| `fcj.docParts`         | `auto`        | Index-time split of long docs by the LLM; by rules otherwise. As for `fcj.questions`.                                                                                                                                                                                                                                                                |
-| `fcj.judgeLlm`         | none          | Provisional. Send the judge's calls to this model (`{ "model": "..." }`) instead of `retrieval.llm.model`. Only the model name: the provider, host and key are always the server's `retrieval.llm`.                                                                                                                                                   |
-| `fcj.maxClusters`      | `3`           | With `connect: "clusters"`, most source groups (and so judge calls) per request.                                                                                                                                                                                                                                                                     |
-| `fcj.clusterTopK`      | `10`          | With `connect: "clusters"`, fields kept per target inside one group.                                                                                                                                                                                                                                                                                 |
-| `fcj.hopDiscount`, `fcj.coverFraction`, `fcj.measureWeight`, `fcj.reachDepth`, `fcj.contenderShare` | `0.9`, `0.5`, `1.5`, `3`, `0` | With `connect: "clusters"`: score multiplier per join hop; the share of a target's best score a source needs to answer it; the weight of a measure target; the deepest join chain a group follows; and (provisional) the share of the best source's score that puts another source in its group. |
+| Key                   | Default | Meaning                                                                                                                                                                                                                                            |
+| --------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fcj.judge`           | `auto`  | The judge's calls (step 5). `auto`: on when an LLM is configured. `false` returns each target's best few hits instead, and sends nothing to the LLM at request time.                                                                                 |
+| `fcj.values`          | `true`  | Use the value index of `#(index)` dimensions and the value lists docs give.                                                                                                                                                                        |
+| `fcj.valueCap`        | `5000`  | Most values indexed per dimension, the most frequent kept.                                                                                                                                                                                          |
+| `fcj.valueEmbeddings` | `true`  | Also embed the stored values at index time, so a phrase finds a dimension by the meaning of its values (`sneakers` finds the dimension that stores `Athletic Shoes`). `false` sends no stored value to the embedding provider. A gated source's values are never embedded. |
+| `fcj.questions`       | `auto`  | Index-time questions written by the LLM for each field, embedded as extra rows. As for `sourceSummary.enabled`.                                                                                                                                    |
+| `fcj.docParts`        | `auto`  | Index-time split of long docs by the LLM; by rules otherwise. As for `fcj.questions`.                                                                                                                                                               |
+
+**Retired `fcj` keys.** `perTarget`, `keyword`, `connect`, `listTopK`, `listUnion`, `listRoutes`,
+`dropRoutesAt`, `maxClusters`, `clusterTopK`, `hopDiscount`, `coverFraction`, `measureWeight`,
+`reachDepth`, `contenderShare`, `collapseCopies`, `joinedCopies`, `unservedCopies`, `alsoLikely`,
+`alsoLikelyTwins`, `twinRule`, `readingsRule`, `splitBundles`, `splitItemPicks`, `dateRange`,
+`questionsPrompt`, `questionsPerNode` and `judgeLlm` tuned the search modes this engine replaced. A
+package that still sets one loads, whatever the value; the key is ignored, and the package's
+`warnings` carry one entry for each, naming the key. Remove them.
+
 
 ### The judge
 
-The judge is one chat call per request (one per group with `connect: "clusters"`). It sees the targets
-verbatim, and for each target the candidates with their kind, type, source, route and full doc
-text, rules included. It never sees an access predicate or a field's code. A target the judge picks nothing for comes back in `unresolved_targets`, which is the agent's
+The judge is step 5: one chat call per kept source (at most seven), up to `retrieval.llm.concurrency`
+at a time, plus one ordering call when two or more sources are kept. A pick call sees one source's doc,
+every target verbatim, the caller's `user_prompt`, and for each target the fields search found on that
+source with their kind, type and full doc text, rules included. It never sees an access predicate or a
+field's code. The ordering call sees each kept source's doc (quoted, the docs together cut to about
+12,000 characters), the names of the fields search found on it, every target and `user_prompt`. A
+target no source's call picks anything for comes back in `unresolved_targets`, which is the agent's
 signal to ask or to search again.
 
 For a `dimensional_value` target, each candidate field says how its stored values matched (exact, words,
@@ -559,25 +677,50 @@ answer; a value that holds a named one as whole words, and a value past the five
 picks nothing when no listed value is the target's value or a form of it (a typo, a different case, an
 abbreviation, a synonym).
 
+**Time bounds.** A pick call gets two attempts, each at most a fifth of `retrieval.llm.timeoutMs`
+(never less than 6 seconds, never more than `timeoutMs` itself: 6 seconds at the default `30000`), and
+the whole step gets two attempts' worth (12 seconds at the default, at most 60). A slow self-hosted
+model is given more by raising `timeoutMs`: at `120000` an attempt may take 24 seconds. The ordering
+call gets one attempt, with one pick attempt's time once it is sent. A call that runs out of this time
+does not count toward the chat model's outage cooldown, so a slow model does not stop other requests'
+LLM steps. A source with more than eight targets is
+asked in several pick calls, eight targets each.
+
 **A search has 90 seconds.** One that runs out of time answers every target in `unresolved_targets`, with a
 warning that names a narrower scope to retry with (`scopes[].source`, and for a value
 `scopes[].entity_name`). It does not fall back to a cheaper search.
 
 `retrieval.llm.maxCallsPerRequest` (default 20) bounds the chat requests one `get_context` call sends.
-It counts HTTP requests to the vendor: a retry after a 429 and the re-ask that repairs a JSON reply each
-count. The check runs before each request, so the one that would pass the limit is not sent. Chat
-requests made while a person waits retry once, after at most one second (a longer `Retry-After` fails
-the call at once); the index build keeps the full retry ladder.
+It counts HTTP requests to the vendor, and the re-ask that repairs a JSON reply counts as one. The check
+runs before each request, so the one that would pass the limit is not sent. A pick or ordering request
+is not retried on its own: a 429 or a timeout fails that attempt, and a failed pick call is asked again
+only in the second round below. The index build keeps the full retry ladder.
 
-**If the judge fails, the call fails.** When the model cannot be reached, or does not return usable JSON
-after the provider layer's retries and its one re-ask, `get_context` returns an error result whose
-message names the step, with `retrieval_stage: "judge"` and `retrieval_reason: "llm-stage-failed"`
-beside it and no sources. It never answers with an unjudged ranking. `fcj.judge: false` answers without
-the judge. A listing runs no LLM step.
+The limit is spent before a pick call is sent, not as it goes: a pick call is sent only while two requests
+are left for it, its own and room for the re-ask that repairs its JSON. When the
+request has more than one source to order, one request is kept for the ordering call first. So a limit
+of `n` sends at most `floor((n - 1) / 2)` pick calls in the first round when there is an ordering call,
+and `floor(n / 2)` when there is not: with a limit of 3, one pick call and the ordering call are sent,
+and every other source is served its top search matches, unchecked. A failed pick call is tried again
+only while two requests are left for each retry. The default of 20 sends a first pick call for each of the seven sources a
+search keeps, when none has more than eight targets.
+
+**A failed judge never fails the call.** A pick call that fails twice, is still running at the step's
+deadline, or is never sent because `maxCallsPerRequest` leaves no room for it, does not drop its source:
+each target it was asked about is served that source's own top two search hits, unjudged, with a
+`matched_targets` entry that says the final ranking step did not check it, and a warning names the
+source. If every pick call fails, the response is each target's top few
+search hits, with a warning that starts "The final ranking step was unavailable, so these results are
+the top few search matches without it." The ordering call gets one pick attempt's time once sent; a
+late or unusable ordering reply keeps the order of step 4. Either way the response's `ranking` is
+`"search"`.
+`fcj.judge: false` answers without the judge. A listing runs no LLM step.
 
 **Trace.** A request that carries the header `X-Publisher-Retrieval-Trace: summary` gets a
-`retrieval_trace` block with one row per step (`find`, `connect`, `judge`, `page`); `full` adds what each
-step kept and why. Starting the server with `PUBLISHER_MCP_TRACE=retrieval` writes the same summary to
+`retrieval_trace` block with one row per step (`authorize`, `queries`, `search`, `group`, `rerank`,
+`format`); `full` adds what each step kept and why: the hits, the kept sources, each judge call's
+outcome and picks, and how the order was reached. The same durations are exported as the
+`publisher_get_context_box_duration_ms` histogram, labelled `box`. Starting the server with `PUBLISHER_MCP_TRACE=retrieval` writes the same summary to
 the server log, one "Retrieval trace" line per ranked call, and adds nothing to a response. The trace
 holds counts and timings, and the header is a diagnostic only: it changes no result.
 
@@ -587,20 +730,21 @@ holds counts and timings, and the header is a diagnostic only: it changes no res
     "engine": "fcj",
     "stages": [
       {
-        "name": "judge",
+        "name": "rerank",
         "status": "ran",
-        "ms": 412,
-        "in": 1,
-        "out": 6,
-        "llm_calls": 1,
-        "tokens": { "input": 4210, "output": 190 }
+        "ms": 1412,
+        "in": 3,
+        "out": 3,
+        "llm_calls": 4,
+        "tokens": { "input": 9210, "output": 390 }
       }
     ]
   }
 }
 ```
 
-`status` is `ran`, `skipped` (no LLM, or `fcj.judge: false`) or `failed`.
+`status` is `ran`, `skipped` (no LLM, or `fcj.judge: false`) or `failed` (for `rerank`: every pick call
+failed, and the top search hits were served).
 
 ### Source summaries
 
@@ -806,7 +950,7 @@ can be observed and tuned in production. The most useful series for this work:
 | `publisher_package_admission_rejections_total{environment,reason}`                            | Counter        | 503s from the memory governor at the package-load layer.                                                                                                         |
 | `publisher_query_timeout_total{timeout_ms}`, `publisher_query_timeout_ms`                     | Counter, gauge | 504 firings and the live `PUBLISHER_QUERY_TIMEOUT_MS` value.                                                                                                     |
 | `publisher_query_concurrency_rejections_total{http.route,limit}`                              | Counter        | 503s from the per-pod concurrency cap, labeled by route: an HTTP route, including `compile` and `sqlSource`, or an MCP tool (`mcp:executeQuery`, `mcp:compile`). |
-| `publisher_load_rejections_total{cause}`                                                      | Counter        | 503 `LOAD_BUSY` from the admin API's table loads, by cause: `slot` (this server is running a load), `lock` (the table is locked by another load), `lost` (the lock's connection was lost) or `predecessor` (an earlier load's catalog connection would not end). |
+| `publisher_load_rejections_total{cause}`                                                      | Counter        | 503 `LOAD_BUSY` and 409 `LOAD_IN_PROGRESS` from the admin API's table writes (loads, `{source}` PUTs, defines and compactions), by cause: `slot` (no load slot freed within 60 seconds), `lock` (the table is locked by another write), `lost` (the lock's connection was lost), `predecessor` (an earlier write's catalog connection would not end, whether or not the request has an `Idempotency-Key`) or `in_progress` (a send of the same `Idempotency-Key` was still running when the 30-second wait ended). |
 | `publisher_query_active_slots`, `publisher_query_max_slots`                                   | Gauges         | Live in-flight slot count and cap — render utilization as `active / max`.                                                                                        |
 | `publisher_process_rss_bytes`, `publisher_heap_size_limit_bytes`, `publisher_heap_used_bytes` | Gauges         | Process RSS, V8 heap ceiling (`--max-old-space-size`), V8 used heap.                                                                                             |
 | `publisher_memory_backpressure_active`, `_activations_total`                                  | Gauge, counter | Current governor state and historical activations.                                                                                                               |
@@ -850,7 +994,10 @@ duration; per-request transport detail is at `debug`.
 
 A materialization run logs `materialization.run.started` and `materialization.run.finished` (`info`;
 `warn` when partial, `error` when failed), and each source it builds `materialization.build.finished`
-or `materialization.build.failed` (`warn`; `error` when nothing recognized the failure). Each source
+or `materialization.build.failed` (`warn`; `error` when nothing recognized the failure). An
+extract's `materialization.build.finished` also carries `storedTable`: its table's live Parquet
+`files`, and their `bytes` (data and delete files) as the DuckLake catalog records them, read in one
+catalog query on the build's own session. Each source
 the eligibility gate refuses logs `materialization.build.refused` with the refusal's `reason` code
 (`warn` on an orchestrated run, `info` on an auto-run). Each carries `runId`, the run's id, to join
 it to the run's record, which holds the failure's or the refusal's message: the log carries only its

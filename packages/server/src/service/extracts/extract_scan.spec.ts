@@ -6,6 +6,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import {
+   formatExtractFindings,
    NO_EXTRACTS,
    persistNoteSpans,
    scanExtracts,
@@ -331,7 +332,34 @@ query: h_extract is pg.table('public.t') -> { select: id }
          ],
          [
             "extract-invalid",
-            '#(extract) on h_extract: lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column\'s own units for a numeric one, such as lookback="100"',
+            '#(extract) on h_extract: lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column\'s own units for a numeric one, such as lookback=100',
+         ],
+      ]);
+   });
+
+   it("reads merge_key= as a one-item list, and refuses a compound key", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `#(extract) into="credible.a" freshness.window="1h" refresh="incremental" watermark="updated_at" merge_key=["id"] lookback=100
+query: a_extract is pg.table('public.t') -> { select: id, updated_at }
+
+#(extract) into="credible.b" freshness.window="1h" refresh="incremental" watermark="updated_at" merge_key=["id", "region"]
+query: b_extract is pg.table('public.t') -> { select: id, region, updated_at }
+`,
+         }),
+      });
+      expect(
+         scan.declarations.map((d) => [d.queryName, d.incrementalBuild]),
+      ).toEqual([
+         [
+            "a_extract",
+            { watermark: "updated_at", mergeKey: "id", lookback: "100" },
+         ],
+      ]);
+      expect(scan.findings.map((f) => [f.code, f.message])).toEqual([
+         [
+            "extract-merge-key-invalid",
+            '#(extract) on b_extract: merge_key= names one output column: compound keys are not supported on extracts yet, so write one, as merge_key=["order_id"]',
          ],
       ]);
    });
@@ -625,7 +653,7 @@ query: b_extract is deep -> { select: * }
       expect(byName.b_extract).toEqual([]);
    });
 
-   it("reads #(column) compare= on the extract query's outputs: exact, and nothing else", async () => {
+   it('reads #(column) compare="exact" on the extract query\'s outputs, and leaves every unreadable note to the #(column) check', async () => {
       const scan = await scanExtracts({
          packagePath: pkg({
             "m.malloy": `#(column) compare="nocase"
@@ -637,23 +665,61 @@ query: a_extract is pg.table('public.t') -> {
     name
     #(column) compare="nocase"
     city
-    #(column) compare="whatever"
+    #(column) compare="exact" type="string"
     zip
+    #(column) compare="exact
+    street
+    #(colum) compare="exact"
+    state
 }
 `,
          }),
       });
-      expect(scan.findings.map((f) => [f.code, f.line, f.message])).toEqual([
-         [
-            "extract-compare-invalid",
-            7,
-            `#(column) on a_extract.city: compare="nocase" is not read; an extract column takes compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved)`,
-         ],
-         [
-            "extract-compare-invalid",
-            9,
-            `#(column) on a_extract.zip: compare="whatever" is not read; an extract column takes compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved)`,
-         ],
+      // One owner: the package's #(column) check reports each of these, so
+      // the scan reports none, and only a note that reads cleanly counts.
+      expect(scan.findings).toEqual([]);
+      expect(scan.declarations.map((d) => d.exactCompare)).toEqual([["name"]]);
+   });
+
+   it('reads a #(column) compare="exact" written before a field statement as the field it names', async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `#(extract) into="credible.a"
+source: a is pg.table('public.t') -> {
+  select: id
+  #(column) compare="exact"
+  select: name
+  select:
+    #(column) compare="exact"
+    zip
+  where: region = 'x'
+}
+`,
+         }),
+      });
+      expect(scan.findings).toEqual([]);
+      expect(scan.declarations.map((d) => d.exactCompare)).toEqual([
+         ["name", "zip"],
+      ]);
+   });
+
+   it("tells an #(extract) payload that does not parse from one that parses but is invalid", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `#(extract) into="credible.a
+query: a_extract is pg.table('public.t') -> { select: * }
+
+#(extract) into="credible.b" freshness.window="soon"
+query: b_extract is pg.table('public.t') -> { select: * }
+`,
+         }),
+      });
+      expect(scan.declarations).toEqual([]);
+      expect(formatExtractFindings(scan.findings).split("\n")).toEqual([
+         'm.malloy:1: [extract-unparseable] #(extract) on a_extract: the payload does not parse (Unterminated string), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"',
+         expect.stringMatching(
+            /^m\.malloy:5: \[extract-invalid\] #\(extract\) on b_extract: freshness\.window /,
+         ),
       ]);
    });
 

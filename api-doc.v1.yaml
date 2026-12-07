@@ -4936,7 +4936,10 @@ components:
           description: The column's name.
         type:
           type: string
-          description: The warehouse's own type name (for example Postgres's `timestamp with time zone`), not a Malloy type.
+          description: The warehouse's own type name (for example Postgres's `timestamp with time zone`), not a Malloy type,
+            except on a table's own read (`Table.columns`), where it is the type Malloy's schema read gives the column
+            (`string`, `number`, `record`, `array`, `sql native` for a type Malloy does not know), and `nativeType`, with
+            `include=collations`, holds the warehouse's name.
         nativeType:
           type: string
           description: With `include=collations`, the type as the warehouse's catalog names it.
@@ -7214,11 +7217,8 @@ components:
           enum:
             - warehouse
             - serve_expired
-            - fail
           description: "What a query does when the freshness window is missed: serve from the warehouse (`publisher.json` spells
-            it `live`), serve the table past its window (`publisher.json` spells it `stale_ok`), or `fail`, which also serves
-            from the warehouse. They differ on most stored reads that fail at run time: only `warehouse` serves them from
-            the warehouse, and under `serve_expired` or `fail` the error is returned."
+            it `live`), or serve the table past its window (`publisher.json` spells it `stale_ok`)."
         windowSeconds:
           type: integer
           description: The maximum acceptable staleness of the package's materialized sources, in seconds. An orchestrator
@@ -8163,10 +8163,14 @@ components:
         annotationFields:
           type: object
           additionalProperties:
-            type: string
-          description: "The `#@ persist` keys the server does not recognize, as `key=value` strings read from the effective merged
+            oneOf:
+              - type: string
+              - type: array
+                items:
+                  type: string
+          description: "The `#@ persist` keys the server does not recognize, as `key=value` values read from the effective merged
             tag (a source extending a persisted parent inherits its keys, its own merging over them per key), so a new
-            directive needs no server change. Each is also reported as a `VersionStatus.warnings` entry, never a
+            directive needs no server change. Each value is a string or, for a list-valued key, a list of strings; `name` and `refresh`, when present, are always strings (a list written on either is left out). Each is also reported as a `VersionStatus.warnings` entry, never a
             rejection. Every key the server recognizes has its own field (`tableName`, `realization`, `destinationName`,
             `refresh`, `watermark`, `mergeKeys`) and is not repeated here. For a synthesized rollup (`kind:
             rollup`) the annotation was generated rather than typed, and is reported the same way."
@@ -8494,10 +8498,9 @@ components:
         its label grammar while other backends keep it.
 
         Layers, most specific wins per property: connection default < package `queryMetadata` < model-file `##
-        queryMetadata.*` < source `#@ queryMetadata.*` < per-request `queryMetadata`, and over all of them the
-        connection's `queryMetadataEnforced`, which none can override. The `materialization.` spellings of the package
-        and model-file layers are deprecated and still read; where a file declares both, the canonical one wins per
-        property. The publisher's own context (`class`, `environment`, `package`, `model`, `source`, `trigger`,
+        query_metadata.*` < source `#@ query_metadata.*` < per-request `queryMetadata`, and over all of them the
+        connection's `queryMetadataEnforced`, which none can override. The package's `materialization.` spelling is
+        deprecated and still read; where it declares both, the canonical one wins per property. The publisher's own context (`class`, `environment`, `package`, `model`, `source`, `trigger`,
         `run_id`, `query_id`, `version`) is applied on top and cannot be overwritten — it is what the server is actually
         doing, and a caller must not be able to relabel it. Those names are also RESERVED against a MODEL-SIDE
         declaration: a package block, a model file or a `#@ persist` annotation declaring one has it DROPPED rather than
@@ -9203,7 +9206,7 @@ components:
         break:
           type: boolean
           description: Start a new grid row at this tile, from `break` on the tile's entry in `tiles=[…]`, or else from a `#
-            break` on the view or query it names; `break=false` on the entry turns off the view's. Named for the tag, so
+            break` on the view or query it names; `break=@false` on the entry turns off the view's. Named for the tag, so
             every per-tile field on this schema is spelled the way an author writes it. A generated client escapes the
             attribute where the word is reserved (the Python client exposes `break_`) while the wire key stays `break`.
         borderless:
@@ -10100,7 +10103,7 @@ components:
                 connection.
             reason:
               description: "Present when the source was refused, or failed for a reason a client may branch on: the
-                eligibility check's codes, the two build-time shape codes, and the extract build codes: `EXTRACT_PRECISION_LOST`, which the origin's
+                eligibility check's codes, the two build-time shape codes, the managed-build code `MANAGED_BUILD_DESTINATION_AMBIGUOUS`, and the extract build codes: `EXTRACT_PRECISION_LOST`, which the origin's
                 data decides, so a rebuild can succeed once the data changes, `EXTRACT_MERGE_KEY_INVALID`, `EXTRACT_GENERATION_UNCONFIRMED` and `EXTRACT_BUILD_CONFLICT`. A refusal by the eligibility check, before
                 any build ran, returns the same answer until the model changes. One flat list: `RefusalReason`'s
                 compile-time codes, which it repeats and adds to as `RefusalReason` does, and two build-time ones: `NOT_DUCKDB_PORTABLE`
@@ -10113,7 +10116,7 @@ components:
                 extract's staged delta held a null or duplicate merge key, so nothing was written; not retryable, and the
                 host reseeds with a full generation) and `EXTRACT_GENERATION_UNCONFIRMED` (the build's
                 transaction committed but its snapshot could not be confirmed; not retryable, since the generation may
-                exist: build the next generation) and `EXTRACT_BUILD_CONFLICT` (a concurrent build of the address committed first, so nothing was written; retryable, `message` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`). None of the three carries `extractFinding`. An open set: a client treats a reason it does not know as a generic build
+                exist: build the next generation) and `EXTRACT_BUILD_CONFLICT` (a concurrent build of the address committed first, so nothing was written; retryable, `message` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`). None of the three carries `extractFinding`. `MANAGED_BUILD_DESTINATION_AMBIGUOUS` (a source on a connection configured `managed`, whose tables are written with the credentials of the storage destination over its catalog, when more than one destination is over that catalog and none is singled out; `message` names them; only that source is refused, and it answers live until one destination is left over the catalog). An open set: a client treats a reason it does not know as a generic build
                 failure."
               type: string
               enum:
@@ -10132,6 +10135,7 @@ components:
                 - EXTRACT_MERGE_KEY_INVALID
                 - EXTRACT_GENERATION_UNCONFIRMED
                 - EXTRACT_BUILD_CONFLICT
+                - MANAGED_BUILD_DESTINATION_AMBIGUOUS
             extractFinding:
               $ref: "#/components/schemas/ExtractFinding"
               description: >-
@@ -10424,7 +10428,20 @@ components:
           properties:
             columns:
               type: array
-              description: The table's columns, always present on a table's own read.
+              description: |
+                The table's columns, always present on a table's own read.
+
+                With `include=collations`, on a BigQuery table (`relationKind`
+                `table`): every field below a `STRUCT` column, or an array of
+                one, follows its record, named by dotted path
+                (`hits.page.pagePath`; an array adds no segment), with its
+                `nativeType` and its `collation`. A field whose name is not a
+                plain identifier is listed too, so a dot in a path does not
+                always separate two names. Every field has a `type`, as
+                Malloy's schema read types it (`sql native` for a type
+                Malloy does not know). A field the plain listing leaves out
+                is listed for its collation, and may not be queryable by its
+                dotted path.
               items:
                 $ref: "#/components/schemas/Column"
             rowCount:
@@ -10437,6 +10454,46 @@ components:
               type: string
               format: date-time
               description: With `include=collations`, when the collations were read.
+            relationKind:
+              type: string
+              enum:
+                - table
+                - partitioned_table
+                - materialized_view
+                - view
+                - foreign_table
+                - index
+                - partitioned_index
+                - sequence
+                - toast_table
+                - composite_type
+                - relation
+              description: |
+                With `include=collations`: what the catalog says the relation
+                is. On BigQuery, read from the table's own metadata, `table` is
+                a base table, a snapshot or a clone, the only relations whose
+                columns carry their own collation, and `foreign_table` is an
+                external table. A view, a materialized view or an external
+                table answers `collationUnsupported` with its columns typed and
+                no `collation`. `relation` is a kind the catalog names that
+                this list does not; it answers `collationUnsupported` with no
+                columns. Absent when it was not read. A caller that must know a
+                column's collation is the column's own, such as a `publisher`
+                proxy's simulated materialization, treats an absent kind as
+                unproven.
+            collationRead:
+              type: string
+              enum:
+                - information_schema
+                - table_metadata
+              description: |
+                With `include=collations`, BigQuery only: where the collations
+                were read. `information_schema`: the dataset's
+                `INFORMATION_SCHEMA`, which a materialization build reads too.
+                `table_metadata`: the table's own metadata, read when the
+                account is refused the dataset's `INFORMATION_SCHEMA`; a build
+                does not read it, so a caller predicting a build does not trust
+                it.
             defaultCollation:
               type: ["string", "null"]
               description: With `include=collations`, the collation a string compares under when its column declares none;

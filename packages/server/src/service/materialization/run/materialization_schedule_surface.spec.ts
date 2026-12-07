@@ -501,7 +501,7 @@ describe("materialization schedule surfacing", () => {
                   Object.entries(six("m"))
                      .map(
                         ([name, value]) =>
-                           `## queryMetadata.${name}="${value}"`,
+                           `## query_metadata.${name}="${value}"`,
                      )
                      .join("\n") +
                   "\n" +

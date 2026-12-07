@@ -52,7 +52,7 @@ describe("a tagged root index file in another letter case", () => {
                   `source: s is duckdb.sql("select 1 as x") extend {\n` +
                   `   view: v is { group_by: x }\n` +
                   `}\n`,
-               "Index.malloy": `## artifact { layout=grid tiles=["s -> v"] }\nimport "base.malloy"\n`,
+               "Index.malloy": `## artifact { layout="grid" tiles=["s -> v"] }\nimport "base.malloy"\n`,
             },
             { manifest: { name: PACKAGE, version: "1.0.0" } },
          ),

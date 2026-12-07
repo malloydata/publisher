@@ -994,7 +994,7 @@ describe("v1 #@ preaggregate read as the rollup leg's declarations (the v1 cutov
 source: orders is ${ROWS} extend {
   dimension: order_day is order_time.day
   #@ preaggregate grain="category"
-  #@ preaggregate grain="order_day, category"
+  #@ preaggregate grain=["order_day", "category"]
   measure: total is amount.sum()
   #@ preaggregate grain="category"
   #@ -preaggregate
@@ -1044,7 +1044,7 @@ source: orders is ${ROWS} -> {
     #@ preaggregate grain="category"
     total is amount.sum()
   measure:
-    #@ preaggregate grain="category, region"
+    #@ preaggregate grain=["category", "region"]
     both is amount.sum()
 }`,
       });

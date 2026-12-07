@@ -294,6 +294,39 @@ omit the field to leave them untouched. In the config file, or in rows restored 
 unusable entry is instead dropped with a warning: nothing can be asked to fix it
 there, and one bad entry must not take an environment offline.
 
+### A managed connection writes with its destination's credentials
+
+A stored source (`#(materialize)`, `#@ persist`, a rollup) on a `managed` DuckLake
+connection is built inside that connection's catalog, where the connection reads it:
+a bare `name=` in the catalog's `main`, a qualified one in `main` or a
+`readableSchemas` schema. The connection's serve attach is read-only, so its build,
+the ownership mark that follows it and a drop of its tables run on a session of
+their own that holds the catalog read-write. That session attaches with the
+**catalog and storage credentials of the storage destination over the same
+catalog** (matched as an extract's destination is: the catalog database's host,
+port and `databaseName`, the `metadataSchema`, and the data path when both state
+one). So a host can give the connection a catalog role that only reads, for
+serving, and keep the writing role on the destination.
+
+- Only the credentials are the destination's: its `postgresConnection` and its
+  `storage` keys. Where the table lands is decided by the connection, never by the
+  destination's `destinationSchema`. The data path is the connection's too: its
+  `bucketUrl` when it states one, else the path the catalog recorded, never the
+  destination's, so the files land where the catalog's own cleanup looks. A
+  failed build's recorded reason is redacted against the destination's secrets
+  as well as the connection's.
+- With **no** destination over the catalog, the connection's own credentials are
+  used, as in 0.19.0. A read-only role then fails the build (`permission denied
+  for table ducklake_snapshot`), and the source answers live.
+- With **more than one** destination over the catalog, Publisher picks the one that
+  also states the connection's data path when exactly one does; it never picks by
+  name. Otherwise that source alone is refused at build time: its
+  `SourceFailure` carries `refused: true` and `refusalReason:
+  managed_build_destination_ambiguous`, its message names the destinations, the
+  rest of the run builds, and the source answers live. A drop or ownership mark of
+  that connection's tables is refused the same way (HTTP 422,
+  `MATERIALIZATION_REFUSED`).
+
 A `storage=` declaration whose destination has no managed DuckLake connection over
 its catalog fails the package's load (`extract-destination-unconfigured`). Nothing
 falls back to a connection of that name: that would materialize a tenant's data
@@ -414,14 +447,34 @@ only one, and any other value, or a repeated parameter, is a 400.
 - **Collations** are the identities a materialization's column contract
   records: `binary` for byte order, else the engine's (`postgres:…`,
   `bigquery:und:ci`, `duckdb:nocase`). A column that is not a string reads
-  `null`; a record's members carry neither field. The columns come from the
-  same read a build's contract is captured from, so they answer what a build
-  would record.
+  `null`. A record's members carry neither field, except on BigQuery (below).
+  The columns come from the same read a build's contract is captured from, so
+  they answer what a build would record.
+- **On a BigQuery table**, every field below a `STRUCT` column, or an array of
+  one, is listed too, by dotted path (`hits.page.pagePath`), with its
+  `nativeType` and, for a string, its own `collation`. A `STRUCT` carries no
+  collation of its own. A field the plain listing leaves out is listed too: a
+  name that is not a plain identifier, or a field nested deeper than the
+  listing goes. It is typed as Malloy would type it (`sql native` for a type
+  Malloy does not know), and it follows its record and the members listed
+  under it. It is listed for its collation, and a query may not be able to
+  name it by that path.
+- **`relationKind`** says what the catalog says the relation is (`table`,
+  `view`, `materialized_view`, `foreign_table`, ...). On BigQuery only a
+  `table` reports collations; a view, a materialized view or an external table
+  (`foreign_table`) answers `collationUnsupported` with its columns typed.
+- **`collationRead`**, on BigQuery only, says where the collations were read:
+  `information_schema` (the dataset's `INFORMATION_SCHEMA`, which a build
+  reads) or `table_metadata` (the table's own metadata, for an account refused
+  the dataset's `INFORMATION_SCHEMA`). A `publisher` proxy trusts a host's
+  answer only when it says `relationKind: "table"` and
+  `collationRead: "information_schema"`.
 - **`collationUnsupported`** with a reason replaces `defaultCollation` when
   collations are not reported: the connection has no collation reader
   (Snowflake reports `nativeType` and this), the relation is not one the
-  catalog lists (a DuckDB file path, a view), or the read failed. The rest of
-  the table read still answers.
+  catalog lists (a DuckDB file path, a view), or the read failed, including a
+  BigQuery table with a `STRUCT` column, or an array of one, whose fields
+  could not be read. The rest of the table read still answers.
 
 The collation read runs after the table itself was read, on the same path, and
 is held to what the connection's own reads allow: a `managed` DuckLake
@@ -487,7 +540,7 @@ never replaced by a later snapshot that may be another table's.
 | Connection                   | Collations                                                                                          | Stats                                                                                                                                    |
 | ---------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | Postgres                     | `pg_attribute` types and collations; the database default; not for an index or a sequence          | `reltuples` (banded), total relation size, a partitioned table's partitions summed; a table, partitioned table or materialized view only |
-| BigQuery                     | the dataset's `INFORMATION_SCHEMA`; the table's default collation                                   | the dataset's `__TABLES__`: exact rows, bytes, last modified; not for a view or an external table                                        |
+| BigQuery                     | the dataset's `INFORMATION_SCHEMA`; the table's default collation; not for a view                   | the dataset's `__TABLES__`: exact rows, bytes, last modified; not for a view or an external table                                        |
 | DuckDB, MotherDuck           | `DESCRIBE` and the table's definition; the session's default; a table the catalog lists             | `count(*)` (`method: "counted"`) of a table the catalog lists; declined, `estimated_size` (`method: "catalog"`, banded from 0)           |
 | DuckLake                     | as DuckDB                                                                                           | the catalog's metadata tables (`method: "catalog"`): live rows net of deletes, file bytes, last row change; never a count                |
 | Snowflake                    | `information_schema.columns` types; `collationUnsupported`                                          | `INFORMATION_SCHEMA.TABLES` `ROW_COUNT`, `BYTES`, `LAST_ALTERED`, for a base table                                                       |

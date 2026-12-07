@@ -17,6 +17,9 @@
 import type { RollingWindow } from "./read_time_terms";
 import type { IncrementalStrategy, LedgerEntry } from "./types";
 
+/** The `refresh=` values a declaration may give; unset means "full". */
+export const REFRESH_MODES = ["full", "incremental"] as const;
+
 /** What a declared name turned out to be on the compiled source. */
 export type ResolvedName =
    | {
@@ -33,8 +36,8 @@ export interface MalformedValue {
    problem:
       | "array" // tag-array form: watermark=["a","b"]
       | "empty" // empty string: watermark=""
-      | "empty-entry" // an empty name in the split list: merge_key="a,,b"
-      | "duplicate"; // a repeated name: merge_key="a, a"
+      | "empty-entry" // an empty name in the list: merge_key=["a","","b"]
+      | "duplicate"; // a repeated name: merge_key=["a","a"]
    /** The offending name, when one name of several is at fault. */
    detail?: string;
 }
@@ -61,7 +64,7 @@ export interface IncrementalDeclaration {
    watermark?: ResolvedName;
    /** Whether the watermark's type supports a `<` range. */
    watermarkOrderable: boolean;
-   /** `merge_key=` split on commas, in declared order, each resolved. */
+   /** `merge_key=` as a list, in declared order, each resolved. */
    mergeKeys: ResolvedName[];
    /**
     * The source's own columns its stripped dynamic terms constrain. A

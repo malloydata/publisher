@@ -916,6 +916,7 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
    const droppedSources = new Set<string>();
    // Which sources each source reaches by joins; see buildJoinReaches.
    const topology = new Map<string, JoinReach[]>();
+   let givensUnknown = false;
    const sourceLines = new Map<string, string[]>();
    const joinLines = new Map<Entity, string[]>();
    // One reader for the whole walk: several sources share a model file.
@@ -950,6 +951,7 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
       const queries = model.getQueries() ?? [];
       // The compiled ApiSource carries the givens in scope and the gates in
       // force. Read defensively: a spec's stand-in may not implement it.
+      if (typeof model.getSources !== "function") givensUnknown = true;
       const apiSources = model.getSources?.() ?? [];
       // The compiled IR, for a field's expression. Absent for a spec stand-in
       // or a failed compile; fields then index without provenance.
@@ -1269,7 +1271,10 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
          delete e.joinTargetModelPath;
       }
    }
-   // A join reaches nothing unless its target source is itself indexed.
+   // A join reaches nothing unless its target source is itself indexed. A
+   // path that passes THROUGH a deny-all source to an indexed one is kept:
+   // gates are edge controls (docs/authorize.md), so a query entering the
+   // joining source reads it, and search offers what a query can read.
    for (const [root, reaches] of topology) {
       const kept = reaches.filter((reach) =>
          indexedSources.has(
@@ -1285,6 +1290,7 @@ async function collectEntities(pkg: Package): Promise<CollectedModel> {
       entities: collapsed,
       governance,
       droppedSources,
+      givensUnknown,
       topology,
       aliasedAway: new Set(
          deduped
@@ -1354,6 +1360,8 @@ interface CollectedModel {
     * KEY_SEPARATOR.
     */
    aliasedAway: Set<string>;
+   /** Some model could not say which givens it declares (no compiled sources). */
+   givensUnknown: boolean;
 }
 
 /**
@@ -1721,6 +1729,7 @@ export async function packageIndexOf(
       entityCount: entities.length,
       sourceContext: buildSourceContext(collected),
       droppedSources: collected.droppedSources,
+      ...(collected.givensUnknown ? { givensUnknown: true as const } : {}),
    };
    indexes.set(pkg, built);
    logger.debug("[MCP Tool getContext] Built and cached entity index", {

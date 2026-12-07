@@ -1,0 +1,300 @@
+{
+  "extracts": [
+    {
+      "target": "credible.daily_r",
+      "targetKind": "source",
+      "queryName": "daily_r",
+      "modelPath": "m.malloy",
+      "origin": "pg (postgres)",
+      "columns": [
+        {
+          "name": "area",
+          "type": "string"
+        },
+        {
+          "name": "order_date",
+          "type": "date"
+        },
+        {
+          "name": "total",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "a field renamed in the extend block",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "order_day": "2024-11-02T00:00:00.000Z",
+            "grand": 36
+          },
+          {
+            "order_day": "2024-11-05T00:00:00.000Z",
+            "grand": 148
+          },
+          {
+            "order_day": "2024-11-06T00:00:00.000Z",
+            "grand": 184
+          },
+          {
+            "order_day": "2024-11-09T00:00:00.000Z",
+            "grand": 96
+          },
+          {
+            "order_day": "2024-11-10T00:00:00.000Z",
+            "grand": 132
+          },
+          {
+            "order_day": "2024-11-13T00:00:00.000Z",
+            "grand": 44
+          },
+          {
+            "order_day": "2024-11-14T00:00:00.000Z",
+            "grand": 80
+          },
+          {
+            "order_day": "2024-11-17T00:00:00.000Z",
+            "grand": 192
+          },
+          {
+            "order_day": "2024-11-18T00:00:00.000Z",
+            "grand": 28
+          },
+          {
+            "order_day": "2024-11-21T00:00:00.000Z",
+            "grand": 140
+          },
+          {
+            "order_day": "2024-11-22T00:00:00.000Z",
+            "grand": 176
+          },
+          {
+            "order_day": "2024-11-25T00:00:00.000Z",
+            "grand": 88
+          },
+          {
+            "order_day": "2024-12-02T00:00:00.000Z",
+            "grand": 37.25
+          },
+          {
+            "order_day": "2024-12-03T00:00:00.000Z",
+            "grand": 73.25
+          },
+          {
+            "order_day": "2024-12-06T00:00:00.000Z",
+            "grand": 185.25
+          },
+          {
+            "order_day": "2024-12-07T00:00:00.000Z",
+            "grand": 21.25
+          },
+          {
+            "order_day": "2024-12-10T00:00:00.000Z",
+            "grand": 133.25
+          },
+          {
+            "order_day": "2024-12-11T00:00:00.000Z",
+            "grand": 169.25
+          },
+          {
+            "order_day": "2024-12-14T00:00:00.000Z",
+            "grand": 0
+          },
+          {
+            "order_day": "2024-12-15T00:00:00.000Z",
+            "grand": 117.25
+          },
+          {
+            "order_day": "2024-12-18T00:00:00.000Z",
+            "grand": 29.25
+          },
+          {
+            "order_day": "2024-12-19T00:00:00.000Z",
+            "grand": 65.25
+          },
+          {
+            "order_day": "2024-12-22T00:00:00.000Z",
+            "grand": 177.25
+          },
+          {
+            "order_day": "2024-12-26T00:00:00.000Z",
+            "grand": 125.25
+          },
+          {
+            "order_day": "2025-01-03T00:00:00.000Z",
+            "grand": 74.5
+          },
+          {
+            "order_day": "2025-01-04T00:00:00.000Z",
+            "grand": 110.5
+          },
+          {
+            "order_day": "2025-01-07T00:00:00.000Z",
+            "grand": 22.5
+          },
+          {
+            "order_day": "2025-01-08T00:00:00.000Z",
+            "grand": 58.5
+          },
+          {
+            "order_day": "2025-01-11T00:00:00.000Z",
+            "grand": 170.5
+          },
+          {
+            "order_day": "2025-01-12T00:00:00.000Z",
+            "grand": 6.5
+          },
+          {
+            "order_day": "2025-01-15T00:00:00.000Z",
+            "grand": 118.5
+          },
+          {
+            "order_day": "2025-01-16T00:00:00.000Z",
+            "grand": 154.5
+          },
+          {
+            "order_day": "2025-01-19T00:00:00.000Z",
+            "grand": 66.5
+          },
+          {
+            "order_day": "2025-01-20T00:00:00.000Z",
+            "grand": 102.5
+          },
+          {
+            "order_day": "2025-01-23T00:00:00.000Z",
+            "grand": 14.5
+          },
+          {
+            "order_day": "2025-01-27T00:00:00.000Z",
+            "grand": 0
+          },
+          {
+            "order_day": "2025-02-01T00:00:00.000Z",
+            "grand": 199.75
+          },
+          {
+            "order_day": "2025-02-04T00:00:00.000Z",
+            "grand": 111.75
+          },
+          {
+            "order_day": "2025-02-05T00:00:00.000Z",
+            "grand": 147.75
+          },
+          {
+            "order_day": "2025-02-08T00:00:00.000Z",
+            "grand": 59.75
+          },
+          {
+            "order_day": "2025-02-09T00:00:00.000Z",
+            "grand": 95.75
+          },
+          {
+            "order_day": "2025-02-12T00:00:00.000Z",
+            "grand": 7.75
+          },
+          {
+            "order_day": "2025-02-13T00:00:00.000Z",
+            "grand": 0
+          },
+          {
+            "order_day": "2025-02-16T00:00:00.000Z",
+            "grand": 155.75
+          },
+          {
+            "order_day": "2025-02-17T00:00:00.000Z",
+            "grand": 191.75
+          },
+          {
+            "order_day": "2025-02-20T00:00:00.000Z",
+            "grand": 103.75
+          },
+          {
+            "order_day": "2025-02-21T00:00:00.000Z",
+            "grand": 139.75
+          },
+          {
+            "order_day": "2025-02-24T00:00:00.000Z",
+            "grand": 51.75
+          }
+        ]
+      },
+      {
+        "query": "a rename in an extension",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "zone": "east",
+            "grand": 885
+          },
+          {
+            "zone": "north",
+            "grand": 1316
+          },
+          {
+            "zone": "south",
+            "grand": 1257.5
+          },
+          {
+            "zone": "west",
+            "grand": 1112.5
+          },
+          {
+            "zone": null,
+            "grand": 71.5
+          }
+        ]
+      },
+      {
+        "query": "a rename of a rename, and a dimension over a renamed field",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "territory": "east",
+            "day_month": "2025-01-01T00:00:00.000Z",
+            "grand": 885
+          },
+          {
+            "territory": "north",
+            "day_month": "2024-11-01T00:00:00.000Z",
+            "grand": 1316
+          },
+          {
+            "territory": "south",
+            "day_month": "2025-02-01T00:00:00.000Z",
+            "grand": 1257.5
+          },
+          {
+            "territory": "west",
+            "day_month": "2024-12-01T00:00:00.000Z",
+            "grand": 1112.5
+          },
+          {
+            "territory": null,
+            "day_month": "2024-11-01T00:00:00.000Z",
+            "grand": 28
+          },
+          {
+            "territory": null,
+            "day_month": "2024-12-01T00:00:00.000Z",
+            "grand": 21.25
+          },
+          {
+            "territory": null,
+            "day_month": "2025-01-01T00:00:00.000Z",
+            "grand": 14.5
+          },
+          {
+            "territory": null,
+            "day_month": "2025-02-01T00:00:00.000Z",
+            "grand": 7.75
+          }
+        ]
+      }
+    ]
+  ]
+}
