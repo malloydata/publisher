@@ -19,6 +19,7 @@ import type {
    RollupVariantPlan,
 } from "../domain/table_plans";
 import { joiningKeyType, mixedKeyTypes } from "./key_type_probe";
+import { joiningFieldIdentity } from "../domain/key_type_probe";
 import {
    assertInlinedJoinsUnique,
    InlinedJoinKeyTypeError,
@@ -271,6 +272,7 @@ describe("compiling a join to a rollup's key type probe", () => {
       joinedSourceID: "segments@m.malloy",
       joinKeyColumn: "flight_id",
       joiningField: "id",
+      joiningIdentity: "id-identity",
       ...over,
    });
 
@@ -297,6 +299,7 @@ describe("compiling a join to a rollup's key type probe", () => {
             join: "segments",
             keyColumn: "flight_id",
             joiningField: "id",
+            joiningIdentity: "id-identity",
             connectionName: "duckdb",
             sql: "SELECT probe",
          },
@@ -305,6 +308,7 @@ describe("compiling a join to a rollup's key type probe", () => {
             join: "segments",
             keyColumn: "flight_id",
             joiningField: "id",
+            joiningIdentity: "id-identity",
             connectionName: "duckdb",
             sql: "SELECT probe",
          },
@@ -338,5 +342,54 @@ describe("compiling a join to a rollup's key type probe", () => {
          ],
       );
       expect(p.joinKeyTypeProbes).toBeUndefined();
+   });
+});
+
+describe("joiningFieldIdentity", () => {
+   const def = (fields: unknown[]) => ({ fields });
+   const column = { name: "id", type: "number", numberType: "bigint" };
+   const dim = (path: string[]) => ({
+      name: "id",
+      type: "number",
+      numberType: "bigint",
+      e: { node: "field", path, location: { line: 1 } },
+      location: { line: 1 },
+   });
+
+   it("is the same for one definition, whatever its locations or key order", () => {
+      const usedAt = (url: string) => ({
+         fieldUsage: [{ path: ["h_id"], at: { url } }],
+      });
+      expect(
+         joiningFieldIdentity(
+            def([{ ...dim(["h_id"]), refSummary: usedAt("file:///a") }]),
+            "id",
+         ),
+      ).toBe(
+         joiningFieldIdentity(
+            def([
+               {
+                  ...dim(["h_id"]),
+                  location: { url: "file:///b/m.malloy", line: 9 },
+                  refSummary: usedAt("file:///b"),
+               },
+            ]),
+            "id",
+         ),
+      );
+   });
+
+   it("differs when the field computes something else, or is another field", () => {
+      const h = joiningFieldIdentity(def([dim(["h_id"])]), "id");
+      expect(joiningFieldIdentity(def([dim(["u_id"])]), "id")).not.toBe(h);
+      expect(joiningFieldIdentity(def([column]), "id")).not.toBe(h);
+      expect(
+         joiningFieldIdentity(def([{ ...column, name: "alt" }]), "alt"),
+      ).not.toBe(joiningFieldIdentity(def([column]), "id"));
+   });
+
+   it("is undefined for a field the source does not declare", () => {
+      expect(joiningFieldIdentity(def([column]), "other")).toBeUndefined();
+      expect(joiningFieldIdentity(undefined, "id")).toBeUndefined();
    });
 });

@@ -1884,7 +1884,7 @@ async function checkRollupKeys(
          contractKeyName(
             "join_key_type",
             subject,
-            `${probe.join}.${probe.joiningField}`,
+            `${probe.join}.${probe.joiningIdentity}`,
          )
       ] = {
          unique: true,

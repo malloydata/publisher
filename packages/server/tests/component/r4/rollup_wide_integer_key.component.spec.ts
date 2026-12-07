@@ -292,3 +292,55 @@ describe("R4: a join repointed to another key field since its rollup was built a
       );
    });
 });
+
+/** Flights with a HUGEINT `h_id` and a UHUGEINT `u_id`, keys one apart past 2^53. */
+const TWO_KEY_FLIGHTS = `CREATE TABLE flights_raw AS SELECT * FROM (VALUES
+   (9007199254740992::HUGEINT, 9007199254740992::UHUGEINT, 'AA'),
+   (9007199254740993::HUGEINT, 9007199254740993::UHUGEINT, 'BB')
+ ) AS t(h_id, u_id, carrier)`;
+
+/** SEGMENTS with `flights` keyed on a dimension `id` computed by `expression`. */
+const keyedOn = (expression: string) =>
+   SEGMENTS.replace(
+      "  primary_key: id\n",
+      `  dimension: id is ${expression}\n  primary_key: id\n`,
+   );
+
+for (const [label, before, after] of [
+   ["a dimension pointed at another column", "h_id", "u_id"],
+   ["a computed dimension whose expression changed", "h_id + 0", "u_id + 0"],
+]) {
+   describe(`R4: a join keyed on ${label} since its rollup was built answers live`, () => {
+      // Built while `id` computed a HUGEINT, the rollup's own type; served
+      // after the same name computes a UHUGEINT, the rollup not rebuilt.
+      const fixture = scenario(
+         keyedOn(after),
+         [TWO_KEY_FLIGHTS, sameTypeSeed("HUGEINT")[1]],
+         { probesBuiltFrom: { "m.malloy": keyedOn(before) } },
+      );
+
+      it("answers a grand total and by carrier live (18 and 6)", async () => {
+         const total = await fixture().run({ name: TOTAL, malloy: TOTAL });
+         expectLive(total);
+         expect(
+            total.live.map((r) => [Number(r.seg_miles), Number(r.seg_count)]),
+         ).toEqual([[18, 6]]);
+         expectLive(
+            await fixture().run({ name: BY_CARRIER, malloy: BY_CARRIER }),
+         );
+      });
+   });
+}
+
+describe("R4: a join keyed on a dimension the build probed unchanged is served from the rollup", () => {
+   const fixture = scenario(keyedOn("h_id"), [
+      TWO_KEY_FLIGHTS,
+      sameTypeSeed("HUGEINT")[1],
+   ]);
+
+   it("serves a grand total from the rollup, equal to live", async () => {
+      expectServedFromRollup(
+         await fixture().run({ name: TOTAL, malloy: TOTAL }),
+      );
+   });
+});

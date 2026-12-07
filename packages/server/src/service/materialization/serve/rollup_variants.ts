@@ -92,6 +92,7 @@ import { ROLLUP_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
 import { requireUnique, verdictOf, type KeyVerdict } from "../domain/key_check";
 import { joiningKeyName } from "../domain/column_contract";
+import { joiningFieldIdentity } from "../domain/key_type_probe";
 import {
    givenWhereCodes,
    primaryKeyOf,
@@ -1478,9 +1479,10 @@ export class RollupVariantServe {
 
    /**
     * The native type the query source's key of `join` reads as, as the
-    * build of `plan`'s table recorded it (its join key type probe) for the
-    * field the join is keyed on now, or undefined when not recorded: a join
-    * repointed to another field since finds none.
+    * build of `plan`'s table recorded it (its join key type probe) for what
+    * the field the join is keyed on computes now (`joiningFieldIdentity`),
+    * or undefined when not recorded: a join repointed to another field, or
+    * a field that computes something else since, finds none.
     */
    private joiningKeyType(
       plan: RollupVariantPlan,
@@ -1499,8 +1501,10 @@ export class RollupVariantServe {
       ) {
          return undefined;
       }
+      const identity = joiningFieldIdentity(struct, label.field);
+      if (identity === undefined) return undefined;
       return pinned.snapshot.entries[id]?.keyUniqueness?.joinKeyTypes?.[
-         joiningKeyName(sourceID, join.name, label.field)
+         joiningKeyName(sourceID, join.name, identity)
       ];
    }
 

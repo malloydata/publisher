@@ -817,7 +817,11 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
             );
             if (type !== "unread") {
                joinKeyTypes[
-                  joiningKeyName(probe.sourceID, probe.join, probe.joiningField)
+                  joiningKeyName(
+                     probe.sourceID,
+                     probe.join,
+                     probe.joiningIdentity,
+                  )
                ] = type;
             }
          }

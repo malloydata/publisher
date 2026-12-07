@@ -126,8 +126,9 @@ type ContractKeyLevel =
  * (`parent:orders@models/orders.malloy.id`), the join's name on a
  * rollup's base for a grain join (`grain_join:account.account_id`), and
  * the joining source's sourceID with the join's name in place of a key
- * column, and the joining field it read, for a join key type
- * (`join_key_type:flights@m.malloy.segments.id`); a
+ * column, and the identity of the joining field it read
+ * (`joiningFieldIdentity`), for a join key type
+ * (`join_key_type:flights@m.malloy.segments.3f2a…`); a
  * rollup's own key has none
  * (`rollup:category`). A reader builds the name it needs and looks it up,
  * never parsing one, so a subject may hold dots.
@@ -169,7 +170,7 @@ export interface KeyedSource {
  * primary key, and each grain join check (`grain_join:`, by its name less the
  * level, `account.account_id`), and each join key type of `sources`
  * (`join_key_type:`, by {@link joiningKeyName} of the source's sourceID,
- * the join and the joining field). A check of another key, or of a source the
+ * the join and the joining field's identity). A check of another key, or of a source the
  * model no longer declares, is not one; one that could not run
  * (`unverified`) reads as not passed. Undefined when it records none.
  */
@@ -225,8 +226,8 @@ export function keyUniquenessOfContract(
    for (const source of sources) {
       const prefix = contractKeyName("join_key_type", source.relativeID, "");
       for (const [name, check] of Object.entries(keys)) {
-         // `<join>.<field>`: a join's name is one identifier, so the field
-         // is everything after its first dot.
+         // `<join>.<identity>`: a join's name is one identifier, so the
+         // identity is everything after its first dot.
          const rest = name.startsWith(prefix)
             ? name.slice(prefix.length)
             : undefined;
@@ -264,15 +265,17 @@ export function keyUniquenessOfContract(
 
 /**
  * The name `KeyUniqueness.joinKeyTypes` holds a join's key type under: its
- * joining source's sourceID, the join's name, and the joining field the
- * probe read, so a join repointed to another field finds no type.
+ * joining source's sourceID, the join's name, and what the joining field the
+ * probe read computes (`joiningFieldIdentity`), so a join repointed to
+ * another field, or a field that computes something else since, finds no
+ * type.
  */
 export function joiningKeyName(
    sourceID: string,
    join: string,
-   field: string,
+   identity: string,
 ): string {
-   return `${sourceID}\u0000${join}\u0000${field}`;
+   return `${sourceID}\u0000${join}\u0000${identity}`;
 }
 
 /** Whether `check` ran and found its key unique and never NULL. */

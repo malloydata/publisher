@@ -159,7 +159,7 @@ import {
    type AggregateLeaf,
    type Reaggregate,
 } from "../domain/rollup_measures";
-import { bigintKeySides } from "../domain/key_type_probe";
+import { bigintKeySides, joiningFieldIdentity } from "../domain/key_type_probe";
 import {
    splitSourceID,
    type GrainJoinKeyCheck,
@@ -2237,6 +2237,8 @@ export interface JoinKeyTypeNeed {
    joinKeyColumn: string;
    /** The joining source's field the join is keyed on. */
    joiningField: string;
+   /** What that field computes (`joiningFieldIdentity`). */
+   joiningIdentity: string;
 }
 
 /**
@@ -2267,6 +2269,11 @@ export function joinKeyTypeNeedsOf(map: SourceMap): JoinKeyTypeNeed[] {
          ) {
             continue;
          }
+         const joiningIdentity = joiningFieldIdentity(
+            node.def,
+            sides.joining.label.field,
+         );
+         if (joiningIdentity === undefined) continue;
          out.push({
             sourceID: node.sourceID,
             name: node.name,
@@ -2277,6 +2284,7 @@ export function joinKeyTypeNeedsOf(map: SourceMap): JoinKeyTypeNeed[] {
             joinedSourceID: join.sourceID,
             joinKeyColumn: join.keyColumn,
             joiningField: sides.joining.label.field,
+            joiningIdentity,
          });
       }
    }

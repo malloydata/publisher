@@ -1113,7 +1113,11 @@ describe("a join to a rollup's key type probe, on a build", () => {
          const contract = parseContract(built.entries[s.address]?.contract);
          expect(
             contract?.keys?.[
-               contractKeyName("join_key_type", relative, "segments.id")
+               contractKeyName(
+                  "join_key_type",
+                  relative,
+                  `segments.${probe.joiningIdentity}`,
+               )
             ],
          ).toEqual({
             unique: true,
@@ -1129,7 +1133,8 @@ describe("a join to a rollup's key type probe, on a build", () => {
                },
             ])?.joinKeyTypes,
          ).toEqual({
-            [joiningKeyName(probe.sourceID, "segments", "id")]: "UHUGEINT",
+            [joiningKeyName(probe.sourceID, "segments", probe.joiningIdentity)]:
+               "UHUGEINT",
          });
       },
       { timeout: 60000 },

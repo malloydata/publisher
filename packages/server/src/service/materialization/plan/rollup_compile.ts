@@ -1097,6 +1097,7 @@ export async function compileJoinKeyTypeProbes(
             join: need.join,
             keyColumn: need.joinKeyColumn,
             joiningField: need.joiningField,
+            joiningIdentity: need.joiningIdentity,
             connectionName: need.connectionName,
             sql: text,
          });

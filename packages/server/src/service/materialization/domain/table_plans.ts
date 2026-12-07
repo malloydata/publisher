@@ -848,6 +848,11 @@ export interface JoinKeyTypeProbe {
    keyColumn: string;
    /** The joining source's field the probe reads as the join's other side. */
    joiningField: string;
+   /**
+    * What that field computes (`joiningFieldIdentity`): the type is recorded
+    * under it, so a field that computes something else since finds none.
+    */
+   joiningIdentity: string;
    /** The connection the joining source reads; the probe is described only on it. */
    connectionName: string | undefined;
    sql: string;
