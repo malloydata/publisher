@@ -138,7 +138,7 @@
             "connectionName": "duckdb",
             "join": "lines",
             "joiningField": "id",
-            "joiningIdentity": "1eef870c1817bf1b",
+            "joiningIdentity": "59af894624fe41e6",
             "keyColumn": "order_id",
             "sourceID": "orders@<pkg>/m.malloy",
             "sql": "SELECT \n   lines_0.\"order_id\" as \"k0_joined\",\n   base.\"id\" as \"k0_joining\"\nFROM (\n  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,\n         region, status,\n         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,\n         CAST(order_date AS DATE) AS order_date,\n         CAST(created_at AS TIMESTAMP) AS created_at,\n         CAST(\"order\" AS BIGINT) AS \"order\"\n  FROM read_csv('data/orders.csv', header=true, all_varchar=true)\n) as base\n LEFT JOIN (\n  SELECT CAST(line_id AS BIGINT) AS line_id, CAST(order_id AS BIGINT) AS order_id,\n         sku, CAST(qty AS BIGINT) AS qty\n  FROM read_csv('data/lines.csv', header=true, all_varchar=true)\n) AS lines_0\n  ON lines_0.\"order_id\"=base.\"id\"\n"

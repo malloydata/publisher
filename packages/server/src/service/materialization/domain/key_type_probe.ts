@@ -85,26 +85,54 @@ function computedJson(value: unknown): string {
 }
 
 /**
+ * What source `def` reads its rows from, as text: its connection and its
+ * table path (a `.table()` source) or its SQL (a `.sql()` source);
+ * undefined for any other source (a query's output, a composite), whose
+ * relation this does not read.
+ */
+function relationOf(def: unknown): string | undefined {
+   const d = (def ?? {}) as {
+      type?: unknown;
+      connection?: unknown;
+      tablePath?: unknown;
+      selectStr?: unknown;
+   };
+   if (typeof d.connection !== "string") return undefined;
+   if (d.type === "table" && typeof d.tablePath === "string") {
+      return JSON.stringify(["table", d.connection, d.tablePath]);
+   }
+   if (d.type === "sql_select" && typeof d.selectStr === "string") {
+      return JSON.stringify(["sql", d.connection, d.selectStr]);
+   }
+   return undefined;
+}
+
+/**
  * What the joining side of a join's key computes, as an identity: a digest
- * of field `field`'s compiled definition on source `def` (its expression,
- * its type, the columns it reads), or undefined when `def` declares no such
- * field. A field of the same name that computes something else since (a
- * dimension pointed at another column, an expression changed) has another
- * identity, so a key type recorded for it is never read for the new one.
+ * of source `def`'s relation (its connection and table path or SQL) and of
+ * field `field`'s compiled definition on it (its expression, its type, the
+ * columns it reads); undefined when `def` declares no such field or reads
+ * a relation other than a table or SQL. A field that computes something
+ * else since (a dimension pointed at another column, an expression
+ * changed, the source read from another table, SQL or connection) has
+ * another identity, so a key type recorded for it is never read for the
+ * new one. A warehouse change to a column's type with no model change is
+ * not seen: the compiled model records a `HUGEINT` and a `UHUGEINT` alike.
  */
 export function joiningFieldIdentity(
    def: unknown,
    field: string,
 ): string | undefined {
+   const relation = relationOf(def);
    const fields = (def as { fields?: unknown } | undefined)?.fields;
-   if (!Array.isArray(fields)) return undefined;
+   if (relation === undefined || !Array.isArray(fields)) return undefined;
    const found = fields.find((f) => {
       const { as, name } = (f ?? {}) as { as?: unknown; name?: unknown };
       return (as ?? name) === field;
    });
    if (found === undefined) return undefined;
    return createHash("sha256")
-      .update(`${field}\u0000${computedJson(found)}`)
+      .update(`${relation}\u0000${field}\u0000${computedJson(found)}`)
       .digest("hex")
       .slice(0, 16);
 }

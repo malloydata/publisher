@@ -345,8 +345,13 @@ describe("compiling a join to a rollup's key type probe", () => {
    });
 });
 
+const TABLE_A = { type: "table", connection: "duckdb", tablePath: "a" };
+
 describe("joiningFieldIdentity", () => {
-   const def = (fields: unknown[]) => ({ fields });
+   const def = (fields: unknown[], relation: object = TABLE_A) => ({
+      ...relation,
+      fields,
+   });
    const column = { name: "id", type: "number", numberType: "bigint" };
    const dim = (path: string[]) => ({
       name: "id",
@@ -391,6 +396,44 @@ describe("joiningFieldIdentity", () => {
       expect(
          joiningFieldIdentity(def([{ ...column, name: "alt" }]), "alt"),
       ).not.toBe(joiningFieldIdentity(def([column]), "id"));
+   });
+
+   it("differs when the source reads another table, SQL or connection", () => {
+      const a = joiningFieldIdentity(def([column]), "id");
+      for (const relation of [
+         { ...TABLE_A, tablePath: "b" },
+         { ...TABLE_A, connection: "other" },
+         { type: "sql_select", connection: "duckdb", selectStr: "SELECT 1" },
+      ]) {
+         expect(joiningFieldIdentity(def([column], relation), "id")).not.toBe(
+            a,
+         );
+      }
+      expect(
+         joiningFieldIdentity(
+            def([column], {
+               type: "sql_select",
+               connection: "duckdb",
+               selectStr: "SELECT 2",
+            }),
+            "id",
+         ),
+      ).not.toBe(
+         joiningFieldIdentity(
+            def([column], {
+               type: "sql_select",
+               connection: "duckdb",
+               selectStr: "SELECT 1",
+            }),
+            "id",
+         ),
+      );
+   });
+
+   it("is undefined for a source read from a relation other than a table or SQL", () => {
+      expect(
+         joiningFieldIdentity(def([column], { type: "query_source" }), "id"),
+      ).toBeUndefined();
    });
 
    it("is undefined for a field the source does not declare", () => {

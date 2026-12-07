@@ -344,3 +344,58 @@ describe("R4: a join keyed on a dimension the build probed unchanged is served f
       );
    });
 });
+
+/** Flights in two tables, `flights_h` keyed HUGEINT and `flights_u` keyed UHUGEINT. */
+const FLIGHTS_H_AND_U = [
+   `CREATE TABLE flights_h AS SELECT * FROM (VALUES
+      (9007199254740992::HUGEINT, 'AA'), (9007199254740993::HUGEINT, 'BB')
+    ) AS t(id, carrier)`,
+   `CREATE TABLE flights_u AS SELECT * FROM (VALUES
+      (9007199254740992::UHUGEINT, 'AA'), (9007199254740993::UHUGEINT, 'BB')
+    ) AS t(id, carrier)`,
+];
+
+for (const [label, read] of [
+   ["table", (t: string) => `duckdb.table('${t}')`],
+   ["SQL", (t: string) => `duckdb.sql("SELECT * FROM ${t}")`],
+] as const) {
+   describe(`R4: a joining source read from another ${label} since its rollup was built answers live`, () => {
+      // Built while `flights` read HUGEINT keys, the rollup's own type;
+      // served after it reads UHUGEINT ones, the field text unchanged and
+      // the rollup not rebuilt.
+      const reading = (t: string) =>
+         SEGMENTS.replace("duckdb.table('flights_raw')", read(t));
+      const fixture = scenario(
+         reading("flights_u"),
+         [...FLIGHTS_H_AND_U, sameTypeSeed("HUGEINT")[1]],
+         { probesBuiltFrom: { "m.malloy": reading("flights_h") } },
+      );
+
+      it("answers a grand total and by carrier live (18 and 6)", async () => {
+         const total = await fixture().run({ name: TOTAL, malloy: TOTAL });
+         expectLive(total);
+         expect(
+            total.live.map((r) => [Number(r.seg_miles), Number(r.seg_count)]),
+         ).toEqual([[18, 6]]);
+         expectLive(
+            await fixture().run({ name: BY_CARRIER, malloy: BY_CARRIER }),
+         );
+      });
+   });
+}
+
+describe("R4: a joining source read from SQL the build probed unchanged is served from the rollup", () => {
+   const fixture = scenario(
+      SEGMENTS.replace(
+         "duckdb.table('flights_raw')",
+         `duckdb.sql("SELECT * FROM flights_h")`,
+      ),
+      [...FLIGHTS_H_AND_U, sameTypeSeed("HUGEINT")[1]],
+   );
+
+   it("serves a grand total from the rollup, equal to live", async () => {
+      expectServedFromRollup(
+         await fixture().run({ name: TOTAL, malloy: TOTAL }),
+      );
+   });
+});
