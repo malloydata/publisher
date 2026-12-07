@@ -355,6 +355,8 @@ source: arrs is arrs_raw -> { select: id, nums${origin === "duckdb" ? ", rec" : 
          },
          {
             name: "a record's member",
+            // The copy types it bigint where live says integer.
+            tolerate: ["number-subtype"],
             origins: ["duckdb"],
             malloy:
                "run: arrs -> { select: id, a is rec.a, b is rec.b; order_by: id }",

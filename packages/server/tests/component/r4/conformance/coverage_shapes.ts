@@ -247,6 +247,8 @@ source: cart_rows is carts -> { select: id, g, items }
          },
          {
             name: "a caller's array query over a stored array",
+            // The copy types it bigint where live says integer.
+            extractTolerate: ["number-subtype"],
             malloy:
                "run: cart_rows -> { select: id, s is items -> { aggregate: t is price.sum() }; order_by: id }",
          },
