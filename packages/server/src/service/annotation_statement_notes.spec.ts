@@ -219,6 +219,26 @@ query: q is raw -> { group_by: a }`),
       ).toEqual([]);
    });
 
+   it("counts one field when a block note or a comment comes before the next statement", async () => {
+      expect(
+         await statementFindings(`source: users is raw extend { primary_key: a }
+source: s is raw extend {
+  #(doc) "x"
+  join_one: users with a
+  #|(doc) long
+  text over two lines
+  |#
+  join_one: u2 is users with b
+  #(doc) "one"
+  dimension: c is a
+  // a comment
+  #(classification) "pii"
+  # label="B"
+  dimension: d is b
+}`),
+      ).toEqual([]);
+   });
+
    it("fails before a rename: list", async () => {
       expect(
          await statementFindings(`source: s is raw extend {
