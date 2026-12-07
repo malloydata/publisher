@@ -21,14 +21,15 @@ declaration that governs a query must therefore be the one attached to what is
 actually serving it.
 
 **The rule: a binding that is not serving does not get a vote.** A sibling entry the
-freshness gate already dropped — one past its window, which is therefore being served
-live for that very reason — must not decide the policy for a source that IS serving
-from its table.
+bind already declined — one whose table it could not read, which is therefore being
+served live for that very reason — must not decide the policy for a source that IS
+serving from its table.
 
-Here `weekly` is stamped stale past its window with `fallback=fail`, so the gate
-drops it and it serves live. `daily` is fresh with `fallback=live`. Its table is then
-dropped out-of-band. `daily` says the tier is optional, and nothing serving alongside
-it says otherwise, so the query is recomputed live.
+Here `weekly` is stamped `fallback=stale_ok`, the fallback under which a failed stored
+read returns its error, but its table is gone before the bind, so the bind does not
+serve from it and it answers live. `daily` is fresh with `fallback=live`. Its table is
+then dropped out-of-band. `daily` says the tier is optional, and nothing serving
+alongside it says otherwise, so the query is recomputed live.
 
 ## Publisher
 
@@ -90,17 +91,26 @@ Expect:
 | ---------- | ----- |
 | 2026-01-01 | 150   |
 
+## Operator orders_pg
+
+`weekly`'s table goes before the host binds: a generation reclaimed under the
+manifest that still names it.
+
+```sql
+DROP TABLE IF EXISTS public.rfs_weekly;
+```
+
 ## Manifest rfs
 
 The host stamps the two entries differently, as it would across generations:
-`daily` fresh and optional, `weekly` long past its window and mandatory.
+`daily` optional, `weekly` returning a failed read's error.
 
 - daily -> rfs_daily (fallback=live)
-- weekly -> rfs_weekly (fallback=fail, asof=2020-01-01T00:00:00Z, fresh=60)
+- weekly -> rfs_weekly (fallback=stale_ok)
 
 ## Query daily (again)
 
-Still 150. `weekly` being stale changes nothing for `daily`, which is fresh and
+Still 150. `weekly` being unservable changes nothing for `daily`, which is fresh and
 serving from its own table.
 
 Expect:
@@ -134,11 +144,11 @@ Expect:
 
 > Open question, deliberately not asserted here: the decision is scoped to the
 > bindings re-rooted in the model's SERVED COPY, which is per model, not per query.
-> So two sources both serving from their tables, one `live` and one `fail`, are
+> So two sources both serving from their tables, one `live` and one `stale_ok`, are
 > fail-closed together — a query touching only the `live` one still errors. That is
 > the safe direction and it matches the stated intent ("one fail-closed source is not
 > degraded by a permissive neighbour"), but it is coarser than per-source: narrowing
 > further means deciding over the tables a query actually reads, which the served
 > leg reports (`tablesRead`) but the decision to degrade does not consult. Worth
 > deciding whether per-query narrowing is wanted before any host starts mixing
-> `fail` with `live` on sources that serve together.
+> `stale_ok` with `live` on sources that serve together.
