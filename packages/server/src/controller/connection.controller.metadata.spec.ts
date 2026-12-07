@@ -41,6 +41,14 @@ function controllerOn(
             assertCanAdmitQuery: () => undefined,
             getApiConnection: () => apiConnection,
          }),
+         // A run store with no runs: a managed connection's stored tables
+         // are known by their ownership marks alone.
+         storageManager: {
+            getRepository: () => ({
+               getEnvironmentByName: async () => ({ id: "env-id" }),
+               listEnvironmentMaterializations: async () => [],
+            }),
+         } as unknown as ConnectionAdmin["storageManager"],
       }),
    );
    const internals = controller as unknown as {
@@ -784,6 +792,11 @@ describe.skipIf(!PG_URL)(
          );
          // A delete file, which the catalog read subtracts.
          await w.run("DELETE FROM c.main.orders WHERE id <= 5");
+         // A table Publisher stored there, known by its ownership mark.
+         await w.run("CREATE TABLE c.main.stored_t AS SELECT 1 AS id");
+         await w.run(
+            "COMMENT ON TABLE c.main.stored_t IS 'malloy-publisher:table owner=e%2Fpkg'",
+         );
          await w.run("CREATE SCHEMA c.materialized");
          await w.run(
             "CREATE TABLE c.materialized.gated AS SELECT i AS secret_col FROM range(1713) t(i)",
@@ -868,6 +881,18 @@ describe.skipIf(!PG_URL)(
                ),
             ),
          ).toBe(true);
+      });
+
+      it("leaves a table Publisher stores out of the listing, and reads it as absent", async () => {
+         const listed = await controller.listTables("e", "lake", "main");
+         expect(listed.map((t) => t.resource)).toEqual(["lake.main.orders"]);
+         for (const read of [
+            () => controller.getTable("e", "lake", "main", "stored_t"),
+            () => controller.getTableStats("e", "lake", "main", "stored_t"),
+            () => controller.getTable("e", "lake", "lake", "main.stored_t"),
+         ]) {
+            expect(await thrown(read)).toBeInstanceOf(TableNotFoundError);
+         }
       });
 
       it("refuses the DuckLake metadata catalog", async () => {
