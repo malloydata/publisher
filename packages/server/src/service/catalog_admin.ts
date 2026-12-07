@@ -157,7 +157,7 @@ const loadInProgress = (
    });
 };
 
-/** A table whose files are missing from storage (DuckLake issue 1985 deletes a lost-reply commit's), named by the commit that lost them when known (a load has an `id`, a copy says `what`, else it is a compaction); only a restore from the snapshot before it repairs it, or for a copy that created the table, deleting it. `takesKey` is whether the write has an `Idempotency-Key` to retry with; `lastGood` is a snapshot known good when the commit that lost them is not known, which the restore then names. */
+/** A table whose files are missing from storage (DuckLake issue 1985 deletes a lost-reply commit's), named by the commit that lost them when known (a load has an `id`, a copy says `what`, else it is a compaction); only a restore from the snapshot before it repairs it, or for a copy that created the table, deleting it. `takesKey` is whether the write has an `Idempotency-Key` to retry with; `lastGood` is a snapshot known good when the commit that lost them is not known, which the restore then names. `detail` carries whichever of the load `id`, the losing `snapshotId` and the `lastGoodSnapshotId` to restore from are known, the last as the message names it. */
 const loadFilesLost = (
    lost?: { id?: string; snapshotId: number; what?: "copy"; created?: boolean },
    cause?: unknown,
@@ -176,12 +176,16 @@ const loadFilesLost = (
       : lost.id
         ? `; load ${lost.id} committed snapshot ${lost.snapshotId}`
         : `; a ${lost.what ?? "compaction"} committed snapshot ${lost.snapshotId}`;
-   const restore = lost
-      ? `snapshot ${lost.snapshotId - 1}, the last known good`
-      : lastGood === undefined
-        ? "the snapshot before the one that lost its files"
-        : `snapshot ${lastGood}, the last known good`;
    // The table did not exist before a copy that created it, so there is no snapshot to restore from.
+   const restoreFrom = lost
+      ? lost.created
+         ? undefined
+         : lost.snapshotId - 1
+      : lastGood;
+   const restore =
+      restoreFrom === undefined
+         ? "the snapshot before the one that lost its files"
+         : `snapshot ${restoreFrom}, the last known good`;
    const rebuild = lost?.created
       ? "Delete the table, then send the copy again"
       : `Have the table exported from ${restore}, then rebuild it from that export`;
@@ -193,7 +197,15 @@ const loadFilesLost = (
             ? " A retry with the same Idempotency-Key answers this until then."
             : ""
       }`,
-      lost?.id ? { id: lost.id, snapshotId: lost.snapshotId } : undefined,
+      lost || restoreFrom !== undefined
+         ? {
+              ...(lost?.id ? { id: lost.id } : {}),
+              ...(lost ? { snapshotId: lost.snapshotId } : {}),
+              ...(restoreFrom === undefined
+                 ? {}
+                 : { lastGoodSnapshotId: restoreFrom }),
+           }
+         : undefined,
    );
 };
 
@@ -239,6 +251,7 @@ export interface Arrival<T> {
 /** A write's `Idempotency-Key` digest, and the replay of what the key committed for a request. */
 interface Keyed<T> {
    keyDigest: string;
+   /** Throws a reused key's 409 in the outer call, with no I/O, so it holds no lock; the returned function does the replay's I/O. */
    replayOf: (found: KeyedWrite) => (lock: TableLock) => Promise<T>;
 }
 
@@ -413,6 +426,11 @@ export interface Load extends LoadNoOp {
 export interface LoadRead extends Load {
    author: string | null;
    commitMessage: string | null;
+}
+
+/** A compaction as the admin API answers it: also the snapshots its steps committed, oldest first. */
+export interface CompactionRead extends CompactionResult {
+   snapshotIds: number[];
 }
 
 /** Appends a libpq `options` setting that makes the session act as `role`. */
@@ -1651,7 +1669,7 @@ export class CatalogAdmin {
       schema: string,
       table: string,
       body: unknown,
-   ): Promise<CompactionResult> {
+   ): Promise<CompactionRead> {
       refuseUnderSimulation("compacting a catalog table");
       attachableCatalogName(name, "catalog");
       identifier(schema, "schema");
@@ -1726,6 +1744,8 @@ export class CatalogAdmin {
             }
             throw error;
          };
+         // Under the lock, every snapshot above this carrying the table's compaction message is this call's.
+         const snapshotBefore = await readSnapshotHorizon(pg, name);
          let done: CompactionResult;
          try {
             done = await withStatementUsage(
@@ -1753,13 +1773,22 @@ export class CatalogAdmin {
                assertLockHeld,
             );
          }
+         const snapshotIds = await readCompactions(
+            pgAfterCommit,
+            name,
+            schema,
+            table,
+            snapshotBefore,
+            "ASC",
+         );
          logger.info("Compacted a DuckLake table", {
             catalog: name,
             schema,
             table,
             ...done,
+            snapshotIds,
          });
-         return done;
+         return { ...done, snapshotIds };
       });
    }
 
@@ -1900,14 +1929,15 @@ export class CatalogAdmin {
                table,
                keyed.keyDigest,
             );
-            return found
-               ? {
-                    replay: async (lock: TableLock) => {
-                       await fenced(lock);
-                       return replayOf(found)(lock);
-                    },
-                 }
-               : { scanned };
+            if (!found) return { scanned };
+            // Refuses a reused key here, before the table's lock, so a busy table never turns it into a retryable 503.
+            const replay = replayOf(found);
+            return {
+               replay: async (lock: TableLock) => {
+                  await fenced(lock);
+                  return replay(lock);
+               },
+            };
          },
       });
    }
@@ -2583,12 +2613,34 @@ async function readCompaction(
    above: number,
    oldest = false,
 ): Promise<number | undefined> {
-   const [row] = await pg(
+   const [snapshotId] = await readCompactions(
+      pg,
+      catalog,
+      schema,
+      table,
+      above,
+      oldest ? "ASC" : "DESC",
+      1,
+   );
+   return snapshotId;
+}
+
+/** Every snapshot of a compaction of the table above `above`, in `order` (the first `limit` of them), found as {@link readCompaction} finds one. */
+async function readCompactions(
+   pg: CatalogQuery,
+   catalog: string,
+   schema: string,
+   table: string,
+   above: number,
+   order: "ASC" | "DESC",
+   limit?: number,
+): Promise<number[]> {
+   const rows = await pg(
       `SELECT snapshot_id FROM ${pgIdent(catalog)}.ducklake_snapshot_changes ` +
          `WHERE snapshot_id > ${above} AND commit_extra_info IS NULL AND author = ${pgLiteral(LOAD_COMMIT_AUTHOR)} ` +
-         `AND commit_message = ${pgLiteral(compactionMessage(schema, table))} ORDER BY snapshot_id ${oldest ? "ASC" : "DESC"} LIMIT 1`,
+         `AND commit_message = ${pgLiteral(compactionMessage(schema, table))} ORDER BY snapshot_id ${order}${limit === undefined ? "" : ` LIMIT ${limit}`}`,
    );
-   return row === undefined ? undefined : Number(row.snapshot_id);
+   return rows.map((row) => Number(row.snapshot_id));
 }
 
 /** The SHA-256 of an `Idempotency-Key`, which is all a load's record keeps of it: the key itself never reaches SQL text. */

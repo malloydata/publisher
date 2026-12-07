@@ -469,13 +469,12 @@ a stream in batches:
   was lost and the retry arrives while that commit is still in doubt. A load whose commit or flush may
   have gone through answers by what committed. The commit's reply being lost has a known cost: DuckLake
   then deletes the files the commit wrote (DuckLake issue 1985) although the catalog database kept the
-  snapshot, so the table reads nothing but an error. That is `424 LOAD_FILES_LOST`, with the `id` and
-  `snapshotId` of the load that committed in `detail` when known (when a later compaction took the load's files and lost them, the message names that compaction's snapshot and there is no `detail`), and so is every later load of the
-  table, and a retry with the same `Idempotency-Key`, until the table is restored: have it exported from the
-  last known good snapshot (`detail.snapshotId - 1`; with no `detail`, the one the message names, or
-  when it names none, the snapshot before the one that lost its files), then rebuild it from that
+  snapshot, so the table reads nothing but an error. That is `424 LOAD_FILES_LOST`, with the snapshot that lost the files (`detail.snapshotId`), the snapshot to
+  restore from (`detail.lastGoodSnapshotId`) and, for a load, its `id` in `detail` when known (when a later compaction took the load's files and lost them, `snapshotId` is that compaction's), and so is every later load of the
+  table, and a retry with the same `Idempotency-Key`, until the table is restored: have it exported from
+  `detail.lastGoodSnapshotId` (with no `detail`, the snapshot before the one that lost its files), then rebuild it from that
   export. When the message names a `{source}` copy that created the table, it says instead to delete
-  the table and send the copy again, since there is no earlier snapshot of it. The export happens outside Publisher: DuckLake reads a table as of a snapshot
+  the table and send the copy again, since there is no earlier snapshot of it, and `detail` has no `lastGoodSnapshotId`. The export happens outside Publisher: DuckLake reads a table as of a snapshot
   (`AT (VERSION => n)`), so attach the catalog with DuckDB and write that read to a Parquet file under the
   catalog's data path. A `{source}` table PUT of that file then replaces the table. The export holds the
   table's rows in plain Parquet, even in an encrypted catalog, so delete it once the PUT answers. The
@@ -518,7 +517,7 @@ recorded, never an untracked file under the data path.
 parameter (`400` otherwise) and ignores an `Idempotency-Key`, since a repeat is safe. It flushes the rows
 the table holds inlined in the catalog database to files, rewrites the data files whose deleted rows pass
 DuckLake's threshold (95% of a file's rows by default), then merges adjacent small files, and answers
-`{filesRewritten, filesMerged}`. Run it when a table's `fileCount` or `deleteFileCount` (in the table
+`{filesRewritten, filesMerged, snapshotIds}`, the last the snapshots its rewrite and merge committed, oldest first (none for a step that changed nothing, and not the flush's, which carries no message). Run it when a table's `fileCount` or `deleteFileCount` (in the table
 lists) grows. Each call merges a bounded number of new files, so repeat it until a call answers zero for
 both `filesRewritten` and `filesMerged`. The file counts themselves do not fall to zero: a live table keeps
 its data files, and the delete files under the rewrite threshold. A table with nothing to compact and no
@@ -536,9 +535,9 @@ own, so a `409 LOAD_CONFLICT` at the merge comes after the rewrite committed, an
 only what remains. The files it replaced stay readable at an earlier snapshot until `DELETE …/snapshots`
 reclaims them. If a commit's reply is lost and DuckLake then deletes the files it wrote (DuckLake issue
 1985), or the table's files were already missing, it answers `424 LOAD_FILES_LOST`. A compaction has no
-load to name, so the answer carries no `detail`; when one of its own commits lost the files, its message
-names that snapshot, and the table is restored from the snapshot before it, as for a load. When its flush
-lost them, the message names the last known good snapshot, which is the one to restore from.
+load to name, so `detail` has no `id`; when one of its own commits lost the files, `detail.snapshotId` is that
+snapshot, and the table is restored from `detail.lastGoodSnapshotId`, the one before it, as for a load. When its flush
+lost them, `detail` has only `lastGoodSnapshotId`, the snapshot the flush started from.
 
 **Ownership.** When the admin API's configured role is not a catalog schema's owner, every admin-API
 session on that catalog acts as the owner (libpq `options=-crole=<owner>`), so a catalog an orchestrator

@@ -2834,6 +2834,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          ).toEqual({
             filesRewritten: 0,
             filesMerged: 2,
+            snapshotIds: [await snapshotId()],
          });
       }, 60_000);
 
@@ -3189,6 +3190,33 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             expect(
                await keyed(impatient, "impatient", [object], "slow"),
             ).toStrictEqual(first);
+         });
+
+         it("refuses a committed key's changed body as 409 IDEMPOTENCY_KEY_REUSED, not 503 LOAD_BUSY, while another write holds the table's lock", async () => {
+            const object = await parquet("SELECT 1 AS id, 'x' AS v");
+            await keyed(admin, "reuse_busy", [object], "k");
+            const other = new CatalogAdmin({ catalogDatabase: conninfo });
+            let reused: CatalogAdminError | undefined;
+            let once = false;
+            await beforeCommit(
+               async () => {
+                  if (once) return;
+                  once = true;
+                  reused = await refusal(
+                     keyed(other, "reuse_busy", [object], "k", {
+                        maxReplacedRows: 0,
+                     }),
+                  );
+               },
+               async () =>
+                  merge("reuse_busy", [
+                     await parquet("SELECT 2 AS id, 'y' AS v"),
+                  ]),
+            );
+            expect([reused?.status, reused?.reason]).toEqual([
+               409,
+               "IDEMPOTENCY_KEY_REUSED",
+            ]);
          });
 
          it("replays a committed key with no slot, even while every slot is held", async () => {
@@ -3839,9 +3867,11 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             );
             // The commit landed, in the one snapshot after the baseline, and its files are gone.
             expect(await changesSince(above)).toEqual(["inserted_into_table"]);
+            const committed = await snapshotId();
             expect(first.detail).toEqual({
                id: expect.stringMatching(/^[0-9a-f-]{36}$/),
-               snapshotId: await snapshotId(),
+               snapshotId: committed,
+               lastGoodSnapshotId: committed - 1,
             });
             expect(
                (
@@ -3953,7 +3983,10 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             // The merge committed, in the one snapshot after the loads.
             expect(await changesSince(above)).toEqual(["merge_adjacent"]);
             const snapshot = await snapshotId();
-            expect(error.detail).toBeUndefined();
+            expect(error.detail).toEqual({
+               snapshotId: snapshot,
+               lastGoodSnapshotId: snapshot - 1,
+            });
             expect(error.message).toContain(`committed snapshot ${snapshot}`);
             expect(error.message).toContain(
                `exported from snapshot ${snapshot - 1}, the last known good`,
@@ -4001,7 +4034,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             expect(await rowsOf(table)).toEqual(ALL);
             expect(
                await admin.compactTable(CATALOG, "s", table, undefined),
-            ).toEqual({ filesRewritten: 0, filesMerged: 0 });
+            ).toEqual({ filesRewritten: 0, filesMerged: 0, snapshotIds: [] });
          }, 60_000);
 
          it("b: answers a plain 500 for a COMMIT that never arrived, and leaves the table as it was", async () => {
@@ -4244,6 +4277,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             expect(error.detail).toEqual({
                id: expect.stringMatching(/^[0-9a-f-]{36}$/),
                snapshotId: expect.any(Number),
+               lastGoodSnapshotId: expect.any(Number),
             });
             expect(await changesSince(above, "lc_inl")).toEqual([
                "inlined_insert",
@@ -5130,6 +5164,13 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          const after = await summary("cp_counts");
          expect(done.filesRewritten).toBe(1);
          expect(done.filesMerged).toBeGreaterThan(1);
+         // The rewrite and the merge each commit one snapshot, which the catalog lists oldest first under the plain message.
+         const compactions = (await admin.listSnapshots(CATALOG, 1000))
+            .filter((s) => s.commitMessage === "compact s.cp_counts")
+            .map((s) => s.id)
+            .reverse();
+         expect(compactions).toHaveLength(2);
+         expect(done.snapshotIds).toEqual(compactions);
          expect([after.fileCount, after.deleteFileCount]).toEqual([
             await dataFiles("cp_counts"),
             await deleteFiles("cp_counts"),
@@ -5153,6 +5194,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          expect(await compact("cp_counts")).toEqual({
             filesRewritten: 0,
             filesMerged: 0,
+            snapshotIds: [],
          });
          expect(await snapshotId()).toBe(snapshot);
       }, 60_000);
@@ -5217,7 +5259,10 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             admin.loadTable(CATALOG, "s", table, sent, "cp-k"),
          );
          expect([lost.status, lost.reason]).toEqual([424, "LOAD_FILES_LOST"]);
-         expect(lost.detail).toBeUndefined();
+         expect(lost.detail).toEqual({
+            snapshotId: compaction,
+            lastGoodSnapshotId: compaction - 1,
+         });
          expect(lost.message).toContain(
             `a compaction committed snapshot ${compaction}`,
          );
@@ -5260,6 +5305,7 @@ describe.skipIf(!SUPERUSER)("loads", () => {
          expect(await compact("cp_slot")).toEqual({
             filesRewritten: 0,
             filesMerged: 0,
+            snapshotIds: [],
          });
       });
    });

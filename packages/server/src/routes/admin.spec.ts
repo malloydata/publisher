@@ -323,7 +323,11 @@ describe("the admin listener", () => {
          catalogs({
             compactTable: async (c, s, t, body) => {
                seen.push([c, s, t, body]);
-               return { filesRewritten: 1, filesMerged: 3 };
+               return {
+                  filesRewritten: 1,
+                  filesMerged: 3,
+                  snapshotIds: [7, 8],
+               };
             },
          }),
          watch,
@@ -332,7 +336,7 @@ describe("the admin listener", () => {
       const done = await request(app).post(path);
       expect([done.status, done.body]).toEqual([
          200,
-         { filesRewritten: 1, filesMerged: 3 },
+         { filesRewritten: 1, filesMerged: 3, snapshotIds: [7, 8] },
       ]);
       expect(seen).toEqual([["ds_x", "s", "t", {}]]);
       const extra = await request(app).post(`${path}?threshold=1`);

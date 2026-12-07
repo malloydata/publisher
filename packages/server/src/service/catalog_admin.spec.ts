@@ -2631,13 +2631,14 @@ describe("a load whose commit or flush outcome is unknown", () => {
          "LOAD_FILES_LOST",
       ]);
       expect(Object.keys(outcome.detail).sort()).toEqual(
-         [
-            ...parse(
+         Object.keys(
+            parse(
                readFileSync(resolve(REPO_ROOT, "admin-api-doc.yaml"), "utf8"),
-            ).components.schemas.FilesLostDetail.required,
-         ].sort(),
+            ).components.schemas.FilesLostDetail.properties,
+         ).sort(),
       );
       expect(outcome.detail.snapshotId).toBe(6);
+      expect(outcome.detail.lastGoodSnapshotId).toBe(5);
       expect(outcome.message).toContain(`load ${outcome.detail.id}`);
       expect(outcome.message).toContain(
          `exported from snapshot ${outcome.detail.snapshotId - 1}, the last known good, then rebuild it from that export`,
@@ -2742,6 +2743,7 @@ describe("a load whose commit or flush outcome is unknown", () => {
          "LOAD_FILES_LOST",
       ]);
       expect(lost.outcome.detail.snapshotId).toBe(6);
+      expect(lost.outcome.detail.lastGoodSnapshotId).toBe(5);
       expect(after(lost.order)[0]).toBe("fence");
       expect(after(lost.order)).toContain("files(5)");
       const present = await run({
@@ -2756,7 +2758,7 @@ describe("a load whose commit or flush outcome is unknown", () => {
       expect(after(present.order)).toEqual(["fence", "files(5)", "check"]);
    });
 
-   it("answers a lost flush after a load that changed nothing: LOAD_FILES_LOST with no detail, or its post-apply 500 when they are present", async () => {
+   it("answers a lost flush after a load that changed nothing: LOAD_FILES_LOST with only the restore point, or its post-apply 500 when they are present", async () => {
       const lost = await run({
          merge: async () => {
             throw flushLost(false);
@@ -2767,7 +2769,7 @@ describe("a load whose commit or flush outcome is unknown", () => {
          424,
          "LOAD_FILES_LOST",
       ]);
-      expect(lost.outcome.detail).toBeUndefined();
+      expect(lost.outcome.detail).toEqual({ lastGoodSnapshotId: 5 });
       // No commit is known, so the restore names the snapshot the flush started from.
       expect(lost.outcome.message).toContain("snapshot 5, the last known good");
       expect(lost.outcome.message).not.toContain("before the one that lost");
@@ -2809,7 +2811,11 @@ describe("a load whose commit or flush outcome is unknown", () => {
          424,
          "LOAD_FILES_LOST",
       ]);
-      expect(lost.outcome.detail).toEqual({ id: EARLIER, snapshotId: 9 });
+      expect(lost.outcome.detail).toEqual({
+         id: EARLIER,
+         snapshotId: 9,
+         lastGoodSnapshotId: 8,
+      });
       expect(lost.order).toContain("files(8)");
       expect(lost.order).not.toContain("merge");
       expect(lost.order).not.toContain("flush");
@@ -2960,6 +2966,8 @@ describe("a table compaction", () => {
          compact?: () => Promise<unknown>;
          /** The snapshot the commit in doubt landed in, when it did. */
          landed?: number;
+         /** The snapshots the call's steps committed, which the catalog lists after them. */
+         committed?: number[];
          check?: "present" | "missing";
          stuck?: number[];
       }
@@ -2975,7 +2983,11 @@ describe("a table compaction", () => {
             if (sql.startsWith("SELECT 1 WHERE")) {
                return s.table === false ? [] : [{}];
             }
+            if (sql.includes("max(snapshot_id)")) return [{ id: 4 }];
             if (sql.includes(tableLoad.compactionMessage("s", "t"))) {
+               if (s.committed) {
+                  return s.committed.map((snapshot_id) => ({ snapshot_id }));
+               }
                return s.landed === undefined ? [] : [{ snapshot_id: s.landed }];
             }
             return sql.includes("ducklake_schema") ? [{}] : [];
@@ -3043,9 +3055,22 @@ describe("a table compaction", () => {
             EARLIER_SNAPSHOT,
          );
 
-      it("answers the counts of the compaction", async () => {
-         const { outcome } = await run({});
-         expect(outcome).toEqual({ filesRewritten: 1, filesMerged: 2 });
+      it("answers the counts of the compaction and the snapshots it committed, oldest first, read above the horizon before it", async () => {
+         const none = await run({});
+         expect(none.outcome).toEqual({
+            filesRewritten: 1,
+            filesMerged: 2,
+            snapshotIds: [],
+         });
+         const { outcome, sent } = await run({ committed: [7, 9] });
+         expect(outcome).toEqual({
+            filesRewritten: 1,
+            filesMerged: 2,
+            snapshotIds: [7, 9],
+         });
+         const read = sent.find((sql) => sql.includes("commit_message"))!;
+         expect(read).toContain("snapshot_id > 4 ");
+         expect(read).toContain("ORDER BY snapshot_id ASC");
       });
 
       it("answers 404 TABLE_NOT_FOUND for a table the catalog does not record, before it compacts anything", async () => {
@@ -3078,8 +3103,11 @@ describe("a table compaction", () => {
             424,
             "LOAD_FILES_LOST",
          ]);
-         // A compaction has no load id, so no FilesLostDetail: the message names the snapshots.
-         expect(outcome.detail).toBeUndefined();
+         // A compaction has no load id, so the detail names the snapshots only.
+         expect(outcome.detail).toEqual({
+            snapshotId: 6,
+            lastGoodSnapshotId: 5,
+         });
          expect(outcome.message).toContain("snapshot 6");
          expect(outcome.message).toContain("snapshot 5, the last known good");
          expect(outcome.message).not.toContain("DELETE it and load it again");
@@ -3158,7 +3186,9 @@ describe("a table compaction", () => {
                424,
                "LOAD_FILES_LOST",
             ]);
-            expect(outcome.detail).toBeUndefined();
+            expect(outcome.detail).toEqual({
+               lastGoodSnapshotId: EARLIER_SNAPSHOT,
+            });
             expect(outcome.message).toContain(
                `snapshot ${EARLIER_SNAPSHOT}, the last known good`,
             );
@@ -3998,10 +4028,10 @@ describe("confirming a replay of a committed write", () => {
       }
    }
 
-   it("names a copy's snapshot, with no detail, when the copy's files are gone", async () => {
+   it("names a copy's snapshot and its restore point in the detail, with no id, when the copy's files are gone", async () => {
       const { error } = await confirm({ snapshotId: 9, what: "copy" });
       expect([error.status, error.reason]).toEqual([424, "LOAD_FILES_LOST"]);
-      expect(error.detail).toBeUndefined();
+      expect(error.detail).toEqual({ snapshotId: 9, lastGoodSnapshotId: 8 });
       expect(error.message).toContain("a copy committed snapshot 9");
       expect(error.message).toContain("snapshot 8, the last known good");
    });
@@ -4013,6 +4043,8 @@ describe("confirming a replay of a committed write", () => {
          created: true,
       });
       expect([error.status, error.reason]).toEqual([424, "LOAD_FILES_LOST"]);
+      // A table the copy created has no snapshot to restore from.
+      expect(error.detail).toEqual({ snapshotId: 9 });
       expect(error.message).toContain("a copy committed snapshot 9");
       expect(error.message).toContain(
          "Delete the table, then send the copy again",
@@ -4029,7 +4061,10 @@ describe("confirming a replay of a committed write", () => {
          424,
          "LOAD_FILES_LOST",
       ]);
-      expect(gone.error.detail).toBeUndefined();
+      expect(gone.error.detail).toEqual({
+         snapshotId: 12,
+         lastGoodSnapshotId: 11,
+      });
       expect(gone.error.message).toContain(
          "a compaction committed snapshot 12",
       );
@@ -4050,7 +4085,10 @@ describe("confirming a replay of a committed write", () => {
          424,
          "LOAD_FILES_LOST",
       ]);
-      expect(gone.error.detail).toBeUndefined();
+      expect(gone.error.detail).toEqual({
+         snapshotId: 12,
+         lastGoodSnapshotId: 11,
+      });
       expect(gone.error.message).toContain(
          "a compaction committed snapshot 12",
       );
@@ -4088,7 +4126,11 @@ describe("confirming a replay of a committed write", () => {
          { id: "L", snapshotId: 9 },
          { compaction: 12 },
       );
-      expect(error.detail).toEqual({ id: "L", snapshotId: 9 });
+      expect(error.detail).toEqual({
+         id: "L",
+         snapshotId: 9,
+         lastGoodSnapshotId: 8,
+      });
       expect(error.message).toContain("snapshot 8, the last known good");
    });
 
