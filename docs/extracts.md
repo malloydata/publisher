@@ -802,12 +802,14 @@ still-loaded version's table are kept.
 
 ### Incremental extracts
 
-`#(extract) … refresh="incremental" watermark="<col>" [merge_key="<col>"] [lookback="<duration>"]`
+`#(extract) … refresh="incremental" watermark="<col>" [merge_key=["<col>"]] [lookback="<duration>"]`
 builds each refresh as a generation of its own, never an append to one. Its rules are its own, not
 a stored table's incremental ones ([docs/materialization.md](materialization.md)): it runs on
 every origin, `lookback=` needs no `merge_key=` and takes a number on a number watermark, a NULL
 or non-finite watermark is in every delta, and each refresh is a new generation, so a host never
-keeps one table name across refreshes as it must for a stored table. Two load refusals are its
+keeps one table name across refreshes as it must for a stored table. `merge_key=` names one
+column, as a one-item list or a plain string (`merge_key="<col>"`); a list of more than one column
+fails the load (`extract-merge-key-invalid`): compound keys are not supported on extracts yet. Two load refusals are its
 own: a `watermark=` or `merge_key=` that is not an output column of the target
 (`extract-key-not-output`), and a watermark of a type below (`extract-watermark-unsupported`).
 
@@ -849,7 +851,7 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
     bound is always written as an explicit UTC instant literal in each dialect's syntax. A naive
     `timestamp` bound is read in UTC at the origin: the build pins the origin session's time zone
     to UTC, and a naive `timestamp` watermark on a dialect whose session zone Publisher cannot pin refuses the extract at load. On BigQuery a Malloy `timestamp` is a BigQuery `TIMESTAMP`, its bound `TIMESTAMP '…+00'`, and a `DATETIME`, which arrives as `sql native` with rawType `datetime`, takes a `DATETIME '…'` bound; any other BigQuery type is refused by its type;
-  - a Malloy `number` column, its bound rendered from the exact text of the value, never through a JavaScript `Number` (Malloy types Postgres `numeric` and a double alike, so the exact text keeps a decimal exact), with `lookback=` a number in the column's own units (`lookback="100"`);
+  - a Malloy `number` column, its bound rendered from the exact text of the value, never through a JavaScript `Number` (Malloy types Postgres `numeric` and a double alike, so the exact text keeps a decimal exact), with `lookback=` a number in the column's own units (`lookback=100`; a number written as a string, `lookback="100"`, fails the load with that rewrite);
   - a string, only when the column is declared `#(column) compare="exact"` and the origin compares it bytewise, so the origin and the copy order it alike, with no `lookback=`. The bound is compared bytewise at the origin: Postgres `COLLATE "C"`, BigQuery and Snowflake `COLLATE(<col>, '')`, DuckDB as it is. On Postgres this holds only when the server's `server_encoding` is UTF8, since only then does `COLLATE "C"` byte order match DuckDB's code-point order; on any other encoding a string watermark refuses the extract at load. On a dialect where Publisher cannot force a bytewise comparison, a string watermark refuses the extract at load.
 
   Any other type, a `lookback=` that does not fit the watermark's type, a naive `timestamp` on a dialect whose zone cannot be pinned, a string on a dialect whose comparison cannot be made bytewise, and a string on a Postgres server whose `server_encoding` is not UTF8 each refuse the extract at load
