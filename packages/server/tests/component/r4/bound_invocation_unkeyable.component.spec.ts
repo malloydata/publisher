@@ -133,7 +133,7 @@ const CASES: Case[] = [
       servedBy: "live",
    },
    {
-      cell: "a query source over the invocation, #@ persist",
+      cell: "a query source over the invocation, #(materialize)",
       malloy:
          "run: as_query -> { group_by: status; aggregate: t is n.sum(); order_by: status }",
       servedBy: "materialized",

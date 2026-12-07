@@ -183,7 +183,7 @@ describe("index queries on a source that declares a stored table", () => {
          }
       });
 
-      it("(c) refuses an index query on a source's own #@ persist", async () => {
+      it("(c) refuses an index query on a query-shaped #(materialize) source", async () => {
          expect(
             http(await run("run: p -> { index: * }", "index")),
          ).toMatchObject({
@@ -334,7 +334,7 @@ describe("index queries on a source that declares a stored table", () => {
          expect(index).toEqual(live);
       });
 
-      it("(a) answers an index query on a source's own #@ persist from its table", async () => {
+      it("(a) answers an index query on a query-shaped #(materialize) source from its table", async () => {
          const index = await run("run: p -> { index: * }", "index");
          expect("servedBy" in index && index.servedBy).not.toBe("live");
       });

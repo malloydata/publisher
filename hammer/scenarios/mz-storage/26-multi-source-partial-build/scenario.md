@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT
 
 # Partial build: `sources=` builds one persist source, leaves the others live
 
-A package with two `#@ persist` sources. Building with the
+A package with two `#(materialize)` sources. Building with the
 `sourceNames` filter (`## Publish (sources=…)`) materializes ONLY the named
 source; the other is untouched and continues to serve live. The staleness probe
 tells them apart: after the build we mutate the shared source table, then the

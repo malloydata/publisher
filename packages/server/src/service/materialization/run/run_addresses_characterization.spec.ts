@@ -38,7 +38,7 @@ source: pc is pb extend { join_one: pa on pa.id = id } -> { group_by: id, c is p
 `,
    },
    {
-      name: "#(materialize) over #@ persist, inlining a join, and a rollup and view",
+      name: "#(materialize) over #(materialize), inlining a join, and a rollup and view",
       model: `${RAW}#(materialize) name="pa"
 source: pa is raw -> { group_by: id, c, v } extend { primary_key: id }
 #(materialize) name="pb"

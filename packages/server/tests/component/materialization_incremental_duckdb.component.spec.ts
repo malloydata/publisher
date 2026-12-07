@@ -51,7 +51,7 @@ type Entry = {
    lateRows?: { count: number };
 };
 
-describe("an incremental #@ persist source on a DuckDB connection", () => {
+describe("an incremental #(materialize) source on a DuckDB connection", () => {
    let root: string;
    let envPath: string;
    let db: DuckDBConnection;

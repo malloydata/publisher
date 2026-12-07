@@ -53,7 +53,7 @@ source: open_deals is deals extend { dimension: big is amount > 6 }
 `,
    },
    {
-      label: "a #@ persist query source",
+      label: "a #(materialize) query source",
       stored: `import "deals.malloy"
 
 #(materialize) name="open_deals"

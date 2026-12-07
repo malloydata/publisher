@@ -168,7 +168,7 @@ describe("names an author put on one table", () => {
 
    for (const [label, body, names] of [
       [
-         "two #@ persist names that differ only in case",
+         "two #(materialize) names that differ only in case",
          `#(materialize) name="T_east"
 source: east is orders_raw -> { where: region = 'east'; select: id, region, amount }
 #(materialize) name="t_east"
@@ -522,7 +522,7 @@ source: open_t is orders_raw -> { select: id, region, amount } extend {
 // ---------------------------------------------------------------------------
 
 scenario(
-   "a #(secure) given read by the stored source's own where:, #@ persist and #(materialize)",
+   "a #(secure) given read by the stored source's own where:, #(materialize) with and without name=",
    {
       files: {
          "m.malloy": `##! experimental { persistence givens }

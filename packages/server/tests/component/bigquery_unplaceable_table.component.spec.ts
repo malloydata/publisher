@@ -59,7 +59,8 @@ const rows = (conn: string, extra = "") =>
 
 const MODEL = (conn: string) => `##! experimental { persistence }
 
-// Database #@ persist: a bare name places nothing, a dotted one a dataset.
+// Database #(materialize) name= (and a bare #@ persist): a bare name places
+// nothing, a dotted one a dataset.
 #(materialize) name="bare_t"
 source: bare is ${rows(conn)} -> { group_by: k; aggregate: total is n.sum() }
 #(materialize) name="scratch.placed_t"

@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT
 
 # A zero-row persist source serves an empty table, not an error
 
-A `#@ persist` rollup whose filter matches nothing materializes to an EMPTY
+A `#(materialize)` rollup whose filter matches nothing materializes to an EMPTY
 table. Serving it must return zero rows cleanly — not error, not fall
 back to live. The routing proof is the mirror of the usual one: after publishing
 we add a row the filter WOULD include, and the served query stays empty, because

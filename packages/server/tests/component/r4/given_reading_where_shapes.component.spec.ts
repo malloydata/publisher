@@ -305,25 +305,25 @@ const CASES: ShapeCase[] = [
       ownRowsOnly: false,
    },
    {
-      name: "v1 #@ persist, the term on the source itself",
+      name: "#(materialize) name=, the term on the source itself",
       model: "v1.malloy",
       source: "vs_own",
       path: { kind: "simple" },
    },
    {
-      name: "v1 #@ persist, query-shaped, the term in its own trailing extend",
+      name: "#(materialize) name=, query-shaped, the term in its own trailing extend",
       model: "v1.malloy",
       source: "vs_own_query",
       path: { kind: "simple" },
    },
    {
-      name: "v1 #@ persist, the term on a base in the same file",
+      name: "#(materialize) name=, the term on a base in the same file",
       model: "v1.malloy",
       source: "vs_one",
       path: { kind: "refused_source", reason: "inherited_where_with_given" },
    },
    {
-      name: "v1 #@ persist, the term on a base imported from another file",
+      name: "#(materialize) name=, the term on a base imported from another file",
       model: "v1_import.malloy",
       source: "vi_one",
       path: { kind: "refused_source", reason: "inherited_where_with_given" },
@@ -349,13 +349,13 @@ const CASES: ShapeCase[] = [
       fromTable: true,
    },
    {
-      name: "v1 #@ persist, query-shaped over a scoped base",
+      name: "#(materialize) name=, query-shaped over a scoped base",
       model: "v1.malloy",
       source: "vs_query",
       path: { kind: "refused_source", reason: "reads_given" },
    },
    {
-      name: "v1 #@ persist, the term on a joined source",
+      name: "#(materialize) name=, the term on a joined source",
       model: "v1.malloy",
       source: "vs_join",
       // Built (it has no term of its own), as its #(materialize) form is.

@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT
 
 # A persisted extension builds its own table under strict
 
-`daily_wide is daily extend { … }` inherits `#@ persist` and shares `daily`'s
+`daily_wide is daily extend { … }` inherits `#(materialize)` and shares `daily`'s
 table: one address, two names. The build is instructed by address, and when
 several names share it the plan may hand the build to either — here the
 extension, declared last. Building the extension runs the defining query; it

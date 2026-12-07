@@ -34,7 +34,7 @@ source: b is raw extend { where: id < 0 }
 `,
    ],
    [
-      "two #@ persist at one name=, one incremental",
+      "two #(materialize) at one name=, one incremental",
       `${RAW}#(materialize) name="t" refresh="incremental" watermark="d"
 source: a is raw -> { group_by: id, d }
 #(materialize) name="t"
@@ -42,7 +42,7 @@ source: b is raw -> { group_by: c }
 `,
    ],
    [
-      "an incremental #@ persist on DuckDB beside a plain one",
+      "an incremental #(materialize) on DuckDB beside a plain one",
       `${RAW}#(materialize) name="t1" refresh="incremental" watermark="d"
 source: a is raw -> { group_by: id, d }
 #(materialize) name="t2"
@@ -68,7 +68,7 @@ source: v is raw extend {
 `,
    ],
    [
-      "a persisted view beside a #@ persist source",
+      "a persisted view beside a #(materialize) source",
       `${RAW}#(materialize) name="p"
 source: p is raw -> { group_by: c }
 source: d is raw extend {
@@ -80,7 +80,7 @@ source: d is raw extend {
    // Shapes with build edges, so the two paths are held to one `dependsOn`
    // and one address for a stacked source, not only for a flat one.
    [
-      "a chain of #@ persist queries, each joining persisted sources",
+      "a chain of #(materialize) queries, each joining persisted sources",
       `${RAW}source: raw2 is duckdb.sql("""SELECT 1 AS id, 'B' AS e""")
 #(materialize) name="pz"
 source: pz is raw2 -> { group_by: id, e }
@@ -93,7 +93,7 @@ source: pr is pq extend { join_one: pz on pz.id = id join_one: pa on pa.id = id 
 `,
    ],
    [
-      "a #(materialize) chain, a #(rollup) and a persisted view over #@ persist tables",
+      "a #(materialize) chain, a #(rollup) and a persisted view over #(materialize) tables",
       `${RAW}source: raw2 is duckdb.sql("""SELECT 1 AS id, 'B' AS e""")
 #(materialize) name="pa"
 source: pa is raw -> { group_by: id, c }
@@ -113,7 +113,7 @@ source: r is pb extend {
 `,
    ],
    [
-      "a gated #@ persist source and a gated #(materialize) source",
+      "two gated #(materialize) sources",
       `${RAW.replace("composite_sources", "composite_sources givens")}given:
   ORG :: number
 

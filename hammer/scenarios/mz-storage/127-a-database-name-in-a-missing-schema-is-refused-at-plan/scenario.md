@@ -11,7 +11,7 @@ SPDX-License-Identifier: MIT
 
 # A database `name=` in a schema that does not exist is refused at plan, not failed at build
 
-A database `#@ persist` is built in its own warehouse, at its
+A database `#(materialize)` is built in its own warehouse, at its
 `name=`. No build creates the schema a `name=` names: its owner does. Before,
 a `name=` naming a schema that did not exist planned cleanly, with no
 refusal and no warning, and every build then failed on the warehouse's own

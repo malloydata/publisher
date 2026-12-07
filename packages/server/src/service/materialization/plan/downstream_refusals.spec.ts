@@ -106,7 +106,7 @@ source: a is raw extend {
    });
 });
 
-describe("a database downstream over a #@ persist upstream that is refused", () => {
+describe("a database downstream over a #(materialize) upstream that is refused", () => {
    it("is refused at plan as upstream_table_unusable, naming the upstream and why", async () => {
       // The upstream joins a gated source its table could not keep, so it is
       // refused; the view over it reads no gated field.

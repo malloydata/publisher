@@ -225,7 +225,7 @@ async function planSingleModel(table: string, text: string) {
    return parts;
 }
 
-describe("a parameterized #@ persist source", () => {
+describe("a parameterized #(materialize) source", () => {
    it("plans with number, string, date and timestamp defaults forwarded", async () => {
       const parts = await planSingleModel(
          "t_params",

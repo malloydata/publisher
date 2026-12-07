@@ -110,7 +110,7 @@ source: ops__by_carrier__view is ops__pv_base -> by_carrier
    });
 });
 
-describe("the build plan for #@ persist views", () => {
+describe("the build plan for persisted views", () => {
    const model = `##! experimental.persistence
 source: ops is ${TABLE} extend {
   measure: n is count()

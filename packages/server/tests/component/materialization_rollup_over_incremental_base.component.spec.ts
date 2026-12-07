@@ -84,7 +84,7 @@ function sorted(rows: Row[]): string[] {
 }
 
 describe.skipIf(!POSTGRES_URL)(
-   "a database rollup over an incremental #@ persist base",
+   "a database rollup over an incremental #(materialize) base",
    () => {
       let root: string;
       let envPath: string;
