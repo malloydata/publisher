@@ -240,6 +240,63 @@ source: s is raw extend {
       ).toEqual([]);
    });
 
+   it("fails before an include's `*`, which names every field", async () => {
+      expect(
+         await statementFindings(`source: t is raw include {
+  #(classification) "none"
+  public: *
+}`),
+      ).toEqual([
+         [
+            "classification-invalid",
+            '`#(classification) "none"` before `public:` applies to all 2 fields it names (a, b)',
+         ],
+      ]);
+   });
+
+   it("reads the extension an inline query runs on in a model with no join", async () => {
+      expect(
+         await statementFindings(`query: q is raw extend {
+  #(doc) both
+  dimension: x is a, y is b
+} -> { group_by: x }
+source: qs is raw extend {
+  #(doc) pair
+  measure: n is count(), t is sum(a)
+} -> { aggregate: n }`),
+      ).toEqual([
+         [
+            "doc-invalid",
+            "`#(doc) both` before `dimension:` applies to all 2 fields it declares (x, y)",
+         ],
+         [
+            "doc-invalid",
+            "`#(doc) pair` before `measure:` applies to all 2 fields it declares (n, t)",
+         ],
+      ]);
+      const misplaced = annotationNearMisses(
+         authoredNotes(
+            await compile(`query: q is raw extend {
+  #(secure)
+  dimension: x is a
+} -> { group_by: x }`),
+         ),
+      );
+      expect(misplaced.map((f) => f.code)).toEqual(["secure-invalid"]);
+   });
+
+   it("reads nothing before `select: *`, which Malloy drops", async () => {
+      const modelDef = await compile(`source: s is raw extend {
+  view: v is {
+    #(doc) every
+    select: *
+  }
+}`);
+      expect(
+         authoredNotes(modelDef).filter((n) => n.text.includes("every")),
+      ).toEqual([]);
+   });
+
    it("fails before a rename: list", async () => {
       expect(
          await statementFindings(`source: s is raw extend {

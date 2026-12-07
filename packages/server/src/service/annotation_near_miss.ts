@@ -826,15 +826,6 @@ export function authoredNotes(
          .join("\u0000");
    let budget = fieldBudget;
    for (let depth = 0; level.length > 0 && budget > 0; depth++) {
-      if (depth === 1) {
-         level.push(
-            ...queryBases.map(({ name, struct }) => ({
-               owner: name,
-               fields: struct.fields,
-               statements: queryStatements(struct),
-            })),
-         );
-      }
       const next: typeof level = [];
       for (const { owner, fields, statements } of level) {
          const key = keyOf(fields);
@@ -876,6 +867,17 @@ export function authoredNotes(
                });
             }
          }
+      }
+      // The sources inline queries run on are read with the joins of every
+      // source, whether or not any source has a join.
+      if (depth === 0) {
+         next.push(
+            ...queryBases.map(({ name, struct }) => ({
+               owner: name,
+               fields: struct.fields,
+               statements: queryStatements(struct),
+            })),
+         );
       }
       level = next;
    }
