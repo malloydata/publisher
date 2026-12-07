@@ -60,7 +60,8 @@ function materializationCounts(packages: readonly StatusPackage[]) {
  *
  * With `scope` (a package URL), it reports only that package: its
  * environment's entry with only that package in it, the load errors for that
- * package or its whole environment, and what is held down in that environment.
+ * package or its whole environment, and the connections and destinations
+ * held down in that environment, with that package's own sandbox.
  */
 export function registerGetStatusTool(
    mcpServer: McpServer,
@@ -80,8 +81,15 @@ export function registerGetStatusTool(
          const loadErrors = status.loadErrors?.filter((e) =>
             inPackageScope(scope, e.environment, e.package),
          );
+         // A connection or destination belongs to the environment, so it
+         // stays. A `package` entry is that package's own sandbox: only the
+         // URL's package is kept.
          const unrecoverable = status.unrecoverable?.filter((u) =>
-            inPackageScope(scope, u.environment),
+            inPackageScope(
+               scope,
+               u.environment,
+               u.kind === "package" ? u.name : undefined,
+            ),
          );
          const payload = {
             operationalState: status.operationalState,

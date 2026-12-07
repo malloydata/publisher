@@ -4,6 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import { registerGetStatusTool } from "./get_status_tool";
 import type { EnvironmentStore } from "../../service/environment_store";
+import type { PackageScope } from "../package_scope";
 
 type Content = Array<{
    type?: string;
@@ -13,14 +14,17 @@ type Content = Array<{
 
 type Handler = () => Promise<{ isError?: boolean; content: Content }>;
 
-function captureHandler(store: Partial<EnvironmentStore>): Handler {
+function captureHandler(
+   store: Partial<EnvironmentStore>,
+   scope?: PackageScope,
+): Handler {
    let handler: Handler | undefined;
    const fakeServer = {
       registerTool: (_name: string, _config: unknown, h: Handler) => {
          handler = h;
       },
    };
-   registerGetStatusTool(fakeServer as never, store as EnvironmentStore);
+   registerGetStatusTool(fakeServer as never, store as EnvironmentStore, scope);
    if (!handler) throw new Error("handler was not registered");
    return handler;
 }
@@ -112,6 +116,35 @@ describe("get_status", () => {
             }) as never,
       });
       expect(parse(await handler()).unrecoverable).toEqual(unrecoverable);
+   });
+
+   it("on a package URL, keeps its environment's connections held down but no other package's sandbox", async () => {
+      const handler = captureHandler(
+         {
+            getStatus: async () =>
+               ({
+                  initialized: true,
+                  operationalState: "serving",
+                  version: "9.9.9",
+                  environments: [],
+                  unrecoverable: [
+                     { environment: "local", kind: "connection", name: "lake" },
+                     { environment: "local", kind: "package", name: "orders" },
+                     { environment: "local", kind: "package", name: "other" },
+                     {
+                        environment: "elsewhere",
+                        kind: "connection",
+                        name: "x",
+                     },
+                  ],
+               }) as never,
+         },
+         { environment: "local", package: "orders" },
+      );
+      expect(parse(await handler()).unrecoverable).toEqual([
+         { environment: "local", kind: "connection", name: "lake" },
+         { environment: "local", kind: "package", name: "orders" },
+      ]);
    });
 
    it("passes emptyReason through, since serving alone reads as healthy", async () => {
