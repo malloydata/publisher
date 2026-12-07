@@ -11,8 +11,7 @@ import {
    setDefaultTimeout,
 } from "bun:test";
 import { DuckDBInstance } from "@duckdb/node-api";
-import { readdirSync, statSync } from "node:fs";
-import * as path from "node:path";
+import { statSync } from "node:fs";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import {
    spawnServer,
@@ -68,11 +67,36 @@ source: stored_totals is lake.table('stored_totals')
 source: orders is pg.table('public.orders')
 `;
 
-function parquetFiles(dir: string): string[] {
-   return readdirSync(dir, { recursive: true })
-      .map(String)
-      .filter((f) => f.endsWith(".parquet"))
-      .map((f) => path.join(dir, f));
+/**
+ * The live data files of every table in the lake, as DuckLake's own catalog
+ * lists them. The data path also holds files no table reads any more (a
+ * staged build's, before cleanup), so the directory alone is not the answer.
+ */
+async function liveDataFiles(attach: string): Promise<string[]> {
+   const instance = await DuckDBInstance.create(":memory:");
+   const c = await instance.connect();
+   try {
+      await c.run("LOAD ducklake; LOAD postgres;");
+      await c.run(attach);
+      const tables = (
+         await c.runAndReadAll(
+            "SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = 'lake'",
+         )
+      ).getRowObjects() as { schema_name: string; table_name: string }[];
+      const files: string[] = [];
+      for (const t of tables) {
+         const rows = (
+            await c.runAndReadAll(
+               `SELECT data_file FROM ducklake_list_files('lake', '${t.table_name}', schema => '${t.schema_name}')`,
+            )
+         ).getRowObjects() as { data_file: string }[];
+         files.push(...rows.map((r) => r.data_file));
+      }
+      return files;
+   } finally {
+      c.closeSync();
+      instance.closeSync();
+   }
 }
 
 describe.skipIf(!url)("storageRead in the access record", () => {
@@ -84,6 +108,7 @@ describe.skipIf(!url)("storageRead in the access record", () => {
          const pkg = writeSourcePackage("pa", { "model.malloy": MODEL });
          const lake = tempDir("sr-lake-");
          let admin: PostgresConnection;
+         let attach = "";
          let server: SpawnedServer;
          const api = () =>
             `${server.baseUrl}/api/v0/environments/e1/packages/pa`;
@@ -122,9 +147,8 @@ describe.skipIf(!url)("storageRead in the access record", () => {
             await w.run(
                "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
             );
-            await w.run(
-               `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS lake (DATA_PATH '${dataPath}')`,
-            );
+            attach = `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS lake (DATA_PATH '${dataPath}')`;
+            await w.run(attach);
             await w.run("CREATE SCHEMA lake.extracts");
             w.closeSync();
             instance.closeSync();
@@ -237,7 +261,7 @@ describe.skipIf(!url)("storageRead in the access record", () => {
                   "run: stored_totals -> { select: g, total; order_by: g }",
                );
                expect(record.servedFrom).toBe("extract");
-               const files = parquetFiles(lake.dir);
+               const files = await liveDataFiles(attach);
                expect(files).toHaveLength(1);
                expect(record.storageRead).toEqual({
                   httpRequests: 0,
