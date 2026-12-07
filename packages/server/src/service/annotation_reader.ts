@@ -671,7 +671,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "tag",
       attachesTo: ["dimension"],
       grammar:
-         "MOTLY tag properties, written `#(index)` exactly, on a line of its own. `refresh` as the hosted indexer reads it; `freshness.window` and `freshness.fallback` as on `#(materialize)`. A bare word (`#(index) primary_key`) or another note on the same line fails the load as `index-invalid`.",
+         'MOTLY tag properties, written `#(index)` exactly, on a line of its own. `refresh` is `"full"` or `"incremental"`; `freshness.window` and `freshness.fallback` as on `#(materialize)`. A bare word (`#(index) primary_key`), another note on the same line, or a value its key does not take fails the load as `index-invalid`.',
       keys: INDEX_KEYS,
       // Package-level knobs a dimension may not set.
       retiredKeys: {
