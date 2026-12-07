@@ -267,7 +267,7 @@ The model Explorer shows the same Filters panel whenever the model it opens decl
 The UI can also render a two-handled range slider for a `filter<number>` and a
 single- or multi-pick dropdown for a `filter<string>`, driven by the `label`,
 `control`, `rangeMin`, `rangeMax` and `suggest` fields on a given, which the
-server derives from the declaration's own tags (`# label="…" control=select
+server derives from the declaration's own tags (`# label="…" control="select"
 range_min=0 range_max=250 suggest { … }`). Where those fields are absent the
 control degrades to its row in the table rather than failing. A slider,
 dropdown or time-range control appears only where it can represent the filter

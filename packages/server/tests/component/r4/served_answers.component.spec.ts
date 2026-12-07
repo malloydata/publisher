@@ -91,7 +91,7 @@ function tablesById(fixture: LoadedFixture): Map<string, string> {
       out.set(
          s.sourceEntityId,
          fixture.tables[s.sourceEntityId] ??
-            (s.annotationFields?.name || s.name).trim(),
+            ((s.annotationFields?.name as string | undefined) || s.name).trim(),
       );
    }
    return out;

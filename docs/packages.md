@@ -379,6 +379,33 @@ route's `-invalid` code, and when a tag route's payload does not parse (`#(dbmet
 `-unparseable` code. [annotation-reference.md](annotation-reference.md)
 lists where each route attaches, generated from the route registry.
 
+<a id="old-key-forms"></a>
+
+### Old key forms
+
+Some older spellings of Publisher's annotation keys and values fail the publish and the load with
+`annotation-old-key-form`, naming the file, the line, what was written and what to write instead:
+
+| Old form | Write instead |
+| --- | --- |
+| `merge_key="a,b"` | `merge_key=["a","b"]` |
+| `queryMetadata.<name>=`, `## materialization.queryMetadata.<name>=` | `query_metadata.<name>=` |
+| `#@ preaggregate grain="a, b"` | `#(rollup) grain=["a","b"]` |
+| `#@ persist { name="t" }`, or any key inside `persist` | `#(materialize) name="t"` |
+| a number written as a string: an `#(extract)` `lookback="100"`, `columns="12"`, `colspan="6"`, a tile entry's `rowspan="2"`, `row="1"` or `col="1"`, a given's `range_min="0"` or `range_max="100"` | the number unquoted: `lookback=100`, `columns=12`, `colspan=6`, `rowspan=2`, `range_min=0` |
+| `lookback="2 days"` | `lookback="2d"` |
+
+An old form on `#@ persist` is rewritten to `#(materialize)`, where Publisher's keys go. Names the
+author chooses keep any spelling: a given's name under `givens { }`, and the `<name>` of a
+`query_metadata.<name>`. JSON is not annotation text: `publisher.json` and connection
+`queryMetadata` keep their camelCase. `compile_model` at `file` scope reports each old form as an
+error at its line.
+
+Report, given and drill tags read their values quoted or bare alike (`layout="grid"` and
+`layout=grid`, `control="select"` and `control=select`), and the quoted form is preferred: it is
+what the Console's builder writes and what these docs show. For a boolean, `@false` is the
+preferred spelling of off (`autorun=@false`).
+
 ## Lifecycle: what is served
 
 When an environment is first created, Publisher publishes each configured package as the version

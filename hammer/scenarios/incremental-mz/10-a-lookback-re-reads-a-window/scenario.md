@@ -12,7 +12,7 @@ SPDX-License-Identifier: MIT
 
 A delta of a `timestamp` watermark starts at the newest watermark its table
 holds (`incremental-delta-reads-late-rows`), so a row stamped below that point
-and loaded later is out of its reach. `lookback="3 hours"` starts each delta
+and loaded later is out of its reach. `lookback="3h"` starts each delta
 three hours further back, and `merge_key=` matches every row it reads again to
 its stored copy rather than writing it twice.
 
@@ -39,7 +39,7 @@ UPDATE ivk_events SET loaded_at = (now() AT TIME ZONE 'UTC') - INTERVAL '2 hours
 
 source: ev is orders_pg.table('public.ivk_events')
 
-#@ persist name="ivk_rows" refresh="incremental" watermark="loaded_at" merge_key="id" lookback="3 hours"
+#@ persist name="ivk_rows" refresh="incremental" watermark="loaded_at" merge_key="id" lookback="3h"
 source: events is ev -> { select: id, amount, loaded_at }
 ```
 

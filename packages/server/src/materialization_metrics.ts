@@ -132,6 +132,7 @@ export const ANNOTATION_FINDING_CODES = [
    "annotation-near-miss",
    "annotation-malformed-route",
    "annotation-gate-near-miss",
+   "annotation-old-key-form",
 ] as const;
 
 /**

@@ -14,6 +14,7 @@
  * misspelled routes, each line with its code.
  */
 
+import type { AnnotationFields } from "../domain/types";
 import {
    codedLine,
    MATERIALIZATION_TABLE_COLLISION_CODE,
@@ -247,7 +248,7 @@ function policySourcesOf(
             name: string;
             modelPath?: string;
             dialect?: string;
-            annotationFields?: Record<string, string>;
+            annotationFields?: AnnotationFields;
             sourceEntityId?: string;
          }
       >

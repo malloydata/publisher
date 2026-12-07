@@ -1295,7 +1295,7 @@ source: locked is duckdb.sql("select 1 as id") extend {
       );
       fs.writeFileSync(
          path.join(tempDir, "report.malloy"),
-         `## artifact { layout=linear tiles=[] }\nimport "index.malloy"\nimport "base.malloy"\n`,
+         `## artifact { layout="linear" tiles=[] }\nimport "index.malloy"\nimport "base.malloy"\n`,
       );
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
@@ -1363,7 +1363,7 @@ source: locked is duckdb.sql("select 1 as id") extend {
       writeLayeredModels();
       fs.writeFileSync(
          path.join(tempDir, "report.malloy"),
-         `## artifact { layout=linear tiles=[] }\nimport "index.malloy"\nimport "base.malloy"\n`,
+         `## artifact { layout="linear" tiles=[] }\nimport "index.malloy"\nimport "base.malloy"\n`,
       );
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
@@ -1562,11 +1562,11 @@ ${body}`,
       const { malloyConfig, duckdb } = duckdbMalloyConfig();
       try {
          writeManifest({});
-         writeDash(`# label="Id" control=select suggest { source=raw_data dimension=id }
+         writeDash(`# label="Id" control="select" suggest { source="raw_data" dimension="id" }
 given: BY_SOURCE :: filter<number> is f''
-# label="Id" control=select suggest { query=raw_ids dimension=id }
+# label="Id" control="select" suggest { query="raw_ids" dimension="id" }
 given: BY_QUERY :: filter<number> is f''
-## artifact { layout=grid title="Dash" tiles=["dash"] }
+## artifact { layout="grid" title="Dash" tiles=["dash"] }
 query: dash is customers -> {
   where: id ~ $BY_SOURCE and id ~ $BY_QUERY
   group_by: id
@@ -1635,9 +1635,9 @@ export { customers }`,
          `##! experimental.givens
 import "../raw.malloy"
 import { customers } from "../index.malloy"
-# label="Id" control=select suggest { source="order-facts" dimension=id }
+# label="Id" control="select" suggest { source="order-facts" dimension="id" }
 given: BY_SOURCE :: filter<number> is f''
-## artifact { layout=grid title="Dash" tiles=["dash"] }
+## artifact { layout="grid" title="Dash" tiles=["dash"] }
 query: dash is customers -> {
   where: id ~ $BY_SOURCE
   group_by: id
@@ -1693,7 +1693,7 @@ export { flights }`,
          fs.mkdirSync(path.join(tempDir, "models"));
          fs.writeFileSync(
             path.join(tempDir, REPORT),
-            `## artifact { layout=grid title="Editable Charts" tiles=["r -> kpis_r", "r -> carrier_r"] }
+            `## artifact { layout="grid" title="Editable Charts" tiles=["r -> kpis_r", "r -> carrier_r"] }
 import { flights } from '../flights.malloy'
 import { flights_raw } from '../hidden.malloy'
 source: mid is flights extend {
@@ -1877,7 +1877,7 @@ source: orders is duckdb.sql("""
          fs.writeFileSync(
             path.join(tempDir, "models/orders_report.malloy"),
             `##! experimental.givens
-## artifact { layout=grid title="Orders" tiles=["mine -> by_org"] }
+## artifact { layout="grid" title="Orders" tiles=["mine -> by_org"] }
 import '../orders.malloy'
 source: mine is orders extend {
   where: org_id = 2 or org_id = 1
@@ -2017,7 +2017,7 @@ source: orders is duckdb.sql("""
          fs.writeFileSync(
             path.join(tempDir, "models/orders_report.malloy"),
             `##! experimental.givens
-## artifact { layout=grid title="Orders" tiles=["t"] }
+## artifact { layout="grid" title="Orders" tiles=["t"] }
 import '../orders.malloy'
 import { orders_raw } from '../hidden.malloy'
 query: t is ${TILE}
@@ -2109,7 +2109,7 @@ source: locked is duckdb.sql("select 1 as id union all select 2") extend {
          fs.writeFileSync(
             path.join(tempDir, "story.malloy"),
             `##! experimental.givens
-## artifact { layout=linear title="Story" tiles=["derived -> { aggregate: m }", "derived_locked -> { aggregate: m }", "from_hidden -> { aggregate: c }"] }
+## artifact { layout="linear" title="Story" tiles=["derived -> { aggregate: m }", "derived_locked -> { aggregate: m }", "from_hidden -> { aggregate: c }"] }
 import "secured.malloy"
 import "hidden.malloy"
 source: derived is gated extend { measure: m is count() }
@@ -2832,7 +2832,7 @@ export { customers }`,
          fs.mkdirSync(path.join(tempDir, "dashboards"));
          fs.writeFileSync(
             path.join(tempDir, "dashboards", "dash.malloy"),
-            `## artifact { layout=grid title="Dash" tiles=["raw_data -> v", "customers -> v"] }
+            `## artifact { layout="grid" title="Dash" tiles=["raw_data -> v", "customers -> v"] }
 import { raw_data } from "../raw.malloy"
 import { customers } from "../index.malloy"`,
          );

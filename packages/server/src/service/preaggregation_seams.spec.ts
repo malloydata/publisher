@@ -655,7 +655,7 @@ describe("an aggregate the rollup stores no partial for", () => {
 source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A', 1), (20, 'A', 1), (30, 'B', 2)) AS t(amount, category, qty)
 """) extend {
-  #@ preaggregate grain="category, qty"
+  #@ preaggregate grain=["category", "qty"]
   measure: total is amount.sum()
 }
 `;

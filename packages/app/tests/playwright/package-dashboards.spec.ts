@@ -184,7 +184,7 @@ test.describe("package-dashboards", () => {
       await expect(page.getByText("Order health at a glance.")).toBeVisible();
 
       // One button per filter, named by `# label=` rather than by the given's
-      // name. `control=select` opens a combobox.
+      // name. `control="select"` opens a combobox.
       const brand = await openFilter(page, "Brand");
       await expect(
          brand.getByRole("combobox", { name: "Brand" }),
@@ -216,7 +216,7 @@ test.describe("package-dashboards", () => {
       const filter = await openFilter(page, "Brand");
       await filter.getByRole("combobox", { name: "Brand" }).click();
 
-      // Options come from `suggest { source=orders dimension=brand }`, run
+      // Options come from `suggest { source="orders" dimension="brand" }`, run
       // through the ordinary query endpoint.
       await expect(page.getByRole("option", { name: "Nike" })).toBeVisible({
          timeout: 30_000,
@@ -303,7 +303,7 @@ test.describe("package-dashboards", () => {
       ).toHaveCount(1);
    });
 
-   test("autorun=false gets an Apply button and its starting values", async ({
+   test("autorun=@false gets an Apply button and its starting values", async ({
       page,
    }) => {
       await openDashboard(page, "regions");
@@ -610,7 +610,7 @@ test.describe("package-dashboards", () => {
          },
       );
 
-      // `# drill { to="dashboards/overview" given=BRAND }` on the brand_name dimension, which
+      // `# drill { to="dashboards/overview" given="BRAND" }` on the brand_name dimension, which
       // no dashboard declares: the tile is clickable because it groups by it.
       await cell(page, "orders -> by_brand", "Nike").click({ timeout: 30_000 });
 
@@ -695,7 +695,7 @@ test.describe("package-dashboards", () => {
          },
       );
 
-      // `# drill { to=["dashboards/regions", "self"] given=REGION }`: more than one
+      // `# drill { to=["dashboards/regions", "self"] given="REGION" }`: more than one
       // destination is a choice, not a guess.
       await cell(page, "orders -> by_region", "EU").click({ timeout: 30_000 });
       // The destination reads by its title (here the doc comment it falls back
@@ -732,7 +732,7 @@ test.describe("package-dashboards", () => {
       await expect(page).toHaveURL(
          new RegExp(`/${dash.path}/dashboards/regions\\?REGION=EU$`),
       );
-      // regions is autorun=false, and a drill arrives applied rather than
+      // regions is autorun=@false, and a drill arrives applied rather than
       // pending: the point of a drill is to land on the filtered view.
       await expect(
          page.getByRole("heading", { name: "Orders by region" }),
@@ -814,7 +814,7 @@ test.describe("package-dashboards", () => {
    test("a linear report's parameters are URL state, batched behind Apply", async ({
       page,
    }) => {
-      // `orders-since.malloy` carries `autorun=false` in its artifact tag.
+      // `orders-since.malloy` carries `autorun=@false` in its artifact tag.
       await page.goto(`/${linear.path}/orders-since`);
       await expect(
          page.getByRole("heading", { name: "Orders since" }),
@@ -907,7 +907,7 @@ test.describe("package-dashboards", () => {
    // DEPRECATED FEATURE COVERAGE — delete together with
    // `.malloynb` notebooks (see RELEASE_NOTES deprecations). Only what is
    // particular to the format: its listing, and its `##` spellings of a
-   // report's `autorun=false` and starting `givens { … }`. Drill, controls
+   // report's `autorun=@false` and starting `givens { … }`. Drill, controls
    // and URL state are the linear-report tests above.
    test.describe("deprecated: .malloynb notebooks", () => {
       test("lists notebooks by title, the way it lists dashboards", async ({
@@ -941,7 +941,7 @@ test.describe("package-dashboards", () => {
          );
       });
 
-      test("reads `## autorun=false` and `## givens { … }`", async ({
+      test("reads `## autorun=@false` and `## givens { … }`", async ({
          page,
       }) => {
          await page.goto(`/${dash.path}/orders-since.malloynb`);
