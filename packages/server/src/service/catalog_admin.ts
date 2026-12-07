@@ -240,7 +240,7 @@ export interface TableLock {
 export interface Arrival<T> {
    /** The SHA-256 of the `Idempotency-Key`. */
    keyDigest: string;
-   /** Reads, holding only the key's lock and no slot, what the key committed: the replay to run, else the newest snapshot it scanned. */
+   /** Reads, holding only the key's lock and no slot, what the key committed: the replay to run, else the newest snapshot it scanned. Throws the refusal for a key reused with another request. */
    find: (
       pg: CatalogQuery,
    ) => Promise<
@@ -251,7 +251,7 @@ export interface Arrival<T> {
 /** A write's `Idempotency-Key` digest, and the replay of what the key committed for a request. */
 interface Keyed<T> {
    keyDigest: string;
-   /** Throws a reused key's 409 in the outer call, with no I/O, so it holds no lock; the returned function does the replay's I/O. */
+   /** Throws a reused key's 409 in the outer call, with no I/O, so it needs no table lock; the returned function does the replay's I/O. */
    replayOf: (found: KeyedWrite) => (lock: TableLock) => Promise<T>;
 }
 

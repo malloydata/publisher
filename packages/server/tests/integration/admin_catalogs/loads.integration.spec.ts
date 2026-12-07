@@ -4276,8 +4276,8 @@ describe.skipIf(!SUPERUSER)("loads", () => {
             );
             expect(error.detail).toEqual({
                id: expect.stringMatching(/^[0-9a-f-]{36}$/),
-               snapshotId: expect.any(Number),
-               lastGoodSnapshotId: expect.any(Number),
+               snapshotId: above + 1,
+               lastGoodSnapshotId: above,
             });
             expect(await changesSince(above, "lc_inl")).toEqual([
                "inlined_insert",

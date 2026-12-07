@@ -3868,7 +3868,7 @@ describe("a {source} PUT", () => {
    it.each([true, false])(
       "refuses a key reused with another source as 409 IDEMPOTENCY_KEY_REUSED, and writes nothing (early read %p)",
       async (early) => {
-         const { outcome, written } = await put(true, {
+         const { outcome, written, order } = await put(true, {
             key: "k",
             early,
             earlier: { requestDigest: "0".repeat(64), created: true },
@@ -3878,6 +3878,8 @@ describe("a {source} PUT", () => {
             "IDEMPOTENCY_KEY_REUSED",
          ]);
          expect(written).toEqual([]);
+         // The early read refuses before the fence, which only runs under the table's lock.
+         expect(order).toEqual(early ? ["earlier"] : ["fence", "earlier"]);
       },
    );
 

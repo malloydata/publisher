@@ -493,7 +493,7 @@ paths:
                 $ref: "#/components/schemas/Error"
         "424":
           description: |
-            A keyed resend of a copy that committed finds its files missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost). Its message names the snapshot the copy committed, or a later compaction's when that compaction took the copy's files and lost them, and `detail` is a `FilesLostDetail` with that `snapshotId` and, as `lastGoodSnapshotId`, the snapshot before it; have the table exported from `detail.lastGoodSnapshotId`, then rebuild it from that export. When the copy created the table there is no such snapshot: `detail` has no `lastGoodSnapshotId`, and the message says to delete the table, then send the copy again
+            A keyed resend of a copy that committed finds its files missing from storage (`LOAD_FILES_LOST`; DuckLake issue 1985 deletes a commit's files when its reply is lost). Its message names the snapshot the copy committed, or a later compaction's when that compaction took the copy's files and lost them, and `detail` is a `FilesLostDetail` with that `snapshotId` and, as `lastGoodSnapshotId`, the snapshot before it; have the table exported from `detail.lastGoodSnapshotId`, then rebuild it from that export. When the lost files are the copy's own and the copy created the table there is no such snapshot: `detail` has no `lastGoodSnapshotId`, and the message says to delete the table, then send the copy again
           content:
             application/json:
               schema:
@@ -646,9 +646,8 @@ paths:
         are present (the retry flushes what it left inlined). A table whose
         files are missing answers `LOAD_FILES_LOST` to every load of it until it
         is rebuilt: have the table exported from the last known good snapshot
-        (`detail.lastGoodSnapshotId`; with no `detail`, the one the message
-        names, or when it names none, the snapshot before the one that lost its
-        files), then rebuild it from that export; a
+        (`detail.lastGoodSnapshotId`; with no `detail`, the snapshot before
+        the one that lost its files), then rebuild it from that export; a
         retry does not cure it. Until then `GET …/loads/{id}` still shows the
         load as committed, and snapshots before its `snapshotId` should not be
         expired.
@@ -896,9 +895,11 @@ paths:
         If a commit's reply is lost and DuckLake then deletes the files it wrote
         (DuckLake issue 1985), the compaction answers `424 LOAD_FILES_LOST`: the
         table is broken until it is restored. A compaction has no load, so the
-        answer's `detail` has no `id`: its `snapshotId` is the snapshot that
-        lost its files, and `lastGoodSnapshotId` the last known good, which
-        the table is exported from.
+        answer's `detail` has no `id`. For a commit that lost its files,
+        `snapshotId` is that snapshot and `lastGoodSnapshotId` the one before
+        it, which the table is exported from; for a flush that lost them,
+        `detail` has only `lastGoodSnapshotId`, the snapshot the flush started
+        from; with no `detail` the table's files were already missing.
       responses:
         "200":
           description: The table is compacted; a table with nothing to compact answers zeros and no snapshots
@@ -1809,8 +1810,9 @@ components:
             `LOAD_FILES_LOST` (424, a load or a compaction): files the table
             needs are missing from storage, so reads of it fail, and so does any
             load of it until it is rebuilt (have the table exported from the
-            snapshot `detail.lastGoodSnapshotId`, then rebuild it from that
-            export; when a copy that created the table lost them, delete
+            snapshot `detail.lastGoodSnapshotId`, or with no `detail` the
+            snapshot before the one that lost its files, then rebuild it from
+            that export; when a copy that created the table lost them, delete
             the table and send the copy again); a retry does not cure it. A
             write whose commit reply was lost can leave this: the commit landed,
             then DuckLake deleted its files (DuckLake issue 1985). `detail` is a
@@ -1947,11 +1949,11 @@ components:
         snapshotId:
           type: integer
           format: int64
-          description: The snapshot whose commit lost its files (a load, a copy, or a compaction), when known. Do not expire snapshots before `lastGoodSnapshotId` until the table is rebuilt
+          description: The snapshot whose commit lost its files (a load, a copy, or a compaction), when known. Keep snapshot `lastGoodSnapshotId` until the table is rebuilt
         lastGoodSnapshotId:
           type: integer
           format: int64
-          description: The snapshot to export the table from, and the last known good. It is the snapshot before `snapshotId` when that commit is known, else the snapshot a lost flush started from. Absent when a copy created the table (there is no snapshot to restore from, so delete the table and send the copy again), and when the server does not know it
+          description: The snapshot to export the table from, and the last known good. It is the snapshot before `snapshotId` when that commit is known, else the snapshot a lost flush started from. Absent when the lost files are those of a copy that created the table (there is no snapshot to restore from, so delete the table and send the copy again), and when the server does not know it
 
     ObjectUnreadableDetail:
       type: object
