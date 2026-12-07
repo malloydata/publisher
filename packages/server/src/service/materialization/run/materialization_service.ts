@@ -1975,6 +1975,10 @@ export class MaterializationService {
          reseedInRun: !run.orchestrated,
          storedRead: (order) =>
             storedReadFor(order, run, target, derived, built),
+         buildMetadata: {
+            packageMaterialization: target.pkg.getMaterializationConfig(),
+            context: runQueryContext(run),
+         },
       });
       const entries = { ...built.entries, ...extracts.entries };
       const failures = { ...built.failures, ...extracts.failures };

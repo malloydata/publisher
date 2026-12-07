@@ -33,6 +33,7 @@ import * as fsp from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 import { connectionTypeOf } from "../connection_type";
+import type { QueryMetadata } from "../query_metadata";
 import { quoteIdentifier, sqlStringLiteral } from "../quoting";
 
 type ApiConnection = components["schemas"]["Connection"];
@@ -161,6 +162,8 @@ export type OriginRowStream = (
    config: ApiConnection | undefined,
    sql: string,
    signal?: AbortSignal,
+   /** The query metadata the read carries, applied as the connector applies it. */
+   queryMetadata?: QueryMetadata,
 ) => AsyncIterable<Record<string, unknown>>;
 
 /** The origin a staged read runs on. */
@@ -184,10 +187,11 @@ export const ORIGIN_STREAMS: ReadonlyMap<string, OriginRowStream> = new Map();
 function ownStream(origin: Connection): OriginRowStream | undefined {
    const c = origin as Partial<StreamingConnection>;
    if (typeof c.runSQLStream !== "function") return undefined;
-   return (_connection, _config, sql, signal) =>
+   return (_connection, _config, sql, signal, queryMetadata) =>
       (origin as StreamingConnection).runSQLStream(sql, {
          rowLimit: Number.MAX_SAFE_INTEGER,
          ...(signal ? { abortSignal: signal } : {}),
+         ...(queryMetadata ? { queryMetadata } : {}),
       });
 }
 
@@ -295,6 +299,8 @@ export async function stageOriginRead(
    dir: string,
    options: {
       signal?: AbortSignal;
+      /** The query metadata the read carries. */
+      queryMetadata?: QueryMetadata;
       /** How the origin nests a query; a plain subselect by default. */
       subselect?: Subselect;
       /** Test seam: the registered streamers ({@link ORIGIN_STREAMS}). */
@@ -326,7 +332,15 @@ export async function stageOriginRead(
    }
    const file = path.join(dir, `${randomUUID()}.ndjson`);
    const rows = await stageRows(
-      withTotal(stream(origin.connection, origin.config, counted, signal)),
+      withTotal(
+         stream(
+            origin.connection,
+            origin.config,
+            counted,
+            signal,
+            options.queryMetadata,
+         ),
+      ),
       columns,
       file,
       signal,
