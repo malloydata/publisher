@@ -26,7 +26,11 @@
  * author's names and an outside reader sees `order_month`, not a suffixed
  * column. The served copy (the re-root rewriter) drops a stored computed
  * dimension's definition, so the column stands in for it, and carries the
- * dimension's annotations onto the served `type:` declaration. Measures, views
+ * dimension's annotations onto the served `type:` declaration. The one
+ * exception: a computed dimension of the source's own whose name equals a
+ * column's once case is ignored is not stored, since a destination that
+ * ignores case cannot hold both, and the served copy computes it at read
+ * (`materialize_plan.ts`, `withoutCaseFoldedDuplicates`). Measures, views
  * and joins are not stored: the served copy keeps them as written, re-bound
  * over the stored columns.
  *
@@ -236,7 +240,7 @@ import {
    stringLiteral,
 } from "../../malloy_text";
 import { buildQueryWindows } from "./rolling_window";
-import { keyCheckPipeline } from "../text/key_check_text";
+import { keyCheckPipeline, keyTypeProbePipeline } from "../text/key_check_text";
 
 /** The route `#(materialize)` is on. */
 export const MATERIALIZE_ROUTE = "materialize";
@@ -557,6 +561,20 @@ function emitUniquenessCheck(check: InlineUniquenessCheck): string {
 }
 
 /**
+ * A plan's key type probe ({@link MaterializePlan.keyTypeProbe}): both
+ * sides of each bigint key, selected over the source the build reads, so a
+ * build can describe the native type each compares in.
+ */
+function emitKeyTypeProbe(plan: MaterializePlan): string[] {
+   const probe = plan.keyTypeProbe;
+   if (!probe) return [];
+   // malloy-text: keyTypeProbePipeline writes its names through identifier and quotedPath
+   return [
+      `query: ${identifier(probe.queryName)} is ${keyTypeProbePipeline(importAlias(plan), probe.keys)}`,
+   ];
+}
+
+/**
  * The import of one uniqueness check's source. A joined source's check reads
  * it from the file that declares it. A pair table's own key check (level 0)
  * reads the source from the file its build reads it from, its build copy when
@@ -620,6 +638,7 @@ export function generatedNamesOf(plan: MaterializePlan): string[] {
    return [
       plan.buildSourceName,
       importAlias(plan),
+      ...(plan.keyTypeProbe ? [plan.keyTypeProbe.queryName] : []),
       ...(plan.uniquenessChecks ?? []).flatMap((check) => [
          check.queryName,
          checkAlias(check),
@@ -736,6 +755,7 @@ ${imports.join("\n")}
 ${plans
    .flatMap((plan) => [
       emitBuildSource(plan),
+      ...emitKeyTypeProbe(plan),
       ...(plan.uniquenessChecks ?? []).map(emitUniquenessCheck),
    ])
    .join("\n\n")}
@@ -761,8 +781,8 @@ interface GeneratedBuildFiles {
  * build source cannot sit in the companion (the import would cycle): each
  * depth of a chain gets a level file of its own, written as
  * {@link generateBuildFile} writes a companion (without the uniqueness
- * checks), and the companion imports every generated source from its level
- * and holds the checks. Without a chain, the companion is exactly the text
+ * checks), and the companion imports every generated source and key type
+ * probe from its level and holds the checks. Without a chain, the companion is exactly the text
  * {@link generateBuildFile} writes.
  */
 export function generateBuildFiles(
@@ -799,8 +819,12 @@ export function generateBuildFiles(
       );
       if (text === undefined) continue;
       files.set(name, text);
+      const names = group.flatMap((p) => [
+         p.buildSourceName,
+         ...(p.keyTypeProbe ? [p.keyTypeProbe.queryName] : []),
+      ]);
       imports.push(
-         `import { ${group.map((p) => identifier(p.buildSourceName)).join(", ")} } from ${stringLiteral(name)}`,
+         `import { ${names.map(identifier).join(", ")} } from ${stringLiteral(name)}`,
       );
    }
    const checks = plans.flatMap((plan) => plan.uniquenessChecks ?? []);

@@ -253,6 +253,8 @@ export interface MaterializationEnvironment {
    getEnvironmentPath(): string;
    getApiConnection(connectionName: string): ApiConnection;
    getStorageDestination(destinationName: string): ApiConnection;
+   /** Every configured storage destination (see `BuildEnvironment`). */
+   listStorageDestinations?(): readonly ApiConnection[];
    getMalloyConnection(connectionName: string): Promise<MalloyConnection>;
 
    getPackage(

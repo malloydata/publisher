@@ -19,6 +19,8 @@ import {
 } from "./db_utils";
 import { components } from "../api";
 import { CONNECTION_DIALECTS } from "./dialects";
+import { RELAYED_COLUMNS_CUT } from "./dialects/types";
+import { hostCollated } from "./materialization/serve/collation/bigquery";
 
 type ApiConnection = components["schemas"]["Connection"];
 
@@ -1300,6 +1302,47 @@ describe("publisher proxy introspection", () => {
       });
    });
 
+   it("relays the remote's relationKind only when it is a documented kind", async () => {
+      for (const [sent, relayed] of [
+         ["table", "table"],
+         ["view", "view"],
+         ["materialized_view", "materialized_view"],
+         // A spelling no release shipped is not a kind.
+         ["materialized view", undefined],
+         ["a-row-value", undefined],
+         [7, undefined],
+      ] as const) {
+         stubFetch({
+            resource: "s.t",
+            asOf: "2026-11-28T00:00:00.000Z",
+            relationKind: sent,
+            defaultCollation: "binary",
+         });
+         const collations = await forwardedTableCollations(conn, "s", "s.t");
+         expect(collations?.relationKind).toBe(relayed);
+      }
+   });
+
+   it("relays the remote's collationRead only when it is a documented one", async () => {
+      for (const [sent, relayed] of [
+         ["information_schema", "information_schema"],
+         ["table_metadata", "table_metadata"],
+         // A spelling no release shipped is not a read.
+         ["catalog", undefined],
+         ["tables.get", undefined],
+         ["a-row-value", undefined],
+      ] as const) {
+         stubFetch({
+            resource: "s.t",
+            asOf: "2026-11-28T00:00:00.000Z",
+            collationRead: sent,
+            defaultCollation: "binary",
+         });
+         const collations = await forwardedTableCollations(conn, "s", "s.t");
+         expect(collations?.collationRead).toBe(relayed);
+      }
+   });
+
    it("reads a remote table answer with no collation fields as collationUnsupported", async () => {
       stubFetch({ resource: "s.t", columns: [{ name: "a", type: "int" }] });
       expect(await forwardedTableCollations(conn, "s", "s.t")).toMatchObject({
@@ -1307,6 +1350,64 @@ describe("publisher proxy introspection", () => {
          collationUnsupported:
             "The remote connection does not report collations",
       });
+   });
+
+   it("proves no table from an answer whose column list it cut or could not relay whole", async () => {
+      const collated = {
+         name: "email",
+         nativeType: "STRING",
+         collation: "bigquery:und:ci",
+      };
+      const binaryColumns = (n: number) =>
+         Array.from({ length: n }, (_, i) => ({
+            name: `c${i}`,
+            nativeType: "STRING",
+            collation: "binary",
+         }));
+      for (const columns of [
+         // Past the relay's 10,000 entries: the collated one is cut.
+         [...binaryColumns(10_000), collated],
+         // A column with no native type is dropped: here the collated one.
+         [...binaryColumns(2), { name: "email", collation: "bigquery:und:ci" }],
+      ]) {
+         stubFetch({
+            asOf: "2026-11-28T00:00:00.000Z",
+            relationKind: "table",
+            collationRead: "information_schema",
+            defaultCollation: "binary",
+            columns,
+         });
+         const relayed = await forwardedTableCollations(conn, "s", "s.t");
+         expect(relayed?.collationUnsupported).toBe(RELAYED_COLUMNS_CUT);
+         expect(relayed?.defaultCollation).toBeUndefined();
+         expect(relayed?.columns?.some((c) => "collation" in c)).toBe(false);
+         // Before, the list relayed as complete and every string binary.
+         expect(hostCollated(relayed)).toBeUndefined();
+         // With no default collation the answer never claimed one, so it
+         // reads as a host that does not report collations: still unproved.
+         stubFetch({
+            asOf: "2026-11-28T00:00:00.000Z",
+            relationKind: "table",
+            collationRead: "information_schema",
+            columns,
+         });
+         const bare = await forwardedTableCollations(conn, "s", "s.t");
+         expect(bare?.collationUnsupported).toBe(
+            "The remote connection does not report collations",
+         );
+         expect(hostCollated(bare)).toBeUndefined();
+      }
+      // The same answer with nothing cut still proves.
+      stubFetch({
+         asOf: "2026-11-28T00:00:00.000Z",
+         relationKind: "table",
+         collationRead: "information_schema",
+         defaultCollation: "binary",
+         columns: [...binaryColumns(2), collated],
+      });
+      const whole = await forwardedTableCollations(conn, "s", "s.t");
+      expect(whole?.collationUnsupported).toBeUndefined();
+      expect(hostCollated(whole)).toEqual(new Map([["email", "und:ci"]]));
    });
 
    it("forwards stats on the same path shape, relayed as host", async () => {

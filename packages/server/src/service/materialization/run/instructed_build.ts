@@ -35,12 +35,14 @@ import { keyCheckCompilerKey } from "../domain/key_check";
 import {
    assertInlinedJoinsUnique,
    pairLeafKeyChecksOf,
+   runGrainJoinKeyCheck,
    tableIdentityKey,
    keyCollationReader,
    type StoredJoin,
    type UniquenessLedger,
 } from "./inline_uniqueness";
 import { movedSinceBuild } from "./database_column_read";
+import { assertManagedWriteResolvable } from "./managed_build";
 import type {
    GrainJoinKeyCheck,
    ParentKeyCheck,
@@ -1123,6 +1125,9 @@ export class InstructedBuild {
          if (!run.clearedTiers?.has(persistSource.sourceID)) {
             assertTierEligible(persistSource, tierGateInputs(compiled));
          }
+         // Read from the configuration now: a destination added since the
+         // plan can make a managed connection's write credentials ambiguous.
+         assertManagedWriteResolvable(run.environment, persistSource);
       } catch (err) {
          if (!(err instanceof MaterializationEligibilityError)) throw err;
          // Keyed by the caller's address: a refused source may have no
@@ -1260,6 +1265,8 @@ export function tableSiteContext(
       },
       environmentPath: run.environment.getEnvironmentPath(),
       apiConnectionFor: (name) => run.environment.getApiConnection(name),
+      storageDestinations: () =>
+         run.environment.listStorageDestinations?.() ?? [],
    };
 }
 
@@ -1808,7 +1815,7 @@ async function checkRollupKeys(
       if (check.connectionName !== connectionName) continue;
       const record = await checkKeyAndWarn(
          "grain_join",
-         () => DATABASE.checkKey({ connection }, check),
+         () => runGrainJoinKeyCheck(check, connection),
          {
             notRun:
                "A #(rollup) rollup's grain join key check did not run; queries that read nothing through the join are answered live",

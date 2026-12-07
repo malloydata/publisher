@@ -128,6 +128,93 @@ source: daily is raw -> { group_by: category; aggregate: total is amount.sum() }
    );
 
    it(
+      "fails the load on a note where its route does not attach, and on an owned tag that does not parse",
+      async () => {
+         let error: unknown;
+         try {
+            await loadPackage({
+               "model.malloy": `${BASE}
+#(secure)
+source: orders is raw extend {
+  #(dbmeta) description="unclosed
+  dimension: cat is category
+}
+`,
+            });
+         } catch (e) {
+            error = e;
+         }
+         expect(error).toBeInstanceOf(BadRequestError);
+         const message = (error as Error).message;
+         expect(message).toContain(
+            "model.malloy: `#(secure)` is misplaced: it is on a source",
+         );
+         expect(message).toContain("(line 4)");
+         expect(message).toContain("[secure-invalid]");
+         expect(message).toContain("[dbmeta-unparseable]");
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "places a notebook cell's finding at its line in the file",
+      async () => {
+         let error: unknown;
+         try {
+            await loadPackage({
+               "model.malloy": BASE,
+               "book.malloynb": `>>>markdown
+# Orders
+>>>malloy
+import "model.malloy"
+>>>malloy
+#(secure)
+source: orders is raw
+`,
+            });
+         } catch (e) {
+            error = e;
+         }
+         expect(error).toBeInstanceOf(BadRequestError);
+         const message = (error as Error).message;
+         expect(message).toContain(
+            "book.malloynb: `#(secure)` is misplaced: it is on a source",
+         );
+         expect(message).toContain("(line 6)");
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "reads no annotation in a notebook's markdown prose",
+      async () => {
+         const pkg = await loadPackage({
+            "model.malloy": BASE,
+            "book.malloynb": `>>>markdown
+# Test 4: #(index) + #(filter) Semantic Search Widgets
+
+| Field | Has #(index)? |
+| --- | --- |
+
+A given marked #(secure) is never sent back to a caller, and #(dbmeta) description="unclosed is prose.
+>>>malloy
+import "model.malloy"
+`,
+         });
+         const codes = (pkg.getPackageMetadata().warnings ?? [])
+            .map((w) => w.code)
+            .filter(
+               (c) =>
+                  c?.startsWith("annotation-") ||
+                  c?.endsWith("-invalid") ||
+                  c?.endsWith("-unparseable"),
+            );
+         expect(codes).toEqual([]);
+      },
+      { timeout: 30000 },
+   );
+
+   it(
       "warns on a prefix Malloy cannot route",
       async () => {
          const pkg = await loadPackage({

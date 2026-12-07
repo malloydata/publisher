@@ -715,6 +715,12 @@ export function wrongTierDetail(
 export interface BuildEnvironment {
    getApiConnection(connectionName: string): ApiConnection;
    getStorageDestination(destinationName: string): ApiConnection;
+   /**
+    * Every configured storage destination: a managed connection's tables
+    * are written with the credentials of the one over its catalog
+    * (managed_build.ts). Absent in test doubles: none.
+    */
+   listStorageDestinations?(): readonly ApiConnection[];
    getEnvironmentPath(): string;
    /**
     * The configured connections that may share a digest with another
