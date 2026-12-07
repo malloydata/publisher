@@ -166,7 +166,8 @@ computed version and the chosen one.
 
 A version chosen this way is claimed by its tag like any other. A release that fails after its tag
 is finished at the version its record holds, never recomputed; a dispatch naming a different
-`version` while it is unfinished fails. The scheduled release takes no override.
+`version` while it is unfinished fails, and so does one while releases are held (`hold-release` on
+the "Next release" issue). The scheduled release takes no override.
 
 ### A changeset adds the story
 

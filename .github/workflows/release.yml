@@ -570,6 +570,12 @@ jobs:
           set -euo pipefail
           case "$HELD" in
             true)
+              # A chosen version is a deliberate release now; a hold refuses
+              # it loudly rather than ending green with nothing released.
+              if [ -n "$VERSION" ]; then
+                echo "::error title=Release::releases are held: the Next release issue carries the hold-release label, so version $VERSION is not released. Remove the label, then dispatch again."
+                exit 1
+              fi
               echo "::notice title=Release::The Next release issue carries hold-release; nothing is released."
               echo "action=none" >> "$GITHUB_OUTPUT"
               exit 0

@@ -301,7 +301,8 @@ was staged).
   above npm `latest` and every Publisher tag, claimed by no tag, GitHub Release or npm version); the
   plan's `override` and the `computed_version` output carry both versions, and `tag` writes them
   into the record (`override <computed> <chosen>`). A resumed release keeps its record's version,
-  and a `version` that differs from it fails the plan. Only a token that can write
+  and a `version` that differs from it fails the plan. Under `hold-release` a dispatch with `version`
+  fails, where any other release run stops green. Only a token that can write
   contents sees drafts, so this job holds the release App's token; it installs nothing.
 - **`stage-npm`** checks out the planned commit, writes every package's version and the notes,
   builds and checks the packages (`build-packages.sh`, with the scaffolder's smoke test), and packs
