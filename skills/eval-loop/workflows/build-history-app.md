@@ -21,7 +21,7 @@ own, for when you only want the app:
 ## Rebuild the app
 
 Three cases, by how the rows were loaded (`[storage]` in the set's
-`eval.toml`, `concepts.md`, "Where the rows go"):
+`eval.toml`, `../reference/recording.md`, "Where the rows go"):
 
 - **Local files** (`kind = "local"`). The model reads each table's folder
   whole, so it names no batch and prints `static yes`. Rebuild it once, and

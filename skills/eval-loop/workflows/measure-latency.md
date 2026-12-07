@@ -1,6 +1,6 @@
 # Measure latency
 
-Read `concepts.md` first.
+Read `concepts.md` first, then `../reference/latency-concepts.md`.
 
 **Goal:** how long each of the target's queries takes, cold: the typical
 query (p50), the slowest 5% (p95) and the share over 1 second, each query
@@ -65,7 +65,7 @@ replay on the host after it is published. `../reference/optimizing-locally.md`,
 3. `R measure [--workload <file>]`. If the instruction names a published
    candidate to confirm, `R measure --confirm <candidate>`: this replay is its
    measured effect, compared with its baseline. Same answers is judged on
-   the same data (`concepts.md`): a query whose rows differ on a source
+   the same data (`../reference/latency-concepts.md`): a query whose rows differ on a source
    whose row count is the same in both replays changed its answer, and `R`
    records the candidate as refused (`answers_changed`). One whose source's
    count moved is reported as data moved, undecided: replay the baseline

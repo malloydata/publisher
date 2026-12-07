@@ -317,83 +317,10 @@ candidate **inconclusive**, and a question that failed once stays noise.
 
 Otherwise it is **rejected**, with the rules that failed.
 
-## Latency: the goal and when a change counts
+## Latency
 
-**The goal is lower latency for every query a person runs, with every answer
-unchanged.** Three numbers say it, each query counted as often as the
-workload runs it: the typical query (p50), the slowest 5% (p95), and the
-share of runs over 1 second (`slow_query_ms`). The simulator lowers the share
-over 1 second first, then the p95, then the p50.
-
-**Build time is a limit, not a cost to net against the time saved.** A table
-is built once a day and serves every run of every query it answers. A
-customer runs a query 50, 100 or 1,000 times a day, so one long daily build
-that saves 2 seconds a run is exactly the trade to make. Never reject an
-option because its builds take longer than the time it saved in one replay:
-a demo's workload ran each query once, and that count says nothing about how
-often a customer will. The two limits are:
-
-- **Refresh cadence**: daily unless the instruction says otherwise; hourly is
-  allowed (`max_staleness_hours = 24`, or `1`).
-- **Build budget**: all the builds of a day take at most one hour of
-  warehouse time (`max_build_ms_per_day = 3600000`), unless the instruction
-  sets another.
-
-An option is a go when it is forecast to make at least one query faster by
-more than its noise band, changes no answer, and fits the two limits. How
-often a query ran only orders what to fix first. Between two options equally
-fast, the one with fewer tables wins. An instruction may add a dollar limit
-(`max_usd_per_day`, `max_cost_vs_baseline`) or ask for another objective
-(`objective = "weighted_ms"` or `"p95_ms"`). All of it is written into the
-set's `eval.toml` under `[performance]` before simulating.
-
-**What may be built.** Annotations only; the model's shape stays as it is:
-
-- **A stored copy of a source** (the preferred candidate): the same source,
-  read from storage. Serving from storage instead of the warehouse is the
-  point of the loop, and a stored copy is the only table that answers a
-  distinct count. Prefer the smallest set of stored sources that moves the
-  slow queries. A query that reads another source through a join is answered
-  from storage only when that source is stored too.
-- **A rollup**, where the queries' measures can be added up.
-
-Never stop at "no rollup can answer these queries": score the stored copies.
-
-**What every option reports**: each query's predicted time before and after,
-the p50 and p95 before and after, the build time of one refresh, the refresh
-cadence, the day's build time against the budget, and the stored size.
-
-**How a stored copy's time is known.** Publisher cannot simulate a read of a
-stored source: its dry run says whether the table would build and serve, and
-how large it would be, never how long a query on it takes or how long its
-build runs. An editable copy cannot build one either. So the simulator
-estimates: a copy of at most a million rows answers in `table_read_ms`; a
-larger one in its rows over a measured read speed
-(`stored_scan_rows_per_second`, and `stored_distinct_rows_per_second` for a
-distinct count, which reads far slower), within 4 times either way. The
-defaults are what one stored copy measured; set both from this target's own
-confirm replay once there is one. Count each source's rows first
-(`simulate --count-rows`): a copy whose rows are not known is never chosen.
-
-- **Same answers** is a hard rule: a candidate whose replay changed any rows
-  is refused, however fast.
-- **Same answers means on the same data.** A stored table holds its source as
-  of its last build, so compare the candidate and the baseline on the same
-  data: replay both at the same time, right after a refresh, or compare with
-  a baseline taken when the table was built. Rows that differ because the
-  source's data moved since are not a changed answer: never reject a
-  candidate for that. Each replay counts the rows of every source it read;
-  when the two replays' counts differ for a source, a query on it with
-  different rows is reported as **data moved**: undecided, neither refused
-  nor confirmed, until both are replayed on the same data. When the counts
-  are equal and the rows differ, the answer changed, and the candidate is
-  refused. A count that could not be read is not assumed to have moved.
-- **Noise is measured, not assumed.** Each query is replayed 3 times cold; the
-  spread is its band. A change smaller than the band is "within noise".
-- **Compare like with like.** A confirm run counts only against a baseline
-  replayed the same way (cold, same workload, same repeats).
-- Every number says how it is known: **exact** (counted), **predicted**
-  (estimated by the simulator) or **not knowable** here.
+The latency goal, its two limits and the same-answers rule are in
+`../reference/latency-concepts.md`. Read it before a latency workflow.
 
 ## Candidate states
 
@@ -499,107 +426,8 @@ edit to these skills turns it into a row of this table.
 
 ## Recording
 
-`R` is `python3 <eval-loop>/scripts/record.py`. Every workflow step is an `R`
-verb. `R` holds the workflow run, step numbers, roles and links in
-`<out>/state.json`, refuses a step out of order, and writes each batch of rows
-as a small CSV named for what it holds. It prints one line per CSV: load each
-into storage with `R push` (Where the rows go, below). Where loading is slow
-(`R begin --origin hosted`), it prints nothing until `R flush`, once a turn,
-which merges the batches into few tables and loads them. `R begin` of the
-next task in a workflow run ends the step left open.
-
-**Where the rows go.** The set's `eval.toml` says, under `[storage]`, and
-once it is set nobody is asked again. When it has no `[storage]` (`R begin`
-says so, and `R push` refuses), stop before the first measurement and ask
-the person which they want, with one line on each:
-
-- **Local files** (`kind = "local"`): the rows stay on this machine, in the
-  `rows/` folder of the `<target>-opt` package, and a local Publisher serves
-  the history app from them. Nothing to set up; nobody else sees them.
-- **A loader command** (`kind = "command"`): the rows go to your host's
-  storage, where the team's hosted `<target>-opt` reads them. The person
-  gives the `append` and `create` commands their host provides.
-
-Write the answer into `eval.toml` and go on:
-
-    [storage]
-    kind = "local"            # dir defaults to <[truth] package_dir>/rows
-
-    [storage]
-    kind     = "command"
-    database = "<name>"
-    append   = "<loader> {database} {table} {parquet} --key {key}"
-    create   = "<loader> {database} {name} {csv}"
-
-A host that sets `[storage]` itself (`kind = "manual"` when its own tool
-loads what `R flush` prints) is never asked. `python3 record.py --help` and
-the comment above `storage()` in `record.py` list every placeholder.
-
-Storage holds two kinds of rows:
-
-- **The set.** Questions (`case`), their goldens with both derivation queries
-  (`golden`), a person's review of a golden (`review`), how often each was
-  asked in a log sample (`case_ask`), and the set's description (`set_meta`).
-  A row is never changed: a change is a new row with a higher revision, and
-  readers take the highest revision per question.
-- **What each run did:** ids, verdicts, timings, classes, numbers and
-  versions, and the text below, which a person needs to see why an answer
-  got its verdict or why a pull request holds what it does. `record.py`'s
-  `STORED_TEXT` is the whole list, with each column's length limit; a longer
-  value is cut and ends with `[…]`.
-  - Per answer: the answerer's final query (4,000 characters), its answer
-    (2,000), and the judge's reason as one line (300). Also seconds, turns,
-    tool calls, cost, and the entities the golden depends on with the ones
-    retrieval delivered.
-  - Per measurement: the answerer and judge models, the turn limit, when it
-    ended and what it cost.
-  - Per replayed query: its text (4,000), its fastest repeat (with the
-    slowest, its noise band) and how often the workload says it ran.
-  - Per candidate: `R candidate`'s `--title` (200) and `--what` (2,000).
-    Write `--what` for the person who reviews the pull request: what the
-    edit is and why, with no golden value in it.
-  - Per step: a label R writes ("Baseline, run a of check 1"). A command's
-    label is its name, never its arguments or output.
-
-  Nothing else an agent wrote is stored: no transcript, no diagnosis prose,
-  no rejection note. An answer that passed states its golden, and a judge's
-  reason can quote one, so these rows are as private as the goldens. You do
-  not read them: not the `answer` CSVs in `<out>`, and not `-opt`'s
-  `answers` source (the blind rule).
-
-**Who sees a golden.** The history app shows goldens to the person: a
-question's page and an answer's page show the key's value (or, for a
-question the data cannot answer, the refusal that is right), its canonical
-and verify queries and each revision. The app is for the people optimizing,
-and only modelers can read `<target>-opt`. You are not one of its readers:
-the scripts never print a golden to you, and you never query the sources
-that hold one.
-
-**Ending a step early.** When a step cannot go on, end it with why:
-`R end --status stopped --reason <code>` (or `--status skipped`). The code
-is one short lowercase word group, stored in the step's `reason` column and
-shown in the app in words ("stopped: the logs could not be read"). Use one
-of these when it fits: `logs_unreadable`, `no_questions`, `budget_reached`,
-`turn_limit`, `refused`, `check_invalid`, `nothing_to_do`, `blocked`. Any
-other `lowercase_code` of at most 40 characters is stored too. A sentence is
-refused: put it in your reply. A command `R` runs stores its own exit
-(`exit N`). A step that is never ended shows in the app as "no end
-recorded", which tells the person nothing: always end it.
-
-Only `<target>-opt`'s model may read these tables, and only modelers can read
-`<target>-opt`. The target's own model never names a stored table, and is
-the only model package served to an answerer: `R measure` refuses otherwise.
-Your notes on a candidate (why it was rejected, what you learned) go in
-`<out>/notes/`, and into the pull request.
-
-A check whose run folders are on a machine that is gone is compared from the
-stored answer rows (`R begin --resume ... --rows`). Resume also rebuilds
-each check's selection: a run's name marks a focus run or a confirm check,
-and the questions run a answered come back from its folder or its stored
-answer rows, so run b answers the same ones. One that cannot be finished is
-dropped with `R check --abandon`.
-
-`python3 record.py --help` lists every verb and flag.
+How a run is recorded (`R`, its tables, and loading them) is in `../reference/recording.md`.
+Read it whole before your first `R` command.
 
 ## What you reply
 

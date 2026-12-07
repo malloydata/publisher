@@ -1,6 +1,6 @@
 # Improve latency
 
-Read `concepts.md` first, "Latency: the goal and when a change counts" above
+Read `concepts.md` first, then `../reference/latency-concepts.md` above
 all: the goal, the two limits and the same-answers rule are there.
 
 **Locally, this loop predicts and proposes; it never accepts.** A local
