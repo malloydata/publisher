@@ -13,28 +13,16 @@
 
 import type { TransactionQueries } from "../../storage/duckdb/DuckDBConnection";
 
-/** A column that is part of the row's natural key. */
-export interface KeyColumn {
-   name: string;
-}
-
 /** A column compared and rewritten when the row changes. */
 export interface ValueColumn {
    name: string;
-   /**
-    * SQL that reads the stored column as text, comparable with the text the
-    * new row carries in `values` (default: `CAST(name AS VARCHAR)`).
-    */
-   readSql?: string;
 }
 
-/** A row the build wants stored: key and value columns as text, plus the SQL parameters. */
+/** A row the build wants stored: its key columns, then its value columns' parameters. */
 export interface DesiredRow {
    /** Natural key parts, in `keyColumns` order. */
    key: string[];
-   /** Compared text of each `valueColumns` entry, in order. */
-   compare: string[];
-   /** Parameters of the INSERT for the value columns, in order (before `stamp` columns). */
+   /** Values of the value columns, in order (before `stamp` columns). */
    params: unknown[];
 }
 
@@ -43,7 +31,7 @@ export interface RowDiffSpec {
    keyColumns: readonly string[];
    valueColumns: readonly ValueColumn[];
    /**
-    * Columns set whenever a row is inserted or updated but never compared
+    * Columns set whenever a row is inserted or rewritten but never compared
     * (`updated_at`); `stampParams` carries their values for every written row.
     */
    stampColumns?: readonly string[];
@@ -57,26 +45,26 @@ export interface RowDiffResult {
    unchanged: number;
 }
 
-const NUL = "\u0000";
-const INSERT_BATCH = 200;
-const DELETE_BATCH = 200;
+/** Rows per staging statement: one JSON parameter each. */
+const STAGE_BATCH = 5000;
 
-function placeholders(n: number): string {
-   return `(${Array.from({ length: n }, () => "?").join(", ")})`;
-}
+let stagingSequence = 0;
 
 /**
  * Make the rows of (`environmentName`, `packageName`) in `spec.table` equal
- * `desired`: insert the new keys, rewrite the keys whose compared columns
- * differ, delete the keys that are gone, and leave every other row alone.
- * `desired` must hold each key once.
+ * `desired`: insert the new keys, rewrite the keys whose value columns
+ * differ, delete the keys that are gone, and leave every other row alone
+ * (an unchanged row keeps its `stamp` columns). `desired` must hold each key
+ * once.
  *
- * A changed row is rewritten as a batched delete of its key and a batched
- * insert of the new row, not an `UPDATE` per row: a table such as
- * `dimension_values` has no key or index, so each `UPDATE` would scan the
- * whole table, and a re-read changes most rows. The two are the same only
- * when the key, value and stamp columns are all of the table's columns (with
- * the environment and package), which holds for every table this writes.
+ * The comparison runs in the database, not here: the desired rows go into a
+ * temporary staging table, as JSON (one parameter per batch, parsed by
+ * DuckDB), and one set-based DELETE and one INSERT make the table match. The
+ * stored rows are never read back into JavaScript, and no statement is
+ * issued per row: a table such as `dimension_values` has no key or index, so
+ * per-row statements would each scan it, and reading a large package's rows
+ * back to compare them cost the main thread more than the writes it saved.
+ * Columns compare by type with `IS NOT DISTINCT FROM`.
  */
 export async function writeRowDiff(
    tx: TransactionQueries,
@@ -87,81 +75,104 @@ export async function writeRowDiff(
 ): Promise<RowDiffResult> {
    const stamp = spec.stampColumns ?? [];
    const stampParams = spec.stampParams ?? [];
-   const selectList = [
-      ...spec.keyColumns.map((c) => `CAST(${c} AS VARCHAR) AS ${c}`),
-      ...spec.valueColumns.map(
-         (c, i) => `${c.readSql ?? `CAST(${c.name} AS VARCHAR)`} AS v${i}`,
-      ),
-   ].join(", ");
-   const stored = await tx.all<Record<string, unknown>>(
-      `SELECT ${selectList} FROM ${spec.table} WHERE environment_name = ? AND package_name = ?`,
-      [environmentName, packageName],
+   const own = [...spec.keyColumns, ...spec.valueColumns.map((c) => c.name)];
+   const rowColumns = [...own, ...stamp];
+   const columns = ["environment_name", "package_name", ...rowColumns];
+   const types = await columnTypes(tx, spec.table, rowColumns);
+   const staging = `row_diff_staging_${++stagingSequence}`;
+   const scope = "environment_name = ? AND package_name = ?";
+   const scopeParams = [environmentName, packageName];
+
+   // Created in the caller's transaction: a rollback drops it with the rest.
+   await tx.run(
+      `CREATE TEMP TABLE ${staging} AS SELECT ${columns.join(", ")} FROM ${spec.table} LIMIT 0`,
    );
-   const storedByKey = new Map<string, string[]>();
-   const storedKeyParts = new Map<string, string[]>();
-   for (const row of stored) {
-      const parts = spec.keyColumns.map((c) => String(row[c]));
-      const key = parts.join(NUL);
-      storedKeyParts.set(key, parts);
-      storedByKey.set(
-         key,
-         spec.valueColumns.map((_, i) => String(row[`v${i}`])),
-      );
-   }
-
-   const inserts: DesiredRow[] = [];
-   const updates: DesiredRow[] = [];
-   const keep = new Set<string>();
-   for (const row of desired) {
-      const key = row.key.join(NUL);
-      keep.add(key);
-      const old = storedByKey.get(key);
-      if (old === undefined) inserts.push(row);
-      else if (old.some((v, i) => v !== row.compare[i])) updates.push(row);
-   }
-   const deletes = [...storedKeyParts.entries()]
-      .filter(([k]) => !keep.has(k))
-      .map(([, parts]) => parts);
-
-   // A changed row's old copy goes with the deleted keys, and its new copy
-   // with the inserted rows.
-   const removed = [...deletes, ...updates.map((row) => row.key)];
-   for (let i = 0; i < removed.length; i += DELETE_BATCH) {
-      const batch = removed.slice(i, i + DELETE_BATCH);
-      const tuple = placeholders(spec.keyColumns.length);
+   const listType = JSON.stringify([["VARCHAR"]]);
+   const casts = types
+      .map((type, i) => `CAST(r[${i + 1}] AS ${type})`)
+      .join(", ");
+   for (let i = 0; i < desired.length; i += STAGE_BATCH) {
+      const batch = desired.slice(i, i + STAGE_BATCH);
       await tx.run(
-         `DELETE FROM ${spec.table} WHERE environment_name = ? AND package_name = ? AND (${spec.keyColumns.join(", ")}) IN (${batch.map(() => tuple).join(", ")})`,
-         [environmentName, packageName, ...batch.flat()],
-      );
-   }
-
-   const columns = [
-      "environment_name",
-      "package_name",
-      ...spec.keyColumns,
-      ...spec.valueColumns.map((c) => c.name),
-      ...stamp,
-   ];
-   const rowPlaceholder = placeholders(columns.length);
-   const written = [...inserts, ...updates];
-   for (let i = 0; i < written.length; i += INSERT_BATCH) {
-      const batch = written.slice(i, i + INSERT_BATCH);
-      await tx.run(
-         `INSERT INTO ${spec.table} (${columns.join(", ")}) VALUES ${batch.map(() => rowPlaceholder).join(", ")}`,
-         batch.flatMap((r) => [
+         `INSERT INTO ${staging} (${columns.join(", ")}) SELECT ?, ?, ${casts} FROM (SELECT unnest(from_json(?::JSON, '${listType}')) AS r)`,
+         [
             environmentName,
             packageName,
-            ...r.key,
-            ...r.params,
-            ...stampParams,
-         ]),
+            JSON.stringify(
+               batch.map((row) => [...row.key, ...row.params, ...stampParams]),
+            ),
+         ],
       );
    }
 
+   const same = (other: string) =>
+      own.length === 0
+         ? "TRUE"
+         : own
+              .map((c) => `s.${c} IS NOT DISTINCT FROM ${other}.${c}`)
+              .join(" AND ");
+   const keySame = (other: string) =>
+      spec.keyColumns
+         .map((c) => `s.${c} IS NOT DISTINCT FROM ${other}.${c}`)
+         .join(" AND ");
+   const counts = await tx.get<{
+      n_stored: number | bigint;
+      n_desired: number | bigint;
+      n_key_matched: number | bigint;
+      n_unchanged: number | bigint;
+   }>(
+      `SELECT
+         (SELECT count(*) FROM ${spec.table} t WHERE t.${scope.replace(" AND ", " AND t.")}) AS n_stored,
+         (SELECT count(*) FROM ${staging}) AS n_desired,
+         (SELECT count(*) FROM ${staging} s WHERE EXISTS (SELECT 1 FROM ${spec.table} t WHERE t.${scope.replace(" AND ", " AND t.")} AND ${keySame("t")})) AS n_key_matched,
+         (SELECT count(*) FROM ${staging} s WHERE EXISTS (SELECT 1 FROM ${spec.table} t WHERE t.${scope.replace(" AND ", " AND t.")} AND ${same("t")})) AS n_unchanged`,
+      [...scopeParams, ...scopeParams, ...scopeParams],
+   );
+   const stored = Number(counts?.n_stored ?? 0);
+   const wanted = Number(counts?.n_desired ?? 0);
+   const keyMatched = Number(counts?.n_key_matched ?? 0);
+   const unchanged = Number(counts?.n_unchanged ?? 0);
+
+   // Gone and changed rows: every stored row with no identical desired row.
+   if (stored > unchanged) {
+      await tx.run(
+         `DELETE FROM ${spec.table} WHERE ${scope} AND NOT EXISTS (SELECT 1 FROM ${staging} s WHERE ${same(spec.table)})`,
+         scopeParams,
+      );
+   }
+   // New and changed rows: every desired row the table no longer holds.
+   if (wanted > unchanged) {
+      await tx.run(
+         `INSERT INTO ${spec.table} (${columns.join(", ")}) SELECT ${columns.map((c) => `s.${c}`).join(", ")} FROM ${staging} s WHERE NOT EXISTS (SELECT 1 FROM ${spec.table} t WHERE t.${scope.replace(" AND ", " AND t.")} AND ${same("t")})`,
+         scopeParams,
+      );
+   }
+   await tx.run(`DROP TABLE ${staging}`);
+
    return {
-      inserted: inserts.length,
-      updated: updates.length,
-      deleted: deletes.length,
-      unchanged: desired.length - inserts.length - updates.length,
+      inserted: wanted - keyMatched,
+      updated: keyMatched - unchanged,
+      deleted: stored - keyMatched,
+      unchanged,
    };
+}
+
+/** The declared SQL type of each of `columns` in `table`, in order. */
+async function columnTypes(
+   tx: TransactionQueries,
+   table: string,
+   columns: readonly string[],
+): Promise<string[]> {
+   const rows = await tx.all<{ column_name: string; data_type: string }>(
+      "SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = 'main' AND table_name = ?",
+      [table],
+   );
+   const byName = new Map(rows.map((r) => [r.column_name, r.data_type]));
+   return columns.map((c) => {
+      const type = byName.get(c);
+      if (type === undefined) {
+         throw new Error(`writeRowDiff: ${table} has no column ${c}`);
+      }
+      return type;
+   });
 }
