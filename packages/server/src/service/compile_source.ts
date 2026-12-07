@@ -1906,10 +1906,10 @@ export function nearMissLogMessages(modelDef: ModelDef): LogMessage[] {
               } as LogMessage,
            ];
    });
-   // A near miss of a materialization route, and an invalid `#(column)`,
-   // fail the load, so the editor sees each as the error it is; any other
-   // near miss is a warning. A prefix Malloy cannot route is Malloy's own
-   // warning already.
+   // A finding that fails the load (a near miss of a materialization route,
+   // an invalid `#(column)`, a misplaced or unparseable note on an owned
+   // route) is the error it is; any other near miss is a warning. A prefix
+   // Malloy cannot route is Malloy's own compile warning already.
    const warnings = annotationNearMisses(notes)
       .filter((finding) => finding.code !== ANNOTATION_MALFORMED_ROUTE_CODE)
       .map((finding) => ({
