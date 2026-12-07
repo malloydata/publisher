@@ -275,7 +275,7 @@ function planSourcePersistedViews(
       // (`partition=`) is invalid.
       const keyFindings = [
          ...readRouteTag(annotations, "@", RECOGNIZED_PERSIST_KEYS).findings,
-         ...persistKeysRetiredFindings(annotations),
+         ...persistKeysRetiredFindings(annotations, "view"),
       ];
       if (keyFindings.length > 0) {
          for (const finding of keyFindings) {
