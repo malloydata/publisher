@@ -179,7 +179,7 @@ the target's model names, never the generated re-root or a physical name:
 
 A later stage (`-> { … }`) always compiles. A refinement runs after the target's own constructs,
 where live applies it before them, so it filters the stored output. Each extract-backed view or
-query that uses `limit:`, `all()`/`exclude()`, `calculate:` or a window function is named
+query that uses `limit:`, `all()`/`exclude()`, `calculate:`, a window function or a nest is named
 at load by the package warning `extract-refinement-filters-output` (severity `warn`, the same line
 form as the notice below): `<file>:<line>: [extract-refinement-filters-output] <view or query> uses
 <construct>: a refinement of it filters the stored output, not <source>'s rows, so it can answer
@@ -340,7 +340,7 @@ Origin rules the type mapping and the collation reads carry:
   as exact text at the origin. SQL Server has no session time zone, so a `datetime2` watermark's
   naive bound compares as written.
 - **Local DuckDB and DuckLake origins** are described by Publisher's lockdown single-SELECT parse (`assertDuckdbOneSelect`), then `DESCRIBE <sql>` on the environment's shared connection; nothing is prepared. A describe past its budget (`timeoutMs`) waits for the statement to finish, with no upper bound, then reports the timeout: it is never interrupted, since the shared connection may be running another caller's statement.
-- **Nested results.** A `nest:` result in an extract's target is refused (`extract-type-unmapped`).
+- **Nested results.** A `nest:` in the target's output is refused (`extract-type-unmapped`).
   An origin column that is an array or a record is copied as a list or a struct, under the rules
   above.
 - **Package-file globs.** A file read by a package-relative path may use three glob forms, `*`,
