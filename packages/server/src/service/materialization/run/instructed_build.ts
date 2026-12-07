@@ -50,6 +50,7 @@ import type {
    RollupKeyCheck,
 } from "../domain/table_plans";
 import { joiningKeyType } from "./key_type_probe";
+import { isWideInteger } from "../domain/key_type_probe";
 import type { InlineUniquenessCheck } from "../domain/table_plans";
 import { pairLeafContractKeys } from "../domain/table_plans";
 import {
@@ -1856,9 +1857,21 @@ async function checkRollupKeys(
          level: "parent",
       };
    }
+   // Only a rollup whose key column is a 128-bit integer is read through a
+   // recorded type; any other compares exactly, and needs none.
+   const wideKey = (column: string) => {
+      const type = entry.nativeSchema?.find((c) => c.name === column)?.type;
+      return type !== undefined && isWideInteger(type);
+   };
    for (const probe of rollupJoinKeyTypeProbesOf(compiled, sourceID)) {
       const subject = relative?.(probe.sourceID);
-      if (!subject || probe.connectionName !== connectionName) continue;
+      if (
+         !subject ||
+         probe.connectionName !== connectionName ||
+         !wideKey(probe.keyColumn)
+      ) {
+         continue;
+      }
       const nativeType = await joiningKeyType(connection, probe.sql);
       if (nativeType === "unread") {
          logger.info(
@@ -1867,7 +1880,13 @@ async function checkRollupKeys(
          );
          continue;
       }
-      keys[contractKeyName("join_key_type", subject, probe.join)] = {
+      keys[
+         contractKeyName(
+            "join_key_type",
+            subject,
+            `${probe.join}.${probe.joiningField}`,
+         )
+      ] = {
          unique: true,
          level: "join_key_type",
          nativeType,

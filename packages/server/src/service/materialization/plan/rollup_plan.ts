@@ -2240,16 +2240,20 @@ export interface JoinKeyTypeNeed {
 }
 
 /**
- * Every named source in `map` with a join, keyed `bigint` to `bigint`
- * between one column of a declared source and one plain field of its own:
- * the joins whose native key types a build probes for the join-to-rollup
- * branch, since Malloy records `HUGEINT` and `UHUGEINT` alike. A join keyed
- * any other way needs no probe, or has no side a probe could select.
+ * Every named source in `map` with a declared primary key and a join, keyed
+ * `bigint` to `bigint` between one column of a declared source and one plain
+ * field of its own: the joins whose native key types a build probes for the
+ * join-to-rollup branch, since Malloy records `HUGEINT` and `UHUGEINT`
+ * alike. A join keyed any other way needs no probe, or has no side a probe
+ * could select; a source with no primary key is one a bind reads no
+ * recorded type for (`keyUniquenessOfContract`).
  */
 export function joinKeyTypeNeedsOf(map: SourceMap): JoinKeyTypeNeed[] {
    const out: JoinKeyTypeNeed[] = [];
    for (const node of map.nodes()) {
-      if (node.name === undefined) continue;
+      if (node.name === undefined || primaryKeyOf(node.def) === undefined) {
+         continue;
+      }
       const def = node.def as { connection?: unknown; dialect?: unknown };
       for (const join of map.joinsOf(node.sourceID)) {
          const sides = join.keySides;

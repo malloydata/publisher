@@ -834,6 +834,10 @@ export interface JoinKeyTypeProbe {
    sourceID: string;
    /** The join's name on it. */
    join: string;
+   /** The joined side's column the join is keyed on: the rollup's key column. */
+   keyColumn: string;
+   /** The joining source's field the probe reads as the join's other side. */
+   joiningField: string;
    /** The connection the joining source reads; the probe is described only on it. */
    connectionName: string | undefined;
    sql: string;

@@ -295,12 +295,16 @@ describe("compiling a join to a rollup's key type probe", () => {
          {
             sourceID: "flights@m.malloy",
             join: "segments",
+            keyColumn: "flight_id",
+            joiningField: "id",
             connectionName: "duckdb",
             sql: "SELECT probe",
          },
          {
             sourceID: "flights@m.malloy",
             join: "segments",
+            keyColumn: "flight_id",
+            joiningField: "id",
             connectionName: "duckdb",
             sql: "SELECT probe",
          },

@@ -1095,6 +1095,8 @@ export async function compileJoinKeyTypeProbes(
          probes.push({
             sourceID: need.sourceID,
             join: need.join,
+            keyColumn: need.joinKeyColumn,
+            joiningField: need.joiningField,
             connectionName: need.connectionName,
             sql: text,
          });

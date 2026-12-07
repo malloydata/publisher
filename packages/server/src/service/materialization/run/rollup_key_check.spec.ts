@@ -60,6 +60,7 @@ const SEED = [
    "CREATE OR REPLACE TABLE accounts_src AS SELECT * FROM (VALUES (1, 'EU', true), (2, 'EU', true), (3, 'NA', true)) AS t(account_id, region, active)",
    "CREATE OR REPLACE TABLE subs_src AS SELECT * FROM (VALUES (10, 1, DATE '2026-01-01', 100.0), (11, 2, DATE '2026-02-01', 50.0)) AS t(sub_id, account_id, period, amount)",
    "CREATE OR REPLACE TABLE wide_flights_src AS SELECT * FROM (VALUES (9007199254740992::UHUGEINT, 'AA')) AS t(id, carrier)",
+   "CREATE OR REPLACE TABLE narrow_segs_src AS SELECT * FROM (VALUES (1, 9007199254740992::BIGINT, 2.0)) AS t(seg_id, flight_id, miles)",
    "CREATE OR REPLACE TABLE wide_segs_src AS SELECT * FROM (VALUES (1, 9007199254740992::HUGEINT, 2.0)) AS t(seg_id, flight_id, miles)",
 ];
 
@@ -1073,8 +1074,34 @@ describe("a join to a rollup's key type probe, on a build", () => {
       expect((await scenario(SEGS)).rollup?.joinKeyTypeProbes).toBeUndefined();
    });
 
+   it("is not planned for a joining source with no primary key", async () => {
+      const keyless = await scenario(
+         WIDE.replace("  primary_key: id\n  join_many", "  join_many"),
+      );
+      expect(keyless.rollup).toBeDefined();
+      expect(keyless.rollup?.joinKeyTypeProbes).toBeUndefined();
+   });
+
    it(
-      "records the joining key's native type in the rollup's contract, which a bind reads by source and join",
+      "describes no probe for a rollup whose key column is not a 128-bit integer",
+      async () => {
+         // `flights.id` stays UHUGEINT; the rollup's key becomes BIGINT.
+         const s = await scenario(
+            WIDE.replace("wide_segs_src", "narrow_segs_src"),
+         );
+         const built = await s.run(true);
+         const keys = parseContract(built.entries[s.address]?.contract)?.keys;
+         expect(
+            Object.keys(keys ?? {}).filter((k) =>
+               k.startsWith("join_key_type:"),
+            ),
+         ).toEqual([]);
+      },
+      { timeout: 60000 },
+   );
+
+   it(
+      "records the joining key's native type in the rollup's contract, which a bind reads by source, join and joining field",
       async () => {
          const s = await scenario(WIDE);
          const built = await s.run(true);
@@ -1086,7 +1113,7 @@ describe("a join to a rollup's key type probe, on a build", () => {
          const contract = parseContract(built.entries[s.address]?.contract);
          expect(
             contract?.keys?.[
-               contractKeyName("join_key_type", relative, "segments")
+               contractKeyName("join_key_type", relative, "segments.id")
             ],
          ).toEqual({
             unique: true,
@@ -1102,7 +1129,7 @@ describe("a join to a rollup's key type probe, on a build", () => {
                },
             ])?.joinKeyTypes,
          ).toEqual({
-            [joiningKeyName(probe.sourceID, "segments")]: "UHUGEINT",
+            [joiningKeyName(probe.sourceID, "segments", "id")]: "UHUGEINT",
          });
       },
       { timeout: 60000 },

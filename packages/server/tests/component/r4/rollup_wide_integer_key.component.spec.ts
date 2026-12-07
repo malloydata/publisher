@@ -49,7 +49,10 @@ function expectServedFromRollup(run: R4Run): void {
 function scenario(
    model: string,
    seedSql: string[],
-   options: { joinKeyTypeProbes?: "unread" } = {},
+   options: {
+      joinKeyTypeProbes?: "unread";
+      probesBuiltFrom?: Record<string, string>;
+   } = {},
 ) {
    let fixture: R4Fixture;
    beforeAll(async () => {
@@ -255,5 +258,37 @@ describe("R4: a rollup grouped through a join_one keyed HUGEINT against HUGEINT 
       expect(run.live.map((r) => [Number(r.n), Number(r.amt)])).toEqual([
          [2, 11],
       ]);
+   });
+});
+
+describe("R4: a join repointed to another key field since its rollup was built answers live", () => {
+   // Built while `flights` joined `segments` on `id` (HUGEINT, the
+   // rollup's own type); served after the join moved to `alt_id`
+   // (UHUGEINT), with the rollup not rebuilt.
+   const repointed = SEGMENTS.replace(
+      "segments.flight_id = id",
+      "segments.flight_id = alt_id",
+   ).replace("primary_key: id", "primary_key: alt_id");
+   const fixture = scenario(
+      repointed,
+      [
+         `CREATE TABLE flights_raw AS SELECT * FROM (VALUES
+            (9007199254740992::HUGEINT, 9007199254740992::UHUGEINT, 'AA'),
+            (9007199254740993::HUGEINT, 9007199254740993::UHUGEINT, 'BB')
+          ) AS t(id, alt_id, carrier)`,
+         sameTypeSeed("HUGEINT")[1],
+      ],
+      { probesBuiltFrom: { "m.malloy": SEGMENTS } },
+   );
+
+   it("answers a grand total and by carrier live, equal to live", async () => {
+      expectLive(await fixture().run({ name: TOTAL, malloy: TOTAL }));
+      expectLive(await fixture().run({ name: BY_CARRIER, malloy: BY_CARRIER }));
+   });
+
+   it("says why: the query's key type was not recorded for the field it reads now", async () => {
+      expect(await rollupDetails(fixture(), TOTAL)).toContain(
+         "the rollup's key `segments.flight_id` is a 128-bit integer (HUGEINT), and the query's key type was not recorded by its build",
+      );
    });
 });

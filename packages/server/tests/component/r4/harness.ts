@@ -29,6 +29,7 @@ import {
    parseContract,
 } from "../../../src/service/materialization/domain/column_contract";
 import { joiningKeyType } from "../../../src/service/materialization/run/key_type_probe";
+import { isWideInteger } from "../../../src/service/materialization/domain/key_type_probe";
 import { refreshStringCapabilities } from "../../../src/service/materialization/serve/source_capability";
 import { recordScopeFacts } from "../../../src/service/materialization/serve/scope_facts";
 import { expect, it } from "bun:test";
@@ -195,6 +196,12 @@ export interface R4Scenario {
     * describe. Default: described on the scenario's database.
     */
    joinKeyTypeProbes?: "unread";
+   /**
+    * With {@link preaggregate}: the files the rollups' join key type probes
+    * are compiled from, as a table built from an earlier model and served
+    * under {@link files}. Default: {@link files}.
+    */
+   probesBuiltFrom?: Record<string, string>;
    /**
     * With {@link materialize}: run each pair table's leaf key check (known
     * limitation 40) once its table is built, on the source's connection, as
@@ -654,11 +661,29 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          new Set(),
       );
       // The join key type probes, as a run's plan compiles them.
+      const probeMaterializer = scenario.probesBuiltFrom
+         ? new Runtime({
+              urlReader: new InMemoryURLReader(
+                 new Map(
+                    Object.entries(scenario.probesBuiltFrom).map(
+                       ([file, text]) => [urlOf(file), text],
+                    ),
+                 ),
+              ),
+              connections: authorConnections,
+           }).loadModel(new URL(urlOf(entry)), { importBaseURL: new URL(root) })
+         : materializer;
+      const probeMap = scenario.probesBuiltFrom
+         ? SourceMap.of(
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              ((await probeMaterializer.getModel()) as any)._modelDef,
+           )
+         : authorMap;
       await compileJoinKeyTypeProbes(
          rollups.generated.plans,
-         joinKeyTypeNeedsOf(authorMap).map((need) => ({
+         joinKeyTypeNeedsOf(probeMap).map((need) => ({
             need,
-            compile: parentKeyCheckCompiler(materializer),
+            compile: parentKeyCheckCompiler(probeMaterializer),
          })),
       );
    }
@@ -771,9 +796,15 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
             };
          }
          // Its join key type probes, described as an auto-run describes
-         // them (`checkRollupKeys`); an unread one records nothing.
+         // them (`checkRollupKeys`), for a 128-bit key column only; an
+         // unread one records nothing.
          const joinKeyTypes: Record<string, string> = {};
-         for (const probe of plan.joinKeyTypeProbes ?? []) {
+         for (const probe of (plan.joinKeyTypeProbes ?? []).filter((p) => {
+            const type = rollupNative?.find(
+               (c) => c.name === p.keyColumn,
+            )?.type;
+            return type !== undefined && isWideInteger(type);
+         })) {
             const type = await joiningKeyType(
                scenario.joinKeyTypeProbes === "unread"
                   ? {
@@ -785,7 +816,9 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
                probe.sql,
             );
             if (type !== "unread") {
-               joinKeyTypes[joiningKeyName(probe.sourceID, probe.join)] = type;
+               joinKeyTypes[
+                  joiningKeyName(probe.sourceID, probe.join, probe.joiningField)
+               ] = type;
             }
          }
          if (Object.keys(joinKeyTypes).length > 0) {

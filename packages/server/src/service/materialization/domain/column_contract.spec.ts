@@ -359,27 +359,27 @@ describe("the key checks a contract records", () => {
       expect(keyUniquenessOfContract(undefined, [ORDERS])).toBeUndefined();
    });
 
-   it("reads each join key type recorded for a source by its join, and nothing unread or of another source", () => {
+   it("reads each join key type recorded for a source by its join and joining field, and nothing unread or of another source", () => {
       expect(
          keyUniquenessOfContract(
             contract({
-               "join_key_type:orders@m/orders.malloy.lines": {
+               "join_key_type:orders@m/orders.malloy.lines.order_id": {
                   unique: true,
                   level: "join_key_type",
                   nativeType: "HUGEINT",
                },
-               "join_key_type:users@m/users.malloy.lines": {
+               "join_key_type:users@m/users.malloy.lines.user_id": {
                   unique: false,
                   level: "join_key_type",
                   unverified: true,
                },
                // A source the models do not declare, and a level that does not match.
-               "join_key_type:gone@m/gone.malloy.lines": {
+               "join_key_type:gone@m/gone.malloy.lines.id": {
                   unique: true,
                   level: "join_key_type",
                   nativeType: "HUGEINT",
                },
-               "join_key_type:orders@m/orders.malloy.other": {
+               "join_key_type:orders@m/orders.malloy.other.id": {
                   unique: true,
                   level: "parent",
                   nativeType: "HUGEINT",
@@ -389,7 +389,7 @@ describe("the key checks a contract records", () => {
          ),
       ).toEqual({
          joinKeyTypes: {
-            [joiningKeyName(ORDERS.sourceID, "lines")]: "HUGEINT",
+            [joiningKeyName(ORDERS.sourceID, "lines", "order_id")]: "HUGEINT",
          },
       });
    });
