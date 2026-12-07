@@ -3,11 +3,11 @@
 
 /**
  * A source with an unbound parameter (`s(x::number) is …`), on every
- * mechanism and both tiers, through the real package path (load, plan,
- * build, bind, query). One rule everywhere: a source with ANY unbound
- * parameter is never stored, whether or not its rows read it. It is refused
- * `free_parameter` (database and `storage=` `#@ persist`, `#(materialize)`
- * on both tiers, a rollup of it) and every invocation is answered live. A
+ * mechanism, through the real package path (load, plan, build, bind,
+ * query). One rule everywhere: a source with ANY unbound parameter is never
+ * stored, whether or not its rows read it. It is refused `free_parameter`
+ * (`#@ persist`, `#(materialize)`, a rollup of it) and every invocation is
+ * answered live. A
  * source whose parameters are all bound (`s(x is 1)`, or an extension or
  * query over such an invocation) is an ordinary source: built and served,
  * with live's rows.
@@ -18,7 +18,6 @@ import { installSettings } from "../../../src/test_helpers/settings_env";
 import { DATA_FILES, RAW_MODEL } from "./conformance/data";
 import {
    freshLoadPool,
-   LAKE,
    type LoadedFixture,
    loadFixture,
    type Outcome,
@@ -36,7 +35,7 @@ source: reads_x(x::number) is orders_raw extend { where: amount > x }
 #@ persist name="up_pc"
 source: pc(x::number) is by_status -> { select: status, region, n }
 
-#@ persist name="up_ps" storage="${LAKE}"
+#@ persist name="up_ps"
 source: ps(x::number) is by_status -> { group_by: status, region; aggregate: n is n.sum() } extend {
   dimension: over is n > x
 }
@@ -44,20 +43,20 @@ source: ps(x::number) is by_status -> { group_by: status, region; aggregate: n i
 #@ persist name="up_pc_bound"
 source: pc_bound is reads_x(x is 50) -> { group_by: status; aggregate: n is count() }
 
-#@ persist name="up_ps_bound" storage="${LAKE}"
+#@ persist name="up_ps_bound"
 source: ps_bound is reads_x(x is 50) -> { group_by: region; aggregate: n is count() }
 
 // #(materialize): unread, read, and a query source over a bound invocation.
 #(materialize) name="up_mc"
 source: mc(x::number) is orders_raw extend { dimension: k is 1 }
 
-#(materialize) storage="${LAKE}"
+#(materialize)
 source: ms(x::number) is orders_raw extend { where: amount > x }
 
 #(materialize) name="up_mc_bound"
 source: mc_bound is reads_x(x is 50) -> { select: * } extend { dimension: k is 1 }
 
-#(materialize) storage="${LAKE}"
+#(materialize)
 source: ms_bound is reads_x(x is 50) -> { select: * } extend { dimension: k2 is 2 }
 
 // Rollups: over an unread and a read unbound parameter, and over a query
@@ -69,7 +68,7 @@ source: rc(x::number) is orders_raw extend {
 
 source: rs(x::number) is orders_raw extend {
   where: amount > x
-  #(rollup) grain=["region"] storage="${LAKE}"
+  #(rollup) grain=["region"]
   measure: total is amount.sum()
 }
 
@@ -79,7 +78,7 @@ source: rc_bound is reads_x(x is 50) -> { select: * } extend {
 }
 
 source: rs_bound is reads_x(x is 50) -> { select: * } extend {
-  #(rollup) grain=["region"] storage="${LAKE}"
+  #(rollup) grain=["region"]
   measure: total is amount.sum()
 }
 `;
@@ -201,11 +200,11 @@ describe("a source with an unbound parameter, on every mechanism", () => {
       ).toEqual(
          [
             "mc_bound:database",
-            "ms_bound:storage",
+            "ms_bound:database",
             "pc_bound:database",
-            "ps_bound:storage",
+            "ps_bound:database",
             "rc_bound rollup:database",
-            "rs_bound rollup:storage",
+            "rs_bound rollup:database",
          ].sort(),
       );
       const refused = Object.values(plan?.refusedSources ?? {}) as {
@@ -219,11 +218,11 @@ describe("a source with an unbound parameter, on every mechanism", () => {
       ).toEqual(
          [
             "mc:database:free_parameter",
-            "ms:storage:free_parameter",
+            "ms:database:free_parameter",
             "pc:database:free_parameter",
-            "ps:storage:free_parameter",
+            "ps:database:free_parameter",
             "rc.total:database:free_parameter",
-            "rs.total:storage:free_parameter",
+            "rs.total:database:free_parameter",
          ].sort(),
       );
       for (const r of refused) {

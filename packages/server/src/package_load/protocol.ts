@@ -51,6 +51,7 @@ import type { PackageRetrievalSettings } from "../service/package_retrieval_sett
 import type { ApiPackageWarning } from "../service/classification";
 import type { DeprecatedManifestKey } from "../service/deprecated/manifest_keys";
 import type { ModelEntitiesPlan } from "../service/entities/plan";
+import type { WorkerIndexReach } from "../service/materialization/domain/index_upstreams";
 import type {
    UpstreamSchemaReadings,
    UpstreamTable,
@@ -105,8 +106,11 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  * each listed file's `binary` flag ({@link WorkflowsRead}, `workflowsRead`);
  * and the serving identity's `sourceContentSha`, which the worker hashes and
  * ships whole. They replace `packageMetadata.workflows`.
+ *
+ * 13: the reach of each indexed source (`LoadPackageResult.indexReach`),
+ * computed here so the main thread only matches and renders it.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 12;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 13;
 
 // ──────────────────────────────────────────────────────────────────────
 // Direction: main ──▶ worker (load-package job)
@@ -170,6 +174,32 @@ export interface LoadPackageRequest {
     * overlay), read the same way as `replacement`.
     */
    overlay?: { modelPath: string; source: string }[];
+   /**
+    * The text each named file compiles as, in place of the text it is read
+    * as (the disk's, or the replacement's and overlay's): extract targets
+    * answered from their stored copies (extracts/extract_binding.ts,
+    * `rerootedFiles`). Below the text a load records, so a model's source
+    * text and its files' digests stay the file's own.
+    */
+   rewrites?: { modelPath: string; source: string }[];
+   /**
+    * Set when the package has an extract binding: the files its extract scan
+    * read, each with its text's digest (extracts/extract_scan.ts,
+    * `boundExtractFiles`). The compile refuses any other text it reads that
+    * holds an extract note.
+    */
+   extractBound?: { modelPath: string; sha256: string }[];
+   /**
+    * The stored sources over extract readers the package's extract scan
+    * found (reason `extract_reader_stored`): the worker's plan refuses each
+    * alone, under its own mechanism's `*-not-built` code.
+    */
+   extractReaderStored?: {
+      modelPath: string;
+      sourceName: string;
+      line: number;
+      message: string;
+   }[];
    /** Include non-fatal compiler diagnostics in SerializedModel results. */
    collectProblems?: boolean;
    /**
@@ -255,6 +285,13 @@ export interface SerializedModel {
     * belong to the pre-edit text. `.malloy` models only.
     */
    modelSourceText?: string;
+   /**
+    * The text the compiler was handed for the model file, when the load
+    * re-rooted it (an extract's readers) and so it differs from
+    * {@link modelSourceText}: the IR's locations index this text, so
+    * discovery slices code out of it. Absent for a file compiled as it is.
+    */
+   modelCompiledText?: string;
    /** Accumulated dataStyles from sibling `.styles.json` files. */
    dataStyles?: unknown;
    /** Wall-clock ms spent compiling this single model in the worker. */
@@ -392,6 +429,14 @@ export interface LoadPackageResult {
     * main thread derives the plan.
     */
    buildPlan?: WorkerBuildPlan;
+   /**
+    * The reach of each source an `#(index)` dimension of the worker's
+    * entities plans is on (`BuildPlan.indexes`), walked here rather than on
+    * the main thread, with what it was computed against. Absent when the
+    * load planned no entities or found no indexed dimension; the main
+    * thread walks any source it lacks.
+    */
+   indexReach?: WorkerIndexReach;
 }
 
 /**
@@ -514,6 +559,8 @@ export interface CompileServedCopyRequest {
    defaultConnectionName: string | null;
    /** The re-rooted files, each keyed by its overlay key (`overlay_key.ts`). */
    files: [string, string][];
+   /** See {@link LoadPackageRequest.extractBound}. */
+   extractBound?: { modelPath: string; sha256: string }[];
    /**
     * The copy's `virtualMap` (connection -> handle -> table path), which a
     * `.sql()` source's `%{}` of a re-rooted source reads at compile time.

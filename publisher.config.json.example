@@ -70,9 +70,6 @@
     "rowGroupSizeBytes": null,
     "targetFileSizeBytes": null
   },
-  "persist": {
-    "addressIncludesDestination": false
-  },
   "materialization": {
     "schedulerEnabled": false,
     "schedulerIntervalMs": 60000

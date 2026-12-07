@@ -28,7 +28,7 @@ source: base is orders_pg.table('public.hbd_orders')
 // Eligible and query-shaped, so it is a build root and really materializes. Its
 // columns match `scoped` below, which is what makes the forged binding compile
 // rather than self-correct through the fallback ladder.
-                                      
+                         
 source: all_rows is base -> {
   select: order_id, region, amount
 }
@@ -40,5 +40,5 @@ source: scoped is base extend {
   where: region ~ $REGION
 }
 
-#@ persist name="hbd_all" storage=lake
+#@ persist name="hbd_all"
 source: all_rows__persist is all_rows

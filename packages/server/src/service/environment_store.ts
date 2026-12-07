@@ -80,7 +80,7 @@ import { environmentResource } from "../api_resource";
 import { type EnvironmentName, parseEnvironmentName } from "./identity";
 import { refuseUnderSimulation } from "./simulation";
 import { VersionStore } from "./versions/version_store";
-import { storageBindingResolverFor } from "./versions/materialization_scope";
+import { runStoreBindingResolverFor } from "./versions/materialization_scope";
 import { keptTablesResolverFor } from "./materialization";
 import type { PackageMemoryGovernor } from "./package_memory_governor";
 import { SERVER_VERSION } from "../version";
@@ -1409,8 +1409,8 @@ export class EnvironmentStore
       // it by tier (database + storage=) in rebindServeBindingsFromLocalStore.
       // A version of a `scope: version` package reads only its own runs;
       // everything else reads the package's shared runs.
-      environment.setStorageBindingResolver(
-         storageBindingResolverFor(repository, environmentId),
+      environment.setRunStoreBindingResolver(
+         runStoreBindingResolverFor(repository, environmentId),
       );
       environment.setKeptTablesResolver(
          keptTablesResolverFor(repository, environmentId),

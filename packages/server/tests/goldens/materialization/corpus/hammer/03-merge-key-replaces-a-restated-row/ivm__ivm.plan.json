@@ -51,7 +51,6 @@
           "merge_key": "order_id",
           "name": "ivm_rows",
           "refresh": "incremental",
-          "storage": "lake",
           "watermark": "batch"
         },
         "columns": [

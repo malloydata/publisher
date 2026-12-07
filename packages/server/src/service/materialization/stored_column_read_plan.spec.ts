@@ -5,7 +5,7 @@
  * `storedColumnReadPlan` against the composition every serve-side reader of a
  * stored table built for itself before it existed: type mismatches, the
  * faithful-cast plan, then each big integer's native read. Over a matrix of
- * stored types, declared types, time zones, dialects and tiers, the plan must
+ * stored types, declared types, time zones and dialects, the plan must
  * give exactly what that composition gave, in the same order.
  */
 
@@ -38,7 +38,6 @@ function legacy(
       if (!stored || casts.some((c) => c.column === d.name)) continue;
       const big = bigIntegerReadOf(d.field, stored, {
          dialect: options.dialect,
-         ...(options.database ? { database: true } : {}),
          ...(options.nativeTypeOf
             ? { nativeTypeOf: options.nativeTypeOf }
             : {}),
@@ -87,10 +86,8 @@ const OPTIONS: ({ queryTimezone?: string } & Partial<BigIntegerReadOptions>)[] =
       { dialect: "postgres" },
       { dialect: "bigquery" },
       { dialect: "duckdb", queryTimezone: "Asia/Tokyo" },
-      { dialect: "bigquery", database: true },
       {
          dialect: "postgres",
-         database: true,
          nativeTypeOf: (c: string) => (c === "a" ? "bigint" : undefined),
       },
       {},
@@ -139,10 +136,13 @@ describe("storedColumnReadPlan", () => {
          { name: "big2", type: "number", field: bigint },
          { name: "text", type: "number" },
       ];
-      const plan = storedColumnReadPlan(schema, declared, {
+      // Each column's type as its build captured it from the warehouse.
+      const options = {
          dialect: "duckdb",
-      });
-      expect(plan).toEqual(legacy(schema, declared, { dialect: "duckdb" }));
+         nativeTypeOf: (c: string) => (c === "lost" ? "DOUBLE" : "BIGINT"),
+      };
+      const plan = storedColumnReadPlan(schema, declared, options);
+      expect(plan).toEqual(legacy(schema, declared, options));
       expect(plan.casts.map((c) => c.column)).toEqual([
          "flag",
          "day",

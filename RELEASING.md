@@ -28,7 +28,8 @@ The short version:
   the result. On its schedule, today once a day, the release takes the newest commit since the last
   release whose marks pass, tags it, and publishes `latest`, the Docker image and the GitHub Release from it. A commit
   that fails a gate is passed over; nothing on the merge path waits for a gate.
-- **The "Next release" issue** shows what the next release would publish, rewritten on every push.
+- **The "Next release" issue** shows what a release would publish now and what still waits on the
+  gates, rewritten on every push, after every gate run and after every release.
   A `hold-release` label on it holds the release.
 - **A breaking change is a `!` PR with a migration note**, and the next release is a minor. Only
   the current line is supported: a fix ships from `main`, and the fix for an older line is to
@@ -143,6 +144,30 @@ after a `!` PR merges, `0.20.0-canary…`.
 
 `skills` and `create-malloy-package` follow the same rule on their own lines, counting only the PRs
 whose paths are theirs.
+
+#### Choosing the version by hand
+
+A repository admin can give the next Publisher release a version of their own instead of the
+computed one, for example to ship `0.19.1` though `main` carries a `!` PR:
+
+```bash
+gh workflow run release.yml --repo malloydata/publisher --ref main -f task=release -f version=0.19.1
+```
+
+The `version` input applies only to the task `release`, and only to the lockstep Publisher line (the
+sdk, app, server and cli packages, their tag, the Docker image and the bundled examples it pins);
+`skills` and `create-malloy-package` keep their own rule. The plan refuses it, and releases nothing,
+unless it is a plain `X.Y.Z`, above npm's `latest` of every Publisher package and above every
+Publisher tag, finished or not, and not already a tag, a GitHub Release or a version on npm. Anyone
+but an admin is refused, a re-run included. The notes are unchanged: a breaking change is still
+listed under *Breaking changes*, and each package's `CHANGELOG.md` is stamped with the chosen
+version. The plan (`plan.json`'s `override`), the job summary and the tags' record all name the
+computed version and the chosen one.
+
+A version chosen this way is claimed by its tag like any other. A release that fails after its tag
+is finished at the version its record holds, never recomputed; a dispatch naming a different
+`version` while it is unfinished fails, and so does one while releases are held (`hold-release` on
+the "Next release" issue). The scheduled release takes no override.
 
 ### A changeset adds the story
 
@@ -426,7 +451,12 @@ already passed the gates. If that commit is older than the change you need, wait
 that is testing it, or run `Release gates` by hand on `main`, then release.
 
 **What would the next release contain?**
-The "Next release" issue lists its packages, versions and notes as of `main`'s head.
+The "Next release" issue splits `main` in two. "Ships in the next release" is the newest commit that
+passed the gates, with the packages, versions and notes a release of it publishes, or says that
+nothing can release. "Waiting on the release gates" lists each commit after it with what its gates
+say: failed, running or queued, each linking its run, or no run of its own. From a checkout of
+`main`, `node scripts/release/preview.mjs show --creator 'malloy-publisher-ci-evidence[bot]'`
+prints the same (with `GH_TOKEN` set).
 
 **How do I hold a release?**
 Add the `hold-release` label to the "Next release" issue. No run releases anything while it is
@@ -436,7 +466,10 @@ issue drops the hold, since the release reads only the open issue.
 **The release gates failed.**
 The commit's statuses show which gate failed and link its run. Nothing waits on it: canaries keep
 publishing, and the release takes the newest commit that passed. A failure that is the code's fault
-is fixed on `main` like any other, and the gate run its push starts marks the fixed commit.
+is fixed on `main` like any other, and the gate run its push starts marks the fixed commit, a fix
+that changes only a test included. A push that changes only docs or CI starts no gate run; run
+`Release gates` by hand on `main` when one needs testing, and the "Next release" issue says when
+nothing is testing `main`'s head.
 
 **A release failed.**
 If it failed before its tag, nothing was claimed: the next run stages again, and nothing needs

@@ -5,15 +5,15 @@
         "code": "rollup-not-built",
         "message": "#(rollup) on measure \"total\" of source \"orders\" is not built, so the measure is served live: the measure is not public, and a rollup would publish it.",
         "model": "ph.malloy",
+        "outcome": "unservable",
         "refused": {
           "name": "orders.total",
           "reason": "hidden_field",
-          "sourceID": "orders.total[category in lake]@<hammer>/ph/ph.malloy.preaggregate.malloy",
-          "tier": "storage"
+          "sourceID": "orders.total[category]@<hammer>/ph/ph.malloy.preaggregate.malloy",
+          "tier": "database"
         },
         "route": "rollup",
-        "subject": "orders.total",
-        "tier": "unservable"
+        "subject": "orders.total"
       }
     ],
     "builds": [],
@@ -27,14 +27,14 @@
   "wirePlan": {
     "graphs": [],
     "refusedSources": {
-      "orders.total[category in lake]@<hammer>/ph/ph.malloy.preaggregate.malloy": {
+      "orders.total[category]@<hammer>/ph/ph.malloy.preaggregate.malloy": {
         "message": "#(rollup) on measure \"total\" of source \"orders\" is not built, so the measure is served live: the measure is not public, and a rollup would publish it.",
         "modelPath": "ph.malloy",
         "name": "orders.total",
         "origin": "rollup",
         "reason": "hidden_field",
-        "sourceID": "orders.total[category in lake]@<hammer>/ph/ph.malloy.preaggregate.malloy",
-        "tier": "storage"
+        "sourceID": "orders.total[category]@<hammer>/ph/ph.malloy.preaggregate.malloy",
+        "tier": "database"
       }
     },
     "sources": {}

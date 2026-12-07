@@ -143,7 +143,7 @@ WHERE COALESCE(NOT base."is_deleted",TRUE)
 
 source: t is orders_pg.table('public.frp_deals')
 
-                                        
+                             
 source: deals is t -> { select: * } extend {
   where: not is_deleted
 }
@@ -152,31 +152,31 @@ source: pipeline_now is deals extend { where: is_open }
 source: deals_alias is deals
 source: deals_wide is deals -> { select: * }
 
-                                    
+                       
 source: x is pipeline_now -> { aggregate: total is amount.sum() }
 
-                                    
+                       
 source: y is deals_alias -> { aggregate: total is amount.sum() }
 
-                                    
+                       
 source: z is deals -> { aggregate: total is amount.sum(), n is count() }
 
-                                    
+                       
 source: w is deals_wide -> { aggregate: total is amount.sum() }
 
-#@ persist name="frp_deals" storage=lake
+#@ persist name="frp_deals_t"
 source: deals__persist is deals
 
-#@ persist name="frp_w" storage=lake
+#@ persist name="frp_w"
 source: w__persist is w
 
-#@ persist name="frp_x" storage=lake
+#@ persist name="frp_x"
 source: x__persist is x
 
-#@ persist name="frp_y" storage=lake
+#@ persist name="frp_y"
 source: y__persist is y
 
-#@ persist name="frp_z" storage=lake
+#@ persist name="frp_z"
 source: z__persist is z
 
 -- ==== <hammer>/frp/frp.malloy (text 2 of 2)
@@ -185,7 +185,7 @@ source: z__persist is z
 
 source: t is orders_pg.table('public.frp_deals')
 
-#@ persist name="frp_deals" storage=lake
+#@ persist name="frp_deals_t"
 source: deals is t -> { select: * } extend {
   where: not is_deleted
 }
@@ -194,26 +194,26 @@ source: pipeline_now is deals extend { where: is_open }
 source: deals_alias is deals
 source: deals_wide is deals -> { select: * }
 
-                                    
+                       
 source: x is pipeline_now -> { aggregate: total is amount.sum() }
 
-                                    
+                       
 source: y is deals_alias -> { aggregate: total is amount.sum() }
 
-                                    
+                       
 source: z is deals -> { aggregate: total is amount.sum(), n is count() }
 
-                                    
+                       
 source: w is deals_wide -> { aggregate: total is amount.sum() }
 
-#@ persist name="frp_w" storage=lake
+#@ persist name="frp_w"
 source: w__persist is w
 
-#@ persist name="frp_x" storage=lake
+#@ persist name="frp_x"
 source: x__persist is x
 
-#@ persist name="frp_y" storage=lake
+#@ persist name="frp_y"
 source: y__persist is y
 
-#@ persist name="frp_z" storage=lake
+#@ persist name="frp_z"
 source: z__persist is z

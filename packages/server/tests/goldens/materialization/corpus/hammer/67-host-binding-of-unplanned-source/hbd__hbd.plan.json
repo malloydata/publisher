@@ -48,8 +48,7 @@
     "sources": {
       "all_rows@<hammer>/hbd/hbd.malloy": {
         "annotationFields": {
-          "name": "hbd_all",
-          "storage": "lake"
+          "name": "hbd_all"
         },
         "columns": [
           {

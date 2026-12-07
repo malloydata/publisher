@@ -23,10 +23,10 @@ function asOf(ageSeconds: number): string {
 function binding(sourceName: string, over: Partial<Binding> = {}): Binding {
    return {
       kind: "persist",
-      tier: "storage",
+      tier: "database",
       sourceName,
       sourceIDs: [`${sourceName}@m`],
-      destinationName: "lake",
+      connectionName: "warehouse",
       virtualHandle: `h_${sourceName}`,
       tablePath: `main.${sourceName}`,
       schema: [{ name: "x", type: "INTEGER" }],

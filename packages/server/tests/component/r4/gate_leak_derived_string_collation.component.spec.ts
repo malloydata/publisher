@@ -19,7 +19,6 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    freshLoadPool,
-   LAKE,
    type LoadedFixture,
    loadFixture,
    type Outcome,
@@ -43,9 +42,9 @@ source: rows is duckdb.sql("""SELECT CAST(id AS BIGINT) AS id, CAST(amount AS DO
   FROM (VALUES (1, 1.0, 'a'), (2, 2.0, 'B'), (3, 4.0, 'm'), (4, 8.0, 'N'), (5, 16.0, 'z')) AS t(id, amount, region)""") extend {
   primary_key: id
 }
-#@ persist name="p_base" storage="${LAKE}"
+#@ persist name="p_base"
 source: p_base is rows extend {}
-#(materialize) name="m_base" storage="${LAKE}"
+#(materialize) name="m_base"
 source: m_base is rows extend {}
 #(access_filter) late = $FLAG
 source: p_late is p_base extend { ${DIMENSIONS} }
@@ -64,7 +63,7 @@ source: m_late is m_base extend { ${DIMENSIONS} }
 // Declared on the persisted source itself: its table stores region,
 // and late is computed when it is read.
 #(access_filter) late = $FLAG
-#@ persist name="p_self" storage="${LAKE}"
+#@ persist name="p_self"
 source: p_self is rows extend { ${DIMENSIONS} }
 // The control: a gate over the string itself.
 #(access_filter) region = $R
@@ -129,9 +128,12 @@ for (const side of ["source", "stored"] as const) {
          }
          fixture = await loader.bind({ includeRollups: true });
          if (side === "stored") {
-            for (const entry of Object.values(fixture.stored)) {
-               const table = `"${String(entry.physicalTableName).replace(/"/g, '""')}"`;
-               await loader.lake.runSQL(
+            const warehouse = (await loader.pkg.getMalloyConnection(
+               loader.origin,
+            )) as unknown as { runSQL(sql: string): Promise<unknown> };
+            for (const name of Object.values(fixture.tables)) {
+               const table = `"${name.replace(/"/g, '""')}"`;
+               await warehouse.runSQL(
                   `ALTER TABLE ${table} ALTER COLUMN region SET DATA TYPE VARCHAR COLLATE NOCASE`,
                );
             }
@@ -148,7 +150,9 @@ for (const side of ["source", "stored"] as const) {
 
       it("builds every stored table", () => {
          expect(fixture.buildErrors).toEqual({});
-         expect(Object.keys(fixture.stored).length).toBe(3);
+         expect(fixture.built.map((b) => `${b.name}:${b.tier}`).sort()).toEqual(
+            ["m_base:database", "p_base:database", "p_self:database"],
+         );
       });
 
       for (const [name, malloy] of CASES) {

@@ -48,8 +48,7 @@
     "sources": {
       "daily@<hammer>/fr/fr.malloy": {
         "annotationFields": {
-          "name": "fr_daily",
-          "storage": "lake"
+          "name": "fr_daily"
         },
         "columns": [
           {

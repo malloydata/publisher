@@ -64,8 +64,7 @@
     "sources": {
       "orders@<hammer>/jt/jt.malloy": {
         "annotationFields": {
-          "name": "jt_orders",
-          "storage": "lake"
+          "name": "jt_orders_t"
         },
         "columns": [
           {
@@ -102,8 +101,7 @@
       },
       "regions@<hammer>/jt/jt.malloy": {
         "annotationFields": {
-          "name": "jt_regions",
-          "storage": "lake"
+          "name": "jt_regions_t"
         },
         "columns": [
           {

@@ -4,9 +4,8 @@
 /**
  * The package-case runner: a synthetic package (or a real package snapshot)
  * goes through the real production path (Environment, Package.create, the
- * package's own build plan, its database manifest bind and its `storage=`
- * bind), and every query runs live first, then served with the materialize
- * switch off and on ({@link runPackageCase}). Three reporters read what it
+ * package's own build plan and its database manifest bind), and every query
+ * runs live first, then served ({@link runPackageCase}). Three reporters read what it
  * produces, each comparing through `answer_difference.ts`:
  *
  * - R4 rows: the conformance fixture (tests/component/r4/conformance*)
@@ -43,11 +42,7 @@ import {
    hardCloseWhenIdle,
 } from "../../service/duckdb_hard_close";
 import type { ColumnContract } from "../../service/materialization/domain/column_contract";
-import {
-   FixedConnectionMap,
-   type GivenValue,
-   MalloyConfig,
-} from "@malloydata/malloy";
+import { type GivenValue } from "@malloydata/malloy";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -65,13 +60,6 @@ import { QueryPrivileges } from "../../service/model_query_request";
 import type { Package } from "../../service/package";
 import { installSettings } from "../settings_env";
 import { readableTableName } from "../../service/materialization/domain/table_name";
-import {
-   columnOriginsOf,
-   type UpstreamSchemaReadings,
-   type UpstreamTableSchema,
-   upstreamTableKey,
-   upstreamTypesOf,
-} from "../../service/materialization/domain/upstream_schemas";
 import { writePackageFiles } from "../temp_package";
 import {
    sharedTables,
@@ -84,20 +72,7 @@ import {
 } from "../../service/materialization/plan/materialization_eligibility";
 import { compilePackageBuildPlan } from "../../service/materialization/plan/build_plan_compile";
 import type { FinishedBuildPlan } from "../../service/materialization/plan/build_plan";
-import {
-   type BuildCastOptions,
-   castToDeclaredTypes,
-   type DeclaredColumn,
-   declaredColumnsOf,
-} from "../../service/materialization/stored_column_types";
-import { queryTimezoneOf } from "../../service/governance/ir/compiled_model";
-import { planModelPersistedViews } from "../../service/materialization/plan/persisted_view";
-import { SourceMap } from "../../service/materialization/text/source_map";
-import {
-   captureTableContract,
-   liveCollationsOf,
-} from "../../service/materialization/run/column_contract_capture";
-import { recordConnectionsAsForConformanceHarness } from "../../service/connection_type";
+import { captureTableContract } from "../../service/materialization/run/column_contract_capture";
 import {
    declaredFreshnessIndex,
    stampDeclaredFreshness,
@@ -126,19 +101,23 @@ function withoutReferenceIds(value: unknown): unknown {
    );
 }
 
-/** The storage destination every `storage=` source in the fixture names. */
+/**
+ * The storage destination the fixture wires to its package. No table the
+ * runner builds is written to it: every one is built in its source's own
+ * connection.
+ */
 export const LAKE = "lake";
 
 /**
  * Where the fixture's tables are written:
  *
- * - `duckdb` (the default): plain DuckDB tables, the destination a plain
- *   `duckdb` file and the origin warehouse;
- * - `parquet`: a DuckLake catalog with row inlining off, as a real build
- *   session writes one (`ducklake_default_data_inlining_row_limit=0`,
- *   materialization_build_session.ts), so every stored row is read back from
- *   Parquet: the `storage=` destination, and the origin's own database for a
- *   database table. Parquet does not keep every type a DuckDB table keeps
+ * - `duckdb` (the default): plain DuckDB tables in the origin warehouse (the
+ *   package sandbox), and a plain `duckdb` file as the destination;
+ * - `parquet`: the origin warehouse is a DuckLake catalog with row inlining
+ *   off, as a real build session writes one
+ *   (`ducklake_default_data_inlining_row_limit=0`,
+ *   materialization_build_session.ts), so every database table is written to
+ *   and read back from Parquet. Parquet does not keep every type a DuckDB table keeps
  *   (F-13: a `HUGEINT` is written as a `DOUBLE`), which only this mode can
  *   show. The origin is then an operator's environment DuckDB connection
  *   ({@link PARQUET_ORIGIN}) whose `setupSQL` attaches and USEs the DuckLake,
@@ -309,7 +288,12 @@ export interface LoadedFixture {
    tables: Record<string, string>;
    /** Problems building a planned source, by name. */
    buildErrors: Record<string, string>;
-   /** The `storage=` manifest entries the build bound, by sourceEntityId. */
+   /** The database manifest entries the build bound, by sourceEntityId. */
+   database: Record<string, Record<string, unknown>>;
+   /**
+    * The `storage=` manifest entries the build bound: none, since the runner
+    * builds every table in its source's own connection.
+    */
    stored: Record<string, Record<string, unknown>>;
    /**
     * Bind the built tables again under the settings installed now, and settle
@@ -335,13 +319,6 @@ export interface BindOptions {
     * false: most callers serve no rollup, so they build none).
     */
    includeRollups?: boolean;
-   /**
-    * Store each `storage=` table as the warehouse returned it, uncast, as a
-    * build stores it when it declines a cast (a `date` under a query time
-    * zone) or a cast fails and it retries without them (default false: cast
-    * to the declared types, as a build does).
-    */
-   storeUncast?: boolean;
    /**
     * Capture no database table's native types, as a build whose catalog
     * read failed records none (default false; always under strict mode).
@@ -379,7 +356,7 @@ export async function loadFixture(
    pkg: Package;
    /** The temporary directory the environment and the lake live in. */
    root: string;
-   /** The storage destination the `storage=` tables are built in. */
+   /** The storage destination wired to the package ({@link LAKE}). */
    readonly lake: DuckDBConnection;
    /**
     * Reopen the destination (a `duckdb` fixture's) with `setupSQL` as its
@@ -472,22 +449,13 @@ export async function loadFixture(
            })
          : new DuckDBConnection(LAKE, lakePath);
    let env: Environment | undefined;
-   let releaseSandbox = (): void => {};
    const dispose = async () => {
-      releaseSandbox();
       await env?.closeAllConnections().catch(() => {});
       await lake.close().catch(() => {});
       fs.rmSync(root, { recursive: true, force: true });
    };
    let pkg: Package;
    try {
-      // `buildAll` builds a `storage=` table from the sandbox by hand, through
-      // Parquet, which no real build can, so while the fixture lives its
-      // sandbox stands in for a warehouse the plan's `storage=` gate admits.
-      releaseSandbox = recordConnectionsAsForConformanceHarness({
-         duckdb: "postgres",
-         ...Object.fromEntries(connections.map((c) => [c.name, "postgres"])),
-      });
       env = await Environment.create("conform", envPath, connections as never);
       await env.addPackage("pkg");
       pkg = await env.getPackage(parsePackageName("pkg"), false);
@@ -495,14 +463,6 @@ export async function loadFixture(
       await dispose();
       throw error;
    }
-   const wireLake = () => {
-      const lakeConfig = new MalloyConfig({ connections: {} });
-      lakeConfig.wrapConnections(
-         () => new FixedConnectionMap(new Map([[LAKE, lake]]), LAKE),
-      );
-      pkg.materialization().setServeDestinationConfig(() => lakeConfig);
-   };
-   wireLake();
    // The plan a self-instructed run compiles, whose tier gate `buildAll`
    // applies before it builds a table by hand, as a run does. Compiled once
    // per wire plan, here at load, so a bind compiles nothing of its own (the
@@ -531,14 +491,8 @@ export async function loadFixture(
          databasePath: lakePath,
          ...(setupSQL !== undefined ? { setupSQL } : {}),
       });
-      wireLake();
    };
-   // The environment configures no destinations of its own (the lake is wired
-   // straight to the package above), so its deployment facts would call `lake`
-   // unconfigured and every unbuilt `storage=` source `destination_missing`
-   // (P13). Report what this fixture actually wires.
    pkg.materialization().setDeploymentFacts({
-      destinationNames: () => [LAKE],
       connectionCanHoldTable: () => undefined,
    });
 
@@ -639,9 +593,8 @@ export async function loadFixture(
            ? PARQUET_ORIGIN
            : "duckdb",
       async bind(options: BindOptions = {}) {
-         const { built, buildErrors, database, stored } = await buildAll(
+         const { built, buildErrors, database } = await buildAll(
             pkg,
-            lake,
             runPlan,
             options,
          );
@@ -657,9 +610,6 @@ export async function loadFixture(
          const tables: Record<string, string> = {};
          for (const [id, e] of Object.entries(database)) {
             tables[id] = String(e.tableName);
-         }
-         for (const [id, e] of Object.entries(stored)) {
-            tables[id] = String(e.physicalTableName);
          }
          const verdictsOf = () =>
             pkg
@@ -718,7 +668,8 @@ export async function loadFixture(
             built,
             tables,
             buildErrors,
-            stored,
+            database,
+            stored: {},
             async rebind(_options: { observe?: boolean } = {}) {
                // Empty first, so the package derives every binding afresh.
                const mz = pkg.materialization();
@@ -729,10 +680,6 @@ export async function loadFixture(
                await mz.bindCompiled({
                   database: database as never,
                   observed: await mz.readDatabaseColumns(database as never),
-               });
-               await mz.bindCompiled({
-                  storage: stored as never,
-                  storageObserved: await mz.readStorageColumns(stored as never),
                });
                await settle();
             },
@@ -958,18 +905,15 @@ export async function runPackageCase<Q extends CaseQuery, S>(
 }
 
 /**
- * Build every planned table as a build would, one per content address:
- * in the origin warehouse (the source's connection: the sandbox, or under
- * `parquet` {@link PARQUET_ORIGIN}, already USEing its DuckLake), `storage=`
- * into the lake. A `storage=` table is computed on the origin and copied
- * through Parquet, since the origin reads the package's files by relative
- * path and the lake cannot. Each entry is stamped with its table's declared
- * freshness as a standalone run stamps it (freshness_stamp.ts), anchored at
- * the build's start, so a table past its declared window lapses.
+ * Build every planned table as a build would, one per content address, in
+ * the origin warehouse (the source's connection: the sandbox, or under
+ * `parquet` {@link PARQUET_ORIGIN}, already USEing its DuckLake). Each entry
+ * is stamped with its table's declared freshness as a standalone run stamps
+ * it (freshness_stamp.ts), anchored at the build's start, so a table past
+ * its declared window lapses.
  */
 async function buildAll(
    pkg: Package,
-   lake: DuckDBConnection,
    /** The plan a self-instructed run compiles, for its tier gate. */
    runPlan: () => Promise<FinishedBuildPlan>,
    options: BindOptions = {},
@@ -977,7 +921,6 @@ async function buildAll(
    built: LoadedFixture["built"];
    buildErrors: Record<string, string>;
    database: Record<string, Record<string, unknown>>;
-   stored: Record<string, Record<string, unknown>>;
 }> {
    // Each source is built on its own connection, a DuckDB one: the
    // fixture's, or a real package's snapshot (v1_cutover_runner.ts).
@@ -987,16 +930,9 @@ async function buildAll(
       )) as DuckDBConnection;
    const startedAt = new Date();
    const database: Record<string, Record<string, unknown>> = {};
-   const stored: Record<string, Record<string, unknown>> = {};
    const built: LoadedFixture["built"] = [];
    const buildErrors: Record<string, string> = {};
    const seen = new Set<string>();
-   // Inside the package: the origin writes the Parquet, and is confined to
-   // the package directory (the sandbox) or the environment directory that
-   // holds it (an environment connection), duckdb_lockdown.ts.
-   const scratch = fs.mkdtempSync(
-      path.join(pkg.getPackagePath(), ".conform-build-"),
-   );
    // The declaring source first, so a table is recorded under it rather than
    // an extension that inherits its annotation.
    // Rollups only when asked (`#@ preaggregate`, `#(rollup)`), each
@@ -1035,192 +971,107 @@ async function buildAll(
       }
       return Object.keys(keys).length > 0 ? { ...contract, keys } : contract;
    };
-   try {
-      // Sources an author's name= puts on one table are refused by a
-      // self-instructed run (only reachable under the collision opt-out), so
-      // neither is built: read off the plan the run compiles.
-      const shared =
-         pkg.materialization().persistenceCollisionWarnings().length > 0
-            ? sharedTables(
-                 await compilePackageBuildPlan(pkg, undefined, {
-                    keepIncrementalUnbuildable: true,
-                 }),
-              )
-            : new Map<string, string>();
-      // The plan a run compiles, whose tier gate the run applies.
-      const compiled = await runPlan();
-      const gateInputs = tierGateInputs(compiled);
-      for (const entry of entries) {
-         if (seen.has(entry.sourceEntityId)) continue;
-         seen.add(entry.sourceEntityId);
-         if (shared.has(entry.sourceID)) continue;
-         // The name a self-instructed build writes: an author's `name=` as
-         // written, else Publisher's readable name, hashed over the source's
-         // identity (its declaring model and name), so two sources of one
-         // name in two models write two tables, as in a real destination, and
-         // a defaulted name never meets an author's. Quoted in DDL; recorded
-         // unquoted, as a build records it.
-         const plan = (
-            materializePlans as Record<string, { nameDefaulted?: true }>
-         )[entry.sourceID];
-         const declared = plan
-            ? !plan.nameDefaulted
-            : !!entry.annotationFields?.name?.trim();
-         const base = (entry.annotationFields?.name || entry.name).trim();
-         const table =
-            declared || entry.origin === "rollup"
-               ? base
-               : readableTableName({
-                    identity: {
-                       environmentName: "conform",
-                       packageName: "pkg",
-                       modelPath: entry.modelPath ?? "",
-                       sourceName: entry.name,
-                    },
-                    label: entry.name,
-                    dialect: entry.dialect ?? undefined,
-                    inDestination: !!entry.annotationFields?.storage,
-                 });
-         const quoted = `"${table.replace(/"/g, '""')}"`;
-         const storage = entry.annotationFields?.storage;
-         try {
-            // The tier gate a run applies before it builds a source
-            // (run_instructions.ts), so a fixture never builds by hand a
-            // table production would refuse; a refusal is recorded as the
-            // source's build error, and the source answers live.
-            const planned = compiled.tables[entry.sourceID]?.source;
-            if (!planned) {
-               throw new Error(
-                  `'${entry.name}' is in the wire plan but not the plan a run compiles`,
-               );
-            }
-            assertPlacementNamed(planned);
-            assertNoUnboundParameter(planned);
-            assertTierEligible(planned, !!storage, gateInputs);
-            const warehouse = await warehouseFor(entry.connectionName);
-            if (storage) {
-               const file = path.join(
-                  scratch,
-                  `${entry.sourceEntityId}.parquet`,
-               );
-               await warehouse.runSQL(
-                  `COPY (${entry.sql}) TO '${file.replace(/'/g, "''")}' (FORMAT PARQUET)`,
-               );
-               const select = `SELECT * FROM read_parquet('${file.replace(/'/g, "''")}')`;
-               // Cast to the declared types, as the storage build does.
-               const present = new Set(
-                  (
-                     (
-                        await lake.runSQL(`DESCRIBE ${select}`, {
-                           rowLimit: 10_000,
-                        })
-                     ).rows as { column_name: string }[]
-                  ).map((r) => r.column_name),
-               );
-               await lake.runSQL(
-                  `CREATE OR REPLACE TABLE ${quoted} AS ${castToDeclaredTypes(
-                     select,
-                     options.storeUncast
-                        ? []
-                        : declaredColumnsFor(pkg, entry).filter((c) =>
-                             present.has(c.name),
-                          ),
-                     castOptionsFor(pkg, entry),
-                  )}`,
-               );
-               const described = await lake.runSQL(`DESCRIBE ${quoted}`, {
-                  rowLimit: 10_000,
-               });
-               // Its column contract, read back as a build records it.
-               // Each column's gate judged by its origin's warehouse type,
-               // as a build judges it from its plan (instructed_build.ts).
-               const upstreamTypes = upstreamTypesOf(
-                  columnOriginsOf(structFor(pkg, entry)),
-                  readingsOf(entry.upstreamSchemas),
-               );
-               const contract = await captureTableContract({
-                  connection: lake,
-                  tableName: table,
-                  tier: "storage",
-                  live: liveCollationsOf(warehouse, entry.sql),
-                  ...(upstreamTypes ? { upstreamTypes } : {}),
-               });
-               stored[entry.sourceEntityId] = {
-                  sourceEntityId: entry.sourceEntityId,
-                  sourceName: entry.name,
-                  physicalTableName: table,
-                  connectionName: entry.connectionName,
-                  storageDestinationName: storage,
-                  realization: "COPY",
-                  rowCount: null,
-                  ...(entry.origin ? { origin: entry.origin } : {}),
-                  schema: (
-                     described.rows as {
-                        column_name: string;
-                        column_type: string;
-                     }[]
-                  ).map((r) => ({ name: r.column_name, type: r.column_type })),
-                  // What the plan read of its upstream tables, as a build
-                  // records it on its entry (instructed_build.ts).
-                  ...(entry.upstreamSchemas
-                     ? { upstreamSchemas: entry.upstreamSchemas }
-                     : {}),
-                  contract: await withLeafChecks(
-                     contract,
-                     entry.sourceID,
-                     warehouse,
-                  ),
-               };
-               built.push({ name: entry.name, tier: "storage" });
-            } else {
-               const origin = await warehouseFor(entry.connectionName);
-               await origin.runSQL(
-                  `CREATE OR REPLACE TABLE ${quoted} AS ${entry.sql}`,
-               );
-               // The warehouse's own column types, captured as a database
-               // build captures them (database_native_types.ts).
-               const nativeSchema =
-                  STRICT_ORIGIN || options.captureNoNativeSchema
-                     ? undefined
-                     : await capturedNativeSchema({
-                          run: (sql) =>
-                             warehouse.runSQL(sql, { rowLimit: 10_000 }),
-                          physicalTableName: table,
-                          dialect: warehouse.dialectName,
-                          sourceName: entry.name,
-                       });
-               // Its column contract, as a build records it; a fixture whose
-               // point is a table with none records none (contract_missing).
-               const contract = options.captureNoNativeSchema
-                  ? undefined
-                  : await captureTableContract({
-                       connection: origin,
-                       tableName: table,
-                       tier: "database",
-                    });
-               database[entry.sourceEntityId] = {
-                  tableName: table,
-                  connectionName: entry.connectionName ?? "duckdb",
-                  ...(nativeSchema ? { nativeSchema } : {}),
-                  ...(contract
-                     ? {
-                          contract: await withLeafChecks(
-                             contract,
-                             entry.sourceID,
-                             warehouse,
-                          ),
-                       }
-                     : {}),
-               };
-               built.push({ name: entry.name, tier: "database" });
-            }
-         } catch (error) {
-            buildErrors[entry.name] =
-               error instanceof Error ? error.message : String(error);
+   // Sources an author's name= puts on one table are refused by a
+   // self-instructed run (only reachable under the collision opt-out), so
+   // neither is built: read off the plan the run compiles.
+   const shared =
+      pkg.materialization().persistenceCollisionWarnings().length > 0
+         ? sharedTables(
+              await compilePackageBuildPlan(pkg, undefined, {
+                 keepIncrementalUnbuildable: true,
+              }),
+           )
+         : new Map<string, string>();
+   // The plan a run compiles, whose tier gate the run applies.
+   const compiled = await runPlan();
+   const gateInputs = tierGateInputs(compiled);
+   for (const entry of entries) {
+      if (seen.has(entry.sourceEntityId)) continue;
+      seen.add(entry.sourceEntityId);
+      if (shared.has(entry.sourceID)) continue;
+      // The name a self-instructed build writes: an author's `name=` as
+      // written, else Publisher's readable name, hashed over the source's
+      // identity (its declaring model and name), so two sources of one
+      // name in two models write two tables, as in a real destination, and
+      // a defaulted name never meets an author's. Quoted in DDL; recorded
+      // unquoted, as a build records it.
+      const plan = (
+         materializePlans as Record<string, { nameDefaulted?: true }>
+      )[entry.sourceID];
+      const declared = plan
+         ? !plan.nameDefaulted
+         : !!entry.annotationFields?.name?.trim();
+      const base = (entry.annotationFields?.name || entry.name).trim();
+      const table =
+         declared || entry.origin === "rollup"
+            ? base
+            : readableTableName({
+                 identity: {
+                    environmentName: "conform",
+                    packageName: "pkg",
+                    modelPath: entry.modelPath ?? "",
+                    sourceName: entry.name,
+                 },
+                 label: entry.name,
+                 dialect: entry.dialect ?? undefined,
+              });
+      const quoted = `"${table.replace(/"/g, '""')}"`;
+      try {
+         // The tier gate a run applies before it builds a source
+         // (run_instructions.ts), so a fixture never builds by hand a
+         // table production would refuse; a refusal is recorded as the
+         // source's build error, and the source answers live.
+         const planned = compiled.tables[entry.sourceID]?.source;
+         if (!planned) {
+            throw new Error(
+               `'${entry.name}' is in the wire plan but not the plan a run compiles`,
+            );
          }
+         assertPlacementNamed(planned);
+         assertNoUnboundParameter(planned);
+         assertTierEligible(planned, gateInputs);
+         const warehouse = await warehouseFor(entry.connectionName);
+         await warehouse.runSQL(
+            `CREATE OR REPLACE TABLE ${quoted} AS ${entry.sql}`,
+         );
+         // The warehouse's own column types, captured as a database
+         // build captures them (database_native_types.ts).
+         const nativeSchema =
+            STRICT_ORIGIN || options.captureNoNativeSchema
+               ? undefined
+               : await capturedNativeSchema({
+                    run: (sql) => warehouse.runSQL(sql, { rowLimit: 10_000 }),
+                    physicalTableName: table,
+                    dialect: warehouse.dialectName,
+                    sourceName: entry.name,
+                 });
+         // Its column contract, as a build records it; a fixture whose
+         // point is a table with none records none (contract_missing).
+         const contract = options.captureNoNativeSchema
+            ? undefined
+            : await captureTableContract({
+                 connection: warehouse,
+                 tableName: table,
+              });
+         database[entry.sourceEntityId] = {
+            tableName: table,
+            connectionName: entry.connectionName ?? "duckdb",
+            ...(nativeSchema ? { nativeSchema } : {}),
+            ...(contract
+               ? {
+                    contract: await withLeafChecks(
+                       contract,
+                       entry.sourceID,
+                       warehouse,
+                    ),
+                 }
+               : {}),
+         };
+         built.push({ name: entry.name, tier: "database" });
+      } catch (error) {
+         buildErrors[entry.name] =
+            error instanceof Error ? error.message : String(error);
       }
-   } finally {
-      fs.rmSync(scratch, { recursive: true, force: true });
    }
    // Every table was built by this run, so none is carried with an anchor of
    // its own.
@@ -1236,7 +1087,6 @@ async function buildAll(
          ),
       );
    stamp(database);
-   stamp(stored);
    // As the server binds (environment.ts): with the column reads it binds
    // with, so a stored column the database holds as another type (F-13: a
    // HUGEINT DuckLake keeps as a DOUBLE) is guarded here as it is there, and
@@ -1247,117 +1097,7 @@ async function buildAll(
       database: database as never,
       observed: await mz.readDatabaseColumns(database as never),
    });
-   await mz.bindCompiled({
-      storage: stored as never,
-      storageObserved: await mz.readStorageColumns(stored as never),
-   });
-   return { built, buildErrors, database, stored };
-}
-
-/**
- * What decides the planned source's build casts beyond its declared types:
- * the query time zone its rows are computed in, under which a build leaves a
- * `date` uncast (`storageBuildCasts`). An author source's own; for a
- * generated build source (a persisted view's), its source's and the view's
- * stages'.
- */
-function castOptionsFor(
-   pkg: Package,
-   entry: { name: string; modelPath?: string },
-): BuildCastOptions {
-   const def = entry.modelPath
-      ? pkg.getModel(entry.modelPath)?.getModelDef()
-      : undefined;
-   if (!def) return {};
-   const struct = def.contents?.[entry.name];
-   let queryTimezone: string | undefined;
-   if (struct) {
-      queryTimezone = queryTimezoneOf(struct);
-   } else {
-      const plan = planModelPersistedViews(def).plans.find(
-         (p) => p.buildSourceName === entry.name,
-      );
-      const source = plan
-         ? (SourceMap.of(def).node(plan.sourceID)?.def as
-              | {
-                   queryTimezone?: unknown;
-                   fields?: {
-                      type?: unknown;
-                      name?: unknown;
-                      as?: unknown;
-                      pipeline?: unknown;
-                   }[];
-                }
-              | undefined)
-         : undefined;
-      const view = source?.fields?.find(
-         (f) => f.type === "turtle" && (f.as ?? f.name) === plan?.viewName,
-      );
-      queryTimezone = queryTimezoneOf({
-         queryTimezone: source?.queryTimezone,
-         query: {
-            pipeline: Array.isArray(view?.pipeline) ? view.pipeline : [],
-         },
-      });
-   }
-   return queryTimezone ? { queryTimezone } : {};
-}
-
-/**
- * The scalar dimensions the planned source declares, read from its model's
- * compiled definition, or for a generated build source its plan entry's
- * columns: what a storage build casts its columns to. None when neither can
- * be read (the build then runs uncast, as a build does when it cannot read
- * the field list).
- */
-/** The author's compiled source a plan entry names, or undefined (a generated build source). */
-function structFor(
-   pkg: Package,
-   entry: { name: string; modelPath?: string },
-): unknown {
-   const def = entry.modelPath
-      ? pkg.getModel(entry.modelPath)?.getModelDef()
-      : undefined;
-   return def?.contents?.[entry.name];
-}
-
-/** A plan entry's upstream tables, as the readings its plan read them from. */
-function readingsOf(
-   schemas: readonly UpstreamTableSchema[] | null | undefined,
-): UpstreamSchemaReadings | undefined {
-   if (!schemas) return undefined;
-   return Object.fromEntries(
-      schemas.map((t) => [
-         upstreamTableKey(t),
-         t.columns
-            ? {
-                 columns: t.columns,
-                 ...(t.dialect ? { dialect: t.dialect } : {}),
-              }
-            : { unread: t.unread ?? "read_failed" },
-      ]),
-   );
-}
-
-function declaredColumnsFor(
-   pkg: Package,
-   entry: { name: string; modelPath?: string; columns?: unknown[] },
-): DeclaredColumn[] {
-   const def = entry.modelPath
-      ? pkg.getModel(entry.modelPath)?.getModelDef()
-      : undefined;
-   const struct = def?.contents?.[entry.name] as
-      | { fields?: { expressionType?: string }[] }
-      | undefined;
-   // A generated build source (a persisted view's) is no name of the author's
-   // model: its plan entry's columns are the ones a build casts to
-   // (`storageBuildCasts`, from the same field list).
-   if (!struct) return declaredColumnsOf(entry.columns);
-   return declaredColumnsOf(
-      (struct?.fields ?? []).filter(
-         (f) => f.expressionType === undefined || f.expressionType === "scalar",
-      ),
-   );
+   return { built, buildErrors, database };
 }
 
 /** A leg's entry in a path report's `considered`, when it skipped. */

@@ -6,8 +6,7 @@
  * inputs and the per-source outcomes its build loop accumulates. Also the
  * instruction lookup ({@link indexInstructions}, {@link resolveInstruction}),
  * the refusals made before anything is written
- * ({@link assertNoTableCollisions}, {@link assertInstructedDestinationWritable}),
- * and {@link recordInstructedBuildFailure}. Read by the materialization
+ * ({@link assertNoTableCollisions}), and {@link recordInstructedBuildFailure}. Read by the materialization
  * service, the instructed build and run instructions.
  *
  * Writes nothing outside the run object; logs and counts instructions that
@@ -17,13 +16,10 @@
 
 import type { Manifest, PersistSource } from "@malloydata/malloy";
 import {
-   BadRequestError,
    MaterializationEligibilityError,
    TableOwnershipError,
    ContractCaptureFailedError,
    SchemaIncompatibleError,
-   UpstreamContractInsufficientError,
-   UpstreamContractUnreadError,
    UpstreamConnectionUnprovenError,
 } from "../../../errors";
 import { logger } from "../../../logger";
@@ -45,12 +41,7 @@ import type {
 } from "../domain/types";
 import { errMessage } from "../../../utils";
 import { redactPgSecrets, redactStorageUrls } from "../../../pg_helpers";
-import {
-   addressSQL,
-   declaredStorage,
-   plannedAddressOf,
-   type RunPlan,
-} from "./run_plan";
+import { addressSQL, plannedAddressOf, type RunPlan } from "./run_plan";
 import { sourcesInBuildOrder } from "../domain/compiled_build_plan";
 import {
    classifySourceFailure,
@@ -59,6 +50,7 @@ import {
    type FailedUpstream,
 } from "./build_failure_class";
 import { redactConnectionSecrets } from "./connection_redaction";
+import { managedWriteConfigs } from "./managed_build";
 import {
    type BuildEnvironment,
    type ChainedPlanFacts,
@@ -92,7 +84,7 @@ export interface InstructedBuildOptions {
    instructions: BuildInstruction[];
    seedEntries: Record<string, ManifestEntry>;
    signal: AbortSignal;
-   /** Used only to reclaim this run's storage tables on failure. */
+   /** The package the run builds, for its table marks and its logs. */
    owner?: { environmentId: string; packageName: string };
    buildMetadata?: BuildQueryMetadata;
    /** Undefined leaves every source on the full-rebuild path. */
@@ -103,8 +95,8 @@ export interface InstructedBuildOptions {
     */
    priorRefusals?: RefusedSource[];
    /**
-    * Tiers auto-run already cleared (see deriveSelfInstructions); a listed
-    * source is not asserted again.
+    * The sources auto-run already cleared (see deriveSelfInstructions); a
+    * listed source is not asserted again.
     */
    clearedTiers?: ReadonlyMap<string, EligibilityTier>;
    /**
@@ -118,7 +110,7 @@ export interface InstructedBuildOptions {
    refusedAtPlan?: (instruction: BuildInstruction) => RefusedSource | undefined;
    /**
     * The host instructed this run (orchestrated): a host-supplied upstream
-    * entry at the wrong tier is refused, not recomputed (see
+    * entry the build cannot use is refused, not recomputed (see
     * ChainedPlanFacts.hostInstructed).
     */
    hostInstructed?: boolean;
@@ -154,7 +146,7 @@ export interface InstructedBuildOptions {
 }
 
 /** The eligibility gate a source was cleared by. */
-export type EligibilityTier = "storage" | "database";
+export type EligibilityTier = "database";
 
 /**
  * Everything one instructed build run reads and records, in one place: the
@@ -180,15 +172,6 @@ export interface InstructedRun
    index: InstructionIndex;
    manifest: Manifest;
    entries: Record<string, ManifestEntry>;
-   // Entries this run actually CREATED, as opposed to the seeded/carried ones
-   // above. Only these are eligible for failure-path reclaim: a carried entry
-   // names a table an earlier successful run built and a live manifest may still
-   // serve, so dropping one would be data loss rather than cleanup.
-   builtThisRun: ManifestEntry[];
-   // Stored tables this run wrote and deliberately will NOT reclaim, so a
-   // failure can name them. See reportRetainedStorageTables for why the list
-   // cannot say which of them is actually unreferenced.
-   retainedThisRun: ManifestEntry[];
    failures: Record<string, SourceFailure>;
    /**
     * The instructions a planned source resolved to in the loop: every other
@@ -437,8 +420,7 @@ export function planRefusalOf(
 /**
  * Two definitions on one physical table is refused BEFORE anything is
  * written. A mid-loop throw would leave the pair's FIRST table already
- * replaced, and nothing restores it: the failure path reclaims storage tables
- * only, and even a reclaimed one cannot restore the rows it overwrote.
+ * replaced, and nothing restores the rows it overwrote.
  *
  * Not host-only: a host's instructions can put two definitions on one table
  * that the model does not, so this build refuses them itself.
@@ -448,7 +430,7 @@ export function assertNoTableCollisions(
    plan: AddressedPlan,
    index: InstructionIndex,
 ): void {
-   // Keyed by the table segment on its connection or destination: `main.t`
+   // Keyed by the table segment on its connection: `main.t`
    // and `t` may be one table, as the plan's collision check reads them
    // (tableNamesMeet).
    const claimedBy = new Map<
@@ -492,17 +474,13 @@ export function assertNoTableCollisions(
             index.bySourceID.get(persistSource.sourceID) ??
             index.bySourceEntityId.get(address);
          if (!instruction) continue;
-         // Compared as the plan compares them: folded where the
-         // destination folds table names to one case.
-         const table = tableNamesFoldCase(
-            persistSource.dialectName,
-            !!instruction.destination,
-         )
+         // Compared as the plan compares them: folded where the dialect
+         // folds table names to one case.
+         const table = tableNamesFoldCase(persistSource.dialectName)
             ? instruction.physicalTableName.toLowerCase()
             : instruction.physicalTableName;
          const target = JSON.stringify([
-            instruction.destination ? "destination" : "connection",
-            instruction.destination ?? build.connectionName,
+            build.connectionName,
             tableNameParts(table).leaf,
          ]);
          const claims = claimedBy.get(target) ?? [];
@@ -558,99 +536,6 @@ export function assertNoTableCollisions(
    }
 }
 
-/**
- * Refuse an instruction whose destination cannot be written as instructed.
- * Thrown inside the per-source build, so it fails that source alone.
- */
-export function assertInstructedDestinationWritable(
-   persistSource: PersistSource,
-   instruction: BuildInstruction,
-   compiled: RunPlan,
-): void {
-   // The source DECLARES `storage=` but the instruction carries no
-   // destination (org not enabled, resolution failed, field omitted).
-   // Unchecked, `isStorageBuild` is false in buildOneSource and the source is
-   // CTAS'd into its own warehouse. `storage=` says where the data may be
-   // written; it is not consent to a warehouse write (which a read-only
-   // production credential usually cannot do, so the symptom would be a
-   // permission error naming neither cause). Independent of the mode: no
-   // reading of `storage=` makes the source warehouse right.
-   //
-   // Thrown per source, not per run, because these causes hit some sources
-   // and not others; failing the run would take down unrelated database
-   // sources too.
-   const declared = declaredStorage(persistSource);
-   if (declared && !instruction.destination) {
-      throw new BadRequestError(
-         `${declaredStorageSubject(persistSource, compiled, declared)}` +
-            `, but the build was instructed with no storage ` +
-            `destination, so there is nowhere it may be written. ` +
-            `Refusing rather than building the table into the source ` +
-            `warehouse, which the annotation asked it not to be ` +
-            `written to.`,
-      );
-   }
-}
-
-/**
- * What declared a source's `storage=`, in the words its author wrote: the
- * planned table's `origin` decides it, never the `#@ persist storage=` line
- * the planner reads, which a `#(materialize)` source's build source and a
- * rollup carry synthesized. A rollup is named by its base and grain, as
- * `#(rollup)` (or v1's `#@ preaggregate`), whose grain renders as a set: the
- * wire plan sorts and dedupes dimensions, so quoting it would misrepresent the
- * author's order. A `#(materialize)` source by its own name, not its build
- * source's.
- */
-function declaredStorageSubject(
-   persistSource: PersistSource,
-   compiled: RunPlan,
-   declared: string,
-): string {
-   const table = compiled.tables[persistSource.sourceID];
-   const origin = table
-      ? originOfTable(table.kind, persistSource.sourceID)
-      : "persist";
-   switch (origin) {
-      case "rollup": {
-         const rollup = table?.rollup;
-         const at = rollup
-            ? `Measures of \`${rollup.baseSourceName}\` pre-aggregated at ` +
-              `grain (${rollup.grainDimensions.join(", ")})`
-            : `Rollup '${persistSource.name}'`;
-         return (
-            `${at} declare \`storage=${declared}\` on ` +
-            `\`#(rollup)\` (or v1's \`#@ preaggregate\`)`
-         );
-      }
-      case "materialize":
-         return (
-            `Source '${table?.materialize?.sourceName ?? persistSource.name}' ` +
-            `declares \`#(materialize) storage=${declared}\``
-         );
-      case "view": {
-         // A persisted view's build source is `<source>__<view>__view`.
-         const [, source, view] =
-            /^(.+)__(.+)__view$/.exec(persistSource.name) ?? [];
-         return view
-            ? `\`#@ persist storage=${declared}\` on view '${view}' of ` +
-                 `source '${source}'`
-            : `View source '${persistSource.name}' declares ` +
-                 `\`#@ persist storage=${declared}\``;
-      }
-      case "query": {
-         // A persisted named query's build source is `<query>__query`.
-         const [, query] = /^(.+)__query$/.exec(persistSource.name) ?? [];
-         return `\`#@ persist storage=${declared}\` on query '${query ?? persistSource.name}'`;
-      }
-      default:
-         return (
-            `Source '${persistSource.name}' declares ` +
-            `\`#@ persist storage=${declared}\``
-         );
-   }
-}
-
 /** Record one instructed source's build failure on the run. */
 export function recordInstructedBuildFailure(
    run: InstructedRun,
@@ -677,11 +562,16 @@ export function recordInstructedBuildFailure(
    // walked. A connection missing from the environment makes
    // getApiConnection throw; fall back to the connection-free redactor rather
    // than leak.
+   // A managed connection's build writes with a storage destination's
+   // credentials (managed_build.ts), so those are redacted too.
    let reason: string;
    try {
       reason = redactConnectionSecrets(
          errMessage(buildErr),
-         run.environment.getApiConnection(persistSource.connectionName),
+         ...managedWriteConfigs(
+            run.environment.getApiConnection(persistSource.connectionName),
+            run.environment.listStorageDestinations?.() ?? [],
+         ),
       );
    } catch {
       reason = redactStorageUrls(redactPgSecrets(errMessage(buildErr)));
@@ -728,9 +618,6 @@ export function recordInstructedBuildFailure(
             sourceEntityId,
             sourceName: persistSource.name,
             physicalTableName: instruction.physicalTableName,
-            ...(instruction.destination
-               ? { destination: instruction.destination }
-               : {}),
          },
          buildErr,
          retryable,
@@ -749,25 +636,14 @@ export function recordInstructedBuildFailure(
       // source the run's cancel stopped, which did not fail (the run settles
       // CANCELLED, and its status is the signal).
       ...(retryable !== undefined && !run.signal?.aborted ? { retryable } : {}),
-      // Lets a consumer tell a database failure from a `storage=` one; it
-      // keys by `storageDestinationName ?? connectionName`, like a
-      // successful ManifestEntry.
+      // Keyed like a successful ManifestEntry.
       connectionName: persistSource.connectionName,
-      ...(instruction.destination
-         ? { storageDestinationName: instruction.destination }
-         : {}),
       // A bounded code beside the prose, for a refusal a client branches on.
       ...(buildErr instanceof TableOwnershipError ||
       buildErr instanceof ContractCaptureFailedError ||
       buildErr instanceof SchemaIncompatibleError ||
-      buildErr instanceof UpstreamContractInsufficientError ||
-      buildErr instanceof UpstreamContractUnreadError ||
       buildErr instanceof UpstreamConnectionUnprovenError
          ? { code: buildErr.code }
-         : {}),
-      ...(buildErr instanceof UpstreamContractInsufficientError ||
-      buildErr instanceof UpstreamContractUnreadError
-         ? { staleUpstreams: [...buildErr.staleUpstreams] }
          : {}),
    };
    // Deprecated mirror into `entries` for consumers that read the failure

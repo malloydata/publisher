@@ -234,6 +234,10 @@ describe("the concurrency gate guards exactly the routes that do database work",
                `POST ${project}/connections/:connectionName/${op}`,
                `POST ${projectPkg}/connections/:connectionName/${op}`,
             ]),
+            // A proxy's extract describe plans the query on the database
+            // (environment connections only, on both prefixes).
+            `POST ${env}/connections/:connectionName/extractDescribe`,
+            `POST ${project}/connections/:connectionName/extractDescribe`,
             // The report save compiles, then writes under the package lock
             // across a full reload. Its GET twin reads and is ungated.
             `PUT ${pkg}/models/*?`,

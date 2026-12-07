@@ -48,8 +48,7 @@
     "sources": {
       "daily@<hammer>/bml/bml.malloy": {
         "annotationFields": {
-          "name": "bml_daily",
-          "storage": "lake"
+          "name": "bml_daily"
         },
         "columns": [
           {

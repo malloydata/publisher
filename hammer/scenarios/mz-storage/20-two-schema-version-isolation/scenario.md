@@ -11,7 +11,7 @@ SPDX-License-Identifier: MIT
 # Two deployments of one source keep isolated snapshots in their own schemas
 
 Two deployments of the SAME logical source (identical Malloy, identical SQL)
-persist into two different DuckLake schemas — `v1.daily` and `v2.daily` — like a
+persist into two different warehouse schemas — `v1.daily` and `v2.daily` — like a
 blue/green or per-tenant rollout. This proves two things the single-source
 scenarios can't:
 
@@ -49,7 +49,7 @@ Version 1 persists into schema `v1`.
 
 source: orders is orders_pg.table('public.mz_orders')
 
-#@ persist name="v1.daily" storage=lake
+#@ persist name="v1.daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -65,29 +65,32 @@ Version 2 is byte-for-byte the same source, but persists into schema `v2`.
 
 source: orders is orders_pg.table('public.mz_orders')
 
-#@ persist name="v2.daily" storage=lake
+#@ persist name="v2.daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 ```
 
-## Operator lake
+## Operator orders_pg
 
-The operator provisions both schemas on the destination (the tier does not
-auto-create them) — via its own read-write DuckLake client, external to the
-publisher.
+The operator provisions both schemas in the warehouse (the tier does not
+auto-create them), external to the publisher.
 
 ```sql
 CREATE SCHEMA IF NOT EXISTS v1;
 CREATE SCHEMA IF NOT EXISTS v2;
 ```
 
+## Restart
+
+The packages are planned again, and their schemas are found.
+
 ## Publish mzv1
 
-Version 1 materializes into `lake.v1.daily`, capturing the initial source.
+Version 1 materializes into `v1.daily`, capturing the initial source.
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Query v1 daily (pkg=mzv1)
 
@@ -125,10 +128,10 @@ Expect:
 
 ## Publish mzv2
 
-Version 2 materializes into `lake.v2.daily` NOW, capturing the mutated source —
+Version 2 materializes into `v2.daily` NOW, capturing the mutated source —
 a distinct table in a distinct schema.
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Query v2 daily (pkg=mzv2)
 

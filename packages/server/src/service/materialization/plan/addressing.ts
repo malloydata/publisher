@@ -18,15 +18,10 @@ import type {
 } from "@malloydata/malloy";
 import { makeDigest } from "@malloydata/malloy";
 import { errorCodeOf } from "../../../error_code";
-import { getPersistAddressIncludesDestination } from "../../../config";
 import { tableNamesFoldCase } from "../domain/storage_table_path";
 import { tableNamesMeet } from "../domain/table_name";
-import {
-   declaredStorage,
-   deriveAnnotationFields,
-} from "./persist_source_fields";
+import { deriveAnnotationFields } from "./persist_source_fields";
 import type { SourceBuild } from "../domain/compiled_build_plan";
-import { tableOwnerOf } from "./declaration";
 import { targetUpstreams } from "./table_reads";
 import { sourceReads } from "../../governance/ir/source_reads";
 import {
@@ -35,10 +30,6 @@ import {
    upstreamSchemaFold,
    upstreamSchemasOf,
 } from "../domain/upstream_schemas";
-import {
-   plannedModelDefOf,
-   sourceDefOf,
-} from "../../governance/ir/compiled_model";
 
 /** Project Malloy's targets for one connection into a {@link SourceBuild}. */
 function sourceBuildOf(
@@ -157,7 +148,7 @@ export function attachBuildTarget(
 /**
  * Test doubles' chosen addresses, keyed by their TARGET. A fake target names
  * the address its fixture asserts, where a real one is hashed; a source with a
- * destination folded into its address still folds it over the chosen one (see
+ * fold in its address still folds it over the chosen one (see
  * {@link computeSourceEntityId}), so a regression there is not hidden. Set only by
  * `test_helpers/materialization_test_fixtures`, never on a real target.
  */
@@ -354,12 +345,11 @@ export function computeSourceEntityId(
    // must not move it either (fact 1 in incremental_compiler_contract.spec.ts).
    //
    // Hashed the way the compiler hashes a BuildID (`makeDigest(digest, sql)`)
-   // over `addressText`: the target's `sql`, plus, with
-   // PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION on, the `storage=`
-   // destination. Without it, it equals the target's own `buildId`
-   // (build_targets_address_equality pins that); otherwise the two differ and
-   // `manifestForCompiler` carries an entry under both. The digest stays the
-   // caller's, so the same SQL on another connection is another table.
+   // over `addressText`: the target's `sql`, plus its folds. With none, it
+   // equals the target's own `buildId` (build_targets_address_equality pins
+   // that); otherwise the two differ and `manifestForCompiler` carries an
+   // entry under both. The digest stays the caller's, so the same SQL on
+   // another connection is another table.
    //
    // The upstream fold names each table the build reads with its columns'
    // native types (domain/upstream_schemas.ts), so a column retyped upstream,
@@ -369,7 +359,7 @@ export function computeSourceEntityId(
    const upstream = upstreamFoldOf(source, upstreamSchemas, resolved.sql);
    const chosen = testAddresses.get(resolved);
    if (chosen !== undefined) {
-      const layout = addressText(source, "", fold, upstream);
+      const layout = addressText("", fold, upstream);
       return layout === "" ? chosen : makeDigest(chosen, layout);
    }
    const digest = connectionDigests[source.connectionName];
@@ -377,7 +367,7 @@ export function computeSourceEntityId(
    // every such connection's sources with one SQL would share one address,
    // so the source has none: not built, answered live.
    if (digest === undefined) throw new ConnectionUnresolvedError(source);
-   return makeDigest(digest, addressText(source, resolved.sql, fold, upstream));
+   return makeDigest(digest, addressText(resolved.sql, fold, upstream));
 }
 
 /** `err`'s code, when it names more than its class (`errorCodeOf`). */
@@ -486,7 +476,7 @@ export function upstreamSchemasOfSource(
  * The key the compiler itself files a source's table under: its target's
  * `buildId`, which the compiler computed and looks tables up by. Like
  * {@link computeSourceEntityId} but without what {@link addressText} folds in
- * (a destination, a distinct `name=` or projection), so for a source that has
+ * (a distinct `name=`, its upstream schemas), so for a source that has
  * one the two differ and a manifest handed to the compiler carries the entry
  * under both (see `manifestForCompiler`). Sources folded apart share one
  * compiler key, whose entry is then either of their tables: the same rows.
@@ -504,39 +494,18 @@ export function compilerBuildId(
 }
 
 /**
- * The storage destination folded into `source`'s address, or undefined: the
- * destination it declares with `storage=`, when
- * `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` is on. Undefined for every database source, so turning the
- * switch on moves no database address.
- */
-export function addressDestination(source: PersistSource): string | undefined {
-   if (!getPersistAddressIncludesDestination()) return undefined;
-   try {
-      return declaredStorage(source);
-   } catch {
-      // An unreadable annotation addresses as database.
-      return undefined;
-   }
-}
-
-/**
  * Fold what the target's `sql` cannot carry into the text a source's address
- * is computed from: (behind a switch) the storage destination it builds
- * into, and the author's `name=` (or stored projection) where another source
- * of the same build names (or stores) another table
- * ({@link foldDistinctTableNames}). The target's `sql` carries no annotation
- * bytes, so without this a source moved to `storage=` would keep its
- * database address, and two `name=`s on one build would get one
- * table.
+ * is computed from: the author's `name=` where another source of the same
+ * build names another table ({@link foldDistinctTableNames}). The target's
+ * `sql` carries no annotation bytes, so without this two `name=`s on one
+ * build would get one table.
  *
- * The destination is derived here rather than passed in so every caller
- * agrees (`build_targets_address_equality` pins it); the table fold is the
- * plan's, which every caller addressing a plan's source passes. Nothing to fold appends
+ * The table fold is the plan's, which every caller addressing a plan's
+ * source passes. Nothing to fold appends
  * nothing, keeping such addresses stable; a change moves the address once,
  * which is the rebuild the author asked for.
  */
 export function addressText(
-   source: PersistSource,
    sql: string,
    /** The source's entry in its plan's {@link TableFolds}. */
    tableFold?: string,
@@ -544,77 +513,9 @@ export function addressText(
    upstream?: string,
 ): string {
    let text = sql;
-   const destination = addressDestination(source);
-   if (destination !== undefined) text += `\n-- stored in: ${destination}`;
    if (tableFold) text += `\n-- table: ${tableFold}`;
    if (upstream) text += `\n-- upstream schemas: ${upstream}`;
    return text;
-}
-
-/**
- * Where `source`'s `#@` persist declaration is written: an extension that
- * inherits its base's declaration names the base's line. Its sourceID when it
- * carries no located note.
- */
-function declarationOf(source: PersistSource): string {
-   try {
-      const note = source.annotations.forRoute("@")[0] as
-         | { at?: { url: string; range: { start: { line: number } } } }
-         | undefined;
-      if (note?.at) return `${note.at.url}:${note.at.range.start.line}`;
-   } catch {
-      // Unreadable: its own declaration.
-   }
-   return source.sourceID;
-}
-
-/**
- * Whether `source` writes its own `#@` declaration rather than only
- * inheriting its base's (an extension), by the one ownership rule
- * (`tableOwnerOf`): own on either shape. A source whose notes cannot be read
- * or attributed does not declare.
- */
-export function declaresOwnPersist(source: PersistSource): boolean {
-   try {
-      const def = sourceDefOf(source as unknown as { _sourceDef: unknown });
-      if (!def || typeof def !== "object") return false;
-      const modelDef = plannedModelDefOf(
-         source as { _model?: { _modelDef?: unknown } },
-      ) as { contents?: unknown } | undefined;
-      const contents =
-         modelDef?.contents && typeof modelDef.contents === "object"
-            ? (modelDef.contents as Record<string, unknown>)
-            : {};
-      const owner = tableOwnerOf(
-         def as Parameters<typeof tableOwnerOf>[0],
-         contents,
-      );
-      return (
-         owner === "persist" ||
-         owner === "not_materializable" ||
-         owner === "both"
-      );
-   } catch {
-      return false;
-   }
-}
-
-/**
- * The columns a `storage=` build of `source` stores (as
- * projectToStoredColumns writes them), sorted; "" for a database source,
- * whose build writes its whole query, or one whose columns cannot be read
- * (its storage build refuses on its own).
- */
-function storedProjection(
-   source: PersistSource,
-   storedColumns: (source: PersistSource) => string[],
-): string {
-   try {
-      if (!declaredStorage(source)) return "";
-      return [...storedColumns(source)].sort().join(",");
-   } catch {
-      return "";
-   }
 }
 
 /**
@@ -931,27 +832,10 @@ export function planAddressOf(
  * one table, or all name none, keeps every source on the plain address: the
  * same source reached from two models, or identical SQL with no `name=`.
  *
- * Likewise two `storage=` declarations of one build that store different
- * columns (one keeps a column `private:`, the other drops it with `except:`):
- * each is addressed with its declaring source's projection folded in, so a
- * column one drops is never at rest in the other's table. An extension that
- * inherits a declaration is on its table. Two such sources with one `name=`
- * then sit on two addresses at one table, which is the author's collision,
- * reported, and refused by an auto-run (see sharedTables).
- *
- * Likewise twins: two sources of one build in two places, one in its own
- * warehouse and one with `storage=` (or two destinations), are two tables.
- * Each `storage=` twin is addressed with its destination folded in and the
- * database one keeps the plain address, so a run's manifest holds both and
- * the database chain over the database twin is never handed the stored
- * one. `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` folds every
- * `storage=` destination in already, so there no twin shares an address.
- *
- * So only an address that held sources naming or storing different tables,
- * or building in different places, moves, and the result does not depend on
- * build order. A source moves when a same-build source naming another table
- * (or building in another place) is added or removed, so its table is rebuilt
- * once then.
+ * So only an address that held sources naming different tables moves, and
+ * the result does not depend on build order. A source moves when a
+ * same-build source naming another table is added or removed, so its table
+ * is rebuilt once then.
  *
  * Names are compared as persistTableTarget compares them: case folded where
  * the destination folds it, and two names that may be one table
@@ -962,37 +846,26 @@ export function planAddressOf(
  * carried on the plan, so a plan less its refused sources keeps the
  * addresses.
  */
-export function foldDistinctTableNames(
-   plan: {
-      tables: Readonly<
-         Record<
-            string,
-            {
-               source: PersistSource;
-               target?: BuildTarget;
-               rollup?: { namespace?: string; prefix?: string };
-               materialize?: { nameDefaulted?: true };
-            }
-         >
-      >;
-      connectionDigests: Record<string, string>;
-   },
-   /**
-    * The columns a `storage=` build of a source writes
-    * (build_plan's storedColumnNames); a throw reads as none.
-    */
-   storedColumns: (source: PersistSource) => string[],
-): TableFolds {
+export function foldDistinctTableNames(plan: {
+   tables: Readonly<
+      Record<
+         string,
+         {
+            source: PersistSource;
+            target?: BuildTarget;
+            rollup?: { namespace?: string; prefix?: string };
+            materialize?: { nameDefaulted?: true };
+         }
+      >
+   >;
+   connectionDigests: Record<string, string>;
+}): TableFolds {
    const groups = new Map<
       string,
       {
          sourceID: string;
          name: string;
          defaulted: boolean;
-         stores: string;
-         declaration: string;
-         declares: boolean;
-         tier: string;
       }[]
    >();
    for (const [sourceID, table] of Object.entries(plan.tables)) {
@@ -1007,7 +880,6 @@ export function foldDistinctTableNames(
       } catch {
          continue; // Unaddressable: refused on its own path.
       }
-      const rollup = !!table.rollup;
       // A rollup's table is told apart by its container (its `name=`'s, or
       // its base's) and its `name=` leaf, the prefix of its readable name:
       // one grain placed in two containers, or named by two leaves, is two
@@ -1026,17 +898,10 @@ export function foldDistinctTableNames(
          sourceID,
          // As persistTableTarget compares names: case folded where the
          // destination folds it, so `T` and `t` are one table there.
-         name: tableNamesFoldCase(
-            source.dialectName,
-            !!deriveAnnotationFields(source).storage?.trim(),
-         )
+         name: tableNamesFoldCase(source.dialectName)
             ? (declared ?? "").toLowerCase()
             : (declared ?? ""),
          defaulted,
-         stores: rollup ? "" : storedProjection(source, storedColumns),
-         declaration: declarationOf(source),
-         declares: declaresOwnPersist(source),
-         tier: storedTierOf(source),
       });
       groups.set(address, group);
    }
@@ -1047,66 +912,13 @@ export function foldDistinctTableNames(
       );
       const nameOf = (m: (typeof group)[number]) =>
          m.defaulted ? "" : tables.get(m.name)!;
-      // A database build stores its whole query, so only `storage=`
-      // sources are told apart by what they store, and only one declaration
-      // from another: an extension that inherits its base's `#@ persist` is
-      // its base's table, whatever it renames or adds.
-      // A declaration stores what its declaring source projects; an
-      // extension reads that table. With no declaring source among them (a
-      // hand-made plan), the first by sourceID.
-      const declared = new Map<string, { stores: string; declares: boolean }>();
-      for (const m of [...group].sort((a, b) =>
-         a.sourceID.localeCompare(b.sourceID),
-      )) {
-         if (m.stores === "") continue;
-         const held = declared.get(m.declaration);
-         if (held === undefined || (m.declares && !held.declares)) {
-            declared.set(m.declaration, {
-               stores: m.stores,
-               declares: m.declares,
-            });
-         }
-      }
-      const storesOf = (m: (typeof group)[number]) =>
-         m.stores === "" ? "" : declared.get(m.declaration)!.stores;
-      const projections = new Set(group.map(storesOf).filter((p) => p !== ""));
-      // Twins: one SQL built in two places (database and `storage=`, or two
-      // destinations) are two tables, so each `storage=` member folds in its
-      // destination and the database one keeps the plain address. An address
-      // whose sources all build in one place never moves.
-      const tiers = new Set(group.map((m) => m.tier));
-      const tableOf = (m: (typeof group)[number]) =>
-         storesOf(m) !== "" && projections.size > 1
-            ? `${nameOf(m)}\u0000${storesOf(m)}`
-            : nameOf(m);
-      const keyOf = (m: (typeof group)[number]) =>
-         tiers.size > 1 && m.tier !== ""
-            ? `${tableOf(m)}\u0003stored in: ${m.tier}`
-            : tableOf(m);
-      if (new Set(group.map(keyOf)).size < 2) continue;
-      // When only where they build tells them apart (twins under one name,
-      // or none), only the stored twins move: the database twin keeps its
-      // plain address, whatever `name=` both declare.
-      const byTierOnly = new Set(group.map(tableOf)).size < 2;
+      if (new Set(group.map(nameOf)).size < 2) continue;
       for (const member of group) {
-         if (byTierOnly && member.tier === "") continue;
-         const key = keyOf(member);
+         const key = nameOf(member);
          if (key) folds[member.sourceID] = key;
       }
    }
    return folds;
-}
-
-/**
- * The storage destination a source builds into, "" for its own warehouse:
- * its `storage=`. An unreadable annotation reads as database.
- */
-function storedTierOf(source: PersistSource): string {
-   try {
-      return declaredStorage(source)?.trim() ?? "";
-   } catch {
-      return "";
-   }
 }
 
 /**

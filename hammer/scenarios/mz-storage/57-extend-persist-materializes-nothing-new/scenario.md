@@ -44,7 +44,7 @@ collision). `daily_with_avg` only `extend`s `daily` with a query-time field.
 
 source: orders is orders_pg.table('public.xpn_orders')
 
-#@ persist name="daily_tbl" storage=lake
+#@ persist name="daily_tbl"
 source: daily is orders -> {
   group_by: order_date
   aggregate:
@@ -52,7 +52,7 @@ source: daily is orders -> {
     num_orders is count()
 }
 
-#@ persist name="daily_with_avg_tbl" storage=lake
+#@ persist name="daily_with_avg_tbl"
 source: daily_with_avg is daily extend {
   dimension: avg_order_value is total_amount / num_orders
 }
@@ -106,7 +106,7 @@ Expect:
 | daily          | daily_tbl          | A      |
 | daily_with_avg | daily_with_avg_tbl | B      |
 
-## Connection lake_probe (rows=2)
+## Connection orders_pg (rows=2)
 
 Both declared names are physically materialized, whatever the build order.
 
@@ -122,7 +122,7 @@ WHERE table_name IN ('daily_tbl','daily_with_avg_tbl')
 > one, named by build order). An *inherited* persist no longer makes an extension a
 > build target: since the persist flip (rule E1, `docs/persist-v2-native-design.md`
 > §3.3) an extension with no annotation of its own leaves the plan and reads its
-> base's table (see `extended-source-inherits-persist`). Still open: whether an *own*
+> base's table (see `extended-source-inherits-persist-database`). Still open: whether an *own*
 > `#@ persist` on an `extend` of a query-shaped source (this scenario) should be
 > accepted at all. It is query-shaped, so it plans and builds its own table, but that
 > table holds the same relation as the base's.

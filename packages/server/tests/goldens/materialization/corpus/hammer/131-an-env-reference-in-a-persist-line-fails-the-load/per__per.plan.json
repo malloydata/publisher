@@ -5,9 +5,9 @@
         "code": "persist-invalid",
         "message": "#@ persist source \"by_region\" is invalid: one of its lines reads the server's environment (`@env.`), which a materialization annotation may not: Publisher never reads it, so the line's directives are lost. Write the value into the model",
         "model": "per.malloy",
+        "outcome": "malformed",
         "route": "@",
-        "subject": "by_region",
-        "tier": "malformed"
+        "subject": "by_region"
       }
     ],
     "builds": [
@@ -55,7 +55,7 @@
     "omittedSources": [],
     "refusedSources": {
       "by_region@<hammer>/per/per.malloy": {
-        "message": "'by_region' cannot be materialized: one of its '#@' lines reads the server's environment (@env.), so Publisher ignores all of its '#@' directives (name=, storage=, queryMetadata) and serves it live rather than build a table where its author did not say. Move the value out of the model.",
+        "message": "'by_region' cannot be materialized: one of its '#@' lines reads the server's environment (@env.), so Publisher ignores all of its '#@' directives (name=, queryMetadata) and serves it live rather than build a table where its author did not say. Move the value out of the model.",
         "modelPath": "per.malloy",
         "name": "by_region",
         "origin": "persist",

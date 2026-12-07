@@ -22,7 +22,7 @@ const model = (route: string) => `##! experimental { persistence }
 import "raw.malloy"
 
 source: orders is orders_raw extend {
-  ${route} grain=["region"] storage="lake"
+  ${route} grain=["status"]
   measure: total is amount.sum()
   ${route} grain=["region"]
   measure: n is count()
@@ -30,7 +30,7 @@ source: orders is orders_raw extend {
 `;
 
 const QUERIES = [
-   "run: orders -> { group_by: region; aggregate: total; order_by: region }",
+   "run: orders -> { group_by: status; aggregate: total; order_by: status }",
    "run: orders -> { group_by: region; aggregate: n; order_by: region }",
 ];
 
@@ -91,7 +91,7 @@ describe("#(preaggregate), #(rollup)'s deprecated spelling, as a package serves 
          expect(w.message).toContain("#(preaggregate)");
          expect(w.message).toContain("#(rollup)");
       }
-      // One table per grain and placement, the same for either spelling.
+      // One table per grain, the same for either spelling.
       expect(alias.tables).toEqual(current.tables);
       expect(new Set(alias.origins)).toEqual(new Set(["rollup"]));
       for (const run of [current, alias]) {

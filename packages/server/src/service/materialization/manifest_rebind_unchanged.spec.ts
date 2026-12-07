@@ -70,8 +70,6 @@ async function lifecycle(answer: () => ObservedColumns = () => READ) {
    const columns: ObservedColumnsSource = {
       readDatabase: async (entries) =>
          new Map(Object.keys(entries).map((id) => [id, answer()])),
-      readStorage: async (entries) =>
-         new Map(Object.keys(entries).map((id) => [id, answer()])),
    };
    const binding = new BindingLifecycle({
       owner: {
@@ -83,25 +81,22 @@ async function lifecycle(answer: () => ObservedColumns = () => READ) {
       },
       plan,
       mode: () => "local",
-      destinationSchema: () => undefined,
       columns,
    });
    held.binding = binding;
    return { binding, plan, models };
 }
 
-/** A manifest bind as `Environment.bindManifest` makes one, both tiers. */
+/** A manifest bind as `Environment.bindManifest` makes one, its storage destination entries included. */
 async function bindManifest(
    b: BindingLifecycle,
    observed: ObservedColumns = READ,
-   storageObserved: ObservedColumns = observed,
 ): Promise<void> {
    await b.bindCompiled({
       database: database(),
       databaseAsGiven: true,
       observed: new Map([[ADDRESS, observed]]),
-      storage: stored(),
-      storageObserved: new Map([[ADDRESS, storageObserved]]),
+      extracts: stored(),
    });
    b.markManifestBound("gs://bucket/manifest.json");
    b.recordManifestBound(KEY);
@@ -143,14 +138,14 @@ describe("each way it can differ binds in full", () => {
    it("a commit since (a bind of other entries, a retry's, a rebind after drift)", async () => {
       const { binding } = await lifecycle();
       await bindManifest(binding);
-      await binding.bindCompiled({ storage: stored() });
+      await binding.bindCompiled({ extracts: stored() });
       expect(binding.manifestRebindUnchanged(KEY)).toBe(false);
    });
 
    it("a direct bind since", async () => {
       const { binding } = await lifecycle();
       await bindManifest(binding);
-      binding.bind({ storage: {} });
+      binding.bind({ extracts: {} });
       expect(binding.manifestRebindUnchanged(KEY)).toBe(false);
    });
 
@@ -188,15 +183,8 @@ describe("each way it can differ binds in full", () => {
 
    it("a database table the bind read is unread (its retry pending)", async () => {
       const { binding } = await lifecycle(() => UNREAD);
-      await bindManifest(binding, UNREAD, READ);
+      await bindManifest(binding, UNREAD);
       expect(binding.hasUnreadDatabaseTables()).toBe(true);
-      expect(binding.manifestRebindUnchanged(KEY)).toBe(false);
-   });
-
-   it("a storage= table the bind read is unread (its retry pending)", async () => {
-      const { binding } = await lifecycle(() => UNREAD);
-      await bindManifest(binding, READ, UNREAD);
-      expect(binding.hasUnreadDatabaseTables()).toBe(false);
       expect(binding.manifestRebindUnchanged(KEY)).toBe(false);
    });
 

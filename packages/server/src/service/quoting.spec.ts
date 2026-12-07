@@ -10,6 +10,9 @@ import {
    quoteRenameTarget,
    quoteTablePath,
    isUsableTableName,
+   foldedTablePathParts,
+   readTablePath,
+   sqlStringLiteral,
    tablePathParts,
    UnquotableIdentifierError,
 } from "./quoting";
@@ -655,5 +658,90 @@ describe("tablePathParts: the one parser of a bound table name", () => {
             ).toEqual(path.split("."));
          }
       }
+   });
+});
+
+describe("sqlStringLiteral", () => {
+   it("quotes a value as a standard string, doubling a single quote", () => {
+      expect(sqlStringLiteral("it's")).toBe("'it''s'");
+      expect(sqlStringLiteral("a\\b")).toBe("'a\\b'");
+      expect(sqlStringLiteral("")).toBe("''");
+   });
+});
+
+describe("a strict table path reading", () => {
+   // [path, Postgres folded, Snowflake folded, lenient Postgres reading]
+   const TABLE: [
+      string,
+      string[] | undefined,
+      string[] | undefined,
+      string[] | undefined,
+   ][] = [
+      [
+         "public.orders",
+         ["public", "orders"],
+         ["PUBLIC", "ORDERS"],
+         ["public", "orders"],
+      ],
+      [
+         "Public.Orders",
+         ["public", "orders"],
+         ["PUBLIC", "ORDERS"],
+         ["public", "orders"],
+      ],
+      [
+         " public . orders ",
+         ["public", "orders"],
+         ["PUBLIC", "ORDERS"],
+         [" public ", " orders "],
+      ],
+      [
+         '"My Schema"."T"',
+         ["My Schema", "T"],
+         ["My Schema", "T"],
+         ["My Schema", "T"],
+      ],
+      ['"a.b".t', ["a.b", "t"], ["a.b", "T"], ["a.b", "t"]],
+      ['"a""b".t', ['a"b', "t"], ['a"b', "T"], ['a"b', "t"]],
+      ["t$1._x", ["t$1", "_x"], ["T$1", "_X"], ["t$1", "_x"]],
+      ["my-db.t", undefined, undefined, ["my-db", "t"]],
+      ["1t", undefined, undefined, ["1t"]],
+      ['"".t', undefined, undefined, undefined],
+      ["`a`.t", undefined, undefined, ["a", "t"]],
+      ["a.", undefined, undefined, undefined],
+      ["a..b", undefined, undefined, undefined],
+      ["a b", undefined, undefined, ["a b"]],
+      ["orders; DROP TABLE x", undefined, undefined, ["orders; drop table x"]],
+   ];
+
+   it("reads only SQL names, folded as the dialect folds an unquoted one", () => {
+      for (const [path, pg, sf, lenient] of TABLE) {
+         expect(
+            foldedTablePathParts(path, "postgres", { strict: true }),
+            path,
+         ).toEqual(pg);
+         expect(
+            foldedTablePathParts(path, "snowflake", { strict: true }),
+            path,
+         ).toEqual(sf);
+         expect(foldedTablePathParts(path, "postgres"), path).toEqual(lenient);
+      }
+   });
+
+   it("takes only the dialect's own quote character", () => {
+      expect(
+         readTablePath("`p-1`.ds.t", "standardsql", { strict: true }),
+      ).toEqual([
+         { value: "p-1", quoted: true },
+         { value: "ds", quoted: false },
+         { value: "t", quoted: false },
+      ]);
+      expect(
+         readTablePath('"ds".t', "standardsql", { strict: true }),
+      ).toBeUndefined();
+      expect(readTablePath('"ds".t', "postgres", { strict: true })).toEqual([
+         { value: "ds", quoted: true },
+         { value: "t", quoted: false },
+      ]);
    });
 });

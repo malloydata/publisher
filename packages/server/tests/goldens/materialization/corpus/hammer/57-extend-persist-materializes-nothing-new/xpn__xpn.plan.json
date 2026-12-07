@@ -60,8 +60,7 @@
     "sources": {
       "daily@<hammer>/xpn/xpn.malloy": {
         "annotationFields": {
-          "name": "daily_tbl",
-          "storage": "lake"
+          "name": "daily_tbl"
         },
         "columns": [
           {
@@ -98,8 +97,7 @@
       },
       "daily_with_avg@<hammer>/xpn/xpn.malloy": {
         "annotationFields": {
-          "name": "daily_with_avg_tbl",
-          "storage": "lake"
+          "name": "daily_with_avg_tbl"
         },
         "columns": [
           {

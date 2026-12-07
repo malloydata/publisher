@@ -48,8 +48,7 @@
     "sources": {
       "_orders_fact@<hammer>/wmf/wmf.malloy": {
         "annotationFields": {
-          "name": "wmf_orders_fact",
-          "storage": "lake"
+          "name": "wmf_orders_fact"
         },
         "columns": [
           {

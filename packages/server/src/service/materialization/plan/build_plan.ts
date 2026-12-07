@@ -22,12 +22,13 @@
  * It imports nothing from `service/model.ts`, so the load worker can run it.
  */
 
-import { refusalKey, tierOf } from "./refusal_key";
+import type { ExtractReaderStoredSource } from "../domain/plan_input";
+import { namesExtractAddress } from "../domain/extract_generation";
+import { refusalKey } from "./refusal_key";
 import type { RefusedReason } from "../domain/types";
 import { errorCodeOf } from "../../../error_code";
 import type { KeyCheckCompiler } from "../domain/key_check";
 import {
-   exploreOf,
    modelDefIfAny,
    modelDefOf,
    persistSourceOf,
@@ -48,6 +49,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { readsTable } from "../domain/table_name";
+import { neverLiveField } from "../domain/never_live";
 import {
    incrementalPolicyRejections,
    incrementalUnbuildableReason,
@@ -67,16 +69,14 @@ import {
    persistAnnotationFindings,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
-import { declares, isQueryShaped, tableOwnerOf } from "./declaration";
+import { declares, tableOwnerOf } from "./declaration";
 import {
    persistDeclarationProblems,
    persistNameProblems,
 } from "./persist_annotation_validation";
 import { isSourceDef } from "@malloydata/malloy";
 import { components } from "../../../api";
-import { MaterializationEligibilityError } from "../../../errors";
 import { reportPlanDiagnostic } from "./plan_diagnostics";
-import { errMessage } from "../../../utils";
 import {
    createGateClassificationDeps,
    collectEntryPointGates,
@@ -86,7 +86,7 @@ import {
 } from "../../gate_classification";
 import { malloyGivenToApi, type MalloyGiven } from "../../given";
 import { resolveIncrementalDeclaration } from "./incremental_declaration";
-import type { IncrementalDeclaration, PairDelta } from "../domain/incremental";
+import type { IncrementalDeclaration } from "../domain/incremental";
 import { isAuthorizeAttributedToEntryPoint } from "./materialization_eligibility";
 
 import {
@@ -97,10 +97,9 @@ import {
 } from "../text/generated_files";
 import type { RollupPlan } from "../domain/rollup_measures";
 import {
+   isPersistedQuerySourceID,
    isPersistedResultSourceID,
    materializeKindOf,
-   pairKeyColumns,
-   pairLevelRowColumn,
    isRollupOrigin,
    originOfTable,
    splitSourceID,
@@ -141,6 +140,7 @@ import {
    persistedQueryRefusalFinding,
    persistedViewReadsGivenRefusal,
    persistedViewRefusalFinding,
+   persistedViewRefusalSourceID,
 } from "./persisted_view";
 import {
    PERSIST_QUERY_NOT_BUILT,
@@ -150,51 +150,13 @@ import {
    type DeclaredPersistQuery,
 } from "./persisted_query";
 import { tryCompilePersistedViewCompanion } from "./persisted_view_compile";
-import { overStoredProven, sameColumnsOverStandIn } from "./over_stored_proof";
+import { overStoredProven } from "./over_stored_proof";
 import {
-   materializedUpstream,
-   placementReason,
    reachedUpstreams,
    UPSTREAM_TABLE_UNUSABLE_REASON,
 } from "./downstream_upstreams";
-import type {
-   BoundStorageColumns,
-   BoundStorageContract,
-   BoundTableContract,
-   ChainStringReadsRequest,
-   PlanChainBuildText,
-   PlanChainStringReads,
-   UpstreamStringCapabilityOf,
-} from "../domain/chain_build";
-import {
-   capabilityFingerprint,
-   type StringReads,
-   stringReadsVerdict,
-   unboundStringReadsRefusal,
-   type UpstreamStringCapability,
-   unreadableStringsRefusal,
-   unstoredReadRefusal,
-   warehouseReachRefusal,
-} from "../domain/string_reads";
-import { capabilitiesOf } from "../domain/dialect";
-import {
-   type ColumnContract,
-   dialectReadsCollations,
-   pairLeafCheckFailure,
-} from "../domain/column_contract";
-import { reachPersisted, SourceMap } from "../text/source_map";
-import { authorModelReachContext } from "../text/author_model";
-import { quotedIdentifier } from "../../malloy_text";
-import type {
-   PersistedViewPlan,
-   StoredInDestination,
-} from "../domain/table_plans";
-import {
-   compilePersistOverStored,
-   standInUpstream,
-   type StorageOverStored,
-   storedColumnsOf,
-} from "./storage_over_stored";
+import { pairLeafCheckFailure } from "../domain/column_contract";
+import { SourceMap } from "../text/source_map";
 import { deletingWindowsOf } from "./rolling_window";
 import { storedMaterializeUpstream } from "./stored_base_copy";
 import {
@@ -225,12 +187,7 @@ import {
    storedAsOfBuild,
    type DynamicTerm,
 } from "./persist_dynamic_terms";
-import {
-   declaredStorage,
-   deriveAnnotationFields,
-   deriveColumns,
-} from "./persist_source_fields";
-import { quoteIdentifier } from "../../quoting";
+import { deriveAnnotationFields, deriveColumns } from "./persist_source_fields";
 import {
    addressSQL,
    buildSQLOf,
@@ -252,7 +209,7 @@ import {
    upstreamTablesOf,
    type PlanAddresses,
 } from "./addressing";
-import { tableReadsOf, withReadEdges } from "./table_reads";
+import { withReadEdges } from "./table_reads";
 import {
    columnOriginsOf,
    type UpstreamSchemaReadings,
@@ -272,7 +229,6 @@ import {
    type CompiledBuildPlan as PlannedBuild,
    type ServedThroughFreshness,
    type SourceBuild,
-   stringCapabilityKey,
 } from "../domain/compiled_build_plan";
 import {
    isFreshnessFallback,
@@ -282,7 +238,6 @@ import {
 import {
    databaseRefusalsByAddress,
    collectDatabaseSourceEligibility,
-   collectSourceEligibility,
    EligibilityCheckFailed,
    planVerdicts,
    refuseCollidingMaterialize,
@@ -342,14 +297,16 @@ export {
    observeUnscopedPlanDiagnostics,
 } from "./plan_diagnostics";
 import type { WirePackageMaterialization } from "./plan_layers";
-import type { BuildPlanPackage } from "../domain/plan_input";
+import type {
+   BoundTableContract,
+   BuildPlanPackage,
+} from "../domain/plan_input";
 
 type WireBuildGraph = components["schemas"]["BuildGraph"];
 type WirePersistSourcePlan = components["schemas"]["PersistSourcePlan"];
 type WireTableRead = components["schemas"]["TableRead"];
 type WireRefusedSource = components["schemas"]["RefusedSource"];
 type WireStrippedTerm = components["schemas"]["StrippedTerm"];
-type WireJoinedTerms = components["schemas"]["JoinedTerms"];
 type BuildPlan = components["schemas"]["BuildPlan"];
 export type { WirePackageMaterialization };
 
@@ -383,138 +340,19 @@ function wireTerm(term: DynamicTerm): WireStrippedTerm {
 }
 
 /**
- * The plan's `strippedTerms` and `joinedTerms` for one source. Omits a field
+ * The plan's `strippedTerms` for one source. Omits a field
  * rather than reporting a wrong one (the gate normally refuses such a source
  * first). Informational only: the build re-resolves these.
  */
 function planDynamicFields(source: PersistSource): {
    strippedTerms?: WireStrippedTerm[];
-   joinedTerms?: WireJoinedTerms[];
 } {
-   const out: {
-      strippedTerms?: WireStrippedTerm[];
-      joinedTerms?: WireJoinedTerms[];
-   } = {};
+   const out: { strippedTerms?: WireStrippedTerm[] } = {};
    const classified = admitGivenPositions(source);
    if (classified.ok && classified.terms.length > 0) {
       out.strippedTerms = classified.terms.map(wireTerm);
    }
-   if (classified.ok && classified.joinedTerms?.length) {
-      out.joinedTerms = classified.joinedTerms.map((joined) => ({
-         alias: joined.alias,
-         source: joined.source,
-         terms: joined.terms.map(wireTerm),
-      }));
-   }
    return out;
-}
-
-/**
- * The stored column a source's field is read from, by the field's name: the
- * column's own name, which a renamed field's definition keeps (`name`) beside
- * the one the source gives it (`as`), and which the build SQL emits. A field
- * the definition does not name maps to itself.
- */
-export function storedColumnOf(
-   persistSource: PersistSource,
-): (field: string) => string {
-   const columnOf = new Map<string, string>();
-   const def = sourceDefOf(persistSource) as { fields?: unknown[] } | null;
-   for (const f of def?.fields ?? []) {
-      const { name, as } = f as { name?: unknown; as?: unknown };
-      if (typeof name !== "string") continue;
-      columnOf.set(typeof as === "string" ? as : name, name);
-   }
-   return (field) => columnOf.get(field) ?? field;
-}
-
-/**
- * The columns a source's stored table holds, by the names its build SQL emits
- * them under, or a throw: every column the source declares, public or hidden
- * (`private:`, `internal:`), so a hidden measure or dimension over one is
- * served from the table. A renamed column is stored under the name its query
- * gives it, which the served copy renames again. A column the source drops
- * with `except:` is not one of its fields, so it is not stored. The strict
- * counterpart to {@link deriveColumns}: this list decides what gets WRITTEN,
- * so "unknown" must not read as "nothing to narrow". Empty throws too.
- *
- * An array column (a BigQuery `ARRAY`, a DuckDB or Postgres list, a
- * persisted query's `nest:`) is stored too, as the destination's list of
- * the element type, and so is a record column (a BigQuery `STRUCT`, a
- * DuckDB `STRUCT`), as the destination's struct of the mapped field types:
- * Malloy types either as a source of its own (an `ExploreField`), not an
- * atomic field, and leaving it out of the table sent every query on a
- * `#(materialize)` source over it live.
- */
-export function storedColumnNames(persistSource: PersistSource): string[] {
-   let names: string[];
-   try {
-      const columnOf = storedColumnOf(persistSource);
-      names = exploreOf(persistSource)
-         .intrinsicFields.filter((f) => f.isAtomicField() || isNestedColumn(f))
-         .map((f) => columnOf(f.name))
-         .filter((n): n is string => typeof n === "string" && n.length > 0);
-   } catch (err) {
-      throw new Error(
-         `the compiled source's field list could not be read (${errMessage(err)})`,
-      );
-   }
-   if (names.length === 0) {
-      throw new Error("the compiled source declares no atomic columns");
-   }
-   return names;
-}
-
-/**
- * Whether an intrinsic field is an array or record column the table reads
- * (a list of scalars or of records, or a struct): intrinsic excludes joins
- * and computed fields, so an intrinsic source-typed field is a column.
- */
-function isNestedColumn(field: unknown): boolean {
-   const f = field as { isExploreField?: () => boolean };
-   return f.isExploreField?.() === true;
-}
-
-/**
- * Wrap a source's build SQL to project the columns its stored table holds
- * ({@link storedColumnNames}). The build SQL emits every underlying column,
- * one the source drops with `except:` included, which is left out.
- *
- * A hidden column's values are AT REST in the destination, readable by anyone
- * with direct access to it; reads THROUGH Publisher go through the served
- * copy, which hides the column again exactly as the source does. Applies to
- * both storage build paths.
- *
- * Fails CLOSED: an undeterminable column surface refuses the build before any
- * SQL runs, leaving the previous generation serving. Records nothing: a run
- * counts the refusal (`run/run_plan.ts`); a simulated build does not.
- *
- * @throws {MaterializationEligibilityError} (HTTP 422) naming the source.
- */
-export function projectToStoredColumns(
-   persistSource: PersistSource,
-   buildSQL: string,
-): string {
-   let cols: string[];
-   try {
-      cols = storedColumnNames(persistSource);
-   } catch (err) {
-      throw new MaterializationEligibilityError({
-         reason: "public_surface_unknown",
-         message:
-            `Source '${persistSource.name}' cannot be materialized into a ` +
-            `storage destination: its column surface could not be ` +
-            `determined — ${errMessage(err)}. The publisher writes a stored ` +
-            `table's columns as the source declares them, so it refuses the ` +
-            `build rather than materialize columns the source drops. This ` +
-            `usually means the compiled-source shape changed; drop 'storage=' ` +
-            `to serve this source live in the meantime.`,
-      });
-   }
-   const projection = cols
-      .map((n) => quoteIdentifier(n, persistSource.dialectName))
-      .join(", ");
-   return `SELECT ${projection} FROM (${buildSQL}) AS __public`;
 }
 
 /**
@@ -644,8 +482,6 @@ export interface BuildPlanParts {
    omittedSources: Omission[];
    /** See {@link CompiledBuildPlan.accessReads}: every model's, merged. */
    accessReads: string[];
-   /** See {@link CompiledBuildPlan.stringCapabilityReads}: every model's. */
-   stringCapabilityReads: Record<string, string>;
    /** See {@link CompiledBuildPlan.servedThroughFreshness}: every model's. */
    servedThroughFreshness: Record<string, ServedThroughFreshness>;
 }
@@ -659,7 +495,6 @@ export function emptyBuildPlanParts(): BuildPlanParts {
       persistedViews: {},
       omittedSources: [],
       accessReads: [],
-      stringCapabilityReads: {},
       servedThroughFreshness: {},
    };
 }
@@ -687,7 +522,6 @@ export function mergeBuildPlanParts(
    into.accessReads = [
       ...new Set([...into.accessReads, ...from.accessReads]),
    ].sort();
-   Object.assign(into.stringCapabilityReads, from.stringCapabilityReads);
    Object.assign(into.servedThroughFreshness, from.servedThroughFreshness);
 }
 
@@ -940,15 +774,7 @@ function pairParentUnusable(
    const over = plan.buildsOver;
    const leafKeys = over?.mode.pair?.leafKeys;
    if (!over || !leafKeys?.length || !boundContract) return undefined;
-   // Where the parent's table is: on the extension's own tier, or the
-   // warehouse a `storage=` extension's build reads it in. One in another
-   // destination is judged at build.
-   const tier = over.mode.tier;
-   if (tier === "across_destinations") return undefined;
-   const contract = boundContract(
-      over.sourceID,
-      tier === "same" ? plan.persist.storage : undefined,
-   );
+   const contract = boundContract(over.sourceID);
    if (!contract) return undefined;
    const what = pairLeafCheckFailure(contract, leafKeys);
    if (what === undefined) return undefined;
@@ -1007,11 +833,6 @@ async function collectGeneratedRollups(
       getRuntime: SynthesizedRuntimeFactory;
       modelDef: unknown;
       materialized?: MaterializedBases;
-      /** The author's model, where a stored-base build's strings are read. */
-      materializer: ModelMaterializer;
-      stringReads?: StringReadsPorts;
-      chainBuildText?: PlanChainBuildText;
-      boundStorageColumns?: BoundStorageColumns;
    },
 ): Promise<void> {
    const { generated, refused, omitted, failure } =
@@ -1049,27 +870,6 @@ async function collectGeneratedRollups(
    if (kept.length === 0) return;
    const deps = gateDepsFor(generated.model, `${args.modelPath}#preaggregate`);
    for (const { source, plan } of kept) {
-      const storedBase = generated.storedBaseBuilds.get(source.sourceID);
-      const stringReads =
-         storedBase && plan.storage !== undefined
-            ? await planStringReads(
-                 args.stringReads,
-                 args.materializer,
-                 {
-                    rollup: {
-                       baseName: plan.baseSourceName,
-                       grain: plan.grainDimensions,
-                       measures: plan.measures.map((m) => m.name),
-                    },
-                    stored: [storedBase.baseSourceID],
-                 },
-                 plan.storage,
-                 {
-                    modelDef: args.modelDef,
-                    judged: parts.stringCapabilityReads,
-                 },
-              )
-            : undefined;
       // Proven at plan, and recorded.
       const overStored = provenRollupOverStored(
          source,
@@ -1077,20 +877,15 @@ async function collectGeneratedRollups(
          generated.overStoredBases.get(source.sourceID),
          parts.tables,
       );
-      const unusableUpstream =
-         storedBase && plan.storage !== undefined
-            ? storedBaseDecline(args, source, plan, storedBase, plan.storage)
-            : !storedBase && !overStored.overStoredBase
-              ? rollupOverDefinition(args, plan)
-              : undefined;
+      const unusableUpstream = overStored.overStoredBase
+         ? undefined
+         : rollupOverDefinition(args, plan);
       parts.tables[source.sourceID] = {
          kind: "rollup",
          ...(unusableUpstream ? { unusableUpstream } : {}),
          ...plannedFacts(source, args.modelPath),
          rollup: plan,
          ...overStored,
-         ...(storedBase ? { storedBase } : {}),
-         ...(stringReads ? { stringReads } : {}),
          gate: await classifyPersistSourceGate(
             source,
             modelDefOf(generated.model),
@@ -1130,160 +925,6 @@ function provenRollupOverStored(
    return overStoredProven(source, variant, base.source)
       ? { overStoredBase: variant }
       : {};
-}
-
-/**
- * The plan's ports for the strings a `storage=` build over stored upstreams
- * compares (`domain/string_reads.ts`): `read` reads them from the author's
- * compile; `boundContract`, when the package has bound its tables, judges
- * them here against each upstream's bound contract, so a build that cannot
- * compare them as live does is refused at plan. Absent `read`, every such
- * build is refused. An upstream with no bound contract is judged at build
- * against the contract its table records then, and, when it is a
- * `#(materialize)` source on a dialect whose strings compare per column
- * (Postgres), here too, by how its source compares them live
- * (`capability`; absent, not read yet: refused).
- */
-type StringReadsPorts = {
-   read: PlanChainStringReads;
-   boundContract?: BoundStorageContract;
-   capability?: UpstreamStringCapabilityOf;
-};
-
-/**
- * Where {@link planStringReads} reads the upstreams a build stacks on (the
- * author's model, by sourceID) and records what it judged an unbound one by
- * (`BuildPlanParts.stringCapabilityReads`).
- */
-type StringReadsUpstreams = {
-   modelDef: unknown;
-   judged: Record<string, string>;
-};
-
-/**
- * The strings the build `request` names compares in `destination`, read in
- * `materializer`'s model, refused here when every upstream it reads has a
- * bound contract and one of them does not compare a string as the build
- * needs, or when one it reads from an unbound `#(materialize)` upstream
- * does not by that upstream's source ({@link StringReadsPorts}).
- */
-async function planStringReads(
-   ports: StringReadsPorts | undefined,
-   materializer: ModelMaterializer,
-   request: ChainStringReadsRequest,
-   destination: string,
-   upstreams: StringReadsUpstreams,
-): Promise<StringReads> {
-   if (!ports) {
-      return {
-         refused: unreadableStringsRefusal(
-            "this host does not read the strings a build over stored tables compares",
-         ),
-      };
-   }
-   let reads: StringReads;
-   try {
-      reads = await ports.read(
-         (query) => materializer.loadQuery(query),
-         request,
-      );
-   } catch {
-      return {
-         refused: unreadableStringsRefusal(
-            "the strings it compares could not be read from its query",
-         ),
-      };
-   }
-   // A string read from no stored upstream's table refuses whatever is
-   // bound: the build would read the warehouse, which no contract changes.
-   const unstored = unstoredReadRefusal(reads);
-   if (unstored !== undefined) return { refused: unstored, unstored: true };
-   if ("refused" in reads) return reads;
-   const contracts = new Map(
-      request.stored.map((id) => [id, ports.boundContract?.(id, destination)]),
-   );
-   const why =
-      ports.boundContract &&
-      [...contracts.values()].every((c) => c !== undefined)
-         ? boundStringReadsRefusal(reads, contracts, upstreams.modelDef)
-         : unboundStringReadsRefusal(
-              reads,
-              await unboundCapabilities(
-                 ports,
-                 reads,
-                 request.stored.filter((id) => contracts.get(id) === undefined),
-                 destination,
-                 upstreams,
-              ),
-           );
-   return why === undefined ? reads : { refused: why };
-}
-
-/**
- * Why a build reading `reads` over its upstreams' bound contracts is refused
- * at plan, or undefined when it is not: a string whose upstream recorded
- * its verdict only as the fallback of a catalog read that did not complete
- * is not refused here. Its build fails, naming that upstream to rebuild
- * (`upstream_contract_unread`), and builds once a rebuild has read it.
- */
-function boundStringReadsRefusal(
-   reads: StringReads,
-   contracts: ReadonlyMap<string, ColumnContract | undefined>,
-   modelDef: unknown,
-): string | undefined {
-   const map = SourceMap.of(modelDef);
-   const dialectOf = (id: string) =>
-      (map.node(id)?.def as { dialect?: unknown } | undefined)?.dialect;
-   const verdict = stringReadsVerdict(
-      reads,
-      contracts,
-      (id) => dialectReadsCollations(dialectOf(id)),
-      (id) => capabilitiesOf(dialectOf(id)).stringCollation,
-   );
-   return verdict !== undefined && "refused" in verdict
-      ? verdict.refused
-      : undefined;
-}
-
-/**
- * The capability of each of `unbound` that `reads` reads a string from and
- * that the plan judges by it: a `#(materialize)` upstream whose source's
- * dialect compares strings per column. Each is recorded in
- * `upstreams.judged`, so a later read that differs derives the plan again.
- * Any other unbound upstream is judged at build alone.
- */
-async function unboundCapabilities(
-   ports: StringReadsPorts,
-   reads: StringReads,
-   unbound: readonly string[],
-   destination: string,
-   upstreams: StringReadsUpstreams,
-): Promise<
-   Map<string, { name: string; capability: UpstreamStringCapability }>
-> {
-   const out = new Map<
-      string,
-      { name: string; capability: UpstreamStringCapability }
-   >();
-   if ("refused" in reads) return out;
-   const map = SourceMap.of(upstreams.modelDef);
-   for (const id of unbound) {
-      if (!reads.reads.some((r) => r.upstream === id)) continue;
-      const upstream = materializedUpstream(id, map);
-      if (
-         upstream === undefined ||
-         capabilitiesOf(upstream.dialect).stringCollation !== "column"
-      ) {
-         continue;
-      }
-      const capability: UpstreamStringCapability = ports.capability
-         ? await ports.capability(id).catch(() => "unread" as const)
-         : "unread";
-      upstreams.judged[stringCapabilityKey(id, destination)] =
-         capabilityFingerprint(capability);
-      out.set(id, { name: upstream.name, capability });
-   }
-   return out;
 }
 
 /**
@@ -1359,189 +1000,6 @@ function rollupOverDefinition(
 }
 
 /**
- * Why a `storage=` rollup cannot be built over its base's table in its
- * destination, decided from the text it builds from there (the served
- * copy's chain text, over a stand-in of the base's table: its bound
- * columns, else the ones its build writes), or undefined when the text is
- * written. What the text compiles to over the real table is the build's to
- * find: it depends on that table's columns.
- */
-function storedBaseDecline(
-   args: {
-      modelPath: string;
-      modelDef: unknown;
-      materialized?: MaterializedBases;
-      chainBuildText?: PlanChainBuildText;
-      boundStorageColumns?: BoundStorageColumns;
-   },
-   source: PersistSource,
-   plan: RollupPlan,
-   storedBase: {
-      baseSourceID: string;
-      companion: { url: string; text: string };
-   },
-   destination: string,
-): string | undefined {
-   const base = `its base '${plan.baseSourceName}''s table in '${destination}'`;
-   if (!args.chainBuildText) {
-      return `no served copy writes its text over ${base}`;
-   }
-   // As bound, else as its build writes them: a `#(materialize)` base's
-   // compiled output, a `#@ persist` base's output fields.
-   const columns =
-      args.boundStorageColumns?.(storedBase.baseSourceID, destination) ??
-      args.materialized?.plans.find(
-         (p) => p.sourceID === storedBase.baseSourceID,
-      )?.storedColumns ??
-      storedColumnsOf(
-         SourceMap.of(args.modelDef).node(storedBase.baseSourceID)?.def,
-      );
-   if (columns === undefined) {
-      return `${base} holds no columns a stored table can stand in for`;
-   }
-   const text = args.chainBuildText(
-      {
-         downstream: { sourceID: source.sourceID, name: source.name },
-         destination: { name: destination, schema: "main" },
-         upstreams: [
-            standInUpstream({
-               handle: "publisher_stand_in_base",
-               name: plan.baseSourceName,
-               sourceID: storedBase.baseSourceID,
-               destination,
-               columns,
-            }),
-         ],
-         rollup: {
-            baseSourceID: storedBase.baseSourceID,
-            companion: storedBase.companion,
-         },
-      },
-      {
-         modelPath: args.modelPath,
-         modelDef: args.modelDef,
-         ...(args.materialized
-            ? {
-                 materializePlans: Object.fromEntries(
-                    args.materialized.plans.map((p) => [p.sourceID, p]),
-                 ),
-              }
-            : {}),
-      },
-   );
-   if (text === undefined) return `its model does not declare ${base}`;
-   return "declined" in text
-      ? `${base} cannot be re-rooted on that table: ${text.declined}`
-      : undefined;
-}
-
-/**
- * A `storage=` view's or named query's compared strings, built in its
- * destination over its upstreams' stored tables (`stored`).
- */
-function inDestinationStringReads(
-   args: { materializer: ModelMaterializer; stringReads?: StringReadsPorts },
-   stored: StoredInDestination,
-   planned: PersistedViewPlan | PersistedQueryPlan,
-   upstreams: StringReadsUpstreams,
-): Promise<StringReads> {
-   const run =
-      planned.kind === "query"
-         ? `run: ${quotedIdentifier(planned.queryName)}`
-         : `run: ${quotedIdentifier(planned.sourceName)} -> ${quotedIdentifier(planned.viewName)}`;
-   return planStringReads(
-      args.stringReads,
-      args.materializer,
-      { run, stored: stored.upstreams.map((u) => u.sourceID) },
-      planned.storage!,
-      upstreams,
-   );
-}
-
-/**
- * A chained `storage=` `#@ persist` source's compared strings: one that is
- * query-shaped (a query or a `.sql()` source) over upstreams stored in its
- * own destination, which its build stacks on there. Undefined for any other
- * source, and for one that shares the build of a stored upstream
- * ({@link sharesStoredBuild}).
- */
-async function chainedStringReads(
-   source: PersistSource,
-   modelDef: ModelDef,
-   materializer: ModelMaterializer,
-   ports: StringReadsPorts | undefined,
-   judged: Record<string, string>,
-   /** The model's planned `#@ persist` sources, by sourceID. */
-   planned: ReadonlyMap<string, PersistSource>,
-): Promise<StringReads | undefined> {
-   const destination = declaredStorage(source)?.trim();
-   if (!destination) return undefined;
-   const map = SourceMap.of(modelDef);
-   const def = map.node(source.sourceID)?.def as { type?: unknown } | undefined;
-   if (!isQueryShaped(def)) return undefined;
-   // A persisted SQL source is a stored upstream here, as the chained build
-   // stacks on its table: without it, a query over one recorded no reads and
-   // its build refused ("its string reads were not recorded").
-   const upstreams = reachedUpstreams(def, modelDef, map);
-   const stored = upstreams
-      .filter(
-         (u) => u.storage === destination && u.sourceID !== source.sourceID,
-      )
-      .map((u) => u.sourceID);
-   if (stored.length === 0) return undefined;
-   if (sharesStoredBuild(source, stored, planned)) return undefined;
-   const reads = await planStringReads(
-      ports,
-      materializer,
-      { downstream: source.name, stored },
-      destination,
-      { modelDef, judged },
-   );
-   if (!("refused" in reads) || !reads.unstored) return reads;
-   // Name what it reads instead, as a run would: the warehouse table and the
-   // source that reaches it (`regions` through `daily_regional`).
-   const persisted = new Set(upstreams.map((u) => u.sourceID));
-   const reached = reachPersisted(
-      authorModelReachContext(modelDef),
-      source.name,
-      (_name, sourceID) => persisted.has(sourceID),
-   );
-   return reached.raw
-      ? {
-           refused: `it ${warehouseReachRefusal(reached.rawReaches)}`,
-           unstored: true,
-        }
-      : reads;
-}
-
-/**
- * Whether `source` runs the same build as one of its `stored` upstreams (an
- * `extend` of a stored source that adds no query of its own): the run then
- * copies that upstream's table as a projection, which compares nothing
- * (`sameBuildUpstream` in run/storage_build_strategy.ts, by the same
- * compiler key). An `extend` of an unstored query over a stored upstream
- * builds over that table, and compares what its query compares.
- */
-function sharesStoredBuild(
-   source: PersistSource,
-   stored: readonly string[],
-   planned: ReadonlyMap<string, PersistSource>,
-): boolean {
-   const keyOf = (s: PersistSource | undefined) => {
-      if (!s) return undefined;
-      try {
-         return compilerBuildId(s);
-      } catch {
-         return undefined;
-      }
-   };
-   const own = keyOf(source);
-   return (
-      own !== undefined && stored.some((id) => keyOf(planned.get(id)) === own)
-   );
-}
-
-/**
  * The `#@ persist` views a model declares:
  * one generated build source per view, planned only in the model that
  * declares the view's source, so a view is listed once however many models
@@ -1563,21 +1021,12 @@ async function collectGeneratedPersistedViews(
       materializer: ModelMaterializer;
       /** The model's `#(materialize)` companion, when it compiled one. */
       materialized?: MaterializedBases;
-      chainBuildText?: PlanChainBuildText;
-      boundStorageColumns?: BoundStorageColumns;
-      stringReads?: StringReadsPorts;
    },
 ): Promise<void> {
    const authorDef: ModelDef = modelDefOf(args.malloyModel);
    const { generated, refused, refusedQueries, omitted, failure } =
       await tryCompilePersistedViewCompanion({
          ...(args.materialized ? { materialized: args.materialized } : {}),
-         ...(args.chainBuildText
-            ? { chainBuildText: args.chainBuildText }
-            : {}),
-         ...(args.boundStorageColumns
-            ? { boundStorageColumns: args.boundStorageColumns }
-            : {}),
          packagePath: args.packagePath,
          modelPath: args.modelPath,
          modelDef: authorDef,
@@ -1595,13 +1044,42 @@ async function collectGeneratedPersistedViews(
       omitted,
       { failure, modelPath: args.modelPath },
    );
-   if (!generated) return;
-   for (const plan of generated.plans) {
-      parts.persistedViews[plan.buildSourceID] = {
+   // Each view's author names by its record's sourceID, refused ones
+   // included, so no reader splits a build source's name back into them.
+   // Two views whose build sources share a name (`a__b -> c` and
+   // `a -> b__c`) share one record: it names neither, and every reader
+   // treats it as unresolved.
+   const names = new Map<string, PersistedViewName | "ambiguous">();
+   const name = (sourceID: string, view: PersistedViewName) => {
+      const known = names.get(sourceID);
+      names.set(
+         sourceID,
+         known === undefined ||
+            (known !== "ambiguous" &&
+               known.sourceName === view.sourceName &&
+               known.viewName === view.viewName)
+            ? view
+            : "ambiguous",
+      );
+   };
+   for (const r of refused) {
+      if (!("refused" in r.outcome)) continue;
+      name(persistedViewRefusalSourceID(r), {
+         sourceName: r.sourceName,
+         viewName: r.viewName,
+      });
+   }
+   for (const plan of generated?.plans ?? []) {
+      name(plan.buildSourceID, {
          sourceName: plan.sourceName,
          viewName: plan.viewName,
-      };
+      });
    }
+   for (const [sourceID, view] of names) {
+      if (view === "ambiguous") delete parts.persistedViews[sourceID];
+      else parts.persistedViews[sourceID] = view;
+   }
+   if (!generated) return;
    const planByName = new Map(
       generated.plans.map((p) => [p.buildSourceName, p]),
    );
@@ -1677,9 +1155,6 @@ async function collectGeneratedPersistedViews(
                           reason,
                           refusal: "generated_build_failed",
                           declaringURL: query.declaringURL,
-                          ...(query.storage !== undefined
-                             ? { storage: query.storage }
-                             : {}),
                        },
                        args.modelPath,
                     )
@@ -1695,32 +1170,7 @@ async function collectGeneratedPersistedViews(
             continue;
          }
       }
-      // A `storage=` view or query over upstreams in its own destination:
-      // built from its text there, proven here, or refused (never
-      // recomputed from raw).
-      const inDestination = generated.storageOverStored.get(source.sourceID);
-      const unbuildable =
-         inDestination &&
-         storageOverStoredRefusal(
-            inDestination,
-            source,
-            query ?? plan!,
-            args.modelPath,
-         );
-      if (unbuildable) {
-         addAnnotationFinding(parts, unbuildable);
-         continue;
-      }
       kept++;
-      const stringReads =
-         inDestination && "stored" in inDestination
-            ? await inDestinationStringReads(
-                 args,
-                 inDestination.stored,
-                 query ?? plan!,
-                 { modelDef: authorDef, judged: parts.stringCapabilityReads },
-              )
-            : undefined;
       // A persisted query's table is a view's, built from the same
       // companion and read by an exact call.
       const unusableUpstream = viewUnusableUpstream(
@@ -1733,10 +1183,6 @@ async function collectGeneratedPersistedViews(
          ...plannedFacts(source, args.modelPath),
          ...(overStoredBase ? { overStoredBase } : {}),
          ...(unusableUpstream ? { unusableUpstream } : {}),
-         ...(inDestination && "stored" in inDestination
-            ? { storedInDestination: inDestination.stored }
-            : {}),
-         ...(stringReads ? { stringReads } : {}),
          gate: query
             ? await persistedQueryGate(source, query, ctx)
             : // The view's rows are its source's: its gate is the source's.
@@ -1874,16 +1320,6 @@ export async function collectModelBuildPlan(
        */
       crossFileCompanions?: CrossFileCompanions;
       /**
-       * The served copy's chain text, for a `storage=` view or query over
-       * upstreams in its own destination (storage_over_stored.ts); absent,
-       * such a view or query is refused.
-       */
-      chainBuildText?: PlanChainBuildText;
-      /** The stored columns bound for an upstream (storage_over_stored.ts). */
-      boundStorageColumns?: BoundStorageColumns;
-      /** See {@link StringReadsPorts}. */
-      stringReads?: StringReadsPorts;
-      /**
        * The contract bound for a table, which judges an extension's build
        * over a pair-table parent at plan; absent, it is judged at build.
        */
@@ -1938,28 +1374,13 @@ export function modelPlanArgs(
       | "runtime"
       | "getRuntime"
    >,
-   ports: Pick<
-      BuildPlanPackage,
-      | "planChainBuildText"
-      | "planChainStringReads"
-      | "boundStorageColumns"
-      | "boundStorageContract"
-      | "boundTableContract"
-      | "upstreamStringCapability"
-   >,
+   ports: Pick<BuildPlanPackage, "boundTableContract">,
    shared: Pick<CollectArgs, "crossFileCompanions" | "keyCheckCompilers"> = {},
 ): CollectArgs {
    return {
       ...model,
       ...shared,
-      chainBuildText: ports.planChainBuildText,
-      boundStorageColumns: ports.boundStorageColumns,
       boundTableContract: ports.boundTableContract,
-      stringReads: ports.planChainStringReads && {
-         read: ports.planChainStringReads,
-         boundContract: ports.boundStorageContract,
-         capability: ports.upstreamStringCapability,
-      },
    };
 }
 
@@ -2026,25 +1447,18 @@ function invalidIncrementalFindings(
             : table.materialize
               ? MATERIALIZE_INVALID_CODE
               : PERSIST_INVALID_CODE;
-      let storageDestination: string | undefined;
-      try {
-         storageDestination = declaredStorage(table.source)?.trim();
-      } catch {
-         storageDestination = undefined;
-      }
       return incrementalPolicyRejections([
          {
             sourceName: table.source.name,
             ...(table.modelPath ? { modelPath: table.modelPath } : {}),
             dialect: table.source.dialectName,
-            ...(storageDestination ? { storageDestination } : {}),
             declaration,
             invalidCode: code,
          },
       ]).map(
          (message): PackageAnnotationFinding => ({
             route: "@",
-            tier: "malformed",
+            outcome: "malformed",
             code,
             message,
             subject: table.source.name,
@@ -2127,7 +1541,6 @@ async function collectPersistLeg(
          model: compiled.model,
          materializer: compiled.materializer,
          only: new Set(file.sourceIDs),
-         dotDirectory: true,
       });
    }
 }
@@ -2176,8 +1589,6 @@ interface PersistFile {
    materializer: ModelMaterializer;
    /** Only these sourceIDs (a dot-directory file's reached sources). */
    only?: ReadonlySet<string>;
-   /** A dot-directory file: no string reads at plan, as v1 had none. */
-   dotDirectory?: true;
 }
 
 /**
@@ -2360,34 +1771,18 @@ async function planPersistFile(
          continue;
       }
       addPersistLineFindings(parts, author, file.modelPath);
-      const inDestination = materializedInDestination(
-         author,
-         authorDef,
-         map,
-         s.sourceID,
-      );
       sources.push({
          ...s,
          author,
-         persistUpstreams: nearestPersistUpstreams(
-            authorDef,
-            s.sourceID,
-            owns,
-            (id) => inDestination.has(id),
-         ),
+         persistUpstreams: nearestPersistUpstreams(authorDef, s.sourceID, owns),
       });
    }
    if (sources.length === 0) return;
-   // Only a `#@ persist` upstream's notes are kept in the second compile: a
-   // `#(materialize)` upstream is one in the source's own destination, whose
-   // build there stacks on that table over the bound upstreams
-   // (`chainBuildFiles`), reading no build SQL of the plan's.
+   // Each `#@ persist` upstream's notes are kept in the second compile.
    const upstreamDefs = new Map<string, Record<string, unknown>>();
    for (const id of sources.flatMap((s) => s.persistUpstreams)) {
       const def = map.node(id)?.def;
-      if (def && owns(id) === "persist") {
-         upstreamDefs.set(id, def as Record<string, unknown>);
-      }
+      if (def) upstreamDefs.set(id, def as Record<string, unknown>);
    }
    const { built, omitted } = await companionTargets({
       files: GeneratedFiles.over(args.getRuntime),
@@ -2414,47 +1809,11 @@ async function planPersistFile(
    for (const s of planned) {
       attachBuildTarget(s.author, built.get(s.sourceID)!);
    }
-   const plannedByID = new Map(planned.map((s) => [s.sourceID, s.author]));
    const deps = gateDepsFor(file.model, file.modelPath);
    for (const s of planned) {
-      await recordPersistTable(parts, s.author, {
-         ...file,
-         authorDef,
-         deps,
-         plannedByID,
-         stringReads: args.stringReads,
-         inDestination: await persistOverMaterialized(parts, args, {
-            file,
-            authorDef,
-            source: s,
-            owns,
-         }),
-      });
+      await recordPersistTable(parts, s.author, { ...file, authorDef, deps });
    }
    parts.builds.push(...persistBuildsOf(planned, built));
-}
-
-/**
- * The `#(materialize)` sources a `storage=` `#@ persist` source's query
- * reaches whose tables are in its own destination: its build there stacks
- * on each, as a persisted view's does, so each is an upstream it is built
- * over, never one recomputed from raw. None for a source in its warehouse.
- */
-function materializedInDestination(
-   source: PersistSource,
-   authorDef: ModelDef,
-   map: SourceMap,
-   sourceID: string,
-): Set<string> {
-   const destination = declaredStorage(source)?.trim();
-   const query = (map.node(sourceID)?.def as { query?: unknown } | undefined)
-      ?.query;
-   if (!destination || !query) return new Set();
-   return new Set(
-      reachedUpstreams(query, authorDef, map)
-         .filter((u) => u.materialize && u.storage === destination)
-         .map((u) => u.sourceID),
-   );
 }
 
 /** A planned persist source's line findings: unknown, retired and invalid keys. */
@@ -2476,7 +1835,7 @@ function addPersistLineFindings(
       for (const problem of persistDeclarationProblems(source.annotations)) {
          addAnnotationFinding(parts, {
             route: "@",
-            tier: "malformed",
+            outcome: "malformed",
             code: PERSIST_INVALID_CODE,
             message: `#@ persist source "${source.name}" is invalid: ${problem}`,
             subject: source.name,
@@ -2498,68 +1857,6 @@ function addPersistLineFindings(
    }
 }
 
-/**
- * A `storage=` persist source's build over the `#(materialize)` tables in
- * its own destination that it reads, view-style: the text it compiles there
- * over their tables, proven at plan to build the planned table, or why it
- * cannot be (it is then refused, never built by recomputing them from raw).
- * Undefined for a source that reads no such table.
- */
-async function persistOverMaterialized(
-   parts: BuildPlanParts,
-   args: CollectArgs,
-   ctx: {
-      file: PersistFile;
-      authorDef: ModelDef;
-      source: PersistLegSource;
-      owns: (id: string) => "persist" | "materialize" | undefined;
-   },
-): Promise<StoredInDestination | { unusable: string } | undefined> {
-   const { source, authorDef } = ctx;
-   const destination = declaredStorage(source.author)?.trim();
-   const upstreams = source.persistUpstreams.filter(
-      (id) => ctx.owns(id) === "materialize",
-   );
-   if (!destination || upstreams.length === 0) return undefined;
-   const map = SourceMap.of(authorDef);
-   const materializePlans: Record<string, MaterializePlan> = {};
-   for (const [id, table] of Object.entries(parts.tables)) {
-      if (table.materialize) materializePlans[id] = table.materialize;
-   }
-   const compiled = await compilePersistOverStored({
-      modelDef: authorDef,
-      modelPath: ctx.file.modelPath,
-      source: source.author,
-      destination,
-      upstreams: upstreams.map((id) => ({
-         sourceID: id,
-         name: map.node(id)?.name ?? id,
-      })),
-      ...(args.chainBuildText ? { chainBuildText: args.chainBuildText } : {}),
-      ...(args.boundStorageColumns
-         ? { boundStorageColumns: args.boundStorageColumns }
-         : {}),
-      materializePlans,
-   });
-   const why =
-      "refused" in compiled
-         ? compiled.refused
-         : sameColumnsOverStandIn(compiled.source, source.author)
-           ? undefined
-           : "its build over them did not compile to the planned table (a Publisher bug worth reporting)";
-   if (why === undefined && "stored" in compiled) return compiled.stored;
-   const names = upstreams.map((id) => `'${map.node(id)?.name ?? id}'`);
-   // refuseUncomparableStrings adds "a downstream is never built by
-   // recomputing its upstreams from raw".
-   return {
-      unusable:
-         `its upstream${names.length === 1 ? "" : "s"} ${names.join(", ")} ` +
-         `${names.length === 1 ? "is a #(materialize) table" : "are #(materialize) tables"} ` +
-         `in its storage= destination '${destination}', which this ` +
-         `#@ persist source is not yet built over: ${why}`,
-   };
-}
-
 /** Record one planned persist source's table: its facts, read off the author's source. */
 async function recordPersistTable(
    parts: BuildPlanParts,
@@ -2567,33 +1864,10 @@ async function recordPersistTable(
    ctx: PersistFile & {
       authorDef: ModelDef;
       deps: GateClassificationDeps;
-      plannedByID: ReadonlyMap<string, PersistSource>;
-      stringReads: StringReadsPorts | undefined;
-      /** Its build over `#(materialize)` tables in its destination, if any. */
-      inDestination?: StoredInDestination | { unusable: string };
    },
 ): Promise<void> {
-   const sourceID = source.sourceID;
-   const stringReads = ctx.dotDirectory
-      ? undefined
-      : await chainedStringReads(
-           source,
-           ctx.authorDef,
-           ctx.materializer,
-           ctx.stringReads,
-           parts.stringCapabilityReads,
-           ctx.plannedByID,
-        );
-   const inDestination = ctx.inDestination;
-   parts.tables[sourceID] = {
+   parts.tables[source.sourceID] = {
       kind: "persist",
-      ...(stringReads ? { stringReads } : {}),
-      ...(inDestination && "unusable" in inDestination
-         ? { unusableUpstream: inDestination.unusable }
-         : {}),
-      ...(inDestination && !("unusable" in inDestination)
-         ? { storedInDestination: inDestination }
-         : {}),
       ...plannedFacts(source, ctx.modelPath),
       gate: await classifyPersistSourceGate(
          source,
@@ -2663,8 +1937,6 @@ async function collectGeneratedTables(
       getRuntime,
       keyCheckCompilers,
       crossFileCompanions,
-      chainBuildText,
-      boundStorageColumns,
    } = args;
    // The model's own load-failure lines, read off the author's model as the
    // load reads them (annotationNearMisses).
@@ -2757,9 +2029,6 @@ async function collectGeneratedTables(
             malloyModel,
             materializer,
             ...(materialized ? { materialized } : {}),
-            ...(chainBuildText ? { chainBuildText } : {}),
-            ...(boundStorageColumns ? { boundStorageColumns } : {}),
-            ...(args.stringReads ? { stringReads: args.stringReads } : {}),
          }),
       );
       recordLegOutcome(parts, views, modelPath);
@@ -2773,10 +2042,6 @@ async function collectGeneratedTables(
          getRuntime,
          modelDef: modelDefOf(malloyModel),
          materialized,
-         materializer,
-         ...(args.stringReads ? { stringReads: args.stringReads } : {}),
-         ...(chainBuildText ? { chainBuildText } : {}),
-         ...(boundStorageColumns ? { boundStorageColumns } : {}),
       }),
    );
    recordLegOutcome(parts, rollups, modelPath);
@@ -2947,6 +2212,9 @@ function wireSourceOf(
       ...planDynamicFields(source),
       annotationFields,
       modelPath,
+      // An extract's table is never live. No table this plan holds is one
+      // (extracts are bound at load, not yet planned), so none is marked.
+      ...neverLiveField(false),
    };
 }
 
@@ -2989,8 +2257,7 @@ function refuseDatabaseTablesSharedWithARefusal(
    // projection does not see, and the bind keys it the same way.
    const v1 = (id: string) => !tables[id]?.materialize;
    const database = Object.entries(wireSources).filter(
-      ([id, s]) =>
-         !isRollupOrigin(s.origin) && !s.annotationFields?.storage && v1(id),
+      ([id, s]) => !isRollupOrigin(s.origin) && v1(id),
    );
    if (database.length === 0) return;
    const refusals = databaseRefusalsByAddress(
@@ -3044,7 +2311,7 @@ export function projectRefusals(
    let moved = false;
    for (const finding of findings) {
       const key = finding.refused;
-      if (finding.tier !== "unservable" || key === undefined) {
+      if (finding.outcome !== "unservable" || key === undefined) {
          kept.push(finding);
          continue;
       }
@@ -3063,6 +2330,11 @@ export function projectRefusals(
       refusalNotices[key.sourceID] = {
          code: finding.code,
          ...(finding.subject !== undefined ? { subject: finding.subject } : {}),
+         // Its warning line names where, as an extract finding's does.
+         ...(key.reason === "extract_reader_stored" && finding.at
+            ? { line: finding.at.range.start.line + 1 }
+            : {}),
+         ...(key.origin ? { origin: key.origin } : {}),
       };
       countRefusal(counts, key.reason);
    }
@@ -3121,6 +2393,11 @@ export function finishBuildPlan(
       connections: Map<string, MalloyConnection>;
       /** The package names its tables per version (`scope: "version"`). */
       versionScoped: boolean;
+      /**
+       * The stored sources over extract readers the package's extract scan
+       * found ({@link refuseExtractReaderStored}); none when absent.
+       */
+      extractReaderStored?: readonly ExtractReaderStoredSource[];
       keyCheckCompilers?: ReadonlyMap<string, KeyCheckCompiler>;
       /**
        * Refuse author collisions only, keeping a source whose valid
@@ -3168,8 +2445,7 @@ export function finishBuildPlan(
          ? { keyCheckCompilers: ctx.keyCheckCompilers }
          : {}),
    };
-   // Each `storage=` source's stored columns read as its build writes them.
-   const tableFolds = foldDistinctTableNames(plan, storedColumnNames);
+   const tableFolds = foldDistinctTableNames(plan);
    // A failed `#@ persist` leg's sources left the plan, but the compiler
    // still keys them: they count toward a key's connections.
    const alsoKeyed = Object.fromEntries(
@@ -3180,18 +2456,19 @@ export function finishBuildPlan(
       tableFolds,
       addresses: planAddresses({ ...plan, tableFolds, alsoKeyed }),
    };
-   const refused = refuseCollidingMaterialize(refuseRewrittenNames(full));
+   const refused = refuseExtractReaderStored(
+      refuseCollidingMaterialize(refuseRewrittenNames(full)),
+      ctx.extractReaderStored ?? [],
+   );
    const known = refuseMissingContainers(
       refuseUpstreamUnread(refused),
       ctx.targetContainers,
    );
    return refuseOverMissingUpstreams(
-      refuseUncomparableStrings(
-         refuseAcrossPlacements(
-            ctx.keepIncrementalUnbuildable
-               ? known
-               : refuseIncrementalUnbuildable(known),
-         ),
+      refuseUnusableUpstreams(
+         ctx.keepIncrementalUnbuildable
+            ? known
+            : refuseIncrementalUnbuildable(known),
       ),
       // Every table and edge before any refusal dropped one, so a
       // downstream of a source refused above still names it.
@@ -3200,119 +2477,25 @@ export function finishBuildPlan(
 }
 
 /**
- * Refuse, as `upstream_table_unusable`, each table whose build reads an
- * upstream's table it cannot read where it is built ({@link
- * placementReason}): a warehouse table over a `storage=` table, or a
- * `storage=` table over one in another destination. Read from the build
- * graph's edges, once, so a run never finds out; the refusal names the
- * upstream and both placements.
+ * Refuse, as `upstream_table_unusable`, each table the plan found it cannot
+ * build over its upstream's table (`TablePlan.unusableUpstream`). One judged
+ * from a pair-table parent's bound contract is applied by the run instead,
+ * which refuses it unless it rebuilds the parent first (instructed_build.ts,
+ * `assertPairLeafKeysOfParent`).
  */
-function refuseAcrossPlacements<
+function refuseUnusableUpstreams<
    T extends Omit<FinishedBuildPlan, "connections">,
 >(compiled: T): T {
    const findings: PackageAnnotationFinding[] = [];
    const dropped = new Set<string>();
-   for (const build of compiled.builds) {
-      for (const [sourceID, reads] of Object.entries(build.dependsOn)) {
-         const table = compiled.tables[sourceID];
-         if (!table || dropped.has(sourceID)) continue;
-         const placed = declaredStorage(table.source)?.trim() || undefined;
-         for (const upstreamID of reads) {
-            const upstream = compiled.tables[upstreamID];
-            if (!upstream) continue;
-            // An extension table reads its parent in another destination
-            // with that destination attached read-only (its plan's mode).
-            const over = table.materialize?.buildsOver;
-            if (
-               over?.mode.tier === "across_destinations" &&
-               over.sourceID === upstreamID
-            ) {
-               continue;
-            }
-            const why = placementReason(placed, {
-               name: upstream.source.name,
-               storage: declaredStorage(upstream.source)?.trim() || undefined,
-            });
-            if (why === undefined) continue;
-            // A persisted source's edge may be a join only its read applies
-            // (declared in its `extend`): refused only when its build reads
-            // the upstream's table. A view's or rollup's edges are what its
-            // definition reads.
-            if (
-               (table.kind === "persist" || table.kind === "materialize") &&
-               !buildReadsTable(compiled, table, upstreamID)
-            ) {
-               continue;
-            }
-            dropped.add(sourceID);
-            findings.push(
-               notBuiltFinding(
-                  compiled,
-                  sourceID,
-                  UPSTREAM_TABLE_UNUSABLE_REASON,
-                  why,
-               ),
-            );
-            break;
-         }
-      }
-   }
-   return dropped.size === 0
-      ? compiled
-      : withoutSources(compiled, findings, dropped);
-}
-
-/**
- * Refuse, as `upstream_table_unusable`, each `storage=` table built over its
- * upstreams' stored tables whose compared strings the plan refused
- * (`TablePlan.stringReads`): they could not be read, or a bound upstream
- * table records a column compared otherwise than the build needs, so the
- * destination, byte-exact, would write other rows than live computes.
- * Decided here, from the recorded contracts and the build's query, so a run
- * never probes a collation.
- */
-function refuseUncomparableStrings<
-   T extends Omit<FinishedBuildPlan, "connections">,
->(compiled: T): T {
-   const findings: PackageAnnotationFinding[] = [];
-   const dropped = new Set<string>();
-   const edges = edgesBySourceID(compiled.builds);
    for (const [sourceID, table] of Object.entries(compiled.tables)) {
-      const reads = table.stringReads;
-      // A persisted source stacks only when its build reads the table of
-      // an upstream in its own destination (a join only its read applies,
-      // or a warehouse upstream its build reads there, does not).
-      const placed = declaredStorage(table.source)?.trim() || undefined;
-      const stacks =
-         table.kind !== "persist" ||
-         (edges.get(sourceID) ?? []).some((id) => {
-            const upstream = compiled.tables[id];
-            return (
-               upstream !== undefined &&
-               placed !== undefined &&
-               declaredStorage(upstream.source)?.trim() === placed &&
-               buildReadsTable(compiled, table, id)
-            );
-         });
-      // Judged from a pair-table parent's bound contract: applied by the
-      // run, which refuses it unless it rebuilds the parent first
-      // (instructed_build.ts, `assertPairLeafKeysOfParent`).
-      // A string refusal ends in what the author can do, so the rule that
-      // rules out recomputing comes first; any other reason ends with it.
-      const unusable = table.unusableUnlessParentRebuilt
-         ? undefined
-         : table.unusableUpstream;
-      const why =
-         unusable !== undefined
-            ? `${unusable}; ${NEVER_RECOMPUTED}`
-            : stacks && reads !== undefined && "refused" in reads
-              ? `${NEVER_RECOMPUTED}, and ` +
-                (reads.unstored
-                   ? reads.refused
-                   : `its storage= destination compares strings ` +
-                     `byte-exact: ${reads.refused}`)
-              : undefined;
-      if (why === undefined) continue;
+      if (
+         table.unusableUnlessParentRebuilt ||
+         table.unusableUpstream === undefined
+      ) {
+         continue;
+      }
+      const why = `${table.unusableUpstream}; ${NEVER_RECOMPUTED}`;
       dropped.add(sourceID);
       findings.push(
          notBuiltFinding(
@@ -3332,73 +2515,10 @@ function refuseUncomparableStrings<
 const NEVER_RECOMPUTED =
    "a downstream is never built by recomputing its upstreams from raw";
 
-/** Each planned table's compiler key by sourceID, cached per tables record. */
-const twinCompilerKeys = new WeakMap<object, Map<string, string | undefined>>();
-
-/**
- * Whether a same-SQL twin of the upstream at `upstreamID` (one compiler key,
- * another place), which `table`'s definition also reaches, is placed where
- * `table` builds while that upstream is not. The render cannot tell twins
- * apart, since they share the key, but a run fills the key only with a source
- * the build reaches, and never hands a warehouse build a `storage=` table
- * (`manifestForCompiler`, run/source_build.ts), so the build reads the twin's
- * table, never the upstream's. A twin the build does not reach never fills
- * the key: a warehouse source over a `storage=` source alone is refused.
- */
-function twinPlacedWhereBuilt(
-   tables: Readonly<
-      Record<string, Pick<TablePlan, "source" | "target"> | undefined>
-   >,
-   table: Pick<TablePlan, "source">,
-   upstreamID: string,
-): boolean {
-   try {
-      const placementOf = (source: PersistSource) =>
-         declaredStorage(source)?.trim() || undefined;
-      const upstream = tables[upstreamID]!;
-      const here = placementOf(table.source);
-      if (placementOf(upstream.source) === here) return false;
-      let keys = twinCompilerKeys.get(tables);
-      if (!keys) {
-         keys = new Map();
-         twinCompilerKeys.set(tables, keys);
-      }
-      const keyOf = (id: string): string | undefined => {
-         if (!keys.has(id)) {
-            const t = tables[id];
-            let key: string | undefined;
-            try {
-               key = t ? compilerBuildId(t.source, t.target) : undefined;
-            } catch {
-               key = undefined;
-            }
-            keys.set(id, key);
-         }
-         return keys.get(id);
-      };
-      const key = keyOf(upstreamID);
-      if (key === undefined) return false;
-      const twins = Object.entries(tables).filter(
-         ([id, twin]) =>
-            id !== upstreamID &&
-            twin !== undefined &&
-            placementOf(twin.source) === here &&
-            keyOf(id) === key,
-      );
-      if (twins.length === 0) return false;
-      const { reached } = tableReadsOf(table.source);
-      return reached !== undefined && twins.some(([id]) => reached.has(id));
-   } catch {
-      return false;
-   }
-}
-
 /**
  * Whether `table`'s build SQL reads the table of the planned upstream at
  * `upstreamID`, rendered with that upstream's table in its manifest. A
- * render that fails reads it (fail closed); an upstream whose same-SQL twin
- * is placed where `table` builds, while it is not, is never read
- * ({@link twinPlacedWhereBuilt}). A persisted source's edge may be
+ * render that fails reads it (fail closed). A persisted source's edge may be
  * a join only its read applies, which its build never reads: the plan's
  * refusals and simulation's prediction (simulated_build.ts) both ask this.
  */
@@ -3427,7 +2547,6 @@ export function buildReadsTable(
 ): boolean {
    const upstream = compiled.tables[upstreamID];
    if (!upstream) return false;
-   if (twinPlacedWhereBuilt(compiled.tables, table, upstreamID)) return false;
    const probe = "publisher_placement_probe";
    try {
       const manifest = new Manifest();
@@ -3702,12 +2821,10 @@ export type TargetContainerPlanReader = (
 /**
  * The container a planned database table's `name=` places it in: every
  * segment of it before the table's own (the name a run writes, as
- * `selfAssignTableName` reads it). None for a `storage=` table, whose
- * destination is checked where it is configured, nor for a bare name, which
- * lands in the connection's default schema or dataset.
+ * `selfAssignTableName` reads it). None for a bare name, which lands in the
+ * connection's default schema or dataset.
  */
 function targetContainerOf(source: PersistSource): TargetContainer | undefined {
-   if (declaredStorage(source) !== undefined) return undefined;
    const name = deriveAnnotationFields(source).name;
    const container = name ? containerOfTableName(name) : undefined;
    return container
@@ -3813,7 +2930,6 @@ export function derivePackagePlan(
       persistedViews: compiled.persistedViews ?? {},
       refusalNotices,
       refusedRollups: refusedRollupsOf(plan, compiled.tables),
-      sourceEligibility: collectSourceEligibility(compiled, verdicts),
       databaseSourceEligibility: collectDatabaseSourceEligibility(
          compiled,
          verdicts,
@@ -3830,10 +2946,6 @@ export function derivePackagePlan(
       materializePlans: materializePlansOf(compiled.tables),
       asOfBuild,
       accessReads: [...(compiled.accessReads ?? [])],
-      ...(compiled.stringCapabilityReads &&
-      Object.keys(compiled.stringCapabilityReads).length > 0
-         ? { stringCapabilityReads: { ...compiled.stringCapabilityReads } }
-         : {}),
       ...(compiled.missingContainers &&
       Object.keys(compiled.missingContainers).length > 0
          ? { missingContainers: { ...compiled.missingContainers } }
@@ -3945,7 +3057,7 @@ function refuseIncrementalUnbuildable<
    for (const [sourceID, declaration] of Object.entries(declarations)) {
       const source = compiled.tables[sourceID]?.source;
       if (!source || shared.has(sourceID)) continue;
-      const view = persistedViewOf(source);
+      const view = persistedViewOf(compiled, source);
       const reason = incrementalUnbuildableReason({
          sourceName: view?.sourceName ?? source.name,
          ...(view ? { viewName: view.viewName } : {}),
@@ -3992,6 +3104,115 @@ function refuseIncrementalUnbuildable<
 }
 
 /**
+ * The compiled plan less every stored source the package's extract scan
+ * found over an extract's reader: an extract's refresh would not rebuild its
+ * table, so it is refused alone, under reason `extract_reader_stored`, with
+ * its own mechanism's `*-not-built` warning and route
+ * ({@link notBuiltOfMechanism}) on a load warning line `<file>:<line>:
+ * [<code>] <message>`. It is not stored: a query on it runs over the
+ * extract's copy, never the origin. The package keeps loading.
+ */
+function refuseExtractReaderStored<
+   T extends Omit<FinishedBuildPlan, "connections">,
+>(compiled: T, found: readonly ExtractReaderStoredSource[]): T {
+   if (found.length === 0) return compiled;
+   // By model and name together: two models may declare the same name.
+   const byDeclaration = new Map(
+      found.map((f) => [`${f.modelPath}\u0000${f.sourceName}`, f]),
+   );
+   const findings: PackageAnnotationFinding[] = [];
+   const dropped = new Set<string>();
+   for (const [sourceID, table] of Object.entries(compiled.tables)) {
+      const { source, modelPath } = table;
+      const view = persistedViewOf(compiled, source);
+      // The stored source's declared name: its own, its #(materialize)'s,
+      // its rollup's base's, its persisted view's source's, or its
+      // persisted query's.
+      // A persisted query's build source is `<query>__query`.
+      const query = isPersistedResultSourceID(source.sourceID)
+         ? /^(.+)__query$/.exec(source.name)?.[1]
+         : undefined;
+      const entry =
+         [
+            source.name,
+            table.materialize?.sourceName,
+            table.rollup?.baseSourceName,
+            view?.sourceName,
+            query,
+         ]
+            .filter((n): n is string => n !== undefined)
+            .map((n) => byDeclaration.get(`${modelPath}\u0000${n}`))
+            .find((f) => f !== undefined) ??
+         // A persisted view the plan holds no names for may be one over a
+         // reader: refused when its build source starts with that reader's
+         // name, never left to build.
+         (isPersistedViewSource(source) && !view
+            ? found.find(
+                 (f) =>
+                    f.modelPath === modelPath &&
+                    source.name.startsWith(`${f.sourceName}__`),
+              )
+            : undefined);
+      if (!entry) continue;
+      dropped.add(sourceID);
+      findings.push({
+         ...notBuiltOfMechanism(table, query !== undefined),
+         outcome: "unservable",
+         reason: "extract_reader_stored",
+         message: entry.message,
+         subject: entry.sourceName,
+         model: entry.modelPath,
+         at: {
+            url: "",
+            range: {
+               start: { line: entry.line, character: 0 },
+               end: { line: entry.line, character: 0 },
+            },
+         },
+         refused: {
+            ...refusalKey(
+               sourceID,
+               source.name,
+               "extract_reader_stored",
+               "database",
+            ),
+            // Its table is dropped here, before origins are read off it.
+            origin: originOfTable(table.kind, sourceID),
+         },
+      });
+   }
+   return withoutSources(compiled, findings, dropped);
+}
+
+/**
+ * A stored table's own refusal warning code and the route it was declared
+ * on: `materialize-not-built` on `materialize`, `rollup-not-built` on
+ * `rollup`, `persist-view-not-built` or `persist-query-not-built` on `@` for
+ * a persisted view or query, else `persist-not-built` on `@`.
+ */
+export function notBuiltOfMechanism(
+   table: Pick<TablePlan, "kind" | "materialize" | "source">,
+   persistedQuery: boolean,
+): { route: string; code: string } {
+   if (table.materialize) {
+      return { route: "materialize", code: MATERIALIZE_NOT_BUILT_CODE };
+   }
+   if (table.kind === "rollup") {
+      return { route: "rollup", code: ROLLUP_NOT_BUILT_CODE };
+   }
+   if (persistedQuery) return { route: "@", code: PERSIST_QUERY_NOT_BUILT };
+   if (isPersistedViewSource(table.source)) {
+      return { route: "@", code: PERSIST_VIEW_NOT_BUILT };
+   }
+   return { route: "@", code: PERSIST_NOT_BUILT_CODE };
+}
+
+/** What answers a source over an extract's reader, in place of "live". */
+const ANSWERED_FROM_EXTRACT =
+   "so it is answered from the extract it reads (never from the extract's " +
+   "origin), and fails until that extract is built";
+
+/**
  * The compiled plan less every source a table of whose `reads` has no
  * reading (`unread: "read_failed"`: its catalog read failed, after the
  * reader's retries, and this process holds no earlier reading of it), each
@@ -4000,8 +3221,11 @@ function refuseIncrementalUnbuildable<
  * schema, which a later successful read moves, so it is neither built nor
  * served: it answers live, no run builds it, and a host's instruction for it
  * is refused, until a reload or a plan refresh reads the catalog and plans it
- * at its address. A reading of what the catalog holds (`no_catalog`,
- * `not_found`, `ambiguous`) is a stable fold and refuses nothing.
+ * at its address. A table that is an extract's address is never read, since
+ * no build writes it (a reader reads the extract's bound generation): a
+ * source over it is never built, and is answered from the extract it reads.
+ * A reading of what the catalog holds (`no_catalog`, `not_found`,
+ * `ambiguous`) is a stable fold and refuses nothing.
  */
 function refuseUpstreamUnread<T extends Omit<FinishedBuildPlan, "connections">>(
    compiled: T,
@@ -4022,16 +3246,32 @@ function refuseUpstreamUnread<T extends Omit<FinishedBuildPlan, "connections">>(
       const tables = unread
          .map((t) => `"${t.table}" on connection "${t.connectionName}"`)
          .join(", ");
+      const overExtract = unread.some((t) => namesExtractAddress(t.table));
+      // A source over an extract's reader is answered from its author's
+      // model, which reads the extract's own table and never its origin, so
+      // "live" would mislead: it says what answers it instead.
       findings.push(
-         notBuiltFinding(
-            compiled,
-            sourceID,
-            "upstream_unread",
-            `the columns of ${tables}, which its build reads, could not be ` +
-               "read from the warehouse's catalog, so its table's address is " +
-               "not known; it is planned once a reload, or a plan refresh, " +
-               "reads them",
-         ),
+         overExtract
+            ? notBuiltFinding(
+                 compiled,
+                 sourceID,
+                 "upstream_unread",
+                 `its build reads ${tables}, an extract's address, which no ` +
+                    "build writes (a reader reads the extract's bound " +
+                    "generation), so its table is never built: read it " +
+                    "without storing it, or store over the extract query's " +
+                    "own source",
+                 ANSWERED_FROM_EXTRACT,
+              )
+            : notBuiltFinding(
+                 compiled,
+                 sourceID,
+                 "upstream_unread",
+                 `the columns of ${tables}, which its build reads, could not ` +
+                    "be read from the warehouse's catalog, so its table's " +
+                    "address is not known; it is planned once a reload, or a " +
+                    "plan refresh, reads them",
+              ),
       );
    }
    return withoutSources(compiled, findings, dropped);
@@ -4095,11 +3335,13 @@ function notBuiltFinding(
    sourceID: string,
    reason: RefusedReason,
    why: string,
+   /** What answers it, in place of "live" (`so it is answered live`). */
+   answered?: string,
 ): PackageAnnotationFinding {
    const table = compiled.tables[sourceID];
    const source = table.source;
    const model = table.modelPath ?? "";
-   const tier = tierOf(declaredStorage(source));
+   const tier = "database";
    const refused = refusalKey(sourceID, source.name, reason, tier);
    if (table.materialize) {
       return materializeRefusalFinding(
@@ -4110,14 +3352,29 @@ function notBuiltFinding(
             outcome: { refused: { reason, tier } },
          },
          model,
+         answered,
       );
    }
-   const view = persistedViewOf(source);
+   const view = persistedViewOf(compiled, source);
+   if (!view && isPersistedViewSource(source)) {
+      // A persisted view the plan holds no names for: its own code, named
+      // by its build source.
+      return {
+         route: "@",
+         outcome: "unservable",
+         code: PERSIST_VIEW_NOT_BUILT,
+         message: `The persisted view built as "${source.name}" is not built, so it is served live: ${why}.`,
+         subject: source.name,
+         model,
+         refused,
+      };
+   }
    if (view) {
       return {
          ...persistedViewRefusalFinding(
             { ...view, sourceID, reason: why, outcome: { refused: reason } },
             model,
+            answered,
          ),
          // Keyed by the source the plan holds.
          refused,
@@ -4125,15 +3382,15 @@ function notBuiltFinding(
    }
    return {
       route: "@",
-      tier: "unservable",
+      outcome: "unservable",
       ...(table.kind === "rollup"
          ? {
               code: ROLLUP_NOT_BUILT_CODE,
-              message: `Rollup "${source.name}" is not built, so its measures are answered live: ${why}.`,
+              message: `Rollup "${source.name}" is not built, ${answered ?? "so its measures are answered live"}: ${why}.`,
            }
          : {
               code: PERSIST_NOT_BUILT_CODE,
-              message: `#@ persist source "${source.name}" is not built, so it is answered live: ${why}.`,
+              message: `#@ persist source "${source.name}" is not built, ${answered ?? "so it is answered live"}: ${why}.`,
            }),
       subject: source.name,
       model,
@@ -4141,13 +3398,29 @@ function notBuiltFinding(
    };
 }
 
-/** A persisted view's generated build source, read back to the author's names. */
+/**
+ * Whether `source` is a persisted view's generated build source: a persisted
+ * result's that is not a named query's (`<query>__query`).
+ */
+function isPersistedViewSource(source: PersistSource): boolean {
+   return (
+      isPersistedResultSourceID(source.sourceID) &&
+      !isPersistedQuerySourceID(source.sourceID)
+   );
+}
+
+/**
+ * A persisted view's author names, as the plan recorded them for its
+ * generated build source ({@link CompiledBuildPlan.persistedViews}), never
+ * split back out of that source's name: undefined for a source that is not
+ * a persisted view's, or a view the plan holds no record of.
+ */
 function persistedViewOf(
+   compiled: Pick<CompiledBuildPlan, "persistedViews">,
    source: PersistSource,
 ): { sourceName: string; viewName: string } | undefined {
-   if (!isPersistedResultSourceID(source.sourceID)) return undefined;
-   const match = /^(.+)__(.+)__view$/.exec(source.name);
-   return match ? { sourceName: match[1], viewName: match[2] } : undefined;
+   if (!isPersistedViewSource(source)) return undefined;
+   return compiled.persistedViews?.[source.sourceID];
 }
 
 /** The mechanism a refusal's `*-not-built` warning code names. */
@@ -4181,6 +3454,8 @@ function withRefusalOrigins(
       }
       const table = tables[sourceID];
       if (table) return originOfTable(table.kind, sourceID);
+      const declared = notices[sourceID]?.origin;
+      if (declared) return declared;
       return (
          ORIGIN_OF_NOT_BUILT_CODE[notices[sourceID]?.code ?? ""] ?? "persist"
       );
@@ -4214,70 +3489,6 @@ function refusedRollupsOf(
 }
 
 /**
- * What an incremental pair table's plan adds to its declaration: the parent
- * key each refresh replaces rows by, and its two generated windows taken off
- * `calculateFields`. Both are partitioned by that key, and the watermark is
- * one value per parent, so a delta holds whole parents and the windows over
- * it compute what the full build's do; the window gate exists for frames that
- * reach outside a delta, which these cannot. Nothing for any other source.
- */
-function pairDeclaration(
-   declaration: IncrementalDeclaration,
-   plan: MaterializePlan | undefined,
-): Partial<IncrementalDeclaration> {
-   const pair = plan?.pair;
-   const blocks = plan?.pairBlocks;
-   const watermark = blocks?.watermark ?? pair?.watermark;
-   if (!pair || !watermark) return {};
-   const delta = pairDelta(pair, blocks);
-   const generated = new Set([
-      pair.parentRowColumn,
-      watermark.column,
-      ...(delta.checks ?? []).map((c) => c.flag),
-   ]);
-   return {
-      pair: delta,
-      calculateFields: declaration.calculateFields.filter(
-         (name) => !generated.has(name),
-      ),
-   };
-}
-
-/**
- * The flags a pair table's delta checks, as the build writes them
- * (`pairFlags`): one table of one hop checks its parent-row flag alone (the
- * default); a path checks each level's flag over the keys down to it; a table
- * of several blocks checks every flag within each block, over that block's
- * own keys (a flag past a block's own leaf partitions on every key it has).
- */
-function pairDelta(
-   pair: NonNullable<MaterializePlan["pair"]>,
-   blocks: MaterializePlan["pairBlocks"],
-): PairDelta {
-   const base = { parentKey: pair.parentKey, parentRow: pair.parentRowColumn };
-   const flagsOf = (p: typeof pair, levels: number, lane?: number) => {
-      const keys = pairKeyColumns(p);
-      return Array.from({ length: levels }, (_, level) => ({
-         flag: level === 0 ? p.parentRowColumn : pairLevelRowColumn(level),
-         keys: keys.slice(0, Math.min(level, keys.length - 1) + 1),
-         ...(lane !== undefined ? { lane } : {}),
-      }));
-   };
-   if (blocks) {
-      return {
-         ...base,
-         checks: blocks.blocks.flatMap((p, lane) =>
-            flagsOf(p, blocks.levels, lane),
-         ),
-         laneColumn: blocks.laneColumn,
-         lanes: blocks.blocks.length,
-      };
-   }
-   if (!pair.hops || pair.hops.length === 0) return base;
-   return { ...base, checks: flagsOf(pair, 1 + pair.hops.length) };
-}
-
-/**
  * Each source's resolved incremental declaration, keyed by sourceID (two models
  * may declare same-named sources). Computed here because the gates need the
  * compiled output schema and query definition, which the wire plan does not
@@ -4305,7 +3516,6 @@ export function collectIncrementalDeclarations(
          declarations[sourceID] = {
             ...declaration,
             ...(window.length ? { rollingWindow: window } : {}),
-            ...pairDeclaration(declaration, plan),
          };
       } catch (err) {
          // One unreadable source must not cost the package its plan. "No
@@ -4323,51 +3533,4 @@ export function collectIncrementalDeclarations(
       }
    }
    return declarations;
-}
-
-/**
- * The refusal of a `storage=` view or query over upstreams in its own
- * destination whose build there was not proven (storage_over_stored.ts), as
- * `upstream_table_unusable`, or undefined when it was: it is built from the
- * proven text, or not at all, never by recomputing its upstreams from raw.
- */
-function storageOverStoredRefusal(
-   inDestination: StorageOverStored,
-   source: PersistSource,
-   planned: PersistedViewPlan | PersistedQueryPlan,
-   modelPath: string,
-): PackageAnnotationFinding | undefined {
-   const why =
-      "refused" in inDestination
-         ? inDestination.refused
-         : sameColumnsOverStandIn(inDestination.source, source)
-           ? undefined
-           : "its build over them did not compile to the planned table (a Publisher bug worth reporting)";
-   if (why === undefined) return undefined;
-   const reason =
-      `its upstreams are stored in its storage= destination ` +
-      `'${planned.storage}', where it is built over their tables, and ` +
-      `${why}; a view or query is never built by recomputing its ` +
-      `upstreams from raw`;
-   return planned.kind === "query"
-      ? persistedQueryRefusalFinding(
-           {
-              queryName: planned.queryName,
-              reason,
-              refusal: UPSTREAM_TABLE_UNUSABLE_REASON,
-              declaringURL: planned.declaringURL,
-              ...(planned.storage !== undefined
-                 ? { storage: planned.storage }
-                 : {}),
-           },
-           modelPath,
-        )
-      : persistedViewRefusalFinding(
-           {
-              ...planned,
-              reason,
-              outcome: { refused: UPSTREAM_TABLE_UNUSABLE_REASON },
-           },
-           modelPath,
-        );
 }

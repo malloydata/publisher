@@ -10,10 +10,8 @@
 //        creates the draft with its assets; prints draft_id=<id>
 //   node scripts/release/draft.mjs publish --id <id> --tag <tag> --latest true|false
 //        checks the draft's files against <tag>'s record, removes any file the
-//        release did not stage, and publishes it at the record's tag and commit
-//   node scripts/release/draft.mjs clean --tag <tag>
-//        removes the files only the release needed (its plan), once the
-//        release is marked finished: a run that resumes it reads them
+//        release did not stage, and publishes it at the record's tag and commit;
+//        a release already published is left as it is
 //   node scripts/release/draft.mjs abandon --tag <tag> --creator <evidence App>
 //        gives up on the unfinished release <tag> names: deletes the release
 //        App's releases for it, refused once the release finished or once any
@@ -34,7 +32,11 @@ import { finishedTags, localRecord } from "./record.mjs";
 import { latestByContext, readStatuses } from "./statuses.mjs";
 import { NOTES_FILE } from "./release-body.mjs";
 
-/** The files a draft holds for the run that publishes it, and not for users. */
+/**
+ * The release's plan and notes, kept on it beside the tarballs: a run that
+ * resumes the release reads them from there, and a published release is
+ * immutable, so they stay.
+ */
 export const INTERNAL_FILES = ["plan.json", "notes.md"];
 
 /** The release App's account, the only author whose drafts a release resumes. */
@@ -175,6 +177,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       console.error(`${option("tag")} carries no release record`);
       process.exit(1);
     }
+    // A resumed release can be one a run published and then failed after.
+    // A published release is immutable: its files and tag cannot change.
+    const current = await request("GET", `/repos/${repo()}/releases/${id}`);
+    if (!current.draft) {
+      console.log(`${current.tag_name} is already published`);
+      process.exit(0);
+    }
     const assets = await request(
       "GET",
       `/repos/${repo()}/releases/${id}/assets?per_page=100`,
@@ -204,26 +213,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       make_latest: option("latest") === "true" ? "true" : "false",
     });
     console.log(`published ${release.tag_name}`);
-  } else if (command === "clean") {
-    const tag = option("tag");
-    const ours = (await listReleases()).filter(
-      (r) => r.tag === tag && r.author === RELEASE_BOT && !r.draft,
-    );
-    for (const release of ours) {
-      const assets = await request(
-        "GET",
-        `/repos/${repo()}/releases/${release.id}/assets?per_page=100`,
-      );
-      for (const asset of assets) {
-        if (INTERNAL_FILES.includes(asset.name)) {
-          await request(
-            "DELETE",
-            `/repos/${repo()}/releases/assets/${asset.id}`,
-          );
-          console.error(`removed ${asset.name} from ${tag}`);
-        }
-      }
-    }
   } else if (command === "abandon") {
     const tag = option("tag");
     const token = { token: process.env.RELEASE_TOKEN };

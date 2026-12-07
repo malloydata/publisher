@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * R4 for a v1 `#@ preaggregate` over a `#@ persist storage=` base, with
+ * R4 for a v1 `#@ preaggregate` over a `#@ persist` base, with
  * PUBLISHER_MATERIALIZE at its default (off), where `#@ preaggregate` is the
  * spelling that builds. The line is read as a `#(rollup)` declaration
  * and built over the author's rows by the rollup leg, so it builds and serves
@@ -13,17 +13,13 @@
  * still answers what no rollup covers. A table extended with measures is not
  * a build root, so its `#@ persist` plans nothing (`persist-not-materializable`)
  * and what no rollup covers is answered live; its rollups build and serve
- * all the same. Both placements: `storage=` and database; a database grain
- * over the query-shaped (stored) base is refused at plan
- * (`upstream_table_unusable`), and what it would cover is answered from the
- * base's stored table.
+ * all the same, in the base's warehouse beside it.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
-   DESTINATION,
    disposeScenarios,
    rowDifference,
    type R4Fixture,
@@ -58,15 +54,15 @@ const SHAPES: Record<string, { text: string; baseStored: boolean }> = {
    "a query-shaped base": {
       baseStored: true,
       text: `##! experimental.persistence
-#@ persist storage="${DESTINATION}"
+#@ persist
 source: daily is duckdb.table('orders_raw') -> {
   group_by: category, region, d is order_time.day
   aggregate: amount_sum is amount.sum(), n is count()
 } extend {
-  #@ preaggregate grain="category" storage="${DESTINATION}"
+  #@ preaggregate grain="category"
   #@ preaggregate grain="region"
   measure: total is amount_sum.sum()
-  #@ preaggregate grain="category" storage="${DESTINATION}"
+  #@ preaggregate grain="category"
   measure: order_count is n.sum()
 }
 `,
@@ -74,13 +70,13 @@ source: daily is duckdb.table('orders_raw') -> {
    "a table extended with measures": {
       baseStored: false,
       text: `##! experimental.persistence
-#@ persist storage="${DESTINATION}"
+#@ persist
 source: daily is duckdb.table('orders_raw') extend {
   dimension: d is order_time.day
-  #@ preaggregate grain="category" storage="${DESTINATION}"
+  #@ preaggregate grain="category"
   #@ preaggregate grain="region"
   measure: total is amount.sum()
-  #@ preaggregate grain="category" storage="${DESTINATION}"
+  #@ preaggregate grain="category"
   measure: order_count is count()
 }
 `,
@@ -88,7 +84,7 @@ source: daily is duckdb.table('orders_raw') extend {
 };
 
 for (const [shape, { text, baseStored }] of Object.entries(SHAPES)) {
-   describe(`R4: a v1 #@ preaggregate over a storage= base, on ${shape}`, () => {
+   describe(`R4: a v1 #@ preaggregate over a persisted base, on ${shape}`, () => {
       let restore: () => void;
       let fixture: R4Fixture;
       beforeAll(async () => {
@@ -106,62 +102,42 @@ for (const [shape, { text, baseStored }] of Object.entries(SHAPES)) {
          await disposeScenarios();
       });
 
-      it(
-         baseStored
-            ? "builds the storage= grain into the destination, apart from the base's table, and refuses the database one"
-            : "builds the storage= grain into the destination and the database one beside the base",
-         () => {
-            const stored = Object.keys(fixture.physicalTables);
-            const storedRollups = stored.filter((n) =>
-               ROLLUP_BY_CATEGORY.test(n),
-            );
-            expect(storedRollups).toHaveLength(1);
-            // Over a stored base the database grain is refused at plan
-            // (`upstream_table_unusable`): its base's table lives in a storage
-            // destination a build in the warehouse cannot read.
-            expect(Object.keys(fixture.rollupTables)).toEqual(
-               baseStored ? [] : [expect.stringMatching(ROLLUP_BY_REGION)],
-            );
-            if (baseStored) {
-               expect(stored.sort()).toEqual(
-                  ["daily", ...storedRollups].sort(),
-               );
+      it("builds both grains, each apart from the base's table", () => {
+         const rollups = Object.keys(fixture.rollupTables);
+         expect(rollups.sort()).toEqual([
+            expect.stringMatching(ROLLUP_BY_CATEGORY),
+            expect.stringMatching(ROLLUP_BY_REGION),
+         ]);
+         expect(Object.keys(fixture.physicalTables).sort()).toEqual(
+            (baseStored ? ["daily", ...rollups] : rollups).sort(),
+         );
+         if (baseStored) {
+            for (const r of rollups) {
                expect(fixture.physicalTables.daily).not.toBe(
-                  fixture.physicalTables[storedRollups[0] as string],
+                  fixture.physicalTables[r],
                );
-            } else {
-               expect(stored).toEqual(storedRollups);
             }
-         },
-      );
+         }
+      });
 
-      it("serves a query the storage= rollup covers from it, equal to live", async () => {
+      it("serves a query the category grain covers from it, equal to live", async () => {
          expectServedFromRollup(
             await fixture.run({
-               name: "storage rollup",
+               name: "category rollup",
                malloy:
                   "run: daily -> { group_by: category; aggregate: total, order_count }",
             }),
          );
       });
 
-      it(
-         baseStored
-            ? "answers a query only the refused database rollup would cover from the base's stored table, equal to live"
-            : "serves a query the database rollup covers from it, equal to live",
-         async () => {
-            const run = await fixture.run({
-               name: "database rollup",
+      it("serves a query the region grain covers from it, equal to live", async () => {
+         expectServedFromRollup(
+            await fixture.run({
+               name: "region rollup",
                malloy: "run: daily -> { group_by: region; aggregate: total }",
-            });
-            if (baseStored) {
-               expectNotFromRollup(run);
-               expect(run.servedFrom).toBe("storage");
-            } else {
-               expectServedFromRollup(run);
-            }
-         },
-      );
+            }),
+         );
+      });
 
       it(
          baseStored
@@ -173,7 +149,7 @@ for (const [shape, { text, baseStored }] of Object.entries(SHAPES)) {
                malloy: "run: daily -> { group_by: d; aggregate: total }",
             });
             expectNotFromRollup(run);
-            expect(run.servedFrom).toBe(baseStored ? "storage" : null);
+            expect(run.servedFrom).toBe(baseStored ? "database" : null);
          },
       );
 
@@ -185,7 +161,7 @@ for (const [shape, { text, baseStored }] of Object.entries(SHAPES)) {
                   "run: daily -> { group_by: region, category; aggregate: s is amount_sum.sum() }",
             });
             expectNotFromRollup(run);
-            expect(run.servedFrom).toBe("storage");
+            expect(run.servedFrom).toBe("database");
          });
       }
    });

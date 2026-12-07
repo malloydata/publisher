@@ -38,7 +38,7 @@ batch it arrived in, which is exactly the situation `merge_key=` exists for.
 
 source: orders is orders_pg.table('public.ivm_orders')
 
-#@ persist name="ivm_rows" storage=lake refresh="incremental" watermark="batch" merge_key="order_id"
+#@ persist name="ivm_rows" refresh="incremental" watermark="batch" merge_key="order_id"
 source: order_rows is orders -> {
   group_by: order_id, batch
   aggregate: amount_total is amount.sum()
@@ -49,7 +49,7 @@ source: order_rows is orders -> {
 
 Build 1 seeds all four rows and records coverage through batch 2.
 
-expect binding: order_rows -> lake
+expect binding: order_rows -> orders_pg
 
 ## Query rows
 

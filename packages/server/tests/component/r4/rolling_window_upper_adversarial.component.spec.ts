@@ -9,6 +9,7 @@
  * with no rebuild, served equal to live, or answered live where it is refused.
  */
 
+import { makeDigest } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
    buildScenario,
@@ -43,7 +44,7 @@ source: ev is events extend { primary_key: amount; where: ts < now - ${upper} da
 
 // An inlined join to the base the upper bound is inherited from: the build
 // copy would take the term out of the join as well.
-#(materialize) storage="lake" inline=["nxt"]
+#(materialize) inline=["nxt"]
 source: joined is ev extend {
   dimension: next_key is amount + 1
   join_one: nxt is ev with next_key
@@ -51,25 +52,25 @@ source: joined is ev extend {
   measure: n is count(), with_next is count(nxt.amount)
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: older is events extend {
   where: ts < now - ${upper} days
   measure: n is count()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: between is events extend {
   where: ts >= now - 60 days and ts < now - ${upper} days
   measure: n is count()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: twice is ev extend {
   where: ts < now - ${upper} days
   measure: n is count()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: decoy is events extend {
   // where: ts < now - ${upper} days
   dimension: label is 'ts < now - ${upper} days'
@@ -77,7 +78,7 @@ source: decoy is events extend {
   measure: n is count()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: multi_line is events extend {
   where:
     ts >= now - 60 days
@@ -85,67 +86,67 @@ source: multi_line is events extend {
   measure: n is count()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: mirrored is events extend {
   where: now - 60 days < ts and now - ${upper} days >= ts
   measure: n is count()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: ranged is events extend {
   where: ts ? now - 60 days to now - ${upper} days
   measure: n is count()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: fixed_conjunct is events extend {
   where: ts < now - ${upper} days and org = 'acme'
   measure: n is count()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: mixed_range is events extend {
   where: ts ? now - 60 days to @2026-10-20
   measure: n is count()
 }
 
 source: ev_renamed is ev
-#(materialize) storage="lake"
+#(materialize)
 source: renamed is ev_renamed extend { measure: n is count() }
 
 source: ev_low is events extend { where: ts >= now - 60 days }
-#(materialize) storage="lake"
+#(materialize)
 source: own_upper is ev_low extend { where: ts < now - ${upper} days; measure: n is count() }
-#(materialize) storage="lake"
+#(materialize)
 source: own_lower is ev extend { where: ts >= now - 60 days; measure: n is count() }
 
-#(materialize) storage="lake"
+#(materialize)
 source: ext1 is events extend { where: ts < now - ${upper} days; measure: n is count() }
-#(materialize) storage="lake"
+#(materialize)
 source: ext2 is ext1 extend { where: ts >= now - 60 days; dimension: big is amount > 1000 }
-#(materialize) storage="lake"
+#(materialize)
 source: ext3 is ext2 extend { where: org = 'acme' }
 
-#(materialize) storage="lake"
+#(materialize)
 source: with_given is events extend {
   where: org in $GROUPS
   where: ts >= now - 60 days and ts < now - ${upper} days
   measure: n is count()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: chained is events extend { where: ts < now - ${upper} days } extend {
   measure: n is count()
 }
 
 // A parent built with a lower bound, chained under a child that adds an
 // upper bound its own build leaves out.
-#(materialize) storage="lake"
+#(materialize)
 source: low_parent is events extend { where: ts >= now - 60 days; measure: n is count() }
-#(materialize) storage="lake"
+#(materialize)
 source: upper_child is low_parent extend { where: ts < now - ${upper} days }
 
-#(materialize) storage="lake"
+#(materialize)
 source: zoned is events extend {
   timezone: 'America/New_York'
   where: ts ? now - 60 days to now - ${upper} days
@@ -153,7 +154,7 @@ source: zoned is events extend {
 }
 `;
 
-/** Built and served from storage, by source; false: refused, answers live. */
+/** Built and served from its table, by source; false: refused, answers live. */
 const SOURCES: Record<string, boolean> = {
    joined: false,
    older: true,
@@ -233,7 +234,7 @@ describe("R4: upper-bound windows in adversarial shapes answer equal to live", (
                   givens: source === "with_given" ? { GROUPS: ["acme"] } : {},
                   expectLive: !served,
                });
-               if (served) expect(run.servedFrom).toBe("storage");
+               if (served) expect(run.servedFrom).toBe("database");
                expect(rowDifference(run.live, run.served)).toBeUndefined();
             }
          });
@@ -241,8 +242,15 @@ describe("R4: upper-bound windows in adversarial shapes answer equal to live", (
    }
 
    it("keeps the address when only an upper bound's offset is edited, and reads the new offset", async () => {
+      // The upper bound is left out of the build, so an edit to its offset
+      // leaves the SQL the address is hashed from as it was. Each scenario
+      // has a DuckDB of its own, so the edited source is addressed here
+      // under the first scenario's connection: the same table.
       for (const source of ["older", "between", "renamed", "multi_line"]) {
-         expect(edited.tableIds[source]).toBe(fixture.tableIds[source]);
+         expect(edited.addressSQLs[source]).toBe(fixture.addressSQLs[source]);
+         expect(
+            makeDigest(fixture.duckdb.getDigest(), edited.addressSQLs[source]),
+         ).toBe(fixture.tableIds[source]);
       }
       for (const at of READS.slice(0, 3)) {
          edited.setClock(at);
@@ -251,7 +259,7 @@ describe("R4: upper-bound windows in adversarial shapes answer equal to live", (
             const malloy = `run: ${source} -> { aggregate: n }`;
             const before = await fixture.run({ name: source, malloy });
             const after = await edited.run({ name: source, malloy });
-            expect(after.servedFrom).toBe("storage");
+            expect(after.servedFrom).toBe("database");
             expect(rowDifference(after.live, after.served)).toBeUndefined();
             // Twenty days' more rows are old enough under the edited offset.
             expect(Number(after.served[0].n)).toBeGreaterThan(

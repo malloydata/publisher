@@ -8,9 +8,8 @@
  * 9007199254740992 where live, on DuckDB, keeps every digit. Each stored
  * serving path now reads a column whose author field Malloy types as a
  * `bigint` number through its native type (`::"HUGEINT"`), so it stays served
- * from the table and comes back exact: the served copy over `#@ persist
- * storage=` and over `#(materialize)`, `storage=` and database, and the
- * storage serve shape. A column no cast reads exactly is left out per query.
+ * from the table and comes back exact: the served copy over `#@ persist` and
+ * over `#(materialize)`. A column no cast reads exactly is left out per query.
  *
  * On Postgres live itself rounds (its rows come back through JSON): served
  * equals that, never more precise. Run with `PUBLISHER_TEST_POSTGRES_URL`.
@@ -91,12 +90,6 @@ interface Case {
    live?: true;
    /** The DuckDB tiers only (HUGEINT columns). */
    duckdbOnly?: true;
-   /**
-    * Answered live from a `storage=` table (P4-01): a storage destination is
-    * DuckLake, whose Parquet files hold a 128-bit integer as a DOUBLE, so the
-    * column has no exact read there. Served from a database DuckDB table.
-    */
-   liveOnStorage?: true;
 }
 
 const DUCKDB_CASES: Case[] = [
@@ -139,7 +132,6 @@ const DUCKDB_CASES: Case[] = [
          "run: s -> { group_by: g; aggregate: th is h.sum(), top is hmax.max(); order_by: g }",
       expect: { column: "top", values: [`${HUGE_MAX}`, "-5"] },
       duckdbOnly: true,
-      liveOnStorage: true,
    },
 ];
 
@@ -185,16 +177,16 @@ function models(w: string, schema: string) {
       persist: `##! experimental { persistence }
 source: base is ${t("big")}
 
-#@ persist name="sp" storage="lake"
+#@ persist name="sp"
 source: s is base -> { select: * } extend {
   ${own}
 }
 `,
       materialize: (
-         storage: string,
+         name: string,
       ) => `source: par is ${t("par")} extend { primary_key: pid }
 
-#(materialize) ${storage} inline=["par"]
+#(materialize) ${name} inline=["par"]
 source: s is ${t("big")} extend {
   ${own}
   join_one: par with pid
@@ -209,8 +201,6 @@ interface Tier {
    cases: Case[];
    /** Postgres: live rounds past 2^53, and served must equal that. */
    rounds?: true;
-   /** A `storage=` (DuckLake in production) tier. */
-   storage?: true;
    scenario: () => Promise<R4Scenario & { cleanup?: () => Promise<void> }>;
 }
 
@@ -218,26 +208,12 @@ const duckdbCases = [...DUCKDB_CASES, ...AUTHOR_FIELD_CASES];
 
 const tiers: Tier[] = [
    {
-      label: "#@ persist storage=, served copy",
-      storage: true,
+      label: "#@ persist, served copy",
       env: {},
       cases: duckdbCases,
       scenario: async () => ({
          files: { "m.malloy": models("duckdb", "").persist },
          seedSql: seed("", true),
-      }),
-   },
-   {
-      label: "#(materialize) storage=",
-      storage: true,
-      env: {},
-      cases: [...duckdbCases, ...JOIN_CASES],
-      scenario: async () => ({
-         files: {
-            "m.malloy": models("duckdb", "").materialize('storage="lake"'),
-         },
-         seedSql: seed("", true),
-         materialize: true,
       }),
    },
    {
@@ -295,7 +271,7 @@ const tiers: Tier[] = [
 ];
 
 for (const tier of tiers) {
-   describe(`R4: integers past 2^53 served from storage equal live (${tier.label})`, () => {
+   describe(`R4: integers past 2^53 served from a table equal live (${tier.label})`, () => {
       let restore: () => void;
       let fixture: R4Fixture;
       let cleanup: (() => Promise<void>) | undefined;
@@ -341,7 +317,7 @@ for (const tier of tiers) {
             expect(bigintFields(run.servedFields)).toEqual(
                bigintFields(run.liveFields),
             );
-            if (c.live || (c.liveOnStorage && tier.storage)) {
+            if (c.live) {
                expect(run.servedVia).toBeUndefined();
                return;
             }
@@ -367,10 +343,10 @@ for (const tier of tiers) {
                "m.malloy": `##! experimental { persistence }
 source: base is duckdb.table('big')
 
-#@ persist name="plain" storage="lake"
+#@ persist name="plain"
 source: plain is base -> { select: * }
 ${`
-#@ persist name="sp" storage="lake"
+#@ persist name="sp"
 source: s is base -> { select: * } extend {
   measure: id_total is id.sum()
 }
@@ -379,10 +355,11 @@ source: s is base -> { select: * } extend {
             seedSql: seed("", true),
          });
          // The captured schema of a table whose `id` lost its digits.
+         const asDouble = (c: { name: string; type: string }) =>
+            c.name === "id" ? { ...c, type: "DOUBLE" } : c;
          for (const b of fixture.bindings) {
-            b.schema = b.schema.map((c) =>
-               c.name === "id" ? { ...c, type: "DOUBLE" } : c,
-            );
+            b.schema = b.schema.map(asDouble);
+            b.nativeSchema = b.nativeSchema?.map(asDouble);
          }
       });
       afterAll(async () => {
@@ -414,7 +391,7 @@ source: s is base -> { select: * } extend {
          const { live, served } = await answer(
             "run: plain -> { group_by: g; aggregate: n is count(), sm is small.sum() }",
          );
-         expect(served.servedFrom).toBe("storage");
+         expect(served.servedFrom).toBe("database");
          expect(rowDifference(live.rows, served.rows)).toBeUndefined();
       });
 
@@ -435,12 +412,11 @@ source: s is base -> { select: * } extend {
 }
 
 /**
- * The v1 cutover's database tables (`#@ persist` with no `storage=`, under
- * the v1 cutover): the served copy reads them in the source's
+ * The v1 cutover's database tables (`#@ persist`, under the v1 cutover): the served copy reads them in the source's
  * own warehouse, and a big-integer column through the warehouse's own bigint
  * type, so it stays served and exact.
  */
-describe("R4: integers past 2^53 served from storage equal live (v1 database #@ persist, the v1 cutover)", () => {
+describe("R4: integers past 2^53 served from a table equal live (v1 database #@ persist, the v1 cutover)", () => {
    const values = seed("", true)[0].replace(/^CREATE TABLE big AS /, "");
    const model = `##! experimental { persistence }
 source: base is duckdb.sql("""${values}""")

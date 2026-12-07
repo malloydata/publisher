@@ -28,7 +28,6 @@ import type {
    DroppedTable,
    KeyCheck,
    KeyCheckRecord,
-   TierAdapter,
 } from "./tier";
 import { runKeyCheck } from "./inline_uniqueness";
 import { buildDatabaseDelta } from "./incremental_delta_strategy";
@@ -96,9 +95,7 @@ async function assertContainerExists(args: {
  * incremental source it also clears the ledger before the rebuild and records
  * the new boundary after it.
  */
-export class DatabaseTier
-   implements TierAdapter<DatabaseBuildRequest, DatabaseSite>
-{
+export class DatabaseTier {
    readonly tier = "database" as const;
 
    /** A delta for an incremental table the run can advance, else a rebuild in full. */
@@ -112,7 +109,7 @@ export class DatabaseTier
     * leave, and the previous copy a crash between the swap's two renames
     * can leave. The leftovers are dropped even when the table's own drop
     * fails (another object, such as a view, holds its name), and that
-    * failure is thrown after them, as the storage tier does.
+    * failure is thrown after them.
     */
    async drop(site: DatabaseSite, table: DroppedTable): Promise<void> {
       const { connection, runOptions } = site;
@@ -139,7 +136,12 @@ export class DatabaseTier
       if (dropErr !== undefined) throw dropErr;
    }
 
-   /** On the warehouse connection itself. */
+   /**
+    * Run a key check over a table on the warehouse connection itself: what
+    * it found, or undefined when it did not run. A throw is read as the
+    * same: the key is unknown and the build goes on (instructed_build.ts,
+    * checkKeyAndWarn).
+    */
    checkKey(
       site: DatabaseSite,
       check: KeyCheck,
@@ -262,8 +264,7 @@ export class DatabaseTier
 
       const durationMs = Math.round(performance.now() - startTime);
       // A database `#@ persist` table is bound on the served copy with the
-      // columns its build wrote, captured here as a `storage=` build captures
-      // them (the v1 cutover's).
+      // columns its build wrote, captured here (the v1 cutover's).
       const schema = await capturedDatabaseSchema({
          connection,
          physicalTableName,
@@ -329,8 +330,8 @@ export class DatabaseTier
 
 /**
  * The columns of a database table just built, read back from its warehouse
- * through the connection's own schema reader and spelled as a `storage=`
- * entry's are (DuckDB's names; `storedColumnsOfOutput`). Undefined when the
+ * through the connection's own schema reader and spelled in DuckDB's names
+ * (`storedColumnsOfOutput`). Undefined when the
  * read fails or yields nothing: the build stands, and the served copy derives
  * the columns from the compiled source instead (`persistStoredColumnsOf`,
  * serve/bind.ts).

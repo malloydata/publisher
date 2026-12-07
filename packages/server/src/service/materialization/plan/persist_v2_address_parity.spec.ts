@@ -16,7 +16,7 @@
  *
  * Beside the address, each retained source keeps the facts the goldens
  * record or imply, each compared as a fact of its own: its `annotationFields`
- * (the full chain's `name=`, `storage=`, `refresh=` and incremental keys),
+ * (the full chain's `name=`, `refresh=` and incremental keys),
  * its stored tier, its `queryMetadata`, freshness and refresh, its incremental
  * declaration (the keys as written, and the strategy they imply over the
  * recorded columns), and whether its address is folded. Physical table names
@@ -56,7 +56,6 @@ import {
 import { derivePackagePlan } from "./build_plan";
 import type { FinishedBuildPlan } from "./build_plan";
 import { collectIncrementalDeclarations } from "./build_plan";
-import { declaredStorage } from "./persist_source_fields";
 import { deriveSelfInstructions } from "../run/run_instructions";
 import type { RunPlan } from "../run/run_plan";
 import type { ManifestEntry } from "../domain/types";
@@ -98,8 +97,14 @@ interface RecordedFacts {
    refresh: unknown;
 }
 
-/** A recorded persist source: its addressing and its wire facts. */
-type RecordedSource = Recorded & { facts: RecordedFacts | undefined };
+/**
+ * A recorded persist source: its addressing, its wire facts, and where v1
+ * stored its table (its `storage=` destination as recorded, or `database`).
+ */
+type RecordedSource = Recorded & {
+   facts: RecordedFacts | undefined;
+   tier: string;
+};
 
 /**
  * The golden stem of a corpus model, as the corpus goldens name it:
@@ -132,7 +137,11 @@ function recordedPersist(
       wirePlan?: { sources?: Record<string, RecordedFacts> };
    };
    const kinds = plan.internal?.kinds ?? {};
-   const facts = (sourceID: string) => plan.wirePlan?.sources?.[sourceID];
+   const facts = (sourceID: string) =>
+      withoutStorage(plan.wirePlan?.sources?.[sourceID]);
+   const tier = (sourceID: string) =>
+      plan.wirePlan?.sources?.[sourceID]?.annotationFields.storage?.trim() ||
+      "database";
    const out = new Map<string, RecordedSource>();
    let current: { sourceID?: string; address?: string } = {};
    for (const line of fs.readFileSync(buildFile, "utf8").split("\n")) {
@@ -148,6 +157,7 @@ function recordedPersist(
                key: UNKEYABLE,
                modelPath: plan.internal?.sourceModelPaths?.[current.sourceID],
                facts: facts(current.sourceID),
+               tier: tier(current.sourceID),
             });
          }
          current = {};
@@ -160,12 +170,27 @@ function recordedPersist(
                key,
                modelPath: plan.internal?.sourceModelPaths?.[current.sourceID],
                facts: facts(current.sourceID),
+               tier: tier(current.sourceID),
             });
          }
          current = {};
       }
    }
    return out;
+}
+
+/**
+ * A source's recorded facts without the destination v1 recorded in
+ * `annotationFields`: a corpus model that declared `storage=` when the
+ * goldens were recorded and builds in its own warehouse now is compared
+ * as the database table it is.
+ */
+function withoutStorage(
+   facts: RecordedFacts | undefined,
+): RecordedFacts | undefined {
+   if (!facts?.annotationFields.storage) return facts;
+   const { storage: _storage, ...annotationFields } = facts.annotationFields;
+   return { ...facts, annotationFields };
 }
 
 /** What the parity check reads off a package's plan, beside its addresses. */
@@ -205,6 +230,19 @@ function plannedFacts(compiled: FinishedBuildPlan): PlannedFacts {
          connections: compiled.connections,
       },
    };
+}
+
+/**
+ * Where the plan stores `sourceID`'s table: `database` when a build on the
+ * source's own connection orders it, else `unbuilt`.
+ */
+function plannedTierOf(runPlan: RunPlan, sourceID: string): string {
+   const connection = runPlan.tables[sourceID]?.source.connectionName;
+   return runPlan.builds.some(
+      (b) => b.connectionName === connection && b.order.includes(sourceID),
+   )
+      ? "database"
+      : "unbuilt";
 }
 
 /** `value` as stable text: keys sorted, so objects compare by content. */
@@ -307,7 +345,6 @@ function factsMoved(
          ? [`${stem} ${sourceID}: in the wire plan, refused in v1's`]
          : [];
    }
-   const wantTier = facts.annotationFields.storage?.trim() || "database";
    const wantFolded =
       planned.unfolded !== undefined && planned.unfolded !== want.address;
    const pairs: [string, string, string][] = [
@@ -316,7 +353,7 @@ function factsMoved(
          canonical(facts.annotationFields),
          canonical(planned.wire?.annotationFields ?? {}),
       ],
-      ["tier", wantTier, planned.tier],
+      ["tier", want.tier, planned.tier],
       [
          "queryMetadata",
          canonical(facts.queryMetadata ?? null),
@@ -384,7 +421,6 @@ function v1TableName(sharing: RecordedSource[]): string | undefined {
       },
       label: namer.label,
       dialect: namer.s.facts!.dialect,
-      inDestination: !!namer.s.facts!.annotationFields.storage?.trim(),
    });
 }
 
@@ -471,19 +507,10 @@ function namesMoved(
          continue;
       }
       const table = facts.runPlan.tables[wireSource.get(address)!];
-      let destination: string | undefined;
-      try {
-         destination = table
-            ? declaredStorage(table.source)?.trim()
-            : undefined;
-      } catch {
-         destination = undefined;
-      }
       priors[wire] = {
          sourceEntityId: wire,
          physicalTableName: want,
          ...(table ? { connectionName: table.source.connectionName } : {}),
-         ...(destination ? { storageDestinationName: destination } : {}),
       };
       kept.push([address, want]);
    }
@@ -499,19 +526,6 @@ function namesMoved(
       }
    }
    return { moved, compared, kept: kept.length };
-}
-
-/**
- * Where `sourceID`'s table is stored: its `storage=` destination, or
- * `database`.
- */
-function tierOf(compiled: FinishedBuildPlan, sourceID: string): string {
-   const table = compiled.tables[sourceID];
-   try {
-      return (table && declaredStorage(table.source)?.trim()) || "database";
-   } catch {
-      return "database";
-   }
 }
 
 /** `sourceID`'s address under the fixed digests with no table fold. */
@@ -557,16 +571,12 @@ const INHERITED_ONLY_LEFT: string[] = [
    "hammer/102-a-persisted-extension-builds-its-own-table-under-strict/pex__pex daily_wide@<hammer>/pex/pex.malloy",
    "hammer/105-every-reading-of-a-filtered-parent-applies-its-filter/frp__frp deals_alias@<hammer>/frp/frp.malloy",
    "hammer/105-every-reading-of-a-filtered-parent-applies-its-filter/frp__frp pipeline_now@<hammer>/frp/frp.malloy",
-   "hammer/118-an-orchestrator-can-refuse-the-warehouse-recompute/owr__owr daily_regional@<hammer>/owr/owr.malloy",
+   "hammer/77-extend-routes-to-the-base-table/erb__erb daily_with_avg@<hammer>/erb/erb.malloy",
+   "hammer/90-an-intermediate-joining-two-stored-sources-is-still-built-from-them/ctp__ctp joined@<hammer>/ctp/ctp.malloy",
+   "hammer/97-an-ungrouped-aggregate-on-a-lifted-source-serves-from-storage/uag__uag shares@<hammer>/uag/uag.malloy",
    "hammer/129-an-own-name-over-an-inherited-persist-keeps-its-own-table/onx__onx a_daily@<hammer>/onx/onx.malloy",
    "hammer/130-query-metadata-alone-claims-no-table/qmo__qmo qm_ext@<hammer>/qmo/qmo.malloy",
-   "hammer/55-extended-source-inherits-persist/esi__esi daily_with_avg@<hammer>/esi/esi.malloy",
    "hammer/56-extended-source-inherits-persist-database/esc__esc daily_with_avg@<hammer>/esc/esc.malloy",
-   "hammer/77-extend-routes-to-the-base-table/erb__erb daily_with_avg@<hammer>/erb/erb.malloy",
-   "hammer/86-an-intermediate-reaching-the-warehouse-is-recomputed-and-says-so/cir__cir daily_regional@<hammer>/cir/cir.malloy",
-   "hammer/90-an-intermediate-joining-two-stored-sources-is-still-built-from-them/ctp__ctp joined@<hammer>/ctp/ctp.malloy",
-   "hammer/91-a-chain-mixing-reused-and-recomputed-sources-builds-in-one-strict-run/cmx__cmx daily_regional@<hammer>/cmx/cmx.malloy",
-   "hammer/97-an-ungrouped-aggregate-on-a-lifted-source-serves-from-storage/uag__uag shares@<hammer>/uag/uag.malloy",
 ];
 
 /**
@@ -579,9 +589,36 @@ const MATERIALIZE_OVER_PERSIST: string[] = [
    "hammer/134-materialize-over-a-persist-base-in-the-warehouse/mpd__base east@<hammer>/mpd/base.malloy",
    "hammer/134-materialize-over-a-persist-base-in-the-warehouse/mpd__top east@<hammer>/mpd/base.malloy",
    "hammer/134-materialize-over-a-persist-base-in-the-warehouse/mpd__top west@<hammer>/mpd/top.malloy",
-   "hammer/135-materialize-over-a-persist-base-in-a-destination/mps__base east@<hammer>/mps/base.malloy",
-   "hammer/135-materialize-over-a-persist-base-in-a-destination/mps__top east@<hammer>/mps/base.malloy",
-   "hammer/135-materialize-over-a-persist-base-in-a-destination/mps__top west@<hammer>/mps/top.malloy",
+];
+
+/**
+ * The recorded sources whose hammer model no longer declares `storage=`, so
+ * v1's record is of another declaration: each moves as the database tier
+ * plans it (an address v1 folded its destination into), or under a
+ * moved off its warehouse's own source table, which a database table cannot
+ * share. Pinned, so a change in what moves is seen.
+ */
+const CONVERTED_FROM_STORAGE: string[] = [
+   'hammer/07-a-join-to-a-materialized-grant-table-serves-per-user/pvj__pvj accounts@<hammer>/pvj/pvj.malloy: annotationFields {"name":"pvj_accounts"} -> {"name":"pvj_accounts_t"}',
+   'hammer/07-a-join-to-a-materialized-grant-table-serves-per-user/pvj__pvj grants@<hammer>/pvj/pvj.malloy: annotationFields {"name":"pvj_grants"} -> {"name":"pvj_grants_t"}',
+   'hammer/07-a-join-to-a-materialized-grant-table-serves-per-user/pvj__pvj opps@<hammer>/pvj/pvj.malloy: annotationFields {"name":"pvj_opps"} -> {"name":"pvj_opps_t"}',
+   "07-a-join-to-a-materialized-grant-table-serves-per-user/pvj fd23eb961ebce416e2efbcfa822d44848635eb2003d7711ddda1abd7d4126195: table name pvj_accounts -> pvj_accounts_t",
+   "07-a-join-to-a-materialized-grant-table-serves-per-user/pvj ddb6090be76dc7348a5b30e0548f6ef2e98836a942916176c986d167b8a36055: table name pvj_grants -> pvj_grants_t",
+   "07-a-join-to-a-materialized-grant-table-serves-per-user/pvj 74b09e2476274c68e976da42e43118968918ab2bb3316d322c27e043910d4b12: table name pvj_opps -> pvj_opps_t",
+   'hammer/01-tenant-scoped-source-serves-per-caller/tsp__tsp orders@<hammer>/tsp/tsp.malloy: annotationFields {"name":"tsp_orders"} -> {"name":"tsp_orders_t"}',
+   "01-tenant-scoped-source-serves-per-caller/tsp b70997a611486d9e251b1e3bf78bf04e973b4429213e5933e3a99c2cd7c2ab56: table name tsp_orders -> tsp_orders_t",
+   'hammer/81-filter-through-a-materialized-join-still-filters/fmj__fmj regions@<hammer>/fmj/fmj.malloy: annotationFields {"name":"fmj_regions"} -> {"name":"fmj_regions_t"}',
+   "81-filter-through-a-materialized-join-still-filters/fmj 41bb2149613988fd939c3f76d037a9ec4589048c3c09a8114c553f10828b2e3e: table name fmj_regions -> fmj_regions_t",
+   'hammer/105-every-reading-of-a-filtered-parent-applies-its-filter/frp__frp deals@<hammer>/frp/frp.malloy: annotationFields {"name":"frp_deals"} -> {"name":"frp_deals_t"}',
+   "105-every-reading-of-a-filtered-parent-applies-its-filter/frp 9dce68668f4c9afdd11326365c251098976f35118dcac86137845d120b1606eb: recorded table name frp_deals not kept (frp_deals_t)",
+   'hammer/15-join-across-two-persisted/jt__jt regions@<hammer>/jt/jt.malloy: annotationFields {"name":"jt_regions"} -> {"name":"jt_regions_t"}',
+   'hammer/15-join-across-two-persisted/jt__jt orders@<hammer>/jt/jt.malloy: annotationFields {"name":"jt_orders"} -> {"name":"jt_orders_t"}',
+   "15-join-across-two-persisted/jt 9c2f05a717fe2161bbb147f590d625da5de3a7bc7a8b4c0d4e5cffa38b83982f: table name jt_regions -> jt_regions_t",
+   "15-join-across-two-persisted/jt 564149a103dc700271633fbe82a9b0b1762021a99d6dfda750206ff461bd12e8: table name jt_orders -> jt_orders_t",
+   'hammer/96-an-intermediate-over-an-inline-extend-is-carried/iie__iie regions_kept@<hammer>/iie/iie.malloy: annotationFields {"name":"iie_regions"} -> {"name":"iie_regions_t"}',
+   "96-an-intermediate-over-an-inline-extend-is-carried/iie 040a61d03225555b2a8bc5216a1b0bbd245b84185b194929736b1eeb664fd11f: table name iie_regions -> iie_regions_t",
+   "hammer/128-a-parameterized-persist-source-plans-with-its-defaults/ppd__ppd by_region_lake@<hammer>/ppd/ppd.malloy: address f6384e21435f4c83f3fb3b47e8ba6c92366627d2b6d796f63c7e670923dff47d -> 22ade7cfc28d62953e008ba3e028be94029151144772f7ad39523dd43e659133",
+   "hammer/128-a-parameterized-persist-source-plans-with-its-defaults/ppd__ppd by_region_unbound@<hammer>/ppd/ppd.malloy: address 0732fba106b93e360af4e2fe5bed75360c5fd9cfe5cf63bf5f22af7fee48e3d1 -> 4c27cea745ce115b914bbef87f1989c711a90b6cc709d65a127257d977556c35",
 ];
 
 afterAll(closeCorpus);
@@ -606,6 +643,8 @@ describe("#@ persist address parity over the hammer corpus", () => {
          const moved: string[] = [];
          let compared = 0;
          let namesCompared = 0;
+         // Compared sources v1 stored in a `storage=` destination.
+         let storedElsewhere = 0;
          let namesKept = 0;
          const dropped: string[] = [];
          try {
@@ -670,6 +709,7 @@ describe("#@ persist address parity over the hammer corpus", () => {
                      continue;
                   }
                   compared++;
+                  if (want.facts && want.tier !== "database") storedElsewhere++;
                   for (const field of [
                      "address",
                      "key",
@@ -689,7 +729,7 @@ describe("#@ persist address parity over the hammer corpus", () => {
                         want,
                         {
                            wire: facts.wire[id],
-                           tier: tierOf(compiled, id),
+                           tier: plannedTierOf(facts.runPlan, id),
                            incremental: plannedIncrementalFacts(
                               incremental[id],
                            ),
@@ -736,12 +776,28 @@ describe("#@ persist address parity over the hammer corpus", () => {
             fs.rmSync(root, { recursive: true, force: true });
          }
          // The corpus must be real, or the check passes vacuously.
-         expect(compared).toBeGreaterThan(100);
-         expect(namesCompared).toBeGreaterThan(50);
+         expect(compared).toBeGreaterThan(140);
+         expect(namesCompared).toBeGreaterThan(120);
          console.log(
             `persist address parity: ${compared} sources compared, ${namesCompared} table names (${namesKept} kept from a recorded entry), ${dropped.length} inherited-only sources left the plan`,
          );
-         expect(moved).toEqual([]);
+         // Every source v1 stored in a destination is now a database table
+         // in its own warehouse, and each says so; every other source is
+         // still planned on the database tier.
+         const toDatabase = /: tier (?!database ->)\S+ -> database$/;
+         expect(storedElsewhere).toBeGreaterThan(100);
+         expect(moved.filter((m) => toDatabase.test(m)).length).toBe(
+            storedElsewhere,
+         );
+         expect(
+            moved.filter((m) => CONVERTED_FROM_STORAGE.includes(m)).sort(),
+         ).toEqual([...CONVERTED_FROM_STORAGE].sort());
+         expect(
+            moved.filter(
+               (m) =>
+                  !CONVERTED_FROM_STORAGE.includes(m) && !toDatabase.test(m),
+            ),
+         ).toEqual([]);
          // The persist leg plans no extension that only inherits #@ persist
          // (E1): each left the plan at an address a retained source holds,
          // checked above. Pinned, so a change in which sources leave is seen.

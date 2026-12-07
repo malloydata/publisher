@@ -93,9 +93,9 @@ Two consequences for models:
   listings show `main` and the listed schemas only. So a model reads only those schemas' tables, with one
   gap: the check reads the names the query writes, not a view's body, so a DuckLake view in a listed
   schema can read an unlisted one, its catalog-held rows and statistics included (the storage scope
-  still stops its files). List only schemas whose views read listed schemas. Tables
-  a build wrote to a `destinationSchema` are served through the storage destination's own session, as
-  before.
+  still stops its files). List only schemas whose views read listed schemas. An extract's
+  copy, which its storage destination writes in its own `destinationSchema`, is read through that
+  destination's session.
 
 A catalog with nothing to scope to, a config with no `bucketUrl` whose catalog records no data path, is
 not attached: the attach fails naming the catalog, and the next lookup retries it. A `publisher` proxy
@@ -144,19 +144,21 @@ writes catalog metadata. The lakehouse's own client owns writes. The one excepti
 configured with `ducklakeConnection.readOnly: false`, which attaches read-write and runs everything on
 it read-write, user SQL included; set it only where something else decides who may run SQL there.
 
-**Read-write only to build, and only for the build.** A `#(materialize) storage="<destination>"` source
-materializes into the catalog, which needs a read-write attach. That attach is confined to a
+**Read-write only to build, and only for the build.** A build writes into the catalog, which needs a
+read-write attach: an [extract](extracts.md) into its storage destination, and a `#@ persist` or
+`#(materialize)` source on a `managed` connection into that connection's own catalog
+([below](#a-catalog-created-elsewhere-served-and-built-into)). That attach is confined to a
 transient build-scoped session and is dropped with it, so the serving path stays read-only.
-A `storage=` target is declared in `storageDestinations`, not in `connections` — see
+An extract's destination is declared in `storageDestinations`, not in `connections` — see
 [storage destinations](connections.md#storage-destinations) — so everything on this page applies to
 a DuckLake declared in either list.
 Neither mode ever sets `AUTOMATIC_MIGRATION`: a catalog whose recorded format is outside the
 supported range fails the attach rather than being migrated in place by whichever server happened
 to reach it first.
 
-**An incremental refresh mutates a stored table in place**, rather than writing a new one: a source
-declaring `refresh="incremental"` alongside `storage=` has its delta applied as a `DELETE`+`INSERT`
-or a `MERGE` inside one DuckLake transaction, so the table is either at the old snapshot or the new
+**An incremental refresh mutates a stored table in place**, rather than writing a new one: an
+[incremental extract](extracts.md#incremental-extracts) has its delta applied inside one DuckLake
+transaction, so the table is either at the old snapshot or the new
 one and never between them. The read-only serving attach observes the new snapshot on its next query,
 with no re-attach and no package reload — the catalog is consulted per transaction rather than pinned
 at attach time. Note that this is a property of a **Postgres-backed** catalog, which is the supported
@@ -173,7 +175,7 @@ files. A `dataInliningRowLimit` on the `POST` is recorded after it, so an explic
 
 An existing catalog is the host's, and Publisher never changes its setting. An attach that finds it
 recording a limit above 0 logs a warning with code `ducklake-data-inlining-on`, and each package that
-stores a table there (its `storage=` destination, or its own DuckLake connection) carries a package
+stores a table there (an extract's destination, or its own DuckLake connection) carries a package
 warning of the same code, from the attach on. Record 0 to clear it: `CALL <catalog>.set_option(
 'data_inlining_row_limit', 0)`, or `PATCH /catalogs/{catalog}` with `"dataInliningRowLimit": 0`. A
 catalog that records no limit is not warned about: Publisher's own builds and loads then write files,
@@ -429,13 +431,12 @@ Servers before this release require `bucketUrl` and refuse the whole environment
 it, so in a mixed-version deployment upgrade every server before any config leaves it out.
 
 **Keep built tables apart from people's.** `ducklakeConnection.destinationSchema` on a storage
-destination puts every table a build writes in that schema (`materialized`, say) instead of `main`, and
-the serve binding reads it from there. A table PUT may write people's own tables in `main` (an upload lands
+destination puts every table an extract's build writes in that schema (`materialized`, say) instead of
+`main`, and the serve binding reads it from there. A table PUT may write people's own tables in `main` (an upload lands
 there); a load may not, so loads, and the tables a load will later merge into, go in a schema you create with
 `PUT /catalogs/{catalog}/schemas/{schema}`. A destination that shares its catalog with a managed read-only
 connection must set `destinationSchema`, since every managed connection reads `main`, and a build without one
-writes there. A `#(materialize) name=` that already names a schema keeps
-it. No build creates the schema: the catalog's owner does, and a build into a destination whose
+writes there. No build creates the schema: the catalog's owner does, and a build into a destination whose
 `destinationSchema` the catalog lacks is refused with a message naming both.
 
 Publisher builds the schema a storage destination builds into (`destinationSchema`, or `main` when it
@@ -477,37 +478,23 @@ unqualified name otherwise. `ducklakeConnection.readOnly` stays `true` (the defa
 decided who may write through the connection. Its storage secret reaches only the `main`
 schema's files; see [What the storage credential reaches](#what-the-storage-credential-reaches).
 
-**Persist from the catalog into itself.** A `#(materialize) storage="<dest>"` source on that connection reads
-the catalog it is built into. When the connection and the destination are the same catalog — the same
-catalog database (given as `host`, `port` and `databaseName`; a `connectionString` config is never
-matched) and metadata schema (and the same data path, when both state one), never decided by name — the
-build is a plain CTAS on one read-write attach, with no federation and no egress. The attach
-takes the connection's name, so the two may be named differently and a table path written for the
-connection still resolves. That session can write the catalog, so it runs only SQL Malloy generated: a
-source carrying an `.sql()` source or a `sql_*` expression anywhere beneath it is refused, as every
-DuckLake source was before, and so is a table read from a file or URL (`lake.table('/x.csv')`),
-which that session would read with the destination's storage credential. Such a source is refused when
-the package loads (`persist-not-built`, reason `storage_source_unsupported`) and answered live, rather
-than failing its build. A build from a `managed` connection also reads only what that connection could
-read itself, since the destination's credential reaches the whole catalog: base tables, never a view
-(whose body is not held to the connection's scope), each made only of data and delete files under the
-storage prefixes the connection's storage secret was built with when it attached (`main` and the
-`readableSchemas` that existed then; a catalog writer can register any file into a table with
-`ducklake_add_data_files`). A file path is matched
-byte for byte against prefixes that end in `/`, so `main_evil/` never passes for `main/`, and a path with a
-`.` or `..` segment, a backslash or a percent escape fails. An unmanaged connection reads the whole catalog
-itself, so its build may read a view. The check runs in the build's own transaction, so the build reads the
-catalog as the check saw it. A served copy that reads a managed connection's tables through the
-destination, to serve a join across the one catalog, holds to the same rule and checks it again before
-every query it answers, failing closed; it reuses a check's verdict while the catalog's snapshot id is
-unchanged. That check and the query run in separate transactions: a query whose check passed before a
-catalog write that breaks the rule committed, and whose own read begins after it, reads what the write
-made, once. Every query in flight across each such write can, and only a writer with catalog write access
-(the host or orchestrator) can make one. Any query checked after the commit answers live. On a connection configured `managed` the same holds with no `storage=` too: a
-managed catalog's tables are built inside it, so a `#(materialize)` source or a rollup over author
-SQL there is refused at load whatever it declares. A chained build (a
-downstream stacked on its stored parents in the destination) runs on the same kind of session and follows
-the same rule: a downstream carrying author SQL is recomputed from raw instead of stacked on its parents.
+**Persist from the catalog into itself.** A `#@ persist` or `#(materialize)` source on that connection is a
+database-tier build in it: it runs on a build-scoped session that attaches the catalog read-write under the
+connection's name, writes its table into the catalog's `main` (or the schema its `name=` names, which must be
+one the connection reads: `main` or a `readableSchemas` entry, else that source's build is refused), and is
+served by the ordinary database binding. That session can write the catalog, so it runs only SQL Malloy
+generated: a source carrying an `.sql()` source or a `sql_*` expression anywhere beneath it is refused, and so
+is a table read from a file or URL (`lake.table('/x.csv')`), which that session would read with the catalog's
+storage credential. Such a source, a `#(materialize)` source and a rollup included, is refused when the package
+loads (`persist-not-built`, reason `managed_author_sql`) and answered live, rather than failing its
+build. The session's attach reaches the whole catalog, so a build also reads only what the connection could
+read itself: base tables, never a view (whose body is not held to the connection's scope), in a schema the
+connection reads, each made only of data and delete files under the storage prefixes the connection's storage
+secret was built with when it attached (`main` and the `readableSchemas` that existed then; a catalog writer
+can register any file into a table with `ducklake_add_data_files`). A file path is matched byte for byte
+against prefixes that end in `/`, so `main_evil/` never passes for `main/`, and a path with a `.` or `..`
+segment, a backslash or a percent escape fails. A build that reads anything else, or SQL the check cannot
+parse, is refused before anything is written.
 
 **Meter it.** Each statement on a storage destination or a `managed` connection, and each admin-API load
 or table PUT, emits one log record, `statement_usage`, and increments `publisher_statement_usage_total`. The
@@ -519,7 +506,7 @@ record names no sink; a log collector maps it. Its fields, each left out when th
 | `environment` | The environment the statement ran in; empty for an admin load or table PUT. |
 | `connection` | The connection or storage destination, by the name the environment gives it; the catalog's name for an admin load or table PUT. |
 | `catalog` | The DuckLake catalog the statement ran on: the connection's `catalog.metadataSchema`, which is also the catalog's name on the admin API. It names the same catalog whatever a connection is called. |
-| `surface` | `serve` (a model query or a notebook cell), `sql` (raw SQL on a `managed` connection), `build` or `load` (an admin load or table PUT). |
+| `surface` | `serve` (a model query or a notebook cell), `sql` (raw SQL on a `managed` connection) or `load` (an admin load or table PUT). |
 | `package` | The package served or built. |
 | `duration_ms` | Wall-clock milliseconds from the start of metering to the statement's settle: the wait for a DuckDB session **plus** the run. On a busy destination most of it can be the wait; `gate_wait_ms` and `exec_ms` split it. |
 | `gate_wait_ms` | Of `duration_ms`, the time before the statement ran on its DuckDB session: everything before the first gate request (the connection lookup, a re-prepare, a cold open of the instance), plus each wait at the session's statement gate (DuckDB runs one statement at a time per session). A run that issues several statements sums them; acquires made in parallel inside one run add up their waits, capped at `duration_ms`. Left out, with the other fields below, when the statement ran on no DuckDB connection. |
@@ -535,25 +522,22 @@ record names no sink; a log collector maps it. Its fields, each left out when th
 | `threads` | The `duckdb.threads` setting: the thread count a DuckDB instance of the process opens with. Left out under `off`, and when the cap could not be applied (a `@malloydata/db-duckdb` release that changed the internals Publisher patches, which Publisher logs at startup); a connection that sets its own `threads` is not reflected. |
 | `worker` | The host name of the process that ran it: the pod's name in Kubernetes. |
 
-A read served from a storage destination (a served copy of a materialized source, a stored rollup, a
-persisted view or a persisted query) is recorded with `surface: "serve"` under the destination: `connection`
-is the destination's configured name, never the internal name a served copy reads it under, and `catalog` is
-the destination's own `catalog.metadataSchema`, the catalog its attach was built from. A `managed`
-connection that shares the destination's name is not recorded for that read too: each statement is
-recorded once, under the one source it ran on. A query that runs more than one statement (a stored run that
-fails and is answered live) records each one: the stored statement under the destination, the live one under
-its connection when that connection is `managed`. A table served from the source warehouse (the database
-tier) runs on that connection and is recorded only when the connection is `managed`.
+A read of an extract's copy is recorded with `surface: "serve"` under its storage destination: `connection`
+is the destination's configured name and `catalog` is the destination's own `catalog.metadataSchema`, the
+catalog its attach was built from. Each statement is recorded once, under the one source it ran on. A table
+served from a source's own connection (the database tier) runs on that connection and is recorded only when
+the connection is `managed`.
 
-A same-catalog build and a chained build are recorded; a passthrough build is not, since its time is
-mostly the source warehouse's. Raw SQL on a `managed` connection is recorded when it runs; one refused
+A build is not recorded. Raw SQL on a `managed` connection is recorded when it runs; one refused
 because it is not a single SELECT never ran and is not. A statement that fails is recorded too, with
 `status: "error"`, since it spent the time; a collector that bills only completed work counts
 `status: "ok"`.
 
-The main API's storage-destination routes (`GET …/storageDestinations/{dest}/schemas/{schema}/tables`,
-`DELETE …/tables/{table}` and `POST …/fileCleanups`) are deprecated: the admin API's catalog, table and
-snapshot resources replace them, and they will be removed.
+The main API's storage-destination routes (`GET …/storageDestinations/{dest}/schemas/{schema}/tables`
+and `POST …/fileCleanups`) are deprecated: the admin API's catalog, table and snapshot resources replace
+them, and they will be removed. A destination's table is dropped through the admin API
+(`DELETE /catalogs/{catalog}/schemas/{schema}/tables/{table}`), or an extract's generation through
+`drop-storage-materialized-table`.
 
 ## Catalog-format compatibility
 

@@ -60,8 +60,7 @@
     "sources": {
       "orders_all@<hammer>/qts/qts.malloy": {
         "annotationFields": {
-          "name": "qts_orders_all",
-          "storage": "lake"
+          "name": "qts_orders_all"
         },
         "columns": [
           {
@@ -104,8 +103,7 @@
       },
       "vis_all@<hammer>/qts/qts.malloy": {
         "annotationFields": {
-          "name": "qts_vis_all",
-          "storage": "lake"
+          "name": "qts_vis_all"
         },
         "columns": [
           {

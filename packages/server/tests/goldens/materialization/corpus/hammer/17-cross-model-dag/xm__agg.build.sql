@@ -23,11 +23,11 @@ ORDER BY 1 desc NULLS LAST
 
 import "base.malloy"
 
-                                       
+                          
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="xm_daily" storage=lake
+#@ persist name="xm_daily"
 source: daily__persist is daily

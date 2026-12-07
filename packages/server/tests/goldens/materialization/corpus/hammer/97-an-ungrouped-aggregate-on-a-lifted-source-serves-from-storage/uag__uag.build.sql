@@ -23,7 +23,7 @@ ORDER BY 2 desc NULLS LAST
 
 source: orders is orders_pg.table('public.uag_orders')
 
-                                        
+                           
 source: daily is orders -> {
   group_by: region
   aggregate: total is amount.sum()
@@ -34,5 +34,5 @@ source: shares is daily extend {
   view: by_region is { group_by: region; aggregate: share; order_by: region asc }
 }
 
-#@ persist name="uag_daily" storage=lake
+#@ persist name="uag_daily"
 source: daily__persist is daily

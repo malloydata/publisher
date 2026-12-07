@@ -8,7 +8,7 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# A wrapper with access modifiers serves from storage
+# A wrapper with access modifiers serves from its table
 
 `daily_public` is the public face of the stored `daily`: a `-> { select: * }`
 pass-through with an `include { public: … }` block, which compiles only under
@@ -35,7 +35,7 @@ surface runs live.
 
 source: orders is orders_pg.table('public.wam_orders')
 
-#@ persist name="wam_daily" storage=lake
+#@ persist name="wam_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -51,7 +51,7 @@ source: daily_public is daily -> { select: * } include {
 
 ## Publish
 
-expect binding: daily -> lake
+expect binding: daily -> orders_pg
 
 ## Query the public wrapper
 
@@ -59,7 +59,7 @@ expect binding: daily -> lake
 run: daily_public -> { aggregate: grand_total is total_amount.sum() }
 ```
 
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -81,7 +81,7 @@ Still 350: read from `daily`'s stored table.
 run: daily_public -> { aggregate: grand_total is total_amount.sum() }
 ```
 
-servedFrom: storage
+servedFrom: database
 
 Expect:
 

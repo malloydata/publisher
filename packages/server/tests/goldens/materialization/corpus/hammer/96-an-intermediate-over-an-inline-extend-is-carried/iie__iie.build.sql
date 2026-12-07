@@ -90,13 +90,13 @@ ORDER BY 2 desc NULLS LAST
 source: orders is orders_pg.table('public.iie_orders')
 source: regions is orders_pg.table('public.iie_regions')
 
-                                        
+                           
 source: daily is orders -> {
   group_by: region_id
   aggregate: total is amount.sum()
 }
 
-                                          
+                               
 source: regions_kept is regions -> { select: * }
 
 source: hits is (daily extend {
@@ -106,19 +106,19 @@ source: hits is (daily extend {
   aggregate: total is total.sum()
 }
 
-                                         
+                            
 source: rollup is hits -> {
   group_by: region
   aggregate: grand_total is total.sum()
 }
 
-#@ persist name="iie_daily" storage=lake
+#@ persist name="iie_daily"
 source: daily__persist is daily
 
-#@ persist name="iie_regions" storage=lake
+#@ persist name="iie_regions_t"
 source: regions_kept__persist is regions_kept
 
-#@ persist name="iie_rollup" storage=lake
+#@ persist name="iie_rollup"
 source: rollup__persist is rollup
 
 -- ==== <hammer>/iie/iie.malloy (text 2 of 2)
@@ -128,13 +128,13 @@ source: rollup__persist is rollup
 source: orders is orders_pg.table('public.iie_orders')
 source: regions is orders_pg.table('public.iie_regions')
 
-#@ persist name="iie_daily" storage=lake
+#@ persist name="iie_daily"
 source: daily is orders -> {
   group_by: region_id
   aggregate: total is amount.sum()
 }
 
-#@ persist name="iie_regions" storage=lake
+#@ persist name="iie_regions_t"
 source: regions_kept is regions -> { select: * }
 
 source: hits is (daily extend {
@@ -144,11 +144,11 @@ source: hits is (daily extend {
   aggregate: total is total.sum()
 }
 
-                                         
+                            
 source: rollup is hits -> {
   group_by: region
   aggregate: grand_total is total.sum()
 }
 
-#@ persist name="iie_rollup" storage=lake
+#@ persist name="iie_rollup"
 source: rollup__persist is rollup

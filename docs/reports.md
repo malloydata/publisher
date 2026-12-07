@@ -201,6 +201,9 @@ is what lets one modelled view sit at different widths, under different labels, 
 - **Quote every query entry.** `"seasonal -> revenue_trend"` is a string; unquoted, the tag does not
   parse and no tile is read (`notebook-artifact-unparsed`).
 - **A bare name** (`tiles=["overview"]`) names a model-level `query:` in the file.
+- **A tile is one query expression.** A linear report whose tile holds anything more (an `import`, a
+  second statement, a definition) is not shown, and the package carries a `notebook-cells-unreadable`
+  error naming the tile. Put imports and definitions in the report file itself.
 - **A `run:` statement in a report that lists `tiles` is never shown**, and the lint says so
   (`notebook-layout-run`): define a view, list it, and delete the `run:`.
 - **A tile expression is a string in an annotation, so the Malloy compiler never checks it.** Rename a

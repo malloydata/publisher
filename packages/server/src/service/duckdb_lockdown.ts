@@ -32,7 +32,7 @@
  *   (allowlisted paths still pass), then `lock_configuration`.
  *
  * Every instance also opens with {@link openTimeLockdownOptions}: no host
- * persistent secret is read, and none can be written. The global S3 configuration is an httpfs option, so it cannot be
+ * persistent secret is read, and no instance reads another's. The global S3 configuration is an httpfs option, so it cannot be
  * set at open: every httpfs load Publisher makes turns it off and blanks the
  * env-seeded keys at once ({@link clearAmbientS3Settings}), and the sandboxed
  * and local tiers never load httpfs.
@@ -73,7 +73,10 @@ import {
    isIntrospectionCall,
    isIntrospectionName,
 } from "./duckdb_introspection";
+import type { BoundCatalogScope } from "./connection_type";
+import { extractRawSqlMessage } from "./extracts/extract_scan";
 import {
+   boundCatalogReads,
    managedCatalogMessage,
    managedCatalogRefusal,
 } from "./managed_catalog_scope";
@@ -88,7 +91,7 @@ import {
 /**
  * DuckDB options every Publisher instance opens with (applied in
  * duckdb_instance_sharing.ts's `buildInstanceOptions` patch), so the host's
- * persistent secrets are never loaded and none can be written:
+ * persistent secrets are never loaded and no instance reads another's:
  *
  * - An instance Malloy confines (`restricted`: the sandboxed and local
  *   tiers) opens with persistent secrets off. DuckDB takes that setting only
@@ -97,15 +100,89 @@ import {
  * - Any other instance keeps them on, because DuckDB's postgres extension
  *   (DuckLake catalogs, attached Postgres) refuses to attach without the
  *   persistent store ("Unknown secret storage found: 'local_file'"), but its
- *   `secret_directory` is a private, empty directory no allowlist names: the
- *   host's stored secrets are never read, and once external access is off a
- *   persistent secret cannot be written.
+ *   `secret_directory` is a fresh, empty directory of its own
+ *   ({@link instanceSecretDirectory}) that no allowlist names. A connection's
+ *   setupSQL runs before the lock and may still write a persistent secret
+ *   there; no other instance, in this process or a later one, ever reads it,
+ *   and the directory is removed when the instance closes
+ *   ({@link removeInstanceSecretDirectory}); a process exit leaves it, and
+ *   nothing reads it again.
  */
 export function openTimeLockdownOptions(
    restricted: boolean,
 ): Record<string, string> {
    if (restricted) return { allow_persistent_secrets: "false" };
-   return { secret_directory: privateTempDirectory("no-persistent-secrets") };
+   return { secret_directory: instanceSecretDirectory() };
+}
+
+/** Where each unrestricted instance's own secret directory is created. */
+const INSTANCE_SECRETS = "instance-secrets";
+
+/** A new, empty, private directory for one instance's persistent secrets. */
+function instanceSecretDirectory(): string {
+   const parent = privateTempDirectory(INSTANCE_SECRETS);
+   return fs.mkdtempSync(path.join(parent, "s-"));
+}
+
+/**
+ * Remove a directory {@link openTimeLockdownOptions} created, with any secret
+ * written into it. Anything else is left alone.
+ */
+export function removeInstanceSecretDirectory(dir: string): void {
+   if (path.dirname(dir) !== privateTempDirectory(INSTANCE_SECRETS)) return;
+   try {
+      fs.rmSync(dir, { recursive: true, force: true });
+   } catch (error) {
+      logger.warn("Could not remove a DuckDB instance's secret directory", {
+         error: error instanceof Error ? error.message : String(error),
+      });
+   }
+}
+
+/**
+ * Delete the one secret directory every unrestricted instance shared before
+ * each had its own: a persistent secret a connection's setupSQL wrote may
+ * still be in it. Called once at startup, best effort: only that exact path,
+ * only a real directory this process's user owns, one log line when the
+ * directory exists, never a throw.
+ */
+export function removeRetiredSharedSecretDirectory(): void {
+   const dir = path.join(lockdownTempRoot(), "no-persistent-secrets");
+   try {
+      let stat: fs.Stats;
+      try {
+         stat = fs.lstatSync(dir);
+      } catch {
+         return; // Absent: nothing to do.
+      }
+      const uid = process.getuid?.();
+      if (uid === undefined) {
+         logger.warn(
+            "Left the retired shared DuckDB secret directory alone: cannot check ownership on Windows; delete it by hand",
+            { path: dir },
+         );
+         return;
+      }
+      if (!stat.isDirectory() || stat.uid !== uid) {
+         logger.warn(
+            "Left the retired shared DuckDB secret directory alone: it is not a directory this server's user owns",
+            { path: dir },
+         );
+         return;
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+      logger.info("Removed the retired shared DuckDB secret directory", {
+         path: dir,
+      });
+   } catch (error) {
+      logger.warn(
+         "Could not remove the retired shared DuckDB secret directory",
+         {
+            path: dir,
+            error: error instanceof Error ? error.message : String(error),
+         },
+      );
+   }
 }
 
 /** The prefix of a networked instance's private temp directory. */
@@ -736,9 +813,9 @@ async function lockDownOnce(
    if (typeof temp === "string" && temp !== "") {
       entries.add(asAllowEntry(temp));
    }
-   // Persistent secrets need nothing here: the instance opened with a private
-   // secret directory no allowlist names (openTimeLockdownOptions), and DuckDB
-   // refuses to change secret settings once a secret exists.
+   // Persistent secrets need nothing here: the instance opened with a secret
+   // directory of its own that no allowlist names (openTimeLockdownOptions),
+   // and DuckDB refuses to change secret settings once a secret exists.
    await step("extension auto-install and auto-load off", async () => {
       await connection.runSQL("SET autoinstall_known_extensions=false");
       await connection.runSQL("SET autoload_known_extensions=false");
@@ -894,9 +971,28 @@ type Token =
    | { kind: "comment"; value: string }
    | { kind: "punct"; value: string };
 
-/** A character DuckDB allows in an identifier or a dollar-quote tag. */
-const IDENT_CHAR = /[A-Za-z0-9_$\u0080-￿]/;
-const IDENT_START = /[A-Za-z_\u0080-￿]/;
+/**
+ * Whitespace as DuckDB reads it, as the inside of a regular-expression
+ * character class: tab, line feed, form feed, carriage return and space,
+ * U+00A0, U+2000–U+200B, U+202F, U+205F, U+2060, U+3000 and U+FEFF; and a
+ * vertical tab, which DuckDB skips before a statement and refuses inside
+ * one. Not JavaScript's `\s`: DuckDB reads U+1680, U+2028 and U+2029 as
+ * identifier characters. Checked against DuckDB (duckdb_lockdown.spec.ts).
+ */
+const DUCKDB_SPACE_CHARS =
+   "\\t\\n\\v\\f\\r \\u00a0\\u2000-\\u200b\\u202f\\u205f\\u2060\\u3000\\ufeff";
+
+const DUCKDB_SPACE = new RegExp(`[${DUCKDB_SPACE_CHARS}]`);
+
+/** Whether `c` starts a DuckDB identifier: a letter, `_`, or non-ASCII other than whitespace. */
+function isIdentStart(c: string): boolean {
+   return /[A-Za-z_]/.test(c) || (c >= "\u0080" && !DUCKDB_SPACE.test(c));
+}
+
+/** Whether `c` continues a DuckDB identifier: as {@link isIdentStart}, or a digit or `$`. */
+function isIdentChar(c: string): boolean {
+   return /[0-9$]/.test(c) || isIdentStart(c);
+}
 
 /**
  * The `--` comment (ended by `\n` or `\r`) or nested block comment starting at
@@ -943,15 +1039,15 @@ export function firstDuckDBWord(sql: string): string | undefined {
       const comment = commentAt(sql, i);
       if (comment) {
          i = comment.end;
-      } else if (/\s/.test(sql[i])) {
+      } else if (DUCKDB_SPACE.test(sql[i])) {
          i++;
       } else {
          break;
       }
    }
-   if (i >= sql.length || !IDENT_START.test(sql[i])) return undefined;
+   if (i >= sql.length || !isIdentStart(sql[i])) return undefined;
    let end = i + 1;
-   while (end < sql.length && IDENT_CHAR.test(sql[end])) end++;
+   while (end < sql.length && isIdentChar(sql[end])) end++;
    return sql.slice(i, end).toLowerCase();
 }
 
@@ -973,7 +1069,7 @@ export function tokenizeDuckDBSQL(sql: string): Token[] {
    while (i < n) {
       const c = sql[i];
       const comment = commentAt(sql, i);
-      if (/\s/.test(c)) {
+      if (DUCKDB_SPACE.test(c)) {
          i++;
       } else if (comment) {
          tokens.push({ kind: "comment", value: comment.value });
@@ -1024,9 +1120,9 @@ export function tokenizeDuckDBSQL(sql: string): Token[] {
             }
          }
          tokens.push({ kind: "word", value: value.toLowerCase() });
-      } else if (IDENT_START.test(c)) {
+      } else if (isIdentStart(c)) {
          let j = i + 1;
-         while (j < n && IDENT_CHAR.test(sql[j])) j++;
+         while (j < n && isIdentChar(sql[j])) j++;
          tokens.push({ kind: "word", value: sql.slice(i, j).toLowerCase() });
          i = j;
       } else {
@@ -1037,10 +1133,15 @@ export function tokenizeDuckDBSQL(sql: string): Token[] {
    return tokens;
 }
 
-/** The `$tag$` opening a dollar-quoted string at `i`, if one does. */
+/**
+ * The `$tag$` opening a dollar-quoted string at `i`, if one does: never with
+ * a leading digit, since DuckDB reads `$1` as a parameter.
+ */
 function dollarTagAt(sql: string, i: number): string | undefined {
    let j = i + 1;
-   while (j < sql.length && sql[j] !== "$" && IDENT_CHAR.test(sql[j])) j++;
+   if (/[0-9]/.test(sql[j] ?? "")) return undefined;
+   // DuckDB's tag characters: any non-ASCII one, its spaces included; never `$`.
+   while (j < sql.length && /[A-Za-z0-9_\u0080-\uffff]/.test(sql[j])) j++;
    return sql[j] === "$" ? sql.slice(i, j + 1) : undefined;
 }
 
@@ -1050,8 +1151,14 @@ function dollarTagAt(sql: string, i: number): string | undefined {
  * around it is quoted.
  */
 function rawWords(text: string): string[] {
-   return text.toLowerCase().match(/[a-z0-9_$\u0080-￿]+/g) ?? [];
+   return text.toLowerCase().match(RAW_WORD) ?? [];
 }
+
+/** A word for {@link rawWords}: split at whitespace as JavaScript or DuckDB reads it, JavaScript's `\s` too, to be conservative. */
+const RAW_WORD = new RegExp(
+   `(?:(?![\\s${DUCKDB_SPACE_CHARS}])[a-z0-9_$\\u0080-\\uffff])+`,
+   "g",
+);
 
 /** A CREATE or DROP of a secret starting at `words[w]`, as `CREATE SECRET`/`DROP SECRET`. */
 function secretStatementAt(words: string[], w: number): string | undefined {
@@ -1352,6 +1459,18 @@ export async function authorSqlRefusals(
       managedSchemas?: (
          connectionName: string,
       ) => Promise<ReadonlySet<string> | undefined>;
+      /**
+       * What SQL on the connection of that name may name when it is a
+       * package's extract-bound connection (extracts/extract_binding.ts),
+       * undefined when it is not. Author SQL on one is refused outright: a
+       * `.sql()` source or a `sql_*` expression would run on the storage
+       * destination's session, which reads every package's tables.
+       */
+      extractScope?: (
+         connectionName: string,
+      ) => Promise<BoundCatalogScope | undefined>;
+      /** The package-relative path of a model file URL, when it is the package's. */
+      modelPathOf?: (url: string) => string | undefined;
    } = {},
 ): Promise<string[]> {
    const checks = new Map<string, string>();
@@ -1360,19 +1479,28 @@ export async function authorSqlRefusals(
    /** Raw SQL expressions, by their fragments and how many arguments each places. */
    const expressions: { fragments: string[]; argCount: number }[] = [];
    /** Author SQL by the connection it runs on, for the managed scope. */
-   const byConnection: { connection: string; what: string; sql: string }[] = [];
+   const byConnection: {
+      connection: string;
+      what: string;
+      sql: string;
+      /** The nearest enclosing definition's place: its file URL and zero-based line. */
+      at?: { url: string; line: number };
+   }[] = [];
    const seen = new Set<object>();
    const walk = (
       node: unknown,
       dialect: string | undefined,
       connection: string | undefined,
       depth: number,
+      at?: { url: string; line: number },
    ) => {
       if (depth > 400 || node === null || typeof node !== "object") return;
       if (seen.has(node)) return;
       seen.add(node);
       if (Array.isArray(node)) {
-         for (const child of node) walk(child, dialect, connection, depth + 1);
+         for (const child of node) {
+            walk(child, dialect, connection, depth + 1, at);
+         }
          return;
       }
       const record = node as Record<string, unknown>;
@@ -1380,6 +1508,14 @@ export async function authorSqlRefusals(
          typeof record.dialect === "string" ? record.dialect : dialect;
       const on =
          typeof record.connection === "string" ? record.connection : connection;
+      const location = record.location as
+         | { url?: unknown; range?: { start?: { line?: unknown } } }
+         | undefined;
+      const placed =
+         typeof location?.url === "string" &&
+         typeof location.range?.start?.line === "number"
+            ? { url: location.url, line: location.range.start.line }
+            : at;
       if (here === "duckdb") {
          if (
             record.type === "sql_select" &&
@@ -1391,6 +1527,7 @@ export async function authorSqlRefusals(
                   connection: on,
                   what: "A .sql() source",
                   sql: record.selectStr,
+                  ...(placed ? { at: placed } : {}),
                });
             }
          }
@@ -1422,20 +1559,49 @@ export async function authorSqlRefusals(
                   connection: on,
                   what: "A raw SQL expression",
                   sql: `SELECT ${fragments.join(" NULL ")}`,
+                  ...(placed ? { at: placed } : {}),
                });
             }
          }
       }
       for (const [key, child] of Object.entries(record)) {
          if (record.node === "function_call" && key === "overload") continue;
-         walk(child, here, on, depth + 1);
+         walk(child, here, on, depth + 1, placed);
       }
    };
    walk(modelDef, undefined, undefined, 0);
    const refusals: string[] = [];
+   const bound = new Map<string, BoundCatalogScope | undefined>();
+   if (options.extractScope) {
+      for (const { connection } of byConnection) {
+         if (!bound.has(connection)) {
+            bound.set(connection, await options.extractScope(connection));
+         }
+      }
+   }
+   for (const { connection, what, sql, at } of byConnection) {
+      const scope = bound.get(connection);
+      if (!scope) continue;
+      if (what !== "A .table() source") {
+         // A declaration finding's load line (docs/extracts.md, "Findings").
+         const file = (at && options.modelPathOf?.(at.url)) ?? modelPath;
+         refusals.push(
+            `${file}${at ? `:${at.line + 1}` : ""}: [extract-raw-sql] ${extractRawSqlMessage(what, connection)}`,
+         );
+         continue;
+      }
+      const read = await boundCatalogReads(sql, scope);
+      if ("refused" in read) {
+         refusals.push(
+            `${modelPath}: ${managedCatalogMessage(what, connection, read.refused)}`,
+         );
+      }
+   }
    if (options.managedSchemas) {
       const managed = new Map<string, ReadonlySet<string> | undefined>();
       for (const { connection, what, sql } of byConnection) {
+         // An extract-bound connection's SQL is held above, to its own scope.
+         if (bound.get(connection)) continue;
          if (!managed.has(connection)) {
             managed.set(connection, await options.managedSchemas(connection));
          }

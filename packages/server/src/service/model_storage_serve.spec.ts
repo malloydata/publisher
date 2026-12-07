@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// End-to-end routing contract for the `storage=` virtual-source serve path,
+// End-to-end routing contract for the served copy over a database table,
 // exercised through the real Model.runQuery against a real in-memory
 // DuckDB. The ORIGINAL source returns 0; the serve binding points at a table
 // returning 60 — so the value observed proves whether the query was routed
@@ -11,7 +11,6 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
    FixedConnectionMap,
    InMemoryURLReader,
-   MalloyConfig,
    modelDefToModelInfo,
    Runtime,
 } from "@malloydata/malloy";
@@ -49,9 +48,9 @@ const sourceIDIn = (name: string, file: string) =>
 const QUERY = "run: X -> { aggregate: t is total.sum() }";
 const BINDING: Binding = {
    kind: "persist",
-   tier: "storage",
+   tier: "database",
    sourceName: "X",
-   destinationName: "duckdb",
+   connectionName: "duckdb",
    virtualHandle: "h",
    tablePath: "mz_real",
    schema: [{ name: "total", type: "BIGINT" }],
@@ -108,12 +107,6 @@ async function buildModel(opts?: {
       modelDef,
       modelInfo,
    });
-   // The serve shape compiles against the destination connections only, so hand
-   // it a config carrying just this one — the same disjointness the Environment
-   // enforces in production, expressed for a single-connection test.
-   const serveConfig = new MalloyConfig({ connections: {} });
-   serveConfig.wrapConnections(() => new FixedConnectionMap(connMap, "duckdb"));
-   model.setServeDestinationConfig(() => serveConfig);
    model.setServedCopyContext(files.dir, connMap);
    return model;
 }
@@ -129,7 +122,7 @@ async function runTotal(model: Model): Promise<number> {
    return Number(rows[0].t);
 }
 
-describe("storage= serve routing (end-to-end)", () => {
+describe("served copy routing (end-to-end)", () => {
    it("mode=on + a binding routes the query to the materialized table", async () => {
       useDefaultSettings();
       const model = await buildModel();
@@ -146,9 +139,9 @@ describe("storage= serve routing (end-to-end)", () => {
    it("falls back to live when the serve shape cannot compile (bad connection)", async () => {
       useDefaultSettings();
       const model = await buildModel();
-      // A binding on a destination the config doesn't have — the serve-shape
+      // A binding on a connection the model does not have — the serve-shape
       // compile throws, and the query must still succeed, served live.
-      model.setServeBindings([{ ...BINDING, destinationName: "missing_dest" }]);
+      model.setServeBindings([{ ...BINDING, connectionName: "missing_dest" }]);
       expect(await runTotal(model)).toBe(0);
    });
 
@@ -157,16 +150,16 @@ describe("storage= serve routing (end-to-end)", () => {
       // a binding for a source it doesn't define (defined in a sibling model).
       // That source has no field list here, so its narrowed schema is empty — the
       // serve shape must simply omit it, not emit an empty `type: {}` that fails
-      // the whole shape model and drops storage serving for X too.
+      // the whole shape model and drops serving X from its table too.
       useDefaultSettings();
       const model = await buildModel();
       model.setServeBindings([
          BINDING,
          {
             kind: "persist",
-            tier: "storage",
+            tier: "database",
             sourceName: "OtherModelSource", // not defined in this model
-            destinationName: "duckdb",
+            connectionName: "duckdb",
             virtualHandle: "h2",
             tablePath: "mz_real",
             schema: [{ name: "total", type: "BIGINT" }],
@@ -207,7 +200,7 @@ describe("storage= serve routing (end-to-end)", () => {
       model.setServeBindings([
          { ...BINDING, schema: [{ name: "TOTAL", type: "BIGINT" }] },
       ]);
-      // 2 rows in storage vs the original source's 1 — so the count proves which
+      // 2 rows in the table vs the original source's 1 — so the count proves which
       // path ran without referencing a column.
       const res = await model.runQuery(
          unrecordedAudit(),
@@ -215,10 +208,10 @@ describe("storage= serve routing (end-to-end)", () => {
          QueryPrivileges.of({ bypassFilters: true }),
       );
       expect((res.compactResult as unknown as { c: number }[])[0].c).toBe(2);
-      expect(res.servedFrom).toBe("storage");
+      expect(res.servedFrom).toBe("database");
    });
 
-   it("does not serve an except:-hidden column from storage when the case differs", async () => {
+   it("does not serve an except:-hidden column from the stored table when the case differs", async () => {
       // Vector A again, with the captured names upper-folded: the case-insensitive
       // match must widen which PHYSICAL column can match an author field without
       // widening the set of author fields. `secret` is except:-ed, so "SECRET" has
@@ -267,7 +260,7 @@ describe("storage= serve routing (end-to-end)", () => {
       // dimension over `other` (2 * 10 = 20) and `total` is a physical column (1).
       // A fold-first narrowing declared the STORED column under the dimension's
       // name, the duplicate failed the shape down to base-only, and this query
-      // returned 1 while reporting `servedFrom: storage` — wrong rows, no warning,
+      // returned 1 while reporting it served from the table — wrong rows, no warning,
       // which is worse than any fallback. The assertion is the value, because the
       // shape compiling is not the property that matters.
       useDefaultSettings();
@@ -295,7 +288,7 @@ describe("storage= serve routing (end-to-end)", () => {
       expect(
          (computed.compactResult as unknown as { Total: number }[])[0].Total,
       ).toBe(20);
-      expect(computed.servedFrom).toBe("storage");
+      expect(computed.servedFrom).toBe("database");
       // And the physical column it collides with still resolves to itself.
       const raw = await model.runQuery(
          unrecordedAudit(),
@@ -305,10 +298,10 @@ describe("storage= serve routing (end-to-end)", () => {
       expect(
          (raw.compactResult as unknown as { total: number }[])[0].total,
       ).toBe(1);
-      expect(raw.servedFrom).toBe("storage");
+      expect(raw.servedFrom).toBe("database");
    });
 
-   it("does not serve an except:-hidden column from storage (vector A)", async () => {
+   it("does not serve an except:-hidden column from the stored table (vector A)", async () => {
       useDefaultSettings();
       // X hides `secret` via except:, but the built table still carries it (the
       // build's getSQL projected it) and the binding schema captured it.
@@ -329,9 +322,9 @@ describe("storage= serve routing (end-to-end)", () => {
             ],
          },
       ]);
-      // The public column still serves from storage (narrowing didn't break it).
+      // The public column still serves from the table (narrowing didn't break it).
       expect(await runTotal(model)).toBe(60);
-      // A query on the hidden column must NOT be served from storage: the shape
+      // A query on the hidden column must NOT be served from the table: the shape
       // no longer declares `secret`, so it falls back to live, where X's
       // `except:` makes `secret` undefined → the query is refused. (Before the
       // fix this returned 'from_storage' — the leak.)
@@ -349,7 +342,7 @@ describe("storage= serve routing (end-to-end)", () => {
 // names are not unique in a package. A binding carries the sourceIDs of the
 // sources it materializes, and a model keeps it only for its own source of
 // that name.
-describe("storage= serve bindings match on source identity", () => {
+describe("served copy bindings match on source identity", () => {
    it("routes when the binding names the model's own source", async () => {
       useDefaultSettings();
       const model = await buildModel();

@@ -3,26 +3,25 @@
 
 /**
  * A null test of a string column (`account_id is not null`, `is null`)
- * compares no string, so a `storage=` table re-applying it is served, equal
- * to live: in a `where:` of the caller's own `extend` (the row scope), and in
- * the query's own `where:` on a column under a nondeterministic collation,
- * where equality is not byte equality. Before, both answered live ("does not
- * compare as its source does"). Anything else on the string is still judged:
- * an equality on the nondeterministic column, an ordering under `en_US`, and
- * a null test of a function of the column (`nullif`) each answer live, equal
- * to live, as does a `having:` on a measure that compares a string in its
- * filter or what it aggregates, its null test included, and a null test of
- * a field read through a join whose `on:` compares the nondeterministic
- * column (whether the joined row is there follows that string match).
+ * compares no string, so a table re-applying it is served, equal to live: in
+ * a `where:` of the caller's own `extend` (the row scope), and in the query's
+ * own `where:` on a column under a nondeterministic collation, where equality
+ * is not byte equality. A table in the warehouse compares strings as the
+ * warehouse does, so an equality on the nondeterministic column, a `having:`
+ * on a measure that sums an ordering, and a null test of a field read through
+ * a join whose `on:` compares that column are served too, equal to live.
+ * An ordering under `en_US` in the row scope, a `having:` null test of a
+ * measure filtered by an ordering, and a null test of a function of the
+ * column (`nullif`) each answer live, equal to live.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
    type Answer,
-   openPostgresLake,
+   openPostgresWarehouse,
    POSTGRES_URL,
-   type PostgresLake,
-} from "./postgres_lake";
+   type PostgresWarehouse,
+} from "./postgres_warehouse";
 
 const SEED = [
    `CREATE COLLATION ci_l2 (provider = icu, locale = 'und-u-ks-level2', deterministic = false)`,
@@ -36,14 +35,14 @@ const SEED = [
 
 const MODEL = `##! experimental.persistence
 
-#@ persist name="t_accounts" storage="lake"
+#@ persist name="t_accounts"
 source: accounts is warehouse.table('public.accounts') -> { select: * } extend {
   measure:
     mf is max(account_id) { where: account_id > 'B' }
     np is sum(pick 1 when account_id > 'B' else 0)
 }
 
-#@ persist name="t_labels" storage="lake"
+#@ persist name="t_labels"
 source: labels is warehouse.table('public.labels') -> { select: * }
 
 source: labeled is accounts extend {
@@ -88,7 +87,7 @@ const CASES: Case[] = [
    {
       name: "a filter's equality on the nondeterministic column",
       query: `run: accounts -> { where: label = 'acme'; ${total} }`,
-      served: false,
+      served: true,
    },
    {
       name: "a scope's ordering under en_US",
@@ -103,12 +102,12 @@ const CASES: Case[] = [
    {
       name: "a having: on a measure that sums an ordering",
       query: "run: accounts -> { group_by: seats; aggregate: n is count(); having: np > 0 }",
-      served: false,
+      served: true,
    },
    {
       name: "a null test through a join on the nondeterministic column",
       query: `run: labeled -> { where: ln.tier is null; ${total} }`,
-      served: false,
+      served: true,
    },
    {
       name: "a scope's null test of a function of the column",
@@ -118,24 +117,28 @@ const CASES: Case[] = [
 ];
 
 describe.skipIf(!POSTGRES_URL)(
-   "a null test of a string column over a storage= table (Postgres into DuckLake)",
+   "a null test of a string column over a stored table (Postgres)",
    () => {
-      let lake: PostgresLake;
+      let warehouse: PostgresWarehouse;
       const live: Record<string, Answer> = {};
       const served: Record<string, Answer> = {};
 
       beforeAll(async () => {
-         lake = await openPostgresLake("nul", { "m.malloy": MODEL }, SEED);
+         warehouse = await openPostgresWarehouse(
+            "nul",
+            { "m.malloy": MODEL },
+            SEED,
+         );
          for (const c of CASES)
-            live[c.name] = await lake.ask("m.malloy", c.query);
-         await lake.build();
+            live[c.name] = await warehouse.ask("m.malloy", c.query);
+         await warehouse.build();
          for (const c of CASES) {
-            served[c.name] = await lake.ask("m.malloy", c.query);
+            served[c.name] = await warehouse.ask("m.malloy", c.query);
          }
       }, 300_000);
 
       afterAll(async () => {
-         await lake?.close();
+         await warehouse?.close();
       });
 
       it("answers live as the data says, before any build", () => {

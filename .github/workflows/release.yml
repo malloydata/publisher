@@ -63,6 +63,10 @@ on:
         description: "release only, break-glass: release main's newest commit without its gate marks (repo admins only)"
         type: boolean
         default: false
+      version:
+        description: "release only: the Publisher version to release, such as 0.19.1, in place of the computed one (repo admins only)"
+        type: string
+        required: false
       tag:
         description: "abandon: the release tag to give up on, such as v0.19.5. set-latest: the release to point latest at, such as v0.19.4 or @malloy-publisher/skills@0.1.66"
         type: string
@@ -112,6 +116,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           SCHEDULE: ${{ github.event.schedule }}
           TASK: ${{ inputs.task }}
+          VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           task=""
@@ -131,6 +136,10 @@ jobs:
               task="$TASK"
               ;;
           esac
+          if [ -n "$VERSION" ] && [ "$task" != release ]; then
+            echo "::error title=Release::version is for task=release only, not $task"
+            exit 1
+          fi
           # The gates run from release-gates.yml as main moves.
           release=false
           if [ "$task" = release ]; then release=true; fi
@@ -280,6 +289,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      tagged: ${{ steps.publish.outputs.tagged }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -292,7 +303,8 @@ jobs:
         with:
           name: canary-npm
           path: canary-npm
-      - run: node scripts/release/publish-npm.mjs --tag canary --forward-only canary-npm/*.tgz
+      - id: publish
+        run: node scripts/release/publish-npm.mjs --tag canary --forward-only canary-npm/*.tgz
 
   canary-image:
     name: Canary image
@@ -316,9 +328,9 @@ jobs:
       stage_tag: stage-canary
       tags: ${{ needs.canary-plan.outputs.server_version }}
 
-  # The image's `canary` follows npm's: it moves to this version only when npm's
-  # `canary` names it, which only moves forward, so a late or re-run canary
-  # never takes the tag back.
+  # The image's `canary` follows npm's: it moves to this version only when
+  # canary-npm gave it npm's `canary`, which only moves forward, so a late or
+  # re-run canary never takes the tag back.
   canary-image-tag:
     name: Canary image tag
     needs: [canary-plan, canary-npm, canary-image]
@@ -346,11 +358,24 @@ jobs:
       - env:
           VERSION: ${{ needs.canary-plan.outputs.server_version }}
           DIGEST: ${{ needs.canary-image.outputs.digest }}
+          NPM: ${{ needs.canary-npm.result }}
+          TAGGED: ${{ needs.canary-npm.outputs.tagged }}
         run: |
           set -euo pipefail
-          npm_canary="$(npm view @malloy-publisher/server dist-tags.canary)"
-          if [ "$npm_canary" != "$VERSION" ]; then
-            echo "::notice title=Canary image::npm's canary is ${npm_canary}, not ${VERSION}; the image's canary tag stays"
+          # What canary-npm decided, not a read of the registry, which lags a
+          # publish by minutes. When this hour published nothing to npm (an
+          # image built late for a version published before), npm's tag was
+          # set long since, and is read.
+          if [ "$NPM" = success ]; then
+            case " $TAGGED " in
+              *" @malloy-publisher/server@$VERSION "*) ;;
+              *)
+                echo "::notice title=Canary image::npm's canary did not move to ${VERSION}; the image's canary tag stays"
+                exit 0
+                ;;
+            esac
+          elif [ "$(npm view @malloy-publisher/server dist-tags.canary)" != "$VERSION" ]; then
+            echo "::notice title=Canary image::npm's canary is not ${VERSION}; the image's canary tag stays"
             exit 0
           fi
           scripts/release/verify-image.sh "${DOCKER_IMAGE}@${DIGEST}"
@@ -456,8 +481,9 @@ jobs:
       contents: read
       issues: write
       pull-requests: read
-      # The preview names the newest commit that passed the gates.
+      # The preview reads each commit's gate marks and the gate runs.
       statuses: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -469,11 +495,7 @@ jobs:
       - name: Rewrite the Next release issue
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          node scripts/release/next-release.mjs --out preview >/dev/null
-          node scripts/release/preview.mjs update --plan preview/plan.json --notes preview/notes.md \
-            --creator "$EVIDENCE_BOT"
+        run: node scripts/release/preview.mjs update --creator "$EVIDENCE_BOT"
 
   # The release, in three phases (RELEASING.md, "How a release happens"):
   # stage (build, pack, check, sign; nothing released, everything in a draft
@@ -501,6 +523,7 @@ jobs:
       sha: ${{ steps.plan.outputs.sha }}
       primary: ${{ steps.plan.outputs.primary }}
       publisher_version: ${{ steps.plan.outputs.publisher_version }}
+      computed_version: ${{ steps.plan.outputs.computed_version }}
       dist_tag: ${{ steps.plan.outputs.dist_tag }}
       latest: ${{ steps.plan.outputs.latest }}
       tags: ${{ steps.plan.outputs.tags }}
@@ -542,10 +565,17 @@ jobs:
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
           HELD: ${{ steps.hold.outputs.held }}
           SKIP_GATES: ${{ inputs.skip_gates }}
+          VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           case "$HELD" in
             true)
+              # A chosen version is a deliberate release now; a hold refuses
+              # it loudly rather than ending green with nothing released.
+              if [ -n "$VERSION" ]; then
+                echo "::error title=Release::releases are held: the Next release issue carries the hold-release label, so version $VERSION is not released. Remove the label, then dispatch again."
+                exit 1
+              fi
               echo "::notice title=Release::The Next release issue carries hold-release; nothing is released."
               echo "action=none" >> "$GITHUB_OUTPUT"
               exit 0
@@ -568,6 +598,19 @@ jobs:
             fi
             echo "::warning title=Release::skip_gates: releasing without the gate marks, started by $who"
             set -- --skip-gates --actor "$who"
+          fi
+          # The Publisher version, chosen in place of the computed one. The
+          # script checks it again (overrideProblems), and a resumed release
+          # keeps the version its record holds.
+          if [ -n "$VERSION" ]; then
+            who="$GITHUB_TRIGGERING_ACTOR"
+            permission="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$who/permission" --jq .permission)"
+            if [ "$permission" != "admin" ]; then
+              echo "::error title=Release::version is for repository admins; $who has $permission"
+              exit 1
+            fi
+            echo "::warning title=Release::version: releasing Publisher $VERSION in place of the computed version, started by $who"
+            set -- "$@" --version "$VERSION" --actor "$who"
           fi
           node scripts/release/release-candidate.mjs \
             --creator "$EVIDENCE_BOT" --out release-plan --staged staged-npm "$@"
@@ -782,7 +825,10 @@ jobs:
           SHA: ${{ needs.plan.outputs.sha }}
           TAGS: ${{ needs.plan.outputs.tags }}
           DIGEST: ${{ needs.stage-docker.outputs.digest }}
-        run: node scripts/release/record.mjs tag --sha "$SHA" --tags "$TAGS" --digest "$DIGEST" staged-npm/*.tgz
+          COMPUTED: ${{ needs.plan.outputs.computed_version }}
+        run: |
+          node scripts/release/record.mjs tag --sha "$SHA" --tags "$TAGS" --digest "$DIGEST" \
+            --computed "$COMPUTED" staged-npm/*.tgz
 
       # A resumed release's tags must already carry its record, on the commit
       # the plan resumes, on main. Tags are created one at a time, so a run can
@@ -902,8 +948,9 @@ jobs:
       contents: read
       issues: write
       pull-requests: read
-      # The preview names the newest commit that passed the gates.
+      # The preview reads each commit's gate marks and the gate runs.
       statuses: read
+      actions: read
     steps:
       - name: Release App token
         id: app
@@ -968,9 +1015,7 @@ jobs:
           set -euo pipefail
           git fetch --tags --force origin >/dev/null
           git checkout -q origin/main
-          node scripts/release/next-release.mjs --out preview >/dev/null
-          node scripts/release/preview.mjs update --plan preview/plan.json --notes preview/notes.md \
-            --creator "$EVIDENCE_BOT"
+          node scripts/release/preview.mjs update --creator "$EVIDENCE_BOT"
 
   mark-release:
     name: Mark the release
@@ -1031,39 +1076,6 @@ jobs:
             mark --context publisher/release --state failure \
               --description "$TAG is tagged but not finished; the next release run finishes it" --url "$RUN_URL"
           fi
-
-  # The release's plan stays on its GitHub Release until the release is marked
-  # finished, since a run that resumes it reads it from there. Once it is,
-  # the plan goes. If this job fails, the plan stays on the page and nothing
-  # else is affected; re-run it.
-  clean-release:
-    name: Remove the release's plan
-    needs: [plan, github-release, mark-release]
-    if: >-
-      !cancelled() && needs.github-release.result == 'success' && needs.mark-release.result == 'success'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    environment: release
-    permissions:
-      contents: read
-    steps:
-      - name: Release App token
-        id: app
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
-        with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-          permission-contents: write
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      - env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          TAG: ${{ needs.plan.outputs.primary }}
-        run: node scripts/release/draft.mjs clean --tag "$TAG"
 
   # Gives up on a release that was tagged but cannot be finished, and of which
   # nothing shipped: its releases are deleted, so the next release moves past

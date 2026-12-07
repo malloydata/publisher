@@ -3,31 +3,23 @@
 
 /**
  * A serve verdict never reads `serves` from a served copy that has not
- * judged. Several things drop a model's compiled served copy without
- * compiling it again: a storage-destination list change and a DuckLake
- * destination reopened (the environment invalidates every compiled leg),
- * the destinations attached again (a version load or reload), and a rebind
- * of the same bindings, whose commit skips the compile. Before, the verdict
- * of a source the dropped copy declined fell through to `serves`, its
- * `served-copy-not-served` warning vanished, and only a query (which
- * compiles its own copy) brought them back, while every query on it still
- * answered live.
+ * judged. A rebind of the same bindings commits without compiling the copy
+ * again; the verdict of a source the copy declined must not fall through to
+ * `serves`, nor its `served-copy-not-served` warning vanish, while every
+ * query on it still answers live.
  *
- * Through a real package, on DuckDB with a DuckDB `lake` destination:
- * `d_stored` joins a source the served copy moves to `lake`, so the copy
- * declines it (`cross_connection_join`); `crm_current` and `carriers_copy`
- * serve. After each invalidation, at once and again once the copy compiled
- * again (on its own, with no query), the verdicts (as `/status` reads them),
- * the materialization summary and the package warnings (as the package GET
- * reads them) still say `d_stored` is live for `served_copy`, and its query
- * is still answered live.
+ * Through a real package, on DuckDB: a `.sql()` source embeds `d_stored`
+ * whole (`%{ d_stored }`), so the copy declines it (`sql_embed_bare`);
+ * `crm_current` and `carriers_copy` serve. After the rebind, at once and
+ * again once any copy compiled again (on its own, with no query), the
+ * verdicts (as `/status` reads them), the materialization summary and the
+ * package warnings (as the package GET reads them) still say `d_stored` is
+ * live for `served_copy`, and its query is still answered live.
  */
 
-import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
-import { Model } from "../../src/service/model";
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
    freshLoadPool,
-   LAKE,
    type LoadedFixture,
    loadFixture,
 } from "../../src/test_helpers/conformance/package_runner";
@@ -42,7 +34,7 @@ const DATA = {
 };
 
 const MODEL = `##! experimental { persistence }
-#@ persist name="crm_current" storage="${LAKE}"
+#@ persist name="crm_current"
 source: crm_current is duckdb.table('accounts.csv') -> { select: * } extend {
   primary_key: id
 }
@@ -50,13 +42,12 @@ source: crm_current is duckdb.table('accounts.csv') -> { select: * } extend {
 #@ persist name="d_stored"
 source: d_stored is duckdb.table('deals.csv') -> { select: * } extend {
   primary_key: deal_id
-  join_one: cur is crm_current with account_id
-  dimension: cur_name is cur.account_name
-  rename: account_name is cur_name
   measure: deal_total is amount.sum()
 }
 
-#@ persist name="carriers_copy" storage="${LAKE}"
+source: deals_sql is duckdb.sql("""select * from %{ d_stored }""")
+
+#@ persist name="carriers_copy"
 source: carriers_copy is duckdb.table('carriers.csv') -> { select: * } extend {
   measure: carrier_count is count()
 }
@@ -98,7 +89,7 @@ describe("serve verdicts after a served copy is dropped", () => {
       ]);
       expect([stage, of("d_stored")?.notServedIn?.[0]?.reasons[0]]).toEqual([
          stage,
-         "cross_connection_join",
+         "sql_embed_bare",
       ]);
       for (const name of ["crm_current", "carriers_copy"]) {
          expect([stage, name, of(name)?.verdict]).toEqual([
@@ -119,7 +110,7 @@ describe("serve verdicts after a served copy is dropped", () => {
          )
          .map((w) => w.reason);
       expect([stage, warned]).toContainEqual(
-         expect.arrayContaining(["cross_connection_join"]),
+         expect.arrayContaining(["sql_embed_bare"]),
       );
    }
 
@@ -152,8 +143,8 @@ describe("serve verdicts after a served copy is dropped", () => {
       ]).toEqual([stage, true]);
    }
 
-   async function afterInvalidation(stage: string, drop: () => unknown) {
-      await drop();
+   async function afterRebind(stage: string, rebind: () => unknown) {
+      await rebind();
       expectDeclinedStill(`${stage}, at once`);
       await settled(stage);
       expectDeclinedStill(`${stage}, compiled again`);
@@ -166,47 +157,7 @@ describe("serve verdicts after a served copy is dropped", () => {
       expectDeclinedStill("bound");
    });
 
-   it("after a storage-destination list change or a DuckLake reopen (every compiled leg invalidated)", async () => {
-      await afterInvalidation("invalidated", () =>
-         mz().invalidateCompiledLegs(),
-      );
-   }, 120_000);
-
-   it("after the destinations are attached again (a version load or reload)", async () => {
-      const current = (
-         mz() as unknown as {
-            serveDestinationConfig: () => ReturnType<
-               Parameters<ReturnType<typeof mz>["setServeDestinationConfig"]>[0]
-            >;
-         }
-      ).serveDestinationConfig;
-      await afterInvalidation("re-attached", () =>
-         mz().setServeDestinationConfig(() => current()),
-      );
-   }, 120_000);
-
-   it("after the destination is reopened in place", async () => {
-      await afterInvalidation("reopened", () =>
-         loader!.reconfigureLake(undefined),
-      );
-   }, 120_000);
-
-   it("recompiles after an invalidation without reading the warehouse's string capabilities again", async () => {
-      const refresh = spyOn(Model.prototype, "refreshStringCapabilities");
-      try {
-         await afterInvalidation("no capability read", () =>
-            mz().invalidateCompiledLegs(),
-         );
-         expect(refresh).not.toHaveBeenCalled();
-      } finally {
-         refresh.mockRestore();
-      }
-   }, 120_000);
-
    it("after a rebind of the same tables, whose commit skips the compile", async () => {
-      await afterInvalidation("rebound", async () => {
-         mz().invalidateCompiledLegs();
-         await fixture!.rebind();
-      });
+      await afterRebind("rebound", () => fixture!.rebind());
    }, 120_000);
 });

@@ -44,6 +44,7 @@ import {
    type SemanticHarness,
 } from "../../test_helpers/get_context_llm_harness";
 import { pollFor, pollUntil } from "../../test_helpers/poll";
+import { DEGRADED_WARNING } from "./rerank";
 
 const QUESTION = "number of flights";
 
@@ -62,6 +63,8 @@ const refused = new Set<string>();
 const failing = new Set<string>();
 /** Chat requests seen, and what to do at each (a spec's hook). */
 let chatCalls = 0;
+/** Chat requests answered 401, for a key in `refused`. */
+let refusedChats = 0;
 let onChat: (() => void) | undefined;
 /** What a chat request answers: 500 is retried, 400 is not. */
 let chatStatus = 500;
@@ -103,6 +106,7 @@ beforeAll(async () => {
                return;
             }
             const status = refused.has(key) ? 401 : chatStatus;
+            if (status === 401) refusedChats++;
             res.writeHead(status, { "content-type": "application/json" });
             res.end(
                JSON.stringify({
@@ -233,6 +237,7 @@ beforeEach(async () => {
    refused.clear();
    failing.clear();
    chatCalls = 0;
+   refusedChats = 0;
    onChat = undefined;
    onEmbed = undefined;
    chatStatus = 500;
@@ -976,7 +981,7 @@ describe("get_context with the embedding key in a credential file", () => {
       expect(error.status).toBe(401);
    });
 
-   it("an LLM key the provider refuses fails the judge, as any judge error does", async () => {
+   it("an LLM key the provider refuses is a judge failure, as any judge error is", async () => {
       const llmFile = path.join(dir, "llm.json");
       fs.writeFileSync(
          llmFile,
@@ -1007,13 +1012,14 @@ describe("get_context with the embedding key in a credential file", () => {
          harness.handlerFor(pkg),
          "judge-refused",
       );
-      expect(isError).toBe(true);
-      expect(payload.retrieval_stage).toBe("judge");
-      expect(payload.retrieval_reason).toBe("llm-stage-failed");
+      // A judge that fails leaves search's order, never an error, and says
+      // it failed: the key is not treated as missing.
+      expect(isError).toBe(false);
+      expect(payload.ranking).toBe("search");
       expect(payload.judge_model).toBe("failed");
+      expect(payload.warnings).toContain(DEGRADED_WARNING);
       // The endpoint did refuse the key: a 401, not some other failure.
-      expect(chatCalls).toBeGreaterThan(0);
-      expect(JSON.stringify(payload)).toContain("401");
+      expect(refusedChats).toBeGreaterThan(0);
    });
 
    for (const judge of ["auto", false] as const) {
@@ -1108,18 +1114,18 @@ describe("get_context with the embedding key in a credential file", () => {
       });
       writeCredential(live("key-one"));
       const pkg = (await compileFcjFixture()).pkg as Package;
-      const handler = harness.handlerFor(pkg);
-      expect((await untilBuilt(handler, "judge-lost")).isError).toBe(true);
       // The judge's first call fails (a 500) and takes the key with it, so
-      // its retry finds no key in the file.
+      // its retry finds no key in the file. Index-time steps make no chat
+      // call here (maxCallsPerSync: 0), so the first is the judge's.
       onChat = () => {
          onChat = undefined;
          writeLlm({ apiKey: null, reason: "rotating" });
       };
-      const { isError, payload } = await callPayload(
-         handler,
-         params("judge-lost"),
+      const { isError, payload } = await untilBuilt(
+         harness.handlerFor(pkg),
+         "judge-lost",
       );
+      expect(chatCalls).toBeGreaterThan(0);
       expect(isError).toBe(false);
       expect(payload.retrieval).toBe("semantic");
       expect(payload.judge_model).toBe("off");

@@ -38,13 +38,13 @@ Two stored sources, one reading the other.
 
 source: orders is orders_pg.table('public.ivc_orders')
 
-#@ persist name="ivc_batches" storage=lake refresh="incremental" watermark="batch"
+#@ persist name="ivc_batches" refresh="incremental" watermark="batch"
 source: batch_totals is orders -> {
   group_by: batch
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="ivc_doubled" storage=lake refresh="incremental" watermark="batch"
+#@ persist name="ivc_doubled" refresh="incremental" watermark="batch"
 source: doubled is batch_totals -> {
   group_by: batch
   aggregate: doubled_total is total_amount.sum() * 2
@@ -56,8 +56,8 @@ source: doubled is batch_totals -> {
 Build 1 seeds both: the parent from the warehouse, the child from the parent's
 stored table.
 
-expect binding: batch_totals -> lake
-expect binding: doubled -> lake
+expect binding: batch_totals -> orders_pg
+expect binding: doubled -> orders_pg
 
 ## Query parent
 

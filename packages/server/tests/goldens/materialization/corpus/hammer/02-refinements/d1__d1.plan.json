@@ -48,8 +48,7 @@
     "sources": {
       "daily_orders@<hammer>/d1/d1.malloy": {
         "annotationFields": {
-          "name": "d1_daily",
-          "storage": "lake"
+          "name": "d1_daily"
         },
         "columns": [
           {

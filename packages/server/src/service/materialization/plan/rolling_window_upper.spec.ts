@@ -113,7 +113,7 @@ const NOW = /LOCALTIMESTAMP|CURRENT_TIMESTAMP/g;
 
 const MODEL = `source: ev is duckdb.table('rwu_ev')
 
-#(materialize) storage="lake"
+#(materialize)
 source: older is ev extend {
   where: ts < now - 30 days
   where: amount > 1
@@ -121,15 +121,15 @@ source: older is ev extend {
 
 source: older_base is ev extend { where: now - 30 days > ts }
 
-#(materialize) storage="lake"
+#(materialize)
 source: older_inherited is older_base extend { where: amount > 1 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: between is ev extend {
   where: ts >= now - 60 days and ts < now - 30 days
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: between_two is ev extend {
   where: ts >= now - 60 days
   where: ts < now - 30 days
@@ -252,7 +252,7 @@ describe("an upper-bound window is left out of the build and kept for the read",
          const text = `##! experimental { givens }
 given: ORG :: number is 1
 source: ev is duckdb.table('rwu_ev')
-#(materialize) storage="lake"
+#(materialize)
 source: older is ev extend {
   where: ts < now - 30 days
   where: amount = $ORG
@@ -277,9 +277,9 @@ source: older is ev extend {
       "builds an extension over a parent whose build leaves an upper bound out over the parent's table, its re-root leaving the bound out too",
       async () => {
          const text = `source: ev is duckdb.table('rwu_ev')
-#(materialize) storage="lake"
+#(materialize)
 source: older is ev extend { where: ts < now - 30 days }
-#(materialize) storage="lake"
+#(materialize)
 source: older_big is older extend { where: amount > 100 }
 `;
          const { c } = await compiled(text);
@@ -292,10 +292,15 @@ source: older_big is older extend { where: amount > 100 }
          expect(
             ext.buildsOver?.mode.leftOutParentTerms?.map((t) => t.code),
          ).toEqual(["ts < now - 30 days"]);
-         // The parent re-rooted on its table in the destination, its bound
-         // left out, so the extension's table holds every row; the
-         // extension's plan keeps the inherited bound for its read.
-         expect(ext.buildsOver?.overStored?.declarations).toContain(
+         // The parent re-rooted on its build source, its bound left out, so
+         // the extension's table holds every row; the extension's plan keeps
+         // the inherited bound for its read.
+         const copy = buildCopyText(text, ext, {
+            parent: plans.find((p) => p.sourceName === "older")!,
+            importFrom: "m.malloy.0.materialize-level.malloy",
+         });
+         if (!("copy" in copy)) throw new Error(copy.reason);
+         expect(copy.copy).toContain(
             "source: older is older__mat extend { where: true }",
          );
          expect(leftOutWindowTerms(ext.readTimeTerms)).toHaveLength(1);
@@ -318,7 +323,7 @@ describe("what is still refused", () => {
 source: older_base is ev extend { where: ts < now - 30 days }
 `,
             "m.malloy": `import { older_base } from 'base.malloy'
-#(materialize) storage="lake"
+#(materialize)
 source: older is older_base extend { where: amount > 1 }
 `,
          });
@@ -341,12 +346,12 @@ source: older is older_base extend { where: amount > 1 }
   primary_key: amount
   where: ts < now - 30 days
 }
-#(materialize) storage="lake" inline=["nxt"]
+#(materialize) inline=["nxt"]
 source: inlined is ev extend {
   dimension: next_key is amount + 1
   join_one: nxt is ev with next_key
 }
-#(materialize) storage="lake"
+#(materialize)
 source: served_join is ev extend {
   dimension: next_key is amount + 1
   join_one: nxt is ev with next_key
@@ -372,13 +377,13 @@ source: served_join is ev extend {
       "refuses any other now-reading shape, and now through a dimension",
       async () => {
          const { c } = await compiled(`source: ev is duckdb.table('rwu_ev')
-#(materialize) storage="lake"
+#(materialize)
 source: shifted is ev extend { where: ts < now.day - 30 days }
-#(materialize) storage="lake"
+#(materialize)
 source: mixed is ev extend { where: ts < now - 30 days and amount > 1 }
-#(materialize) storage="lake"
+#(materialize)
 source: either is ev extend { where: ts < now - 30 days or ts > now }
-#(materialize) storage="lake"
+#(materialize)
 source: via_dim is ev extend {
   dimension: is_old is ts < now - 30 days
   where: is_old
@@ -397,9 +402,9 @@ source: via_dim is ev extend {
 
 describe("an incremental refresh equals a full rebuild", () => {
    const INCREMENTAL = `source: ev is duckdb.table('rwu_ev')
-#(materialize) refresh="incremental" watermark="ts" storage="lake"
+#(materialize) refresh="incremental" watermark="ts"
 source: older is ev extend { where: ts < now - 30 days }
-#(materialize) refresh="incremental" watermark="ts" storage="lake"
+#(materialize) refresh="incremental" watermark="ts"
 source: between is ev extend { where: ts >= now - 60 days and ts < now - 30 days }
 `;
 
@@ -452,7 +457,6 @@ source: between is ev extend { where: ts >= now - 60 days and ts < now - 30 days
                // As stored from a Postgres origin: a DuckDB origin has no
                // incremental range to read; the SQL itself runs on DuckDB.
                dialect: "postgres",
-               targetDialect: "duckdb",
                physicalTableName: "memory.rwu_inc",
                connectionName: "duckdb",
                sourceEntityId: "sid",
