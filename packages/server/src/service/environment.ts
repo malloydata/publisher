@@ -6919,8 +6919,9 @@ export class Environment {
                this.transition(packageName, { type: "unregister" });
             } else {
                // Registered but never loaded (configured at boot, not yet
-               // listed): it goes as a loaded one does, registration and
-               // folder, or the next listing loads and serves it again. One
+               // used): it goes as a loaded one does, registration and
+               // folder, or the next request or loadRegisteredPackages loads
+               // and serves it again. One
                // whose load failed is already unregistered, and keeps its
                // folder as before.
                let retiredPath: string | null = null;

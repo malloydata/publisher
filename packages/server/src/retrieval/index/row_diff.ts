@@ -99,7 +99,9 @@ export async function writeRowDiff(
             environmentName,
             packageName,
             JSON.stringify(
-               batch.map((row) => [...row.key, ...row.params, ...stampParams]),
+               batch.map((row) =>
+                  [...row.key, ...row.params, ...stampParams].map(wellFormed),
+               ),
             ),
          ],
       );
@@ -155,6 +157,15 @@ export async function writeRowDiff(
       deleted: stored - keyMatched,
       unchanged,
    };
+}
+
+/**
+ * A string as DuckDB can parse it from JSON: a lone UTF-16 surrogate (text cut
+ * through a surrogate pair) becomes U+FFFD, which is what storing it would
+ * keep anyway, rather than failing the whole batch. Anything else unchanged.
+ */
+function wellFormed(value: unknown): unknown {
+   return typeof value === "string" ? value.toWellFormed() : value;
 }
 
 /** The declared SQL type of each of `columns` in `table`, in order. */

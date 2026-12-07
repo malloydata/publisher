@@ -250,6 +250,22 @@ describe("dimension values are written as a diff", () => {
       }
    });
 
+   it("stores a value cut through a surrogate pair, with U+FFFD for the lone half, rather than failing the write", async () => {
+      const { db, close } = await openTempDb(createCatalogTables);
+      try {
+         const cut = "Caf\u00e9 \ud83d"; // the first half of an emoji
+         await saveValues(db, ENV, PKG, [
+            val("d1", cut, 1),
+            val("d1", "ok", 1),
+         ]);
+         expect(
+            await dump(db, "SELECT value FROM dimension_values ORDER BY value"),
+         ).toEqual([{ value: "Caf\u00e9 \ufffd" }, { value: "ok" }]);
+      } finally {
+         await close();
+      }
+   });
+
    it("touches exactly the value that changed, the one added and the one removed", async () => {
       const { db, close } = await openTempDb(createCatalogTables);
       try {
