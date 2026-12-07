@@ -332,7 +332,7 @@ source: base is raw
          const pkg = await loadPackage({
             "model.malloy": `${BASE}
 #(doc) Daily totals
-#@ persist name="daily"
+#(materialize) name="daily"
 source: daily is raw -> { group_by: category; aggregate: total is amount.sum() }
 
 source: orders is raw extend {

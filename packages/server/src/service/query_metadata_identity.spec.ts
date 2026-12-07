@@ -46,8 +46,8 @@ describe("query metadata is excluded from persist identity", () => {
          `source: raw is duckdb.sql("SELECT 1 as id, 'a' as category")`,
          "",
          tagged
-            ? '#@ persist name="rollup" query_metadata.tier="platinum"'
-            : '#@ persist name="rollup"',
+            ? '#(materialize) name="rollup" query_metadata.tier="platinum"'
+            : '#(materialize) name="rollup"',
          "source: rollup is raw -> {",
          "  group_by: category",
          "  aggregate: n is count()",
