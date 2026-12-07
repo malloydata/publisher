@@ -43,7 +43,7 @@ A plain database `#@ persist`.
 
 source: orders is orders_pg.table('public.cs_orders')
 
-#@ persist name="cs_daily"
+#(materialize) name="cs_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

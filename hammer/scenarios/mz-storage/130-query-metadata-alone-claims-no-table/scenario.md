@@ -44,7 +44,7 @@ source: tagged_query is orders -> { group_by: region }
 #@ query_metadata.team="ops"
 source: mq is orders extend { measure: n is count() }
 
-#@ persist name="qmo_base"
+#(materialize) name="qmo_base"
 source: qm_base is orders -> { select: * }
 
 #@ query_metadata.team="ops"

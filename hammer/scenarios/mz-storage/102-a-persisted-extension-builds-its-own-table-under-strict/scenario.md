@@ -35,7 +35,7 @@ succeed, not refuse itself as "missing `daily`".
 
 source: orders is orders_pg.table('public.pex_orders')
 
-#@ persist name="pex_daily"
+#(materialize) name="pex_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate:

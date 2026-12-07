@@ -33,13 +33,13 @@ built source stays stale (snapshot) while the unbuilt one reflects the mutation.
 
 source: orders is orders_pg.table('public.mspb_orders')
 
-#@ persist name="mspb_by_date"
+#(materialize) name="mspb_by_date"
 source: by_date is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="mspb_by_region"
+#(materialize) name="mspb_by_region"
 source: by_region is orders -> {
   group_by: region
   aggregate: total_amount is amount.sum()

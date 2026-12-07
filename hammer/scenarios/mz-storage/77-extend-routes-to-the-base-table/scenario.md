@@ -35,7 +35,7 @@ has no annotation of its own, so it is not a build target (rule E1,
 
 source: orders is orders_pg.table('public.erb_orders')
 
-#@ persist name="erb_daily"
+#(materialize) name="erb_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate:

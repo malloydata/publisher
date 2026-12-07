@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT
 
 # Two environments, same persist `name=`, shared warehouse → the second is refused
 
-Auto-run keeps an explicit `#@ persist name=` verbatim: the author chose it, and a
+Auto-run keeps an explicit `#(materialize) name=` verbatim: the author chose it, and a
 reader outside Malloy may rely on it. So two environments that persist a source with
 the same `name=` into the same warehouse would write the SAME physical
 table. Before table ownership, the second build clobbered the first and `env1`
@@ -45,7 +45,7 @@ Environment 1 reads its own source table; persists as `ce_daily`.
 
 source: orders is orders_pg.table('public.ce_orders_e1')
 
-#@ persist name="ce_daily"
+#(materialize) name="ce_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -61,7 +61,7 @@ Environment 2 reads DIFFERENT data — but persists with the SAME `name="ce_dail
 
 source: orders is orders_pg.table('public.ce_orders_e2')
 
-#@ persist name="ce_daily"
+#(materialize) name="ce_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

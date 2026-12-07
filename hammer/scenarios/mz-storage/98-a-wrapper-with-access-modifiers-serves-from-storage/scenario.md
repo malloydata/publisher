@@ -35,7 +35,7 @@ surface runs live.
 
 source: orders is orders_pg.table('public.wam_orders')
 
-#@ persist name="wam_daily"
+#(materialize) name="wam_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

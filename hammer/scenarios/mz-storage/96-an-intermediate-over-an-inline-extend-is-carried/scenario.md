@@ -45,13 +45,13 @@ table.
 source: orders is orders_pg.table('public.iie_orders')
 source: regions is orders_pg.table('public.iie_regions')
 
-#@ persist name="iie_daily"
+#(materialize) name="iie_daily"
 source: daily is orders -> {
   group_by: region_id
   aggregate: total is amount.sum()
 }
 
-#@ persist name="iie_regions_t"
+#(materialize) name="iie_regions_t"
 source: regions_kept is regions -> { select: * }
 
 source: hits is (daily extend {
@@ -61,7 +61,7 @@ source: hits is (daily extend {
   aggregate: total is total.sum()
 }
 
-#@ persist name="iie_rollup"
+#(materialize) name="iie_rollup"
 source: rollup is hits -> {
   group_by: region
   aggregate: grand_total is total.sum()

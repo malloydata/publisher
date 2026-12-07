@@ -41,13 +41,13 @@ stored fields via resolve-local).
 
 source: orders is orders_pg.table('public.rmr_orders')
 
-#@ persist name="rmr_daily"
+#(materialize) name="rmr_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="rmr_rollup"
+#(materialize) name="rmr_rollup"
 source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }

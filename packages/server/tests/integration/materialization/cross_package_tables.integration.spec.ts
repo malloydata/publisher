@@ -46,7 +46,7 @@ function model(who: string): string {
       "##! experimental.persistence",
       "#@ persist",
       `source: summary is pg.sql("SELECT '${who}' AS who, 's1' AS k") -> { select: who }`,
-      '#@ persist name="named_t"',
+      '#(materialize) name="named_t"',
       `source: named is pg.sql("SELECT '${who}' AS who, 's2' AS k") -> { select: who }`,
       "#(materialize)",
       `source: stored is pg.sql("SELECT '${who}' AS who, 's3' AS k") extend { primary_key: who }`,

@@ -42,7 +42,7 @@ on the entry, and a rollup that still reads 375 because it was computed from
 
 source: orders is orders_pg.table('public.cti_orders')
 
-#@ persist name="cti_daily"
+#(materialize) name="cti_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -52,7 +52,7 @@ source: daily_wide is daily -> { select: * } extend {
   dimension: big_day is total_amount > 100
 }
 
-#@ persist name="cti_rollup"
+#(materialize) name="cti_rollup"
 source: rollup is daily_wide -> {
   aggregate: grand_total is total_amount.sum()
 }

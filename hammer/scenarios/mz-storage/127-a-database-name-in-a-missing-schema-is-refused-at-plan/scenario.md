@@ -45,7 +45,7 @@ Proves, against a real Postgres warehouse:
 
 source: orders is orders_pg.table('public.cnf_orders')
 
-#@ persist name="cnf_reports.daily_orders"
+#(materialize) name="cnf_reports.daily_orders"
 source: daily_orders is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
