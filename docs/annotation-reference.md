@@ -128,7 +128,7 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 ### `#(index)`
 
 - **Attaches to:** A dimension. Anywhere else: `index-invalid`, which fails the load.
-- **Payload:** MOTLY tag properties, written `#(index)` exactly, on a line of its own. `refresh` as the hosted indexer reads it; `freshness.window` and `freshness.fallback` as on `#(materialize)`. A bare word (`#(index) primary_key`) or another note on the same line fails the load as `index-invalid`.
+- **Payload:** MOTLY tag properties, written `#(index)` exactly, on a line of its own. `refresh` is `"full"` or `"incremental"`; `freshness.window` and `freshness.fallback` as on `#(materialize)`. A bare word (`#(index) primary_key`), another note on the same line, or a value its key does not take fails the load as `index-invalid`.
 - **Keys:** `freshness`, `refresh`. Closed: any other key is `index-unknown-key`, which fails the load.
 - **Retired keys** (`index-retired-key`, which fails the load):
   - `sharing=`: set materialization.scope in publisher.json.

@@ -26,9 +26,11 @@ describe("an `#(index)` note", () => {
       for (const text of [
          "#(index)",
          '#(index) refresh="full"',
+         '#(index) refresh="incremental"',
          '#(index) freshness.window="6h" freshness.fallback="live"',
          '#(index) freshness { window="6h" fallback="stale_ok" }',
-         '#(index) refresh="a # b"',
+         '#(index) freshness.window="90s"',
+         '#(index) freshness.window="2w"',
       ]) {
          expect([text, codes(text)]).toEqual([text, []]);
       }
@@ -184,8 +186,14 @@ describe("an `#(index)` note", () => {
       expect(indexNoteFindings("#(index) -- note")[0]?.message).not.toContain(
          "value list",
       );
-      // A quoted value may hold the characters.
-      expect(codes('#(index) refresh="a -- b // c # d"')).toEqual([]);
+      // A quoted value may hold the characters: only the value is refused.
+      const [quotedValue, ...others] = indexNoteFindings(
+         '#(index) refresh="a -- b // c # d"',
+      );
+      expect(others).toEqual([]);
+      expect(quotedValue?.message).toContain(
+         "has a refresh= that is not one of",
+      );
       // What precedes the trailing text is still checked.
       expect(codes("#(index) n=1 #(doc) x")).toEqual([
          "index-invalid",
@@ -253,6 +261,57 @@ describe("an `#(index)` note", () => {
       expect(
          indexNoteFindings('#(index) fallback="live"')[0]?.message,
       ).toContain("(did you mean `freshness.fallback=`?)");
+   });
+
+   it("fails on a value its key does not take, with the freshness grammar's message", () => {
+      expect(
+         indexNoteFindings('#(index) freshness.fallback="fail"')[0],
+      ).toMatchObject({
+         code: "index-invalid",
+         outcome: "malformed",
+         message:
+            '`#(index) freshness.fallback="fail"`: `freshness.fallback="fail"` is no longer supported',
+         rewrite: 'remove it, or use "live" or "stale_ok"',
+      });
+      expect(
+         indexNoteFindings('#(index) freshness.fallback="bogus"')[0],
+      ).toMatchObject({
+         code: "index-invalid",
+         message:
+            '`#(index) freshness.fallback="bogus"`: #(index) has a freshness.fallback= that is not one of live, stale_ok',
+         rewrite: 'use "live" or "stale_ok"',
+      });
+      expect(
+         indexNoteFindings('#(index) freshness.window="24H"')[0],
+      ).toMatchObject({
+         code: "index-invalid",
+         message:
+            '`#(index) freshness.window="24H"`: #(index) has a freshness.window= that is not a positive duration',
+         rewrite:
+            'write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"',
+      });
+      expect(indexNoteFindings('#(index) refresh="nightly"')[0]).toMatchObject({
+         code: "index-invalid",
+         message:
+            '`#(index) refresh="nightly"`: #(index) has a refresh= that is not one of full, incremental',
+         rewrite: 'use "full" or "incremental"',
+      });
+      for (const text of [
+         '#(index) freshness.window="0h"',
+         '#(index) freshness.window="1.5h"',
+         '#(index) freshness.window="24 hours"',
+         "#(index) freshness.window=24",
+         '#(index) freshness { window="6h" fallback="fail" }',
+         '#(index) refresh="Full"',
+         "#(index) refresh=1",
+      ]) {
+         expect([text, codes(text)]).toEqual([text, ["index-invalid"]]);
+      }
+      expect(
+         codes(
+            '#(index) refresh="never" freshness.window="x" freshness.fallback="fail"',
+         ),
+      ).toEqual(["index-invalid", "index-invalid", "index-invalid"]);
    });
 
    it("fails on a retired key, with its rewrite", () => {
@@ -343,6 +402,10 @@ describe("the index rule on a loaded package", () => {
             await loadError(`${RAW}source: orders is raw extend {
   #(index) refresh="full"
   dimension: cat is category
+  #(index) refresh="incremental" freshness.window="24h" freshness.fallback="stale_ok"
+  dimension: cat2 is category
+  #(index) freshness { window="7d" fallback="live" }
+  dimension: cat3 is category
 }
 `),
          ).toBeUndefined();
@@ -362,6 +425,10 @@ describe("the index rule on a loaded package", () => {
   dimension: cat2 is category
   #(index)
   measure: total is amount.sum()
+  #(index) freshness.fallback="fail"
+  dimension: cat3 is category
+  #(index) refresh="nightly" freshness.window="24H"
+  dimension: cat4 is category
 }
 `);
          expect(error).toBeInstanceOf(BadRequestError);
@@ -378,6 +445,15 @@ describe("the index rule on a loaded package", () => {
          );
          expect(message).toContain(
             "model.malloy line 9: `#(index)` is misplaced: it is on a measure",
+         );
+         expect(message).toContain(
+            'model.malloy line 11: `#(index) freshness.fallback="fail"`: `freshness.fallback="fail"` is no longer supported; remove it, or use "live" or "stale_ok". [index-invalid]',
+         );
+         expect(message).toContain(
+            'model.malloy line 13: `#(index) refresh="nightly" freshness.window="24H"`: #(index) has a refresh= that is not one of full, incremental; use "full" or "incremental". [index-invalid]',
+         );
+         expect(message).toContain(
+            'model.malloy line 13: `#(index) refresh="nightly" freshness.window="24H"`: #(index) has a freshness.window= that is not a positive duration; write a whole number',
          );
       },
       { timeout: 30000 },

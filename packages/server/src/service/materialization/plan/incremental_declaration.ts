@@ -35,19 +35,17 @@ import { readRoute } from "./declaration";
 import type { AnnotationFields } from "../domain/types";
 import type { Tag } from "@malloydata/malloy-tag";
 
-import type {
-   IncrementalDeclaration,
-   MalformedValue,
-   ResolvedName,
+import {
+   REFRESH_MODES,
+   type IncrementalDeclaration,
+   type MalformedValue,
+   type ResolvedName,
 } from "../domain/incremental";
 import type { IncrementalStrategy } from "../domain/types";
 import { durationSeconds } from "../domain/freshness";
 import { STORED_WATERMARK_TYPES } from "../domain/watermark";
 import { deriveColumns } from "./persist_source_fields";
 import { readTimeDynamicTerms } from "./persist_dynamic_terms";
-
-/** The `refresh=` values the publisher recognizes; unset means "full". */
-const REFRESH_MODES = ["full", "incremental"] as const;
 
 /** The source's `#@` tag, or undefined when it does not parse. */
 function safeTag(source: PersistSource): Tag | undefined {

@@ -17,6 +17,9 @@
 import type { RollingWindow } from "./read_time_terms";
 import type { IncrementalStrategy, LedgerEntry } from "./types";
 
+/** The `refresh=` values a declaration may give; unset means "full". */
+export const REFRESH_MODES = ["full", "incremental"] as const;
+
 /** What a declared name turned out to be on the compiled source. */
 export type ResolvedName =
    | {

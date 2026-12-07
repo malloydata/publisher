@@ -1,0 +1,14 @@
+---
+"@malloy-publisher/server": minor
+---
+
+`#(index)` checks its values, not only its keys
+
+**[breaking] A value `#(index)` does not take now fails the publish and the load as `index-invalid`,** naming the file, the line, the text it read and the fix, with the message every other freshness declaration gives:
+
+- `freshness.fallback="fail"`: "`freshness.fallback="fail"` is no longer supported; remove it, or use "live" or "stale_ok"".
+- Any other `freshness.fallback=` than `"live"` or `"stale_ok"`.
+- A `freshness.window=` that is not a whole number greater than zero and one unit (`s`, `m`, `h`, `d` or `w`), such as `"24H"`, `"0h"`, `"1.5h"` or `"24 hours"`.
+- A `refresh=` other than `"full"` or `"incremental"` (case-sensitive).
+
+**Who is affected:** a package with such a value on an `#(index)` note, which loaded before because only the key names were checked. **What to do:** apply the fix the error names. See [annotation-reference.md](../docs/annotation-reference.md#index).
