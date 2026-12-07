@@ -462,11 +462,11 @@ const EMISSIONS: Record<string, () => void> = {
       recordIncompatibleDetected("bind", "column_retyped"),
    publisher_materialization_contract_capture_total: () =>
       recordContractCapture("database", "unread"),
-   publisher_storage_build_attribution_skipped_total: () =>
+   publisher_extract_build_attribution_skipped_total: () =>
       recordAttributionSkipped("tag_failed"),
    publisher_materialization_eligibility_refused_total: () =>
       recordEligibilityRefused("authorize"),
-   publisher_storage_column_type_mismatch_total: () =>
+   publisher_extract_column_type_mismatch_total: () =>
       recordStoredColumnTypeMismatch("serve", "number"),
    publisher_materialization_upstream_read_unchecked_total: () =>
       recordUpstreamReadUnchecked("chained"),
@@ -779,7 +779,7 @@ describe("labels filled from runtime values", () => {
       expect(
          (
             await harness.collectAttributes(
-               "publisher_storage_column_type_mismatch_total",
+               "publisher_extract_column_type_mismatch_total",
             )
          )
             .map((p) => p.declared)

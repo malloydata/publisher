@@ -140,7 +140,7 @@ export const ANNOTATION_FINDING_CODES = [
 ] as const;
 
 /**
- * `publisher_storage_column_type_mismatch_total{declared}`: the Malloy types a
+ * `publisher_extract_column_type_mismatch_total{declared}`: the Malloy types a
  * stored column is checked against, and `cast_failed` (a build's cast of a
  * column to its declared type failed); any other counted `other`.
  */
@@ -600,7 +600,7 @@ const queryWalkCounter = lazyCounter(
       "is deleted, and this counter with the last of them.",
 );
 const attributionSkippedCounter = lazyCounter(
-   "publisher_storage_build_attribution_skipped_total",
+   "publisher_extract_build_attribution_skipped_total",
    "Extract builds whose warehouse read went out UNATTRIBUTED while tagging was " +
       "on. Label: reason ('job_listing_unavailable'|'tag_failed'|" +
       "'read_row_not_found'|'read_row_ambiguous'|'cost_query_failed'). " +
@@ -619,7 +619,7 @@ const eligibilityRefusedCounter = lazyCounter(
       "longer produced).",
 );
 const storedColumnTypeMismatchCounter = lazyCounter(
-   "publisher_storage_column_type_mismatch_total",
+   "publisher_extract_column_type_mismatch_total",
    "Stored columns whose DuckDB type does not serve as the type Malloy " +
       "declares for them. Labels: stage ('build' = " +
       "found after an extract build; 'serve' = found when a model's bindings " +
