@@ -122,7 +122,8 @@ export function snowflakeServerError(
 
 /**
  * A Publisher Snowflake connection whose every statement fails with `error`,
- * the way the real executor rejects one: on batch, tryBatch and stream.
+ * the way the real executor does: batch and stream reject, and tryBatch
+ * swallows the error and resolves undefined.
  */
 export function failingSnowflake(
    error: () => Error,

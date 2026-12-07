@@ -1008,6 +1008,39 @@ describe("snowflakeObjectMissing", () => {
       );
    });
 
+   it("leaves the connection's own database or schema to the 5xx that pages", () => {
+      const missingDatabase = snowflakeServerError(
+         "002003",
+         "02000",
+         "SQL compilation error:\nDatabase 'SALES_DB' does not exist or not authorized.",
+      );
+      const bareSchema = snowflakeServerError(
+         "002003",
+         "02000",
+         "SQL compilation error:\nSchema 'FINANCE' does not exist or not authorized.",
+      );
+      // Compared without case: an unquoted name in the config resolves upper.
+      const home = { database: "sales_db", schema: "finance" };
+      expect(snowflakeObjectMissing(missingDatabase, home)).toBeUndefined();
+      expect(snowflakeObjectMissing(missingSchema(), home)).toBeUndefined();
+      expect(snowflakeObjectMissing(bareSchema, home)).toBeUndefined();
+   });
+
+   it("still answers 404 for a schema other than the connection's own", () => {
+      for (const home of [
+         undefined,
+         { database: "SALES_DB", schema: "MARKETING" },
+         { database: "OTHER_DB", schema: "FINANCE" },
+         // A connection that names no schema reads none by default.
+         { database: "SALES_DB" },
+         { database: null, schema: null },
+      ]) {
+         expect(snowflakeObjectMissing(missingSchema(), home)).toBeInstanceOf(
+            TableNotFoundError,
+         );
+      }
+   });
+
    it("leaves Snowflake's other compilation errors alone", () => {
       // 001003 is a syntax error: the same type and family, but nothing is
       // missing.

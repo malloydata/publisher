@@ -475,10 +475,49 @@ const SNOWFLAKE_OBJECT_MISSING = "002003";
 const SNOWFLAKE_OBJECT_MISSING_NAME =
    /\b(Object|Table|View|Schema|Database) '([^']*)' does not exist or not authorized/;
 
+/** The database and schema a Snowflake connection's config names. */
+export interface SnowflakeHome {
+   database?: string | null;
+   schema?: string | null;
+}
+
+/** An identifier compared as Snowflake resolves an unquoted one: without quotes or case. */
+function snowflakeIdentifier(name: string): string {
+   return name.replace(/"/g, "").toUpperCase();
+}
+
+/**
+ * Whether Snowflake named the connection's own database or schema, which every
+ * request on the connection reads. A schema arrives qualified (`DB.S`) or bare.
+ * Compared without case, so a near miss leans to the 502 that pages.
+ */
+function namesSnowflakeHome(
+   kind: string,
+   name: string,
+   home: SnowflakeHome | undefined,
+): boolean {
+   if (!home) return false;
+   const same = (a: string, b: string | null | undefined) =>
+      !!b && snowflakeIdentifier(a) === snowflakeIdentifier(b);
+   if (kind === "Database") return same(name, home.database);
+   if (kind !== "Schema") return false;
+   const parts = name.split(".");
+   if (!same(parts[parts.length - 1], home.schema)) return false;
+   return parts.length === 1 || same(parts[0], home.database);
+}
+
 /**
  * 404 TABLE_NOT_FOUND when Snowflake answered that an object the request names
  * does not exist or the connection's role may not see it. Undefined for
  * anything else.
+ *
+ * Undefined, too, when the object is the connection's own database or schema
+ * (`home`, from its config), so the failure stays a 502 that pages, as
+ * Postgres's 42501 and BigQuery's "Access Denied" do. A role that lost USAGE on
+ * it, or a dropped database, breaks every request on the connection: an
+ * outage, not one caller's mistyped name. What is left: when Snowflake names a
+ * table inside the home schema instead, this cannot tell a mistyped table from
+ * a revoked one, and answers 404.
  *
  * The message is rebuilt from the object's kind and name, rather than passed
  * on: Snowflake can add text about the connection's own role, which is not the
@@ -488,11 +527,15 @@ const SNOWFLAKE_OBJECT_MISSING_NAME =
  */
 export function snowflakeObjectMissing(
    error: unknown,
+   home?: SnowflakeHome,
 ): TableNotFoundError | undefined {
    for (const current of causeChain(error)) {
       const { code } = current as Error & { code?: unknown };
       if (code !== SNOWFLAKE_OBJECT_MISSING) continue;
       const named = SNOWFLAKE_OBJECT_MISSING_NAME.exec(current.message);
+      if (named && namesSnowflakeHome(named[1], named[2], home)) {
+         return undefined;
+      }
       const subject = named ? `${named[1]} '${named[2]}'` : "The object";
       return new TableNotFoundError(
          `${subject} does not exist, or the connection's role is not authorized to use it.`,

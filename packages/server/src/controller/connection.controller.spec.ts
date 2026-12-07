@@ -2493,7 +2493,11 @@ describe("ConnectionController on a Snowflake object the role cannot see", () =>
    // pages on-call.
    afterEach(() => sinon.restore());
 
-   function controllerOnSnowflake(): ConnectionController {
+   function controllerOnSnowflake(
+      snowflakeConnection: { database?: string; schema?: string } = {
+         database: "SALES_DB",
+      },
+   ): ConnectionController {
       const snowflake = failingSnowflake(() =>
          snowflakeServerError(
             "002003",
@@ -2504,7 +2508,7 @@ describe("ConnectionController on a Snowflake object the role cannot see", () =>
       const apiConnection = {
          name: "warehouse",
          type: "snowflake",
-         snowflakeConnection: { database: "SALES_DB" },
+         snowflakeConnection,
       };
       const fakeStore = fakeOf<ConnectionAdmin>({
          getEnvironment: sinon.stub().resolves({
@@ -2524,7 +2528,7 @@ describe("ConnectionController on a Snowflake object the role cannot see", () =>
       return controller;
    }
 
-   it.each([
+   const routes: [string, (c: ConnectionController) => Promise<unknown>][] = [
       [
          "the table lookup",
          (c: ConnectionController) =>
@@ -2573,19 +2577,57 @@ describe("ConnectionController on a Snowflake object the role cannot see", () =>
                {},
             ),
       ],
-   ])("answers %s 404 TABLE_NOT_FOUND, not a 5xx", async (_label, call) => {
-      const error = await call(controllerOnSnowflake()).then(
-         () => undefined,
-         (e: unknown) => e,
-      );
-      expect(error).toBeInstanceOf(TableNotFoundError);
-      expect(internalErrorToHttpError(error as Error).json).toEqual({
-         code: 404,
-         message:
-            "Schema 'SALES_DB.FINANCE' does not exist, or the connection's role is not authorized to use it.",
-         reason: "TABLE_NOT_FOUND",
-      });
-   });
+      [
+         "a temporary table",
+         (c: ConnectionController) =>
+            c.getConnectionTemporaryTable(
+               "env",
+               "warehouse",
+               "SELECT * FROM SALES_DB.FINANCE.ORDERS",
+               undefined,
+               undefined,
+               {},
+            ),
+      ],
+   ];
+
+   it.each(routes)(
+      "answers %s 404 TABLE_NOT_FOUND, not a 5xx",
+      async (_label, call) => {
+         const error = await call(controllerOnSnowflake()).then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+         expect(error).toBeInstanceOf(TableNotFoundError);
+         expect(internalErrorToHttpError(error as Error).json).toEqual({
+            code: 404,
+            message:
+               "Schema 'SALES_DB.FINANCE' does not exist, or the connection's role is not authorized to use it.",
+            reason: "TABLE_NOT_FOUND",
+         });
+      },
+   );
+
+   it.each(routes)(
+      "answers %s with a 5xx when Snowflake names the connection's own schema",
+      async (_label, call) => {
+         // The schema every request on this connection reads: a revoked grant
+         // or a dropped schema is an outage, which must page, not a 404. Each
+         // route keeps the 5xx it answered before Snowflake was classified
+         // (502, or 500 on the listing and stats routes). Configured in lower
+         // case, as unquoted names often are.
+         const error = await call(
+            controllerOnSnowflake({ database: "sales_db", schema: "finance" }),
+         ).then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+         expect(error).not.toBeInstanceOf(TableNotFoundError);
+         expect(
+            internalErrorToHttpError(error as Error).status,
+         ).toBeGreaterThanOrEqual(500);
+      },
+   );
 });
 
 /**

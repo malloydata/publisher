@@ -21,6 +21,7 @@ import {
    ConnectionNotFoundError,
    databaseAccessFailure,
    snowflakeObjectMissing,
+   type SnowflakeHome,
    statementRejection,
    StorageAccessDeniedError,
    storageAccessFailure,
@@ -261,7 +262,33 @@ function driverErrorToPublisherError(message: string): Error {
  * that may be a thrown Error, a thrown string, or an already-classified error,
  * and answer with the narrowest error the message supports.
  */
-function classifyDriverFailure(error: unknown): Error {
+/**
+ * The database and schema a Snowflake connection's config names, so a
+ * failure on them stays a 502 ({@link snowflakeObjectMissing}). Undefined for
+ * any other connection, or one that cannot be found.
+ */
+function snowflakeHome(
+   environment: Pick<Environment, "getApiConnection">,
+   connectionName: string,
+): SnowflakeHome | undefined {
+   try {
+      const connection = environment.getApiConnection(connectionName);
+      const config =
+         connection.type === "snowflake"
+            ? connection.snowflakeConnection
+            : undefined;
+      return config
+         ? { database: config.database, schema: config.schema }
+         : undefined;
+   } catch {
+      return undefined;
+   }
+}
+
+function classifyDriverFailure(
+   error: unknown,
+   home: SnowflakeHome | undefined,
+): Error {
    if (
       error instanceof TableNotFoundError ||
       error instanceof InvalidArgumentError ||
@@ -277,7 +304,7 @@ function classifyDriverFailure(error: unknown): Error {
            : JSON.stringify(error);
    return (
       databaseAccessFailure(error) ??
-      snowflakeObjectMissing(error) ??
+      snowflakeObjectMissing(error, home) ??
       statementRejection(error) ??
       driverErrorToPublisherError(message)
    );
@@ -288,14 +315,18 @@ function classifyDriverFailure(error: unknown): Error {
  * and generalized, unless the database was unreachable (502 with
  * `reason: CONNECTION_FAILED`), rejected the credentials (424 with
  * `reason: CONNECTION_AUTH_FAILED`), answered that an object the statement
- * names does not exist (404: a Postgres table, or any Snowflake object, which
- * Snowflake also answers for one the role cannot see), or -- Postgres only --
+ * names does not exist (404: a Postgres table, or a Snowflake object other
+ * than the connection's own database or schema, which Snowflake also answers
+ * for one the role cannot see), or -- Postgres only --
  * rejected the statement itself (400 with the driver's message).
  */
 function sqlRunFailure(
    error: unknown,
-   subject?: string,
-   environment?: Pick<Environment, "isConfiguredStorageUrl">,
+   subject: string,
+   environment: Pick<
+      Environment,
+      "isConfiguredStorageUrl" | "getApiConnection"
+   >,
 ): Error {
    if (isRaisedRefusal(error)) return error;
    return (
@@ -307,7 +338,7 @@ function sqlRunFailure(
          storageAccessFailure(error, subject, "connection"),
          environment,
       ) ??
-      snowflakeObjectMissing(error) ??
+      snowflakeObjectMissing(error, snowflakeHome(environment, subject)) ??
       statementRejection(error) ??
       new ConnectionError((error as Error).message)
    );
@@ -957,6 +988,7 @@ export class ConnectionController {
     */
    private async fetchTable(
       malloyConnection: Connection,
+      home: SnowflakeHome | undefined,
       tableKey: string,
       tablePath: string,
       resource: string = tablePath,
@@ -1009,7 +1041,7 @@ export class ConnectionController {
       } catch (error) {
          // Where most not-founds land: every driver but BigQuery rejects
          // rather than returning a message, so the checks above never see them.
-         const classified = classifyDriverFailure(error);
+         const classified = classifyDriverFailure(error, home);
          if (
             classified instanceof TableNotFoundError ||
             classified instanceof InvalidArgumentError
@@ -1136,7 +1168,12 @@ export class ConnectionController {
          // The database this path names, which Snowflake answers the same
          // whether it is absent or hidden from the role: a 404, as on
          // getTable, not a 500.
-         throw snowflakeObjectMissing(error) ?? error;
+         throw (
+            snowflakeObjectMissing(
+               error,
+               snowflakeHome(environment, connectionName),
+            ) ?? error
+         );
       }
       // A declared extract target is not one of this package's tables here.
       return withoutDeclaredTargets(
@@ -1207,7 +1244,10 @@ export class ConnectionController {
       } catch (error) {
          // Same classification as fetchTable, so an absent reference is not a
          // 502 and a thrown string keeps its message.
-         throw classifyDriverFailure(error);
+         throw classifyDriverFailure(
+            error,
+            snowflakeHome(environment, connectionName),
+         );
       }
    }
 
@@ -1412,6 +1452,7 @@ export class ConnectionController {
 
                const table = await this.fetchTable(
                   malloyConnection,
+                  undefined,
                   fileName,
                   sqlStringLiteral(fullFileUrl),
                   fullFileUrl,
@@ -1433,7 +1474,13 @@ export class ConnectionController {
       if (!tableKey) {
          throw new Error(`Invalid tablePath: ${tablePath}`);
       }
-      return this.fetchTable(malloyConnection, tableKey, sqlPath, tablePath);
+      return this.fetchTable(
+         malloyConnection,
+         snowflakeHome(environment, connectionName),
+         tableKey,
+         sqlPath,
+         tablePath,
+      );
    }
 
    /**
@@ -1550,7 +1597,12 @@ export class ConnectionController {
          // A table in a database the role cannot see: Snowflake answers its
          // information_schema read as it answers an absent one, so a 404, as
          // on getTable, not a 500.
-         throw snowflakeObjectMissing(error) ?? error;
+         throw (
+            snowflakeObjectMissing(
+               error,
+               snowflakeHome(environment, connectionName),
+            ) ?? error
+         );
       } finally {
          slot?.release();
       }
