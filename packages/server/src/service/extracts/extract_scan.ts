@@ -53,7 +53,7 @@ import {
 import {
    declaresRoute,
    EXTRACT_KEYS,
-   sigilLineOpens,
+   sigilLineNames,
 } from "../annotation_reader";
 import { COLUMN_COMPARE_VALUE, readColumnNote } from "../column_note";
 import { parseMalloynb } from "../deprecated/malloynb";
@@ -1971,8 +1971,8 @@ function storesATable(file: ParsedFile, def: Definition): boolean {
       notes.some((n) => {
          const text = typeof n === "string" ? n : n.text;
          return (
-            sigilLineOpens(text, "@", "persist") ||
-            sigilLineOpens(text, "@", "preaggregate")
+            sigilLineNames(text, "@", "persist") ||
+            sigilLineNames(text, "@", "preaggregate")
          );
       });
    return (
