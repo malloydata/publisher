@@ -117,4 +117,59 @@ source: s is raw -> { group_by: id, c }
 `);
       expect(c.annotationFindings ?? []).toEqual([]);
    });
+
+   it("classifies a note by what it attaches to, past comments and other notes between", async () => {
+      const c = await compiled(`${RAW}#@ persist name="a1"
+// a comment between
+source: a1 is raw -> { group_by: id, c }
+
+#@ persist name="a2"
+-- a dash comment
+#(doc) a doc
+source: a2 is raw -> { group_by: id, c }
+
+#@ persist name="a3"
+/* a block
+   comment */
+query: q3 is raw -> { group_by: c }
+
+source: t is raw extend {
+  #@ persist name="v1"
+  #|(doc)
+  a multi-line doc,
+  source: not a statement
+  |#
+  view: v1 is { group_by: c }
+
+  view:
+    #@ persist name="v2"
+    // comment
+    v2 is { group_by: c }
+    #@ persist name="v3"
+    v3 is { group_by: id }
+}
+
+query:
+  #@ persist name="q4"
+  q4 is raw -> { group_by: id }
+`);
+      expect(
+         (c.annotationFindings ?? [])
+            .filter((f) =>
+               ["persist-retired-key", "deprecated-persist-keys"].includes(
+                  f.code,
+               ),
+            )
+            .map((f) => [f.subject, f.code])
+            .sort(),
+      ).toEqual([
+         ["a1", "deprecated-persist-keys"],
+         ["a2", "deprecated-persist-keys"],
+         ["q3", "persist-retired-key"],
+         ["q4", "persist-retired-key"],
+         ["t -> v1", "persist-retired-key"],
+         ["t -> v2", "persist-retired-key"],
+         ["t -> v3", "persist-retired-key"],
+      ]);
+   });
 });
