@@ -16,9 +16,8 @@
  */
 
 import {
-   FRESHNESS_WINDOW_PROBLEM,
-   freshnessWindowSeconds,
-   freshnessFallbackProblem,
+   FRESHNESS_KEYS,
+   freshnessValueProblem,
 } from "./materialization/domain/freshness";
 import {
    payloadOf,
@@ -480,36 +479,6 @@ const PERSIST_KEYS: ReadonlySet<string> = new Set([
  * not an unknown key beside it. Read by nothing.
  */
 export const OLD_FORM_KEYS: ReadonlySet<string> = new Set(["queryMetadata"]);
-
-/** The keys of a `freshness` group (`freshness.window=`, `freshness.fallback=`). */
-const FRESHNESS_KEYS: ReadonlySet<string> = new Set(["window", "fallback"]);
-
-/**
- * Why a `freshness` group's values cannot be read, or undefined: a window
- * that is not a whole number greater than zero and a unit (`s`, `m`, `h`,
- * `d`, `w`), or a
- * fallback other than `live` or `stale_ok` (the retired `fail` named as such). The one grammar every
- * mechanism reads (materialization/domain/freshness.ts).
- */
-export function freshnessValueProblem(group: {
-   has(...path: string[]): boolean;
-   text(...path: string[]): string | undefined;
-}): string | undefined {
-   if (group.has("window")) {
-      const window = group.text("window");
-      if (
-         window === undefined ||
-         freshnessWindowSeconds(window) === undefined
-      ) {
-         return FRESHNESS_WINDOW_PROBLEM;
-      }
-   }
-   if (group.has("fallback")) {
-      const problem = freshnessFallbackProblem(group.text("fallback"));
-      if (problem !== undefined) return problem;
-   }
-   return undefined;
-}
 
 /** The pre-aggregation directive's keys, on the same `#@` route. */
 const PREAGGREGATE_KEYS: ReadonlySet<string> = new Set([

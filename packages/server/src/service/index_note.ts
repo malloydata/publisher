@@ -39,9 +39,7 @@ import {
 } from "./annotation_reader";
 import {
    FRESHNESS_FALLBACKS,
-   FRESHNESS_WINDOW_PROBLEM,
-   freshnessFallbackProblem,
-   freshnessWindowSeconds,
+   freshnessKeyProblem,
 } from "./materialization/domain/freshness";
 import { REFRESH_MODES } from "./materialization/domain/incremental";
 import { parseBounded } from "./motly";
@@ -89,12 +87,9 @@ function valueProblem(
             ? undefined
             : `has a refresh= that is not one of ${REFRESH_MODES.join(", ")}: use ${quoted(REFRESH_MODES)}`;
    } else if (path === "freshness.window") {
-      problem =
-         text !== undefined && freshnessWindowSeconds(text) !== undefined
-            ? undefined
-            : FRESHNESS_WINDOW_PROBLEM;
+      problem = freshnessKeyProblem("window", text);
    } else if (path === "freshness.fallback") {
-      problem = freshnessFallbackProblem(text);
+      problem = freshnessKeyProblem("fallback", text);
       if (problem !== undefined && !problem.includes(": ")) {
          problem = `${problem}: use ${quoted(FRESHNESS_FALLBACKS)}`;
       }

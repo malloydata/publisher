@@ -60,7 +60,6 @@ import {
    MATERIALIZE_INVALID_CODE,
    MATERIALIZE_NOT_BUILT_CODE,
    PERSIST_INVALID_CODE,
-   freshnessValueProblem,
    PERSIST_NOT_BUILT_CODE,
    PERSIST_VIEW_INVALID_CODE,
    MATERIALIZE_VIEW_INVALID_CODE,
@@ -241,6 +240,7 @@ import {
    type SourceBuild,
 } from "../domain/compiled_build_plan";
 import {
+   freshnessValueProblem,
    isFreshnessFallback,
    narrowestFreshness,
    type DeclaredFreshness,

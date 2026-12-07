@@ -95,6 +95,45 @@ export function freshnessFallbackProblem(value: unknown): string | undefined {
 export const FRESHNESS_FALLBACK_FAIL_RETIRED =
    '`freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "stale_ok"';
 
+/** The keys of a `freshness` group: `freshness.window=` and `freshness.fallback=`. */
+export const FRESHNESS_KEYS: ReadonlySet<string> = new Set([
+   "window",
+   "fallback",
+]);
+
+/**
+ * Why one `freshness` key's value is refused, or undefined when it reads:
+ * a window that is not a positive duration ({@link freshnessWindowSeconds}),
+ * or a fallback other than `live` or `stale_ok` (the retired `fail` named as
+ * such). The one value grammar every route that takes the group reads.
+ */
+export function freshnessKeyProblem(
+   key: "window" | "fallback",
+   value: unknown,
+): string | undefined {
+   if (key === "fallback") return freshnessFallbackProblem(value);
+   return typeof value === "string" &&
+      freshnessWindowSeconds(value) !== undefined
+      ? undefined
+      : FRESHNESS_WINDOW_PROBLEM;
+}
+
+/**
+ * Why a `freshness` group's values cannot be read, or undefined: the first
+ * of its window and fallback that {@link freshnessKeyProblem} refuses.
+ */
+export function freshnessValueProblem(group: {
+   has(...path: string[]): boolean;
+   text(...path: string[]): string | undefined;
+}): string | undefined {
+   for (const key of ["window", "fallback"] as const) {
+      if (!group.has(key)) continue;
+      const problem = freshnessKeyProblem(key, group.text(key));
+      if (problem !== undefined) return problem;
+   }
+   return undefined;
+}
+
 /** Seconds per unit of a window: `s`, `m`, `h`, `d`, `w`. */
 const WINDOW_UNITS: Readonly<Record<string, number>> = {
    s: 1,

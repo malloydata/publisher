@@ -16,7 +16,7 @@
  */
 
 import { refusalKey } from "./refusal_key";
-import { freshnessValueProblem } from "../../annotation_reader";
+import { FRESHNESS_KEYS, freshnessValueProblem } from "../domain/freshness";
 import { createHash } from "crypto";
 import {
    CARRIED_KEYS,
@@ -129,12 +129,6 @@ import {
  * `query_metadata.team="ops"`), as `#@ persist` reads them.
  */
 const CARRIED_GROUPS = ["freshness", "query_metadata"] as const;
-
-/** The keys of a `freshness` group. */
-const FRESHNESS_PROPERTIES: ReadonlySet<string> = new Set([
-   "window",
-   "fallback",
-]);
 
 /** A property name inside a carried group that the persist line can hold bare. */
 const PLAIN_PROPERTY = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -395,7 +389,7 @@ export function carriedPersistKeys(
       for (const [property, value] of properties) {
          const text = value.text();
          // `freshness` is a closed group: `window` and `fallback`.
-         if (group === "freshness" && !FRESHNESS_PROPERTIES.has(property)) {
+         if (group === "freshness" && !FRESHNESS_KEYS.has(property)) {
             return {
                reason: `#(materialize) \`freshness.${property}\` is not a key it reads; use freshness.window= or freshness.fallback=`,
                code: MATERIALIZE_UNKNOWN_KEY_CODE,
