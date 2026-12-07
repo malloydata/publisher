@@ -5,51 +5,58 @@
 -- ==== source by_date
 -- sourceID: by_date@<hammer>/mspb/mspb.malloy
 -- connection: orders_pg
--- sourceEntityId: d6c37c29fc8baee87b8667aba9d2fe320ea110412a4194593beccb99eed305ab
--- compiler key: d6c37c29fc8baee87b8667aba9d2fe320ea110412a4194593beccb99eed305ab (the sourceEntityId)
+-- sourceEntityId: 07ebf3a9abb46395ca8a2e271fbb60730ecea03beb9c8ca3288351f7d1494bd9
+-- compiler key: 07ebf3a9abb46395ca8a2e271fbb60730ecea03beb9c8ca3288351f7d1494bd9 (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total_amount"
+  FROM public.mspb_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total_amount"
-FROM public.mspb_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."total_amount" as "total_amount"
+FROM __stage0 as base
 
 -- ==== source by_region
 -- sourceID: by_region@<hammer>/mspb/mspb.malloy
 -- connection: orders_pg
--- sourceEntityId: 31ac7d7e8c691c6f853b19046ea61497134e547f19351399492dabd7fe693df7
--- compiler key: 31ac7d7e8c691c6f853b19046ea61497134e547f19351399492dabd7fe693df7 (the sourceEntityId)
+-- sourceEntityId: 701e5f6d65b01eda3e55c87a5027df91f2dafa0fc103e0b07754fde992ef2231
+-- compiler key: 701e5f6d65b01eda3e55c87a5027df91f2dafa0fc103e0b07754fde992ef2231 (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."region" as "region",
+     COALESCE(SUM(base."amount"),0) as "total_amount"
+  FROM public.mspb_orders as base
+  GROUP BY 1
+  ORDER BY 2 desc NULLS LAST
+)
 SELECT 
    base."region" as "region",
-   COALESCE(SUM(base."amount"),0) as "total_amount"
-FROM public.mspb_orders as base
-GROUP BY 1
-ORDER BY 2 desc NULLS LAST
+   base."total_amount" as "total_amount"
+FROM __stage0 as base
 
 -- generated files
 
--- ==== <hammer>/mspb/mspb.malloy
+-- ==== <hammer>/mspb/mspb.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.mspb_orders')
-
-                              
-source: by_date is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-}
-
-                                
-source: by_region is orders -> {
-  group_by: region
-  aggregate: total_amount is amount.sum()
-}
+import { by_date__mat__base is by_date } from 'mspb.malloy'
+import { by_region__mat__base is by_region } from 'mspb.malloy'
 
 #@ persist name="mspb_by_date"
-source: by_date__persist is by_date
+source: by_date__mat is by_date__mat__base -> {
+  select:
+    order_date,
+    total_amount
+}
 
 #@ persist name="mspb_by_region"
-source: by_region__persist is by_region
+source: by_region__mat is by_region__mat__base -> {
+  select:
+    region,
+    total_amount
+}

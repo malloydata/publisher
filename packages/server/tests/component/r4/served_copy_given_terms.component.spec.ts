@@ -40,7 +40,7 @@ given: ORG :: string is 'acme'
 
 source: ev is duckdb.table('ev')
 
-#@ persist name="trailing"
+#@ persist
 source: trailing is ev -> {
   group_by: org, d
   aggregate: total is amt.sum()
@@ -48,7 +48,7 @@ source: trailing is ev -> {
   where: org = $ORG
 }
 
-#@ persist name="in_parens"
+#@ persist
 source: in_parens is (ev -> {
   group_by: org, d
   aggregate: total is amt.sum()
@@ -56,7 +56,7 @@ source: in_parens is (ev -> {
   where: org = $ORG
 })
 
-#@ persist name="parens_then_extend"
+#@ persist
 source: parens_then_extend is (ev -> {
   group_by: org, d
   aggregate: total is amt.sum()

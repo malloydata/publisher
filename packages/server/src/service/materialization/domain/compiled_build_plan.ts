@@ -160,9 +160,12 @@ export interface CompiledBuildPlan<Finding = unknown> {
 
 /** One {@link CompiledBuildPlan.servedThroughFreshness} entry. */
 export interface ServedThroughFreshness {
-   /** The sourceID of the `#@ persist` source whose table it reads. */
+   /** The sourceID of the `#@ persist` or `#(materialize)` source whose table it reads. */
    owner: string;
-   /** Its own effective freshness, source and model-file layers only. */
+   /**
+    * Its own effective freshness, source and model-file layers only (over a
+    * `#(materialize)` table, its base's declaration between the two).
+    */
    freshness: DeclaredFreshness | null;
 }
 

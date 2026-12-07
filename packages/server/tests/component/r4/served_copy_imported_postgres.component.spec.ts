@@ -68,13 +68,13 @@ const SEED = `CREATE TABLE public.orders AS SELECT * FROM (VALUES
 
 const CRM = `source: crm_raw is e2e_pg.table('public.orders')
 
-#@ persist name="gtmval_crm_current"
+#(materialize) name="gtmval_crm_current"
 source: crm_current is crm_raw -> {
   group_by: category, region
   aggregate: amt is amount.sum()
 }
 
-#@ persist name="gtmval_crm_unrelated"
+#(materialize) name="gtmval_crm_unrelated"
 source: crm_unrelated is crm_raw -> { group_by: status; aggregate: n is count() }
 
 // A second join of a stored source, in the imported file.
@@ -85,7 +85,7 @@ source: crm_including_deleted is crm_raw extend {
 `;
 
 const UNRELATED = `
-#@ persist name="gtmval_d_unrelated"
+#(materialize) name="gtmval_d_unrelated"
 source: d_unrelated is e2e_pg.table('public.orders') -> {
   group_by: region
   aggregate: n is count()
@@ -104,7 +104,7 @@ source: d11_incl is d_raw -> {
   aggregate: amt is amount.sum()
 }
 
-#@ persist name="gtmval_deals11"
+#(materialize) name="gtmval_deals11"
 source: deals11 is d11_incl extend { where: not is_deleted }
 ${UNRELATED}`,
    "an include block and a join keyed through the stored join": `##! experimental.access_modifiers
@@ -130,7 +130,7 @@ source: d11_incl is d_pub -> {
   aggregate: amt is amount.sum()
 }
 
-#@ persist name="gtmval_deals11"
+#(materialize) name="gtmval_deals11"
 source: deals11 is d11_incl extend { where: not is_deleted }
 ${UNRELATED}`,
 };

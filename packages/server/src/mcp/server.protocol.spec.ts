@@ -175,13 +175,22 @@ describe("MCP server over the MCP protocol (in-memory)", () => {
          // executeQuery; the sentence that said so was once dropped while
          // the fields were being renamed, and nothing caught it.
          "execute_query",
-         // The LLM steps. An empty answer can be the judge picking nothing, a
-         // failed step is named in the error, a pick carries the judge's
-         // reason, and a long answer pages; an agent told none of this reads
-         // an empty or short answer as "the data is not there".
-         "llm-stage-failed",
-         "retrieval_stage",
-         "match_reason",
+         // The LLM steps. An empty answer can be the judge picking nothing,
+         // the order is the ranking (no score is sent), the ranking reads
+         // the user's question, and a long answer pages; an agent told none
+         // of this reads an empty or short answer as "the data is not
+         // there". (A failed judge no longer fails the call: a warning says
+         // so.)
+         "matched_targets",
+         "the order is the ranking",
+         // How to write targets: a list in one search_text finds few of
+         // its items, a named value rides on its field's dimension target,
+         // and source targets share one ranked list.
+         "One field or concept per target",
+         "searched as one phrase",
+         "example_values on its field's dimension target",
+         "At most one source target per call",
+         "user_prompt",
          "35,000",
          "unresolved_targets",
          "clusters",

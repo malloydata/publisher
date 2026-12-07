@@ -296,6 +296,16 @@ SELECT * FROM (%{ customers_blocks__mat__base -> {
 } }) AS __pair_lane_1
 """)
 
+query: customers_blocks__mat__key_types is customers_blocks__mat__base -> {
+  select:
+    k0_joined is `orders`.`customer_id`
+    k0_joining is `id`
+    k1_joined is `orders`.`lines`.`order_id`
+    k1_joining is `orders`.`id`
+    k2_joined is `big_orders`.`customer_id`
+    k2_joining is `id`
+}
+
 query: customers_blocks__mat__pair_key is customers_blocks__mat__pair_key__source -> {
   group_by: id
   aggregate: matches is count()
@@ -359,6 +369,14 @@ source: customers_path__mat is customers_path__mat__base -> {
   order_by: id
 }
 
+query: customers_path__mat__key_types is customers_path__mat__base -> {
+  select:
+    k0_joined is `orders`.`customer_id`
+    k0_joining is `id`
+    k1_joined is `orders`.`lines`.`order_id`
+    k1_joining is `orders`.`id`
+}
+
 query: customers_path__mat__pair_key is customers_path__mat__pair_key__source -> {
   group_by: id
   aggregate: matches is count()
@@ -405,6 +423,12 @@ source: orders_pair__mat is orders_pair__mat__base -> {
   calculate:
     __parent_row is row_number() { partition_by: id } = 1
   order_by: id
+}
+
+query: orders_pair__mat__key_types is orders_pair__mat__base -> {
+  select:
+    k0_joined is `lines`.`order_id`
+    k0_joining is `id`
 }
 
 query: orders_pair__mat__pair_key is orders_pair__mat__pair_key__source -> {

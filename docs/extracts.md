@@ -12,9 +12,10 @@ usual form is a query-shaped source with a source extension:
 ```malloy
 #(extract) into="credible.orders" freshness.max="1d"
 source: orders is pg.table('public.orders') -> {
-  select: id, account_id, amount
-  #(column) compare="exact"
-  select: name
+  select:
+    id, account_id, amount
+    #(column) compare="exact"
+    name
 } extend {
   measure: revenue is amount.sum()
 }
@@ -28,9 +29,10 @@ A reader can also build on a named-query target:
 ```malloy
 #(extract) into="credible.orders" freshness.max="1d"
 query: orders_extract is pg.table('public.orders') -> {
-  select: id, account_id, amount
-  #(column) compare="exact"
-  select: name
+  select:
+    id, account_id, amount
+    #(column) compare="exact"
+    name
 }
 
 source: orders is orders_extract extend { measure: revenue is amount.sum() }
@@ -164,6 +166,30 @@ Running the target answers from its stored copy, never live; readers may still w
 { … }`) reads the copy too. The rule is about the target's name: a query that writes a view's body
 out inline is a different query, and runs as its source runs.
 
+The copy is read back with the outputs live gives: in the target's order, each with its timeframe
+(`order_date.month` stays a month) and the notes it carries as written, its source fields' included:
+render tags, `#(doc)`, `#(classification)` and any app's own route. A note that directs a build or a
+gate (`#@`, `#(rollup)`), and `#(column)`, are not carried. A call of a view or named query target
+(`run: s -> v`, `run: q`, either refined) also answers with the drill metadata live gives it, so a
+client's "rows behind this value" are live's: each output's `#(malloy)` metadata (an aggregate's
+`calculation` marker, its drill expression, a view's naming the view: `path = [v]`), and the
+result's own (the source a drill runs on, and the filters it applies, the target's own `where:`
+among them). A view call's is read by compiling the caller's own call live, never running it; a
+named query's when the package loads. When any of it cannot be given (it cannot be read, the call
+outputs something the target does not, or a named query's call adds a `where:` of its own), the
+answer is marked not drillable, so a client offers no rows behind a value rather than wrong ones.
+A refinement that aggregates the copy (`run: q + { aggregate: c is count() }`) is refused, as any
+refinement that does not compile against it. Three limits, none of which changes a row:
+
+- Each note takes a line of its own, and the re-root of a named query or a query-shaped source
+  keeps every later line where it is, so when the target's query part has fewer line breaks than its
+  notes need, its outputs are read without notes. A view target's notes always fit, unless its own
+  file calls it at the head of a definition (`query: r is s -> v`).
+- A timestamp truncated under a `timezone:` is read without its timeframe: the copy holds it
+  truncated in that zone, and reading it back truncates in UTC.
+- A retired `storage=` declaration's copy carries no notes (its `storage-rewritten` warning names
+  them).
+
 **Refinements.** A refined call (`run: s -> v + { where: … }`, `run: q + { limit: 3 }`) is answered
 from the copy, compiled over it. Text that names the target outside the call is treated the same
 way. Refused with 400 `EXTRACT_REFINEMENT_REFUSED`, its message naming what the refinement needs in
@@ -198,7 +224,7 @@ never from the upstream's origin, with `extract.upstreams` and the upstream gene
 `dataAsOf`, and is not a stored table over a reader, so the stored-source refusal (`extract_reader_stored`) does not apply to it.
 
 **An extract over a stored source.** An extract whose query reads a `#(materialize)` or `#@ persist`
-source, the base of a `#(rollup)`, a `#@ persist` named query, or a `#@ persist` view it calls is
+source, the base of a `#(rollup)`, a persisted named query, or a persisted view it calls is
 built over that stored table, never from the origin's raw rows: the strict upstream rule
 ([docs/materialization.md](materialization.md#every-build-is-strict)). Its build routes the
 extract's own query through the serve router, pinned to the stored tables of the run (those it
@@ -257,10 +283,18 @@ origin comparison already matches the copy's needs no tag.
 | `nocase`, `noaccent`, `pad`, composed with dots (`nocase.noaccent`) | reserved axis tokens |
 | `icu.<locale>` | reserved |
 
-Any other value, a reserved one included, fails the load (`extract-compare-invalid`). On a record or
-array column the declaration covers every text value in it. `#(column)` on a field anywhere else (a
-source, a query that is not an extract query) is not read yet and fails nothing: the tag is reserved
-for stored tables and shapes, where `type=` is its other decided key.
+The check is the same on every field a package writes, an extract's output or not: a dimension, a
+measure, or a query's or view's output field, in every model file and notebook. Any other value, a
+reserved one included, fails the load (`column-invalid`). `compare=` is the only key `#(column)`
+reads: any other key fails the load (`column-unknown-key`), `type=` included, which is reserved for
+stored tables and shapes and read nowhere yet. A `#(column)` note that does not parse fails the load
+(`column-unparseable`); it is never read as no declaration. A misspelled route, such as `#(colum)`,
+`#(Column)` or `# (column)`, fails the load too (`materialization-near-miss`), within one edit and
+only when bracketed: the renderer's `# column { … }` tag is a different route and is untouched, and
+`#column { … }` (that tag with its space dropped) stays an `annotation-malformed-route` warning. Each
+is a line in the package's load error, `<file>: <message> (line <n>); <fix>. [<code>]`, quoting the
+note. On a field that is not an extract's output, a valid `compare="exact"` loads and does nothing.
+On a record or array column the declaration covers every text value in it.
 
 ## Caller-independent queries
 
@@ -332,6 +366,9 @@ Origin rules the type mapping and the collation reads carry:
   as exact text at the origin. SQL Server has no session time zone, so a `datetime2` watermark's
   naive bound compares as written.
 - **Local DuckDB and DuckLake origins** are described by Publisher's lockdown single-SELECT parse (`assertDuckdbOneSelect`), then `DESCRIBE <sql>` on the environment's shared connection; nothing is prepared. A describe past its budget (`timeoutMs`) waits for the statement to finish, with no upper bound, then reports the timeout: it is never interrupted, since the shared connection may be running another caller's statement.
+- **Nested results.** A `nest:` in the target's output is refused (`extract-type-unmapped`).
+  An origin column that is an array or a record is copied as a list or a struct, under the rules
+  above.
 - **Package-file globs.** A file read by a package-relative path may use three glob forms, `*`,
   `**` and `?`, each matched within the package over the package listing, never by the filesystem,
   so a glob reaches no file outside the package. Any other glob syntax (`[…]`, `{…}`) is refused as
@@ -466,6 +503,9 @@ It takes a query slot (503 when none is free).
 `storage=` on a source, a view or a named query (`#(materialize) storage=`, `#@ persist storage=`)
 is retired. At load each one is rewritten into a generated extract and a target re-rooted on its
 copy, so it is never answered live. The rewrite is never written to disk; a dry run shows it.
+**In the next release `storage=` fails the load**: each `storage-rewritten` warning names the
+`#(extract)` to write in its place. (`#(materialize) storage=` on a view or a named query already
+fails the load, as `materialize-retired-key`.)
 
 - **The target.** `into=` names the managed DuckLake connection over the `storage=` destination's
   catalog, and the name is `<file>__<target>__<4 hex of the model path>`, or `name=`'s leaf when one
@@ -526,8 +566,10 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   names none); and a cast on an unconstrained numeric, at the widest scale read. A hand-written
   `#(extract)` infers none of these: it still requires the declaration.
 - **The warning,** one per rewritten declaration, a package load warning in the notice's line form
-  (code `storage-rewritten`, severity `warn`): `<file>:<line>: [storage-rewritten] <source>'s
-  storage="<dest>" is retired: it is read only from its extract into <managed>.<target>, never live.`,
+  (code `storage-rewritten`, severity `warn`): `` <file>:<line>: [storage-rewritten] <source>:
+  `storage="<dest>"` is retired: write `#(extract) into="<managed>.<target>" …`. It is served as
+  that extract now, so it never answers live and answers only once its extract is built; on a host
+  that does not build extracts yet it will not answer. This fails the load in the next release. ``,
   followed, each part only when it applies, by the columns given `compare="exact"`, the ordering
   that changed, the outputs whose annotations (`#(doc)` and the like) the copy does not carry, and
   what was not applied (`freshness.fallback`, `#@ -persist` on a reader).
@@ -580,7 +622,10 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
 - **Stored readers.** A stored table that is not an extract over a rewritten source is refused alone (its own mechanism's `*-not-built` code, reason `extract_reader_stored`); the package keeps loading. A chained `storage=` source is rewritten into an extract built from its
   upstream's copy, so it is not a stored reader.
 - **Freshness.** `freshness.window` carries over. `freshness.fallback` is ignored, with a warning,
-  and `#@ -persist` on a reader is ignored, with a warning: the reader reads the copy.
+  and `#@ -persist` on a reader is ignored, with a warning: the reader reads the copy. A
+  `freshness.fallback` other than `live` or `stale_ok` (the retired `fail` included) is not
+  ignored: it fails the load on the declaration's route (`persist-invalid`, `materialize-invalid`)
+  before the rewrite.
 - **Load lines and warnings.** Each finding the rewrite itself raises, as a load line
   `<file>:<line>: [<code>] <message>`, `<q>` the declaration's target and `<dest>` its `storage=`:
   - `extract-destination-unconfigured`, with no managed DuckLake connection over the destination's
@@ -643,8 +688,11 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
     load line): `<q> stores a table over <q>, which reads the extract into <target>: an extract's
     refresh would not rebuild it. Drop the rollup, or drop storage= from <q>`.
 
-  The `storage-rewritten` warning is `<file>:<line>: [storage-rewritten] <q>'s storage="<dest>" is
-  retired: it is read only from its extract into <target>, never live.`, then each part that applies,
+  The `storage-rewritten` warning is `` <file>:<line>: [storage-rewritten] <q>: `storage="<dest>"` is
+  retired: write `<the #(extract) note>`. It is served as that extract now, so it never answers live
+  and answers only once its extract is built; on a host that does not build extracts yet it will
+  not answer. This fails the load in the next release. ``, the note `#(extract) into="<target>"`
+  with the declaration's `freshness.window=` and incremental keys, then each part that applies,
   in this order: `compare="exact" is inferred on <columns>: each compares case-insensitively at the
   origin, or its comparison could not be read, and the copy compares it exactly.`; `<columns>
   order(s) by code point in the copy, not by the origin's collation.`; per cast `<column> is cast to
@@ -652,9 +700,10 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   <project>, the connection's default.`; then `freshness.fallback="<value>" is not applied: an
   extract is never answered live.`, `queryMetadata= is not applied: an extract's build carries
   none.` and, per reader, `#@ -persist on <reader> is not applied: <reader> reads the copy.` A
-  `#(rollup) storage=` or `#@ preaggregate storage=` over a source that is not rewritten raises
-  `<file>:<line>: [storage-rewritten] a rollup on <source> declares storage=, which is retired: it
-  is built in <source>'s own warehouse instead`. Any other key on a `storage=` declaration is
+  `#(rollup) storage=` or `#@ preaggregate storage=` over a source that is not rewritten is not an
+  extract: its `storage=` is dropped, and it raises `` <file>:<line>: [storage-rewritten] a rollup on
+  <source>: `storage="<dest>"` on a rollup is retired and is dropped: the rollup is built in its
+  base's own warehouse. Remove it. This fails the load in the next release. `` Any other key on a `storage=` declaration is
   carried onto `#(extract)` as written, so a key it does not read fails as `extract-unknown-key`.
   A generated extract on an origin with no describer (every dialect but Postgres, BigQuery,
   Snowflake, DuckDB, SQL Server and a `publisher` proxy) fails its load (`extract-origin-unsupported`).
@@ -707,6 +756,46 @@ and the next build writes what a new principal sees, under the same address; row
 caller is the reader's gates' business. Not compute or billing (a warehouse, a billing project, a
 BigQuery location), and not `setupSQL`, which can carry a secret. Pointing a connection at another
 host, database or project changes the address, and the next build writes a new one.
+
+## Conformance
+
+The conformance fixture's extract variant
+(`packages/server/tests/component/r4/extract_conformance.component.spec.ts`) checks that an
+extract answers as its origin does live. Every fixture shape that declares a stored source or view
+is rendered as a hand-written `#(extract)`, and the variant's own shapes
+(`tests/component/r4/conformance/extract_shapes.ts`) cover type mapping and its refusals,
+collations with and without `compare="exact"`, views, named queries and refinements, gates and
+givens, incremental generations and chains. Each is built by a standalone run over a managed
+DuckLake whose catalog is in Postgres, and each query is compared with the same shape with its
+declarations dropped, under each column's declared comparison. Where the contract says the
+extract must not answer, the variant checks that it refuses. A known bug is recorded with its
+shape, and its test asserts the wrong output it gives today, so it turns red when the bug is fixed.
+
+It runs in CI on a DuckDB and a Postgres origin, in the `Postgres-gated extract conformance` job.
+Locally, from `packages/server`, with a throwaway Postgres for the catalog:
+
+```bash
+PUBLISHER_TEST_POSTGRES_URL=postgres://… bun test --timeout 600000 \
+  tests/component/r4/extract_conformance.component.spec.ts
+```
+
+`CONFORMANCE_REPORT=1` prints every case's outcome. `UPDATE_GOLDENS=1` rewrites each unit's
+golden (its extract plan and answers) under `tests/goldens/materialization/extract_conformance/`.
+
+**Real warehouses.** BigQuery, Snowflake and SQL Server origins are run by hand. These variables
+add a run of the fixture's shapes on that origin, beside the two above (the variant's own shapes
+stay on DuckDB and Postgres):
+
+| Variable | |
+|---|---|
+| `EXTRACT_CONFORMANCE_WAREHOUSE` | `bigquery`, `snowflake` or `sqlserver` |
+| `EXTRACT_CONFORMANCE_CONNECTION` | the origin's Publisher connection, as JSON or a path to a JSON file (its `name` is replaced) |
+| `EXTRACT_CONFORMANCE_SCHEMA` | the schema (BigQuery: dataset) to create the fixture's tables in |
+| `EXTRACT_CONFORMANCE_CREATE_TABLES` | must be `1`: the run creates `xconf_<run>_orders`, `_customers` and `_lines` there, and drops them after |
+
+`PUBLISHER_TEST_POSTGRES_URL` is still needed for the catalog. On a real warehouse, a shape that
+the DuckDB or Postgres run expects refused must be refused, with any message. On SQL Server every
+text column needs `compare="exact"` (above), so most shapes are refused there by design.
 
 ## The contract
 
@@ -794,12 +883,14 @@ still-loaded version's table are kept.
 
 ### Incremental extracts
 
-`#(extract) … refresh="incremental" watermark="<col>" [merge_key="<col>"] [lookback="<duration>"]`
+`#(extract) … refresh="incremental" watermark="<col>" [merge_key=["<col>"]] [lookback="<duration>"]`
 builds each refresh as a generation of its own, never an append to one. Its rules are its own, not
 a stored table's incremental ones ([docs/materialization.md](materialization.md)): it runs on
 every origin, `lookback=` needs no `merge_key=` and takes a number on a number watermark, a NULL
 or non-finite watermark is in every delta, and each refresh is a new generation, so a host never
-keeps one table name across refreshes as it must for a stored table. Two load refusals are its
+keeps one table name across refreshes as it must for a stored table. `merge_key=` names one
+column, as a one-item list or a plain string (`merge_key="<col>"`); a list of more than one column
+fails the load (`extract-merge-key-invalid`): compound keys are not supported on extracts yet. Two load refusals are its
 own: a `watermark=` or `merge_key=` that is not an output column of the target
 (`extract-key-not-output`), and a watermark of a type below (`extract-watermark-unsupported`).
 
@@ -841,7 +932,7 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
     bound is always written as an explicit UTC instant literal in each dialect's syntax. A naive
     `timestamp` bound is read in UTC at the origin: the build pins the origin session's time zone
     to UTC, and a naive `timestamp` watermark on a dialect whose session zone Publisher cannot pin refuses the extract at load. On BigQuery a Malloy `timestamp` is a BigQuery `TIMESTAMP`, its bound `TIMESTAMP '…+00'`, and a `DATETIME`, which arrives as `sql native` with rawType `datetime`, takes a `DATETIME '…'` bound; any other BigQuery type is refused by its type;
-  - a Malloy `number` column, its bound rendered from the exact text of the value, never through a JavaScript `Number` (Malloy types Postgres `numeric` and a double alike, so the exact text keeps a decimal exact), with `lookback=` a number in the column's own units (`lookback="100"`);
+  - a Malloy `number` column, its bound rendered from the exact text of the value, never through a JavaScript `Number` (Malloy types Postgres `numeric` and a double alike, so the exact text keeps a decimal exact), with `lookback=` a number in the column's own units (`lookback=100`; a number written as a string, `lookback="100"`, fails the load with that rewrite);
   - a string, only when the column is declared `#(column) compare="exact"` and the origin compares it bytewise, so the origin and the copy order it alike, with no `lookback=`. The bound is compared bytewise at the origin: Postgres `COLLATE "C"`, BigQuery and Snowflake `COLLATE(<col>, '')`, DuckDB as it is. On Postgres this holds only when the server's `server_encoding` is UTF8, since only then does `COLLATE "C"` byte order match DuckDB's code-point order; on any other encoding a string watermark refuses the extract at load. On a dialect where Publisher cannot force a bytewise comparison, a string watermark refuses the extract at load.
 
   Any other type, a `lookback=` that does not fit the watermark's type, a naive `timestamp` on a dialect whose zone cannot be pinned, a string on a dialect whose comparison cannot be made bytewise, and a string on a Postgres server whose `server_encoding` is not UTF8 each refuse the extract at load
@@ -996,9 +1087,9 @@ exception: the query-time form of `extract-raw-sql` (below) refuses a query, not
 | Code | Class | Message |
 |---|---|---|
 | `extract-not-query` | declaration | `#(extract) on source <name>: an extract annotates a query-shaped target (a named query, a view, or a source written as a query, as source: <name> is … -> { select: … }), never a table-shaped source` |
-| `extract-invalid` | declaration | `#(extract) on <q>: <the annotation's parse problem>`; `#(extract) on <q>: freshness.window has a freshness.window= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"`; the same for `freshness.max`, with every `freshness.window` read as `freshness.max`; `#(extract) on <q>: freshness.max= is shorter than its freshness window (<window>): an extract would fail before it is ever stale`, checked against the resolved window, wherever it is set; `#(extract) <where> is not read: an extract annotates a named query, a view, or a source written as a query (source: s is … -> { … }), so move it onto one`, for a note no definition carries, `<where>` being `on a run: statement`, `on an import`, `on a join`, `on a field` (a source's dimension or measure), `on a query stage`, `on a view inside a query`, `on a view inside a join` (a view of a join's own source, which no extract targets), `on the model` or `where no definition carries it`; a file that does not parse gets none, its compile reporting why |
+| `extract-unparseable` | declaration | `#(extract) on <q>: the payload does not parse (<the parser's message>), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"`, on the note's own line; its other keys are not checked |
+| `extract-invalid` | declaration | `#(extract) on <q>: freshness.window has a freshness.window= that is not a positive duration: write a whole number greater than zero and one unit (s, m, h, d or w), such as freshness.window="24h"`; the same for `freshness.max`, with every `freshness.window` read as `freshness.max`; `#(extract) on <q>: freshness.max= is shorter than its freshness window (<window>): an extract would fail before it is ever stale`, checked against the resolved window, wherever it is set; `#(extract) <where> is not read: an extract annotates a named query, a view, or a source written as a query (source: s is … -> { … }), so move it onto one`, for a note no definition carries, `<where>` being `on a run: statement`, `on an import`, `on a join`, `on a field` (a source's dimension or measure), `on a query stage`, `on a view inside a query`, `on a view inside a join` (a view of a join's own source, which no extract targets), `on the model` or `where no definition carries it`; a file that does not parse gets none, its compile reporting why |
 | `extract-unknown-key` | declaration | `#(extract) on <q>: <k>= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key= and lookback=`; `#(extract) on <q>: freshness.<k>= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=` |
-| `extract-compare-invalid` | declaration | `#(column) on <q>.<column>: compare="<value>" is not read; an extract column takes compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved)` |
 | `extract-into-invalid` | declaration | `#(extract) on <q>: into= must name a managed database's connection and a table on it, each a letter or underscore followed by letters, digits and underscores, as into="credible.orders"` |
 | `extract-target-duplicate` | declaration | `<q> extracts into <target>, as <other q> (<other file>)[, …] does: give each extract its own into= target`. Targets compare case-insensitively, since the address lower-cases `<name>`: `credible.Orders` and `credible.orders` collide |
 | `extract-refined` | declaration | `<name> refines <target>, an extract's target, and does not compile against its stored copy: <what it needs>`; for a view on the target's source, `<name> refines or nests <view>, an extract's target, so it would run <view> live: query it as run: <source> -> <view>, or read the extract through its target's .table()` |

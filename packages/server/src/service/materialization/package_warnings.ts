@@ -592,15 +592,28 @@ export function persistRefusalWarnings(
  */
 export const PERSIST_READS_CURRENT_TIME_CODE = "persist-reads-current-time";
 
+/** {@link PERSIST_READS_CURRENT_TIME_CODE}, for a `#(materialize)` source. */
+export const MATERIALIZE_READS_CURRENT_TIME_CODE =
+   "materialize-reads-current-time";
+
 /**
- * One warning per table stored as of its build ({@link PERSIST_READS_CURRENT_TIME_CODE}):
+ * One warning per table stored as of its build ({@link PERSIST_READS_CURRENT_TIME_CODE},
+ * or {@link MATERIALIZE_READS_CURRENT_TIME_CODE} for a `#(materialize)` source):
  * its answers are as of its last build, it is rebuilt on every run, where
  * its build reads the clock, and what to do to answer as of each read.
  * `subject` the source, the view (`<source> -> <view>`) or the query.
  */
 export function asOfBuildWarnings(
    asOfBuild: Readonly<
-      Record<string, { name: string; modelPath?: string; reads: string[] }>
+      Record<
+         string,
+         {
+            name: string;
+            modelPath?: string;
+            reads: string[];
+            materialize?: true;
+         }
+      >
    >,
    persistedViews: Readonly<
       Record<string, { sourceName: string; viewName: string }>
@@ -622,6 +635,23 @@ export function asOfBuildWarnings(
            : `source "${table.name}"`;
       const where =
          table.reads.length > 0 ? ` (${table.reads.join(", ")})` : "";
+      if (table.materialize) {
+         return {
+            ...(table.modelPath ? { model: table.modelPath } : {}),
+            subject,
+            code: MATERIALIZE_READS_CURRENT_TIME_CODE,
+            severity: "warn" as const,
+            message:
+               `#(materialize) on ${what} stores a relation that reads the ` +
+               `current time${where}, so its answers are as of its last ` +
+               `build rather than of each query, and it is rebuilt on every ` +
+               `run. To answer as of each query instead, move the window ` +
+               `out of the query into the source's own extend block as a ` +
+               `rolling window (\`where: ts >= now - 7 days\`), which is ` +
+               `applied again at every read, or materialize a finer source ` +
+               `that keeps the time column and filter it at query time.`,
+         };
+      }
       return {
          ...(table.modelPath ? { model: table.modelPath } : {}),
          subject,

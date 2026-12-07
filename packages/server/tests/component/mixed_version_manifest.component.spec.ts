@@ -167,7 +167,7 @@ source: orders is raw extend {
 }
 
 source: s is daily extend {
-  #@ persist name="__T__mv_view"
+  #(materialize) name="__T__mv_view"
   view: top is { group_by: cat; aggregate: t is total.sum() }
 }
 `;

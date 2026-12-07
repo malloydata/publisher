@@ -917,7 +917,9 @@ describe("the extracts contract", () => {
          expect(text).not.toContain("add_bytewise");
       }
       const d = flat(docs);
-      expect(d).toContain('#(column) compare="exact" select: name');
+      // Written before the field it applies to, never before a statement.
+      expect(d).toContain('#(column) compare="exact" name }');
+      expect(d).not.toContain('#(column) compare="exact" select:');
       expect(d).toContain(
          "| `exact` | the only value read today: case-, accent- and padding-sensitive, in codepoint order |",
       );
@@ -929,8 +931,12 @@ describe("the extracts contract", () => {
          expect(d).toContain(reserved);
       }
       expect(d).toContain(
-         "`#(column)` on a field anywhere else (a source, a query that is not an extract query) is not read yet and fails nothing",
+         "The check is the same on every field a package writes, an extract's output or not",
       );
+      expect(d).toContain(
+         'On a field that is not an extract\'s output, a valid `compare="exact"` loads and does nothing.',
+      );
+      expect(d).not.toContain("is not read yet and fails nothing");
       expect(d).toContain(
          "`an extract is built for no caller, and has no live answer to fall back to`",
       );
@@ -973,7 +979,8 @@ describe("the extracts contract", () => {
          '`compare="exact"` on every column that compares case-insensitively at the origin, or whose comparison cannot be read',
          "the connection's default project on a BigQuery table that names none (refused when the connection names none)",
          "a cast on an unconstrained numeric, at the widest scale read",
-         '`<file>:<line>: [storage-rewritten] <source>\'s storage="<dest>" is retired: it is read only from its extract into <managed>.<target>, never live.`',
+         '`` <file>:<line>: [storage-rewritten] <source>: `storage="<dest>"` is retired: write `#(extract) into="<managed>.<target>" …`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release. ``',
+         "**In the next release `storage=` fails the load**",
          "A declaration the rewrite cannot convert **fails the whole package's load**",
          "A hand-written `#(extract)` follows the same outcome rule for the findings both can raise",
          "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding, and the next build fails without changing what serves. With no bound generation it fails the load, except an origin that cannot be reached (`extract-origin-unreachable`), which never fails the load: that extract is refused alone and its readers answer 409. Findings from the text alone always fail the load.",
@@ -1269,7 +1276,7 @@ describe("the extracts contract", () => {
          propertyOf(v1.SourceFailure, "reason")?.description,
       );
       expect(v1Reason).toContain(
-         "Present when the source was refused, or failed for a reason a client may branch on: the eligibility check's codes, the two build-time shape codes, and the extract build codes: `EXTRACT_PRECISION_LOST`, which the origin's data decides, so a rebuild can succeed once the data changes, `EXTRACT_MERGE_KEY_INVALID`, `EXTRACT_GENERATION_UNCONFIRMED` and `EXTRACT_BUILD_CONFLICT`.",
+         "Present when the source was refused, or failed for a reason a client may branch on: the eligibility check's codes, the two build-time shape codes, the managed-build code `MANAGED_BUILD_DESTINATION_AMBIGUOUS`, and the extract build codes: `EXTRACT_PRECISION_LOST`, which the origin's data decides, so a rebuild can succeed once the data changes, `EXTRACT_MERGE_KEY_INVALID`, `EXTRACT_GENERATION_UNCONFIRMED` and `EXTRACT_BUILD_CONFLICT`.",
       );
       expect(v1Reason).toContain(
          "a client treats a reason it does not know as a generic build failure",
@@ -2557,9 +2564,9 @@ source: orders is pg.table('public.orders') -> {
       const codes = [
          ...(v1.ExtractFindingCode.enum ?? []),
          "extract-collation-order",
-         "extract-compare-invalid",
          "extract-not-query",
          "extract-invalid",
+         "extract-unparseable",
          "extract-unknown-key",
          "extract-into-invalid",
          "extract-target-duplicate",
@@ -2579,6 +2586,21 @@ source: orders is pg.table('public.orders') -> {
                "m",
             ),
          );
+      }
+      // Retired names are named nowhere in the docs.
+      expect(docs).not.toContain("extract-compare-invalid");
+   });
+
+   it("keeps the declaration codes out of the API's ExtractFindingCode", () => {
+      for (const code of [
+         "column-invalid",
+         "column-unknown-key",
+         "column-unparseable",
+         "extract-unparseable",
+         "extract-invalid",
+      ]) {
+         expect(v0.ExtractFindingCode.enum).not.toContain(code);
+         expect(v1.ExtractFindingCode.enum).not.toContain(code);
       }
    });
 });

@@ -136,7 +136,7 @@ describe("deprecation warnings for #@ preaggregate, and none for #@ -persist", (
    it("counts a measure an include list annotates, once per measure, and nothing an extension carries", async () => {
       write(
          "models/v1.malloy",
-         `##! experimental.persistence\n##! experimental.access_modifiers\nsource: orders is ${ROWS} extend {\n  #@ preaggregate grain="region"\n  measure: total is amt.sum(), n is count()\n}\nsource: listed is orders include {\n  #@ preaggregate grain="id"\n  total\n  n\n}\nsource: orders_ext is orders extend { dimension: big is amt > 10 }\n`,
+         `##! experimental.persistence\n##! experimental.access_modifiers\nsource: orders is ${ROWS} extend {\n  measure:\n    #@ preaggregate grain="region"\n    total is amt.sum()\n    #@ preaggregate grain="region"\n    n is count()\n}\nsource: listed is orders include {\n  #@ preaggregate grain="id"\n  total\n  n\n}\nsource: orders_ext is orders extend { dimension: big is amt > 10 }\n`,
       );
       const harness: MetricsHarness = await startMetricsHarness();
       resetDeprecatedUsageMetricsForTest();

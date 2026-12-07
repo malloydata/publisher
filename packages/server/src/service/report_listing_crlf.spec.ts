@@ -27,17 +27,17 @@ const FILES: Record<string, string> = {
    "base.malloy": BASE,
    "explicit.malloy":
       `##" Ignored for the title, kept as the description.\n` +
-      `## artifact { layout=linear title="Explicit title" tiles=["s -> v"] }\n` +
+      `## artifact { layout="linear" title="Explicit title" tiles=["s -> v"] }\n` +
       `import "base.malloy"\n`,
    "doc.malloy":
       `##" Carrier volumes\n##" Shipments per carrier,\n##" refreshed nightly.\n` +
-      `## artifact { layout=linear tiles=["s -> v"] }\nimport "base.malloy"\n`,
+      `## artifact { layout="linear" tiles=["s -> v"] }\nimport "base.malloy"\n`,
    "heading.malloynb":
       `>>>markdown\n# Brands\nProse.\n` +
       `>>>malloy\nimport "base.malloy"\nrun: s -> v\n`,
    "grid.malloy":
       `##" Grid title\n##" Grid description.\n` +
-      `## artifact { layout=grid tiles=["s -> v"] }\nimport "base.malloy"\n`,
+      `## artifact { layout="grid" tiles=["s -> v"] }\nimport "base.malloy"\n`,
 };
 
 describe("report listing over CRLF text", () => {

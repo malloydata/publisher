@@ -167,7 +167,8 @@ function connectionOf(entry: Entry): ConnectionCapability | undefined {
  * collated column (or one not read), or author SQL, which is judged field
  * by field instead ({@link bigqueryFieldRefusal}). A table is judged by its
  * own dataset's read when the bind read every dataset that way
- * (`per_dataset`), else by the project-wide reads first.
+ * (`per_dataset`), by the host's answer for it when the connection is a
+ * proxy (`host`), else by the project-wide reads first.
  */
 function bigqueryLookup(entry: Entry):
    | { known: false; authored: true }
@@ -185,7 +186,9 @@ function bigqueryLookup(entry: Entry):
    // Author SQL (or a raw SQL expression): judged field by field.
    if (tables === undefined) return { known: false, authored: true };
    const catalog = connectionOf(entry)?.catalog;
-   if (!catalog || catalog.projects.length === 0) {
+   // A host read places a table by its path alone: no project is needed.
+   if (!catalog) return unknown("no catalog recorded for the connection");
+   if (catalog.types !== "host" && catalog.projects.length === 0) {
       return unknown("no catalog recorded for the connection");
    }
    if (namesCollate(entry)) return unknown("a COLLATE in the query's SQL");
@@ -218,6 +221,15 @@ function bigqueryLookup(entry: Entry):
       }
       const p = placeTable(t.table, catalog.projects);
       if (p === undefined) return unknown("a table the catalog cannot place");
+      if (types === "host") {
+         // The host's answer for the table: its collated columns.
+         const table = catalog.datasets.get(p.dataset)?.get(p.name);
+         if (table === undefined) {
+            return unknown("a table the host's answer does not list");
+         }
+         addCollated(table.collated);
+         continue;
+      }
       if (types === "per_dataset") {
          // The table's own dataset read: its type and collated columns.
          const table = catalog.datasets.get(p.dataset)?.get(p.name);

@@ -33,7 +33,7 @@ const seedSql = [
 const model = `##! experimental { persistence }
 source: ev is duckdb.table('ev')
 
-#@ persist name="daily"
+#@ persist
 source: daily is ev -> {
   group_by: region, d
   aggregate: total is amt.sum(), n is count()

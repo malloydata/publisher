@@ -81,6 +81,8 @@ export interface TableSiteContext {
     * ({@link onWritableConnection}). Absent, every site is the connection.
     */
    apiConnectionFor?(connectionName: string): ApiConnection;
+   /** The storage destinations a managed connection's write may take credentials from (managed_build.ts). */
+   storageDestinations?(): readonly ApiConnection[];
 }
 
 /**
@@ -133,6 +135,7 @@ export async function atTableSite<T>(
       {
          getApiConnection: (name) => apiConnectionFor(name),
          getEnvironmentPath: () => context.environmentPath,
+         listStorageDestinations: () => context.storageDestinations?.() ?? [],
       },
       target.connectionName,
       connection,

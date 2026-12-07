@@ -49,6 +49,16 @@ const DECIDED: Record<Flag, DialectName[]> = {
       "trino",
    ],
    needsQualifiedTable: ["standardsql"],
+   caseBlindColumnNames: [
+      "databricks",
+      "duckdb",
+      "mysql",
+      "presto",
+      "sqlserver",
+      "standardsql",
+      "trino",
+   ],
+   renamesCaseFoldedColumn: ["duckdb"],
    nestedColumns: ["duckdb", "standardsql"],
    driverKeepsBigIntegers: ["duckdb"],
    liveRoundsBigIntegersMeasured: ["postgres"],
@@ -81,6 +91,8 @@ const DECIDED: Record<Flag, DialectName[]> = {
    // here (simulated materialization reads nothing elsewhere): decided per
    // dialect, never inferred from another capability.
    describesWithoutRunning: ["duckdb", "postgres", "standardsql"],
+   // An inlined join's bigint key reads both sides' native types at build.
+   mixedBigintKeys: ["duckdb"],
    // BigQuery and Postgres refuse GROUP BY on some types (F-45); a pair
    // table's build groups.
    ungroupableTypes: ["postgres", "standardsql"],

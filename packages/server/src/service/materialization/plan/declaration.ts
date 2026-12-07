@@ -29,6 +29,7 @@
  * Pure: reads only the annotations it is handed.
  */
 
+import type { AnnotationFields } from "../domain/types";
 import { Annotations } from "@malloydata/malloy";
 import { isQueryShaped } from "../domain/query_shaped";
 import { routeOfNote } from "../../annotation_reader";
@@ -278,16 +279,20 @@ export function emptyStorageOf(tag: RouteTag, key?: string): boolean {
    return storageOf(tag, key) === undefined;
 }
 
+/** The {@link AnnotationFields} keys the control plane reads, each always a string. */
+const STRING_FIELDS: ReadonlySet<string> = new Set(["name", "refresh"]);
+
 /**
- * Every scalar `key=value` of a source's `#@` route, with `name=` as
- * {@link placementOf} reads it for `#@ persist` (written inside the key or
- * beside it); {} when the route does not parse. The control plane reads
- * `name` as the table's name; the rest flows through unread.
+ * Every `key=value` of a source's `#@` route whose value is a string or a
+ * list of strings, with `name=` as {@link placementOf} reads it for
+ * `#@ persist` (written inside the key or beside it); {} when the route does
+ * not parse. The control plane reads `name` as the table's name; the rest
+ * flows through unread.
  */
 export function persistAnnotationFields(
    annotations: Annotations,
-): Record<string, string> {
-   const out: Record<string, string> = {};
+): AnnotationFields {
+   const out: AnnotationFields = {};
    let tag: RouteTag;
    try {
       tag = readRoute(annotations, "@").tag;
@@ -295,6 +300,15 @@ export function persistAnnotationFields(
       return out;
    }
    for (const [key, value] of tag.entries()) {
+      const list = tag.array(key);
+      if (list !== undefined) {
+         if (STRING_FIELDS.has(key)) continue;
+         const texts = list.map((item) => item.text());
+         if (texts.every((t): t is string => typeof t === "string")) {
+            out[key] = texts;
+         }
+         continue;
+      }
       const text = value.text();
       if (text !== undefined) out[key] = text;
    }

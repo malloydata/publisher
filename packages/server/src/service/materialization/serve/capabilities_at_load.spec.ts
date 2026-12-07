@@ -21,7 +21,7 @@ import { stringCapabilitiesOf } from "./source_capability";
 const MODEL = `##! experimental.persistence
 source: orders is duckdb.sql("SELECT 1 AS id, 'east' AS region")
 
-#@ persist name="by_region"
+#(materialize) name="by_region"
 source: by_region is orders -> { group_by: region; aggregate: n is count() }
 `;
 

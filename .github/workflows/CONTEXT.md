@@ -59,12 +59,13 @@ Raise a shard count (the matrix and the `/M` in the same job) when a group's slo
 about ten minutes of tests; the build in front of it is about two more.
 
 The Postgres-gated server specs (`PUBLISHER_TEST_POSTGRES_URL` and the rest) skip in these jobs and
-run against real services in `connection-integration-tests.yml`. That workflow runs as three
-parallel jobs, each with its own services, setup and 15-minute limit, because one job kept hitting
-its limit on slow runners: the connection and warehouse specs (Postgres, MySQL, Trino, BigQuery), the
-admin catalog specs, and the Postgres-gated materialization specs, each on a Postgres of its own. A
-final `Connection Integration Tests` job passes only when all three passed (or all were skipped, on a
-fork PR). Every spec runs in exactly one job; a new Postgres-gated spec goes in the job whose step it
+run against real services in `connection-integration-tests.yml`. That workflow runs as parallel
+jobs, each with its own services, setup and 15-minute limit, because one job kept hitting its limit
+on slow runners: the connection and warehouse specs (Postgres, MySQL, Trino, BigQuery), the admin
+catalog specs, the Postgres-gated materialization, component and integration specs, and the
+conformance fixture's extract variant, each on a Postgres of its own. A final `Connection Integration
+Tests` job passes only when all of them passed (or all were skipped, on a fork PR). Every spec runs
+in exactly one job; a new Postgres-gated spec goes in the job whose step it
 fits, and a part that again nears 15 minutes is split the same way.
 
 A nightly failure is reported the way every scheduled run is today, by GitHub's own notification of
@@ -274,7 +275,7 @@ it is the merge base and not the tag.
   | push to `main` | `push-comment` (the status comment on every PR in the push: queued, or ships nothing), `preview` (the "Next release" issue) |
   | schedule (`21 7 * * *` today) | `plan`, then `stage-npm`, `stage-docker` and `stage-draft`, then `tag`, then `publish-npm`, `publish-docker`, `github-release` and `mark-release`, from the marks `release-gates.yml` left |
   | hourly | `canary-plan`; then `canary-build` (no key), `canary-npm` (publishes, installs nothing) and `canary-image` (`docker-image.yml`); then `canary-image-tag` (moves the image's `canary` only when `canary-npm` gave npm's `canary` the same version), `canary-comment` and `mark-canary` (`publisher/canary`) |
-  | `workflow_dispatch` | `release` (the scheduled chain, now; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
+  | `workflow_dispatch` | `release` (the scheduled chain, now; with `skip_gates`, a repository admin releases `main`'s newest commit without its gate marks, and the notes say so; with `version`, a repository admin numbers the Publisher line by hand, checked by `overrideProblems` and recorded in the plan, the job summary and the tags' record), `canary`, `abandon` (delete an unfinished release of which nothing shipped, so the next release moves past it), or `set-latest` (point the latest names at a finished release, and hold releases when that moves them back) |
 
 The release chain, in three phases: stage (nothing public), commit (the tags), publish (only what
 was staged).
@@ -296,7 +297,13 @@ was staged).
   count, and drafts are addressed by id (`draft.mjs`), never by tag name. Otherwise it takes the newest of `main`'s last 200
   first-parent commits since the newest release tag whose gate marks are both successes, and plans it
   with `next-release.mjs`, counting the notes from the last finished release (so an abandoned
-  version's changes are listed) and the version past the newest tag. Only a token that can write
+  version's changes are listed) and the version past the newest tag. A dispatch's `version` replaces
+  the Publisher line's computed version once `overrideProblems` passes it (an admin, plain `X.Y.Z`,
+  above npm `latest` and every Publisher tag, claimed by no tag, GitHub Release or npm version); the
+  plan's `override` and the `computed_version` output carry both versions, and `tag` writes them
+  into the record (`override <computed> <chosen>`). A resumed release keeps its record's version,
+  and a `version` that differs from it fails the plan. Under `hold-release` a dispatch with `version`
+  fails, where any other release run stops green. Only a token that can write
   contents sees drafts, so this job holds the release App's token; it installs nothing.
 - **`stage-npm`** checks out the planned commit, writes every package's version and the notes,
   builds and checks the packages (`build-packages.sh`, with the scaffolder's smoke test), and packs
@@ -372,7 +379,9 @@ No branch ruleset requires a mark, so a gate never holds up a merge.
 
 - **The release App** (`vars.RELEASE_APP_CLIENT_ID`, `secrets.RELEASE_APP_PRIVATE_KEY`, in the
   `release` environment) writes the tags, the GitHub Releases and the release-status comments. It
-  needs Contents and Pull requests, read and write.
+  needs Contents, Pull requests and Workflows, read and write. Only `stage-draft` and `tag` ask for
+  Workflows: GitHub refuses an App a draft release or a tag ref at a commit whose `.github/workflows/`
+  differ from `main`'s without it, and the commit a release takes is often behind `main`.
 - **The CI evidence App** (`vars.CI_EVIDENCE_CLIENT_ID`, `secrets.CI_EVIDENCE_PRIVATE_KEY`, in the
   `ci-evidence` environment) posts the marks. It needs Commit statuses, read and write, and nothing
   else. Both Apps are installed on this repository only.

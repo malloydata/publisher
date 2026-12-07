@@ -27,7 +27,7 @@ const SIMULATE = { PUBLISHER_MATERIALIZE_SIMULATE: "true" };
 
 const MODEL = `##! experimental.persistence
 source: base is duckdb.sql("select 1 as id")
-#@ persist name="events_t"
+#(materialize) name="events_t"
 source: events is duckdb.sql("select 1 as id") -> { select: id }
 `;
 

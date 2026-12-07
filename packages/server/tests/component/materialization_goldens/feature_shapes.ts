@@ -102,7 +102,7 @@ import "raw.malloy"
 
 source: orders is orders_raw extend {
   dimension: m is created_at.month
-  #@ preaggregate grain="region,m"
+  #@ preaggregate grain=["region", "m"]
   measure: total is amount.sum()
   measure: n is count()
 }
@@ -139,7 +139,7 @@ source: orders is orders_raw extend {
     total is amount.sum()
   #@ persist
   view: by_region is { group_by: region; aggregate: n, total }
-  #@ persist name="orders_by_status"
+  #(materialize) name="orders_by_status"
   view: by_status is { group_by: status; aggregate: n }
   #@ persist
   view: two_stage is { group_by: region; aggregate: n } -> { select: region, n; where: n > 1 }

@@ -31,7 +31,7 @@ describe("the path report over a v1 #@ persist table", () => {
             "m.malloy": `##! experimental.persistence
 source: orders is duckdb.table('orders') extend { primary_key: id }
 
-#@ persist name="daily"
+#@ persist
 source: daily is orders -> {
   group_by: order_date, region
   aggregate: total is amount.sum()
@@ -185,7 +185,7 @@ source: daily is orders -> {
    // that against the instance, and only then answers live whatever the
    // fallback): it keeps the binding's fallback.
    it("keeps the fallback for a binder error naming a catalog the destination does not hold", async () => {
-      for (const freshnessFallback of [undefined, "fail" as const]) {
+      for (const freshnessFallback of [undefined, "stale_ok" as const]) {
          fixture.setBindings(
             fixture.bindings.map((b) => {
                const { freshnessFallback: _, ...rest } = b;
@@ -207,7 +207,7 @@ source: daily is orders -> {
    // A table gone since the bind is the drift handler's failed-read
    // trigger: answered live in that same query, whatever the fallback.
    it("answers a missing table, not catalog, live, whatever its fallback", async () => {
-      for (const freshnessFallback of [undefined, "fail" as const]) {
+      for (const freshnessFallback of [undefined, "stale_ok" as const]) {
          fixture.setBindings(
             fixture.bindings.map((b) => {
                const { freshnessFallback: _, ...rest } = b;

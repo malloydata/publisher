@@ -137,6 +137,8 @@ export interface ModelGateLines {
 export interface PersistedViewName {
    sourceName: string;
    viewName: string;
+   /** `materialize` for a view declared with `#(materialize)`. */
+   spelling?: "materialize";
 }
 
 /**
@@ -206,8 +208,9 @@ export interface PackagePlan<Finding = unknown> {
    materializePlans: Record<string, MaterializePlan>;
    /**
     * The planned tables stored as of their build (`storedAsOfBuild`: a v1
-    * `#@ persist`, persisted view or query whose build reads the current
-    * time), by sourceID: each one's name, model and where it reads the clock.
+    * `#@ persist` or `#(materialize)` source, persisted view or query whose
+    * build reads the current time), by sourceID: each one's name, model and
+    * where it reads the clock.
     */
    asOfBuild?: Record<string, AsOfBuildSource>;
    /** See `CompiledBuildPlan.accessReads`. */
@@ -227,6 +230,8 @@ export interface AsOfBuildSource {
    modelPath?: string;
    /** Where its build reads the current time, in the author's words. */
    reads: string[];
+   /** Set on a `#(materialize)` source's table, whose warning names it. */
+   materialize?: true;
 }
 
 /** Eligibility refusals, counted by reason. */

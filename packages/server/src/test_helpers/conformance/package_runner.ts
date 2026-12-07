@@ -57,6 +57,7 @@ import { Settings } from "../../settings/settings";
 import { Environment } from "../../service/environment";
 import { parsePackageName } from "../../service/identity";
 import { QueryPrivileges } from "../../service/model_query_request";
+import type { Model } from "../../service/model";
 import type { Package } from "../../service/package";
 import { installSettings } from "../settings_env";
 import { readableTableName } from "../../service/materialization/domain/table_name";
@@ -196,6 +197,39 @@ export interface Answer {
    servedSkip?: { reason?: string; detail?: string };
    /** Strict-origin mode only: every leg the router skipped, with its reason. */
    declines?: unknown[];
+}
+
+/** A query result as the conformance reporters compare it: rows, wire fields and the path that served it. */
+export function answerOf(
+   result: Awaited<ReturnType<Model["runQuery"]>>,
+): Answer {
+   return {
+      rows: result.compactResult as unknown as Row[],
+      fields: (result.result?.schema?.fields ?? []).map((f) => ({
+         name: f.name,
+         kind: (f as { kind?: string }).kind,
+         // A nest's fields carry annotations too, with the same
+         // per-compile reference id.
+         type: withoutReferenceIds((f as { type?: unknown }).type),
+         annotations: (
+            (f as { annotations?: { value: string }[] }).annotations ?? []
+         ).map((a) =>
+            // A reference id is minted per compile, live or served.
+            a.value.trim().replace(/reference_id = "[^"]*"/g, ""),
+         ),
+      })),
+      servedFrom: result.servedFrom ?? null,
+      servedBy: result.path?.servedBy?.kind ?? "live",
+      ...(result.path?.servedBy?.via ? { via: result.path.servedBy.via } : {}),
+      ...(result.path?.servedBy?.tableId
+         ? { tableId: result.path.servedBy.tableId }
+         : {}),
+      ...skipOf("view", result.path?.considered),
+      ...skipOf("materialized", result.path?.considered),
+      ...(STRICT_RECORD
+         ? { declines: declinesOf(result.path?.considered) }
+         : {}),
+   };
 }
 
 /** What querying a package produced: an answer, or the error it threw. */
@@ -539,38 +573,7 @@ export async function loadFixture(
             { query, ...(givens ? { givens } : {}) } as never,
             QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
          );
-         return {
-            answer: {
-               rows: result.compactResult as unknown as Row[],
-               fields: (result.result?.schema?.fields ?? []).map((f) => ({
-                  name: f.name,
-                  kind: (f as { kind?: string }).kind,
-                  // A nest's fields carry annotations too, with the same
-                  // per-compile reference id.
-                  type: withoutReferenceIds((f as { type?: unknown }).type),
-                  annotations: (
-                     (f as { annotations?: { value: string }[] }).annotations ??
-                     []
-                  ).map((a) =>
-                     // A reference id is minted per compile, live or served.
-                     a.value.trim().replace(/reference_id = "[^"]*"/g, ""),
-                  ),
-               })),
-               servedFrom: result.servedFrom ?? null,
-               servedBy: result.path?.servedBy?.kind ?? "live",
-               ...(result.path?.servedBy?.via
-                  ? { via: result.path.servedBy.via }
-                  : {}),
-               ...(result.path?.servedBy?.tableId
-                  ? { tableId: result.path.servedBy.tableId }
-                  : {}),
-               ...skipOf("view", result.path?.considered),
-               ...skipOf("materialized", result.path?.considered),
-               ...(STRICT_RECORD
-                  ? { declines: declinesOf(result.path?.considered) }
-                  : {}),
-            },
-         };
+         return { answer: answerOf(result) };
       } catch (error) {
          return {
             error: error instanceof Error ? error.message : String(error),
@@ -1000,8 +1003,10 @@ async function buildAll(
       )[entry.sourceID];
       const declared = plan
          ? !plan.nameDefaulted
-         : !!entry.annotationFields?.name?.trim();
-      const base = (entry.annotationFields?.name || entry.name).trim();
+         : !!stringField(entry.annotationFields?.name)?.trim();
+      const base = (
+         stringField(entry.annotationFields?.name) || entry.name
+      ).trim();
       const table =
          declared || entry.origin === "rollup"
             ? base
@@ -1117,4 +1122,9 @@ function skipOf(
          ...(typeof skip.detail === "string" ? { detail: skip.detail } : {}),
       },
    };
+}
+
+/** A build-plan `annotationFields` value that is a string (`name` always is). */
+function stringField(value: string | string[] | undefined): string | undefined {
+   return typeof value === "string" ? value : undefined;
 }

@@ -228,7 +228,6 @@
     "src/service/entities/explore_walk.spec.ts": 1,
     "src/service/entities/extract.spec.ts": 914,
     "src/service/entities/field_helpers.spec.ts": 34,
-    "src/service/entities/index_annotation_parsing.spec.ts": 4,
     "src/service/entities/model_text.spec.ts": 1,
     "src/service/entities/package_compilation.integ.spec.ts": 458,
     "src/service/entities/package_compilation.queryable.integ.spec.ts": 3522,

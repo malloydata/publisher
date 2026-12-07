@@ -1,0 +1,36 @@
+#@ persist name="t" freshness.window="1d"
+source: a is duckdb.table('x')
+#@ persist
+source: b is a -> { select: * }
+#@ persist { name="u" }
+query: q is a -> { select: * }
+#(materialize) storage="lake" name="v"
+source: c is a -> { select: * }
+#@ persist storage="lake"
+source: d is a -> { select: * }
+source: e is a extend {
+  #(rollup) grain=[x] storage="lake"
+  measure: m is count()
+  # doc the doc
+  # column { width=3 }
+  # index
+  dimension: y is 1
+}
+## materialize name="z"
+x is """
+# doc inside sql
+"""
+source: f is a extend {
+  #@ persist name="vv"
+  view: vv is { select: * }
+}
+source: g is a extend {
+  #(rollup) grain=[x] storage=""
+  measure: m2 is count()
+  #(materialize) storage="lake"
+  view: vs is { select: * }
+}
+source: h is a extend {
+  #@ preaggregate grain="x" storage="lake"
+  measure: m3 is count()
+}

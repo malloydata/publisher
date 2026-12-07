@@ -328,7 +328,7 @@ describe("readDashboardDocument", () => {
    });
 
    // Both forms, and they are not interchangeable: a bare import is not
-   // transitive, so a `suggest { source=products }` needs `products` named.
+   // transitive, so a `suggest { source="products" }` needs `products` named.
    it("reads both import forms", async () => {
       const doc = await read(SIMPLE);
       expect(doc.imports).toEqual([
@@ -381,7 +381,7 @@ source: a is one extend {
 import "../m.malloy"
 
 source: a is one extend {
-  # drill { to=self given=CATEGORY }
+  # drill { to="self" given="CATEGORY" }
   dimension: cat is products.category
 
   view: x is vx
@@ -427,7 +427,7 @@ source: b is two extend {
 import "../m.malloy"
 
 given:
-  # label="Local" control=select
+  # label="Local" control="select"
   LOCAL_X :: filter<string> is f'Jeans'
 
 source: a is one extend {
@@ -691,7 +691,7 @@ describe("readDashboardDocument: the dashboard's own givens", () => {
 ## artifact { title="T" tiles=["a -> x"] }
 import { one, products } from "../m.malloy"
 
-# description="Narrow to one category" label="Category" control=select suggest { source=products dimension=category }
+# description="Narrow to one category" label="Category" control="select" suggest { source="products" dimension="category" }
 given: CATEGORY :: filter<string> is f''
 
 # label="Minimum line total" range_min=0 range_max=250
@@ -729,7 +729,7 @@ import "../m.malloy"
 given: FIRST :: date is @2023-01-01
 
 given:
-  # control=multiselect suggest { query=brand_suggest dimension=brand }
+  # control="multiselect" suggest { query="brand_suggest" dimension="brand" }
   BRAND :: filter<string> is f''
 
 source: a is one extend {
@@ -763,7 +763,7 @@ Block prose
 |##
 import { one } from "../m.malloy"
 
-# label="Category" control=select
+# label="Category" control="select"
 given: CATEGORY :: filter<string> is f''
 
 source: a is one extend {
@@ -993,8 +993,8 @@ describe("the layout of a report", () => {
       const cases = [
          ["## artifact { }\nrun: q -> { aggregate: c }\n", null],
          [`## artifact { tiles=["a -> v"] }\n`, "grid"],
-         [`## artifact { layout=linear tiles=["a -> v"] }\n`, "linear"],
-         ["## artifact { layout=grid tiles=[] }\n", "grid"],
+         [`## artifact { layout="linear" tiles=["a -> v"] }\n`, "linear"],
+         ['## artifact { layout="grid" tiles=[] }\n', "grid"],
       ] as const;
       for (const [source, layout] of cases)
          for (const where of [

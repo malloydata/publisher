@@ -1279,7 +1279,7 @@ describe("R: a query source over an anonymous base's inline where:", () => {
       [
          "persist",
          {
-            "index.malloy": `##! experimental.persistence\n#@ persist name="qs"\nsource: qs is ${W} -> { select: * }\nexport { qs }`,
+            "index.malloy": `##! experimental.persistence\n#@ persist\nsource: qs is ${W} -> { select: * }\nexport { qs }`,
          },
          RUN,
       ],

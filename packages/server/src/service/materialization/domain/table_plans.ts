@@ -19,6 +19,7 @@
  */
 
 import { contractKeyName } from "./column_contract";
+import type { KeyTypeProbeSides } from "./key_type_probe";
 import type { UpstreamColumn } from "./upstream_schemas";
 import type { TableKind as StoredTableKind } from "./vocabulary";
 import type { BuildTarget, PersistSource } from "@malloydata/malloy";
@@ -115,10 +116,15 @@ export interface PersistedViewPlan {
    buildSourceName: string;
    /** The generated build source's `sourceID`, as the companion compiles it. */
    buildSourceID: string;
-   /** The author's `#@` lines on the view, verbatim, trimmed. */
+   /**
+    * The author's `#@` lines on the view, verbatim, trimmed; for a
+    * `#(materialize)` view, the one `#@ persist` line it stands for.
+    */
    persistLines: string[];
    /** The declaring file's URL. */
    declaringURL: string;
+   /** `materialize` for a view declared with `#(materialize)`. */
+   spelling?: "materialize";
 }
 
 /** One `#@ persist` named query, as planned. */
@@ -143,10 +149,15 @@ export interface PersistedQueryPlan {
    buildSourceName: string;
    /** The generated build source's `sourceID`, as the companion compiles it. */
    buildSourceID: string;
-   /** The author's `#@` lines on the query, verbatim, trimmed. */
+   /**
+    * The author's `#@` lines on the query, verbatim, trimmed; for a
+    * `#(materialize)` query, the one `#@ persist` line it stands for.
+    */
    persistLines: string[];
    /** The declaring file's URL. */
    declaringURL: string;
+   /** `materialize` for a query declared with `#(materialize)`. */
+   spelling?: "materialize";
 }
 
 /** One join past the first of an inlined path of join_manys. */
@@ -331,6 +342,27 @@ export type InlineCollationKey =
      };
 
 /**
+ * The native types a build reads for an inlined join's bigint keys
+ * (`domain/key_type_probe.ts`): the uniqueness check, or a pair table's key
+ * check, groups a key in its own type, so a `HUGEINT` key compared to a
+ * `UHUGEINT` one (both Malloy `bigint`, compared as DOUBLE) can match two
+ * rows the check tells apart. A build describes the compiled query and
+ * fails unless each pair's two types compare exactly.
+ */
+export interface KeyTypeProbe {
+   /** The generated query's name in the build companion. */
+   queryName: string;
+   /**
+    * Each bigint key equality of the inlined joins: the join path whose
+    * condition it is (`j`, `items.options`), the joined column, and each
+    * side's field path from the materialized source.
+    */
+   keys: readonly (KeyTypeProbeSides & { join: string; column: string })[];
+   /** The query's SQL, compiled with the companion (never run at plan time). */
+   sql?: string;
+}
+
+/**
  * The one key column of a check that has one:a pair table's level or leaf
  * check, whose key is a declared primary key. Throws for a key of several
  * columns, so no reader that needs one column quietly takes the first.
@@ -376,6 +408,13 @@ export interface MaterializePlan {
    sourceID: string;
    /** The generated build source's name. */
    buildSourceName: string;
+   /**
+    * Set when the relation the build stores reads the current time outside
+    * the source's own `where:` (the query of a query-shaped source, above
+    * all), which nothing applies again at read: its table holds the rows as
+    * of its build (`relationReadsCurrentTime`).
+    */
+   buildReadsCurrentTime?: true;
    /** The stored columns, in the source's field order. */
    columns: MaterializeColumn[];
    /**
@@ -387,9 +426,12 @@ export interface MaterializePlan {
    storedColumns?: StoredColumn[];
    /**
     * The `#@ persist` keys carried from the declaration, by key path: `name`,
-    * or `freshness.window` for a property of a carried group.
+    * or `freshness.window` for a property of a carried group. `merge_key=`,
+    * a list, is {@link mergeKeys}.
     */
    persist: Record<string, string>;
+   /** The declaration's `merge_key=` columns (a scalar is one), when it declares one. */
+   mergeKeys?: string[];
    /**
     * The source's read-time `where:` terms: the ones the served copy applies
     * again over the stored table at every read. Absent when it has none.
@@ -421,6 +463,8 @@ export interface MaterializePlan {
    zoneFreeRows?: true;
    /** One uniqueness check per inlined join_one. */
    uniquenessChecks?: InlineUniquenessCheck[];
+   /** The native types of the inlined joins' bigint keys, read at build. */
+   keyTypeProbe?: KeyTypeProbe;
    /**
     * For an inlined join_many: the pair table's layout; for a table
     * that stores more than one inlined path, its first block's.
@@ -491,8 +535,8 @@ export interface ChainMode {
       coordinate: "delta" | "reseed_on_parent_change";
       /** The parent's watermark, when the parent is incremental. */
       parentWatermark?: string;
-      /** The parent's `merge_key=`, when the parent declares one. */
-      parentMergeKey?: string;
+      /** The parent's `merge_key=` columns, when the parent declares one. */
+      parentMergeKeys?: string[];
    };
 }
 
@@ -520,7 +564,7 @@ export interface StoredParent {
     * Its incremental declaration, when its table is refreshed incrementally:
     * the watermark and merge key it declares, each when it does.
     */
-   incremental?: { watermark?: string; mergeKey?: string };
+   incremental?: { watermark?: string; mergeKeys?: string[] };
    /**
     * The `where:` terms whose rows depend on the caller's given, by their
     * text: an extension of such a parent cannot share one table. None for
@@ -807,6 +851,16 @@ export interface GrainJoinKeyCheck {
    /** The connection the joined source reads; the check runs only on it. */
    connectionName: string | undefined;
    sql: string;
+   /**
+    * A key type probe of the join's key over the rollup's base
+    * (`domain/key_type_probe.ts`), on a dialect where two integer types
+    * Malloy records alike compare as DOUBLE, when both sides are `bigint`:
+    * the check groups the key in the joined column's own type, so a
+    * `HUGEINT` key against a `UHUGEINT` one can repeat base rows it passes.
+    * A build describes it, and records the key repeated when the two are
+    * that pair, or unknown when it cannot read them.
+    */
+   keyTypesSql?: string;
 }
 
 /**
@@ -983,6 +1037,12 @@ export type TablePlan = TablePlanFacts &
             * its upstreams' tables, which a run reads (instructed_build.ts).
             */
            overStoredBase?: OverStoredBase;
+           /**
+            * `materialize` for a persisted view or named query declared with
+            * `#(materialize)`: its findings carry the `materialize-view-*`
+            * and `materialize-query-*` codes.
+            */
+           spelling?: "materialize";
         }
       | {
            kind: Extract<TableKind, "materialize" | "pair">;

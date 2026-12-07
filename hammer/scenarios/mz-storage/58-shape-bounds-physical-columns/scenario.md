@@ -56,7 +56,7 @@ REST (`--init` wipes the store; a plain restart keeps the old model).
 
 source: orders is orders_pg.table('public.shp_orders')
 
-#@ persist name="shp_daily"
+#(materialize) name="shp_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total is amount.sum()

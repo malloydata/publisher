@@ -52,7 +52,7 @@ source: scoped is orders extend {
   where: region ~ $REGION
 }
 
-#@ persist name="gx_daily"
+#(materialize) name="gx_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total is amount.sum()

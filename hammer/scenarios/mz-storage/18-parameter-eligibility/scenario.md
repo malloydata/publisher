@@ -60,7 +60,7 @@ source: high_value(min_amount::number) is orders extend {
   where: amount >= min_amount
 }
 
-#@ persist name="f2_high_value_daily"
+#(materialize) name="f2_high_value_daily"
 source: high_value_daily is high_value -> {
   group_by: order_date
   aggregate: total is amount.sum()
@@ -82,7 +82,7 @@ source: high_value(min_amount::number) is orders extend {
   where: amount >= min_amount
 }
 
-#@ persist name="f2b_high_value_daily"
+#(materialize) name="f2b_high_value_daily"
 source: high_value_daily is high_value(min_amount is 100) -> {
   group_by: order_date
   aggregate: total is amount.sum()

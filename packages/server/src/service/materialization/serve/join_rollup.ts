@@ -63,6 +63,8 @@ import { requireUnique, type KeyVerdict } from "../domain/key_check";
 import type { SourceJoin } from "../text/source_map";
 import { argumentsOtherThanDefaults } from "../../governance/ir/source_graph";
 import { describeKeyType, keyTypeProblem } from "../../governance/ir/key_type";
+import { capabilitiesOf } from "../domain/dialect";
+import { bigintKeySides, isWideInteger } from "../domain/key_type_probe";
 import { splitSourceID, type RollupVariantPlan } from "../domain/table_plans";
 import type { MeasureExpr } from "../domain/rollup_measures";
 import type {
@@ -332,6 +334,52 @@ function keyTypeDetail(join: SourceJoin): string | undefined {
       "a dimension that casts one side to the other's type, to read the " +
       "join from its rollup"
    );
+}
+
+/**
+ * Why a join keyed `bigint` to `bigint` on a dialect with `mixedBigintKeys`
+ * (DuckDB) cannot read the joined source's rollup, or undefined. Malloy
+ * records `HUGEINT` and `UHUGEINT` alike, and DuckDB compares the two as
+ * DOUBLE, so the rollup's one row per key value can meet source rows the
+ * join does not. Every other pair of integer types compares exactly, so the
+ * rollup is read when its key column's captured native type
+ * (`nativeTypeOf`) is known and not a 128-bit integer; the query source's
+ * side is not stored anywhere to read. A joined source whose dialect is not
+ * recorded declines too.
+ */
+export function wideIntegerKeyDetail(
+   join: SourceJoin,
+   dialect: unknown,
+   nativeTypeOf: (column: string) => string | undefined,
+): string | undefined {
+   const { keyColumn, keySides: sides } = join;
+   if (
+      keyColumn === undefined ||
+      sides === undefined ||
+      !bigintKeySides(sides.joined, sides.joining.type)
+   ) {
+      return undefined;
+   }
+   const key = `\`${join.name}.${keyColumn}\``;
+   if (typeof dialect !== "string") {
+      return (
+         `${key} is a bigint on a joined source whose dialect is not ` +
+         "recorded, so whether its rollup's key compares exactly with the " +
+         "query's key cannot be checked; the join answers live"
+      );
+   }
+   if (!capabilitiesOf(dialect).mixedBigintKeys) return undefined;
+   const stored = nativeTypeOf(keyColumn);
+   if (stored !== undefined && !isWideInteger(stored)) return undefined;
+   return stored === undefined
+      ? `${key} is a bigint whose native type its rollup did not record, ` +
+           "so whether it compares exactly with the query's key (DuckDB " +
+           "compares a HUGEINT with a UHUGEINT as DOUBLE) cannot be checked; " +
+           "the join answers live"
+      : `the rollup's key ${key} is a 128-bit integer ` +
+           `(${stored.trim().toUpperCase()}), whose comparison with the ` +
+           "query's key can't be checked (DuckDB compares a HUGEINT with a " +
+           "UHUGEINT as DOUBLE); the join answers live";
 }
 
 /**

@@ -39,7 +39,7 @@ still there, drop it in the warehouse, and restart. A fresh
 
 source: orders is orders_pg.table('public.gc_orders')
 
-#@ persist name="gc_daily"
+#(materialize) name="gc_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

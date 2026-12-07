@@ -992,6 +992,41 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_ADMIN_REQUEST_TIMEOUT_MS"),
       },
    ],
+   "admin.loadSlots": [
+      { name: "unset is one", env: CATALOG, expect: value(1) },
+      {
+         name: "PUBLISHER_ADMIN_LOAD_SLOTS",
+         env: { ...CATALOG, PUBLISHER_ADMIN_LOAD_SLOTS: "3" },
+         expect: value(3),
+      },
+      {
+         name: "--admin-load-slots",
+         env: CATALOG,
+         argv: ["--admin-load-slots", "2"],
+         expect: value(2),
+      },
+      {
+         name: "the flag wins over the variable",
+         env: { ...CATALOG, PUBLISHER_ADMIN_LOAD_SLOTS: "3" },
+         argv: ["--admin-load-slots", "2"],
+         expect: value(2),
+      },
+      {
+         name: "blank",
+         env: { ...CATALOG, PUBLISHER_ADMIN_LOAD_SLOTS: "" },
+         expect: value(1),
+      },
+      {
+         name: "zero fails",
+         env: { ...CATALOG, PUBLISHER_ADMIN_LOAD_SLOTS: "0" },
+         expect: fails("PUBLISHER_ADMIN_LOAD_SLOTS"),
+      },
+      {
+         name: "not a number fails",
+         env: { ...CATALOG, PUBLISHER_ADMIN_LOAD_SLOTS: "many" },
+         expect: fails("PUBLISHER_ADMIN_LOAD_SLOTS"),
+      },
+   ],
    "admin.memoryLimit": [
       { name: "unset is 1.5GB", expect: value("1.5GB") },
       {
@@ -1716,6 +1751,24 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "not a size",
          env: { PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES: "big" },
          expect: fails("PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES"),
+      },
+   ],
+   "duckdb.storageReadStats": [
+      { name: "unset", expect: value(true) },
+      {
+         name: "PUBLISHER_DUCKDB_STORAGE_READ_STATS",
+         env: { PUBLISHER_DUCKDB_STORAGE_READ_STATS: "false" },
+         expect: value(false),
+      },
+      {
+         name: "--no-duckdb-storage-read-stats",
+         argv: ["--no-duckdb-storage-read-stats"],
+         expect: value(false),
+      },
+      {
+         name: "not a boolean",
+         env: { PUBLISHER_DUCKDB_STORAGE_READ_STATS: "sometimes" },
+         expect: fails("PUBLISHER_DUCKDB_STORAGE_READ_STATS"),
       },
    ],
    "materialize.simulate": [
@@ -2459,6 +2512,56 @@ export const CONTRACT: Record<string, Case[]> = {
             location: "l",
          }),
          expect: value("l"),
+      },
+   ],
+   "retrieval.embedding.credentialFile": [
+      { name: "unset", expect: value(null) },
+      {
+         name: "the file",
+         file: EMBEDDING({ credentialFile: "/run/secrets/retrieval.json" }),
+         expect: value(path.resolve("/run/secrets/retrieval.json")),
+      },
+      {
+         name: "PUBLISHER_RETRIEVAL_EMBEDDING_CREDENTIAL_FILE over the file",
+         env: {
+            PUBLISHER_RETRIEVAL_EMBEDDING_CREDENTIAL_FILE:
+               "/run/secrets/b.json",
+         },
+         file: EMBEDDING({ credentialFile: "/run/secrets/a.json" }),
+         expect: value(path.resolve("/run/secrets/b.json")),
+      },
+      {
+         name: "the flag",
+         argv: ["--retrieval-embedding-credential-file", "/run/secrets/c.json"],
+         expect: value(path.resolve("/run/secrets/c.json")),
+      },
+      {
+         name: "an empty one in the file fails",
+         file: EMBEDDING({ credentialFile: "" }),
+         expect: fails("retrieval.embedding.credentialFile"),
+      },
+   ],
+   "retrieval.llm.credentialFile": [
+      { name: "unset", file: LLM(), expect: value(null) },
+      {
+         name: "the file",
+         file: LLM({ credentialFile: "/run/secrets/retrieval.json" }),
+         expect: value(path.resolve("/run/secrets/retrieval.json")),
+      },
+      {
+         name: "PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE over the file",
+         env: {
+            PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE: "/run/secrets/b.json",
+         },
+         file: LLM({ credentialFile: "/run/secrets/a.json" }),
+         expect: value(path.resolve("/run/secrets/b.json")),
+      },
+      {
+         name: "without a provider fails",
+         env: {
+            PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE: "/run/secrets/b.json",
+         },
+         expect: fails("retrieval.llm.provider"),
       },
    ],
    "retrieval.embedding.queryPrefix": [

@@ -168,7 +168,7 @@ export interface FreshnessAwareManifestEntry {
    connectionName?: string;
    dataAsOf?: string;
    freshnessWindowSeconds?: number;
-   freshnessFallback?: "live" | "stale_ok" | "fail";
+   freshnessFallback?: "live" | "stale_ok";
    /**
     * The database table's columns as its build captured them (the wire
     * entry's `schema`), in DuckDB's spelling; absent for a table whose
@@ -357,4 +357,25 @@ const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set([
 /** Whether a run with `status` has not settled: it may still write. */
 export function isActiveRun(status: string): boolean {
    return !TERMINAL_RUN_STATUSES.has(status);
+}
+
+/**
+ * A build-plan source's `annotationFields`: each top-level key of its `#@`
+ * route, a string, or a list of strings for a list-valued key
+ * (`merge_key=["a","b"]`). The keys the control plane reads (`name`,
+ * `refresh`) are always strings: a list written there is left out.
+ */
+export type AnnotationFields = Record<string, string | string[]> & {
+   name?: string;
+   refresh?: string;
+};
+
+/** The columns an {@link AnnotationFields} `merge_key` names, a string standing for one; undefined when it names none. */
+export function mergeKeyColumns(
+   value: string | string[] | undefined,
+): string[] | undefined {
+   const names = (typeof value === "string" ? [value] : (value ?? []))
+      .map((n) => n.trim())
+      .filter((n) => n.length > 0);
+   return names.length > 0 ? names : undefined;
 }

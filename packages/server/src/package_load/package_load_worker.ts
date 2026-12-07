@@ -121,6 +121,7 @@ import {
 } from "./schema_cache";
 import { plainLogEntry } from "./worker_log";
 import { renderTagTargets } from "../service/render_tag_targets";
+import { modelAnnotationFindings } from "../service/model_annotation_findings";
 import { governsAccess } from "../service/governance/ir/array_query";
 import { recordConnectionType } from "../service/connection_type";
 import type { EligibilityRefusals } from "../service/materialization/domain/package_plan";
@@ -1297,6 +1298,7 @@ async function compileMalloyModel(
       renderTagResultsDigest,
       entities,
       governsAccess: governsAccess(modelDef),
+      annotationFindings: [...modelAnnotationFindings(modelDef)],
    };
 }
 
@@ -1545,6 +1547,7 @@ async function compileNotebookModel(
          : {
               type: "code",
               text: cell.text,
+              ...(cell.line !== undefined ? { line: cell.line } : {}),
               cellModelDef: cell.modelDef,
               cellQueryDef: cell.query?.queryDef,
               newSources: cell.newSources,
@@ -1576,6 +1579,9 @@ async function compileNotebookModel(
       gateWarnings:
          checked && checked.warnings.length > 0 ? checked.warnings : undefined,
       governsAccess: modelDef ? governsAccess(modelDef) : undefined,
+      annotationFindings: modelDef
+         ? [...modelAnnotationFindings(modelDef)]
+         : undefined,
    };
 }
 

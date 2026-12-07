@@ -39,6 +39,7 @@ of them, and each example's README points back to the docs.
 | [api-overview.md](api-overview.md)         | Understand the REST + MCP surfaces and the resource hierarchy.                                           |
 | [api-v1-overview.md](api-v1-overview.md)   | _Planned:_ the `/api/v1` surface the v1 plan designs; no release serves it yet.                          |
 | [packages.md](packages.md)                 | Understand the package format: `publisher.json`, models, data files, workflows and their skills, and how a package gets served. |
+| [annotation-reference.md](annotation-reference.md) | Look up an annotation route: where it attaches, its keys, its payload, and the codes for one written wrong. Generated from the route registry. |
 | [package-versions.md](package-versions.md) | Publish immutable versions, read one by `versionId`, move `latest`, archive, and build per version.      |
 | [scaffolding.md](scaffolding.md)           | Scaffold a package with `npm create` — the `@latest` rule, the workspace it writes, seeding from a file. |
 | [dbt-roadmap.md](dbt-roadmap.md)           | See how Malloy and dbt fit together, where the gaps are, and the plan to close them.                     |
@@ -70,6 +71,8 @@ there for the primitive, then follow the application you need.
 | [access-record.md](access-record.md)               | The one structured line written per query: who, which source, which gates, which fields and classes.   |
 | [compliance-review.md](compliance-review.md)       | Check a package against a written access policy on every change, and attest to the result.             |
 | [security-posture.md](security-posture.md)         | Understand what Publisher does and does not defend against, before deploying it or adding a feature.   |
+| [annotation-rules.md](annotation-rules.md)         | The rules every annotation Publisher reads follows: prefix, casing, keys and values, what a code's suffix means, line base, placement. |
+| [check-format.md](check-format.md)                 | The one format every checker (`publisher --check`, and the proposed dbt and test commands) reports findings in. |
 
 ## Deploy & operate
 
@@ -92,6 +95,7 @@ there for the primitive, then follow the application you need.
 | Doc                                                            | Read it when you want to…                                                                                                                                                    |
 | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [development.md](development.md)                               | Build and hack on Publisher from a clone.                                                                                                                                    |
+| [retrieval-replay.md](retrieval-replay.md)                     | Run, re-record and read the `get_context` replay: recorded responses over synthetic packages and a frozen storefront that every retrieval change is diffed against.          |
 | [performance.md](performance.md)                               | Load-test package loads and queries: throughput, average and p95 latency, alone and concurrently.                                                                                                  |
 | [performance-profile.md](performance-profile.md)               | Where package-load and query time goes, profiled against the baseline, and a ranked list of optimizations.                                                                                         |
 | [agent-skills/](agent-skills/)                                 | Author or contribute the bundled agent skills.                                                                                                                               |

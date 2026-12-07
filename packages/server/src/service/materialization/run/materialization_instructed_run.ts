@@ -50,6 +50,7 @@ import {
    type FailedUpstream,
 } from "./build_failure_class";
 import { redactConnectionSecrets } from "./connection_redaction";
+import { managedWriteConfigs } from "./managed_build";
 import {
    type BuildEnvironment,
    type ChainedPlanFacts,
@@ -529,7 +530,7 @@ export function assertNoTableCollisions(
             `${detail}, so each would overwrite the other's rows while both ` +
             `resolve to it at serve time. Give them distinct definitions, or ` +
             `distinct physical names: a model-declared collision is fixed ` +
-            `with '#@ persist name=', a host-assigned one by the caller that ` +
+            `with '#(materialize) name=', a host-assigned one by the caller that ` +
             `minted the names.`,
       });
    }
@@ -561,11 +562,16 @@ export function recordInstructedBuildFailure(
    // walked. A connection missing from the environment makes
    // getApiConnection throw; fall back to the connection-free redactor rather
    // than leak.
+   // A managed connection's build writes with a storage destination's
+   // credentials (managed_build.ts), so those are redacted too.
    let reason: string;
    try {
       reason = redactConnectionSecrets(
          errMessage(buildErr),
-         run.environment.getApiConnection(persistSource.connectionName),
+         ...managedWriteConfigs(
+            run.environment.getApiConnection(persistSource.connectionName),
+            run.environment.listStorageDestinations?.() ?? [],
+         ),
       );
    } catch {
       reason = redactStorageUrls(redactPgSecrets(errMessage(buildErr)));

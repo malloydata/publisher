@@ -739,6 +739,7 @@ async function lockDownOnce(
       paths = [],
       lockConfiguration = true,
       motherDuck,
+      beforeLock,
    }: {
       /** Directories and URL prefixes, beyond those its setup recorded. */
       allow?: string[];
@@ -753,6 +754,12 @@ async function lockDownOnce(
        * queries unexplained.
        */
       motherDuck?: string;
+      /**
+       * Setup only an unlocked instance accepts (a storage destination's read
+       * log, storage_read.ts), run once, just before the configuration lock.
+       * Not run on an instance found already locked.
+       */
+      beforeLock?: () => Promise<void>;
    } = {},
 ): Promise<void> {
    const step = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
@@ -789,6 +796,7 @@ async function lockDownOnce(
       // External access is already off: the allowlist is fixed. Only the
       // configuration lock is left to take.
       if (lockConfiguration) {
+         await beforeLock?.();
          await step("pin session defaults", () =>
             pinSessionDefaultsGlobally(connection),
          );
@@ -840,6 +848,7 @@ async function lockDownOnce(
       connection.runSQL("SET enable_external_access=false"),
    );
    if (lockConfiguration) {
+      await beforeLock?.();
       await step("pin session defaults", () =>
          pinSessionDefaultsGlobally(connection),
       );

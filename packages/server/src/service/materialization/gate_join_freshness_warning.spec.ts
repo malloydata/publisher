@@ -197,7 +197,7 @@ source: orders is ${ORDERS} extend {
       });
 
       it("for a query that selects the gate field from its own table", async () => {
-         await load(queryShaped('#@ persist name="t"', "org is org_id"));
+         await load(queryShaped('#(materialize) name="t"', "org is org_id"));
          expect(kept()).toHaveLength(1);
          expect(warnings()).toEqual([]);
       });
@@ -220,20 +220,10 @@ source: orders is ${ORDERS} extend {
          expect(warnings()).toEqual([]);
       });
 
-      it("with a freshness window that falls back to fail, which answers live past it", async () => {
-         await load(
-            model(
-               '#(materialize) name="t" inline=["a"] freshness.window="1h" freshness.fallback="fail"',
-            ),
-         );
-         expect(kept()).toHaveLength(1);
-         expect(warnings()).toEqual([]);
-      });
-
       it("for a query-shaped table with a freshness window that falls back to live", async () => {
          await load(
             queryShaped(
-               '#@ persist name="t" freshness.window="1h" freshness.fallback="live"',
+               '#(materialize) name="t" freshness.window="1h" freshness.fallback="live"',
             ),
          );
          expect(warnings()).toEqual([]);

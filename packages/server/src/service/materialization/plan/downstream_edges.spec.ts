@@ -22,11 +22,11 @@ source: raw is duckdb.sql("""
 source: a is raw -> { select: cat, amt }
 
 source: s is a extend {
-  #@ persist name="de_v"
+  #(materialize) name="de_v"
   view: by_cat is { group_by: cat; aggregate: total is amt.sum() }
 }
 
-#@ persist name="de_q"
+#(materialize) name="de_q"
 query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
 
 #(materialize)
@@ -40,7 +40,7 @@ source: m is raw extend {
 source: plain is raw extend { dimension: c2 is cat }
 
 source: sv is plain extend {
-  #@ persist name="de_pv"
+  #(materialize) name="de_pv"
   view: by_c2 is { group_by: c2; aggregate: n is count() }
 }
 `;

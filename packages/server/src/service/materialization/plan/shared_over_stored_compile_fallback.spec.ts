@@ -53,9 +53,9 @@ describe("a shared over-stored compile that fails", () => {
 #(materialize)
 source: a is raw extend { dimension: cat2 is cat }
 source: s is a extend {
-  #@ persist name="good_t"
+  #(materialize) name="good_t"
   view: good is { group_by: cat; aggregate: total is amt.sum() }
-  #@ persist name="bad_t"
+  #(materialize) name="bad_t"
   view: bad is { group_by: cat2; aggregate: total is amt.sum() }
 }
 `,

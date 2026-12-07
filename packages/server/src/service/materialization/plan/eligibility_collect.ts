@@ -7,6 +7,7 @@
  * and the per-tier eligibility records the serve side requires.
  */
 
+import type { AnnotationFields } from "../domain/types";
 import { refusalKey } from "./refusal_key";
 import { errorCodeOf } from "../../../error_code";
 import { components } from "../../../api";
@@ -39,6 +40,8 @@ import {
    PERSIST_INVALID_CODE,
    PERSIST_QUERY_INVALID_CODE,
    PERSIST_VIEW_INVALID_CODE,
+   MATERIALIZE_VIEW_INVALID_CODE,
+   MATERIALIZE_QUERY_INVALID_CODE,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
 import { MATERIALIZE_ROUTE } from "./build_file_generator";
@@ -418,6 +421,9 @@ export function refuseRewrittenNames<
       const sourceName = table.materialize?.sourceName ?? table.source.name;
       const author = authorNameOf(sourceID, sourceName);
       const view = /^view (.+) of (.+)$/.exec(author);
+      const materializeSpelled =
+         table.kind === "view" && table.spelling === "materialize";
+      const spelled = materializeSpelled ? "#(materialize)" : "#@ persist";
       const query = /^query (.+)$/.exec(author);
       const [who, subject, code] = table.materialize
          ? [
@@ -427,17 +433,19 @@ export function refuseRewrittenNames<
            ]
          : view
            ? [
-                // malloy-text: names quoted in a finding's message, not generated Malloy
-                `#@ persist on view "${view[1]}" of source "${view[2]}"`,
+                `${spelled} on view "${view[1]}" of source "${view[2]}"`,
                 `${view[2]} -> ${view[1]}`,
-                PERSIST_VIEW_INVALID_CODE,
+                materializeSpelled
+                   ? MATERIALIZE_VIEW_INVALID_CODE
+                   : PERSIST_VIEW_INVALID_CODE,
              ]
            : query
              ? [
-                  // malloy-text: names quoted in a finding's message, not generated Malloy
-                  `#@ persist on query "${query[1]}"`,
+                  `${spelled} on query "${query[1]}"`,
                   query[1],
-                  PERSIST_QUERY_INVALID_CODE,
+                  materializeSpelled
+                     ? MATERIALIZE_QUERY_INVALID_CODE
+                     : PERSIST_QUERY_INVALID_CODE,
                ]
              : [
                   // malloy-text: names quoted in a finding's message, not generated Malloy
@@ -625,7 +633,7 @@ function refusalOf(
  */
 function eligibilityOf(
    table: TablePlan,
-   annotationFields: Record<string, string>,
+   annotationFields: AnnotationFields,
    ctx: {
       gateInputs: TierGateInputs;
       /** The database gate's refusal of this table, decided once. */
@@ -721,7 +729,7 @@ export interface TableVerdict {
     * projection from deciding (thrown again where it is projected).
     */
    wire:
-      | (WireVerdict & { annotationFields: Record<string, string> })
+      | (WireVerdict & { annotationFields: AnnotationFields })
       | { failed: unknown };
    /**
     * The database gate's refusal, before any table it shares

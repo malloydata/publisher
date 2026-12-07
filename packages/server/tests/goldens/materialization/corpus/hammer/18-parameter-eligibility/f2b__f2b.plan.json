@@ -13,9 +13,41 @@
       }
     ],
     "kinds": {
-      "high_value_daily@<hammer>/f2b/f2b.malloy": "persist"
+      "high_value_daily@<hammer>/f2b/f2b.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "high_value_daily@<hammer>/f2b/f2b.malloy": {
+        "buildSourceName": "high_value_daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "f2b_high_value_daily"
+        },
+        "sourceID": "high_value_daily@<hammer>/f2b/f2b.malloy",
+        "sourceName": "high_value_daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "high_value_daily@<hammer>/f2b/f2b.malloy": {
@@ -65,7 +97,7 @@
         "freshness": null,
         "modelPath": "f2b.malloy",
         "name": "high_value_daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -75,9 +107,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "2366a624d0cf11ca69e0a782e347b8963aacba4a638baa46c8260dc49a8beb02",
+        "sourceEntityId": "9e7034eac87bf441508559fc4279c17b73797315b568c870a3bba385b02f6d4b",
         "sourceID": "high_value_daily@<hammer>/f2b/f2b.malloy",
-        "sql": "sha256:d72611ee459e56a7"
+        "sql": "sha256:6a8c0795e5b95725"
       }
     }
   }

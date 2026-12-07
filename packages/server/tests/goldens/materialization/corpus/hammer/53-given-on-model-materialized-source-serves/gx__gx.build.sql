@@ -5,36 +5,31 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/gx/gx.malloy
 -- connection: orders_pg
--- sourceEntityId: d4066df29187f2e7cb015cc002a7917bfa54f5026445ad4c0c643a4fcc0d2f9c
--- compiler key: d4066df29187f2e7cb015cc002a7917bfa54f5026445ad4c0c643a4fcc0d2f9c (the sourceEntityId)
+-- sourceEntityId: 19c121a556e1748bc01bb5f79e5378b4b843486fce7a0a05a6f962f539a6b036
+-- compiler key: 19c121a556e1748bc01bb5f79e5378b4b843486fce7a0a05a6f962f539a6b036 (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total"
+  FROM public.gx_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total"
-FROM public.gx_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."total" as "total"
+FROM __stage0 as base
 
 -- generated files
 
--- ==== <hammer>/gx/gx.malloy
+-- ==== <hammer>/gx/gx.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-##! experimental.givens
-
-given: REGION :: filter<string> is f''
-
-source: orders is orders_pg.table('public.gx_orders')
-
-source: scoped is orders extend {
-  where: region ~ $REGION
-}
-
-                          
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total is amount.sum()
-}
+import { daily__mat__base is daily } from 'gx.malloy'
 
 #@ persist name="gx_daily"
-source: daily__persist is daily
+source: daily__mat is daily__mat__base -> {
+  select:
+    order_date,
+    total
+}

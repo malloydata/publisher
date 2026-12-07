@@ -108,7 +108,7 @@ ${factSource("sales_1_2", 20)}`,
 import { customers } from "base.malloy"
 import { sales_1_1, sales_1_2 } from "model_01.malloy"
 
-#@ persist name="by_status_t"
+#(materialize) name="by_status_t"
 source: by_status is sales_1_1 -> { group_by: status; aggregate: units }
 source: by_status_report is by_status extend {
   dimension:
@@ -118,7 +118,7 @@ source: by_status_report is by_status extend {
     status_iy is concat(status, '-y')
 }
 
-#@ persist name="by_category_t"
+#(materialize) name="by_category_t"
 source: by_category is sales_1_2 -> { group_by: category; aggregate: units }
 source: by_category_report is by_category extend {
   dimension:
@@ -129,7 +129,7 @@ source: by_category_report is by_category extend {
 #(materialize) name="cust_m_t"
 source: cust_m is customers
 
-#@ persist name="tiers_t"
+#(materialize) name="tiers_t"
 source: tiers is ${TIERS} -> { select: * }
 source: stores_tiered is ${STORES} extend {
   join_one: tiers on tier_id = tiers.tier_id

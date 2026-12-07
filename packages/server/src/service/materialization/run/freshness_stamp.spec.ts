@@ -32,7 +32,7 @@ function planOf(
          address: string;
          freshness?: {
             window?: string;
-            fallback?: "live" | "stale_ok" | "fail";
+            fallback?: "live" | "stale_ok";
          };
          dependsOn?: string[];
       }

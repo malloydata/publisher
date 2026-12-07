@@ -91,7 +91,7 @@ function writePackage(
    );
    fs.writeFileSync(
       path.join(dir, "dashboards", "overview.malloy"),
-      `## artifact { layout=grid title="Overview v${answer}" tiles=["numbers -> which_version"] }\n` +
+      `## artifact { layout="grid" title="Overview v${answer}" tiles=["numbers -> which_version"] }\n` +
          `import { numbers } from '../model.malloy'\n`,
    );
    fs.writeFileSync(
@@ -398,7 +398,7 @@ describe("package-scoped routes of a versioned package", () => {
          headers: { "content-type": "application/json" },
          body: JSON.stringify({
             source:
-               '## artifact { layout=grid tiles=["numbers -> which_version"] }\n' +
+               '## artifact { layout="grid" tiles=["numbers -> which_version"] }\n' +
                "import { numbers } from '../model.malloy'\n",
          }),
       });

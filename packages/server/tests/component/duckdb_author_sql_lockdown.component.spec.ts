@@ -162,7 +162,7 @@ for (const tier of ["env", "sandbox"] as const) {
                `source: raw is ${connection}.sql("SELECT 1 AS a, 2 AS __arg_0__") extend {`,
                ...body(target),
                "}",
-               '#@ persist name="probe_tbl"',
+               '#(materialize) name="probe_tbl"',
                "source: built is raw -> { group_by: d }",
                "",
             ].join("\n");

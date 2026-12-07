@@ -199,10 +199,10 @@ function judgeLoadGates(
    const invalid = pkg.formatLoadGateText();
    if (invalid) {
       // Logged too: the throw is the author's copy, the log the operator's.
-      logger.error(
-         `Package ${packageName} has an invalid materialization annotation`,
-         { packageName, detail: invalid },
-      );
+      logger.error(`Package ${packageName} has an invalid annotation`, {
+         packageName,
+         detail: invalid,
+      });
       throw new BadRequestError(invalid);
    }
    // A join inside a query on an array is read by none of the access checks,

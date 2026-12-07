@@ -64,7 +64,7 @@ source: pv_base is orders_raw -> {
   select: id, region, status, amount
 } extend {
   measure: total is amount.sum()
-  #@ persist name="pv_base_by_region"
+  #(materialize) name="pv_base_by_region"
   view: by_region is { group_by: region; aggregate: total }
 }
 
@@ -78,7 +78,7 @@ source: pv_base is orders_raw -> {
   select: id, region, status, amount
 } extend {
   measure: total is amount.sum()
-  #@ persist name="pv_base_by_region"
+  #(materialize) name="pv_base_by_region"
   view: by_region is { group_by: region; aggregate: total }
 }
 

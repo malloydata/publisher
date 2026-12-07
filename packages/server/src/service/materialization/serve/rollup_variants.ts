@@ -177,6 +177,7 @@ import {
    joinRollupBranches,
    parentKeyProblem,
    unmatchedRowProblem,
+   wideIntegerKeyDetail,
    type JoinRollupBranch,
 } from "./join_rollup";
 import { compileDeclaringFileVariant } from "./declaring_file_variant";
@@ -945,6 +946,12 @@ export class RollupVariantServe {
       if (!table) {
          throw this.noFreshTable(plan, q.args.pinned);
       }
+      const wide = wideIntegerKeyDetail(
+         join,
+         (childDef as { dialect?: unknown } | undefined)?.dialect,
+         nativeTypeLookup(table.nativeSchema),
+      );
+      if (wide) throw new LegDecline("rollup_count_semantics", wide);
       return this.answerJoinDatabase(branch, q, table);
    }
 
@@ -1562,6 +1569,8 @@ export class RollupVariantServe {
            keyedTable?: KeyedTable;
            /** A database table's columns the bind left out (`leftOutColumns`). */
            leftOut?: readonly string[];
+           /** Its columns' native types, as its build captured them. */
+           nativeSchema?: readonly { name: string; type: string }[];
         }
       | undefined {
       const sourceID = rollupSourceID(plan);
@@ -1571,6 +1580,9 @@ export class RollupVariantServe {
       if (!planned) return undefined;
       const entry = pinned.snapshot.entries[planned.sourceEntityId];
       const leftOut = entry?.leftOutColumns;
+      const native = entry?.nativeSchema?.length
+         ? { nativeSchema: entry.nativeSchema }
+         : {};
       // Altered outside its build: read through a typed source on its own
       // connection, when the pin reads it at all.
       const held =
@@ -1590,6 +1602,7 @@ export class RollupVariantServe {
             quotedPath: held.tablePath,
             binding: held,
             ...(leftOut?.length ? { leftOut } : {}),
+            ...native,
          };
       }
       return {
@@ -1603,6 +1616,7 @@ export class RollupVariantServe {
               }
             : {}),
          ...(leftOut?.length ? { leftOut } : {}),
+         ...native,
       };
    }
 

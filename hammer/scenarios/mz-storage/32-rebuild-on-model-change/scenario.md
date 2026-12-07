@@ -37,7 +37,7 @@ The flow is markdown; two tiny hooks capture and compare the internal
 
 source: orders is orders_pg.table('public.rmc_orders')
 
-#@ persist name="rmc_daily"
+#(materialize) name="rmc_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -76,7 +76,7 @@ Edit the persisted SQL — add an aggregate. This changes the content address.
 
 source: orders is orders_pg.table('public.rmc_orders')
 
-#@ persist name="rmc_daily"
+#(materialize) name="rmc_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate:

@@ -21,6 +21,9 @@
  *   package with a root `skills/` that no declared skill set reads, per `.malloynb` file, per source
  *   that declares `#(filter)` annotations, and per measure that declares
  *   `#@ preaggregate` (`service/deprecated/*`).
+ * - A run: each build instruction whose ignored `destination` names a
+ *   managed connection's stored table (`build_instruction_destination`,
+ *   service/materialization/run/materialization_service.ts).
  * - A startup: each deprecated setting name in use, a variable, flag or file
  *   key the configuration design renamed, as `config:<old name>` (server.ts).
  *
@@ -42,6 +45,7 @@ export type DeprecatedFeature =
    | "bypass_filters"
    | "package_patch"
    | "environment_reload"
+   | "build_instruction_destination"
    | `config:${string}`;
 
 const counter = lazyCounter(

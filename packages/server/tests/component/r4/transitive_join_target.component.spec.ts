@@ -52,12 +52,12 @@ source: activity is duckdb.table('activity.csv') extend {
    {
       label: "#@ persist",
       files: {
-         "users.malloy": `#@ persist name="users_t"
+         "users.malloy": `#(materialize) name="users_t"
 source: users is duckdb.table('users.csv') -> { select: id, name }
 `,
          "activity.malloy": `import "users.malloy"
 
-#@ persist name="activity_t"
+#(materialize) name="activity_t"
 source: activity is duckdb.table('activity.csv') -> {
   select: id, user_id, kind
 } extend {

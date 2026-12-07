@@ -23,11 +23,11 @@ const SQL = `duckdb.sql("SELECT CAST(id AS BIGINT) AS id, region, CAST(amount AS
 
 const MODEL = `##! experimental { persistence access_modifiers }
 import "raw.malloy"
-#@ persist name="ej_conn"
+#(materialize) name="ej_conn"
 source: ej_conn is ${SQL} extend {
   join_one: c is customers_raw extend { except: name } on c.id = customer_id
 }
-#@ persist name="ej_query"
+#(materialize) name="ej_query"
 source: ej_query is orders_raw -> { group_by: id, customer_id, amount } extend {
   join_one: c is customers_raw extend { except: name } on c.id = customer_id
 }

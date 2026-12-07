@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A package compiled by the real Malloy compiler for the find, connect, judge
- * engine's tests. It holds the cases the engine has to get right:
+ * A package compiled by the real Malloy compiler for the six-box search
+ * engine's tests (retrieval/search/). It holds the cases the engine has to
+ * get right:
  *
  * - three `start_date` fields in three islands: races, orders, flights (no
  *   join between them);
@@ -260,7 +261,7 @@ export const FCJ_ENVIRONMENT = "env";
 export const FCJ_PACKAGE = "fixture";
 
 export interface FcjFixture {
-   /** The Package stand-in; `retrieval.engine` is `fcj` unless the caller says otherwise. */
+   /** The Package stand-in, with the `retrieval` settings the caller gave (the defaults by default). */
    pkg: unknown;
    pkgIndex: PackageIndex;
    catalog: Catalog;
