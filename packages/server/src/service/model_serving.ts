@@ -432,6 +432,14 @@ interface RoutedRead {
 }
 
 /** The query's request fields and privileges, read once. */
+/** A call of a view target re-rooted on its copy, as the run reads it. */
+export interface ViewCall {
+   /** The call's drill metadata as live gives it. */
+   live: Promise<LiveCall | undefined>;
+   /** The target's source, by name. */
+   source: string;
+}
+
 interface QueryContext {
    readonly audit: QueryAudit;
    readonly request: QueryRequest;
@@ -440,9 +448,10 @@ interface QueryContext {
    /**
     * A call of a view target re-rooted on its copy: the call's drill
     * metadata as live gives it (extract_result_metadata.ts), read while
-    * the query runs; undefined when it could not be read.
+    * the query runs (undefined when it could not be read), and the
+    * target's source, whose `#(filter)`s the call takes as live does.
     */
-   readonly viewCallLive?: Promise<LiveCall | undefined>;
+   readonly viewCall?: ViewCall;
    /**
     * How the pinned tables came to be (`Snapshot.mode`), once pinned: on
     * every metric, so a simulated table's answer is never counted as a
@@ -492,7 +501,7 @@ export class ModelServing {
       audit: QueryAudit,
       request: QueryRequest,
       privileges: QueryPrivileges,
-      viewCallLive?: Promise<LiveCall | undefined>,
+      viewCall?: ViewCall,
    ): Promise<ModelQueryResults> {
       // A stored table is read only by a leg that reports it in the path
       // report: the served copy, the rollup leg or the view leg. The live
@@ -503,7 +512,7 @@ export class ModelServing {
          request,
          privileges,
          startTime: performance.now(),
-         ...(viewCallLive ? { viewCallLive } : {}),
+         ...(viewCall ? { viewCall } : {}),
       };
       this.assertCompiled();
       if (
@@ -756,9 +765,11 @@ export class ModelServing {
       let injectedFilters: FilterDefinition[] | undefined;
       let injectedFilterSourceName: string | undefined;
       if (!ctx.privileges.bypassFilters) {
-         const effectiveSource = isAdHocQuery
-            ? this.host.governor.resolveFilterSource(query)
-            : sourceName;
+         const effectiveSource =
+            ctx.viewCall?.source ??
+            (isAdHocQuery
+               ? this.host.governor.resolveFilterSource(query)
+               : sourceName);
          if (effectiveSource) {
             const filters = this.host.getFilters(effectiveSource);
             if (filters.length > 0) {
@@ -1687,7 +1698,7 @@ export class ModelServing {
       restoreTargetOutputMetadata(
          queryResults,
          this.host.extractQueryTargets?.() ?? [],
-         await ctx.viewCallLive,
+         await ctx.viewCall?.live,
       );
       let serializedWithinCaps: ReturnType<typeof serializeWithinCaps>;
       try {

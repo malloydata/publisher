@@ -3588,8 +3588,11 @@ export class Model {
                        audit,
                        { ...request, ...rerooted.request },
                        privileges,
-                       // Read while the query runs, not before it.
-                       this.viewCallLive(request),
+                       {
+                          // Read while the query runs, not before it.
+                          live: this.viewCallLive(request),
+                          source: rerooted.target.sourceName,
+                       },
                     )
                     .then((results) =>
                        withViewNamed(
@@ -3599,7 +3602,9 @@ export class Model {
                        ),
                     )
                     .catch((error: unknown) => {
-                       throw rerooted.refined && error instanceof MalloyError
+                       // A #(filter) value refines the call as a where: would.
+                       throw (rerooted.refined || request.filterParams) &&
+                          error instanceof MalloyError
                           ? refinementRefused(rerooted.target, error)
                           : error;
                     })

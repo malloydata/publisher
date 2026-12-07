@@ -67,6 +67,8 @@ export interface ExtractEnvironment {
       model: string,
       query: string,
       givens?: Record<string, GivenValue>,
+      /** More of the request: a REST call's `sourceName`/`queryName`, `filterParams`. */
+      request?: Record<string, unknown>,
    ): Promise<Outcome>;
    /** Package `name`'s extract plan, as its load planned it. */
    extractPlan(name: string): Promise<readonly PlannedExtract[]>;
@@ -212,13 +214,17 @@ export async function openExtractEnvironment(options: {
       writeFile(name, file, text) {
          fs.writeFileSync(path.join(envPath, name, file), text);
       },
-      async run(name, model, query, givens) {
+      async run(name, model, query, givens, request) {
          try {
             const loaded = (await packageOf(name)).getModel(model);
             if (!loaded) return { error: `${model} did not load` };
             const result = await loaded.runQuery(
                unrecordedAudit(),
-               { query, ...(givens ? { givens } : {}) } as never,
+               {
+                  ...(query ? { query } : {}),
+                  ...(givens ? { givens } : {}),
+                  ...request,
+               } as never,
                QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
             );
             return { answer: answerOf(result) };
