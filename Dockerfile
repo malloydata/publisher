@@ -211,10 +211,9 @@ RUN --mount=type=cache,target=/root/.bun/install/cache,sharing=locked \
 
 # The SDK build generates its API client with openapi-generator, whose npm wrapper
 # downloads the generator's JAR (the version packages/sdk/openapitools.json names,
-# ~32 MB) from Maven Central the first time it runs. Fetched here, in a layer keyed
-# on that file and the install above, so a build reuses it instead of downloading
-# it again: Maven Central rate-limits busy addresses, such as a CI provider's
-# shared ones, and a 429 there fails the build.
+# ~32 MB, from the downloadUrl it names) the first time it runs. Fetched here, in a
+# layer keyed on that file and the install above, so a build reuses it instead of
+# downloading it again.
 COPY packages/sdk/openapitools.json ./packages/sdk/openapitools.json
 RUN cd packages/sdk && bunx openapi-generator-cli version
 
