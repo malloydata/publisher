@@ -298,16 +298,22 @@ describe.skipIf(!url)("storageRead in the access record", () => {
 
             it("a live read carries no storageRead", async () => {
                const before = logged(server, "Access record").length;
-               await fetch(`${api()}/models/model.malloy/query`, {
+               const res = await fetch(`${api()}/models/model.malloy/query`, {
                   method: "POST",
                   headers: { "content-type": "application/json" },
                   body: JSON.stringify({
                      query: "run: orders -> { aggregate: n is count() }",
                   }),
                });
+               // An error record carries no storageRead either, so the query
+               // must have answered, and from the warehouse.
+               expect(res.status).toBe(200);
                await new Promise((resolve) => setTimeout(resolve, 300));
                const records = logged(server, "Access record").slice(before);
                expect(records).toHaveLength(1);
+               expect(records[0]).toMatchObject({ outcome: "ok", status: 200 });
+               // A live answer records servedFrom as null: no extract, no table.
+               expect(records[0].servedFrom ?? null).toBeNull();
                expect(records[0].storageRead).toBeUndefined();
                expect(records[0].storageReadUnavailable).toBeUndefined();
             });
