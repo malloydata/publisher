@@ -15,7 +15,8 @@
       "message": "version refused: MANIFEST_VERSION_MISSING",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "MANIFEST_VERSION_MISSING",
       "logs": []
@@ -24,7 +25,8 @@
       "message": "version refused: MANIFEST_VERSION_MISSING",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "MANIFEST_VERSION_MISSING",
       "logs": [
@@ -51,7 +53,8 @@
       "message": "version refused: MANIFEST_VERSION_INVALID",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "MANIFEST_VERSION_INVALID",
       "logs": []
@@ -60,7 +63,8 @@
       "message": "version refused: MANIFEST_VERSION_INVALID",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "MANIFEST_VERSION_INVALID",
       "logs": [
@@ -87,7 +91,8 @@
       "message": "version refused: VERSION_ID_INVALID",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "VERSION_ID_INVALID",
       "logs": []
@@ -96,7 +101,8 @@
       "message": "version refused: VERSION_ID_INVALID",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "VERSION_ID_INVALID",
       "logs": [
@@ -123,7 +129,8 @@
       "message": "version refused: VERSION_NOT_FOUND",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "VERSION_NOT_FOUND",
       "logs": []
@@ -132,7 +139,8 @@
       "message": "version refused: VERSION_NOT_FOUND",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "VERSION_NOT_FOUND",
       "logs": [
@@ -159,7 +167,8 @@
       "message": "version refused: VERSION_CONFLICT",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "VERSION_CONFLICT",
       "logs": []
@@ -168,7 +177,8 @@
       "message": "version refused: VERSION_CONFLICT",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "VERSION_CONFLICT",
       "logs": [
@@ -195,7 +205,8 @@
       "message": "version refused: PACKAGE_IS_VERSIONED",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "PACKAGE_IS_VERSIONED",
       "logs": []
@@ -204,7 +215,8 @@
       "message": "version refused: PACKAGE_IS_VERSIONED",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "PACKAGE_IS_VERSIONED",
       "logs": [
@@ -231,7 +243,8 @@
       "message": "version refused: PACKAGE_NOT_VERSIONED",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "PACKAGE_NOT_VERSIONED",
       "logs": []
@@ -240,7 +253,8 @@
       "message": "version refused: PACKAGE_NOT_VERSIONED",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "PACKAGE_NOT_VERSIONED",
       "logs": [
@@ -267,7 +281,8 @@
       "message": "version refused: VERSION_IS_LATEST",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "VERSION_IS_LATEST",
       "logs": []
@@ -276,7 +291,8 @@
       "message": "version refused: VERSION_IS_LATEST",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "VERSION_IS_LATEST",
       "logs": [
@@ -303,7 +319,8 @@
       "message": "version refused: VERSION_IS_LAST_ACTIVE",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "VERSION_IS_LAST_ACTIVE",
       "logs": []
@@ -312,7 +329,8 @@
       "message": "version refused: VERSION_IS_LAST_ACTIVE",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "VERSION_IS_LAST_ACTIVE",
       "logs": [
@@ -339,7 +357,8 @@
       "message": "version refused: VERSION_BUILDING",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "VERSION_BUILDING",
       "logs": []
@@ -348,7 +367,8 @@
       "message": "version refused: VERSION_BUILDING",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "VERSION_BUILDING",
       "logs": [
@@ -375,7 +395,8 @@
       "message": "version refused: VERSION_NOT_LATEST",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "VERSION_NOT_LATEST",
       "logs": []
@@ -384,7 +405,8 @@
       "message": "version refused: VERSION_NOT_LATEST",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "VERSION_NOT_LATEST",
       "logs": [
@@ -411,7 +433,8 @@
       "message": "version refused: VERSION_ARCHIVED",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "VERSION_ARCHIVED",
       "logs": []
@@ -420,7 +443,8 @@
       "message": "version refused: VERSION_ARCHIVED",
       "suggestions": [
         "This is not transient: retrying fails the same way until the package's versions change.",
-        "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it."
+        "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+        "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it."
       ],
       "reason": "VERSION_ARCHIVED",
       "logs": [

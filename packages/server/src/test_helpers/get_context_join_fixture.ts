@@ -186,6 +186,7 @@ export async function compileJoinFixture(
    return {
       pkg: {
          defaultSkills: () => ({ skills: [], overrides: [] }),
+         getVersionId: () => undefined,
          listModels: async () => [{ path: modelPath }],
          getModel: (path: string) => (path === modelPath ? model : undefined),
       },
@@ -277,6 +278,7 @@ export async function compileModelFiles(
       pkg: {
          getPackagePath: () => fileURLToPath(ROOT),
          defaultSkills: () => ({ skills: [], overrides: [] }),
+         getVersionId: () => undefined,
          listModels: async () => Object.keys(files).map((path) => ({ path })),
          getModel: (path: string) => models.get(path),
       },

@@ -4,6 +4,7 @@
 import { z } from "zod/v3";
 import type { GivenValue } from "@malloydata/malloy";
 import { getDimensionValueSettings } from "../../retrieval/config";
+import { VersionRef } from "../../service/identity";
 import {
    MAX_LIMIT,
    SEARCH_TARGET_TYPES,
@@ -81,7 +82,9 @@ export const convergedContextShape = {
             version: z
                .string()
                .nullish()
-               .describe("Package version. Omit to use the served version."),
+               .describe(
+                  "The package version. When omitted, the pinned version is used: on this server, the package's `latest`. Copy it from a source card's `source_info.resource_id.version`. A ranked search reads `latest` only; a listing reads any version.",
+               ),
             model_path: z
                .string()
                .nullish()
@@ -253,6 +256,10 @@ export function resolveRequest(params: ScopedParams): ResolvedRequest {
       pureSourceListing,
       environmentName: scope.environment,
       packageName: scope.package,
+      // Absent, empty or `latest` all name the package's `latest`; a
+      // malformed one is refused when the package is looked up, as REST
+      // refuses it.
+      version: VersionRef.parse(scope.version),
       ...(scope.model_path ? { modelPath: scope.model_path } : {}),
       ...(scope.source ? { sourceName: scope.source } : {}),
       ...(scope.entity_name ? { entityName: scope.entity_name } : {}),

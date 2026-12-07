@@ -4,6 +4,7 @@
 import type { Relationship } from "@malloydata/malloy-interfaces";
 import type { GivenValue } from "@malloydata/malloy";
 import type { Package } from "../../service/package";
+import type { VersionRef } from "../../service/identity";
 import type { ClassifiedInput } from "../../service/classification";
 
 /**
@@ -341,6 +342,11 @@ export interface ResolvedRequest {
    pureSourceListing: boolean;
    environmentName: string;
    packageName: string;
+   /**
+    * The version the caller named in `scopes[].version`. Absent, or `latest`,
+    * reads the package's `latest`.
+    */
+   version?: VersionRef;
    modelPath?: string;
    sourceName?: string;
    entityName?: string;

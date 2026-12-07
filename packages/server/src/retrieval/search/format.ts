@@ -502,6 +502,7 @@ export async function format(args: FormatArgs): Promise<Formatted> {
       request.includeCode,
       args.pkgIndex.droppedSources,
       summaryViewFor(stored, request, []),
+      args.pkgIndex.pkg.getVersionId(),
    );
    const coverage =
       covers.length > 1

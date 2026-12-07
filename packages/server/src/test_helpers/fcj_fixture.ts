@@ -310,6 +310,7 @@ export async function compileFcjFixture(
    };
    const pkg = {
       getPackageName: () => FCJ_PACKAGE,
+      getVersionId: () => undefined,
       getPackagePath: inner.getPackagePath,
       getRetrievalSettings: () => retrieval,
       defaultSkills: () => ({ skills: [], overrides: [] }),

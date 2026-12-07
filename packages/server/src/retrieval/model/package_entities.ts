@@ -35,7 +35,11 @@ import type {
    SourceContextFilter,
    SourceContextGiven,
 } from "./types";
-import { parseEnvironmentName, parsePackageName } from "../../service/identity";
+import {
+   parseEnvironmentName,
+   parsePackageName,
+   type VersionRef,
+} from "../../service/identity";
 
 /**
  * Caps on doc text carried as CONTEXT alongside a field hit, where the point
@@ -1684,6 +1688,8 @@ export async function getPackageIndex(
    environmentStore: PackageLookup,
    environmentName: string,
    packageName: string,
+   /** The version to index; absent means `latest`. Each version is its own Package, so its own index. */
+   version?: VersionRef,
 ): Promise<PackageIndex> {
    const environment = await environmentStore.getEnvironment(
       parseEnvironmentName(environmentName),
@@ -1692,6 +1698,7 @@ export async function getPackageIndex(
    const pkg = await environment.getPackage(
       parsePackageName(packageName),
       false,
+      version ? { versionId: version } : {},
    );
    return packageIndexOf(indexes, pkg, packageName);
 }

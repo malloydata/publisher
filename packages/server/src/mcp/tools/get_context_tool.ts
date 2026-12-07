@@ -50,7 +50,7 @@ import {
    type LevelOutcome,
 } from "./get_context_levels";
 import type { GivenValue } from "@malloydata/malloy";
-import { parseEnvironmentName } from "../../service/identity";
+import { parseEnvironmentName, parsePackageName } from "../../service/identity";
 
 /**
  * Contract rules first, reference last, because a tail-truncating client drops
@@ -74,8 +74,8 @@ const GET_CONTEXT_DESCRIPTION = `Find the Malloy entities that answer a plain-En
 search_targets: {target_type, search_text, example_values}; target_type: source|dimension|measure|view|join|dimensional_value; no search_text enumerates it. dimensional_value: one value as typed; stored strings return in entities[].values (gated: needs givens). scopes: {environment, package} + optional model_path, source, entity_name. user_prompt: the question, for ranking. offset pages sources, entity_offset a scoped source's fields. include_code or entity_name returns code.
 
 ## Response
-sources[], best first; a source repeats per model_path. source_info: resource_id -> execute_query's environmentName/packageName/modelPath/sourceName; docs (… = cut), one_line_summary, complete joins, givens, accessFilter/authorize, filter_params. entities[], only the matched ones: name, entity_type, description, data_type, classifications, relationship (fan-out), join_path, aliases, entity_id, values[], matched_targets[]. No score: the order is the ranking.
-ranking, returned of total_available, next_offset / next_entity_offset (35,000-char pages), warnings[], clusters, unresolved_targets. retrieval "indexing": retry soon. Errors carry retrieval_reason.`;
+sources[], best first; a source repeats per model_path. source_info: resource_id -> execute_query's environmentName/packageName/version/modelPath/sourceName; docs (… = cut), one_line_summary, complete joins, givens, accessFilter/authorize, filter_params. entities[], matched only: name, entity_type, description, data_type, classifications, relationship (fan-out), join_path, aliases, entity_id, values[], matched_targets[]. No score: the order is the ranking.
+ranking, returned of total_available, next_offset/next_entity_offset (35,000-char pages), warnings[], clusters, unresolved_targets. retrieval "indexing": retry soon. Errors carry retrieval_reason.`;
 
 /**
  * An error payload keeps the success shape's empty `sources: []`, so a caller
@@ -129,6 +129,29 @@ async function staleNoteFor(
       });
    }
    return staleNote;
+}
+
+/**
+ * Why a ranked search of the named version is refused, or undefined when it
+ * may run: nothing was named, or the named version is the package's `latest`.
+ */
+async function nonLatestSearchRefusal(
+   environmentStore: EnvironmentCatalog,
+   resolved: ResolvedRequest,
+   pkg: PackageIndex["pkg"],
+): Promise<string | undefined> {
+   const named = resolved.version?.requested();
+   if (named === undefined) return undefined;
+   const environment = await environmentStore.getEnvironment(
+      parseEnvironmentName(resolved.environmentName),
+      false,
+   );
+   const latest = await environment.getPackage(
+      parsePackageName(resolved.packageName),
+      false,
+   );
+   if (latest.getVersionId() === pkg.getVersionId()) return undefined;
+   return `A search reads only the package's latest version, and ${named} is not it (latest is ${latest.getVersionId() ?? "unversioned"}). Nothing was searched. Fix: drop scopes[].version to search latest; or list this version's sources and fields by sending the same scopes with no search_text; or make ${named} latest (PUT .../packages/${resolved.packageName}/latest) and search again.`;
 }
 
 /**
@@ -291,6 +314,8 @@ function runListing(
       new Map(),
       request.includeCode,
       droppedSources,
+      undefined,
+      pkgIndex.pkg.getVersionId(),
    );
    // A listing is alphabetical (listingOrder), not a ranking: it names the
    // ordering and omits a score rather than inventing one. Both counts are in
@@ -377,7 +402,11 @@ async function runContextQuery(
 
    let pkgIndex: PackageIndex;
    try {
-      pkgIndex = await retrieval.packageIndex(environmentName, packageName);
+      pkgIndex = await retrieval.packageIndex(
+         environmentName,
+         packageName,
+         resolved.version,
+      );
    } catch (error) {
       logger.warn("[MCP Tool getContext] index build failed", {
          environmentName,
@@ -413,6 +442,25 @@ async function runContextQuery(
          // reported by classifyToolError as an internal fault.
          new InvalidArgumentError(pagingError),
       );
+   }
+
+   // A ranked search reads the stored search index, which is kept for the
+   // package's `latest` only. A version that is not `latest` is refused here
+   // rather than answered from `latest`'s index. Its listings read its own
+   // loaded model, so they answer for it.
+   if (!resolved.listingOnly) {
+      const refusal = await nonLatestSearchRefusal(
+         environmentStore,
+         resolved,
+         pkgIndex.pkg,
+      );
+      if (refusal) {
+         return contextError(
+            uri,
+            `${environmentName}/${packageName}`,
+            new InvalidArgumentError(refusal),
+         );
+      }
    }
 
    const staleNote = await staleNoteFor(

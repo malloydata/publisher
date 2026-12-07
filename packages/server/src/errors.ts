@@ -3120,7 +3120,8 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "This is not transient: retrying fails the same way until the package's versions change.",
-            "The MCP tools serve the package's latest version. A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before these tools can read it.",
+            "To name a version, send `version` as a semantic version the package has, copied from a source card's source_info.resource_id.version, with no 'v' prefix. Omit it to read the package's latest. GET .../packages/{package}/versions lists the versions.",
+            "A package whose versions have no latest yet must have one made latest (PUT .../packages/{package}/latest) before a call that names no version can read it.",
          ],
       },
       // A package with versions and no `latest` yet: its own message.

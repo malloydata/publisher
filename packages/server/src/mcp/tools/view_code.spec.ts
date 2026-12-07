@@ -197,6 +197,7 @@ describe("a view's definition on the card", () => {
       const pkg = {
          getPackagePath: () => dir,
          defaultSkills: () => ({ skills: [], overrides: [] }),
+         getVersionId: () => undefined,
          listModels: async () => [{ path: "m.malloy" }],
          getModel: (p: string) =>
             p === "m.malloy"

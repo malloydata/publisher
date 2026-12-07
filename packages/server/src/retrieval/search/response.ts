@@ -63,6 +63,8 @@ function encodeIdSegment(segment: string): string {
 interface ResourceId {
    environment: string;
    package: string;
+   /** The version that answered; absent for a package with no versions. */
+   version?: string;
    model_path: string;
    source: string;
 }
@@ -196,6 +198,8 @@ export function toSourceResults(
    droppedSources: Set<string> = new Set(),
    /** Stored LLM source summaries, when the package has any. */
    summaries?: SummaryView,
+   /** The version that answered, copied onto every card's resource_id. */
+   version?: string,
 ): SourceCard[] {
    const bySource = new Map<string, SourceCard>();
 
@@ -222,6 +226,7 @@ export function toSourceResults(
                resource_id: {
                   environment: environmentName,
                   package: packageName,
+                  ...(version ? { version } : {}),
                   model_path: modelPathFallback,
                   source: name,
                },

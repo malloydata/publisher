@@ -9,6 +9,7 @@ import { z } from "zod/v3";
 import type { GivenValue } from "@malloydata/malloy";
 import { logger } from "../../logger";
 import { accessIdentityOf } from "../../service/access_record";
+import { VersionRef } from "../../service/identity";
 import type { Package } from "../../service/package";
 import type {
    McpExposureReader,
@@ -64,6 +65,12 @@ const executeQueryShape = {
       .string()
       .describe("Package containing the model, as list_packages returns it."),
    modelPath: z.string().describe("Path to the .malloy model file"),
+   version: z
+      .string()
+      .nullish()
+      .describe(
+         "The package version. Matches `source_info.resource_id.version` from `get_context`: copy `source_info.resource_id` verbatim: environment, package, model_path, version and source go in environmentName, packageName, modelPath, version and sourceName. Omit to use the pinned (latest) version. Do NOT prefix with 'v'.",
+      ),
    query: z
       .string()
       .optional()
@@ -118,7 +125,8 @@ const EXECUTE_QUERY_DESCRIPTION = `Run a Malloy query against a model and return
 - query is RESTRICTED: no raw SQL/import/##! (see its param doc).
 
 ## Response
-JSON, Credible's execute_query shape plus servedFrom and path:
+JSON:
+- version: the package version that answered.
 - rows: flat objects keyed by column name.
 - _meta: what flat rows drop (schema, render tags, annotations, connection_name, query_timezone).
 - _query_row_limit: the cap pushed into the SQL; _limit_source: "query" for the query's own limit:/top:, else "server_default".
@@ -183,6 +191,9 @@ export function registerExecuteQueryTool(
             filterParams,
             givens,
          } = params;
+         // Absent, empty or `latest` all name the package's `latest`; a
+         // malformed one is refused when the package is looked up.
+         const version = VersionRef.parse(params.version);
          // A caller can send the key even when the schema leaves it out, so
          // the setting decides, not the argument alone.
          const includeHiddenFilesAndSources =
@@ -206,6 +217,7 @@ export function registerExecuteQueryTool(
                   environmentName,
                   packageName,
                   modelPath,
+                  version,
                   sourceName,
                   queryName,
                   query,
@@ -311,13 +323,22 @@ export function registerExecuteQueryTool(
                         `Render tag problems: ${envelope.renderLogErrors.join("; ")}`,
                   ].filter(Boolean);
 
-                  return jsonResource(resultUri, envelope, {
-                     space: 2,
-                     // BigInt reaches here: compactResult is raw driver output and
-                     // DuckDB returns count() as one.
-                     replacer: bigIntReplacer,
-                     text: notes.length > 0 ? notes.join("\n\n") : undefined,
-                  });
+                  // Which version answered, so a caller that named none
+                  // can pin the next call to the same one.
+                  const answeredBy = answering.getVersionId();
+                  return jsonResource(
+                     resultUri,
+                     answeredBy
+                        ? { version: answeredBy, ...envelope }
+                        : envelope,
+                     {
+                        space: 2,
+                        // BigInt reaches here: compactResult is raw driver output and
+                        // DuckDB returns count() as one.
+                        replacer: bigIntReplacer,
+                        text: notes.length > 0 ? notes.join("\n\n") : undefined,
+                     },
+                  );
                },
             );
          } catch (queryError) {

@@ -6,6 +6,7 @@ import type {
    EnvironmentPeek,
    PackageLookup,
 } from "../service/environment_ports";
+import type { VersionRef } from "../service/identity";
 import type { Package } from "../service/package";
 import type { EmbeddingIndexStatus } from "./index/embedding_index";
 import {
@@ -85,12 +86,15 @@ export class RetrievalService {
    packageIndex(
       environmentName: string,
       packageName: string,
+      /** The version to index; absent means `latest`. */
+      version?: VersionRef,
    ): Promise<PackageIndex> {
       return getPackageIndex(
          this.registry.packageIndexes,
          this.environmentStore,
          environmentName,
          packageName,
+         version,
       );
    }
 

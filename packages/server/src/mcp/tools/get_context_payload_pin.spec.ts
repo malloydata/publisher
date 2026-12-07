@@ -208,6 +208,7 @@ const CUSTOMERS_MODEL = {
 
 const packageOf = (models: Record<string, unknown>) => ({
    defaultSkills: () => ({ skills: [], overrides: [] }),
+   getVersionId: () => undefined,
    listModels: async () => Object.keys(models).map((p) => ({ path: p })),
    getModel: (p: string) => models[p],
 });

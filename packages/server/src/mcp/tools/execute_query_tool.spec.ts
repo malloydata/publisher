@@ -746,19 +746,21 @@ describe("execute_query on a package with published versions", () => {
       return { store, asked: () => asked };
    }
 
-   it("takes no version: the MCP tools serve latest", () => {
-      expect(captureTool({}).shape).not.toHaveProperty("version");
-      expect(
-         captureTool({}, serverRootWith(AUTHORING)).shape,
-      ).not.toHaveProperty("version");
+   it("takes an optional version on both the curated and the authoring surface", () => {
+      expect(captureTool({}).shape).toHaveProperty("version");
+      expect(captureTool({}, serverRootWith(AUTHORING)).shape).toHaveProperty(
+         "version",
+      );
    });
 
    it("queries the package's latest, naming no version", async () => {
       const { store, asked } = versionedStore({ versionId: "1.2.0" });
       expect((await captureHandler(store)(args)).isError).not.toBe(true);
       expect(
-         asked().map(
-            (o) => (o as { versionId?: unknown } | undefined)?.versionId,
+         asked().map((o) =>
+            (
+               o as { versionId?: { requested(): unknown } } | undefined
+            )?.versionId?.requested(),
          ),
       ).toEqual([undefined]);
    });

@@ -26,6 +26,7 @@ type EnvSpec = {
 /** One package with a source, two fields, and a join, enough to list. */
 const servedPackage = {
    defaultSkills: () => ({ skills: [], overrides: [] }),
+   getVersionId: () => undefined,
    listModels: async () => [{ path: "shop.malloy" }],
    getModel: () => ({
       getSourceInfos: () => [

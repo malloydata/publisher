@@ -341,6 +341,7 @@ const mockModel = {
    getQueries: () => [],
 };
 const mockPackage = {
+   getVersionId: () => undefined,
    listModels: async () => [{ path: "ecommerce.malloy" }],
    getModel: () => mockModel,
    defaultSkills: () => ({ skills: [], overrides: [] }),
@@ -359,6 +360,7 @@ const mockManySourceModel = {
    getQueries: () => [],
 };
 const mockManySourcePackage = {
+   getVersionId: () => undefined,
    listModels: async () => [{ path: "many.malloy" }],
    getModel: () => mockManySourceModel,
    defaultSkills: () => ({ skills: [], overrides: [] }),
@@ -429,6 +431,7 @@ const mockAliasModel = {
    }),
 };
 const mockAliasPackage = {
+   getVersionId: () => undefined,
    listModels: async () => [{ path: "b.malloy" }],
    getModel: () => mockAliasModel,
    defaultSkills: () => ({ skills: [], overrides: [] }),
@@ -485,6 +488,7 @@ const mockDistinctSpellingModel = {
    getModelDef: () => mockDistinctSpellingDefs,
 };
 const mockDistinctSpellingPackage = {
+   getVersionId: () => undefined,
    listModels: async () => [{ path: "d.malloy" }],
    getModel: () => mockDistinctSpellingModel,
    defaultSkills: () => ({ skills: [], overrides: [] }),
@@ -512,6 +516,7 @@ const mockLongDocModel = {
    getQueries: () => [],
 };
 const mockLongDocPackage = {
+   getVersionId: () => undefined,
    listModels: async () => [{ path: "rooms.malloy" }],
    getModel: () => mockLongDocModel,
    defaultSkills: () => ({ skills: [], overrides: [] }),
@@ -547,6 +552,7 @@ const mockTwoSourceModel = {
 };
 
 const mockTwoSourcePackage = {
+   getVersionId: () => undefined,
    listModels: async () => [{ path: "sales.malloy" }],
    getModel: () => mockTwoSourceModel,
    defaultSkills: () => ({ skills: [], overrides: [] }),
@@ -810,6 +816,7 @@ describe("get_context discovery tiers", () => {
       // produce the same results: []. The note is what tells an agent the
       // difference (a failed load never gets here: getPackage throws).
       const emptyPackage = {
+         getVersionId: () => undefined,
          listModels: async () => [{ path: "importer.malloy" }],
          getModel: () => ({ getSourceInfos: () => [], getQueries: () => [] }),
       };
@@ -1215,6 +1222,7 @@ describe("get_context discovery tiers", () => {
       const handler = captureHandler({
          getEnvironment: async () =>
             envWith(async () => ({
+               getVersionId: () => undefined,
                listModels: async () => [{ path: "b.malloy" }],
                getModel: () => model,
             })),
@@ -1281,6 +1289,7 @@ describe("get_context discovery tiers", () => {
       const handler = captureHandler({
          getEnvironment: async () =>
             envWith(async () => ({
+               getVersionId: () => undefined,
                listModels: async () => [{ path: "s.malloy" }],
                getModel: () => model,
             })),
@@ -1381,6 +1390,7 @@ describe("get_context discovery tiers", () => {
          getEnvironment: async () =>
             ({
                getPackage: async () => ({
+                  getVersionId: () => undefined,
                   listModels: async () => [{ path: "h.malloy" }],
                   getModel: () => hiddenModel,
                   defaultSkills: () => ({ skills: [], overrides: [] }),
@@ -1638,6 +1648,7 @@ describe("get_context source governance and field types", () => {
       ],
    };
    const gatedPackage = {
+      getVersionId: () => undefined,
       listModels: async () => [{ path: "governed.malloy" }],
       getModel: () => gatedModel,
    };
@@ -1735,6 +1746,7 @@ describe("get_context source governance and field types", () => {
       const handler = captureHandler({
          getEnvironment: async () =>
             envWith(async () => ({
+               getVersionId: () => undefined,
                listModels: async () => [{ path: "typed.malloy" }],
                getModel: () => typedModel,
             })),
@@ -1764,6 +1776,7 @@ describe("get_context source governance and field types", () => {
       const handler = captureHandler({
          getEnvironment: async () =>
             envWith(async () => ({
+               getVersionId: () => undefined,
                listModels: async () => [{ path: "wordy.malloy" }],
                getModel: () => ({
                   getSourceInfos: () => [
@@ -1829,6 +1842,7 @@ describe("get_context source governance and field types", () => {
       const handler = captureHandler({
          getEnvironment: async () =>
             envWith(async () => ({
+               getVersionId: () => undefined,
                listModels: async () => [{ path: "finance.malloy" }],
                getModel: () => model,
             })),
@@ -1888,6 +1902,7 @@ describe("get_context discovery under a lock (secure givens)", () => {
       captureHandler({
          getEnvironment: async () =>
             envWith(async () => ({
+               getVersionId: () => undefined,
                listModels: async () => [{ path: "clinic.malloy" }],
                getModel: () => model,
             })),
@@ -2010,6 +2025,7 @@ describe("get_context accessFilter deny-all drop", () => {
          getSources: () => [apiSource],
       };
       return {
+         getVersionId: () => undefined,
          listModels: async () => [{ path: "m.malloy" }],
          getModel: () => model,
       };
@@ -2119,6 +2135,7 @@ describe("get_context accessFilter deny-all drop", () => {
          // before "b_open" — the deny-all model comes first on purpose, to
          // pin that a later open occurrence is not blacked out by an
          // earlier drop.
+         getVersionId: () => undefined,
          listModels: async () => [
             { path: "a_locked.malloy" },
             { path: "b_open.malloy" },
@@ -2166,6 +2183,7 @@ describe("get_context accessFilter deny-all drop", () => {
          getSources: () => [apiSource],
       };
       return {
+         getVersionId: () => undefined,
          listModels: async () => [{ path: "m.malloy" }],
          getModel: () => model,
       };
@@ -2251,6 +2269,7 @@ describe("get_context truncation reporting", () => {
       getQueries: () => [],
    };
    const widePackage = {
+      getVersionId: () => undefined,
       listModels: async () => [{ path: "wide.malloy" }],
       getModel: () => wideModel,
    };
@@ -2367,6 +2386,7 @@ describe("get_context field listing paging controls", () => {
       captureHandler({
          getEnvironment: async () =>
             envWith(async () => ({
+               getVersionId: () => undefined,
                listModels: async () => [{ path: "wide.malloy" }],
                getModel: () => wideModel,
             })),
@@ -2494,6 +2514,7 @@ describe("get_context duplicate and visibility handling", () => {
          const handler = captureHandler({
             getEnvironment: async () =>
                envWith(async () => ({
+                  getVersionId: () => undefined,
                   listModels: async () => models.map((path) => ({ path })),
                   getModel: () => ({
                      getSourceInfos: () => [sharedSource],
@@ -2532,6 +2553,7 @@ describe("get_context duplicate and visibility handling", () => {
       const handler = captureHandler({
          getEnvironment: async () =>
             envWith(async () => ({
+               getVersionId: () => undefined,
                listModels: async () => [{ path: "nested.malloy" }],
                getModel: () => ({
                   getSourceInfos: () => [
@@ -2595,6 +2617,7 @@ describe("get_context duplicate and visibility handling", () => {
       const handler = captureHandler({
          getEnvironment: async () =>
             envWith(async () => ({
+               getVersionId: () => undefined,
                listModels: async () => [{ path: "u.malloy" }],
                getModel: () => ({
                   getSourceInfos: () => [
@@ -2679,6 +2702,7 @@ describe("get_context same-named fields in sibling sources", () => {
       captureHandler({
          getEnvironment: async () =>
             envWith(async () => ({
+               getVersionId: () => undefined,
                listModels: async () => [{ path: "s.malloy" }],
                getModel: () => model,
             })),
@@ -2786,6 +2810,7 @@ describe("get_context source documentation", () => {
       captureHandler({
          getEnvironment: async () =>
             envWith(async () => ({
+               getVersionId: () => undefined,
                listModels: async () => [{ path: "m.malloy" }],
                getModel: () => m,
             })),
@@ -2876,6 +2901,7 @@ describe("get_context include_code", () => {
       captureHandler({
          getEnvironment: async () =>
             envWith(async () => ({
+               getVersionId: () => undefined,
                listModels: async () => [{ path: "o.malloy" }],
                getModel: () => model,
             })),
@@ -2954,6 +2980,7 @@ describe("get_context converged request shape", () => {
       captureConverged({
          getEnvironment: async () =>
             envWith(async () => ({
+               getVersionId: () => undefined,
                listModels: async () => [{ path: "m.malloy" }],
                getModel: () => convergedModel,
             })),
@@ -3011,6 +3038,7 @@ describe("get_context converged request shape", () => {
          await captureConverged({
             getEnvironment: async () =>
                envWith(async () => ({
+                  getVersionId: () => undefined,
                   listModels: async () => [{ path: "m.malloy" }],
                   getModel: () => ({
                      ...convergedModel,
@@ -3116,6 +3144,7 @@ describe("deprecated: #(filter) — get_context filter_params", () => {
       const handler = captureConverged({
          getEnvironment: async () =>
             envWith(async () => ({
+               getVersionId: () => undefined,
                listModels: async () => [{ path: "s.malloy" }],
                getModel: () => model,
             })),
@@ -3146,6 +3175,7 @@ describe("deprecated: #(filter) — get_context filter_params", () => {
       const handler = captureConverged({
          getEnvironment: async () =>
             envWith(async () => ({
+               getVersionId: () => undefined,
                listModels: async () => [{ path: "s.malloy" }],
                getModel: () => model,
             })),
@@ -3178,6 +3208,7 @@ describe("get_context catalog browse", () => {
       captureConverged({
          getEnvironment: async () =>
             envWith(async () => ({
+               getVersionId: () => undefined,
                listModels: async () => [{ path: "s.malloy" }],
                getModel: () => model,
             })),
