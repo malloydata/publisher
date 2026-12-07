@@ -1,5 +1,5 @@
 ---
-"@malloy-publisher/server": minor
+"@malloy-publisher/server": patch
 ---
 
 `#(materialize)` stores a view's or a named query's result, as `#@ persist` does there
