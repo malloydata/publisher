@@ -12,6 +12,7 @@ import {
    joinRollupBranches,
    parentKeyProblem,
    unmatchedRowProblem,
+   wideIntegerKeyDetail,
 } from "./join_rollup";
 
 const CHILD = "segments@file:///p/m.malloy";
@@ -688,6 +689,54 @@ describe("joinedKeyProblem", () => {
             "seg_id",
             "repeated",
          ),
+      ).toBeUndefined();
+   });
+});
+
+describe("wideIntegerKeyDetail", () => {
+   const bigint = { type: "number", numberType: "bigint" };
+   const keyed = (joining: KeyType) =>
+      join({
+         keySides: {
+            joined: bigint,
+            joining: { label: { field: "id" }, type: joining },
+         },
+      });
+   const typed = (t: string | undefined) => () => t;
+
+   it("reads the rollup of a bigint key its build stored as a narrower integer", () => {
+      expect(
+         wideIntegerKeyDetail(keyed(bigint), "duckdb", typed("BIGINT")),
+      ).toBeUndefined();
+   });
+
+   it("answers live when the rollup's key is a 128-bit integer, or its type is unknown", () => {
+      expect(
+         wideIntegerKeyDetail(keyed(bigint), "duckdb", typed("HUGEINT")),
+      ).toBe(
+         "the rollup's key `segments.flight_id` is a 128-bit integer " +
+            "(HUGEINT), whose comparison with the query's key can't be " +
+            "checked (DuckDB compares a HUGEINT with a UHUGEINT as DOUBLE); " +
+            "the join answers live",
+      );
+      expect(
+         wideIntegerKeyDetail(keyed(bigint), "duckdb", typed(undefined)),
+      ).toMatch(/whose native type its rollup did not record/);
+   });
+
+   it("answers live when the joined source records no dialect", () => {
+      expect(
+         wideIntegerKeyDetail(keyed(bigint), undefined, typed("BIGINT")),
+      ).toMatch(/whose dialect is not recorded/);
+   });
+
+   it("needs nothing for an integer side, or on a dialect with no unsigned 128-bit integer", () => {
+      const integer = { type: "number", numberType: "integer" };
+      expect(
+         wideIntegerKeyDetail(keyed(integer), "duckdb", typed("UHUGEINT")),
+      ).toBeUndefined();
+      expect(
+         wideIntegerKeyDetail(keyed(bigint), "postgres", typed(undefined)),
       ).toBeUndefined();
    });
 });

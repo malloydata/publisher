@@ -1,6 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import {
+   assertRefinementWhere,
+   assertTimezoneReads,
+   type ExtractQueryTarget,
+} from "./extracts/extract_query_checks";
 import { readTargetContainers, readUpstreamSchemas } from "./materialization";
 import type {
    GivenValue,
@@ -14,6 +19,8 @@ import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { recordAuthorizeGuardRejection } from "../authorize_metrics";
+import { parseMalloynb } from "./deprecated/malloynb";
+import { compileNotebookCells } from "./model_notebook_cell";
 import { NOTEBOOK_FILE_SUFFIX } from "../constants";
 import {
    AccessDeniedError,
@@ -29,6 +36,7 @@ import {
 } from "../errors";
 import { logger } from "../logger";
 import { getPackageLoadPool } from "../package_load/package_load_pool";
+import { redactStorageUrls } from "../pg_helpers";
 import {
    assertSafePackageName,
    assertSafeRelativeModelPath,
@@ -42,17 +50,19 @@ import {
    packageRelativeText,
    withPackageRelativeErrors,
 } from "../package_relative_text";
-import { packageURLReader, readPackageURL } from "../utils";
+import {
+   packageRelativePath,
+   packageURLReader,
+   readPackageURL,
+} from "../utils";
 import {
    ANNOTATION_GATE_NEAR_MISS_CODE,
-   ANNOTATION_NEAR_MISS_CODE,
+   ANNOTATION_MALFORMED_ROUTE_CODE,
    annotationNearMisses,
+   indexRuleFindings,
    authoredNotes,
 } from "./annotation_near_miss";
-import {
-   findingSeverity,
-   MATERIALIZATION_NEAR_MISS_CODE,
-} from "./annotation_reader";
+import { findingSeverity } from "./annotation_reader";
 import { assertNoCallerAuthorizeAnnotation, gateNearMissOf } from "./authorize";
 import type { CallerRegion } from "./caller_joins";
 import { compileDocument, type CompiledDocument } from "./compile_document";
@@ -77,14 +87,16 @@ import {
 } from "./materialization";
 
 import { Package } from "./package";
-import type { components } from "../api";
 import {
    carriesArtifactTag,
    isReportEligiblePath,
    notebookReaderProblem,
 } from "./report";
 import { translatorMalloyError } from "./translator_error";
-import { extractBinderOf } from "./extracts/extract_binding";
+import {
+   ExtractRerootTextChangedError,
+   extractBinderOf,
+} from "./extracts/extract_binding";
 import { formatProblem, lastRunStatementText } from "./query_text";
 import {
    refinementRefused,
@@ -264,6 +276,11 @@ interface CompileContext extends CompileRequest {
     * own at "append").
     */
    viewTargets: ViewTarget[];
+   /**
+    * The extracts' targets as a query's checks read them, a named query
+    * target's declaration at the URL this compile names its file by.
+    */
+   extractQueryTargets: ExtractQueryTarget[];
 }
 
 export async function compileSource(
@@ -453,15 +470,17 @@ function assertValidCompileRequest({
          throw err;
       }
    }
-   // A notebook (.malloynb) is markdown + cells, not a model, so compiling
-   // against it only yields a confusing parse error.
+   // A notebook (.malloynb) is markdown + cells. Text appended to it extends
+   // the model its cells compile to, the one /query runs it in; it has no
+   // file text to replace.
    if (
       modelName.endsWith(NOTEBOOK_FILE_SUFFIX) &&
-      (scope !== "package" || source !== undefined)
+      (scope === "file" || (scope === "package" && source !== undefined))
    ) {
       throw new BadRequestError(
-         `Cannot compile against a notebook ("${modelName}"). ` +
-            `/compile takes a .malloy model path.`,
+         `Cannot compile a notebook ("${modelName}") at scope "${scope}". ` +
+            `Fix: use scope "append" to check text against the notebook's ` +
+            `cells, or name a .malloy model to replace its text.`,
       );
    }
 }
@@ -512,10 +531,12 @@ async function openCompileContext(
    );
    const asCompiled = async (url: URL, text: string): Promise<string> => {
       if (!binder || url.protocol !== "file:") return text;
-      const relative = path
-         .relative(packagePath, fileURLToPath(url))
-         .replace(/\\/g, "/");
-      return binder.rerootedText(relative, text);
+      // As spelled, or through the package's realpath, which the reader
+      // also accepts; a file outside, the reader refuses.
+      const relative = packageRelativePath(packagePath, fileURLToPath(url));
+      return relative === undefined
+         ? text
+         : binder.rerootedText(relative, text);
    };
    const { fullSource, callerRegion } =
       scope === "append"
@@ -653,6 +674,7 @@ async function openCompileContext(
       pkg,
       gateModel,
       hasExactGateModel,
+      extractQueryTargets: binder?.queryTargets() ?? [],
       viewTargets: (binder?.viewTargets() ?? []).map((t) => {
          // Named by this compile's URL for the file that declares it.
          const url =
@@ -685,7 +707,9 @@ async function openCompileContext(
 
 /**
  * The append-scope virtual file: the saved model with the caller's text
- * after it, and where that text starts.
+ * after it, and where that text starts. For a notebook it is the caller's
+ * text alone: it extends the model the notebook's cells compile to
+ * (`loadAppendBase`), so its lines are the caller's own.
  */
 async function appendToSavedModel(
    packagePath: string,
@@ -695,12 +719,15 @@ async function appendToSavedModel(
    /** The saved model's text as the package compiles it (its extract targets re-rooted). */
    compiled: (text: string) => Promise<string> = async (text) => text,
 ): Promise<{ fullSource: string; callerRegion: CallerRegion }> {
+   const notebook = modelPath.endsWith(NOTEBOOK_FILE_SUFFIX);
    let modelContent = "";
    try {
       // Confined: a saved model that links out of the package is not read.
-      modelContent = await compiled(
-         await readPackageURL(packagePath, pathToFileURL(modelPath)),
-      );
+      if (!notebook) {
+         modelContent = await compiled(
+            await readPackageURL(packagePath, pathToFileURL(modelPath)),
+         );
+      }
    } catch {
       // Empty content; a missing model is refused by `loadAppendBase`.
    }
@@ -1013,7 +1040,12 @@ async function compileAppend(
       await ctx.runEarlyGate();
    }
 
-   return compileVirtualFile(ctx);
+   // A notebook's virtual file holds only the caller's text, so it extends
+   // the notebook's model rather than loading as a model of its own.
+   return compileVirtualFile(
+      ctx,
+      ctx.modelName.endsWith(NOTEBOOK_FILE_SUFFIX) ? appendBase : undefined,
+   );
 }
 
 /**
@@ -1032,10 +1064,16 @@ async function loadAppendBase(
    // resolves and the construct is never classified. So a base model that
    // will not load fails the request rather than lowering the gate.
    try {
-      const appendBase = runtime.loadModel(pathToFileURL(modelPath));
+      const appendBase = modelName.endsWith(NOTEBOOK_FILE_SUFFIX)
+         ? await loadNotebookBase(ctx)
+         : runtime.loadModel(pathToFileURL(modelPath));
       const baseModel = await appendBase.getModel();
       return { appendBase, baseModel };
    } catch (thrown) {
+      // The saved file is not the text its extracts were bound from: the
+      // caller can act on that (reload), so it keeps its own 424 and message,
+      // which names the file package-relative.
+      if (thrown instanceof ExtractRerootTextChangedError) throw thrown;
       const error = await explainUnresolvedTables(
          thrown,
          (name) => runtime.connections.lookupConnection(name),
@@ -1065,6 +1103,17 @@ async function loadAppendBase(
                error.problems.map((p) => p.message).join("; "),
          );
       }
+      if (error instanceof ModelCompilationError) {
+         // A notebook's own refusal, such as a cell whose sql() embeds a
+         // gated source. /query on the same notebook answers with this
+         // message, redacted the same way, so it is safe to show here.
+         throw new CompileRefusedError(
+            `Cannot validate the submitted source: the model ` +
+               `"${modelName}" does not compile, so there is nothing ` +
+               `to check the submitted source against. ` +
+               redactStorageUrls(error.message),
+         );
+      }
       // Missing file, permission, anything else: the caller named a
       // model this server cannot load, which is theirs to correct.
       throw new CompileRefusedError(
@@ -1072,6 +1121,30 @@ async function loadAppendBase(
             `"${modelName}" could not be loaded to check it against.`,
       );
    }
+}
+
+/**
+ * The model a notebook's cells compile to, built as /query builds it: each
+ * Malloy cell extends the one before (`compileNotebookCells`). A notebook
+ * with no Malloy cells is an empty model.
+ */
+async function loadNotebookBase(
+   ctx: CompileContext,
+): Promise<ModelMaterializer> {
+   const { runtime, modelPath, modelName } = ctx;
+   const modelUrl = pathToFileURL(modelPath);
+   // Through the compile's reader: confined to the package, overlay first.
+   const text = await ctx.readText(modelUrl.toString());
+   if (text === undefined) {
+      throw new Error(`Could not read notebook ${modelName}`);
+   }
+   const importBaseURL = new URL(".", modelUrl);
+   const { materializer } = await compileNotebookCells(
+      runtime,
+      importBaseURL,
+      parseMalloynb(text, modelName).statements,
+   );
+   return materializer ?? runtime.loadModel("", { importBaseURL });
 }
 
 // Only a refusal is counted; anything else the gate rethrows is an infrastructure failure.
@@ -1308,8 +1381,77 @@ function viewCallAsServed(
    };
 }
 
+/**
+ * Refuse `queryMaterializer`'s query, compiled, as the query route refuses
+ * a query an extract's copy would answer differently from live
+ * (extracts/extract_query_checks.ts): a refinement's where: on an output
+ * that is not a plain projection, and a timezone: query over a stored
+ * truncation. Nothing for a query that does not compile, which reports
+ * why where its compile is read.
+ */
+async function assertExtractReads(
+   ctx: CompileContext,
+   queryMaterializer: QueryMaterializer | undefined,
+): Promise<void> {
+   if (!queryMaterializer || ctx.extractQueryTargets.length === 0) return;
+   let compiled: { _query?: unknown; _modelDef?: ModelDef };
+   try {
+      compiled = (await queryMaterializer.getPreparedQuery()) as {
+         _query?: unknown;
+         _modelDef?: ModelDef;
+      };
+   } catch {
+      return;
+   }
+   assertRefinementWhere(
+      compiled._query,
+      compiled._modelDef,
+      ctx.extractQueryTargets,
+   );
+   assertTimezoneReads(
+      compiled._query,
+      compiled._modelDef,
+      ctx.extractQueryTargets,
+   );
+}
+
+/**
+ * The compiled text's refined call of a view target (the caller's whole
+ * text at scope "append", the file's last `run:` otherwise) judged as the
+ * query route judges it: re-rooted on its copy and compiled over the model
+ * as served, refused with EXTRACT_REFINEMENT_REFUSED when it does not
+ * compile there or breaks the where: rule. Nothing for text that calls no
+ * view target. Its live compile, which fails on a refinement only the copy
+ * can take, is never the answer.
+ */
+async function assertViewCallAsServed(ctx: CompileContext): Promise<void> {
+   if (ctx.source === undefined) return;
+   const text =
+      ctx.scope === "append" ? ctx.source : lastRunStatementText(ctx.source);
+   const served = ctx.pkg.getModel(ctx.modelName);
+   if (text === undefined || !served?.getModelDef()) return;
+   const rerooted = served.rerootExtractViewCall({ query: text });
+   const run =
+      rerooted?.request.query !== undefined
+         ? lastRunStatementText(rerooted.request.query)
+         : undefined;
+   const query = run === undefined ? undefined : served.loadServedQuery(run);
+   if (!rerooted || !query) return;
+   try {
+      await query.getPreparedQuery();
+   } catch (error) {
+      if (error instanceof MalloyError) {
+         throw refinementRefused(rerooted.target, error);
+      }
+      throw error;
+   }
+   await assertExtractReads(ctx, query);
+}
+
 async function compileVirtualFile(
    ctx: CompileContext,
+   /** A notebook's model: the virtual file extends it rather than loading alone. */
+   base?: ModelMaterializer,
 ): Promise<CompileSourceResult> {
    const {
       runtime,
@@ -1324,7 +1466,9 @@ async function compileVirtualFile(
       tagProblems,
    } = ctx;
    try {
-      const modelMaterializer = runtime.loadModel(virtualUrl);
+      const modelMaterializer = base
+         ? base.extendModel(virtualUrl)
+         : runtime.loadModel(virtualUrl);
       const model = await modelMaterializer.getModel();
 
       // Resolve the final query's materializer once (if there is one).
@@ -1375,6 +1519,11 @@ async function compileVirtualFile(
             }
          }
       }
+      // A query the copy would answer differently from live is refused as
+      // the query route refuses it, at every scope: a file's own view call,
+      // which only a query re-roots, judged as the query route runs it.
+      await assertExtractReads(ctx, queryMaterializer ?? undefined);
+      if (scope !== "append") await assertViewCallAsServed(ctx);
       if (includeSql && queryMaterializer) {
          // A given value the compiled text's own filter types cannot read is
          // a 400, as on the query route; checked against the submitted text's
@@ -1426,7 +1575,9 @@ async function compileVirtualFile(
       // whole file only, like the lint. Malloy's own `malformed-route` is
       // already in `model.problems`.
       const nearMissProblems: LogMessage[] =
-         scope === "append" ? [] : nearMissLogMessages(model._modelDef);
+         scope === "append"
+            ? appendedIndexProblems(model._modelDef, ctx.callerRegion)
+            : nearMissLogMessages(model._modelDef);
       // A parameter default publish refuses (a 424 on load), reported as the
       // compile error it is, at every scope: a saved model with one never
       // loaded, so at "append" it is the caller's new text's.
@@ -1455,6 +1606,12 @@ async function compileVirtualFile(
             (name) => runtime.connections.lookupConnection(name),
             ctx.readText,
          ));
+      // A refined call of a view target fails the appended text's live
+      // compile; the query route answers it from the copy, so it is judged
+      // there, never by its live diagnostic.
+      if (error instanceof MalloyError) {
+         await assertViewCallAsServed(ctx);
+      }
       if (error instanceof MalloyError) {
          return {
             problems: tagProblems([
@@ -1487,6 +1644,17 @@ async function compilePackageDryRun(
    } = ctx;
    await gateReplacementOnMainThread(ctx);
    const outcome = await loadPackageInWorker(ctx);
+   // A replacement's own query is refused as the query route would refuse it.
+   if (source !== undefined) {
+      let finalQuery: QueryMaterializer | undefined;
+      try {
+         finalQuery = ctx.runtime.loadModel(ctx.virtualUrl).loadFinalQuery();
+      } catch {
+         finalQuery = undefined;
+      }
+      await assertExtractReads(ctx, finalQuery);
+      await assertViewCallAsServed(ctx);
+   }
 
    // Package scope intentionally reports diagnostics from every model
    // the reload compiler sees, including files hidden from discovery.
@@ -1592,20 +1760,7 @@ async function compilePackageDryRun(
    })) {
       collect([problem], (problem as { model?: string }).model);
    }
-   // A stored table of a source the dry run plans whose strings compare
-   // unknown, as the served package's bind holds it: the package warning,
-   // and a fact on the source's summary row.
-   const unknownStrings = storedStringsUnknown(ctx, outcome);
-   for (const warning of unknownStrings) {
-      collect(
-         [warningAsProblem(warning, warning.code ?? UNCODED_REPORT_FINDING)],
-         warning.model,
-      );
-   }
-   const materializationSummary = withStringsUnknownFacts(
-      dryRunSummary(ctx, outcome),
-      unknownStrings,
-   );
+   const materializationSummary = dryRunSummary(ctx, outcome);
    if (source !== undefined && outcome.replacementMatchedExisting === false) {
       collect(
          [
@@ -1642,69 +1797,6 @@ function dryRunSummary(
    return ctx.pkg
       .materialization()
       .materializationSummary({ plan, persistedViews, refusedRollups });
-}
-
-type ApiPackageWarning = components["schemas"]["PackageWarning"];
-
-/**
- * The served package's `stored-strings-compare-unknown` warnings for the
- * sources the dry run's plan names (by name and model): what a build of the
- * edited package is bound against until it rebuilds those tables.
- */
-function storedStringsUnknown(
-   ctx: CompileContext,
-   outcome: Awaited<ReturnType<typeof loadPackageInWorker>>,
-): ApiPackageWarning[] {
-   const workerPlan = outcome.buildPlan;
-   if (!workerPlan?.ok) return [];
-   const planned = new Set(
-      Object.values(workerPlan.packagePlan.plan?.sources ?? {}).map(
-         (s) => `${s.modelPath ?? ""}\u0000${s.name}`,
-      ),
-   );
-   return ctx.pkg
-      .materialization()
-      .storedStringsCompareUnknownWarnings()
-      .filter((w) =>
-         planned.has(`${w.model ?? ""}\u0000${w.sourceName ?? ""}`),
-      );
-}
-
-/**
- * `summary` with a `stringsCompare` fact on the row of each stored table a
- * `stored-strings-compare-unknown` warning names: `unknown`, and why.
- */
-export function withStringsUnknownFacts(
-   summary: MaterializationSummary | undefined,
-   unknown: readonly ApiPackageWarning[],
-): MaterializationSummary | undefined {
-   if (!summary || unknown.length === 0) return summary;
-   const why = new Map(
-      unknown.map((w) => [w.sourceEntityId ?? "", w.reason ?? ""]),
-   );
-   return {
-      ...summary,
-      items: summary.items.map((item) => {
-         const reason =
-            item.sourceEntityId !== undefined
-               ? why.get(item.sourceEntityId)
-               : undefined;
-         return reason === undefined
-            ? item
-            : {
-                 ...item,
-                 facts: [
-                    ...(item.facts ?? []),
-                    {
-                       fact: "stringsCompare",
-                       value: `unknown (${reason})`,
-                       basis: "exact",
-                       method: "catalog",
-                    },
-                 ],
-              };
-      }),
-   };
 }
 
 /**
@@ -1855,13 +1947,38 @@ function warningAsProblem(
 }
 
 /**
+ * The index rule's findings on the caller's appended text only, as errors:
+ * the saved model's own notes are its load's to report.
+ */
+function appendedIndexProblems(
+   modelDef: ModelDef,
+   region: CallerRegion | undefined,
+): LogMessage[] {
+   if (region?.kind !== "span") return [];
+   const appended = authoredNotes(modelDef).filter(
+      (note) =>
+         note.at?.url === region.url &&
+         note.at.range.start.line >= region.fromLine,
+   );
+   return indexRuleFindings(appended).map(
+      (finding) =>
+         ({
+            message: `${finding.message}; ${finding.rewrite}`,
+            severity: findingSeverity(finding),
+            code: finding.code,
+            ...(finding.at ? { at: finding.at } : {}),
+         }) as LogMessage,
+   );
+}
+
+/**
  * The near-miss scan's findings on a compiled file: a misspelled gate as an
  * error, since the load refuses it, and every other near miss as a warning.
  */
 export function nearMissLogMessages(modelDef: ModelDef): LogMessage[] {
    const notes = authoredNotes(modelDef);
    const gates: LogMessage[] = notes.flatMap((note) => {
-      const message = gateNearMissOf(note.text);
+      const message = note.output ? undefined : gateNearMissOf(note.text);
       return message === undefined
          ? []
          : [
@@ -1873,14 +1990,12 @@ export function nearMissLogMessages(modelDef: ModelDef): LogMessage[] {
               } as LogMessage,
            ];
    });
-   // A near miss of a materialization route fails the load, so the editor
-   // sees it as the error it is; any other near miss is a warning.
+   // A finding that fails the load (a near miss of a materialization route,
+   // an invalid `#(column)`, a misplaced or unparseable note on an owned
+   // route) is the error it is; any other near miss is a warning. A prefix
+   // Malloy cannot route is Malloy's own compile warning already.
    const warnings = annotationNearMisses(notes)
-      .filter(
-         (finding) =>
-            finding.code === ANNOTATION_NEAR_MISS_CODE ||
-            finding.code === MATERIALIZATION_NEAR_MISS_CODE,
-      )
+      .filter((finding) => finding.code !== ANNOTATION_MALFORMED_ROUTE_CODE)
       .map((finding) => ({
          message: `${finding.message}; ${finding.rewrite}`,
          severity: findingSeverity(finding),

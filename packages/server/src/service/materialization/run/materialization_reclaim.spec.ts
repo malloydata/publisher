@@ -27,7 +27,7 @@ import {
    type RunCollaborators,
 } from "./materialization_service";
 import {
-   storageBindingResolverFor,
+   runStoreBindingResolverFor,
    writeTargetsIn,
 } from "../../versions/materialization_scope";
 import { autoRunTableName } from "../../../test_helpers/readable_table_name";
@@ -104,11 +104,11 @@ function writePackage(
          "model.malloy": [
             "##! experimental.persistence",
             `source: base is warehouse.sql("SELECT ${answer} AS answer")`,
-            '#@ persist name="summary"',
+            '#(materialize) name="summary"',
             "source: summary is base -> { group_by: answer }",
             ...(detail
                ? [
-                    '#@ persist name="detail"',
+                    '#(materialize) name="detail"',
                     "source: detail is base -> { group_by: doubled is answer * 2 }",
                  ]
                : []),
@@ -216,8 +216,8 @@ describe("reclaiming an archived version's tables", () => {
          },
       });
       // As EnvironmentStore.bindVersionRegistry sets it.
-      created.setStorageBindingResolver(
-         storageBindingResolverFor(repo, ENV_ID),
+      created.setRunStoreBindingResolver(
+         runStoreBindingResolverFor(repo, ENV_ID),
       );
       return created;
    }

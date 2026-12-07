@@ -1,13 +1,12 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// P2-21: `col_a` (database) and `twin_a` (`storage="lake"`) compile to one
-// build, so they once shared one address: the run's manifest kept whichever
-// built last, and `col_b`, a database source over `col_a`, was handed the
-// stored twin's entry (which a database build drops) and missed strictly.
-// The storage twin now folds its destination into its address
-// (foldDistinctTableNames), so one run builds both, and `col_b` builds over
-// `col_a`'s database entry, whether `twin_a` builds or fails.
+// P2-21: `col_a` and `twin_a` (`name="twin_t"`) compile to one build, so
+// they once shared one address: the run's manifest kept whichever built
+// last, and `col_b`, a source over `col_a`, could be handed the twin's entry.
+// The twin folds its `name=` into its address (foldDistinctTableNames), so
+// one run builds both, and `col_b` builds over `col_a`'s entry, whether
+// `twin_a` builds or fails.
 
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import { afterEach, describe, expect, it } from "bun:test";
@@ -40,7 +39,7 @@ function compiled() {
    const twin_a = fakeSource({
       name: "twin_a",
       sourceEntityId: SHARED,
-      annotationFields: { storage: "lake" },
+      annotationFields: { name: "twin_t" },
    });
    const col_b = fakeSource({ name: "col_b", sourceEntityId: DOWNSTREAM });
    const plan = compiledWith(
@@ -50,7 +49,7 @@ function compiled() {
    );
    plan.builds[0].dependsOn = { col_b: ["col_a"], col_a: [], twin_a: [] };
    // As collectModelBuildPlan decides them, over the whole plan.
-   const tableFolds = foldDistinctTableNames(plan, () => []);
+   const tableFolds = foldDistinctTableNames(plan);
    return {
       ...plan,
       tableFolds,
@@ -74,7 +73,7 @@ function selfInstructions(plan: ReturnType<typeof compiled>) {
    ).deriveSelfInstructions(plan, undefined, {});
 }
 
-describe("P2-21: twins in two tiers and the database chain over one", () => {
+describe("P2-21: twins on one build and the chain over one", () => {
    it("instructs each twin under its own address", () => {
       restore = installSettings({
          env: {},
@@ -83,13 +82,13 @@ describe("P2-21: twins in two tiers and the database chain over one", () => {
       expect(refused).toEqual({});
       const ids = instructions.map((i) => i.sourceEntityId);
       expect(new Set(ids).size).toBe(3);
-      // The database twin and the downstream keep their plain addresses.
+      // col_a and the downstream keep their plain addresses.
       expect(ids).toContain(SHARED);
       expect(ids).toContain(DOWNSTREAM);
    });
 
    for (const twinFails of [false, true]) {
-      it(`builds col_b over col_a's database entry when twin_a ${twinFails ? "fails" : "builds"}`, async () => {
+      it(`builds col_b over col_a's entry when twin_a ${twinFails ? "fails" : "builds"}`, async () => {
          restore = installSettings({
             env: {},
          }).restore;
@@ -107,7 +106,7 @@ describe("P2-21: twins in two tiers and the database chain over one", () => {
                builtEntries: Record<string, ManifestEntry>;
             }): Promise<ManifestEntry> => {
                if (source.name === "twin_a" && twinFails) {
-                  throw new Error("lake unreachable");
+                  throw new Error("warehouse unreachable");
                }
                if (source.name === "col_b") {
                   seenByColB.push({ ...builtEntries });
@@ -119,13 +118,9 @@ describe("P2-21: twins in two tiers and the database chain over one", () => {
                   materializedTableId: instruction.materializedTableId,
                   connectionName: "duckdb",
                   realization: "COPY",
-                  ...(source.name === "twin_a"
-                     ? { storageDestinationName: "lake" }
-                     : {}),
                } as ManifestEntry;
             }) as never,
             tableNotOwned: async () => undefined,
-            reclaimStorageTablesFromFailedRun: async () => {},
          });
          const environment = {
             getApiConnection: () => {
@@ -141,9 +136,13 @@ describe("P2-21: twins in two tiers and the database chain over one", () => {
             seedEntries: {},
             signal: new AbortController().signal,
          });
-         // col_a's database entry is its own; the twin never replaces it.
-         expect(result.entries[SHARED]).toMatchObject({ sourceName: "col_a" });
-         expect(result.entries[SHARED].storageDestinationName).toBeUndefined();
+         // col_a's entry is its own; the twin never replaces it.
+         expect(result.entries[SHARED]).toMatchObject({
+            sourceName: "col_a",
+            physicalTableName: instructions.find(
+               (i) => i.sourceEntityId === SHARED,
+            )!.physicalTableName,
+         });
          expect(result.entries[DOWNSTREAM]).toMatchObject({
             sourceName: "col_b",
          });
@@ -159,12 +158,12 @@ describe("P2-21: twins in two tiers and the database chain over one", () => {
             expect(result.failures[twinAddress]).toBeDefined();
             expect(result.entries[twinAddress]).toMatchObject({
                sourceName: "twin_a",
-               error: "lake unreachable",
+               error: "warehouse unreachable",
             });
          } else {
             expect(result.entries[twinAddress]).toMatchObject({
                sourceName: "twin_a",
-               storageDestinationName: "lake",
+               physicalTableName: "twin_t",
             });
          }
       });

@@ -1,6 +1,17 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"events\": `name`, `refresh`, `watermark`, `merge_key`, `lookback` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "ivk.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"ivk_rows\" refresh=\"incremental\" watermark=\"loaded_at\" merge_key=\"id\" lookback=\"3h\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "events"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -48,7 +59,7 @@
     "sources": {
       "events@<hammer>/ivk/ivk.malloy": {
         "annotationFields": {
-          "lookback": "3 hours",
+          "lookback": "3h",
           "merge_key": "id",
           "name": "ivk_rows",
           "refresh": "incremental",

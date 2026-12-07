@@ -1,0 +1,158 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Whatever way a compile reaches a file, the file holding an extract note
+ * the load did not bind is never compiled: the package's reader refuses it,
+ * in the load worker and on the main thread. The scan's own import walk
+ * only plans the binding; this is the guarantee.
+ */
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import fs from "fs/promises";
+import os from "os";
+import path from "path";
+import { pathToFileURL } from "url";
+import { MalloyConfig } from "@malloydata/malloy";
+import {
+   internalErrorToHttpError,
+   UnconfiguredConnectionError,
+} from "../../errors";
+import { writePackageFiles } from "../../test_helpers/temp_package";
+import { testImportOf } from "../../test_helpers/test_file_url";
+import { Environment } from "../environment";
+import { snapshotsChanging } from "../materialization/run/extract_catalog";
+import { createModelRuntime, makeHydrationRuntime } from "../model_runtime";
+import { ExtractBinder } from "./extract_binding";
+import { NO_EXTRACTS } from "./extract_scan";
+
+const DECLARING = `#(extract) into="duckdb.x"\nquery: q is duckdb.sql("SELECT 1 AS a") -> { select: * }\n`;
+const REFUSED =
+   "i.txt: [extract-invalid] declares an extract the package's load did not bind, so it is never compiled";
+
+describe("a file holding an extract note the load did not bind", () => {
+   let realDir: string;
+   let linkDir: string;
+   let env: Environment;
+
+   beforeEach(async () => {
+      // The environment under a link, so the package has two spellings.
+      realDir = await fs.realpath(
+         await fs.mkdtemp(path.join(os.tmpdir(), "publisher-unbound-")),
+      );
+      linkDir = `${realDir}-link`;
+      await fs.symlink(realDir, linkDir);
+      const envPath = path.join(linkDir, "env");
+      await fs.mkdir(envPath, { recursive: true });
+      env = await Environment.create("e", envPath, []);
+   });
+
+   afterEach(async () => {
+      await fs.rm(linkDir, { force: true }).catch(() => {});
+      await fs.rm(realDir, { recursive: true, force: true }).catch(() => {});
+   });
+
+   async function refusalOf(files: Record<string, string>) {
+      const refused = await env
+         .installPackage("pkg", async (stagingPath) =>
+            writePackageFiles(stagingPath, files),
+         )
+         .then(
+            () => undefined,
+            (error: unknown) => error,
+         );
+      expect(refused).toBeInstanceOf(Error);
+      return internalErrorToHttpError(refused as Error, { log: false });
+   }
+
+   it("fails the load when a model imports it in a triple-quoted string", async () => {
+      const answer = await refusalOf({
+         "m.malloy": `import """i.txt"""\nsource: t is q\n`,
+         "i.txt": DECLARING,
+      });
+      expect(answer.status).toBe(424);
+      expect(answer.json.message).toContain(REFUSED);
+   });
+
+   it("fails the load when a model imports it through the package's realpath", async () => {
+      const answer = await refusalOf({
+         "m.malloy": `${testImportOf(path.join(realDir, "env", "pkg", "i.txt"))}\nsource: t is q\n`,
+         "i.txt": DECLARING,
+      });
+      expect(answer.status).toBe(424);
+      expect(answer.json.message).toContain(REFUSED);
+   });
+
+   it("fails the load for any declaration the scan missed, however it was reached", async () => {
+      const missed = spyOn(ExtractBinder.prototype, "scan").mockImplementation(
+         async () => NO_EXTRACTS,
+      );
+      try {
+         const answer = await refusalOf({
+            "m.malloy": `import "i.txt"\nsource: t is q\n`,
+            "i.txt": DECLARING,
+         });
+         expect(answer.status).toBe(424);
+         expect(answer.json.message).toContain(REFUSED);
+      } finally {
+         missed.mockRestore();
+      }
+   });
+
+   it("refuses it in a model compiled on the main thread, reached through the package's realpath", async () => {
+      const pkgDir = path.join(linkDir, "pkg");
+      writePackageFiles(pkgDir, {
+         "m.malloy": `${testImportOf(path.join(realDir, "pkg", "i.txt"))}\nsource: t is q\n`,
+         "i.txt": DECLARING,
+      });
+      const config = new MalloyConfig({ connections: {} });
+      new ExtractBinder(
+         { packageName: "pkg", packagePath: pkgDir },
+         {
+            environmentName: "e",
+            snapshotsChanging,
+            destinations: () => [],
+            destinationConfig: () => config,
+         },
+         async (name) => {
+            throw new UnconfiguredConnectionError(name ?? "");
+         },
+      ).register(config);
+      const { runtime, modelURL } = await createModelRuntime(
+         pkgDir,
+         "m.malloy",
+         config,
+      );
+      await expect(runtime.loadModel(modelURL).getModel()).rejects.toThrow(
+         "i.txt: [extract-invalid] declares an extract the package's load did not bind",
+      );
+   });
+
+   it("refuses it in an unrestricted compile on a hydrated model's runtime", async () => {
+      const pkgDir = path.join(linkDir, "hydrated");
+      writePackageFiles(pkgDir, {
+         "m.malloy": `source: t is duckdb.sql("SELECT 1 AS a")\n`,
+         "i.txt": DECLARING,
+      });
+      const config = new MalloyConfig({ connections: {} });
+      new ExtractBinder(
+         { packageName: "hydrated", packagePath: pkgDir },
+         {
+            environmentName: "e",
+            snapshotsChanging,
+            destinations: () => [],
+            destinationConfig: () => config,
+         },
+         async (name) => {
+            throw new UnconfiguredConnectionError(name ?? "");
+         },
+      ).register(config);
+      const runtime = makeHydrationRuntime(pkgDir, config);
+      await expect(
+         runtime
+            .loadModel(`import "i.txt"\nsource: u is q\n`, {
+               importBaseURL: pathToFileURL(`${pkgDir}/`),
+            })
+            .getModel(),
+      ).rejects.toThrow(REFUSED);
+   });
+});

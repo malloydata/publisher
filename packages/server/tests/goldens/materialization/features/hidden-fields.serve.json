@@ -4,11 +4,11 @@
     "built": [
       {
         "name": "orders",
-        "tier": "storage"
+        "tier": "database"
       },
       {
         "name": "wide",
-        "tier": "storage"
+        "tier": "database"
       }
     ],
     "verdicts": [
@@ -100,20 +100,21 @@
           "sourceName": "orders"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "e3123e46ca09ab86ce28636d7ffe05042025dc5cda562c3786bcf0b9c4ad9ca6",
-          "tableSql": "sha256:a064e45644a8a4c4",
-          "tier": "storage",
+          "tableSql": "sha256:25df1332160d4e19",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "a private dimension's measure under a row filter",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -186,20 +187,21 @@
           "sourceName": "orders"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "e3123e46ca09ab86ce28636d7ffe05042025dc5cda562c3786bcf0b9c4ad9ca6",
-          "tableSql": "sha256:c60e8706221007fa",
-          "tier": "storage",
+          "tableSql": "sha256:8e2a9bdcc37d25d8",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "an internal dimension",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -273,20 +275,21 @@
           "sourceName": "wide"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "096ef4223a870d93cbadb8d536e5ec94269c97c6aef6b62e8b89622774d48605",
-          "tableSql": "sha256:70de7a1b731d9133",
-          "tier": "storage",
+          "tableSql": "sha256:07bf938a8abd8d97",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "a measure over a private column",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     }
   ]

@@ -1,0 +1,362 @@
+{
+  "extracts": [
+    {
+      "target": "credible.all_null",
+      "targetKind": "source",
+      "queryName": "all_null",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "updated_at",
+          "type": "timestamp"
+        },
+        {
+          "name": "amount",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    },
+    {
+      "target": "credible.merged",
+      "targetKind": "source",
+      "queryName": "merged",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "updated_at",
+          "type": "timestamp"
+        },
+        {
+          "name": "amount",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    },
+    {
+      "target": "credible.ranged",
+      "targetKind": "source",
+      "queryName": "ranged",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "updated_at",
+          "type": "timestamp"
+        },
+        {
+          "name": "amount",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "the range-replaced rows",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "amount": 10,
+            "id": "1n",
+            "updated_at": "2024-01-01T00:00:00.000Z"
+          },
+          {
+            "amount": 20,
+            "id": "2n",
+            "updated_at": "2024-01-02T00:00:00.000Z"
+          },
+          {
+            "amount": 30,
+            "id": "3n",
+            "updated_at": null
+          },
+          {
+            "amount": 40,
+            "id": "4n",
+            "updated_at": "2024-01-04T00:00:00.000Z"
+          }
+        ]
+      },
+      {
+        "query": "the merged rows",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "amount": 10,
+            "id": "1n",
+            "updated_at": "2024-01-01T00:00:00.000Z"
+          },
+          {
+            "amount": 20,
+            "id": "2n",
+            "updated_at": "2024-01-02T00:00:00.000Z"
+          },
+          {
+            "amount": 30,
+            "id": "3n",
+            "updated_at": null
+          },
+          {
+            "amount": 40,
+            "id": "4n",
+            "updated_at": "2024-01-04T00:00:00.000Z"
+          }
+        ]
+      },
+      {
+        "query": "the all-NULL watermark rows",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "amount": 1,
+            "id": "1n",
+            "updated_at": null
+          },
+          {
+            "amount": 2,
+            "id": "2n",
+            "updated_at": null
+          }
+        ]
+      },
+      {
+        "query": "a total over the range-replaced rows",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "t": 100,
+            "n": 4
+          }
+        ]
+      }
+    ],
+    [
+      {
+        "query": "the range-replaced rows",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "amount": 10,
+            "id": "1n",
+            "updated_at": "2024-01-01T00:00:00.000Z"
+          },
+          {
+            "amount": 20,
+            "id": "2n",
+            "updated_at": "2024-01-02T00:00:00.000Z"
+          },
+          {
+            "amount": 31,
+            "id": "3n",
+            "updated_at": null
+          },
+          {
+            "amount": 41,
+            "id": "4n",
+            "updated_at": "2024-01-04T00:00:00.000Z"
+          },
+          {
+            "amount": 50,
+            "id": "5n",
+            "updated_at": "2024-01-05T00:00:00.000Z"
+          },
+          {
+            "amount": 60,
+            "id": "6n",
+            "updated_at": null
+          }
+        ]
+      },
+      {
+        "query": "the merged rows",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "amount": 10,
+            "id": "1n",
+            "updated_at": "2024-01-01T00:00:00.000Z"
+          },
+          {
+            "amount": 20,
+            "id": "2n",
+            "updated_at": "2024-01-02T00:00:00.000Z"
+          },
+          {
+            "amount": 31,
+            "id": "3n",
+            "updated_at": null
+          },
+          {
+            "amount": 41,
+            "id": "4n",
+            "updated_at": "2024-01-04T00:00:00.000Z"
+          },
+          {
+            "amount": 50,
+            "id": "5n",
+            "updated_at": "2024-01-05T00:00:00.000Z"
+          },
+          {
+            "amount": 60,
+            "id": "6n",
+            "updated_at": null
+          }
+        ]
+      },
+      {
+        "query": "the all-NULL watermark rows",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "amount": 1,
+            "id": "1n",
+            "updated_at": null
+          },
+          {
+            "amount": 3,
+            "id": "2n",
+            "updated_at": null
+          },
+          {
+            "amount": 4,
+            "id": "3n",
+            "updated_at": null
+          }
+        ]
+      },
+      {
+        "query": "a total over the range-replaced rows",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "t": 212,
+            "n": 6
+          }
+        ]
+      }
+    ],
+    [
+      {
+        "query": "the range-replaced rows",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "amount": 10,
+            "id": "1n",
+            "updated_at": "2024-01-01T00:00:00.000Z"
+          },
+          {
+            "amount": 20,
+            "id": "2n",
+            "updated_at": "2024-01-02T00:00:00.000Z"
+          },
+          {
+            "amount": 31,
+            "id": "3n",
+            "updated_at": null
+          },
+          {
+            "amount": 41,
+            "id": "4n",
+            "updated_at": "2024-01-04T00:00:00.000Z"
+          },
+          {
+            "amount": 55,
+            "id": "5n",
+            "updated_at": "2024-01-06T00:00:00.000Z"
+          },
+          {
+            "amount": 60,
+            "id": "6n",
+            "updated_at": null
+          }
+        ]
+      },
+      {
+        "query": "the merged rows",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "amount": 10,
+            "id": "1n",
+            "updated_at": "2024-01-01T00:00:00.000Z"
+          },
+          {
+            "amount": 20,
+            "id": "2n",
+            "updated_at": "2024-01-02T00:00:00.000Z"
+          },
+          {
+            "amount": 31,
+            "id": "3n",
+            "updated_at": null
+          },
+          {
+            "amount": 41,
+            "id": "4n",
+            "updated_at": "2024-01-04T00:00:00.000Z"
+          },
+          {
+            "amount": 55,
+            "id": "5n",
+            "updated_at": "2024-01-06T00:00:00.000Z"
+          },
+          {
+            "amount": 60,
+            "id": "6n",
+            "updated_at": null
+          }
+        ]
+      },
+      {
+        "query": "the all-NULL watermark rows",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "amount": 1,
+            "id": "1n",
+            "updated_at": null
+          },
+          {
+            "amount": 3,
+            "id": "2n",
+            "updated_at": null
+          },
+          {
+            "amount": 4,
+            "id": "3n",
+            "updated_at": null
+          }
+        ]
+      },
+      {
+        "query": "a total over the range-replaced rows",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "t": 217,
+            "n": 6
+          }
+        ]
+      }
+    ]
+  ]
+}

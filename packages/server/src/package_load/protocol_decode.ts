@@ -90,6 +90,7 @@ const OPTIONAL_MODEL_FIELDS: ReadonlyArray<[keyof SerializedModel, Expect]> = [
    ["renderTagResultsDigest", "string"],
    ["entities", "object"],
    ["governsAccess", "boolean"],
+   ["annotationFindings", "array"],
 ];
 
 /** The arrays a planned `SerializedModel.entities` carries. */

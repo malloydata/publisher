@@ -76,7 +76,7 @@ describe("#@ persist on a named query", () => {
 
    it("plans one generated build source per query, named <query>__query, in the companion", async () => {
       const c = await compiled(
-         `${BASE}#@ persist name="nq_tbl"\nquery: q is base -> { group_by: carrier; aggregate: n; order_by: n desc; limit: 1 }\n`,
+         `${BASE}#(materialize) name="nq_tbl"\nquery: q is base -> { group_by: carrier; aggregate: n; order_by: n desc; limit: 1 }\n`,
       );
       const sources = Object.entries(sourcesIn(c));
       expect(sources.map(([, s]) => s.name)).toEqual(["q__query"]);
@@ -252,20 +252,28 @@ describe("#@ persist on a named query", () => {
       ],
       [
          "an incremental key",
-         "#@ persist watermark=id",
+         "#(materialize) watermark=id",
          "incremental key",
-         "persist-query-invalid",
+         "materialize-query-invalid",
       ],
       [
          'a lone refresh="incremental"',
-         '#@ persist refresh="incremental"',
+         '#(materialize) refresh="incremental"',
          "incremental key",
+         "materialize-query-invalid",
+      ],
+      [
+         // The load rewrites a named `storage=` into an extract first; one
+         // that reaches the planner is refused, named or empty.
+         "a storage=",
+         "#@ persist storage=lake",
+         "`storage=` places no table",
          "persist-query-invalid",
       ],
       [
          "an empty storage=",
          '#@ persist storage=""',
-         "names no destination",
+         "`storage=` places no table",
          "persist-query-invalid",
       ],
       [
@@ -284,7 +292,7 @@ describe("#@ persist on a named query", () => {
          expect(built(c)).not.toContain("q__query");
          expect(notBuilt(c)).toEqual([]);
          const invalid = (c.annotationFindings ?? []).filter(
-            (f) => f.tier === "malformed",
+            (f) => f.outcome === "malformed",
          );
          expect(invalid.map((f) => f.code)).toEqual([code]);
          expect(invalid[0].message).toContain(reason);

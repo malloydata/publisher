@@ -40,36 +40,36 @@ SELECT region_id, region_name FROM public.fmj_regions
 ##! experimental.persistence
 ##! experimental.persistence
 
-                                          
+                               
 source: regions is orders_pg.sql('SELECT region_id, region_name FROM public.fmj_regions')
 
 source: tiers is orders_pg.table('public.fmj_tiers')
 
-                                        
+                           
 source: north_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM public.fmj_orders') extend {
   join_one: regions on region_id = regions.region_id
   where: regions.region_name = 'North'
 }
 
-                                         
+                            
 source: broken_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM public.fmj_orders') extend {
   join_one: tiers on region_id = tiers.region_id
   where: tiers.tier_name = 'Gold'
 }
 
-                                      
+                         
 source: big_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM public.fmj_orders') extend {
   where: amount >= 100
 }
 
-#@ persist name="fmj_big" storage=lake
+#@ persist name="fmj_big"
 source: big_orders__persist is big_orders
 
-#@ persist name="fmj_broken" storage=lake
+#@ persist name="fmj_broken"
 source: broken_orders__persist is broken_orders
 
-#@ persist name="fmj_north" storage=lake
+#@ persist name="fmj_north"
 source: north_orders__persist is north_orders
 
-#@ persist name="fmj_regions" storage=lake
+#@ persist name="fmj_regions_t"
 source: regions__persist is regions

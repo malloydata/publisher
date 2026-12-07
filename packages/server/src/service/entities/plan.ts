@@ -238,9 +238,7 @@ async function plan(
    // removed in Malloy.
    const candidates = collectDimIndexCandidates(
       explores,
-      file.relativePath,
       givenTypeMap(modelGivens),
-      refuse,
       sourceExtraction.joinDescent(
          explores,
          file.relativePath,

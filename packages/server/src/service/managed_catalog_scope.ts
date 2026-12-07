@@ -78,6 +78,11 @@ export function isCatalogFunction(name: string): boolean {
    return (
       hasSystemPrefix(name) ||
       name === "current_schemas" ||
+      // The session's settings, variables and secrets, which name the
+      // catalog's attach and its credentials' scope.
+      name === "current_setting" ||
+      name === "getvariable" ||
+      name === "which_secret" ||
       name.startsWith("has_") ||
       name.endsWith("_description") ||
       name === "format_pg_type" ||

@@ -11,9 +11,10 @@ import { neverLiveField } from "./service/materialization/domain/never_live";
  * `neverLive` is how a host learns a plan entry's table is the only answer
  * its readers get (an extract's), so it never plans or serves one with a live
  * fallback. Both specs declare it the same way, optional, absent meaning
- * false; and Publisher does not emit it until every serving surface fails an
- * extract's readers closed, since the control plane's fleet gate keys on the
- * release that does.
+ * false; and Publisher emits it on every extract's entry, planned or
+ * refused, now that phase 3 builds extracts and phase 4 fails their readers
+ * closed on every serving surface, the release the control plane's fleet
+ * gate keys on.
  */
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
 
@@ -34,7 +35,7 @@ describe("the neverLive contract", () => {
       ["v1", schemasOf("api-doc.v1.yaml")],
    ] as const) {
       for (const schema of ["PersistSourcePlan", "RefusedSource"]) {
-         it(`${name}: ${schema}.neverLive is an optional boolean, absent meaning false, not yet emitted`, () => {
+         it(`${name}: ${schema}.neverLive is an optional boolean, absent meaning false`, () => {
             const field = schemas[schema].properties?.neverLive;
             expect(field?.type).toBe("boolean");
             expect(schemas[schema].required ?? []).not.toContain("neverLive");
@@ -44,8 +45,8 @@ describe("the neverLive contract", () => {
       }
    }
 
-   it("is held off: no entry carries it, an extract's included", () => {
-      expect(neverLiveField(true)).toEqual({});
+   it("is emitted on an extract's entry, and never on a cache of a live source", () => {
+      expect(neverLiveField(true)).toEqual({ neverLive: true });
       expect(neverLiveField(false)).toEqual({});
    });
 });

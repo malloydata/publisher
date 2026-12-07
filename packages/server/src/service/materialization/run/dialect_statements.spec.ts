@@ -34,7 +34,6 @@ import {
    deltaScript,
    deltaSelect,
    deltaStatements,
-   pairDeltaStatements,
    lateRowsSql,
    probeMaxWatermark,
    probeServerVersion,
@@ -271,25 +270,6 @@ async function statements(): Promise<Record<string, unknown>> {
    );
    out["deltaStatements.mergeAllKeys"] = perDialect((d) =>
       deltaStatements({ ...delta(d), columns: ["id"], mergeKeys: ["id"] }),
-   );
-   out.pairDeltaStatements = perDialect((d) =>
-      pairDeltaStatements({
-         dialect: d,
-         quotedTablePath: "tgt",
-         deltaSQL: "SELECT * FROM src",
-         columns: ["id", "child_id", "__parent_row"],
-         pair: {
-            parentKey: "id",
-            parentRow: "__parent_row",
-            stagingTable: "tgt__stage",
-            checks: [
-               { flag: "__parent_row", keys: ["id"], lane: 0 },
-               { flag: "__level_1_row", keys: ["id", "child_id"], lane: 1 },
-            ],
-            laneColumn: "__lane",
-            lanes: 2,
-         },
-      }),
    );
    out.snowflakeScriptingBlock = snowflakeScriptingBlock([
       "DELETE FROM t",

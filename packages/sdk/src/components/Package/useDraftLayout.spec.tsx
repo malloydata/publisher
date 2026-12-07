@@ -20,11 +20,11 @@ describe("findDraftLayout", () => {
       // A save records the layout beside the document.
       await storage.saveDocument(
          locatorFor("linear", "Local", "env", "pkg", "story.malloy"),
-         "## artifact { layout=linear }",
+         '## artifact { layout="linear" }',
       );
       await storage.saveDocument(
          locatorFor("grid", "Local", "env", "pkg", "sales/q3.malloy"),
-         "## artifact { layout=grid }",
+         '## artifact { layout="grid" }',
       );
       expect(await findDraftLayout(storage, "env", "pkg", "story.malloy")).toBe(
          "linear",

@@ -1,0 +1,5 @@
+source: plain is duckdb.sql("SELECT 1 AS a, 2 AS b") extend {
+  #(doc) "one field"
+  dimension: c is a
+  measure: n is count()
+}

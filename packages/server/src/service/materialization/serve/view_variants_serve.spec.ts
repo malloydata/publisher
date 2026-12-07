@@ -1,7 +1,6 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as sinon from "sinon";
 import { logger } from "../../../logger";
@@ -9,7 +8,6 @@ import {
    persistedResultFixture,
    type PersistedResultFixture,
    pinnedOf,
-   storedViewBinding,
 } from "../../../test_helpers/persisted_result_fixture";
 import { LegDecline } from "../domain/leg_decline";
 import { makeLegs } from "./leg";
@@ -18,8 +16,8 @@ import { PersistedViewServe } from "./view_variants";
 
 /**
  * The persisted view leg against a real compile: which query texts call a
- * persisted view, which table it would read (database or `storage=`, built,
- * stale or fresh), and each way an attempt declines or answers from the
+ * persisted view, which table it would read (built, stale, fresh, or altered
+ * outside its build), and each way an attempt declines or answers from the
  * stored result. No query runs; an answer is checked by the SQL it compiles.
  */
 
@@ -155,7 +153,6 @@ describe("PersistedViewServe (database)", () => {
          stale: false,
       });
       expect(answer.virtualMap).toBeUndefined();
-      expect(answer.binding).toBeUndefined();
       expect(answer.graftScope.cacheScope).toStartWith("persisted_view\u0000");
       const pinned = pinnedOf([], built);
       const { sql } = await answer.runnable.getPreparedResult({
@@ -230,7 +227,6 @@ describe("PersistedViewServe (database)", () => {
          modelPath: () => "m.malloy",
          modelDef: () => f.modelDef,
          modelMaterializer: () => f.materializer,
-         serveDestinationConfig: () => undefined,
          catalog: () => f.catalog,
          planModelPersistedViews: (m) =>
             f.views.plans().length > 0 && m
@@ -308,232 +304,99 @@ describe("PersistedViewServe (database)", () => {
    });
 });
 
-const STORAGE_MODEL = `##! experimental { persistence }
-source: orders is duckdb.sql("""
-  select * from (values (1, 'east', 10.0), (2, 'west', 20.0)) as t(id, region, amount)
-""") extend {
-  measure: total is amount.sum()
-  #@ persist storage="lake"
-  view: by_region is { group_by: region; aggregate: total; order_by: region }
-}
-`;
-
-describe("PersistedViewServe (storage=)", () => {
+/**
+ * A database view's table altered outside its build: read through a typed
+ * source over the columns it holds now, on its own connection.
+ */
+describe("PersistedViewServe (a table altered outside its build)", () => {
    let f: PersistedResultFixture;
-   let noDestination: PersistedResultFixture;
+   let tableId: string;
    let buildSourceID: string;
+   const query = "run: orders -> by_region";
    const schema = [
       { name: "region", type: "VARCHAR" },
       { name: "total", type: "DOUBLE" },
    ];
    beforeAll(async () => {
-      f = await persistedResultFixture(STORAGE_MODEL, {
-         destinations: { lake: new DuckDBConnection("lake", ":memory:") },
-         noBuildPlan: true,
-      });
-      noDestination = await persistedResultFixture(STORAGE_MODEL, {
-         noBuildPlan: true,
-      });
+      f = await persistedResultFixture(MODEL);
+      tableId = f.tableIdOf("orders__by_region__view");
       buildSourceID = f.buildSourceIDOf("orders__by_region__view");
    });
    afterAll(async () => {
       await f?.cleanup();
-      await noDestination?.cleanup();
    });
 
-   it("keeps only the view-kind storage bindings of a view this model sees", () => {
-      const mine = storedViewBinding(buildSourceID, { schema });
-      const pinned = pinnedOf([
-         mine,
-         storedViewBinding("other@file:///x.malloy"),
-         { ...mine, kind: "persist" },
-         { ...mine, tier: "database" },
-      ]);
-      expect(f.views.viewBindings(pinned, "bound")).toEqual([mine]);
-      expect(f.views.viewBindings(pinned, "fresh")).toEqual([mine]);
-   });
+   function pinnedHeld(columns: { name: string; type: string }[]) {
+      return pinnedOf([], {
+         [tableId]: {
+            tableName: STORED,
+            dataAsOf: "2026-01-01T00:00:00.000Z",
+            heldRead: { connectionName: "duckdb", columns },
+         },
+      } as never);
+   }
 
-   it("reads a fresh binding through virtual() on its destination", () => {
-      const binding = storedViewBinding(buildSourceID, {
-         schema,
-         freshAsOf: "2026-01-01T00:00:00.000Z",
+   function attempt(columns: { name: string; type: string }[]) {
+      const pinned = pinnedHeld(columns);
+      return f.views.attempt({
+         queryString: query,
+         givens: undefined,
+         authorRunnable: f.materializer.loadQuery(query),
+         pinned,
+         buildManifest: pinned.compilerManifest,
       });
+   }
+
+   it("reads the table through virtual() on its own connection", () => {
+      const pinned = pinnedHeld(schema);
       const table = f.views.tableOf(
-         { buildSourceID, storage: "lake" },
-         pinnedOf([binding]),
-         undefined,
+         { buildSourceID },
+         pinned,
+         pinned.compilerManifest,
       );
-      expect(table.tier).toBe("storage");
+      expect(table.tier).toBe("database");
       expect([table.built, table.stale]).toEqual([true, false]);
       expect(table.dataAsOf).toBe("2026-01-01T00:00:00.000Z");
-      expect(table.quotedPath).toBe('"main"."stored_view_t"');
-      expect([...(table.virtualMap?.values() ?? [])]).toEqual([
-         new Map([["vh_1", '"main"."stored_view_t"']]),
+      expect(table.quotedPath).toBe(STORED);
+      expect([...(table.virtualMap?.entries() ?? [])]).toEqual([
+         ["duckdb", new Map([[tableId, STORED]])],
       ]);
+   });
+
+   it("answers an exact call from the stored table, its SQL reading it", async () => {
+      const answer = await attempt(schema);
+      expect(answer.table).toMatchObject({
+         tableId,
+         tier: "database",
+         built: true,
+         stale: false,
+      });
+      expect(answer.virtualMap?.get("duckdb")?.get(tableId)).toBe(STORED);
+      const { sql } = await answer.runnable.getPreparedResult({
+         virtualMap: answer.virtualMap,
+      } as never);
+      expect(sql).toContain(STORED);
    });
 
    // P3-06..09: a table a Snowflake session stored with its aliases folded
    // upper-case is matched by a unique case fold, as the served copy matches.
    it("P3-08: answers from a stored table whose columns a warehouse upper-cased", async () => {
-      const binding = storedViewBinding(buildSourceID, {
-         schema: [
-            { name: "REGION", type: "VARCHAR" },
-            { name: "TOTAL", type: "DOUBLE" },
-         ],
-      });
-      const pinned = pinnedOf([binding]);
-      const query = "run: orders -> by_region";
-      const answer = await f.views.attempt({
-         queryString: query,
-         givens: undefined,
-         authorRunnable: f.materializer.loadQuery(query),
-         pinned,
-         buildManifest: pinned.compilerManifest,
-      });
-      expect(answer.binding).toBe(binding);
-   });
-
-   it("reports a binding stale past its window, and any binding not served with no destination to read it", () => {
-      const old = storedViewBinding(buildSourceID, {
-         schema,
-         freshAsOf: new Date(Date.now() - 3_600_000).toISOString(),
-         freshnessWindowSeconds: 60,
-         freshnessFallback: "live",
-      });
-      expect(
-         f.views.tableOf(
-            { buildSourceID, storage: "lake" },
-            pinnedOf([old]),
-            undefined,
-         ),
-      ).toMatchObject({ built: true, stale: true });
-      expect(
-         noDestination.views.tableOf(
-            { buildSourceID, storage: "lake" },
-            pinnedOf([storedViewBinding(buildSourceID, { schema })]),
-            undefined,
-         ),
-      ).toEqual({
-         tier: "storage",
-         built: true,
-         stale: false,
-         storageNotServed: true,
-      });
-      expect(
-         f.views.tableOf(
-            { buildSourceID, storage: "lake" },
-            pinnedOf(),
-            undefined,
-         ),
-      ).toEqual({ tier: "storage", built: false, stale: false });
-   });
-
-   it("answers an exact call from the stored table, its SQL reading it through the destination", async () => {
-      const binding = storedViewBinding(buildSourceID, { schema });
-      const pinned = pinnedOf([binding]);
-      const query = "run: orders -> by_region";
-      const answer = await f.views.attempt({
-         queryString: query,
-         givens: undefined,
-         authorRunnable: f.materializer.loadQuery(query),
-         pinned,
-         buildManifest: pinned.compilerManifest,
-      });
-      expect(answer.binding).toBe(binding);
-      expect(answer.table).toEqual({
-         tier: "storage",
-         built: true,
-         stale: false,
-      });
-      const { sql } = await answer.runnable.getPreparedResult({
-         virtualMap: answer.virtualMap,
-      } as never);
-      expect(sql).toContain('"main"."stored_view_t"');
+      const answer = await attempt([
+         { name: "REGION", type: "VARCHAR" },
+         { name: "TOTAL", type: "DOUBLE" },
+      ]);
+      expect(answer.table.built).toBe(true);
    });
 
    it("declines a stored column that no cast reads as live's type", async () => {
-      const binding = storedViewBinding(buildSourceID, {
-         schema: [
+      const decline = await declineOf(
+         attempt([
             { name: "region", type: "VARCHAR" },
             { name: "total", type: "VARCHAR" },
-         ],
-         virtualHandle: "vh_text",
-      });
-      const pinned = pinnedOf([binding]);
-      const query = "run: orders -> by_region";
-      const decline = await declineOf(
-         f.views.attempt({
-            queryString: query,
-            givens: undefined,
-            authorRunnable: f.materializer.loadQuery(query),
-            pinned,
-            buildManifest: pinned.compilerManifest,
-         }),
+         ]),
       );
       expect(decline.callerDetail).toBe(
          "the stored result cannot answer `by_region` with live's columns: the stored `total` (VARCHAR) cannot be read as live's number",
       );
-   });
-});
-
-/**
- * P4-03/04/05 (F-14): a host may instruct a view with no `storage=` into a
- * storage destination (a database origin whose destination the control plane
- * chose), and the run's manifest binds it as a storage table. The binding
- * decides the tier, not the annotation: the view is read from it exactly as a
- * `storage=` view's is, rather than looked for in the database manifest.
- */
-describe("PersistedViewServe (a host-chosen destination, no storage=)", () => {
-   let f: PersistedResultFixture;
-   let buildSourceID: string;
-   const schema = [
-      { name: "region", type: "VARCHAR" },
-      { name: "total", type: "DOUBLE" },
-   ];
-   beforeAll(async () => {
-      f = await persistedResultFixture(MODEL, {
-         destinations: { lake: new DuckDBConnection("lake_f14", ":memory:") },
-         noBuildPlan: true,
-      });
-      buildSourceID = f.buildSourceIDOf("orders__by_region__view");
-   });
-   afterAll(async () => {
-      await f?.cleanup();
-   });
-
-   it("P4-04: reads a fresh storage binding through virtual() on its destination", () => {
-      const table = f.views.tableOf(
-         { buildSourceID },
-         pinnedOf([storedViewBinding(buildSourceID, { schema })]),
-         undefined,
-      );
-      expect(table.tier).toBe("storage");
-      expect([table.built, table.stale]).toEqual([true, false]);
-      expect(table.quotedPath).toBe('"main"."stored_view_t"');
-   });
-
-   it("P4-04: answers an exact call from the storage binding", async () => {
-      const binding = storedViewBinding(buildSourceID, { schema });
-      const pinned = pinnedOf([binding]);
-      const query = "run: orders -> by_region";
-      const answer = await f.views.attempt({
-         queryString: query,
-         givens: undefined,
-         authorRunnable: f.materializer.loadQuery(query),
-         pinned,
-         buildManifest: pinned.compilerManifest,
-      });
-      expect(answer.binding).toBe(binding);
-      expect(answer.table.tier).toBe("storage");
-      const { sql } = await answer.runnable.getPreparedResult({
-         virtualMap: answer.virtualMap,
-      } as never);
-      expect(sql).toContain('"main"."stored_view_t"');
-   });
-
-   it("still reads the database manifest when no storage binding stores it", () => {
-      expect(
-         f.views.tableOf({ buildSourceID }, pinnedOf(), undefined).tier,
-      ).toBe("database");
    });
 });

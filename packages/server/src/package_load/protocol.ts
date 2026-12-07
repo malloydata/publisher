@@ -36,7 +36,10 @@
  */
 
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
-import type { PackageAnnotationFinding } from "../service/annotation_reader";
+import type {
+   AnnotationFinding,
+   PackageAnnotationFinding,
+} from "../service/annotation_reader";
 import type {
    EligibilityRefusals,
    PackagePlan,
@@ -109,8 +112,10 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  *
  * 13: the reach of each indexed source (`LoadPackageResult.indexReach`),
  * computed here so the main thread only matches and renders it.
+ *
+ * 14: `SerializedModel.annotationFindings`.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 13;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 14;
 
 // ──────────────────────────────────────────────────────────────────────
 // Direction: main ──▶ worker (load-package job)
@@ -183,8 +188,16 @@ export interface LoadPackageRequest {
     */
    rewrites?: { modelPath: string; source: string }[];
    /**
+    * Set when the package has an extract binding: the files its extract scan
+    * read, each with its text's digest (extracts/extract_scan.ts,
+    * `boundExtractFiles`). The compile refuses any other text it reads that
+    * holds an extract note.
+    */
+   extractBound?: { modelPath: string; sha256: string }[];
+   /**
     * The stored sources over extract readers the package's extract scan
-    * found (`extract-reader-stored`): the worker's plan refuses each alone.
+    * found (reason `extract_reader_stored`): the worker's plan refuses each
+    * alone, under its own mechanism's `*-not-built` code.
     */
    extractReaderStored?: {
       modelPath: string;
@@ -333,6 +346,14 @@ export interface SerializedModel {
     * `modelDef`. Absent when the model did not compile.
     */
    governsAccess?: boolean;
+   /**
+    * The model's annotation findings (`modelAnnotationFindings` in
+    * service/model_annotation_findings.ts), scanned here so the main thread never
+    * walks the IR for them. Positions are as compiled: a notebook's are
+    * placed at their cell's line by the main thread. Absent when the model
+    * did not compile.
+    */
+   annotationFindings?: AnnotationFinding[];
 }
 
 export type { SerializedNotebookCell } from "./notebook_cell_wire";
@@ -551,6 +572,8 @@ export interface CompileServedCopyRequest {
    defaultConnectionName: string | null;
    /** The re-rooted files, each keyed by its overlay key (`overlay_key.ts`). */
    files: [string, string][];
+   /** See {@link LoadPackageRequest.extractBound}. */
+   extractBound?: { modelPath: string; sha256: string }[];
    /**
     * The copy's `virtualMap` (connection -> handle -> table path), which a
     * `.sql()` source's `%{}` of a re-rooted source reads at compile time.

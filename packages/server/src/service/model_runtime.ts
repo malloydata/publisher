@@ -10,7 +10,6 @@ import {
    type QueryMaterializer,
    Runtime,
 } from "@malloydata/malloy";
-import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import * as Malloy from "@malloydata/malloy-interfaces";
 import { DataStyles } from "@malloydata/render";
@@ -26,7 +25,9 @@ import {
    confinedPackagePath,
    ImportOutsidePackageError,
    importOutsidePackageProblem,
+   packageRelativePath,
    packageURLReader,
+   readPackageURL,
 } from "../utils";
 import { parseMalloynb } from "./deprecated/malloynb";
 import { overlayKey, overlayKeyOfPath } from "./overlay_key";
@@ -56,6 +57,14 @@ export async function createModelRuntime(
    options?: {
       buildManifest?: BuildManifest["entries"];
       overlay?: ReadonlyMap<string, string>;
+      /**
+       * Overlay keys whose text is read as written, never re-rooted. Each
+       * must be an `overlay` entry Publisher generated from re-rooted text
+       * (a variant's file at an author file's URL, declaring_file_variant.ts),
+       * never author or request text. A key the overlay does not hold is
+       * read from disk and re-rooted as any other file is.
+       */
+      written?: ReadonlySet<string>;
    },
 ): Promise<{
    runtime: Runtime;
@@ -139,27 +148,9 @@ export async function createModelRuntime(
                  (await diskReader.readURL(url)),
            }
          : diskReader;
-   // Every package file compiles as the package's load compiles it: an
-   // extract's target answered from its stored copy, never live
-   // (extracts/extract_binding.ts, rerootedText). The build plan, the
-   // served copy's and the legs' compiles read through here too.
-   const binder = extractRerooterOf(malloyConfig);
-   const asCompiled = async (url: URL, text: string): Promise<string> => {
-      if (!binder || url.protocol !== "file:") return text;
-      const relative = path
-         .relative(packagePath, fileURLToPath(url))
-         .split(path.sep)
-         .join("/");
-      if (
-         relative === ".." ||
-         relative.startsWith("../") ||
-         path.isAbsolute(relative)
-      ) {
-         return text;
-      }
-      // A variant's copy of a declaring file reads as the file it copies.
-      return binder.rerootedText(copiedFileOf(relative), text);
-   };
+   // The build plan, the served copy's and the legs' compiles read through
+   // here too.
+   const asCompiled = packageCompiledText(packagePath, malloyConfig);
    // Only the model's own text: the Runtime lives as long as the Model, and imports' text is never asked for.
    let modelText: string | undefined;
    let rerootedModelText: string | undefined;
@@ -168,7 +159,11 @@ export async function createModelRuntime(
          const contents = await inner.readURL(url);
          const text =
             typeof contents === "string" ? contents : contents.contents;
-         const compiled = await asCompiled(url, text);
+         const key = overlayKey(url);
+         const compiled =
+            overlay?.has(key) && options?.written?.has(key)
+               ? text
+               : await asCompiled(url, text);
          if (
             modelText === undefined &&
             url.toString() === modelURL.toString()
@@ -311,6 +306,7 @@ async function getNotebookModelMaterializer(
                : {
                     type: "code",
                     text: cell.text,
+                    ...(cell.line !== undefined ? { line: cell.line } : {}),
                     runnable: cell.query?.runnable,
                     modelDef: cell.modelDef,
                     newSources: cell.newSources,
@@ -323,6 +319,28 @@ async function getNotebookModelMaterializer(
 // ──────────────────────────────────────────────────────────────────────
 // Helpers for hydrating worker-compiled models on the main thread
 // ──────────────────────────────────────────────────────────────────────
+
+/**
+ * How each package file's text reads to a compile under `malloyConfig`, as
+ * the package's load compiles it: an extract's target answered from its
+ * stored copy, never live, and a note the load did not bind refused
+ * (extracts/extract_binding.ts, rerootedText). Other text is as read.
+ */
+function packageCompiledText(
+   packagePath: string,
+   malloyConfig: ModelConnectionInput,
+): (url: URL, text: string) => Promise<string> {
+   const binder = extractRerooterOf(malloyConfig);
+   return async (url, text) => {
+      if (!binder || url.protocol !== "file:") return text;
+      // As spelled, or through the package's realpath, which the reader
+      // also accepts; a file outside, the reader refuses.
+      const relative = packageRelativePath(packagePath, fileURLToPath(url));
+      if (relative === undefined) return text;
+      // A variant's copy of a declaring file reads as the file it copies.
+      return binder.rerootedText(copiedFileOf(relative), text);
+   };
+}
 
 /**
  * The `_` methods are `@internal` in Malloy but are the only way to build a
@@ -340,9 +358,13 @@ export function makeHydrationRuntime(
    malloyConfig: ModelConnectionInput,
    buildManifest?: BuildManifest["entries"],
 ): HydrationRuntime {
-   const urlReader = new HackyDataStylesAccumulator(
-      packageURLReader(packagePath),
-   );
+   // A compile on the hydrated model that reads a file reads it as every
+   // other compile of the package does.
+   const asCompiled = packageCompiledText(packagePath, malloyConfig);
+   const urlReader = new HackyDataStylesAccumulator({
+      readURL: async (url: URL) =>
+         asCompiled(url, await readPackageURL(packagePath, url)),
+   });
    const config = toMalloyConfig(malloyConfig);
    // Malloy substitutes a persisted source for its materialized table at
    // getSQL time only when the runtime carries the manifest; without it the
@@ -389,6 +411,7 @@ export function hydrateNotebookCells(
       return {
          type: "code",
          text: sc.text,
+         ...(sc.line !== undefined ? { line: sc.line } : {}),
          runnable,
          modelDef: cellModelDef,
          newSources: sc.newSources as Malloy.SourceInfo[] | undefined,

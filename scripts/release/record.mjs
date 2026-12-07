@@ -6,9 +6,10 @@
 // annotated tags when the release is tagged.
 //
 //   node scripts/release/record.mjs tag --sha <commit> --tags <tag,...> \
-//        [--digest <image digest>] <tarball>...
+//        [--digest <image digest>] [--computed <version>] <tarball>...
 //        creates each tag, annotated with the record (GH_TOKEN: the release
-//        App's); a tag that already exists with the same record is fine
+//        App's); a tag that already exists with the same record is fine.
+//        --computed names the version an admin's override replaced
 //   node scripts/release/record.mjs tag --from-tag <tag>
 //        creates any tag <tag>'s record lists that does not exist yet
 //   node scripts/release/record.mjs verify --tag <tag> --head <ref>
@@ -36,8 +37,17 @@ import { integrityOf } from "./publish-npm.mjs";
 
 const HEADER = "Publisher release record";
 
-/** A record's tag message. */
-export function formatRecord({ sha, tags, tarballs, digest = "" }) {
+/**
+ * A record's tag message. `override`, when an admin chose the Publisher
+ * version, holds the version the plan computed and the one chosen.
+ */
+export function formatRecord({
+  sha,
+  tags,
+  tarballs,
+  digest = "",
+  override = null,
+}) {
   return [
     HEADER,
     "",
@@ -45,15 +55,32 @@ export function formatRecord({ sha, tags, tarballs, digest = "" }) {
     ...tags.map((tag) => `tag ${tag}`),
     ...tarballs.map(({ file, integrity }) => `npm ${file} ${integrity}`),
     ...(digest ? [`image ${digest}`] : []),
+    ...(override ? [`override ${override.computed} ${override.version}`] : []),
     "",
   ].join("\n");
+}
+
+/** The override a release's tags carry, given the version it replaced. */
+export function overrideOf(tags, computed) {
+  if (!computed) return null;
+  const line = LINES.find((l) => l.id === "publisher");
+  const tag = tags.find((t) => t.startsWith(line.tagPrefix));
+  if (!tag)
+    throw new Error("an override names a Publisher tag, and none is listed");
+  return { computed, version: tag.slice(line.tagPrefix.length) };
 }
 
 /** A tag message's record, or null when the message is not one. */
 export function parseRecord(message) {
   const lines = message.split("\n").map((line) => line.trim());
   if (lines[0] !== HEADER) return null;
-  const record = { sha: null, tags: [], tarballs: [], digest: "" };
+  const record = {
+    sha: null,
+    tags: [],
+    tarballs: [],
+    digest: "",
+    override: null,
+  };
   for (const line of lines.slice(1)) {
     const [kind, ...rest] = line.split(" ");
     if (kind === "commit") record.sha = rest[0];
@@ -61,6 +88,9 @@ export function parseRecord(message) {
     else if (kind === "npm") {
       record.tarballs.push({ file: rest[0], integrity: rest[1] });
     } else if (kind === "image") record.digest = rest[0];
+    else if (kind === "override") {
+      record.override = { computed: rest[0], version: rest[1] };
+    }
   }
   return /^[0-9a-f]{40}$/.test(record.sha ?? "") ? record : null;
 }
@@ -294,14 +324,16 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     await createTags(record);
   } else if (command === "tag") {
     const args = process.argv.slice(3);
-    const valued = new Set(["--sha", "--tags", "--digest"]);
+    const valued = new Set(["--sha", "--tags", "--digest", "--computed"]);
     const tarballs = args.filter(
       (arg, i) => !arg.startsWith("--") && !valued.has(args[i - 1]),
     );
+    const tags = option("tags").split(",");
     await createTags({
       sha: option("sha"),
-      tags: option("tags").split(","),
+      tags,
       digest: option("digest") ?? "",
+      override: overrideOf(tags, option("computed")),
       tarballs: tarballs.map((file) => ({
         file: path.basename(file),
         integrity: integrityOf(readFileSync(file)),

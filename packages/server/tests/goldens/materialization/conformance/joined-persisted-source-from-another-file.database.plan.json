@@ -1,6 +1,27 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"customer_dim\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "dims.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"customer_dim\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "customer_dim"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"order_facts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "facts.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"order_facts\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "order_facts"
+      }
+    ],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -44,7 +65,22 @@
       "order_facts@<pkg>/facts.malloy": "facts.malloy"
     }
   },
-  "loadWarnings": [],
+  "loadWarnings": [
+    {
+      "code": "deprecated-persist-keys",
+      "message": "#@ persist source \"customer_dim\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load; write `#(materialize) name=\"customer_dim\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "dims.malloy",
+      "severity": "warn",
+      "subject": "customer_dim"
+    },
+    {
+      "code": "deprecated-persist-keys",
+      "message": "#@ persist source \"order_facts\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load; write `#(materialize) name=\"order_facts\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "facts.malloy",
+      "severity": "warn",
+      "subject": "order_facts"
+    }
+  ],
   "wirePlan": {
     "graphs": [
       {

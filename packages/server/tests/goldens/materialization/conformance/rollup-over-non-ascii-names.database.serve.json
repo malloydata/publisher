@@ -92,6 +92,7 @@
           "sourceName": "bestellungen"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "rollup",
           "measuredOn": "table",
           "mode": "local",

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The failure of a `storage=` build whose warehouse read ran and was billed
+ * The failure of an extract build whose warehouse read ran and was billed
  * and whose rows were not captured ({@link BilledReadNotCapturedError}):
  * thrown by the BigQuery passthrough, classed `billed_read_lost` by the run's
  * telemetry. A leaf, so the two never import each other.

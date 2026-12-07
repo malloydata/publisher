@@ -117,6 +117,7 @@ export class RetrievalService {
          environmentName,
          packageName,
          loaded,
+         this.catalog,
       );
    }
 

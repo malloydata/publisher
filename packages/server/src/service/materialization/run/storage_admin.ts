@@ -210,7 +210,9 @@ export function expirableSnapshots(
    keep: ReadonlySet<number>,
 ): number[] {
    if (all.length === 0) return [];
-   const head = Math.max(...all);
+   // A reduce, not a spread: a catalog's snapshots outnumber the arguments
+   // a call may take.
+   const head = all.reduce((max, s) => (s > max ? s : max));
    return [...new Set(all)]
       .filter((s) => s !== head && !keep.has(s))
       .sort((a, b) => a - b);

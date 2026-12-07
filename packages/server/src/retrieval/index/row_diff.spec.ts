@@ -25,6 +25,8 @@ function spied(db: DuckDBConnection, failOn?: RegExp) {
    const writes: string[] = [];
    const record = (query: string) => {
       if (!/^\s*(INSERT|UPDATE|DELETE)/i.test(query)) return;
+      // The diff's temporary staging table is not one of the store's tables.
+      if (/^\s*INSERT INTO row_diff_staging_/i.test(query)) return;
       if (failOn?.test(query)) throw new Error("injected failure");
       writes.push(query.trim().split(/\s+/).slice(0, 3).join(" "));
    };
@@ -243,6 +245,22 @@ describe("dimension values are written as a diff", () => {
          expect(
             await dump(db, "SELECT node_key FROM value_embeddings"),
          ).toEqual([{ node_key: "Red" }]);
+      } finally {
+         await close();
+      }
+   });
+
+   it("stores a value cut through a surrogate pair, with U+FFFD for the lone half, rather than failing the write", async () => {
+      const { db, close } = await openTempDb(createCatalogTables);
+      try {
+         const cut = "Caf\u00e9 \ud83d"; // the first half of an emoji
+         await saveValues(db, ENV, PKG, [
+            val("d1", cut, 1),
+            val("d1", "ok", 1),
+         ]);
+         expect(
+            await dump(db, "SELECT value FROM dimension_values ORDER BY value"),
+         ).toEqual([{ value: "Caf\u00e9 \ufffd" }, { value: "ok" }]);
       } finally {
          await close();
       }

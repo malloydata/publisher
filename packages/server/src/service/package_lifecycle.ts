@@ -240,6 +240,17 @@ export class PackageLifecycle {
       return failures;
    }
 
+   /**
+    * Whether `failures()` holds `packageName`, without building it: a
+    * listing asks this once per package.
+    */
+   hasFailure(packageName: string): boolean {
+      const problems = this.entries.get(packageName)?.problems;
+      return (
+         problems?.loadError !== undefined || problems?.mountError !== undefined
+      );
+   }
+
    /** Packages serving a model older than their files, and why. */
    staleRecords(): ReadonlyMap<string, StaleCompileError> {
       return new Map(this.recordsOf("stale"));

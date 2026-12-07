@@ -5,9 +5,9 @@
         "code": "materialize-retired-key",
         "message": "#(materialize) on source \"orders\" is invalid: #(materialize) no longer reads `partition=`; remove it: partition= is not supported, and the stored table is written unpartitioned. It was a layout choice only, so the cost is scan time; what each caller sees is unchanged.",
         "model": "pcs.malloy",
+        "outcome": "malformed",
         "route": "materialize",
-        "subject": "orders",
-        "tier": "malformed"
+        "subject": "orders"
       }
     ],
     "builds": [],

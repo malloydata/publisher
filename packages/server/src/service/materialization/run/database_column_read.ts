@@ -22,6 +22,7 @@
  * (`ducklakeStoresAsDouble`), so the bind never reads it as exact.
  */
 
+import { runBounded } from "../domain/bounded_pool";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
 import type { Connection } from "@malloydata/malloy";
 import { isTransientDatabaseError } from "../../../transient_database_errors";
@@ -32,23 +33,11 @@ import {
    ducklakeStoresAsDouble,
    spelledNativeType,
 } from "../stored_column_types";
-import type {
-   FreshnessManifest,
-   ManifestEntry,
-   ObservedColumns,
-} from "../domain/types";
-import {
-   compatible,
-   dialectReadsCollations,
-   parseContract,
-   spelledType,
-} from "../domain/column_contract";
+import type { FreshnessManifest, ObservedColumns } from "../domain/types";
+import { dialectReadsCollations, spelledType } from "../domain/column_contract";
 import { NATIVE_SCHEMA_ROW_LIMIT } from "./database_native_types";
 import { redactConnectionSecrets } from "./connection_redaction";
-import {
-   ducklakeTableCollations,
-   type TableCollations,
-} from "../domain/collation";
+import { type TableCollations } from "../domain/collation";
 import {
    type CatalogBatch,
    type CatalogTable,
@@ -473,44 +462,6 @@ function movedColumns(
    return undefined;
 }
 
-/**
- * A stored upstream's `storage=` table, as `read` found it, held to the
- * column contract its build recorded ({@link compatible}, the bind's one
- * comparator): why a chained build must not read it, or undefined when it
- * still matches. A `storage=` build records no `nativeSchema`, so its
- * contract is what it is held to. An entry with no contract is not judged
- * here (the run rebuilds a table it would carry with none, and a chained build
- * over a referenced one warns and counts it: noteUncontractedStoredReference); a read that
- * failed counts as moved (fail safe, as {@link movedSinceBuild}).
- */
-export function storedUpstreamMove(
-   entry: Pick<ManifestEntry, "contract">,
-   read: ObservedColumns | undefined,
-): UpstreamMove | undefined {
-   const contract = parseContract(entry.contract);
-   if (!contract) return undefined;
-   if (!read || "unread" in read) {
-      return {
-         kind: "unreadable",
-         reason: `its columns could not be read (${read?.unread ?? "not_read"})`,
-      };
-   }
-   const verdict = compatible(contract, read);
-   if (verdict.ok) return undefined;
-   const name = verdict.columns[0] ?? "";
-   const built = contract.columns.find((c) => c.name === name);
-   const now = columnNamed(read.columns, name);
-   const reason =
-      verdict.code === "column_gone"
-         ? `its column '${name}' is gone`
-         : verdict.code === "column_retyped"
-           ? `its column '${name}' was built as ${built?.nativeType ?? "?"} ` +
-             `and is now ${now?.nativeType ?? now?.type ?? "of no readable type"}`
-           : `its column '${name}' no longer matches the contract its build ` +
-             `recorded (${verdict.code})`;
-   return { kind: "moved", reason };
-}
-
 /** A table {@link movedSinceBuild} checks, as its manifest entry names it. */
 interface MovedTable {
    physicalTableName: string;
@@ -659,53 +610,6 @@ async function readBatch(
    }
 }
 
-/**
- * The collations of `storage=` tables in a DuckLake catalog, by key, for
- * each of `columns` that read: what {@link readTableCollations} reads from
- * their definitions, without reading them. DuckLake refuses a collation in
- * a table it stores ({@link ducklakeTableCollations}), so every column
- * compares under the reading session's `default_collation`, the one
- * statement this sends. `duckdb_tables()` is not read: over a DuckLake
- * catalog it fetches the statistics of every table in the catalog, two
- * catalog queries a table, and again at every snapshot a commit elsewhere
- * moved: once per bound table, that was thousands of catalog queries a
- * bind. A read that fails, times out or is out of time leaves every
- * table's collations unknown, as a failed definition read does.
- */
-export async function readDuckLakeCollations(args: {
-   connection: ReadConnection;
-   columns: ReadonlyMap<string, ObservedColumns>;
-   timeoutMs?: number;
-   deadline?: number;
-}): Promise<Map<string, TableCollations>> {
-   const out = new Map<string, TableCollations>();
-   const read = [...args.columns]
-      .filter(([, o]) => !("unread" in o))
-      .map(([key]) => key);
-   const timeoutMs = timeLeft(
-      args.timeoutMs ?? BIND_READ_TIMEOUT_MS,
-      args.deadline,
-   );
-   if (read.length === 0 || timeoutMs === undefined) return out;
-   try {
-      const result = await withTimeout(
-         runAsInternalStatement(DEFAULT_COLLATION_SQL, () =>
-            args.connection.runSQL(DEFAULT_COLLATION_SQL),
-         ),
-         timeoutMs,
-      );
-      const row = (result.rows as Record<string, unknown>[])[0];
-      const collations = ducklakeTableCollations(row?.dc);
-      for (const key of read) out.set(key, collations);
-   } catch {
-      // Unread: the collations stay unknown.
-   }
-   return out;
-}
-
-const DEFAULT_COLLATION_SQL =
-   "SELECT current_setting('default_collation') AS dc";
-
 /** Why a table a read never sent a statement for is unread. */
 const OUT_OF_TIME = "the bind's read of its tables ran out of time";
 
@@ -739,21 +643,4 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
          timer = setTimeout(() => reject(new CatalogReadTimeout(ms)), ms);
       }),
    ]).finally(() => clearTimeout(timer));
-}
-
-/** Run `tasks`, at most `limit` at once. */
-async function runBounded(
-   tasks: (() => Promise<void>)[],
-   limit: number,
-): Promise<void> {
-   let next = 0;
-   const worker = async () => {
-      while (next < tasks.length) {
-         const task = tasks[next++];
-         await task();
-      }
-   };
-   await Promise.all(
-      Array.from({ length: Math.min(limit, tasks.length) }, worker),
-   );
 }

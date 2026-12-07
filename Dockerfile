@@ -122,8 +122,8 @@ RUN echo "${ADBC_HEADER_SHA256}  /src/adbc-shim/adbc.h" | sha256sum -c - && \
 # `workspace:*`). Its own stage so that prod-deps copies in only the pinned
 # files: a release changes these manifests' versions, and a COPY of them
 # straight into prod-deps would change its cache key there, before any step
-# could pin them. The workspaces listed here match the builder's and the final
-# stage's lists.
+# could pin them. The workspaces listed here match the builder's list, so the
+# two resolve the same dependency versions.
 FROM oven/bun:1.4.4-slim AS prod-manifests
 WORKDIR /publisher
 COPY packages/server/package.json ./packages/server/package.json
@@ -132,41 +132,47 @@ COPY packages/sdk/package.json ./packages/sdk/package.json
 COPY scripts/set-version.mjs ./scripts/
 RUN bun scripts/set-version.mjs 0.0.0 packages/*/package.json
 
-# Production node_modules, from the dependency manifests alone. Its own stage,
-# on the plain bun base rather than base-deps, so its build cache is keyed on
-# bun.lock, patches/ and the prepared manifests: the final stage copies the
-# result with COPY --link, so the tree keeps its layer digest from one release
-# to the next until a dependency changes. An install in the final stage would
+# Production node_modules. Its own stage, on the plain bun base rather than
+# base-deps, so its build cache is keyed on bun.lock, patches/, the prepared
+# manifests, externals.ts and the prune script: the final stage copies the result
+# with COPY --link, so the tree keeps its layer digest from one release to the
+# next until one of those changes. An install in the final stage would
 # sit after the dist/ copies and on top of base-deps (which APT_REFRESH rebuilds
 # daily), so it would rerun, and its layer re-ship, on every release. The final
-# stage ships the real package.json files from the builder.
+# stage ships only packages/server/package.json from the builder.
 FROM oven/bun:1.4.4-slim AS prod-deps
 WORKDIR /publisher
 COPY package.json bun.lock ./
 COPY patches/ ./patches/
 COPY --from=prod-manifests /publisher/packages/ ./packages/
-# The committed bun.lock covers every workspace under packages/, and the image
-# carries three, so it is re-resolved for those three first, as the builder's
-# `bun install` does. `--production` then installs from it frozen. The cache is
-# locked because the builder installs into the same cache, and the two stages
-# build in parallel.
+COPY packages/server/externals.ts ./packages/server/
+COPY packages/server/scripts/prune-node-modules.ts ./packages/server/scripts/
+# bun.lock is re-resolved for the three workspaces this stage carries, as the
+# builder's `bun install` does, so versions match the builder's. Only the
+# server's dependencies are installed (dist/app compiles in the Console's), and
+# the prune, in the same RUN so no layer holds the full tree, keeps only the
+# closure of externals.ts: all the bundle loads at run time. Locked: the builder
+# installs into the same cache in parallel.
 #
 # Only the root node_modules leaves this stage. A workspace-local one (bun makes
 # packages/<name>/node_modules when a dependency's version conflicts with the
 # root's) would be left behind and fail the server at startup, so the install
 # refuses to produce one.
 RUN --mount=type=cache,target=/root/.bun/install/cache,sharing=locked \
-    bun install --lockfile-only && bun install --production && \
+    bun install --lockfile-only && bun install --production --filter @malloy-publisher/server && \
     if ls -d packages/*/node_modules >/dev/null 2>&1; then \
       echo "workspace-local node_modules the final stage would not copy:" packages/*/node_modules >&2; exit 1; \
-    fi
+    fi && \
+    bun packages/server/scripts/prune-node-modules.ts /publisher/node_modules
 
-# DuckDB extensions, baked with the same @duckdb/node-api the server runs. Keyed
+# DuckDB extensions, baked with the same @duckdb/node-api the server runs: this
+# stage is built FROM prod-deps, so it loads node-api from the pruned tree. Keyed
 # on prod-deps' inputs and the bake script, so like prod-deps it ships as a layer
-# that keeps its digest until a production dependency changes; a bake in the
-# server build would rerun, with new file timestamps, on every release. The bake is strict
-# here: with this cache key a bake that skipped an extension would be reused by
-# every later build, so any extension that fails to install fails the stage.
+# that keeps its digest until a production dependency, externals.ts or the prune
+# script changes; a bake in the server build would rerun, with new file
+# timestamps, on every release. The bake is strict here: with this cache key a
+# bake that skipped an extension would be reused by every later build, so any
+# extension that fails to install fails the stage.
 FROM prod-deps AS duckdb-extensions
 # The bake downloads from extensions.duckdb.org over TLS, and bun:slim ships no
 # CA certificates.
@@ -205,10 +211,9 @@ RUN --mount=type=cache,target=/root/.bun/install/cache,sharing=locked \
 
 # The SDK build generates its API client with openapi-generator, whose npm wrapper
 # downloads the generator's JAR (the version packages/sdk/openapitools.json names,
-# ~32 MB) from Maven Central the first time it runs. Fetched here, in a layer keyed
-# on that file and the install above, so a build reuses it instead of downloading
-# it again: Maven Central rate-limits busy addresses, such as a CI provider's
-# shared ones, and a 429 there fails the build.
+# ~32 MB, from the downloadUrl it names) the first time it runs. Fetched here, in a
+# layer keyed on that file and the install above, so a build reuses it instead of
+# downloading it again.
 COPY packages/sdk/openapitools.json ./packages/sdk/openapitools.json
 RUN cd packages/sdk && bunx openapi-generator-cli version
 
@@ -263,11 +268,10 @@ COPY --link --from=prod-deps /publisher/node_modules /publisher/node_modules
 # root-owned, so the server cannot modify one in place. The server root
 # directory itself is owned by uid 1000, because publisher.db is created
 # directly in it, and that lets the server rename aside and replace any of its
-# top-level entries: package.json, bun.lock, and the packages/ and
-# node_modules/ directories. Such a change lasts as long as the container. Some
-# storage drivers, Docker's default overlayfs among them, refuse to rename a
-# directory that comes from an image layer; that limit belongs to the driver,
-# not this image.
+# top-level entries: the packages/ and node_modules/ directories. Such a change
+# lasts as long as the container. Some storage drivers, Docker's default
+# overlayfs among them, refuse to rename a directory that comes from an image
+# layer; that limit belongs to the driver, not this image.
 #
 # publisher_data/ and ducklake_data/ are created here, owned by that user,
 # because Docker seeds a new named volume from the image's directory, ownership
@@ -292,14 +296,8 @@ LABEL org.opencontainers.image.title="Malloy Publisher" \
     org.opencontainers.image.licenses="MIT"
 
 # Copy built artifacts from builder
-COPY --from=builder /publisher/package.json /publisher/bun.lock ./
-COPY --from=builder /publisher/patches/ /publisher/patches/
-COPY --from=builder /publisher/packages/app/dist/ /publisher/packages/app/dist/
-COPY --from=builder /publisher/packages/app/package.json /publisher/packages/app/package.json
 COPY --from=builder /publisher/packages/server/dist/ /publisher/packages/server/dist/
 COPY --from=builder /publisher/packages/server/package.json /publisher/packages/server/package.json
-COPY --from=builder /publisher/packages/sdk/dist/ /publisher/packages/sdk/dist/
-COPY --from=builder /publisher/packages/sdk/package.json /publisher/packages/sdk/package.json
 
 # Carry over the DuckDB extensions baked in the duckdb-extensions stage. They
 # live in ~/.duckdb/extensions/v<version>/, which the runtime engine reads at

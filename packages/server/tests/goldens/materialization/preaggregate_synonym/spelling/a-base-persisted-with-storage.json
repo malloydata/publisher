@@ -1,9 +1,11 @@
 {
   "rollups": [],
   "refused": [
-    "orders: upstream_table_unusable"
+    "orders__rollup__category__3af33f45: upstream_table_unusable"
   ],
-  "gate": [],
+  "gate": [
+    "m.malloy: #@ persist source \"orders\" is invalid: its `storage=` places no table: a `storage=` naming a destination is read as an extract when the package loads, and one naming nothing names none. Remove the key to build it in its own warehouse, or declare `#(extract)` to copy it into a lake. [persist-invalid]"
+  ],
   "findings": [
     {
       "code": "deprecated-rollup-namespace",
@@ -12,10 +14,16 @@
       "message": "Measure \"total\" of source \"orders\" places its rollup with namespace=\"ns_a\": namespace= is deprecated: write name=\"ns_a.<table>\" instead (its schema or dataset places the table, and <table> starts the table's name)."
     },
     {
-      "code": "rollup-not-built",
+      "code": "persist-invalid",
       "subject": "orders",
+      "tier": "malformed",
+      "message": "#@ persist source \"orders\" is invalid: its `storage=` places no table: a `storage=` naming a destination is read as an extract when the package loads, and one naming nothing names none. Remove the key to build it in its own warehouse, or declare `#(extract)` to copy it into a lake"
+    },
+    {
+      "code": "rollup-not-built",
+      "subject": "orders__rollup__category__3af33f45",
       "tier": "unservable",
-      "message": "#(rollup) rollup of source \"orders\" at (category) is not built, so its measures are served live: its upstream 'orders' is stored in the storage= destination 'lake', whose table a build in the warehouse cannot read, and a downstream is never built by recomputing its upstream from raw; it is answered live."
+      "message": "Rollup \"orders__rollup__category__3af33f45\" is not built, so its measures are answered live: its base reads a persisted upstream, and no build over its upstream 'orders''s table compiled to the planned table; a downstream is never built by recomputing its upstreams from raw."
     }
   ]
 }

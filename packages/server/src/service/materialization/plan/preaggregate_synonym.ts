@@ -22,19 +22,11 @@
  * Pure: it reads notes and writes annotation text through the emitters.
  */
 
+import { sigilLineNames, sigilLineOpens } from "../../annotation_reader";
 import { annotationValue } from "../../malloy_text";
 import { hasEnvReference } from "../../motly";
 import type { AnnotationNote } from "../../annotations";
 import { readNotes, type RouteTag } from "./declaration";
-
-/** A line that opens with the directive, or its negation. */
-const PREAGGREGATE_NOTE = /^\s*#@\s*-?\s*preaggregate\b/;
-
-/** A line that clears the ones above it. */
-const NEGATION = /^\s*#@\s*-\s*preaggregate\b/;
-
-/** A `#@` line naming `preaggregate` as a word anywhere among its keys. */
-const PREAGGREGATE_WORD = /^\s*#@[^\n]*[\s{]preaggregate\b/;
 
 /** The keys a line's value is carried for, as `#(rollup)` reads each. */
 const PLACEMENT_KEYS = ["name", "namespace", "storage"] as const;
@@ -65,7 +57,7 @@ export function preaggregateLines(
    let lines: SynonymLine[] = [];
    for (const note of notes) {
       if (!declaresPreaggregate(note)) continue;
-      if (NEGATION.test(note.text)) {
+      if (sigilLineOpens(note.text, "@", "- preaggregate")) {
          lines = [];
          continue;
       }
@@ -86,8 +78,15 @@ export function preaggregateLines(
  * reader names the key it does not take rather than the line going unread.
  */
 function declaresPreaggregate(note: AnnotationNote): boolean {
-   if (PREAGGREGATE_NOTE.test(note.text)) return true;
-   if (!PREAGGREGATE_WORD.test(note.text)) return false;
+   if (
+      sigilLineOpens(note.text, "@", "preaggregate") ||
+      sigilLineOpens(note.text, "@", "- preaggregate")
+   ) {
+      return true;
+   }
+   // Cheap, before the parse: the word after a space or a `{` on its first
+   // line (or opening its second), past the `#@`.
+   if (!sigilLineNames(note.text, "@", "preaggregate")) return false;
    try {
       const parsed = readNotes([note], "@");
       return (

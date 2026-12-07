@@ -24,7 +24,7 @@
  *
  * The baseline is as captured except where a fixture moved off a form that
  * was removed rather than deprecated: a fixture dashboard whose only tag was a
- * query-level `# artifact` now carries `## artifact { layout=grid tiles=[…] }`
+ * query-level `# artifact` now carries `## artifact { layout="grid" tiles=[…] }`
  * naming that query, so its manifest lists the query as its one tile where it
  * named it as `query`, and the single-query surface refusal reads as that
  * tile's; and the `explores` advice in `dashboards-curated` now names

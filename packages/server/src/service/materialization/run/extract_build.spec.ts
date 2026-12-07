@@ -20,7 +20,10 @@ import { tagCommitSql } from "../domain/extract_snapshots";
 import type { ManifestEntry } from "../domain/types";
 import { autoExtractOrders } from "./extract_auto_orders";
 import { buildExtracts, type ExtractBuildContext } from "./extract_build";
+import { ExtractBuildRefusedError } from "./extract_build_errors";
 import type { BuildSessionDeps } from "./materialization_build_session";
+import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
+import { startMetricsHarness } from "../../../test_helpers/metrics_harness";
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
@@ -93,8 +96,8 @@ function context(
       originReads: new Map([
          [
             "postgres",
-            (p: PlannedExtract) => ({
-               sql: p.sql,
+            () => ({
+               wrap: (sql: string) => sql,
                checks: [],
                findings: () => [],
             }),
@@ -161,7 +164,7 @@ describe("what an extract build reports", () => {
       expect(first.failure).toBeUndefined();
       expect(first.entry).toMatchObject({
          physicalTableName: `${ADDRESS}__g1`,
-         storageDestinationName: "lake",
+         destination: "lake",
          rowCount: 2,
          extract: {
             target: "credible.orders",
@@ -183,6 +186,40 @@ describe("what an extract build reports", () => {
          retryable: false,
       });
       expect(again.failure?.code).toBeUndefined();
+   });
+
+   it("reads a passthrough origin by its configuration, never looking up its Malloy connection", async () => {
+      const looked: string[] = [];
+      const built = await build(
+         planned(),
+         1,
+         context(() => ROWS, {
+            originConnection: async (name) => {
+               looked.push(name);
+               throw new Error("a passthrough origin is never looked up");
+            },
+         }),
+      );
+      expect(built.failure).toBeUndefined();
+      expect(looked).toEqual([]);
+   });
+
+   it("refuses a passthrough output named like a column its read adds, not retryable", async () => {
+      const p = planned({
+         columns: [
+            { name: "id", type: "number" },
+            { name: "__publisher_sub_us_0", type: "number" },
+         ],
+      });
+      const failed = await build(
+         p,
+         1,
+         context(() => ROWS),
+      );
+      expect(failed.failure).toMatchObject({ retryable: false });
+      expect(failed.failure?.reason).toContain(
+         "its query outputs __publisher_sub_us_0, a name the build's read reserves for the columns it adds (__publisher_…): give the output another name",
+      );
    });
 
    it("refuses an origin no extract build reads", async () => {
@@ -217,8 +254,8 @@ describe("what an extract build reports", () => {
             originReads: new Map([
                [
                   "postgres",
-                  (p: PlannedExtract) => ({
-                     sql: p.sql,
+                  () => ({
+                     wrap: (sql: string) => sql,
                      checks: ["__check"],
                      findings: (row: Record<string, unknown>) =>
                         Number(row.__check) === 0 ? [finding] : [],
@@ -236,7 +273,7 @@ describe("what an extract build reports", () => {
       });
       expect(
          await lake.query(
-            `SELECT count(*) AS n FROM duckdb_tables() WHERE table_name = '${ADDRESS}__g1'`,
+            `SELECT count(*) AS n FROM duckdb_tables() WHERE database_name = '${lake.name}' AND table_name = '${ADDRESS}__g1'`,
          ),
       ).toEqual([{ n: "0" }]);
    });
@@ -286,6 +323,31 @@ describe("what an extract build reports", () => {
          expect(failed.failure?.code).toBe(code);
       },
    );
+
+   it("refuses a passthrough delta whose column type the origin widened, rather than narrow it into the base", async () => {
+      const p = planned({
+         incremental: { watermark: "updated_at", mergeKey: "id" },
+      });
+      const g1 = (
+         await build(
+            p,
+            1,
+            context(() => ROWS),
+         )
+      ).entry;
+      const widened = `SELECT * FROM (VALUES (3::BIGINT, TIMESTAMP '2026-01-03 00:00:00', 9.8765::DECIMAL(14,4))) t(id, updated_at, amount)`;
+      const g2 = await build(
+         p,
+         2,
+         context(() => widened),
+         g1,
+      );
+      expect(g2.entry).toBeUndefined();
+      expect(g2.failure?.reason).toContain(
+         "orders_extract.amount reads as DECIMAL(14,4) where orders__x0123456789abcdef__g1 holds DECIMAL(12,2)",
+      );
+      expect(g2.failure?.retryable).toBe(false);
+   });
 
    it("refuses an incremental build whose base is not the table's head, and whose merge keys repeat", async () => {
       const p = planned({
@@ -337,6 +399,163 @@ describe("what an extract build reports", () => {
       expect(forged.failure).toMatchObject({ retryable: false });
       expect(forged.failure?.code).toBeUndefined();
       expect(forged.failure?.reason).toContain("reseed with a full generation");
+   });
+});
+
+describe("an extract built over stored tables", () => {
+   const stored = planned({
+      storedUpstreams: [
+         {
+            sourceEntityId: "m_address",
+            sourceID: "m@a.malloy",
+            label: "m",
+            origin: "materialize",
+         },
+      ],
+   });
+
+   it("reads its query's SQL over the stored tables, records them, and is as old as the oldest", async () => {
+      const sent: string[] = [];
+      const ctx = context(() => ROWS, {
+         deps: {
+            ...deps(() => ROWS),
+            read: async (_session, _type, _handle, sql) => {
+               sent.push(String(sql));
+               return { selectSQL: ROWS, jobId: null, cost: null };
+            },
+         },
+         storedRead: async () => ({
+            sql: "SELECT id, updated_at, amount FROM stored_m",
+            upstreams: [
+               {
+                  sourceEntityId: "m_address",
+                  physicalTableName: "stored_m",
+                  builtAt: "2026-12-05T10:05:00.000Z",
+                  dataAsOf: "2026-12-05T10:00:00.000Z",
+               },
+               {
+                  sourceEntityId: "n_address",
+                  physicalTableName: "stored_n",
+                  builtAt: "2026-12-05T09:05:00.000Z",
+                  dataAsOf: "2026-12-05T09:00:00.000Z",
+               },
+            ],
+         }),
+      });
+      const built = await build(stored, 1, ctx);
+      expect(built.failure).toBeUndefined();
+      expect(sent).toEqual(["SELECT id, updated_at, amount FROM stored_m"]);
+      expect(built.entry.dataAsOf).toBe("2026-12-05T09:00:00.000Z");
+      expect(built.entry.extract?.upstreams).toEqual([
+         {
+            kind: "stored",
+            sourceEntityId: "m_address",
+            physicalTableName: "stored_m",
+            builtAt: "2026-12-05T10:05:00.000Z",
+         },
+         {
+            kind: "stored",
+            sourceEntityId: "n_address",
+            physicalTableName: "stored_n",
+            builtAt: "2026-12-05T09:05:00.000Z",
+         },
+      ]);
+   });
+
+   it("fails, never reading the origin, when no stored read is given or none answers", async () => {
+      let reads = 0;
+      const counting = () => {
+         reads++;
+         return ROWS;
+      };
+      const none = await build(stored, 1, context(counting));
+      expect(none.failure?.reason).toContain(
+         "it reads a stored table, and this build has none to read it from",
+      );
+      const unanswered = await build(
+         stored,
+         1,
+         context(counting, {
+            storedRead: async () => {
+               throw new ExtractBuildRefusedError("no stored table answers");
+            },
+         }),
+      );
+      expect(unanswered.failure?.reason).toContain("no stored table answers");
+      expect(unanswered.failure?.retryable).toBe(false);
+      expect(reads).toBe(0);
+   });
+});
+
+describe("an extract build's telemetry", () => {
+   it("counts and times each build as kind extract, tier extract, and carries its read's bytes into queryCostBytes", async () => {
+      const harness = await startMetricsHarness();
+      resetMaterializationTelemetryForTesting();
+      try {
+         const p = planned();
+         const costly = context(() => ROWS, {
+            deps: {
+               ...deps(() => ROWS),
+               read: async () => ({
+                  selectSQL: ROWS,
+                  jobId: "job-1",
+                  cost: {
+                     engine: "bigquery",
+                     jobId: "job-1",
+                     parentJobId: null,
+                     bytesScanned: 4096,
+                     bytesBilled: 10_485_760,
+                     slotMs: null,
+                  } as never,
+               }),
+            },
+         });
+         const built = await build(p, 1, costly);
+         expect(built.failure).toBeUndefined();
+         expect(built.entry.queryCostBytes).toBe(4096);
+         // Write-once: building generation 1 again fails, deterministically.
+         const again = await build(p, 1, costly);
+         expect(again.failure).toBeDefined();
+         const labels = { kind: "extract", tier: "extract" };
+         expect(
+            await harness.collectCounter(
+               "publisher_materialization_build_total",
+               { ...labels, outcome: "built", failure_class: "none" },
+            ),
+         ).toBe(1);
+         expect(
+            await harness.collectCounter(
+               "publisher_materialization_build_total",
+               { ...labels, outcome: "failed", failure_class: "deterministic" },
+            ),
+         ).toBe(1);
+         expect(
+            (
+               await harness.collectHistogram(
+                  "publisher_materialization_build_duration_ms",
+                  { ...labels, method: "full" },
+               )
+            ).count,
+         ).toBe(2);
+         expect(
+            await harness.collectHistogram(
+               "publisher_materialization_build_read_bytes",
+               { tier: "extract" },
+            ),
+         ).toMatchObject({ count: 1, sum: 4096 });
+      } finally {
+         resetMaterializationTelemetryForTesting();
+         await harness.shutdown();
+      }
+   });
+
+   it("reports no read cost as null, never zero", async () => {
+      const built = await build(
+         planned(),
+         1,
+         context(() => ROWS),
+      );
+      expect(built.entry.queryCostBytes).toBeNull();
    });
 });
 

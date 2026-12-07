@@ -5,15 +5,7 @@
 // plan lists each rollup once however many models import its base (review bug
 // 8), a malformed declaration is refused at publish, a rollup over a stored
 // base is planned (#6293), and with the switch off nothing of it runs.
-import {
-   afterAll,
-   afterEach,
-   beforeAll,
-   beforeEach,
-   describe,
-   expect,
-   it,
-} from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
@@ -27,16 +19,6 @@ import { writePackageFiles } from "../test_helpers/temp_package";
 import { installSettings } from "../test_helpers/settings_env";
 import { tempBuildPlanPackages } from "../test_helpers/incremental_test_harness";
 import { usePackageLoadPool } from "../test_helpers/temp_package";
-import { recordConnectionsAsForTests } from "./connection_type";
-
-// The package sandbox stands in for a warehouse in these fixtures: a
-// `storage=` build cannot read the sandbox, and the plan refuses a `storage=`
-// source on it (storage_source_unsupported).
-let restoreConnectionTypes: () => void;
-beforeAll(() => {
-   restoreConnectionTypes = recordConnectionsAsForTests({ duckdb: "postgres" });
-});
-afterAll(() => restoreConnectionTypes());
 
 const buildPlanPackages = tempBuildPlanPackages();
 
@@ -117,17 +99,17 @@ describe("#(rollup) in a package", () => {
    );
 
    it(
-      "plans a storage= rollup over a storage= base instead of leaving it out (#6293)",
+      "plans a rollup over a stored base instead of leaving it out (#6293)",
       async () => {
          switchOn(true);
          const pkg = await loadPackage({
             "m.malloy": `##! experimental.persistence
-#@ persist storage="lake"
+#@ persist
 source: daily is duckdb.sql("SELECT 10 AS amount, 'A' AS category") -> {
   group_by: category
   aggregate: amount_sum is amount.sum()
 } extend {
-  #(rollup) grain=["category"] storage="lake"
+  #(rollup) grain=["category"]
   measure: total is amount_sum.sum()
 }
 `,

@@ -70,27 +70,27 @@ given: TENANTS :: string[]
 given: ROLE :: string
 source: raw is duckdb.sql("""select 1 as id, 'acme' as tenant, 'east' as region, 10.0 as amount""")
 
-#@ persist name="sb_tbl" storage=lake
+#@ persist name="sb_tbl"
 source: sbase is raw -> { select: * }
 
 source: s1 is sbase extend {
   where: region = 'east'
   measure:
-    #(rollup) grain=["tenant"] storage="lake"
+    #(rollup) grain=["tenant"]
     total is amount.sum()
 }
 
 #(access_filter) tenant in $TENANTS
 source: s2 is sbase extend {
   measure:
-    #(rollup) grain=["tenant"] storage="lake"
+    #(rollup) grain=["tenant"]
     total is amount.sum()
 }
 
 #(authorize) 'admin' = $ROLE
 source: s3 is sbase extend {
   measure:
-    #(rollup) grain=["tenant"] storage="lake"
+    #(rollup) grain=["tenant"]
     total is amount.sum()
 }
 
@@ -98,7 +98,7 @@ source: s3 is sbase extend {
 source: s4 is sbase extend {
   where: region = 'west'
   measure:
-    #(rollup) grain=["tenant", "region"] storage="lake"
+    #(rollup) grain=["tenant", "region"]
     total is amount.sum()
 }
 

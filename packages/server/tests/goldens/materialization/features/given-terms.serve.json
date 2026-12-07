@@ -4,7 +4,7 @@
     "built": [
       {
         "name": "own",
-        "tier": "storage"
+        "tier": "database"
       }
     ],
     "verdicts": [
@@ -99,20 +99,21 @@
           "sourceName": "own"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e",
-          "tableSql": "sha256:05149fe1f7cb6a0e",
-          "tier": "storage",
+          "tableSql": "sha256:f5e319b3189ad6bf",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "own term, default given",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -187,20 +188,21 @@
           "sourceName": "own"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "a8734965f12f8dbc5ae5774d10e6be2534b32640f161be6d1f2435f15f7cc21e",
-          "tableSql": "sha256:dcc425fd9bba9db6",
-          "tier": "storage",
+          "tableSql": "sha256:0b0f07dd3bb528d1",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "own term, a caller's given",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {

@@ -65,15 +65,15 @@ describe("the dry run's verdicts", () => {
    describe("v1 cutover: the dry run's serve path", () => {
       afterEach(freshLoadPool);
 
-      it("names the served copy for v1 storage= and database sources", async () => {
-         for (const variant of ["storage", "database"] as const) {
+      it("names the served copy for #@ persist and #(materialize) sources", async () => {
+         for (const variant of ["database", "materialize_database"] as const) {
             const paths = await preview("baseline", variant, "cutover");
             expect(paths.daily).toEqual(["served_copy", undefined]);
          }
       }, 120_000);
 
-      it("names the served copy for a source with hidden columns, database or storage= (G2)", async () => {
-         for (const variant of ["database", "storage"] as const) {
+      it("names the served copy for a source with hidden columns (G2)", async () => {
+         for (const variant of ["database", "materialize_database"] as const) {
             const paths = await preview(
                "joined persisted source with hidden fields, from an index",
                variant,
@@ -100,7 +100,7 @@ given: REGIONS :: string[]
 #(access_filter) region in $REGIONS
 source: rows_base is orders_raw extend {}
 
-#@ persist storage="lake"
+#@ persist
 source: inherited is rows_base -> { select: id, region, amount }
 `,
          });
@@ -124,7 +124,7 @@ source: inherited is rows_base -> { select: id, region, amount }
       it("names the rollup leg for a v1 rollup", async () => {
          const paths = await preview(
             "v1 rollup on annotated measures",
-            "storage",
+            "database",
             "cutover",
          );
          expect(Object.values(paths).map((p) => p[0])).toContain("rollup");
@@ -134,9 +134,9 @@ source: inherited is rows_base -> { select: id, region, amount }
 
 /**
  * The v1 cutover's dry run (6e) against what actually serves: a preview
- * binding for a v1 storage= source equals the binding the bind derives from
- * the built table, and a gated storage= rollup is never named the rollup
- * leg unless it serves. That the dry run never says live for a source the
+ * binding for a v1 source equals the binding the bind derives from the
+ * built table, and a gated rollup is never named the rollup leg unless it
+ * serves. That the dry run never says live for a source the
  * served copy answers is checked over every conformance shape in
  * r4/conformance, on the fixtures it has already loaded.
  */
@@ -161,7 +161,7 @@ describe("the dry run against what serves", () => {
             const shape = SHAPES.find((s) => s.name === shapeName)!;
             const loader = await loadFixture({
                ...DATA_FILES,
-               ...renderFiles(shape, "storage"),
+               ...renderFiles(shape, "database"),
             });
             try {
                const fixture = await loader.bind();
@@ -191,13 +191,13 @@ given: REGIONS :: string[]
 
 #(access_filter) region in $REGIONS
 source: orders is orders_raw extend {
-  #@ preaggregate grain="region" storage="lake"
+  #@ preaggregate grain="region"
   measure: total is amount.sum()
 }
 `;
 
    describe("dry-run cutover path vs what serves: rollups", () => {
-      it("a gated storage= v1 rollup: the dry run's path matches what serves", async () => {
+      it("a gated v1 rollup: the dry run's path matches what serves", async () => {
          const restore = withSwitch("cutover");
          await freshLoadPool();
          const loader = await loadFixture({
@@ -271,7 +271,7 @@ describe("the runner as a library", () => {
             (s) => s.name === "v1 rollup on annotated measures",
          )!;
          const rows = await runV1CutoverConformance({
-            package: { ...DATA_FILES, ...renderFiles(shape, "storage") },
+            package: { ...DATA_FILES, ...renderFiles(shape, "database") },
             queries: shape.queries.map((q) => ({
                name: q.name,
                model: "m.malloy",
@@ -347,8 +347,8 @@ source: authz is orders_raw -> { select: id, region, amount } extend {
 /**
  * The v1 cutover conformance runner as the standalone CLI it is documented
  * as (scripts/v1-cutover-conformance.ts, plan question 15): spawned with
- * `NODE_ENV` unset, as a CI job runs it, over a package with no `storage=`
- * source and one with. 0.14.0 exited 3 on every fixture here, because the
+ * `NODE_ENV` unset, as a CI job runs it, over a package of persisted sources
+ * and one with a rollup. 0.14.0 exited 3 on every fixture here, because the
  * harness reached a test seam that throws outside `NODE_ENV=test`.
  */
 describe("the runner as a CLI", () => {
@@ -451,7 +451,7 @@ describe("the runner as a CLI", () => {
       );
 
       it(
-         "answers a package with no storage= source",
+         "answers a package of persisted sources",
          async () => {
             const { code, stdout, stderr } = await runScript(
                "baseline",
@@ -469,11 +469,11 @@ describe("the runner as a CLI", () => {
       );
 
       it(
-         "answers a package with a storage= source, built from the sandbox",
+         "answers a package with a rollup, from the rollup leg",
          async () => {
             const { code, stdout, stderr } = await runScript(
                "v1 rollup on annotated measures",
-               "storage",
+               "database",
             );
             expect({ code, stderr: code === 0 ? "" : stderr }).toEqual({
                code: 0,

@@ -13,7 +13,7 @@ import { createDuckDBRepository } from "../../../storage/duckdb/DuckDBRepository
 import { initializeSchema } from "../../../storage/duckdb/schema";
 import {
    type ServingReader,
-   storageBindingResolverFor,
+   runStoreBindingResolverFor,
    SUPERSEDED_TABLES_KEY,
    WRITES_TABLES_KEY,
 } from "../../versions/materialization_scope";
@@ -51,7 +51,7 @@ const READERS: ServingReader[] = [
 async function answers(repo: ResourceRepository, packageName = "pkg") {
    const out: Record<string, unknown> = {};
    for (const [i, reader] of READERS.entries()) {
-      out[`binding ${i}`] = await storageBindingResolverFor(repo, ENV)(
+      out[`binding ${i}`] = await runStoreBindingResolverFor(repo, ENV)(
          packageName,
          reader,
       );

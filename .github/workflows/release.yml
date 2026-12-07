@@ -63,6 +63,10 @@ on:
         description: "release only, break-glass: release main's newest commit without its gate marks (repo admins only)"
         type: boolean
         default: false
+      version:
+        description: "release only: the Publisher version to release, such as 0.19.1, in place of the computed one (repo admins only)"
+        type: string
+        required: false
       tag:
         description: "abandon: the release tag to give up on, such as v0.19.5. set-latest: the release to point latest at, such as v0.19.4 or @malloy-publisher/skills@0.1.66"
         type: string
@@ -112,6 +116,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           SCHEDULE: ${{ github.event.schedule }}
           TASK: ${{ inputs.task }}
+          VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           task=""
@@ -131,6 +136,10 @@ jobs:
               task="$TASK"
               ;;
           esac
+          if [ -n "$VERSION" ] && [ "$task" != release ]; then
+            echo "::error title=Release::version is for task=release only, not $task"
+            exit 1
+          fi
           # The gates run from release-gates.yml as main moves.
           release=false
           if [ "$task" = release ]; then release=true; fi
@@ -514,6 +523,7 @@ jobs:
       sha: ${{ steps.plan.outputs.sha }}
       primary: ${{ steps.plan.outputs.primary }}
       publisher_version: ${{ steps.plan.outputs.publisher_version }}
+      computed_version: ${{ steps.plan.outputs.computed_version }}
       dist_tag: ${{ steps.plan.outputs.dist_tag }}
       latest: ${{ steps.plan.outputs.latest }}
       tags: ${{ steps.plan.outputs.tags }}
@@ -555,10 +565,17 @@ jobs:
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
           HELD: ${{ steps.hold.outputs.held }}
           SKIP_GATES: ${{ inputs.skip_gates }}
+          VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           case "$HELD" in
             true)
+              # A chosen version is a deliberate release now; a hold refuses
+              # it loudly rather than ending green with nothing released.
+              if [ -n "$VERSION" ]; then
+                echo "::error title=Release::releases are held: the Next release issue carries the hold-release label, so version $VERSION is not released. Remove the label, then dispatch again."
+                exit 1
+              fi
               echo "::notice title=Release::The Next release issue carries hold-release; nothing is released."
               echo "action=none" >> "$GITHUB_OUTPUT"
               exit 0
@@ -581,6 +598,19 @@ jobs:
             fi
             echo "::warning title=Release::skip_gates: releasing without the gate marks, started by $who"
             set -- --skip-gates --actor "$who"
+          fi
+          # The Publisher version, chosen in place of the computed one. The
+          # script checks it again (overrideProblems), and a resumed release
+          # keeps the version its record holds.
+          if [ -n "$VERSION" ]; then
+            who="$GITHUB_TRIGGERING_ACTOR"
+            permission="$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$who/permission" --jq .permission)"
+            if [ "$permission" != "admin" ]; then
+              echo "::error title=Release::version is for repository admins; $who has $permission"
+              exit 1
+            fi
+            echo "::warning title=Release::version: releasing Publisher $VERSION in place of the computed version, started by $who"
+            set -- "$@" --version "$VERSION" --actor "$who"
           fi
           node scripts/release/release-candidate.mjs \
             --creator "$EVIDENCE_BOT" --out release-plan --staged staged-npm "$@"
@@ -689,6 +719,9 @@ jobs:
     permissions:
       contents: read
     steps:
+      # Workflows, besides Contents: GitHub refuses an App a release, draft or
+      # not, at a commit whose .github/workflows/ differ from main's without it,
+      # and the release is often a commit behind main.
       - name: Release App token
         id: app
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
@@ -696,6 +729,7 @@ jobs:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
+          permission-workflows: write
 
       - uses: actions/checkout@v4
         with:
@@ -749,6 +783,9 @@ jobs:
       contents: read
       statuses: read
     steps:
+      # Workflows, besides Contents: GitHub refuses an App a tag ref at a commit
+      # whose .github/workflows/ differ from main's without it, and the release
+      # is often a commit behind main (scripts/release/record.mjs).
       - name: Release App token
         id: app
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
@@ -756,6 +793,7 @@ jobs:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           permission-contents: write
+          permission-workflows: write
 
       - uses: actions/checkout@v4
         with:
@@ -795,7 +833,10 @@ jobs:
           SHA: ${{ needs.plan.outputs.sha }}
           TAGS: ${{ needs.plan.outputs.tags }}
           DIGEST: ${{ needs.stage-docker.outputs.digest }}
-        run: node scripts/release/record.mjs tag --sha "$SHA" --tags "$TAGS" --digest "$DIGEST" staged-npm/*.tgz
+          COMPUTED: ${{ needs.plan.outputs.computed_version }}
+        run: |
+          node scripts/release/record.mjs tag --sha "$SHA" --tags "$TAGS" --digest "$DIGEST" \
+            --computed "$COMPUTED" staged-npm/*.tgz
 
       # A resumed release's tags must already carry its record, on the commit
       # the plan resumes, on main. Tags are created one at a time, so a run can

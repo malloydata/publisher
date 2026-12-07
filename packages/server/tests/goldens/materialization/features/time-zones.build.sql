@@ -95,7 +95,7 @@ import { mat__mat__base is mat } from 'm.malloy'
 import { wide__mat__base is wide } from 'm.malloy'
 import { wide__mat__unique__customers__source is customers_raw } from 'raw.malloy'
 
-#@ persist name="mat" storage="lake"
+#@ persist name="mat"
 source: mat__mat is mat__mat__base -> {
   select:
     id,
@@ -109,7 +109,7 @@ source: mat__mat is mat__mat__base -> {
     order
 }
 
-#@ persist name="wide" storage="lake"
+#@ persist name="wide"
 source: wide__mat is wide__mat__base -> {
   select:
     id,
@@ -126,6 +126,12 @@ source: wide__mat is wide__mat__base -> {
     customers__segment is customers.segment,
     customers__home_region is customers.home_region,
     customers__signup_date is customers.signup_date
+}
+
+query: wide__mat__key_types is wide__mat__base -> {
+  select:
+    k0_joined is `customers`.`id`
+    k0_joining is `customer_id`
 }
 
 query: wide__mat__unique__customers is wide__mat__unique__customers__source -> {

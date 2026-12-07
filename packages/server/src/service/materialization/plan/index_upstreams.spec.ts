@@ -166,7 +166,7 @@ describe("renderIndexes", () => {
       ).toBeNull();
    });
 
-   it("lists a reachable planned source (a #(materialize) or storage= table) and every rollup over the reach", () => {
+   it("lists a reachable planned source (a #(materialize) table) and every rollup over the reach", () => {
       const e = entry({
          bound: [],
          reachable: [A, testSourceID("plain", "p", "m.malloy")],

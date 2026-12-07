@@ -6,7 +6,12 @@ import {
    lazyHistogram,
    REQUEST_DURATION_BUCKETS_MS,
 } from "../telemetry";
-import { Connection, RunSQLOptions, TableSourceDef } from "@malloydata/malloy";
+import {
+   Connection,
+   getDialect,
+   RunSQLOptions,
+   TableSourceDef,
+} from "@malloydata/malloy";
 import { PersistSQLResults } from "@malloydata/malloy/connection";
 import { components } from "../api";
 import {
@@ -51,6 +56,7 @@ import {
    toPublicConnections,
 } from "../service/connection_public_view";
 import {
+   PACKAGE_SANDBOX_CONNECTION,
    validateConnectionSqlFields,
    validateDuckdbApiSurface,
    validateReservedAttachNames,
@@ -63,6 +69,13 @@ import {
    withoutCatalogSuggestions,
 } from "../service/managed_catalog_scope";
 import { assertSingleSelect } from "../service/single_select";
+import {
+   assertNoRawSqlOnBoundConnection,
+   assertNotDeclaredTarget,
+   MANAGED_DIALECT,
+   routeExtractTargets,
+   withoutDeclaredTargets,
+} from "../service/extracts/extract_route_policy";
 import {
    describeExtractColumns,
    type ExtractDescription,
@@ -92,12 +105,14 @@ import type { ForwardedCollations } from "../service/dialects/types";
 import {
    foldedTablePathParts,
    quotePathParts,
+   sqlStringLiteral,
    tablePathParts,
 } from "../service/quoting";
 import {
    columnsOfSchema,
    forwardedTableCollations,
    forwardedTableStats,
+   forwardsTableReads,
    getSchemasForConnection,
    listTablesForSchema,
    validateAzureUrl,
@@ -129,6 +144,7 @@ type ApiConnection = components["schemas"]["Connection"];
 type ApiConnectionStatus = components["schemas"]["ConnectionStatus"];
 type ApiSqlSource = components["schemas"]["SqlSource"];
 type ApiTable = components["schemas"]["Table"];
+type ApiColumn = components["schemas"]["Column"];
 type ApiQueryData = components["schemas"]["QueryData"];
 type ApiTemporaryTable = components["schemas"]["TemporaryTable"];
 type ApiSchema = components["schemas"]["Schema"];
@@ -400,6 +416,21 @@ async function assertManagedTableScope(
 }
 
 /**
+ * `tablePath` as the SQL a table read runs: each part quoted for `dialect`,
+ * an unquoted part folded as the dialect folds it, so it names the table it
+ * names unquoted and nothing else. A path that does not parse is refused.
+ */
+function quotedTablePath(tablePath: string, dialect: string): string {
+   const parts = foldedTablePathParts(tablePath, dialect);
+   if (!parts) {
+      throw new BadRequestError(
+         `${JSON.stringify(tablePath)} is not a table path: each part is a name or a quoted name, separated by dots`,
+      );
+   }
+   return quotePathParts(parts, dialect);
+}
+
+/**
  * `refusal` marked managed when its URL lies under a data path `environment`
  * configures (StorageAccessDeniedError.managed).
  */
@@ -545,34 +576,122 @@ function columnNamed<C extends { name: string }>(
 /**
  * `table` with a collation read merged in: each column the read names gains
  * its `nativeType` and, where read, `collation` (and `storedAsDouble`); a
- * record's members, which the read does not name, gain neither. The table
- * gains `method`, `asOf`, and `defaultCollation` or `collationUnsupported`.
+ * column the read does not name gains neither. A column the read names that
+ * matches no listed column (a BigQuery field the listing left out: a name
+ * that is not a plain identifier, or one nested deeper than the listing
+ * goes) is added with the `type` Malloy's schema read would give it
+ * ({@link listedTypeOf}), so the answer holds every collation the read found
+ * and a proxy's simulated build can judge every string field.
+ * It goes after its record and that record's members ({@link
+ * withUnlistedMember}), so members still follow their record. Matched
+ * exactly or case-blind, as {@link columnNamed} matches, so no column is
+ * listed twice. The table gains `method`, `asOf`, `relationKind` and
+ * `collationRead` where they were read, and `defaultCollation` or
+ * `collationUnsupported`.
  */
 function mergedCollations(
    table: ApiTable,
    read: ColumnCollations | ForwardedCollations,
+   dialectName: string,
 ): ApiTable {
    const readColumns = read.columns ?? [];
+   const listed = table.columns ?? [];
+   const matched = new Set<(typeof readColumns)[number]>();
+   const merged = listed.map((c): ApiColumn => {
+      const own = c.name ? columnNamed(readColumns, c.name) : undefined;
+      if (!own) return c;
+      matched.add(own);
+      return {
+         ...c,
+         nativeType: own.nativeType,
+         ...(own.collation !== undefined ? { collation: own.collation } : {}),
+         ...(own.storedAsDouble ? { storedAsDouble: true } : {}),
+      };
+   });
+   const unlisted = readColumns.filter(
+      (r) => !matched.has(r) && !listed.some((c) => c.name === r.name),
+   );
+   // A shallower member first, so a deeper one finds its record placed.
+   const byDepth = [...unlisted].sort(
+      (a, b) => a.name.split(".").length - b.name.split(".").length,
+   );
+   const columns = byDepth.reduce<ApiColumn[]>(
+      (out, r) =>
+         withUnlistedMember(out, {
+            name: r.name,
+            type: listedTypeOf(r.nativeType, dialectName),
+            nativeType: r.nativeType,
+            ...(r.collation !== undefined ? { collation: r.collation } : {}),
+            ...(r.storedAsDouble ? { storedAsDouble: true } : {}),
+         }),
+      merged,
+   );
    return {
       ...table,
-      columns: (table.columns ?? []).map((c) => {
-         const own = c.name ? columnNamed(readColumns, c.name) : undefined;
-         if (!own) return c;
-         return {
-            ...c,
-            nativeType: own.nativeType,
-            ...(own.collation !== undefined
-               ? { collation: own.collation }
-               : {}),
-            ...(own.storedAsDouble ? { storedAsDouble: true } : {}),
-         };
-      }),
+      columns,
       method: read.method,
       asOf: read.asOf,
+      ...(read.relationKind !== undefined
+         ? { relationKind: read.relationKind }
+         : {}),
+      ...(read.collationRead !== undefined
+         ? { collationRead: read.collationRead }
+         : {}),
       ...(read.collationUnsupported !== undefined
          ? { collationUnsupported: read.collationUnsupported }
          : { defaultCollation: read.defaultCollation ?? null }),
    };
+}
+
+/**
+ * A column's `type` from its native type, by the rules Malloy's schema read
+ * types a listed column with: `record` for a struct, `array` for an array
+ * (of records or of values), the dialect's type for a scalar, and
+ * `sql native` for a type the dialect does not know. Never `string` for an
+ * unknown type: that would let a query treat a GEOGRAPHY or BYTES value as
+ * text.
+ */
+function listedTypeOf(nativeType: string, dialectName: string): string {
+   if (/^\s*STRUCT\b/i.test(nativeType)) return "record";
+   if (/^\s*ARRAY\b/i.test(nativeType) || /\[\]\s*$/.test(nativeType)) {
+      return "array";
+   }
+   try {
+      return getDialect(dialectName).sqlTypeToMalloyType(nativeType).type;
+   } catch {
+      return "sql native";
+   }
+}
+
+/**
+ * `columns` with `member` added after its record: the column whose name is
+ * the longest that `member`'s name extends by a dot, and every column
+ * listed after it under that name. A member whose record is not listed goes
+ * at the end.
+ */
+function withUnlistedMember<C extends { name?: string }>(
+   columns: readonly C[],
+   member: C,
+): C[] {
+   const name = member.name ?? "";
+   let record = -1;
+   columns.forEach((c, i) => {
+      const own = c.name ?? "";
+      if (
+         own !== "" &&
+         name.startsWith(`${own}.`) &&
+         (record < 0 || own.length > (columns[record].name ?? "").length)
+      ) {
+         record = i;
+      }
+   });
+   if (record < 0) return [...columns, member];
+   const prefix = `${columns[record].name}.`;
+   let at = record + 1;
+   while (at < columns.length && (columns[at].name ?? "").startsWith(prefix)) {
+      at++;
+   }
+   return [...columns.slice(0, at), member, ...columns.slice(at)];
 }
 
 /** How a caller asks for a metadata operation, beyond the table it names. */
@@ -669,6 +788,89 @@ export class ConnectionController {
     * name the environment does not configure is not one; the lookup that
     * follows answers it.
     */
+   /**
+    * The extract targets package `packageName` declares into managed
+    * connection `connectionName`, for a package-scoped route
+    * (extracts/extract_route_policy.ts); empty at environment scope, for the
+    * package's sandbox and for any connection that is not a managed
+    * database, which no extract is built into. Reading them resolves the
+    * package, so a route on a package that does not load fails with its load
+    * error rather than answering in its name.
+    */
+   private async packageExtractTargets(
+      environment: Environment,
+      connectionName: string,
+      packageName: string | undefined,
+      versionId: VersionRef,
+   ): Promise<ReadonlySet<string>> {
+      if (
+         !packageName ||
+         connectionName === PACKAGE_SANDBOX_CONNECTION ||
+         !this.isManagedConnection(environment, connectionName)
+      ) {
+         return new Set();
+      }
+      const pkg = await environment.getPackage(
+         parsePackageName(packageName),
+         false,
+         { versionId },
+      );
+      return routeExtractTargets(pkg.getMalloyConfig(), connectionName);
+   }
+
+   /** Refuse raw SQL at package scope on a connection the package extracts into, before any SQL is read. */
+   private async assertNoPackageExtractRawSql(
+      environment: Environment,
+      connectionName: string,
+      packageName: string | undefined,
+      versionId: VersionRef,
+   ): Promise<void> {
+      if (!packageName) return;
+      assertNoRawSqlOnBoundConnection(
+         await this.packageExtractTargets(
+            environment,
+            connectionName,
+            packageName,
+            versionId,
+         ),
+         connectionName,
+         packageName,
+      );
+   }
+
+   /** Refuse a package-scoped read of a declared extract target's table, before anything is read. */
+   private async assertNoPackageExtractTarget(
+      environment: Environment,
+      connection: ApiConnection,
+      connectionName: string,
+      schemaName: string,
+      tablePath: string,
+      packageName: string | undefined,
+      versionId: VersionRef,
+   ): Promise<void> {
+      if (!packageName) return;
+      const targets = await this.packageExtractTargets(
+         environment,
+         connectionName,
+         packageName,
+         versionId,
+      );
+      if (targets.size === 0) return;
+      // Read with the managed connection's own quoting, as the binder reads a `.table()` path.
+      assertNotDeclaredTarget(
+         metadataTablePath(
+            connection,
+            connectionName,
+            schemaName,
+            tablePath,
+            MANAGED_DIALECT,
+         ),
+         connectionName,
+         targets,
+         packageName,
+      );
+   }
+
    private isManagedConnection(
       environment: Environment,
       connectionName: string,
@@ -839,12 +1041,15 @@ export class ConnectionController {
 
    /**
     * Fetches a table's schema via the Malloy connection's fetchTableSchema,
-    * returning an ApiTable with columns and the raw source JSON.
+    * returning an ApiTable with columns and the raw source JSON. The driver
+    * reads `tablePath`; the answer names the table `resource`, in `source`
+    * too.
     */
    private async fetchTable(
       malloyConnection: Connection,
       tableKey: string,
       tablePath: string,
+      resource: string = tablePath,
    ): Promise<ApiTable> {
       try {
          const source = await (
@@ -882,8 +1087,12 @@ export class ConnectionController {
          }
 
          return {
-            source: JSON.stringify(source),
-            resource: tablePath,
+            source: JSON.stringify(
+               resource === tablePath
+                  ? source
+                  : { ...source, tablePath: resource },
+            ),
+            resource,
             // A record column is followed by its members, as in a listing.
             columns: columnsOfSchema(source.fields),
          };
@@ -899,7 +1108,7 @@ export class ConnectionController {
             // cannot fill the error log while it is being typed.
             logger.warn("table not resolvable", {
                tableKey,
-               tablePath,
+               tablePath: resource,
                reason: classified.constructor.name,
             });
             throw classified;
@@ -911,7 +1120,7 @@ export class ConnectionController {
          logger.error("fetchTableSchema error", {
             error,
             tableKey,
-            tablePath,
+            tablePath: resource,
          });
          throw classified;
       }
@@ -997,13 +1206,26 @@ export class ConnectionController {
          versionId,
       );
 
-      return withDatabaseAccessClassified(() =>
+      const targets = await this.packageExtractTargets(
+         environment,
+         connectionName,
+         packageName,
+         versionId,
+      );
+      const tables = await withDatabaseAccessClassified(() =>
          listTablesForSchema(
             connection,
             schemaName,
             malloyConnection,
             tableNames,
          ),
+      );
+      // A declared extract target is not one of this package's tables here.
+      return withoutDeclaredTargets(
+         tables,
+         schemaName,
+         connectionName,
+         targets,
       );
    }
 
@@ -1018,6 +1240,12 @@ export class ConnectionController {
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
+      );
+      await this.assertNoPackageExtractRawSql(
+         environment,
+         connectionName,
+         packageName,
+         versionId,
       );
       const singleSelect = this.singleSelectKind(environment, connectionName);
       if (singleSelect) {
@@ -1214,6 +1442,15 @@ export class ConnectionController {
          environment,
          connectionName,
       );
+      await this.assertNoPackageExtractTarget(
+         environment,
+         connection,
+         connectionName,
+         schemaName,
+         tablePath,
+         packageName,
+         versionId,
+      );
 
       tablePath = catalogTablePath(
          connection,
@@ -1258,6 +1495,7 @@ export class ConnectionController {
                const table = await this.fetchTable(
                   malloyConnection,
                   fileName,
+                  sqlStringLiteral(fullFileUrl),
                   fullFileUrl,
                );
                return { ...table, resource: tablePath };
@@ -1265,12 +1503,19 @@ export class ConnectionController {
          }
       }
 
+      // BigQuery's driver reads the path through its tables API, not as SQL,
+      // and answers it project-qualified; a `publisher` connection forwards
+      // it to its remote, which quotes it there.
+      const dialect = malloyConnection.dialectName;
+      const sqlPath =
+         forwardsTableReads(connection) || dialect === "standardsql"
+            ? tablePath
+            : quotedTablePath(tablePath, dialect);
       const tableKey = tablePath.split(".").pop();
       if (!tableKey) {
          throw new Error(`Invalid tablePath: ${tablePath}`);
       }
-
-      return this.fetchTable(malloyConnection, tableKey, tablePath);
+      return this.fetchTable(malloyConnection, tableKey, sqlPath, tablePath);
    }
 
    /**
@@ -1305,6 +1550,16 @@ export class ConnectionController {
       const connection = this.getApiConnectionForLookup(
          environment,
          connectionName,
+      );
+      // Before anything is read or forwarded.
+      await this.assertNoPackageExtractTarget(
+         environment,
+         connection,
+         connectionName,
+         schemaName,
+         tablePath,
+         packageName,
+         versionId,
       );
       // Held from here, once the connection is known, for every connection:
       // a DuckLake catalog read runs no query on the lake, but it loads the
@@ -1458,7 +1713,7 @@ export class ConnectionController {
                : "The catalog's collation read failed",
          };
       }
-      return mergedCollations(table, read);
+      return mergedCollations(table, read, malloyConnection.dialectName);
    }
 
    /**
@@ -1535,6 +1790,12 @@ export class ConnectionController {
             false,
          );
       environmentForAdmission.assertCanAdmitQuery();
+      await this.assertNoPackageExtractRawSql(
+         environmentForAdmission,
+         connectionName,
+         packageName,
+         versionId,
+      );
 
       // A managed database or a locked-down DuckDB connection runs one SELECT
       // and nothing else (single_select.ts).
@@ -1815,6 +2076,12 @@ export class ConnectionController {
             false,
          );
       environmentForAdmission.assertCanAdmitQuery();
+      await this.assertNoPackageExtractRawSql(
+         environmentForAdmission,
+         connectionName,
+         packageName,
+         versionId,
+      );
 
       // A CREATE is not a SELECT: refused on a managed database outright.
       if (this.isManagedConnection(environmentForAdmission, connectionName)) {

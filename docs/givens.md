@@ -91,36 +91,34 @@ A query, notebook cell or dashboard tile that reads a given with no default stil
 
 ### Annotations
 
-Givens accept the standard Malloy `#(...)` annotation syntax. Publisher surfaces annotations on introspection and uses the `description="..."` form as helper text in the notebook UI:
+A given's helper text is presentation, so under the [prefix rule](annotation-rules.md#1-the-prefix-rule)
+it is a plain tag, `# description="…"`, beside the other control tags (`label`, `control`,
+`rangeMin`, `rangeMax`, `suggest`):
 
 ```malloy
-#(description="Earliest report date to include")
+# description="Earliest report date to include"
 given: report_after :: date is @2024-01-01
 ```
 
-**Expect a `malformed-route` warning on that line, and ignore it.** Malloy reads an annotation's
-route from the sigil to the first whitespace, so a description of more than one word makes the
-route `#(description="Earliest` and the compiler warns that it is not well formed. The annotation
-still reaches the API and still renders as helper text; the warning is cosmetic.
+The server reads it off the declaration and returns it as `Given.description`, and the report builder
+writes this form. It compiles clean.
 
-It is called out here because the obvious ways to silence it are all worse, and each was tried
-against the compiler:
+`#(description="…")`, the app-route spelling, is deprecated
+([publisher-v1.md](publisher-v1.md#model-annotations)). Malloy reads an annotation's route from the
+sigil to the first whitespace, so a description of more than one word makes the route
+`#(description="Earliest` and the compiler warns `malformed-route` on every compile.
 
-| Instead of the form above                                                 | Compiles | Helper text                                                                                                                      |
-| ------------------------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `#(doc) Earliest report date to include`                                  | clean    | renders as `doc) Earliest report date to include`                                                                                |
-| `#(description) Earliest report date to include`                          | clean    | renders as `description) Earliest report date to include`                                                                        |
-| `# description="Earliest report date to include"` (a tag, note the space) | clean    | nothing renders: plain `#` tags are Malloy's reserved namespace and are filtered out before the annotation list reaches a client |
+**What the Console renders today.** The Console's given control still draws its helper text from the
+raw `#(…)` annotations, not from `Given.description`, so today only the deprecated spelling shows
+helper text there, and the examples on this page still carry it for that reason. Until the control
+reads `Given.description`, a model that wants helper text in the Console and a clean compile can
+carry both; they are read independently and neither overwrites the other.
 
-So for helper text in the notebook UI today, keep `#(description="…")`.
-
-The last row is about _rendering_, and it is narrowing. The server now reads a `# description="…"`
-tag off the declaration and returns it as `Given.description`, alongside the other control fields
-(`label`, `control`, `rangeMin`, `rangeMax`, `suggest`) it derives from the same plain `#` tags. That
-field is not what the notebook UI renders yet, so the row's "nothing renders" still holds for helper
-text, but the tag form is no longer invisible to a client and it is the form that compiles without
-the warning above. A model that wants both can carry both; they are read independently and neither
-overwrites the other.
+| Spelling                                                                  | Compiles                  | Console helper text                                                  |
+| ------------------------------------------------------------------------- | ------------------------- | -------------------------------------------------------------------- |
+| `# description="Earliest report date to include"`                         | clean                     | none yet; returned as `Given.description`                            |
+| `#(description="Earliest report date to include")` (deprecated)           | warns `malformed-route`   | renders                                                              |
+| `#(doc) Earliest report date to include`                                  | clean                     | renders as `doc) Earliest report date to include`                    |
 
 ## How It Works
 
@@ -267,7 +265,7 @@ The model Explorer shows the same Filters panel whenever the model it opens decl
 The UI can also render a two-handled range slider for a `filter<number>` and a
 single- or multi-pick dropdown for a `filter<string>`, driven by the `label`,
 `control`, `rangeMin`, `rangeMax` and `suggest` fields on a given, which the
-server derives from the declaration's own tags (`# label="…" control=select
+server derives from the declaration's own tags (`# label="…" control="select"
 range_min=0 range_max=250 suggest { … }`). Where those fields are absent the
 control degrades to its row in the table rather than failing. A slider,
 dropdown or time-range control appears only where it can represent the filter
@@ -299,7 +297,8 @@ condition, so its list is filtered in the browser; when it comes back at the
 server's 1,000-row cap, the dropdown says the list is partial and that a value
 not listed can still be typed.
 
-`#(description="...")` annotations render as MUI helper text beneath the input. A
+`#(description="...")` annotations render as MUI helper text beneath the input (the Console does
+not yet render the `# description="..."` tag; see [Annotations](#annotations)). A
 **Reset** button appears next to the "Filters" heading whenever the controls
 differ from where the document starts them: a value typed, picked, or carried in
 by the URL, or a starting value cleared. A value the document itself starts with

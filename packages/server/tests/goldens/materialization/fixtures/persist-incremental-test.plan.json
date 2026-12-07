@@ -1,51 +1,175 @@
 {
   "internal": {
-    "annotationFindings": [
+    "annotationFindings": [],
+    "builds": [
       {
-        "code": "persist-not-built",
-        "message": "#@ persist source \"daily_orders\" is not built, so it is answered live: it declares refresh=\"incremental\", which is not supported on dialect \"duckdb\". Incremental refresh reads a bounded watermark range out of the source and applies it transactionally, so it is enabled only where the publisher has proven both: postgres, snowflake, standardsql (BigQuery). Use refresh=\"full\" to build it; the supported set widens in a later release.",
-        "model": "persist_incremental_test.malloy",
-        "refused": {
-          "name": "daily_orders",
-          "reason": "incremental_unsupported",
-          "sourceID": "daily_orders@<pkg>/persist_incremental_test.malloy",
-          "tier": "database"
+        "connectionName": "duckdb",
+        "dependsOn": {
+          "daily_orders@<pkg>/persist_incremental_test.malloy": []
         },
-        "route": "@",
-        "subject": "daily_orders",
-        "tier": "unservable"
+        "order": [
+          "daily_orders@<pkg>/persist_incremental_test.malloy"
+        ]
       }
     ],
-    "builds": [],
-    "kinds": {},
-    "materializePlans": {},
+    "kinds": {
+      "daily_orders@<pkg>/persist_incremental_test.malloy": "materialize"
+    },
+    "materializePlans": {
+      "daily_orders@<pkg>/persist_incremental_test.malloy": {
+        "buildSourceName": "daily_orders__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "category",
+            "computed": false,
+            "dimension": "category"
+          },
+          {
+            "column": "total_orders",
+            "computed": false,
+            "dimension": "total_orders"
+          },
+          {
+            "column": "total_revenue",
+            "computed": false,
+            "dimension": "total_revenue"
+          }
+        ],
+        "persist": {
+          "name": "daily_orders",
+          "refresh": "incremental",
+          "watermark": "order_date"
+        },
+        "sourceID": "daily_orders@<pkg>/persist_incremental_test.malloy",
+        "sourceName": "daily_orders",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "category",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total_orders",
+            "type": "BIGINT"
+          },
+          {
+            "name": "total_revenue",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
-    "sourceGateOutcomes": {},
-    "sourceModelPaths": {}
+    "sourceGateOutcomes": {
+      "daily_orders@<pkg>/persist_incremental_test.malloy": {
+        "attributed": true,
+        "classification": "row_level"
+      }
+    },
+    "sourceModelPaths": {
+      "daily_orders@<pkg>/persist_incremental_test.malloy": "persist_incremental_test.malloy"
+    }
   },
   "loadWarnings": [
     {
-      "code": "persist-not-built",
-      "message": "#@ persist source \"daily_orders\" is not built, so it is answered live: it declares refresh=\"incremental\", which is not supported on dialect \"duckdb\". Incremental refresh reads a bounded watermark range out of the source and applies it transactionally, so it is enabled only where the publisher has proven both: postgres, snowflake, standardsql (BigQuery). Use refresh=\"full\" to build it; the supported set widens in a later release.",
+      "code": "persist-incremental-no-merge-key",
+      "message": "is refresh=\"incremental\" with no merge_key=, so each refresh REPLACES the watermark range it just computed. Two consequences worth checking: (a) a row that is later restated with an ADVANCED watermark value appears twice rather than replacing its predecessor, since the older row sits below the new range — declare merge_key= with the row's identity dimensions if that happens; (b) if the destination table is not partitioned or clustered on \"order_date\", the range DELETE may re-read the whole table on every run.",
       "model": "persist_incremental_test.malloy",
-      "reason": "incremental_unsupported",
       "severity": "warn",
       "subject": "daily_orders"
     }
   ],
   "wirePlan": {
-    "graphs": [],
-    "refusedSources": {
+    "graphs": [
+      {
+        "connectionName": "duckdb",
+        "nodes": [
+          [
+            {
+              "dependsOn": [],
+              "sourceID": "daily_orders@<pkg>/persist_incremental_test.malloy"
+            }
+          ]
+        ]
+      }
+    ],
+    "omittedFiles": [],
+    "omittedSources": [],
+    "refusedSources": {},
+    "sources": {
       "daily_orders@<pkg>/persist_incremental_test.malloy": {
-        "message": "#@ persist source \"daily_orders\" is not built, so it is answered live: it declares refresh=\"incremental\", which is not supported on dialect \"duckdb\". Incremental refresh reads a bounded watermark range out of the source and applies it transactionally, so it is enabled only where the publisher has proven both: postgres, snowflake, standardsql (BigQuery). Use refresh=\"full\" to build it; the supported set widens in a later release.",
+        "annotationFields": {
+          "name": "daily_orders",
+          "refresh": "incremental",
+          "watermark": "order_date"
+        },
+        "columns": [
+          {
+            "name": "order_date",
+            "type": "date"
+          },
+          {
+            "name": "category",
+            "type": "string"
+          },
+          {
+            "name": "total_orders",
+            "type": "number"
+          },
+          {
+            "name": "total_revenue",
+            "type": "number"
+          }
+        ],
+        "connectionName": "duckdb",
+        "dialect": "duckdb",
+        "freshness": null,
         "modelPath": "persist_incremental_test.malloy",
         "name": "daily_orders",
-        "origin": "persist",
-        "reason": "incremental_unsupported",
+        "origin": "materialize",
+        "preaggregate": null,
+        "queryMetadata": null,
+        "reads": [
+          {
+            "connectionName": "duckdb",
+            "table": "'data/orders.csv'"
+          }
+        ],
+        "refresh": "incremental",
+        "sourceEntityId": "6cd3f84e267911e8786dd5c6096d29018e7170ed5a6e96c7ac35b0bbdc1c2fd2",
         "sourceID": "daily_orders@<pkg>/persist_incremental_test.malloy",
-        "tier": "database"
+        "sql": "sha256:7a126041728f53c7",
+        "upstreamSchemas": [
+          {
+            "columns": [
+              {
+                "name": "order_date",
+                "nativeType": "DATE"
+              },
+              {
+                "name": "category",
+                "nativeType": "VARCHAR"
+              },
+              {
+                "name": "amount",
+                "nativeType": "BIGINT"
+              }
+            ],
+            "connectionName": "duckdb",
+            "dialect": "duckdb",
+            "table": "'data/orders.csv'"
+          }
+        ]
       }
-    },
-    "sources": {}
+    }
   }
 }

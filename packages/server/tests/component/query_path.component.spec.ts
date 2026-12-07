@@ -3,8 +3,7 @@
 
 // The path report (materialization v2, D1) over a real compiled package with
 // a real bound database manifest: which table answered, which could not and
-// why, and the nearby tables the query could not use. The `storage=` tier is
-// covered over the R4 harness in r4/path_report.component.spec.ts.
+// why, and the nearby tables the query could not use.
 import {
    recordedNativeSchema,
    withNativeSchema,
@@ -596,7 +595,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
       await pkg.reloadAllModels(entries as never);
    }
 
-   const STALE = (fallback: "live" | "fail") => ({
+   const STALE = (fallback: "live") => ({
       dataAsOf: "2020-01-01T00:00:00.000Z",
       freshnessWindowSeconds: 60,
       freshnessFallback: fallback,
@@ -650,7 +649,7 @@ describe("a table past its freshness window, bound by a host's reload", () => {
    }
 
    for (const mode of ["on"] as const) {
-      for (const fallback of ["live", "fail"] as const) {
+      for (const fallback of ["live"] as const) {
          it(`answers live, not from the table [${mode}, fallback ${fallback}]`, async () => {
             await underMode(mode);
             const pkg = await loadPackage();
@@ -667,8 +666,6 @@ describe("a table past its freshness window, bound by a host's reload", () => {
                   extra: STALE(fallback),
                },
             ]);
-            // `fail` degrades to live today (freshness.ts), with the switch
-            // off as on: the same answer either way.
             await expectAnsweredLive(
                pkg,
                mode,

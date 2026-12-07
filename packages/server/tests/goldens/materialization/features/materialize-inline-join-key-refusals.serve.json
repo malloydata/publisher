@@ -4,11 +4,11 @@
     "built": [
       {
         "name": "orders_by_cast",
-        "tier": "storage"
+        "tier": "database"
       },
       {
         "name": "orders_by_int",
-        "tier": "storage"
+        "tier": "database"
       }
     ],
     "verdicts": [
@@ -242,20 +242,21 @@
           "sourceName": "orders_by_int"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "ce4d18fe5a98f709ebe2c807ffd7be1621b7754b3af5c30894a0e2bb3e1506fe",
-          "tableSql": "sha256:75fffb21b6c9da97",
-          "tier": "storage",
+          "tableSql": "sha256:8b899663555f33aa",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "an integer key against a bigint, served",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -328,20 +329,21 @@
           "sourceName": "orders_by_cast"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "d5a3d10af4d47e494b2ab6860fab90b0ee4d62602aefc187432b29218b0f5cb8",
-          "tableSql": "sha256:b7d61adb194e61e0",
-          "tier": "storage",
+          "tableSql": "sha256:2ceb6d2431e147dc",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "a key compared to a cast dimension, served",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     }
   ]

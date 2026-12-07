@@ -4,15 +4,15 @@
     "built": [
       {
         "name": "customers_blocks",
-        "tier": "storage"
+        "tier": "database"
       },
       {
         "name": "customers_path",
-        "tier": "storage"
+        "tier": "database"
       },
       {
         "name": "orders_pair",
-        "tier": "storage"
+        "tier": "database"
       }
     ],
     "verdicts": [
@@ -102,20 +102,21 @@
           "sourceName": "orders_pair"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "19d80b436ce31978acec04b3d99ce0adea58a8c832e8f450c8d8052ce14b7016",
-          "tableSql": "sha256:e490707d7b5b3707",
-          "tier": "storage",
+          "tableSql": "sha256:a2d23ee19518190e",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "one hop: child measures by a parent dimension",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -179,20 +180,21 @@
           "sourceName": "orders_pair"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "19d80b436ce31978acec04b3d99ce0adea58a8c832e8f450c8d8052ce14b7016",
-          "tableSql": "sha256:8defa2379775d58d",
-          "tier": "storage",
+          "tableSql": "sha256:8fc1dd27cadd3fc8",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "one hop: grouped by the child",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -336,20 +338,21 @@
           "sourceName": "customers_path"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "86beef7e3f90b49adcf4a9b57106ab241236ddb36df39ba354767030f794e373",
-          "tableSql": "sha256:1ae2387374a2ba06",
-          "tier": "storage",
+          "tableSql": "sha256:dca1dfe732bf6fc9",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "a path: the leaf by the root",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -428,20 +431,21 @@
           "sourceName": "customers_path"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "86beef7e3f90b49adcf4a9b57106ab241236ddb36df39ba354767030f794e373",
-          "tableSql": "sha256:75c78e8617b238b8",
-          "tier": "storage",
+          "tableSql": "sha256:89bde21116b4c921",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "a path: the middle level beside the leaf",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -514,20 +518,21 @@
           "sourceName": "customers_blocks"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "c058478f6fd7ba6db74b5a5bfc1e6e83509095e4f9088595a8f3d8f110b275a9",
-          "tableSql": "sha256:e10d6060173eab14",
-          "tier": "storage",
+          "tableSql": "sha256:834218cb35b1cee4",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "blocks: the first block",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
@@ -600,20 +605,21 @@
           "sourceName": "customers_blocks"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
           "origin": "materialize",
           "tableId": "c058478f6fd7ba6db74b5a5bfc1e6e83509095e4f9088595a8f3d8f110b275a9",
-          "tableSql": "sha256:bf3902dcb0f1985f",
-          "tier": "storage",
+          "tableSql": "sha256:bb8958c7765fc28e",
+          "tier": "database",
           "via": "served_copy"
         },
         "warnings": []
       },
       "query": "blocks: the second block",
       "servedBy": "materialized",
-      "servedFrom": "storage",
+      "servedFrom": "database",
       "switch": "on"
     },
     {
