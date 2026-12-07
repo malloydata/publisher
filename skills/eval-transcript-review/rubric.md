@@ -57,9 +57,18 @@ becomes an issue for the model.
 - **Fails:** The same call repeated with the same input, a loop of near
   identical searches, listing every field when one search would do, or calls
   after the answer was already settled that change nothing.
+- **Listing** (a get_context call with no search text, which lists every field
+  of a type) is fine in two cases: the person asked what is available ("what
+  is in this package?"), or it came after one or two real searches of that
+  type came back thin. Two searches before a listing are fine. It fails when
+  the agent listed instead of searching for a specific question, or when the
+  list came back incomplete (the facts say `incomplete`) and the agent
+  answered a specific question from it without searching (`searched_after`
+  false). The second is the common failure: a partial list read as the whole.
 - **N/a:** Fewer than two calls.
 - **Evidence:** The call numbers that were wasted. The facts list repeated
-  calls and listing-mode calls.
+  calls and listing-mode calls, each with `searched_before`, `incomplete` and
+  `searched_after`.
 - **Owner:** `agent-skill`. `retrieval` when repeats were needed because search
   returned too little each time.
 

@@ -14,7 +14,9 @@ the reviewer spends its turns on the judgement:
   and what came back (ok, error, empty, or thin).
 - **repeated**: calls made more than once with the same input.
 - **listing**: get_context calls that search nothing (no search_targets, or a
-  target with no search_text). They list instead of search.
+  target with no search_text). They list instead of search. Each says whether
+  a real search came before it, whether it came back incomplete (a page with
+  more to follow, or a cut), and whether a real search came after it.
 - **scopes**: every environment and package a get_context or execute_query
   call named, with its version when one was pinned (`versions` when calls
   pinned more than one).
@@ -182,6 +184,22 @@ def classify_result(tool: str, text: str, is_error: bool) -> str:
     return "ok"
 
 
+def list_incomplete(text: str) -> bool:
+    """Whether a listing came back as one page of more: a next offset to page
+    on, or a warning that results were cut."""
+    data = _json(text)
+    if isinstance(data, dict):
+        if data.get("next_offset") is not None or data.get("next_entity_offset") is not None:
+            return True
+        for s in data.get("sources") or []:
+            if isinstance(s, dict) and s.get("next_entity_offset") is not None:
+                return True
+        warnings = " ".join(str(w) for w in data.get("warnings") or [])
+        return bool(re.search(r"\b(truncated|were cut|cut at)\b", warnings, re.I))
+    # Text from an earlier release, or a transcript rebuilt from logs.
+    return bool(re.search(r"\b(truncated|were cut|more results)\b", text[:20000], re.I))
+
+
 def query_names(malloy: str) -> set[str]:
     """Identifiers a Malloy query uses, less the names it defines itself."""
     text = STRINGS.sub(" ", malloy or "")
@@ -266,6 +284,16 @@ def facts(events: list[dict[str, Any]], question: str = "") -> dict[str, Any]:
         calls.append({"n": i, "id": cid, "tool": tool, "input": _one_line(inp),
                       "status": status, "result_chars": len(text), "_key": key})
 
+    def searches(cid: str) -> bool:
+        """A get_context call with at least one target that has search text."""
+        u = uses[cid]
+        if u["tool"] != "get_context":
+            return False
+        inp = u["input"]
+        return bool((inp.get("query") or "").strip()) or any(
+            isinstance(t, dict) and (t.get("search_text") or "").strip()
+            for t in inp.get("search_targets") or [])
+
     listing = []
     for c, cid in zip(calls, order):
         inp = uses[cid]["input"]
@@ -276,7 +304,10 @@ def facts(events: list[dict[str, Any]], question: str = "") -> dict[str, Any]:
                 if isinstance(t, dict) and not (t.get("search_text") or "").strip()]
         # An earlier release took one free-text `query` instead of targets.
         if (not targets and not (inp.get("query") or "").strip()) or bare:
-            listing.append({"n": c["n"], "bare_target_types": bare or None})
+            listing.append({"n": c["n"], "bare_target_types": bare or None,
+                            "searched_before": any(searches(o) for o in order[:c["n"] - 1]),
+                            "incomplete": list_incomplete(uses[cid].get("text", "")),
+                            "searched_after": any(searches(o) for o in order[c["n"]:])})
 
     after_poor = []
     for j, c in enumerate(calls):

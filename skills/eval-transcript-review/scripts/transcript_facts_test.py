@@ -70,6 +70,27 @@ class FactsTest(unittest.TestCase):
         self.assertEqual(f["names_not_returned"], [])
         self.assertEqual(f["names_from_files"], [{"name": "gross_margin", "calls": [4]}])
 
+    def test_incomplete_listing_then_no_search(self):
+        # The common failure: a partial list read as the whole, then a query.
+        page = {"sources": [{"name": "orders", "entities": []}], "next_offset": 50}
+        events = [
+            use("a", "mcp__p__get_context", {"scopes": SCOPE, "search_targets": [
+                {"target_type": "measure", "search_text": "revenue"}]}),
+            result("a", {"sources": []}),
+            use("b", "mcp__p__get_context", {"scopes": SCOPE}),
+            result("b", page),
+            use("c", "mcp__p__execute_query", {"query": "run: orders -> { aggregate: n is count() }"}),
+            result("c", {"result": "[{\"n\": 5}]"}),
+            {"type": "result", "result": "5 orders."},
+        ]
+        f = tf.facts(events)
+        self.assertEqual(f["listing"], [{"n": 2, "bare_target_types": None, "searched_before": True,
+                                         "incomplete": True, "searched_after": False}])
+
+    def test_complete_listing_is_not_incomplete(self):
+        self.assertFalse(tf.list_incomplete('{"sources": [], "next_offset": null}'))
+        self.assertTrue(tf.list_incomplete('{"sources": [{"name": "a", "next_entity_offset": 20}]}'))
+
     def test_poor_results_repeats_and_listing(self):
         same = {"query": "run: orders -> { aggregate: nope }"}
         events = [
@@ -86,7 +107,7 @@ class FactsTest(unittest.TestCase):
         ]
         f = tf.facts(events)
         self.assertEqual([c["status"] for c in f["calls"]], ["ok", "error", "error", "empty"])
-        self.assertEqual(f["listing"], [{"n": 1, "bare_target_types": ["measure"]}])
+        self.assertEqual([(l["n"], l["bare_target_types"], l["searched_before"]) for l in f["listing"]], [(1, ["measure"], False)])
         self.assertEqual(f["repeated"], [{"calls": [2, 3], "tool": "execute_query"}])
         self.assertEqual([a["next"] for a in f["after_poor"]],
                          ["#3 execute_query (same input)", "#4 get_context", "answered"])
