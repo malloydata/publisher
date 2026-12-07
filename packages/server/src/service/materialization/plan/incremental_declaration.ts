@@ -25,7 +25,10 @@
  *     from a dimension, so the aggregate check reads the QUERY DEFINITION.
  */
 
-import { sourceDefOf } from "../../governance/ir/compiled_model";
+import {
+   sourceDefOf,
+   upstreamQueryStages,
+} from "../../governance/ir/compiled_model";
 import type { PersistSource } from "@malloydata/malloy";
 import {
    OLD_FORM_KEYS,
@@ -55,9 +58,6 @@ function safeTag(source: PersistSource): Tag | undefined {
       return undefined;
    }
 }
-
-/** How many query-shaped sources up {@link queryDefinitionFieldKinds} reads. */
-const MAX_UPSTREAM_DEPTH = 50;
 
 /** A query field's output column name, or undefined when it has none. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -90,23 +90,17 @@ function queryDefinitionFieldKinds(source: PersistSource): {
       // The window fields of each query-shaped source the query reads, at
       // any depth: a `#(materialize)` build is a select over the author's
       // source, whose own query holds them.
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      let upstream: any = def?.query?.structRef;
-      for (let depth = 0; depth < MAX_UPSTREAM_DEPTH; depth++) {
-         const query = upstream?.query;
-         if (query === null || typeof query !== "object") break;
-         for (const segment of query.pipeline ?? []) {
-            for (const field of segment?.queryFields ?? []) {
-               const name = outputName(field);
-               if (
-                  name !== undefined &&
-                  String(field?.expressionType ?? "").includes("analytic")
-               ) {
-                  analytics.push(name);
-               }
+      for (const segment of upstreamQueryStages(def)) {
+         // eslint-disable-next-line @typescript-eslint/no-explicit-any
+         for (const field of (segment as any)?.queryFields ?? []) {
+            const name = outputName(field);
+            if (
+               name !== undefined &&
+               String(field?.expressionType ?? "").includes("analytic")
+            ) {
+               analytics.push(name);
             }
          }
-         upstream = query.structRef;
       }
       pipeline.forEach((rawSegment, index) => {
          // eslint-disable-next-line @typescript-eslint/no-explicit-any
