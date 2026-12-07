@@ -32,6 +32,43 @@ import { MaterializationStatus } from "../domain/types";
 import { VALID_TRANSITIONS } from "./run_status";
 import { errorCodeOf } from "../../../error_code";
 import { runFailureReported } from "./run_telemetry";
+import {
+   trackedRunIds,
+   LEASE_RENEW_INTERVAL_MS,
+} from "../../../storage/duckdb/run_lease";
+
+/**
+ * How long a stopped run may take to unwind before the stop logs that it has
+ * not. The stop never records the run itself: a run still in an await that
+ * ignores the abort (a warehouse statement runs to completion) may still be
+ * writing its tables or committing, so its slot stays held until it unwinds
+ * and records CANCELLED, or until its lease lapses because its process died.
+ */
+export const STOP_UNWIND_WARN_MS = 10_000;
+
+/** The clock and timers a run's lease and stop use; a spec injects its own. */
+export interface RunTimers {
+   /** Call `fn` every `ms` until the returned function is called. */
+   every(ms: number, fn: () => void): () => void;
+   /** Call `fn` once after `ms`, unless the returned function is called first. */
+   after(ms: number, fn: () => void): () => void;
+   /** Epoch millis. */
+   now(): number;
+}
+
+export const realTimers: RunTimers = {
+   every(ms, fn) {
+      const t = setInterval(fn, ms);
+      t.unref?.();
+      return () => clearInterval(t);
+   },
+   after(ms, fn) {
+      const t = setTimeout(fn, ms);
+      t.unref?.();
+      return () => clearTimeout(t);
+   },
+   now: () => Date.now(),
+};
 
 /**
  * A run's state machine and its life in this process: every status change goes
@@ -65,7 +102,14 @@ export class RunLifecycle {
       settled: Promise<void>;
    }>();
 
-   constructor(private readonly repository: () => RunStore) {}
+   constructor(
+      private readonly repository: () => RunStore,
+      private readonly timers: RunTimers = realTimers,
+      private readonly options: {
+         renewIntervalMs?: number;
+         stopWarnMs?: number;
+      } = {},
+   ) {}
 
    /**
     * Register a create of `owner`'s run before the create's first await, so
@@ -152,12 +196,86 @@ export class RunLifecycle {
       const abortController = this.runningAbortControllers.get(id);
       if (abortController) {
          abortController.abort();
+         // A second stop of the same run arms no second warning.
+         if (this.stopWatches.has(id)) return undefined;
+         // The run records CANCELLED itself as it unwinds, and only then
+         // frees its slot. Recording it here instead would free the slot
+         // while the run may still write: a second build of the package
+         // would share its staging tables, and a commit already under way
+         // would bind tables under a CANCELLED record. So a run that has not
+         // unwound after a while is reported, and keeps its slot.
+         const cancelWatch = this.timers.after(
+            this.options.stopWarnMs ?? STOP_UNWIND_WARN_MS,
+            () => this.warnStuckStop(id),
+         );
+         this.stopWatches.set(id, cancelWatch);
          return undefined;
       }
       return this.transition(id, "CANCELLED", {
          completedAt: new Date(),
          error: "Cancelled",
       });
+   }
+
+   /** Pending stop warnings, cleared when their run settles. */
+   private readonly stopWatches = new Map<string, () => void>();
+
+   private warnStuckStop(id: string): void {
+      this.stopWatches.delete(id);
+      if (!this.runningAbortControllers.has(id)) return;
+      logger.warn(
+         "A stopped materialization run has not unwound since its abort; its slot stays held until it does, or until a restart",
+         { runId: id },
+      );
+   }
+
+   /**
+    * Keep `id`'s lease alive while it runs here. A renewal that finds the run
+    * no longer active (stopped, or failed by a sweep after its lease lapsed)
+    * aborts the run: it no longer owns its slot. A renewal that fails (the
+    * store unreachable) is logged and retried at the next tick, and the run
+    * goes on: the only sweep that could fail it spares the runs this process
+    * tracks, so aborting it would protect nothing.
+    * Returns the function that ends the heartbeat.
+    */
+   private heartbeat(id: string, abortController: AbortController): () => void {
+      let renewing = false;
+      return this.timers.every(
+         this.options.renewIntervalMs ?? LEASE_RENEW_INTERVAL_MS,
+         () => {
+            if (renewing) return;
+            renewing = true;
+            // Through a promise from the start: the repository getter throws
+            // once storage has closed, and a throw out of a timer callback
+            // is uncaught.
+            Promise.resolve()
+               .then(() => this.repository().renewMaterializationLease(id))
+               .then(async (held) => {
+                  if (held) return;
+                  // A run that committed (MANIFEST_FILE_READY) is no longer
+                  // renewed but still owns what it is finishing: its rebind
+                  // and reclaim. Only a run settled by someone else (a sweep
+                  // or a stop) or gone has lost its slot.
+                  const run =
+                     await this.repository().getMaterializationById(id);
+                  if (run?.status === "MANIFEST_FILE_READY") return;
+                  logger.warn(
+                     "A materialization run no longer holds its lease; aborting it",
+                     { runId: id },
+                  );
+                  abortController.abort();
+               })
+               .catch((err) => {
+                  logger.warn("Could not renew a run's lease", {
+                     runId: id,
+                     code: errorCodeOf(err),
+                  });
+               })
+               .finally(() => {
+                  renewing = false;
+               });
+         },
+      );
    }
 
    /**
@@ -242,6 +360,8 @@ export class RunLifecycle {
    ): void {
       const abortController = new AbortController();
       this.runningAbortControllers.set(id, abortController);
+      trackedRunIds.add(id);
+      const endHeartbeat = this.heartbeat(id, abortController);
 
       const settled = run(abortController.signal)
          .catch(async (err) => {
@@ -373,6 +493,10 @@ export class RunLifecycle {
             }
          })
          .finally(() => {
+            endHeartbeat();
+            trackedRunIds.delete(id);
+            this.stopWatches.get(id)?.();
+            this.stopWatches.delete(id);
             this.runningAbortControllers.delete(id);
             this.runningPackages.delete(id);
             this.retiring.delete(id);

@@ -644,7 +644,8 @@ describe.skipIf(!POSTGRES_URL)("a first load", () => {
       });
       try {
          const started = Date.now();
-         await fixture.env.listPackages();
+         // The boot's load: a listing no longer loads a configured package.
+         await fixture.env.loadRegisteredPackages();
          expect(Date.now() - started).toBeLessThan(10_000);
          const problems = fixture.problems();
          expect(problems).toHaveLength(1);
@@ -667,7 +668,8 @@ describe.skipIf(!POSTGRES_URL)("a first load", () => {
       // restarting gives too.
       const fixture = await openConfigured("tce_badport", { port: 1 });
       try {
-         await fixture.env.listPackages();
+         // The boot's load: a listing no longer loads a configured package.
+         await fixture.env.loadRegisteredPackages();
          expect(fixture.problems()).toEqual([]);
          await eventually(
             "the retries run out",
