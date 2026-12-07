@@ -250,8 +250,6 @@ export function renderFiles(
                   return `#(materialize) storage="lake"`;
                case "materialize_database":
                   return `#(materialize)`;
-               case "extract":
-                  throw new Error("rendered by renderExtract");
             }
          });
    }

@@ -232,16 +232,15 @@ function unitsFor(origin: RunOrigin): {
       });
    }
    for (const shape of EXTRACT_SHAPES) {
-      if (!shape.origins.includes(origin as ExtractOrigin)) continue;
+      if (origin !== "duckdb" && origin !== "postgres") continue;
+      if (!shape.origins.includes(origin)) continue;
       const files = shape.packages(origin);
       units.push({
          name: shape.name,
          extract: files.extract,
          live: files.live,
          cases: shape.queries
-            .filter(
-               (q) => !q.origins || q.origins.includes(origin as ExtractOrigin),
-            )
+            .filter((q) => !q.origins || q.origins.includes(origin))
             .map((q) => ({
                name: q.name,
                model: q.model ?? "m.malloy",
@@ -255,7 +254,7 @@ function unitsFor(origin: RunOrigin): {
          loadRefusal:
             typeof shape.loadRefusal === "string"
                ? shape.loadRefusal
-               : shape.loadRefusal?.[origin as ExtractOrigin],
+               : shape.loadRefusal?.[origin],
          buildFailure: shape.buildFailure,
          bug: shape.bug,
          rounds: shape.rounds,
