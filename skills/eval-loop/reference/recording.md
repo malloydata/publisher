@@ -105,3 +105,29 @@ dropped with `R check --abandon`.
 
 `python3 record.py --help` lists every verb and flag.
 
+**The key audit.** `R end` and `R decide` run `scripts/key_audit.py` over the
+transcripts of the run since it began, and write what it found to
+`<out>/audit/<workflow>.json`. A strong hit writes a `key_read` event for each
+candidate of the run, which voids it; `R decide` then refuses.
+
+- **Which transcripts.** `--transcript <file or folder>` (repeatable), else
+  `$R_TRANSCRIPT` (paths split by `:`), else the running Claude Code session's
+  own: `<config>/projects/<folder>/<$CLAUDE_CODE_SESSION_ID>.jsonl`, with its
+  sub-agents under `<session>/subagents/` and long tool results under
+  `<session>/tool-results/`. With none, `R` says so and audits nothing.
+- **What it checks.** Inputs: a call to a tool that reads (`Read`, a search's
+  path, a shell command, an MCP query) naming a place a key lives, as the
+  blind rule lists them, or the stored `golden`, `answer` and `answer_text` or
+  `judge_reason` columns. Content: a key's query, verify query, rubric,
+  agreement note or text value, in anything the agent received. A key's
+  numbers count only as weak hits, which void nothing: a correct query
+  result holds the same number.
+- **What it cannot catch.** A script that reads a key and prints only
+  something derived from it; a key that is only numbers; text an agent was
+  told to paraphrase.
+- **What it gets wrong.** A shell command that names a key's file or column
+  while searching code (`grep judge_reason *.py`) counts as a read.
+- **On a hosted agent computer**, the chat keeps a copy of the transcript
+  only up to 50 MiB, so the audit runs on the box, in the same turn as
+  `R end`, where the session's own file is whole.
+

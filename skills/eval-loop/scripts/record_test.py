@@ -11,6 +11,7 @@ import datetime
 import hashlib
 import io
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -26,6 +27,11 @@ sys.path.insert(0, str(HERE))
 
 import history_model  # noqa: E402
 import record  # noqa: E402
+
+# R end and R decide audit this Claude Code session's transcript for reads of
+# a key; a test run inside one must not read the developer's own session.
+os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+os.environ.pop("R_TRANSCRIPT", None)
 
 PKG = HERE.parent.parent.parent  # the folder that holds skills/
 TARGET = "ev-registrations-2026"  # the longest target name in this environment
@@ -500,6 +506,46 @@ class ImproveQualityTest(Base):
     def test_measure_refused_in_sample_logs(self):
         self.R("begin", "--task", "sample-logs", "--target", TARGET)
         self.assertIn("nothing to measure", self.refused("measure"))
+
+
+class KeyAuditTest(Base):
+    """R end and R decide read the run's transcript for reads of a key."""
+
+    def transcript(self, *entries):
+        f = self.tmp / "session.jsonl"
+        f.write_text("".join(json.dumps(e) + "\n" for e in entries))
+        return str(f)
+
+    def read_of(self, path, ts):
+        return {"type": "assistant", "timestamp": ts, "message": {"content": [
+            {"type": "tool_use", "id": "toolu_9", "name": "Read", "input": {"file_path": path}}]}}
+
+    def test_a_read_of_the_set_voids_the_candidates(self):
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        wf = self.state()["workflow"]
+        later = (record.utcnow() + datetime.timedelta(minutes=1)).isoformat()
+        t = self.transcript(self.read_of(str(self.set / "cases.jsonl"), later))
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.assertIn("read an answer key", self.refused("decide", "--transcript", t))
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "key_read")
+        [ev] = [r for r in self.rows("opt_candidate_event__") if r["event"] == "key_read"]
+        self.assertEqual(ev["candidate_id"], f"{wf}_c1")
+        self.assertIn("conductor read the set's cases.jsonl", ev["reason"])
+        self.assertIn("toolu_9", ev["reason"])
+        self.assertTrue((self.out / "audit" / f"{wf}.json").is_file())
+        # R end audits again and writes no second event.
+        self.R("end", "--transcript", t)
+        self.assertEqual(len([r for r in self.rows("opt_candidate_event__") if r["event"] == "key_read"]), 1)
+
+    def test_a_read_before_the_run_and_no_transcript_change_nothing(self):
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        t = self.transcript(self.read_of(str(self.set / "cases.jsonl"), "2020-01-01T00:00:00Z"))
+        self.R("end", "--transcript", t)
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "open")
+        self.R("end") if self.state().get("step") else None
+        self.assertNotIn("key_read", [r["event"] for r in self.rows("opt_candidate_event__")])
 
 
 class RerunTest(Base):

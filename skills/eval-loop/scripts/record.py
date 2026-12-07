@@ -71,7 +71,9 @@ into <out> and prints one JSON line per CSV, to load into storage.
                     local files, or the host's append/create commands
 
 Every verb takes --out (/tmp/opt), --set (/tmp/set), --workdir (from the
-set's eval.toml) and --env-file (/tmp/eval-env.sh).
+set's eval.toml), --env-file (/tmp/eval-env.sh) and --transcript (what the key
+audit in `end` and `decide` reads; default $R_TRANSCRIPT, else this Claude
+Code session's transcript).
 
 Exit 0 done, 1 refused or failed, 3 when a command stopped for the turn and
 continues next turn (the step stays open).
@@ -117,6 +119,7 @@ import json
 import math
 import pathlib
 import re
+import os
 import shlex
 import subprocess
 import sys
@@ -160,10 +163,13 @@ KIND_LABEL = {"measure_quality": "Measure quality", "improve_quality": "Improve 
 # outcomes the latest wins, whatever its kind (history_model.py
 # CANDIDATE_STATUS); the others rank in this order.
 EVENTS = ("open", "kept", "rejected", "inconclusive", "predicted", "pr_opened", "merged", "published",
-          "confirmed", "answers_changed", "undecided")
-OUTCOMES = ("confirmed", "answers_changed", "undecided")
+          "confirmed", "answers_changed", "undecided", "key_read")
+# key_read: the key audit found that an agent of the run read an answer key
+# (`key_audit.py`), so the run's candidates are void, whatever was measured.
+OUTCOMES = ("confirmed", "answers_changed", "undecided", "key_read")
 EVENT_CODE = {"open": "op", "kept": "kp", "rejected": "rj", "inconclusive": "ic", "predicted": "pd", "pr_opened": "pr",
-              "merged": "mg", "published": "pb", "confirmed": "cf", "answers_changed": "ac", "undecided": "ud"}
+              "merged": "mg", "published": "pb", "confirmed": "cf", "answers_changed": "ac", "undecided": "ud",
+              "key_read": "kr"}
 # Why a confirm replay left its candidate undecided (the event's `reason`).
 # No label says "query": a managed database refuses that word in SQL text.
 UNDECIDED_LABEL = {"aborted": "its confirm replay failed on every call",
@@ -179,7 +185,7 @@ STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "run
                 "pr_opened": "PR open", "merged": "merged",
                 "published": "published", "confirmed": "confirmed",
                 "answers_changed": "refused: its confirm replay changed an answer",
-                "undecided": "undecided"}
+                "undecided": "undecided", "key_read": "void: an agent of its run read an answer key"}
 # Why a step stopped or was skipped (`R end --reason`), in the words the app
 # shows after the status: "stopped: the logs could not be read". A code that
 # is not here is stored too and shown with its underscores as spaces, so a
@@ -975,6 +981,7 @@ def cmd_begin(a) -> int:
     st = State()
     st.path = a.out / "state.json"
     st.update(workflow=wf, target=a.target, base_version=a.base_version, seq=1, last_task=a.task,
+              started_at=now(),
               checks={}, candidates={}, check_n=0, replay_n=0, option_n=0, known=known)
     write(a.out, "workflow", wf, [{"workflow_run_id": wf, "target": a.target, "origin": a.origin,
                                    "started_at": now(), "base_version": a.base_version,
@@ -1233,7 +1240,61 @@ def cmd_end(a) -> int:
     write_step(a, st, step["seq"], "ended", step["task"], status=a.status, reason=a.reason or "")
     st["step"] = None
     st.save()
+    key_audit_gate(a, st)
     return 0
+
+
+def audit_transcripts(a) -> list[str]:
+    """The transcripts the key audit reads: --transcript, else $R_TRANSCRIPT
+    (paths split by the path separator), else this Claude Code session's."""
+    if getattr(a, "transcript", None):
+        return list(a.transcript)
+    if os.environ.get("R_TRANSCRIPT"):
+        return [p for p in os.environ["R_TRANSCRIPT"].split(os.pathsep) if p]
+    import key_audit
+    p = key_audit.session_transcript()
+    return [str(p)] if p else []
+
+
+def key_audit_gate(a, st: State) -> list[dict]:
+    """Audit the run's transcripts since it began for reads of an answer key
+    (the blind rule, concepts.md). A strong hit voids every candidate of the
+    run that is not void yet: a `key_read` event naming the agent and call.
+    The report goes to <out>/audit/<workflow>.json. Returns the strong hits."""
+    if not st.get("workflow"):
+        return []
+    paths = audit_transcripts(a)
+    if not paths:
+        print("# key audit: no transcript to read. Run inside Claude Code, or pass --transcript "
+              "(or set R_TRANSCRIPT) on a host that keeps it elsewhere.", file=sys.stderr)
+        return []
+    import key_audit
+    since = key_audit.parse_time(st.get("started_at") or run_started(st.wf))
+    try:
+        hits = key_audit.audit(a.set_dir, key_audit.transcript_files(paths), since)
+    except (OSError, ValueError) as exc:
+        print(f"# key audit could not run: {exc}", file=sys.stderr)
+        return []
+    d = a.out / "audit"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{st.wf}.json").write_text(json.dumps(hits, indent=1))
+    print("# " + key_audit.summary(hits).replace("\n", "\n# "), file=sys.stderr)
+    strong = [h for h in hits if h["strength"] == "strong"]
+    if strong:
+        h = strong[0]
+        call = f", call {h['tool']} {h['tool_use_id']}" if h["tool"] else ""
+        why = (f"{h['agent']} read {', '.join(h['what'])}"
+               + (f" of {h['qid']}" if h["qid"] else "")
+               + f" ({pathlib.Path(h['file']).name} line {h['line']}{call})")[:300]
+        for n, c in st.cands().items():
+            if c.get("last") == "key_read":
+                continue
+            event(a, st, c.get("id") or f"{st.wf}_c{n}", "key_read", reason=why)
+            c["last"] = "key_read"
+        st.save()
+        print(f"# key audit: an agent read an answer key, so this run's candidates are void: {why}",
+              file=sys.stderr)
+    return strong
 
 
 def cmd_exec(a) -> int:
@@ -2540,6 +2601,10 @@ def accept_reasons(out: str) -> list[str]:
 def cmd_decide(a) -> int:
     st = State.load(a.out)
     st.wf
+    if key_audit_gate(a, st):
+        raise Refused("an agent of this run read an answer key, so its candidates are void.",
+                      "see <out>/audit/<workflow>.json; start the improvement again in a new run, "
+                      "and keep every agent but the scripts' own away from keys")
     oc = st.open_candidate()
     cf = st.get("confirm") or {}
     if not oc and cf and not cf.get("decided"):
@@ -3568,6 +3633,9 @@ def parser() -> argparse.ArgumentParser:
     common.add_argument("--workdir", type=pathlib.Path, default=None,
                         help="where eval runs go; default: the set's eval.toml, else /tmp/eval-work")
     common.add_argument("--env-file", type=pathlib.Path, default=pathlib.Path("/tmp/eval-env.sh"))
+    common.add_argument("--transcript", action="append", default=[],
+                        help="a transcript the key audit reads (repeatable); default: $R_TRANSCRIPT, "
+                             "else this Claude Code session's")
     P = lambda name, h: sub.add_parser(name, parents=[common], help=h)  # noqa: E731
 
     b = P("begin", "open a workflow run, a step in it, or resume one")

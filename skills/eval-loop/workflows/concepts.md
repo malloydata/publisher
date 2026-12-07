@@ -143,6 +143,15 @@ every golden value of the questions it names replaced with `[golden]`. Read
 only those. Never open a run's `artifacts/` folder: it holds the agents'
 transcripts, goldens included.
 
+**The rule is checked.** `R end` and `R decide` read your session's
+transcript since the run began (`scripts/key_audit.py`). A tool call that
+reads a place a key lives, or a key's text in anything you received (a tool
+result, a message from a person or another agent), voids every candidate of
+the run: `R decide` refuses, and the app shows the candidate as void, naming
+the agent and the call. Your own `R` and `eval.py` commands are not counted.
+`../reference/recording.md`, "The key audit", says what it catches and what
+it cannot.
+
 ## When a quality number counts
 
 A **check** is two runs of one model. **INVALID** means the harness failed,
