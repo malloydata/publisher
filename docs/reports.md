@@ -595,10 +595,11 @@ given: SINCE :: date is @2023-01-01
 for its type. A value a given's type cannot read, such as `asdf` for a `filter<boolean>`, is refused with a
 `400` that names the given and quotes the parser's reason.
 
-A sixth tag, `description`, has two spellings that do different things: `# description="…"` publishes to
-the API but Publisher's own UI does not render it, while `#(description="…")` renders as helper text under
-the control and draws a cosmetic compile diagnostic, that the prefix "is not a well-formed route", for any
-multi-word value.
+A sixth tag, `description="…"`, is the control's helper text: `# description="…"` is its documented
+form and publishes to the API as `Given.description`, but the Console's control does not render it yet.
+The deprecated `#(description="…")` still renders as helper text under the control, and draws a compile
+diagnostic, that the prefix "is not a well-formed route", for any multi-word value
+([givens.md](givens.md#annotations)).
 
 **Which controls appear is decided per report**, by which givens its tiles reference. Declaring ten and
 referencing two shows two, so a declaration nothing binds shows nothing, silently.
