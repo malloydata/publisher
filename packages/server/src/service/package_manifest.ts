@@ -6,9 +6,14 @@
  * surface (`explores`). No fs or worker dependencies, so it unit-tests alone.
  */
 
-import { INDEX_MODEL_NAME, normalizeModelPath } from "../constants";
+import {
+   INDEX_MODEL_NAME,
+   normalizeModelPath,
+   PACKAGE_MANIFEST_NAME,
+} from "../constants";
 import { PackageManifestError } from "../errors";
 import {
+   FRESHNESS_FALLBACK_FAIL_RETIRED,
    type FreshnessFallback,
    isFreshnessFallback,
 } from "./materialization/domain/freshness";
@@ -213,6 +218,11 @@ export interface PackageMaterializationConfig {
    queryMetadata: Record<string, string> | null;
 }
 
+/**
+ * The manifest's `materialization.freshness`, keeping only recognized
+ * values. The retired `fallback: "fail"` throws, which fails the load: it is
+ * refused, never read as another fallback.
+ */
 function parseFreshness(raw: unknown): PackageFreshnessConfig | null {
    if (!raw || typeof raw !== "object") {
       return null;
@@ -221,6 +231,11 @@ function parseFreshness(raw: unknown): PackageFreshnessConfig | null {
    const freshness: PackageFreshnessConfig = {};
    if (typeof window === "string") {
       freshness.window = window;
+   }
+   if (fallback === "fail") {
+      throw new PackageManifestError(
+         `materialization.freshness in ${PACKAGE_MANIFEST_NAME}: ${FRESHNESS_FALLBACK_FAIL_RETIRED}`,
+      );
    }
    if (isFreshnessFallback(fallback)) freshness.fallback = fallback;
    return freshness;

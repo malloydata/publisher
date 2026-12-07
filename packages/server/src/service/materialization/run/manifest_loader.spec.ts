@@ -139,6 +139,34 @@ describe("fetchManifestEntries", () => {
       });
    });
 
+   it("refuses a manifest whose entry carries the retired freshnessFallback fail, rather than read it as another fallback", async () => {
+      const file = await writeManifest({
+         entries: {
+            ok: {
+               sourceEntityId: "ok",
+               physicalTableName: "schema.ok_mz",
+               freshnessFallback: "live",
+            },
+            retired: {
+               sourceEntityId: "retired",
+               physicalTableName: "schema.retired_mz",
+               dataAsOf: "2026-07-07T00:00:00.000Z",
+               freshnessWindowSeconds: 3600,
+               freshnessFallback: "fail",
+            },
+         },
+      });
+      const refused = await fetchManifestEntries(file).then(
+         () => undefined,
+         (error: unknown) => error,
+      );
+      expect(refused).toBeInstanceOf(ManifestUnusableError);
+      expect((refused as ManifestUnusableError).problem).toBe("invalid");
+      expect((refused as Error).message).toContain(
+         '(retired) whose freshnessFallback is "fail", which is no longer supported',
+      );
+   });
+
    it("reads via a file:// URI", async () => {
       const file = await writeManifest({
          entries: { b1: { sourceEntityId: "b1", physicalTableName: "t1" } },

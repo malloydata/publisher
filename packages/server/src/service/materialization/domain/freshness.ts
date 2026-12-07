@@ -12,9 +12,6 @@
  *  2. Aged from `dataAsOf` (the snapshot start the host supplies), not from
  *     build completion: the window bounds the data's age.
  *
- * `fail` degrades to answering live, as `live` does: erroring a query that
- * joins a stale source is not implemented.
- *
  * Pure: the caller passes the instant.
  *
  * One model for every mechanism and mode: a `#@ persist`, `#(materialize)` or
@@ -35,7 +32,7 @@ export type Freshness = "fresh" | "stale_ok" | "stale";
 interface FreshnessFacts {
    dataAsOf?: string;
    freshnessWindowSeconds?: number;
-   freshnessFallback?: "live" | "stale_ok" | "fail";
+   freshnessFallback?: FreshnessFallback;
 }
 
 /**
@@ -71,7 +68,7 @@ export function stopsReadAt(facts: FreshnessFacts): number | undefined {
 }
 
 /** The `fallback` values a declaration may give. */
-export const FRESHNESS_FALLBACKS = ["live", "stale_ok", "fail"] as const;
+export const FRESHNESS_FALLBACKS = ["live", "stale_ok"] as const;
 export type FreshnessFallback = (typeof FRESHNESS_FALLBACKS)[number];
 
 /** Whether `value` is a `fallback` a declaration may give. */
@@ -83,6 +80,20 @@ export function isFreshnessFallback(
       (FRESHNESS_FALLBACKS as readonly string[]).includes(value)
    );
 }
+
+/**
+ * Why a `freshness.fallback=` value is refused, or undefined when it is one
+ * a declaration may give. `fail` is retired, and named as such.
+ */
+export function freshnessFallbackProblem(value: unknown): string | undefined {
+   if (isFreshnessFallback(value)) return undefined;
+   if (value === "fail") return FRESHNESS_FALLBACK_FAIL_RETIRED;
+   return `has a freshness.fallback= that is not one of ${FRESHNESS_FALLBACKS.join(", ")}`;
+}
+
+/** What a declaration of the retired `freshness.fallback="fail"` is told. */
+export const FRESHNESS_FALLBACK_FAIL_RETIRED =
+   '`freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "stale_ok"';
 
 /** Seconds per unit of a window: `s`, `m`, `h`, `d`, `w`. */
 const WINDOW_UNITS: Readonly<Record<string, number>> = {
@@ -170,7 +181,7 @@ export interface DeclaredFreshnessFacts {
  * undefined when none declares a window or a fallback. Several sources can
  * share one table (one content address): the narrowest window wins, so no
  * source's table is served past its own window, and `stale_ok` holds only
- * when every source on the table says so (`live` before `fail` otherwise). A
+ * when every source on the table says so (`live` otherwise). A
  * source that declares no fallback (a declaration without one, or none at
  * all) votes as no fallback means, stale answers live: beside a `stale_ok`
  * it stamps `live`, so a table's sharers can only tighten one another,
@@ -203,11 +214,9 @@ export function declaredFreshnessFacts(
    if (silent && fallbacks.has("stale_ok")) fallbacks.add("live");
    const fallback: FreshnessFallback | undefined = fallbacks.has("live")
       ? "live"
-      : fallbacks.has("fail")
-        ? "fail"
-        : fallbacks.has("stale_ok")
-          ? "stale_ok"
-          : undefined;
+      : fallbacks.has("stale_ok")
+        ? "stale_ok"
+        : undefined;
    return {
       ...(window !== undefined ? { freshnessWindowSeconds: window } : {}),
       ...(fallback !== undefined ? { freshnessFallback: fallback } : {}),

@@ -223,6 +223,18 @@ export async function fetchManifestEntries(
          `The build manifest at ${uri} has an "entries" that is not an object`,
       );
    }
+   // The retired fallback is refused, never read as another one.
+   const retired = Object.keys(entries ?? {}).find(
+      (id) =>
+         (entries![id] as { freshnessFallback?: unknown } | null)
+            ?.freshnessFallback === "fail",
+   );
+   if (retired !== undefined) {
+      throw new ManifestUnusableError(
+         "invalid",
+         `The build manifest at ${uri} has an entry (${retired}) whose freshnessFallback is "fail", which is no longer supported: use "live" or "stale_ok"`,
+      );
+   }
 
    return {
       ...splitManifestEntries(entries ?? {}, uri),

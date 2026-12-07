@@ -109,10 +109,10 @@ source: plain is ${ROWS} extend {
   measure: total is amount.sum()
 }
 `,
-         { freshness: { fallback: "fail" } },
+         { freshness: { fallback: "stale_ok" } },
       );
       expect(rollupFreshness(pkg)).toEqual({
-         plain: { window: "48h", fallback: "fail" },
+         plain: { window: "48h", fallback: "stale_ok" },
       });
    });
 
@@ -153,7 +153,7 @@ describe("a malformed rollup freshness fails the load", () => {
          "rollup-invalid",
       ],
       [
-         "a fallback outside live, stale_ok, fail on #@ preaggregate",
+         "a fallback outside live, stale_ok on #@ preaggregate",
          `#@ preaggregate grain="category" freshness.fallback="serve_stale"`,
          "rollup-invalid",
       ],
@@ -220,7 +220,7 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
          "persist-invalid",
       ],
       [
-         "a fallback outside the three on #@ persist { … }",
+         "a fallback outside the two on #@ persist { … }",
          persisted('#@ persist { freshness.fallback="serve_stale" }'),
          "persist-invalid",
       ],
@@ -233,7 +233,7 @@ source: m is ${ROWS} extend { dimension: big is amount > 0 }
          "materialize-invalid",
       ],
       [
-         "a fallback outside the three on #(materialize)",
+         "a fallback outside the two on #(materialize)",
          `${HEAD}
 #(materialize) freshness.fallback="serve_stale"
 source: m is ${ROWS} extend { dimension: big is amount > 0 }
@@ -251,7 +251,7 @@ source: v is ${ROWS} extend {
          "persist-invalid",
       ],
       [
-         "a fallback outside the three on #@ persist on a named query",
+         "a fallback outside the two on #@ persist on a named query",
          `${HEAD}
 source: q is ${ROWS}
 #@ persist freshness.fallback="later"
@@ -270,7 +270,7 @@ query: by_category is q -> { group_by: category; aggregate: total is amount.sum(
       const pkg = await load(`${HEAD}
 #@ persist freshness.window="90s" freshness.fallback="stale_ok"
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
-#(materialize) freshness.window="2w" freshness.fallback="fail"
+#(materialize) freshness.window="2w" freshness.fallback="live"
 source: m is ${ROWS} extend { dimension: big is amount > 0 }
 `);
       expect(
@@ -278,5 +278,134 @@ source: m is ${ROWS} extend { dimension: big is amount > 0 }
             .map((s) => s.freshness)
             .filter(Boolean),
       ).toHaveLength(2);
+   });
+});
+
+describe('the retired freshness.fallback="fail" fails the load wherever it is written', () => {
+   const RETIRED =
+      '`freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "stale_ok"';
+   const persisted = (line: string) => `${HEAD}
+${line}
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+`;
+   const cases: [string, string, string][] = [
+      [
+         "#@ persist",
+         persisted('#@ persist freshness.fallback="fail"'),
+         "persist-invalid",
+      ],
+      [
+         "#@ persist { … }",
+         persisted('#@ persist { freshness.fallback="fail" }'),
+         "persist-invalid",
+      ],
+      [
+         "#(materialize)",
+         `${HEAD}
+#(materialize) freshness.window="1h" freshness.fallback="fail"
+source: m is ${ROWS} extend { dimension: big is amount > 0 }
+`,
+         "materialize-invalid",
+      ],
+      [
+         "#(rollup)",
+         `${HEAD}
+source: plain is ${ROWS} extend {
+  #(rollup) grain=["category"] freshness.fallback="fail"
+  measure: total is amount.sum()
+}
+`,
+         "rollup-invalid",
+      ],
+      [
+         "#@ preaggregate",
+         `${HEAD}
+source: plain is ${ROWS} extend {
+  #@ preaggregate grain="category" freshness.fallback="fail"
+  measure: total is amount.sum()
+}
+`,
+         "rollup-invalid",
+      ],
+      [
+         "#@ persist on a view",
+         `${HEAD}
+source: v is ${ROWS} extend {
+  #@ persist freshness.fallback="fail"
+  view: by_category is { group_by: category; aggregate: total is amount.sum() }
+}
+`,
+         "persist-invalid",
+      ],
+      [
+         "#@ persist on a named query",
+         `${HEAD}
+source: q is ${ROWS}
+#@ persist freshness.fallback="fail"
+query: by_category is q -> { group_by: category; aggregate: total is amount.sum() }
+`,
+         "persist-invalid",
+      ],
+      [
+         "the model file's ## freshness.fallback",
+         `${HEAD}
+## freshness.fallback="fail"
+#(materialize)
+source: m is ${ROWS} extend { dimension: big is amount > 0 }
+`,
+         "materialize-invalid",
+      ],
+      [
+         "the model file's ## materialization.freshness.fallback",
+         `${HEAD}
+## materialization.freshness.fallback="fail"
+#@ persist
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+`,
+         "materialize-invalid",
+      ],
+   ];
+   for (const [where, model, code] of cases) {
+      it(`on ${where}, with [${code}]`, async () => {
+         const loaded = load(model);
+         await expect(loaded).rejects.toThrow(`[${code}]`);
+         await expect(loaded).rejects.toThrow(RETIRED);
+      });
+   }
+
+   it("in publisher.json's materialization.freshness", async () => {
+      await expect(
+         load(
+            `${HEAD}
+#@ persist
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+`,
+            { freshness: { window: "1h", fallback: "fail" } },
+         ),
+      ).rejects.toThrow(RETIRED);
+   });
+
+   it("leaves live and stale_ok loading in every place", async () => {
+      for (const fallback of ["live", "stale_ok"] as const) {
+         const pkg = await load(
+            `${HEAD}
+## materialization.freshness.fallback="${fallback}"
+#@ persist freshness.fallback="${fallback}"
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+#(materialize) freshness.fallback="${fallback}"
+source: m is ${ROWS} extend {
+  dimension: big is amount > 0
+  #(rollup) grain=["category"] freshness.fallback="${fallback}"
+  measure: total is amount.sum()
+}
+`,
+            { freshness: { window: "1h", fallback } },
+         );
+         const fallbacks = Object.values(pkg.getBuildPlan()?.sources ?? {}).map(
+            (s) => s.freshness?.fallback,
+         );
+         expect(fallbacks.length).toBeGreaterThanOrEqual(3);
+         expect(new Set(fallbacks)).toEqual(new Set([fallback]));
+      }
    });
 });

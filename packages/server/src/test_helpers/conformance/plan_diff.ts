@@ -1598,7 +1598,7 @@ function durationSeconds(text: unknown): number | undefined {
 /**
  * Whether a freshness moved looser: a window that grew or was dropped (or
  * cannot be compared), or a fallback that serves staler answers
- * (`fail` and `live` never serve stale rows; `stale_ok` does).
+ * (`live` never serves stale rows; `stale_ok` does).
  */
 function freshnessLoosened(before: unknown, after: unknown): boolean {
    const b = (before ?? {}) as { window?: string; fallback?: string };

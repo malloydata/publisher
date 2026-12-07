@@ -69,7 +69,8 @@ import {
    persistAnnotationFindings,
    type PackageAnnotationFinding,
 } from "../../annotation_reader";
-import { declares, tableOwnerOf } from "./declaration";
+import { declares, readNotesIfAny, tableOwnerOf } from "./declaration";
+import { ownModelNoteObjects } from "../../annotations";
 import {
    persistDeclarationProblems,
    persistNameProblems,
@@ -234,6 +235,7 @@ import {
    isFreshnessFallback,
    narrowestFreshness,
    type DeclaredFreshness,
+   FRESHNESS_FALLBACK_FAIL_RETIRED,
 } from "../domain/freshness";
 import {
    databaseRefusalsByAddress,
@@ -1327,6 +1329,7 @@ export async function collectModelBuildPlan(
    },
 ): Promise<void> {
    addAccessReads(parts, args.malloyModel);
+   addModelFreshnessFindings(parts, args.malloyModel, args.modelPath);
    await collectGeneratedTables(parts, args);
    // Contained like every other leg: a throw costs this file's `#@ persist`
    // sources, never the package's plan.
@@ -1356,6 +1359,33 @@ export async function collectModelBuildPlan(
 }
 
 type CollectArgs = Parameters<typeof collectModelBuildPlan>[1];
+
+/**
+ * The model file's own retired `## freshness.fallback="fail"` (or
+ * `## materialization.freshness.fallback="fail"`), as a `materialize-invalid`
+ * finding: it fails the publish and the load, as on every source route.
+ */
+function addModelFreshnessFindings(
+   parts: BuildPlanParts,
+   model: MalloyModel,
+   modelPath: string,
+): void {
+   const tag = readNotesIfAny(ownModelNoteObjects(modelDefOf(model)), "");
+   if (!tag) return;
+   for (const path of [
+      ["freshness", "fallback"],
+      ["materialization", "freshness", "fallback"],
+   ]) {
+      if (tag.text(...path) !== "fail") continue;
+      addAnnotationFinding(parts, {
+         route: "materialize",
+         outcome: "malformed",
+         code: MATERIALIZE_INVALID_CODE,
+         message: `## ${path.slice(0, -1).join(".")}: ${FRESHNESS_FALLBACK_FAIL_RETIRED}`,
+         model: modelPath,
+      });
+   }
+}
 
 /**
  * One model's arguments to {@link collectModelBuildPlan}: its compile, the
