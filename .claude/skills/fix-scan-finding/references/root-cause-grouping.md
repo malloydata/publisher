@@ -35,8 +35,9 @@ still fail the filesystem gate.
    versions across packages from the same upstream project are the signature of one parent.
 2. **Find who declares it.** In `bun.lock`, each package entry lists its own dependencies; search for
    the vulnerable name inside other entries to find the edge, then check whether that parent is a
-   workspace's direct dependency or itself transitive. Inside a built image, `bun why <pkg>` prints
-   the whole path. Whether the parent is a devDependency, a production dependency, or a peer of one
+   workspace's direct dependency or itself transitive. `bun why <pkg>` in the checkout prints the
+   whole path; inside a built image it reads a lockfile that no longer describes the image's
+   `node_modules`. Whether the parent is a devDependency, a production dependency, or a peer of one
    determines whether it can reach the image.
 3. **Check whether the manifest already allows the fix.** If `package.json` requests `^4.7.8` and
    the fix is 4.7.9, there is no version decision to make -- only a stale lockfile.

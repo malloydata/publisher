@@ -3,11 +3,19 @@
 
 import { build } from "bun";
 import fs from "fs";
+import path from "path";
+import {
+   bundledPackages,
+   consolePackages,
+   cycloneDx,
+   unexpectedRuntimeLoads,
+} from "./bundle_contents";
+import { EXTERNALS } from "./externals";
 
 fs.rmSync("./dist", { recursive: true, force: true });
 fs.mkdirSync("./dist");
 
-await build({
+const result = await build({
    // package_load_worker.ts is bundled as a SEPARATE entrypoint so it
    // can be loaded by `new Worker(...)` at runtime. It must NOT be
    // inlined into server.mjs (workers can't share module state with
@@ -20,35 +28,8 @@ await build({
    outdir: "./dist",
    target: "node",
    format: "esm",
-   external: [
-      "@malloydata/db-duckdb",
-      // The DuckDB engine binding (used by the storage layer). Externalized,
-      // not bundled, because its loader require()s platform-specific native
-      // .node files for every OS via a runtime switch; the bundler can't
-      // statically resolve the ones absent on the build host. Left as a
-      // runtime require resolved from node_modules, like the Malloy drivers.
-      "@duckdb/node-api",
-      "@duckdb/node-bindings",
-      "@malloydata/malloy",
-      // Externalized alongside malloy itself: malloy loads its own copy of the
-      // tag parser at runtime, so bundling a second one ships two independent
-      // copies of the same Tag implementation in every entrypoint.
-      "@malloydata/malloy-tag",
-      "@malloydata/malloy-sql",
-      "@malloydata/render",
-      "@malloydata/db-bigquery",
-      "@malloydata/db-mysql",
-      "@malloydata/db-postgres",
-      // pg's optional native binding, required only when `native` is asked for; never installed.
-      "pg-native",
-      "@malloydata/db-snowflake",
-      "@malloydata/db-sqlserver",
-      "@malloydata/db-trino",
-      "@malloydata/db-databricks",
-      "@google-cloud/storage",
-      "@azure/identity",
-      "@azure/storage-blob",
-   ],
+   external: [...EXTERNALS],
+   metafile: true,
 });
 
 // `dist/app` is what the server actually serves the SPA from at runtime (see
@@ -138,15 +119,74 @@ fs.chmodSync(serverJsPath, "755");
 // any reach the scans cannot see, computed access included, because a bundle
 // that keeps the export keeps its name. It runs last, once the outputs carry
 // their final .mjs names.
+//
+// The same scan holds the image to its contract: it installs only EXTERNALS, so
+// a bundle that loads any other package at run time would fail in production.
 for (const file of fs.readdirSync("./dist")) {
    if (!file.endsWith(".mjs")) continue;
-   if (
-      fs
-         .readFileSync(`./dist/${file}`, "utf8")
-         .includes("recordConnectionsAsForConformanceHarness")
-   ) {
+   const code = fs.readFileSync(`./dist/${file}`, "utf8");
+   if (code.includes("recordConnectionsAsForConformanceHarness")) {
       throw new Error(
          `dist/${file} contains recordConnectionsAsForConformanceHarness, a test seam only the conformance harness may reach`,
       );
    }
+   const { loads, named, baked } = unexpectedRuntimeLoads(code, EXTERNALS);
+   const problems = [
+      named.length > 0
+         ? `dist/${file} loads ${named.join(", ")} at run time, but ${named.length === 1 ? "it is" : "they are"} not external: bundle it, or add it to externals.ts (the image installs only externals)`
+         : "",
+      ...baked.map(
+         ({ name, path, literal }) =>
+            `dist/${file} holds the absolute path "${literal}", which reads ${name}. The package is bundled, so the image does not install it: if the path is never read at run time, add "${path}" to PATH_LOADS_NOT_SHIPPED in bundle_contents.ts with the reason`,
+      ),
+   ].filter(Boolean);
+   if (problems.length > 0) throw new Error(problems.join("\n"));
+   // The canary trips if Bun's __require helper stops being a createRequire binding: render is reached only through it.
+   if (
+      file === "server.mjs" &&
+      !["@malloydata/malloy", "@malloydata/render"].every((name) =>
+         loads.includes(name),
+      )
+   ) {
+      throw new Error(
+         "the runtime-load scan missed loads server.mjs is known to make (malloy, render); Bun's output format may have changed",
+      );
+   }
 }
+
+// Scanners read only node_modules, so this file is how they see the code compiled into
+// server.mjs (exact, from the metafile) and the Console (its dependency closure, a superset
+// that includes code the Console build tree-shakes). A build without dist/app has no Console.
+const sbomParts: [string, { name: string; version: string }[], string[]][] = [
+   [
+      "server bundle",
+      bundledPackages(
+         Object.keys(result.metafile?.inputs ?? {}),
+         process.cwd(),
+      ),
+      ["express"],
+   ],
+];
+if (fs.existsSync("./dist/app")) {
+   sbomParts.push([
+      "Console",
+      consolePackages({
+         appDir: path.resolve("../app"),
+         sdkDir: path.resolve("../sdk"),
+      }),
+      ["react", "shiki"],
+   ]);
+}
+for (const [part, packages, canaries] of sbomParts) {
+   for (const name of canaries) {
+      if (!packages.some((pkg) => pkg.name === name)) {
+         throw new Error(
+            `the SBOM is missing ${name}, which ships in the ${part}; Bun's metafile or the Console's dependencies may have changed`,
+         );
+      }
+   }
+}
+fs.writeFileSync(
+   "./dist/bundled-packages.cdx.json",
+   JSON.stringify(cycloneDx(sbomParts.flatMap(([, packages]) => packages))),
+);
