@@ -935,6 +935,7 @@ export function authoredNotes(
    // sets that differ only in a note (`include { #(secure) public: a }`)
    // are both read.
    const walked = new Set<string>();
+   const walkedLists = new Set<readonly FieldDef[]>();
    const position = (at: DocumentLocation | undefined) =>
       at ? `${at.url}#${at.range.start.line}:${at.range.start.character}` : "";
    const keyOf = (fields: readonly FieldDef[]) =>
@@ -953,6 +954,9 @@ export function authoredNotes(
    for (let depth = 0; level.length > 0 && budget > 0; depth++) {
       const next: typeof level = [];
       for (const { owner, fields, statements } of level) {
+         // The same list again is skipped before its key is built.
+         if (walkedLists.has(fields)) continue;
+         walkedLists.add(fields);
          const key = keyOf(fields);
          if (walked.has(key)) continue;
          walked.add(key);

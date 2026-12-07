@@ -55,10 +55,7 @@ import {
    incrementalUnbuildableReason,
 } from "./incremental_policy";
 import { nearMissGateLines } from "./load_gate_text";
-import {
-   annotationNearMisses,
-   authoredNotes,
-} from "../../annotation_near_miss";
+import { modelAnnotationFindings } from "../../model_annotation_findings";
 import {
    MATERIALIZE_INVALID_CODE,
    MATERIALIZE_NOT_BUILT_CODE,
@@ -2025,14 +2022,11 @@ async function collectGeneratedTables(
       crossFileCompanions,
    } = args;
    // The model's own load-failure lines, read off the author's model as the
-   // load reads them (annotationNearMisses).
+   // load reads them (modelAnnotationFindings).
    {
       const authorDef = modelDefOf(malloyModel);
       parts.modelGateLines.nearMiss.push(
-         ...nearMissGateLines(
-            modelPath,
-            annotationNearMisses(authoredNotes(authorDef)),
-         ),
+         ...nearMissGateLines(modelPath, modelAnnotationFindings(authorDef)),
       );
       // An unquoted or unsafe `#@ persist name=`, read from the raw text, the
       // ground truth for quoting, as the load reads it. A text that cannot be

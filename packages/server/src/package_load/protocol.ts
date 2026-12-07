@@ -36,7 +36,10 @@
  */
 
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
-import type { PackageAnnotationFinding } from "../service/annotation_reader";
+import type {
+   AnnotationFinding,
+   PackageAnnotationFinding,
+} from "../service/annotation_reader";
 import type {
    EligibilityRefusals,
    PackagePlan,
@@ -109,8 +112,10 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  *
  * 13: the reach of each indexed source (`LoadPackageResult.indexReach`),
  * computed here so the main thread only matches and renders it.
+ *
+ * 14: `SerializedModel.annotationFindings`.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 13;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 14;
 
 // ──────────────────────────────────────────────────────────────────────
 // Direction: main ──▶ worker (load-package job)
@@ -341,6 +346,14 @@ export interface SerializedModel {
     * `modelDef`. Absent when the model did not compile.
     */
    governsAccess?: boolean;
+   /**
+    * The model's annotation findings (`modelAnnotationFindings` in
+    * service/model_annotation_findings.ts), scanned here so the main thread never
+    * walks the IR for them. Positions are as compiled: a notebook's are
+    * placed at their cell's line by the main thread. Absent when the model
+    * did not compile.
+    */
+   annotationFindings?: AnnotationFinding[];
 }
 
 export type { SerializedNotebookCell } from "./notebook_cell_wire";
