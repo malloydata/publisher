@@ -277,8 +277,8 @@ source: d is raw extend {
             .sort(),
       ).toEqual([
          ["materialize-invalid", "b"],
+         ["materialize-view-invalid", "d -> by_c"],
          ["persist-invalid", "a"],
-         ["persist-view-invalid", "d -> by_c"],
       ]);
       const [a] = main.annotationFindings.filter(
          (f) => f.subject === "a" && f.outcome === "malformed",

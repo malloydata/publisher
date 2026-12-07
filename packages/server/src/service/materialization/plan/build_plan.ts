@@ -65,6 +65,7 @@ import {
    PERSIST_INVALID_CODE,
    PERSIST_NOT_BUILT_CODE,
    PERSIST_VIEW_INVALID_CODE,
+   MATERIALIZE_VIEW_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
    persistAnnotationFindings,
    type PackageAnnotationFinding,
@@ -1180,9 +1181,11 @@ async function collectGeneratedPersistedViews(
          source.sourceID,
          overStoredBase !== undefined,
       );
+      const spelling = (query ?? plan)?.spelling;
       parts.tables[source.sourceID] = {
          kind: "view",
          ...plannedFacts(source, args.modelPath),
+         ...(spelling ? { spelling } : {}),
          ...(overStoredBase ? { overStoredBase } : {}),
          ...(unusableUpstream ? { unusableUpstream } : {}),
          gate: query
@@ -1445,7 +1448,9 @@ function invalidIncrementalFindings(
       const table = tables[sourceID];
       const code =
          table.kind === "view"
-            ? PERSIST_VIEW_INVALID_CODE
+            ? table.spelling === "materialize"
+               ? MATERIALIZE_VIEW_INVALID_CODE
+               : PERSIST_VIEW_INVALID_CODE
             : table.materialize
               ? MATERIALIZE_INVALID_CODE
               : PERSIST_INVALID_CODE;

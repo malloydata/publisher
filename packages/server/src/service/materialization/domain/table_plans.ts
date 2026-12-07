@@ -1027,6 +1027,12 @@ export type TablePlan = TablePlanFacts &
             * its upstreams' tables, which a run reads (instructed_build.ts).
             */
            overStoredBase?: OverStoredBase;
+           /**
+            * `materialize` for a persisted view or named query declared with
+            * `#(materialize)`: its findings carry the `materialize-view-*`
+            * and `materialize-query-*` codes.
+            */
+           spelling?: "materialize";
         }
       | {
            kind: Extract<TableKind, "materialize" | "pair">;

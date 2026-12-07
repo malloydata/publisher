@@ -18,6 +18,7 @@ import {
    codedLine,
    MATERIALIZATION_TABLE_COLLISION_CODE,
    MATERIALIZE_INVALID_CODE,
+   MATERIALIZE_VIEW_INVALID_CODE,
    PERSIST_INVALID_CODE,
    PERSIST_NOT_BUILT_CODE,
    PERSIST_VIEW_INVALID_CODE,
@@ -254,7 +255,9 @@ function policySourcesOf(
       .map(([sourceID, source]) => ({
          ...(persistedViews[sourceID] ?? { sourceName: source.name }),
          invalidCode: persistedViews[sourceID]
-            ? PERSIST_VIEW_INVALID_CODE
+            ? persistedViews[sourceID].spelling === "materialize"
+               ? MATERIALIZE_VIEW_INVALID_CODE
+               : PERSIST_VIEW_INVALID_CODE
             : materializePlans?.[sourceID]
               ? MATERIALIZE_INVALID_CODE
               : PERSIST_INVALID_CODE,
