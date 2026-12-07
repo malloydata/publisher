@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { Runtime } from "@malloydata/malloy";
 import { SourceMap } from "../text/source_map";
 import { materializationFixture } from "../../../test_helpers/materialization_fixture";
 import {
@@ -24,7 +26,7 @@ source: ab_ext is ab extend { dimension: y is x + 1 }
 `;
 
 describe("sqlEmbedReads", () => {
-   it("names each .sql() with a %{} once, its connection and what its query and bare embeds read", async () => {
+   it("names each .sql() with a %{} once, its connection and what its bare embeds read", async () => {
       const modelDef = await mz.compile(
          { "model.malloy": MODEL },
          { entry: "model.malloy" },
@@ -39,30 +41,21 @@ describe("sqlEmbedReads", () => {
          ["ab_ext", "duckdb"],
       ]);
       for (const r of reads) {
-         expect(r.reaches.has(id("a"))).toBe(true);
-         expect(r.reaches.has(id("b"))).toBe(false);
+         expect(r.bareReaches.has(id("a"))).toBe(false);
          expect(r.bareReaches.has(id("b"))).toBe(true);
-         expect(r.reaches.has(id("c")) || r.bareReaches.has(id("c"))).toBe(
-            false,
-         );
+         expect(r.bareReaches.has(id("c"))).toBe(false);
       }
 
       const none = () => false;
-      const conflicts = (sourceID: string, on: string, rerooted = none) =>
-         conflictingSqlEmbeds(reads, sourceID, on, rerooted).map(
-            (x) => x.conflict,
-         );
-      // A query embed: only on another connection.
-      expect(conflicts(id("a"), "duckdb")).toEqual([]);
-      expect(conflicts(id("a"), "elsewhere")).toEqual([
-         "cross_connection",
-         "cross_connection",
-      ]);
-      // A bare embed: on any connection.
-      expect(conflicts(id("b"), "duckdb")).toEqual(["bare", "bare"]);
-      expect(conflicts(id("c"), "elsewhere")).toEqual([]);
+      const conflicts = (sourceID: string, rerooted = none) =>
+         conflictingSqlEmbeds(reads, sourceID, rerooted).map((r) => r.via);
+      // A query embed reads the re-root's table.
+      expect(conflicts(id("a"))).toEqual([]);
+      // A bare embed cannot.
+      expect(conflicts(id("b")).sort()).toEqual(["ab", "ab_ext"]);
+      expect(conflicts(id("c"))).toEqual([]);
       // A `.sql()` source the copy re-roots itself is replaced by its table.
-      expect(conflicts(id("b"), "elsewhere", () => true)).toEqual([]);
+      expect(conflicts(id("b"), () => true)).toEqual([]);
 
       // The queried `.sql()` source's own embeds, extension included.
       for (const name of ["ab", "ab_ext"]) {
@@ -74,5 +67,33 @@ describe("sqlEmbedReads", () => {
          ]);
       }
       expect(ownSqlEmbedReach(modelDef.contents["c"], modelDef).size).toBe(0);
+   });
+});
+
+describe("a %{} whose query is on another connection than its SQL", () => {
+   it("fails the author's file at compile, so no served copy holds one", async () => {
+      // A re-root reads a source's table on that source's own connection,
+      // so a query embed reads the table unless the `.sql()` runs on
+      // another connection, which Malloy already refuses here.
+      const a = new DuckDBConnection("a", ":memory:");
+      const b = new DuckDBConnection("b", ":memory:");
+      try {
+         const runtime = new Runtime({
+            urlReader: { readURL: async () => "" },
+            connections: {
+               lookupConnection: async (name: string) => (name === "a" ? a : b),
+            },
+         });
+         const model = runtime.loadModel(
+            `source: s is a.sql("select 1 as x")
+source: y is b.sql("""select * from %{ s -> { select: * } }""")`,
+         );
+         await expect(model.getModel()).rejects.toThrow(
+            "Query is on connection a, but this SQL is for b",
+         );
+      } finally {
+         await a.close();
+         await b.close();
+      }
    });
 });

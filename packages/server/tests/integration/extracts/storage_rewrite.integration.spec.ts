@@ -7,7 +7,7 @@
  * `storage=` declarations"): each is planned as a generated extract into the
  * managed connection over its destination's catalog (`generatedFrom`), with
  * what it inferred from the origin's describe in its `storage-rewritten`
- * warning; its readers answer 409 EXTRACT_NOT_BUILT before its first
+ * warning; its readers answer 409 EXTRACT_AWAITING_BUILD before its first
  * generation, and from that generation once a host builds and binds it,
  * never live; a chain of rewritten sources is built link by link, each from
  * its upstream's copy; a declaration the rewrite cannot convert fails the
@@ -123,6 +123,14 @@ source: rolled is pg.table('public.amounts') -> { select: id, amount } extend {
 /** A storage= destination with no managed connection over its catalog. */
 const ORPHANED = `#(materialize) storage="elsewhere"
 source: orders is pg.table('public.orders') -> { select: id }
+`;
+
+/** storage= declarations with fallbacks the grammar refuses, over a configured destination. */
+const BAD_FALLBACK = `#@ persist storage="lake" freshness.fallback="fail"
+query: retired_rows is pg.table('public.orders') -> { select: id }
+
+#(materialize) storage="lake" freshness.fallback="bogus"
+source: bogus_rows is pg.table('public.amounts') -> { select: id }
 `;
 
 interface Run {
@@ -265,6 +273,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
          ["retired", RETIRED],
          ["chained", CHAINED],
          ["orphaned", ORPHANED],
+         ["bad_fallback", BAD_FALLBACK],
          ["spellings", SPELLINGS],
          ["standalone", STANDALONE],
          ["rolled", ROLLED],
@@ -386,7 +395,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       expect(warnings[0].message).toContain("total is cast to numeric(38,");
    });
 
-   it("answers 409 EXTRACT_NOT_BUILT before its first generation, never live", async () => {
+   it("answers 409 EXTRACT_AWAITING_BUILD before its first generation, never live", async () => {
       for (const malloy of [
          "run: order_rows",
          "run: order_totals -> { aggregate: n }",
@@ -396,7 +405,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
          expect([malloy, answer.status, answer.body.reason]).toEqual([
             malloy,
             409,
-            "EXTRACT_NOT_BUILT",
+            "EXTRACT_AWAITING_BUILD",
          ]);
       }
    });
@@ -572,8 +581,8 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
                   .upstreams,
          ),
       ).toEqual([
-         [{ target: target("step_one"), generation: 1 }],
-         [{ target: target("step_two"), generation: 1 }],
+         [{ kind: "extract", target: target("step_one"), generation: 1 }],
+         [{ kind: "extract", target: target("step_two"), generation: 1 }],
       ]);
       const file = path.join(dirs.chained, "manifest.json");
       fs.writeFileSync(
@@ -606,6 +615,19 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       const failed = errors.find((e) => e.package === "orphaned");
       expect(JSON.stringify(failed)).toContain(
          "orphaned.malloy:2: [extract-destination-unconfigured] elsewhere has no managed DuckLake connection over its catalog: add one",
+      );
+   });
+
+   it("fails the load of a storage= declaration whose freshness.fallback is fail or any other value outside live and stale_ok, before the rewrite", async () => {
+      const errors = (await status()).loadErrors ?? [];
+      const failed = JSON.stringify(
+         errors.find((e) => e.package === "bad_fallback"),
+      );
+      expect(failed).toContain(
+         'bad_fallback.malloy:2: [persist-invalid] #@ persist on retired_rows: `freshness.fallback=\\"fail\\"` is no longer supported',
+      );
+      expect(failed).toContain(
+         "bad_fallback.malloy:5: [materialize-invalid] #(materialize) on bogus_rows: has a freshness.fallback= that is not one of live, stale_ok",
       );
    });
 
@@ -681,7 +703,8 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
             .filter(
                (w) =>
                   w.code === "storage-rewritten" ||
-                  w.code === "extract-reader-stored",
+                  (w.code === "rollup-not-built" &&
+                     w.message.includes("reads the extract into")),
             )
             .map((w) => [w.code, w.message.split(", never live.")[0]]),
       ).toEqual([
@@ -693,8 +716,8 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
          ["storage-rewritten", dropped("split", 16)],
          ["storage-rewritten", dropped("split", 18)],
          [
-            "extract-reader-stored",
-            `spellings.malloy:2: [extract-reader-stored] base stores a table over base, which reads the extract into ${into}: an extract's refresh would not rebuild it. Drop the rollup, or drop storage= from base`,
+            "rollup-not-built",
+            `spellings.malloy:2: [rollup-not-built] base stores a table over base, which reads the extract into ${into}: an extract's refresh would not rebuild it. Drop the rollup, or drop storage= from base`,
          ],
       ]);
    });

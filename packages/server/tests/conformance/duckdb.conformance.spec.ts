@@ -234,6 +234,17 @@ describe("DuckDB conformance", () => {
       expect(CAN.driverKeepsBigIntegers).toBe(true);
    });
 
+   it("caseBlindColumnNames: a table renames a column named like another but for case", async () => {
+      // A table cannot hold both names: DuckDB keeps the second as `a_1`,
+      // so reading `a` reads the first column's value.
+      await duck.runSQL(
+         `CREATE TABLE cb AS SELECT 'upper' AS "A", 'lower' AS a`,
+      );
+      expect(await rows(`SELECT a AS got FROM cb`)).toEqual([{ got: "upper" }]);
+      expect(CAN.caseBlindColumnNames).toBe(true);
+      expect(CAN.renamesCaseFoldedColumn).toBe(true);
+   });
+
    it("castsToIntegerType: CAST AS BIGINT", async () => {
       const [row] = await rows(`SELECT CAST(41.9 AS BIGINT) AS i`);
       expect(String(row?.["i"])).toBe("42");
@@ -356,6 +367,36 @@ describe("DuckDB conformance", () => {
          `SELECT 'NaN'::DOUBLE = 'NaN'::DOUBLE AS eq, 'NaN'::DOUBLE > 'Infinity'::DOUBLE AS above, 0.1::DOUBLE = 0.1 AS exact`,
       );
       expect(nan).toEqual({ eq: true, above: true, exact: true });
+   });
+
+   it("mixedBigintKeys: HUGEINT = UHUGEINT compares as DOUBLE, every other integer pair in an integer type", async () => {
+      const ints = [
+         "TINYINT",
+         "SMALLINT",
+         "INTEGER",
+         "BIGINT",
+         "HUGEINT",
+         "UTINYINT",
+         "USMALLINT",
+         "UINTEGER",
+         "UBIGINT",
+         "UHUGEINT",
+      ];
+      const inexact: string[] = [];
+      for (const a of ints) {
+         for (const b of ints.slice(ints.indexOf(a) + 1)) {
+            const [row] = await rows(
+               `SELECT typeof(coalesce(1::${a}, 1::${b})) AS t`,
+            );
+            if (!/INT/.test(String(row?.["t"]))) inexact.push(`${a}/${b}`);
+         }
+      }
+      expect(inexact).toEqual(["HUGEINT/UHUGEINT"]);
+      const [pair] = await rows(
+         `SELECT 9007199254740993::HUGEINT = 9007199254740992::UHUGEINT AS eq`,
+      );
+      expect(pair).toEqual({ eq: true });
+      expect(CAN.mixedBigintKeys).toBe(true);
    });
 
    it("the collation reader reads the instance: binary until a COLLATE or a default_collation", async () => {

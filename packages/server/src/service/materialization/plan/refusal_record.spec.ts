@@ -29,7 +29,7 @@ function finding(
 ): PackageAnnotationFinding {
    return {
       route: "rollup",
-      tier: "unservable",
+      outcome: "unservable",
       code: "rollup-not-built",
       message: '#(rollup) on measure "total" is not built',
       subject: "orders.total",
@@ -114,7 +114,7 @@ describe("measureRefusalKey", () => {
 describe("projectRefusals", () => {
    it("moves each refusal finding into refusedSources once, and keeps the rest", () => {
       const kept = finding({
-         tier: "malformed",
+         outcome: "malformed",
          code: "rollup-invalid",
          refused: undefined,
       });
@@ -153,7 +153,7 @@ describe("projectRefusals", () => {
 
    it("keeps a malformed finding that carries a key until it is relaxed", () => {
       const collision = finding({
-         tier: "malformed",
+         outcome: "malformed",
          code: "materialization-table-collision",
       });
       const out = projectRefusals(null, [collision]);

@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { ExtractBuildRefusedError } from "./extract_build_errors";
 import { BuildCancelledError } from "../domain/build_cancelled";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -23,7 +24,7 @@ import { installDuckDBInstanceSharing } from "../../duckdb_instance_sharing";
 import { lockDownDuckDBSession } from "../../duckdb_lockdown";
 import type { components } from "../../../api";
 import {
-   buildSourceIntoStorage,
+   buildGeneration,
    type BuildSessionDeps,
    CommitOutcomeUnknownError,
    createIsolatedBuildSession,
@@ -158,12 +159,12 @@ describe("passthroughSourceType", () => {
    });
 });
 
-describe("buildSourceIntoStorage gating (no session I/O before the gates)", () => {
+describe("buildGeneration gating (no session I/O before the gates)", () => {
    const okSource = { name: "wh", type: "postgres" } as ApiConnection;
 
    it("refuses a non-DuckDB-family destination before creating a session", async () => {
       await expect(
-         buildSourceIntoStorage({
+         buildGeneration({
             destinationName: "bq_dest",
             destinationConnection: {
                name: "bq_dest",
@@ -179,7 +180,7 @@ describe("buildSourceIntoStorage gating (no session I/O before the gates)", () =
 
    it("refuses an unsupported source type before creating a session", async () => {
       await expect(
-         buildSourceIntoStorage({
+         buildGeneration({
             destinationName: "lake",
             destinationConnection: {
                name: "lake",
@@ -197,7 +198,7 @@ describe("buildSourceIntoStorage gating (no session I/O before the gates)", () =
    });
 });
 
-describe("buildSourceIntoStorage closes a federated source's tunnel", () => {
+describe("buildGeneration closes a federated source's tunnel", () => {
    // The federation tests prove `federatePostgres` RETURNS a close; this proves
    // the build session CALLS it, on both outcomes. A stubbed federate hands back
    // a spy close and a stubbed read supplies the SELECT the CTAS wraps, so the
@@ -241,7 +242,7 @@ describe("buildSourceIntoStorage closes a federated source's tunnel", () => {
          cost: null,
       }));
       try {
-         const result = await buildSourceIntoStorage(h.params);
+         const result = await buildGeneration(h.params);
          expect(result.schema.map((c) => c.name)).toEqual(["x"]);
          expect(h.closed()).toBe(1);
       } finally {
@@ -259,7 +260,7 @@ describe("buildSourceIntoStorage closes a federated source's tunnel", () => {
       });
       try {
          await expect(
-            buildSourceIntoStorage({ ...h.params, signal: run.signal }),
+            buildGeneration({ ...h.params, signal: run.signal }),
          ).rejects.toBeInstanceOf(BuildCancelledError);
          expect(h.closed()).toBe(1);
       } finally {
@@ -277,7 +278,7 @@ describe("buildSourceIntoStorage closes a federated source's tunnel", () => {
       });
       try {
          await expect(
-            buildSourceIntoStorage({ ...h.params, signal: run.signal }),
+            buildGeneration({ ...h.params, signal: run.signal }),
          ).rejects.toBeInstanceOf(BuildCancelledError);
          expect(read).toBe(0);
       } finally {
@@ -290,7 +291,7 @@ describe("buildSourceIntoStorage closes a federated source's tunnel", () => {
          throw new Error("warehouse boom");
       });
       try {
-         await expect(buildSourceIntoStorage(h.params)).rejects.toThrow(
+         await expect(buildGeneration(h.params)).rejects.toThrow(
             "warehouse boom",
          );
          expect(h.closed()).toBe(1);
@@ -300,7 +301,7 @@ describe("buildSourceIntoStorage closes a federated source's tunnel", () => {
    });
 });
 
-describe("buildSourceIntoStorage hands the warehouse its SQL verbatim", () => {
+describe("buildGeneration hands the warehouse its SQL verbatim", () => {
    // What is executed there, attributed there, and addressed by is the
    // compiled SQL and nothing else.
    function harness() {
@@ -337,7 +338,7 @@ describe("buildSourceIntoStorage hands the warehouse its SQL verbatim", () => {
    it("runs the compiled SQL unchanged", async () => {
       const h = harness();
       try {
-         await buildSourceIntoStorage(h.params);
+         await buildGeneration(h.params);
          expect(h.received).toEqual(["SELECT 1 AS org_id"]);
       } finally {
          rmSync(h.dir, { recursive: true, force: true });
@@ -454,53 +455,22 @@ function fileLakeBuild(selectSQL: string) {
    };
 }
 
-describe("buildSourceIntoStorage (happy path, real DuckDB file destination)", () => {
+describe("buildGeneration (happy path, real DuckDB file destination)", () => {
    const SELECT =
       "SELECT 1 AS id, 'a' AS category UNION ALL SELECT 2, 'b' UNION ALL SELECT 3, 'b'";
 
    it("writes the read's rows into the destination table and reports the destination and schema", async () => {
       const lake = fileLakeBuild(SELECT);
-      // The rows are read back on the build's OWN session (through the afterSeed
-      // hook, which runs after the CTAS), because the attach does not outlive
-      // the call.
-      let rows: unknown[] = [];
-      let seenPath = "";
       try {
-         const result = await buildSourceIntoStorage({
-            ...lake.params,
-            incremental: {
-               plan: async () => undefined, // "rebuild it"
-               afterSeed: async ({ session, quotedTablePath }) => {
-                  seenPath = quotedTablePath;
-                  rows = (
-                     await session.runSQL(
-                        `SELECT id, category FROM ${quotedTablePath} ORDER BY id`,
-                     )
-                  ).rows;
-                  return { malloyType: "number", value: "3" };
-               },
-            },
-         });
+         const result = await buildGeneration(lake.params);
 
          expect(lake.reads).toEqual(["SELECT * FROM orders"]);
-         expect(seenPath).toBe('"lake"."orders__mabc"');
-         expect(rows).toEqual([
-            { id: 1, category: "a" },
-            { id: 2, category: "b" },
-            { id: 3, category: "b" },
-         ]);
          expect(result.storageDestinationName).toBe("lake");
          expect(result.schema.map((c) => c.name)).toEqual(["id", "category"]);
          // Counted in the destination, for table stats.
          expect(result.rowCount).toBe(3);
          // A postgres read reports no cost; null is "not reported", never free.
          expect(result.readCost).toBeNull();
-         // A rebuild reports where the new snapshot reaches, and no refresh.
-         expect(result.seededThrough).toEqual({
-            malloyType: "number",
-            value: "3",
-         });
-         expect(result.refresh).toBeUndefined();
       } finally {
          lake.cleanup();
       }
@@ -513,7 +483,7 @@ describe("buildSourceIntoStorage (happy path, real DuckDB file destination)", ()
          "SELECT TIMESTAMP '2026-02-01 00:00:00' AS order_month, 1 AS is_open, 2.5 AS amount",
       );
       try {
-         const result = await buildSourceIntoStorage({
+         const result = await buildGeneration({
             ...lake.params,
             declaredColumns: [
                { name: "order_month", type: "date" },
@@ -534,57 +504,45 @@ describe("buildSourceIntoStorage (happy path, real DuckDB file destination)", ()
 
    // A cast that cannot convert a value must not fail a build that used to
    // succeed: it stores what the warehouse returned, never TRY_CAST's NULLs.
-   it("stores the warehouse's types when a declared-type cast cannot convert a value", async () => {
+   it("fails the build, not retried, when a declared-type cast cannot convert a value", async () => {
       const lake = fileLakeBuild("SELECT 'open' AS is_open, 1 AS n");
       try {
-         const result = await buildSourceIntoStorage({
+         const failed = await buildGeneration({
             ...lake.params,
             declaredColumns: [{ name: "is_open", type: "boolean" }],
-         });
-         expect(result.schema).toEqual([
-            { name: "is_open", type: "VARCHAR" },
-            { name: "n", type: "INTEGER" },
-         ]);
+         }).catch((err: unknown) => err);
+         // Refused: extractFailureOf reports it as not retryable.
+         expect(failed).toBeInstanceOf(ExtractBuildRefusedError);
+         expect((failed as Error).message).not.toContain("open");
       } finally {
          lake.cleanup();
       }
    });
 
-   it("returns the plan's in-place refresh, with the table's schema, and issues no full read", async () => {
+   it("runs a delta in place of the full build, on the build's session, and returns the table's schema, count and collations read after it, with no full read", async () => {
       const lake = fileLakeBuild(SELECT);
-      let afterSeedRan = false;
+      let seenHandle: string | undefined;
       try {
-         const result = await buildSourceIntoStorage({
+         const result = await buildGeneration({
             ...lake.params,
-            incremental: {
-               plan: async ({ session, quotedTablePath }) => {
-                  // Stands in for a table an earlier build seeded and a delta
-                  // just advanced.
-                  await session.runSQL(
-                     `CREATE TABLE ${quotedTablePath} AS SELECT 7 AS id`,
-                  );
-                  return {
-                     refresh: "delta",
-                     durationMs: 5,
-                     coveredThrough: { malloyType: "number", value: "7" },
-                     readCost: null,
-                  };
-               },
-               afterSeed: async () => {
-                  afterSeedRan = true;
-                  return undefined;
-               },
+            delta: async ({ session, handle }) => {
+               seenHandle = handle;
+               // Stands in for the delta's own write to the destination.
+               await session.runSQL(
+                  `CREATE TABLE "lake"."orders__mabc" AS SELECT 7 AS id`,
+               );
             },
          });
 
          expect(lake.reads).toEqual([]);
-         expect(afterSeedRan).toBe(false);
-         expect(result.refresh).toMatchObject({
-            refresh: "delta",
-            coveredThrough: { malloyType: "number", value: "7" },
-         });
+         expect(seenHandle).toBeDefined();
+         // Read from the table the delta advanced, after it, as a full
+         // build reads its own.
+         expect(result.storageDestinationName).toBe("lake");
          expect(result.schema.map((c) => c.name)).toEqual(["id"]);
-         expect(result.seededThrough).toBeUndefined();
+         expect(result.rowCount).toBe(1);
+         expect(result.collations).toBeDefined();
+         expect(result.readCost).toBeNull();
       } finally {
          lake.cleanup();
       }
@@ -594,7 +552,7 @@ describe("buildSourceIntoStorage (happy path, real DuckDB file destination)", ()
 // P3-06..09: a Snowflake build session that does not hold Malloy's TIMEZONE
 // and WEEK_START could store other day and week buckets than live answers, so
 // the build fails rather than store them.
-describe("buildSourceIntoStorage refuses a Snowflake session without Malloy's settings", () => {
+describe("buildGeneration refuses a Snowflake session without Malloy's settings", () => {
    it("P3-09: fails the build when WEEK_START does not read back as 7", async () => {
       const original = DuckDBConnection.prototype.runSQL;
       const created: string[] = [];
@@ -623,7 +581,7 @@ describe("buildSourceIntoStorage refuses a Snowflake session without Malloy's se
       mkdirSync(storageDestinationRoot(dir), { recursive: true });
       try {
          await expect(
-            buildSourceIntoStorage({
+            buildGeneration({
                destinationName: "lake",
                destinationConnection: {
                   name: "lake",
@@ -658,7 +616,7 @@ describe("buildSourceIntoStorage refuses a Snowflake session without Malloy's se
    });
 });
 
-describe("buildSourceIntoStorage clears a Snowflake session's query tag", () => {
+describe("buildGeneration clears a Snowflake session's query tag", () => {
    // The tag is best-effort, so the session may arrive already tagged by
    // someone else; the cleanup has to run whenever the source is Snowflake.
    it("issues ALTER SESSION UNSET QUERY_TAG against the federated handle", async () => {
@@ -691,7 +649,7 @@ describe("buildSourceIntoStorage clears a Snowflake session's query tag", () => 
       const dir = mkdtempSync(join(tmpdir(), "snowflake-tag-"));
       mkdirSync(storageDestinationRoot(dir), { recursive: true });
       try {
-         await buildSourceIntoStorage({
+         await buildGeneration({
             destinationName: "lake",
             destinationConnection: {
                name: "lake",

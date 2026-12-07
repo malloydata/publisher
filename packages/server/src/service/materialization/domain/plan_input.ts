@@ -42,7 +42,7 @@ type WirePackageMaterialization =
  * {@link Package} and the materialization service.
  */
 /**
- * A stored source over an extract's reader (`extract-reader-stored`), as the
+ * A stored source over an extract's reader (`extract_reader_stored`), as the
  * package's extract scan found it: refused alone in the build plan.
  */
 export interface ExtractReaderStoredSource {

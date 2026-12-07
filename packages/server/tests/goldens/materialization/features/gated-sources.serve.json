@@ -111,6 +111,7 @@
           "sourceName": "by_column"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "rollup",
           "measuredOn": "table",
           "mode": "local",
@@ -213,6 +214,7 @@
           "sourceName": "by_lock"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "rollup",
           "measuredOn": "table",
           "mode": "local",
@@ -334,6 +336,7 @@
           "sourceName": "gated_mat"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
@@ -437,6 +440,7 @@
           "sourceName": "locked_mat"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",

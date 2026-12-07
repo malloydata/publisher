@@ -131,8 +131,7 @@ describe("an invalid #@ persist annotation fails the load", () => {
          const message = await loadError(
             `${RAW}#@ persist name="t\n${ROLLUP}\n`,
          );
-         expect(message).toContain("model.malloy: ");
-         expect(message).toContain("does not parse");
+         expect(message).toMatch(/model\.malloy line \d+: .*does not parse/);
          expect(message).toContain("[persist-unparseable]");
       },
       { timeout: 30000 },
@@ -678,11 +677,11 @@ describe("the load failure for invalid materialization annotations", () => {
    it("names every malformed finding on any route, and nothing unservable", () => {
       const finding = (
          route: string,
-         tier: PackageAnnotationFinding["tier"],
+         outcome: PackageAnnotationFinding["outcome"],
          code: string,
       ): PackageAnnotationFinding => ({
          route,
-         tier,
+         outcome,
          code,
          message: `${code} on ${route}`,
          subject: "orders",

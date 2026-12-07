@@ -64,7 +64,7 @@ describe("served linear report cells", () => {
       fs.writeFileSync(
          path.join(tempDir, SETTINGS),
          "##! experimental.givens\n" +
-            "## artifact { layout=linear autorun=false givens { REGION=f'EU' } tiles=[\"orders -> kpis\"] }\n" +
+            '## artifact { layout="linear" autorun=@false givens { REGION=f\'EU\' } tiles=["orders -> kpis"] }\n' +
             'import "../models/orders.malloy"\n' +
             "given: REGION :: filter<string> is f''\n",
       );
@@ -72,7 +72,7 @@ describe("served linear report cells", () => {
       fs.writeFileSync(
          path.join(tempDir, REFUSED),
          "##! experimental { givens compilerTestExperimentParse compilerTestExperimentTranslate }\n" +
-            '## artifact { layout=linear title="Refused" tiles=["orders -> kpis"] }\n' +
+            '## artifact { layout="linear" title="Refused" tiles=["orders -> kpis"] }\n' +
             'import "../models/orders.malloy"\n' +
             "\n" +
             ';;[ "a compiler test statement no notebook cell can hold" ]\n',

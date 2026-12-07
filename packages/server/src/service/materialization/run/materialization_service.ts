@@ -52,8 +52,12 @@ import {
 } from "../../versions/materialization_scope";
 import type { MaterializationHost, RunStore } from "../host";
 import { compileRunPlan, type RunPlan, runPlanGateText } from "./run_plan";
+import { isManagedCatalog } from "./managed_build";
+import type { ApiConnection } from "../../model";
+import { recordDeprecatedUsage } from "../../../deprecated_usage_metrics";
 import {
    BuildInstruction,
+   BuildPlan,
    LedgerEntry,
    MalformedLedgerEntry,
    ManifestEntry,
@@ -67,7 +71,8 @@ import {
    withFailedRunManifest,
 } from "./build_failure_class";
 import { autoExtractOrders } from "./extract_auto_orders";
-import { buildExtracts } from "./extract_build";
+import { buildExtracts, type StoredRead } from "./extract_build";
+import { ExtractBuildRefusedError } from "./extract_build_errors";
 import type {
    ExtractBuildOrder,
    PlannedExtract,
@@ -115,6 +120,7 @@ import {
 import {
    declaredFreshnessIndex,
    pastDeclaredWindow,
+   stampDataAsOf,
    stampDeclaredFreshness,
 } from "./freshness_stamp";
 import {
@@ -249,6 +255,58 @@ interface RunScope {
 }
 
 /**
+ * ONE-RELEASE TOLERANCE, removed in the release after next: a host fleet
+ * mixing releases that placed a managed connection's stored table in a
+ * storage destination with releases that build it in the connection sends
+ * one instruction carrying `destination`. On an instruction for a stored
+ * (non-extract) source on a managed DuckLake connection, `destination` is
+ * dropped with a warning and the table is built where the connection reads
+ * it, with the credentials managed_build.ts picks. Every other instruction
+ * is returned as it is, so a destination on any other stored table keeps
+ * its 400 (validateInstructions).
+ */
+function ignoringManagedDestinations(
+   instructions: BuildInstruction[],
+   plan: BuildPlan | null,
+   environment: { getApiConnection(connectionName: string): ApiConnection },
+   packageName: string,
+): BuildInstruction[] {
+   if (!plan) return instructions;
+   const byAddress = new Map(
+      Object.values(plan.sources).map((s) => [s.sourceEntityId, s]),
+   );
+   const managed = (connectionName: string) => {
+      try {
+         return isManagedCatalog(environment.getApiConnection(connectionName));
+      } catch {
+         return false;
+      }
+   };
+   return instructions.map((instruction) => {
+      if (instruction.destination === undefined) return instruction;
+      const planned =
+         (instruction.sourceID
+            ? plan.sources[instruction.sourceID]
+            : undefined) ?? byAddress.get(instruction.sourceEntityId);
+      if (!planned || planned.extract || !managed(planned.connectionName)) {
+         return instruction;
+      }
+      logger.warn(
+         "Ignoring BuildInstruction.destination on a stored table of a managed connection; it is built in the connection. Accepted for one release only: omit destination",
+         {
+            packageName,
+            sourceEntityId: instruction.sourceEntityId,
+            connectionName: planned.connectionName,
+            destination: instruction.destination,
+         },
+      );
+      recordDeprecatedUsage("build_instruction_destination");
+      const { destination: _ignored, ...rest } = instruction;
+      return rest;
+   });
+}
+
+/**
  * A host's instructions split into its extracts' (checked against the
  * package's extract plan) and the rest; a problem is the create's 400.
  */
@@ -264,6 +322,130 @@ function extractInstructionsSplit(
       throw new BuildInstructionsInvalidError(split.problems.join("; "));
    }
    return split;
+}
+
+/**
+ * What an extract over stored tables reads in this run (docs/extracts.md,
+ * "An extract over a stored source"): its query routed over the stored
+ * tables the run built, carried or was handed, and each table it read with
+ * the instant its rows are as of (the start of the run that built it, or of
+ * the oldest table that run read). Refused, failing its build while the
+ * previous generation serves, when an upstream has no table here, no leg
+ * answers, the answer leaves an upstream unread or changes the columns, or
+ * a table's age is unknown. Never the origin's raw rows.
+ */
+async function storedReadFor(
+   order: ExtractBuildOrder,
+   run: Pick<RunScope, "startedAt" | "orchestrated">,
+   target: RunTarget,
+   derived: RunInstructions,
+   built: InstructedBuildResult,
+): Promise<StoredRead> {
+   const p = order.planned;
+   const upstreams = p.storedUpstreams ?? [];
+   const held = (id: string) => built.entries[id]?.physicalTableName;
+   const where = run.orchestrated
+      ? "built in this run or named in its referenceManifest"
+      : "built or carried in this run";
+   const rollups = upstreams.filter((u) => u.origin === "rollup");
+   for (const u of upstreams) {
+      if (u.origin === "rollup" || held(u.sourceEntityId)) continue;
+      throw new ExtractBuildRefusedError(
+         `its stored upstream ${u.label} has no table ${where}: it is built over that table, never from the origin's raw rows`,
+      );
+   }
+   if (rollups.length > 0 && !rollups.some((u) => held(u.sourceEntityId))) {
+      throw new ExtractBuildRefusedError(
+         `its stored upstream ${rollups[0].label} has no table ${where}: it is built over one, never from the origin's raw rows`,
+      );
+   }
+   if (!target.pkg.storedReadOf) {
+      throw new ExtractBuildRefusedError(
+         "this server cannot route its query over stored tables",
+      );
+   }
+   const answered = await target.pkg.storedReadOf(p, built.entries);
+   if ("notAnswered" in answered) {
+      throw new ExtractBuildRefusedError(
+         `${answered.notAnswered}: it is built over its stored upstreams' tables, never from the origin's raw rows`,
+      );
+   }
+   const problem = storedAnswerProblem(p, answered);
+   if (problem) throw new ExtractBuildRefusedError(problem);
+   // Each table's anchor, as the run stamps it: its build's start, or the
+   // oldest table that build read; a carried table keeps its own.
+   const anchors = stampDeclaredFreshness(
+      built.entries,
+      declaredFreshnessIndex(target.pkg.getBuildPlan()),
+      new Set(Object.keys(derived.carried)),
+      new Date(run.startedAt),
+      built.readFrom,
+   );
+   return {
+      sql: answered.sql,
+      upstreams: [...answered.reads].sort().map((id) => {
+         const entry = built.entries[id];
+         const dataAsOf = anchors[id]?.dataAsOf;
+         if (!entry?.physicalTableName || !entry.builtAt) {
+            throw new ExtractBuildRefusedError(
+               `the entry of the stored table it read at ${id} names no table or no builtAt`,
+            );
+         }
+         if (dataAsOf === undefined) {
+            throw new ExtractBuildRefusedError(
+               `the stored table it read, ${entry.physicalTableName}, carries no dataAsOf, so its rows' age is unknown: ${run.orchestrated ? "send its entry's dataAsOf in the referenceManifest" : "rebuild it (a reseed)"}`,
+            );
+         }
+         return {
+            sourceEntityId: id,
+            physicalTableName: entry.physicalTableName,
+            builtAt: entry.builtAt,
+            dataAsOf,
+         };
+      }),
+   };
+}
+
+/**
+ * Why an extract over stored tables may not be built from `answered`, the
+ * stored read its query routed to, or undefined: it runs on another
+ * connection than its origin, answers other columns than it holds, or
+ * leaves one of its stored upstreams unread (for rollups, every one of a
+ * base), so it would read the origin's raw rows in that table's place.
+ */
+export function storedAnswerProblem(
+   p: Pick<PlannedExtract, "storedUpstreams" | "originConnection" | "columns">,
+   answered: {
+      connectionName: string | undefined;
+      columns: readonly string[];
+      reads: ReadonlySet<string>;
+   },
+): string | undefined {
+   if (
+      answered.connectionName !== undefined &&
+      answered.connectionName !== p.originConnection
+   ) {
+      return `its query over the stored tables runs on ${answered.connectionName}, not its origin ${p.originConnection}`;
+   }
+   const planned = p.columns.map((c) => c.name);
+   if (
+      answered.columns.length !== planned.length ||
+      answered.columns.some((c, i) => c !== planned[i])
+   ) {
+      return `its query over the stored tables answers the columns ${answered.columns.join(", ")}, where it holds ${planned.join(", ")}`;
+   }
+   const upstreams = p.storedUpstreams ?? [];
+   const rollups = upstreams.filter((u) => u.origin === "rollup");
+   const unread = upstreams.find(
+      (u) => u.origin !== "rollup" && !answered.reads.has(u.sourceEntityId),
+   );
+   const rollupUnread =
+      rollups.length > 0 &&
+      !rollups.some((u) => answered.reads.has(u.sourceEntityId));
+   if (unread || rollupUnread) {
+      return `its query over the stored tables does not read ${(unread ?? rollups[0]).label}'s table, so it would read the origin's raw rows in its place`;
+   }
+   return undefined;
 }
 
 /** The query context every statement of a run carries. */
@@ -755,7 +937,7 @@ export class MaterializationService {
       // which a rebind from the store holds across its read and its bind
       // (Environment.rebindPackageFromStore, and a load's): the read either
       // sees this run active, and so binds no key check of a table it may
-      // rewrite (storageBindingResolverFor), or the bind lands first, and this run
+      // rewrite (runStoreBindingResolverFor), or the bind lands first, and this run
       // forgets what it bound before writing.
       if (version === null) {
          return environment.withPackageLock(packageName, start);
@@ -818,7 +1000,7 @@ export class MaterializationService {
             ? (pkg.getPackageMetadata().scope ?? "package")
             : null;
 
-      const buildInstructions = options.buildInstructions;
+      let buildInstructions = options.buildInstructions;
       const orchestrated = buildInstructions !== undefined;
       // A package or version bound to a host manifest serves the host's
       // tables, and a version a host has bound serves its manifest or live
@@ -877,6 +1059,12 @@ export class MaterializationService {
                `The build plan of package ${packageName} could not be derived, so the build instructions cannot be checked against it. Reload the package to derive it again.`,
             );
          }
+         buildInstructions = ignoringManagedDestinations(
+            buildInstructions!,
+            pkg.getBuildPlan(),
+            environment,
+            packageName,
+         );
          // An extract's instructions are held to the extract contract (its
          // generation, table, destination, mode and the entries it starts
          // from); the rest to the build plan's.
@@ -1431,7 +1619,7 @@ export class MaterializationService {
          throw new BadRequestError(
             `Package ${packageName} is not built: ` +
                (invalid
-                  ? `its files carry an invalid materialization annotation, which its load refuses:\n${invalid}`
+                  ? `its files carry an invalid annotation, which its load refuses:\n${invalid}`
                   : "its files changed and its last reload refused them, " +
                     "so it serves an older model") +
                `\nFix the files and reload the package, then run again.`,
@@ -1784,6 +1972,8 @@ export class MaterializationService {
          // auto mode reseeds an incremental build that cannot extend its
          // base; a host's run fails it, and the host reseeds.
          reseedInRun: !run.orchestrated,
+         storedRead: (order) =>
+            storedReadFor(order, run, target, derived, built),
       });
       const entries = { ...built.entries, ...extracts.entries };
       const failures = { ...built.failures, ...extracts.failures };
@@ -1974,16 +2164,19 @@ export class MaterializationService {
          Object.keys(derivedRefused).length + instructedRefused;
       const durationMs = Date.now() - startedAt;
       // A standalone run stamps its tables' declared freshness, as a host
-      // stamps the manifest it distributes; a host's run leaves it to the host.
-      const committedEntries = orchestrated
-         ? entries
-         : stampDeclaredFreshness(
-              entries,
-              declaredFreshnessIndex(pkg.getBuildPlan()),
-              new Set(Object.keys(carried)),
-              new Date(startedAt),
-              built.readFrom,
-           );
+      // stamps the manifest it distributes; a host's run leaves the window
+      // and fallback to the host. Either stamps each database entry's
+      // `dataAsOf`, which an extract over the table reads its age from.
+      const freshnessIndex = declaredFreshnessIndex(pkg.getBuildPlan());
+      const committedEntries = (
+         orchestrated ? stampDataAsOf : stampDeclaredFreshness
+      )(
+         entries,
+         freshnessIndex,
+         new Set(Object.keys(carried)),
+         new Date(startedAt),
+         built.readFrom,
+      );
       // A host built this version: it owns it from now on, as a bind would
       // make it (Environment.isHostOwned), so a clear, reload or restart
       // never binds what this server's store holds for it. Marked before

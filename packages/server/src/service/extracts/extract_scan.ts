@@ -30,10 +30,11 @@
  * the load: `#(extract)` on a table-shaped source, a key the route does not
  * read, a malformed `into=`, `freshness.window=` or `freshness.max=` (the
  * window optional, resolved from the tag, the model file, then
- * `publisher.json`), a `compare=` other than `exact`, two extracts into one
- * target, and a view that refines or nests a view target. A query that
- * reads a given or a gated source is marked caller-dependent, which refuses
- * that extract alone (extract_binding.ts).
+ * `publisher.json`), two extracts into one target, and a view that refines
+ * or nests a view target. A `#(column)` note that cannot be read fails the
+ * load in the package's `#(column)` check (service/column_note.ts). A query
+ * that reads a given or a gated source is marked caller-dependent, which
+ * refuses that extract alone (extract_binding.ts).
  */
 
 import { destinationTablePath } from "../materialization/domain/destination_table_path";
@@ -49,7 +50,12 @@ import {
    listPackageTree,
    readPackageURL,
 } from "../../utils";
-import { EXTRACT_KEYS } from "../annotation_reader";
+import {
+   declaresRoute,
+   EXTRACT_KEYS,
+   sigilLineOpens,
+} from "../annotation_reader";
+import { COLUMN_COMPARE_VALUE, readColumnNote } from "../column_note";
 import { parseMalloynb } from "../deprecated/malloynb";
 import { CANONICAL_AUTHORIZE_ROUTES } from "../authorize_routes";
 import {
@@ -57,11 +63,14 @@ import {
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
 import { identifier, stringLiteral } from "../malloy_text";
-import { parseRouteTag } from "../motly";
+import { nameTokenPattern, viewCallPattern } from "../view_call";
+import { declares, readRoute } from "../materialization/plan/declaration";
 import {
    MAY_DECLARE_STORAGE,
    rewriteStorage,
    storageSources,
+   extractSources,
+   queryRootedExtracts,
    type GeneratedFrom,
    type SourceRoots,
    type StorageDefinition,
@@ -141,8 +150,8 @@ export interface ExtractDeclaration {
    }[];
    /**
     * A generated extract's gate readers cannot all be read: a notebook in
-    * the package imports models, and its cells are not scanned. Refuses
-    * every column it would infer exact.
+    * the package imports a model, and its cells are not scanned. Refuses
+    * every column it would infer exact, and any hold on a bound generation.
     */
    gateReadersUnreadable?: boolean;
    /**
@@ -160,6 +169,19 @@ export interface ExtractDeclaration {
     * served only while the digest still matches.
     */
    decisionDigest?: string;
+   /**
+    * A hand-written source target built on a name whose compiled root its
+    * origin's state kept the load from reading: copied from its text, and
+    * refused until its origin answers, or held on a generation bound at its
+    * address.
+    */
+   shapeUndecided?: { code: string; message: string };
+   /**
+    * What a hand-written extract's describe at load found of its origin:
+    * the first finding, once its binder described it. The outcome rule
+    * decides it as a generated extract's (extract_origin_state.ts).
+    */
+   originFinding?: { code: string; message: string };
    /**
     * What a generated extract inferred from its origin at load, once its
     * binder derived it: named in its `storage-rewritten` warning.
@@ -270,7 +292,7 @@ export interface ExtractFinding {
 }
 
 /**
- * A stored source over an extract's reader (`extract-reader-stored`): refused
+ * A stored source over an extract's reader (`extract_reader_stored`): refused
  * alone in the build plan, with a load warning; never a load failure.
  */
 export interface ExtractReaderStored {
@@ -1059,7 +1081,7 @@ function windowOfNotes(
 ): string | undefined {
    if (notes.length === 0) return undefined;
    try {
-      const tag = parseRouteTag(
+      const tag = readRoute(
          new Annotations({
             notes: notes.map((n) => ({
                text: n.text,
@@ -1087,7 +1109,14 @@ function windowOfNotes(
 function extractTag(
    file: ParsedFile,
    def: Definition,
-): { tag: Tag; problems: string[] } | undefined {
+):
+   | {
+        tag: Tag;
+        /** Why the payload does not parse, each with its 0-based line. */
+        problems: { message: string; line?: number }[];
+        stored?: string;
+     }
+   | undefined {
    const note = (n: { text: string; line: number }) => ({
       text: n.text,
       at: {
@@ -1103,12 +1132,20 @@ function extractTag(
       notes: def.notes.map(note),
    } as unknown as ConstructorParameters<typeof Annotations>[0]);
    if (annotations.forRoute(EXTRACT_ROUTE).length === 0) return undefined;
-   const parsed = parseRouteTag(annotations, EXTRACT_ROUTE);
+   const parsed = readRoute(annotations, EXTRACT_ROUTE);
+   // The stored-table annotation its own notes also declare, if any.
+   const stored =
+      annotations.forRoute("materialize").length > 0
+         ? "#(materialize)"
+         : declares(annotations, "@", "persist")
+           ? "#@ persist"
+           : undefined;
    return {
       tag: parsed.tag,
       problems: parsed.log
          .filter((m) => m.severity === "error")
-         .map((m) => m.message),
+         .map((m) => ({ message: m.message, line: m.at?.range.start.line })),
+      ...(stored ? { stored } : {}),
    };
 }
 
@@ -1244,8 +1281,6 @@ export async function scanExtracts(
    const notebooks: ExtractFinding[] = [];
    /** Whether a notebook's cell imports a model: its readers are not scanned. */
    let notebookImports = false;
-   /** Each such notebook's path and cells, as written: part of every generated extract's decision digest. */
-   const notebookTexts: string[] = [];
    for (const file of tree.filter((f) => f.endsWith(NOTEBOOK_FILE_SUFFIX))) {
       const text = await readIfPresent(root, file);
       if (text === undefined) continue;
@@ -1267,10 +1302,7 @@ export async function scanExtracts(
             await reach(imported);
          }
       }
-      if (imports) {
-         notebookImports = true;
-         notebookTexts.push([modelPath, ...cells].join("\n"));
-      }
+      if (imports) notebookImports = true;
    }
    // Most packages declare none, and pay one read per file. One that does
    // is parsed whole: a refinement of an extract query may be in any
@@ -1297,7 +1329,10 @@ export async function scanExtracts(
 
    // The retired storage= declarations, rewritten into generated extracts
    // in the text the scan reads and the compile reads, never on disk.
+   // A hand-written #(extract) source not written as a query is copied as
+   // one when the compiler roots it on a query or a .sql() read.
    let storage: ReturnType<typeof rewriteStorage> | undefined;
+   let queryRooted: ReturnType<typeof queryRootedExtracts> | undefined;
    if (input.storage) {
       const files = [...parsed.values()]
          .filter((s): s is FileStatements => !!s)
@@ -1306,7 +1341,10 @@ export async function scanExtracts(
          .map((f) => ({
             url: f.url,
             modelPath: f.storage.modelPath,
-            sources: storageSources(f.storage),
+            sources: [
+               ...storageSources(f.storage),
+               ...extractSources(f.storage),
+            ],
          }))
          .filter((f) => f.sources.length > 0);
       // Each source's root is the compiler's answer, from the files as they
@@ -1329,9 +1367,17 @@ export async function scanExtracts(
          input.storage,
          roots,
       );
+      queryRooted = queryRootedExtracts(
+         files.map((f) => f.storage),
+         roots,
+      );
+   }
+   const allEdits = new Map(storage?.edits ?? []);
+   for (const [modelPath, edits] of queryRooted?.edits ?? []) {
+      allEdits.set(modelPath, [...(allEdits.get(modelPath) ?? []), ...edits]);
    }
    const originals = new Map<string, string>();
-   for (const [modelPath, edits] of storage?.edits ?? []) {
+   for (const [modelPath, edits] of allEdits) {
       const abs = path.resolve(root, modelPath);
       const before = parsed.get(abs);
       if (!before) continue;
@@ -1356,18 +1402,22 @@ export async function scanExtracts(
       await packageWindowOf(root),
       generated,
    );
+   for (const u of queryRooted?.undecided ?? []) {
+      const d = scan.declarations.find(
+         (x) =>
+            !x.generatedFrom &&
+            x.modelPath === u.modelPath &&
+            x.targetKind === "source" &&
+            x.sourceName === u.name,
+      );
+      if (d) d.shapeUndecided = { code: u.code, message: u.message };
+   }
    // A notebook cell's gate over a reader of a generated extract's target
-   // is not read here: fail closed.
-   // Its cells are part of each generated extract's decision digest too: a
-   // gate added in one while the origin cannot be read never matches.
+   // is not read here: fail closed. This alone keeps every generated
+   // extract in the package from holding a bound generation.
    if (notebookImports) {
-      const cells = [...notebookTexts].sort();
       for (const d of scan.declarations) {
-         if (!d.generatedFrom) continue;
-         d.gateReadersUnreadable = true;
-         d.decisionDigest = createHash("sha256")
-            .update(JSON.stringify([d.decisionDigest ?? "", cells]))
-            .digest("hex");
+         if (d.generatedFrom) d.gateReadersUnreadable = true;
       }
    }
    // In a stable order, whichever file a load finished reading first: by
@@ -1376,7 +1426,14 @@ export async function scanExtracts(
    const findings = [
       ...notebooks,
       ...(storage?.findings ?? []),
-      ...scan.findings,
+      ...(queryRooted?.findings ?? []),
+      // One finding per source: its query-shape pass already said why.
+      ...scan.findings.filter(
+         (f) =>
+            !queryRooted?.findings.some(
+               (q) => q.modelPath === f.modelPath && q.line === f.line,
+            ),
+      ),
       ...files.flatMap(strayNoteFindings),
    ].sort(
       (x, y) =>
@@ -1572,17 +1629,7 @@ function strayNotePlace(
 
 /** Whether note text `text` is routed to `extract`, as Malloy routes it. */
 function isExtractNote(text: string): boolean {
-   const at = {
-      url: "internal://note",
-      range: {
-         start: { line: 0, character: 0 },
-         end: { line: 0, character: 0 },
-      },
-   };
-   return (
-      new Annotations({ notes: [{ text, at }] }).forRoute(EXTRACT_ROUTE)
-         .length > 0
-   );
+   return declaresRoute([text], EXTRACT_ROUTE);
 }
 
 /**
@@ -1910,7 +1957,7 @@ function sourceRefNamesOf(
  * inside `extend`, a `#@ persist` view).
  */
 function storesATable(file: ParsedFile, def: Definition): boolean {
-   const inner: { text: string; line: number }[] = [];
+   const inner: string[] = [];
    if (def.node.start && def.node.stop) {
       for (
          let i = def.node.start.tokenIndex;
@@ -1920,39 +1967,24 @@ function storesATable(file: ParsedFile, def: Definition): boolean {
          const token = file.tokens[i];
          if (!token || (token.channel ?? 0) !== 0) continue;
          if (file.symbol(token) !== "ANNOTATION") continue;
-         inner.push({
-            text: (token.text ?? "").replace(/\r?\n$/, ""),
-            line: token.line - 1,
-         });
+         inner.push(token.text ?? "");
       }
    }
-   const note = (n: { text: string; line: number }) => ({
-      text: n.text,
-      at: {
-         url: file.url,
-         range: {
-            start: { line: n.line, character: 0 },
-            end: { line: n.line, character: 0 },
-         },
-      },
-   });
-   const routed = (
-      notes: { text: string; line: number }[],
-      routes: readonly string[],
-   ) => {
-      const annotations = new Annotations({
-         notes: notes.map(note),
-      } as unknown as ConstructorParameters<typeof Annotations>[0]);
-      return routes.some((route) => annotations.forRoute(route).length > 0);
-   };
    const own = [...def.blockNotes, ...def.notes];
-   const persistLine = (n: { text: string }) =>
-      /^#@\s*(persist|preaggregate)\b/.test(n.text);
+   const persistLine = (notes: readonly (string | { text: string })[]) =>
+      notes.some((n) => {
+         const text = typeof n === "string" ? n : n.text;
+         return (
+            sigilLineOpens(text, "@", "persist") ||
+            sigilLineOpens(text, "@", "preaggregate")
+         );
+      });
    return (
-      routed(own, ["materialize", "rollup"]) ||
-      own.some(persistLine) ||
-      routed(inner, ["rollup"]) ||
-      inner.some(persistLine)
+      declaresRoute(own, "materialize") ||
+      declaresRoute(own, "rollup") ||
+      persistLine(own) ||
+      declaresRoute(inner, "rollup") ||
+      persistLine(inner)
    );
 }
 
@@ -2022,58 +2054,45 @@ function gateRoutesOf(
 }
 
 /**
- * The `#(column) compare=` declarations on the output fields of `node` (an
- * extract query's own text): each annotated field's name and the value it
- * declares, read from the notes before the field.
+ * The `compare=` each output field of `node` (an extract query's own text)
+ * declares in its `#(column)` notes, read from the notes before the field.
+ * Only a field whose every `#(column)` note reads cleanly declares one; a
+ * note that does not (it does not parse, sets another key or another value)
+ * fails the load in the package's `#(column)` check (service/column_note.ts),
+ * which owns every such finding, on an extract's output as on any field.
  */
 function compareDeclarations(
    file: ParsedFile,
    node: ParseNode,
-): { field: string; value: string | undefined; line: number }[] {
+): { field: string; compare: string }[] {
    if (!node.start || !node.stop) return [];
-   const out: { field: string; value: string | undefined; line: number }[] = [];
-   let pending: { text: string; line: number }[] = [];
+   const out: { field: string; compare: string }[] = [];
+   let pending: string[] = [];
    for (let i = node.start.tokenIndex; i <= node.stop.tokenIndex; i++) {
       const token = file.tokens[i];
       if (!token || (token.channel ?? 0) !== 0) continue;
       const symbol = file.symbol(token);
       if (symbol === "ANNOTATION") {
-         pending.push({
-            text: (token.text ?? "").replace(/\r?\n$/, ""),
-            line: token.line - 1,
-         });
+         pending.push(token.text ?? "");
          continue;
       }
       if (NOTE_TOKENS.has(symbol)) continue;
       const notes = pending;
       pending = [];
       if (symbol !== "IDENTIFIER" && symbol !== "BQ_STRING") continue;
-      const column = notes.filter((n) => /^#\(column\)/.test(n.text));
-      if (column.length === 0) continue;
-      const annotations = new Annotations({
-         notes: column.map((n) => ({
-            text: n.text,
-            at: {
-               url: file.url,
-               range: {
-                  start: { line: n.line, character: 0 },
-                  end: { line: n.line, character: 0 },
-               },
-            },
-         })),
-      } as unknown as ConstructorParameters<typeof Annotations>[0]);
-      let value: string | undefined;
-      try {
-         value = parseRouteTag(annotations, "column").tag.text("compare");
-      } catch {
-         value = undefined;
+      const read = notes
+         .filter((n) => /^#\(column\)/.test(n))
+         .map((n) => readColumnNote(n));
+      if (read.length === 0 || read.some((r) => r.findings.length > 0)) {
+         continue;
       }
+      const compare = read.findLast((r) => r.compare !== undefined)?.compare;
+      if (compare === undefined) continue;
       const text = token.text ?? "";
       out.push({
          field:
             symbol === "BQ_STRING" ? ParseUtil.parseString(text, "`") : text,
-         value,
-         line: column[0].line,
+         compare,
       });
    }
    return out;
@@ -2400,22 +2419,6 @@ function rerootedText(
    return placed ? out.join(" ") : undefined;
 }
 
-/**
- * A call of view `view` on source `source` in canonical text (code tokens
- * one space apart), either name as written or backquoted: the text before
- * and after it are groups 1 and 2.
- */
-function viewCallPattern(source: string, view: string): RegExp {
-   const name = (n: string) => {
-      const plain = n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      return `(?:${plain}|\`${plain}\`)`;
-   };
-   return new RegExp(
-      `(^|[\\s(])${name(source)} -> ${name(view)}(?=$|[\\s)])()`,
-      "g",
-   );
-}
-
 /** One ancestor's place in a declaration's compile text, for a chain's re-root. */
 interface ChainEntry {
    index: number;
@@ -2424,12 +2427,6 @@ interface ChainEntry {
    def: Definition;
    /** The connections its own definition names. */
    connections: string[];
-}
-
-/** `name` as a whole token of canonical text, as written or backquoted. */
-function nameTokenPattern(name: string): RegExp {
-   const plain = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-   return new RegExp(`(^|[^\\w\`])(?:${plain}|\`${plain}\`)(?=$|[^\\w\`])`);
 }
 
 /** `extract-refined`'s message for an upstream whose copied part the parse does not place. */
@@ -2546,6 +2543,13 @@ function declarationsOf(
                message,
                line,
             });
+         if (read.stored) {
+            finding(
+               "extract-and-stored",
+               `${def.kind === "view" ? `${def.parent}.${def.name}` : def.name} declares both #(extract) and ${read.stored}: an extract is a copy that replaces its origin, and ${read.stored} stores a table in the source's own database, so keep one`,
+            );
+            continue;
+         }
          const target = targetOf(file.file, def);
          if ("notQuery" in target) {
             finding(
@@ -2557,8 +2561,15 @@ function declarationsOf(
          const q = target.display;
          const before = findings.length;
          for (const problem of read.problems) {
-            finding("extract-invalid", `#(extract) on ${q}: ${problem}`);
+            findings.push({
+               code: "extract-unparseable",
+               modelPath: file.file.modelPath,
+               line: problem.line ?? line,
+               message: `#(extract) on ${q}: the payload does not parse (${problem.message}), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"`,
+            });
          }
+         // A payload that does not parse has no keys to check.
+         if (read.problems.length > 0) continue;
          const declared = readDeclaration(read.tag, q, finding);
          if (!declared || findings.length > before) continue;
          // The window, most specific layer first: the tag's, the model
@@ -2584,17 +2595,9 @@ function declarationsOf(
          }
          const exactCompare: string[] = [];
          for (const c of compareDeclarations(file.file, target.outputs)) {
-            if (c.value === "exact") {
+            if (c.compare === COLUMN_COMPARE_VALUE) {
                if (!exactCompare.includes(c.field)) exactCompare.push(c.field);
-               continue;
             }
-            if (c.value === undefined) continue;
-            findings.push({
-               code: "extract-compare-invalid",
-               modelPath: file.file.modelPath,
-               line: c.line,
-               message: `#(column) on ${q}.${c.field}: compare="${c.value}" is not read; an extract column takes compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved)`,
-            });
          }
          if (findings.length > before) continue;
          const own = target.reads.map((n) => referencesOf(file.file, n));
@@ -2906,7 +2909,7 @@ function declarationsOf(
    // A stored table over an extract's reader (a #(materialize), a rollup, a
    // #@ persist or #@ preaggregate source that builds on, derives from or
    // joins a definition reading an extract's target): an extract's refresh
-   // would not rebuild it, so it fails the load (extract-reader-stored),
+   // would not rebuild it, so it is refused alone (extract_reader_stored),
    // decided from the text, before anything reads a catalog.
    const readerStored: ExtractReaderStored[] = [];
    const targetOfDef = new Map<string, ExtractDeclaration>();
@@ -3431,7 +3434,7 @@ function declarationsOf(
  */
 function readIncremental(
    tag: Tag,
-   fail: (message: string) => void,
+   fail: (message: string, code?: string) => void,
 ): NonNullable<ExtractDeclaration["incrementalBuild"]> | undefined {
    const refresh = tag.has("refresh") ? tag.text("refresh") : undefined;
    if (tag.has("refresh") && refresh !== "incremental" && refresh !== "full") {
@@ -3466,7 +3469,7 @@ function readIncremental(
          'refresh="incremental" needs watermark=, the output column each delta is bounded on, as watermark="updated_at"',
       );
    }
-   const mergeKey = column("merge_key");
+   const mergeKey = readExtractMergeKey(tag, fail);
    // A duration for a temporal watermark, a number in the column's own
    // units for a numeric one: which one the watermark's type takes is
    // checked where its type is known, at its plan.
@@ -3479,7 +3482,7 @@ function readIncremental(
             !/^\d+(\.\d+)?$/.test(text))
       ) {
          fail(
-            'lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column\'s own units for a numeric one, such as lookback="100"',
+            'lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column\'s own units for a numeric one, such as lookback=100',
          );
       } else {
          lookback = text;
@@ -3491,6 +3494,35 @@ function readIncremental(
       ...(mergeKey !== undefined ? { mergeKey } : {}),
       ...(lookback !== undefined ? { lookback } : {}),
    };
+}
+
+/** The code of an extract `merge_key=` that names more than one column. */
+export const EXTRACT_MERGE_KEY_INVALID_CODE = "extract-merge-key-invalid";
+
+/**
+ * An extract's `merge_key=`: one plain output column, written as a one-item
+ * list (`merge_key=["id"]`) or a scalar standing for one. A list of more is
+ * refused: an extract's delta replaces by one key column.
+ */
+function readExtractMergeKey(
+   tag: Tag,
+   fail: (message: string, code?: string) => void,
+): string | undefined {
+   if (!tag.has("merge_key")) return undefined;
+   const list = tag.array("merge_key");
+   if (list !== undefined && list.length > 1) {
+      fail(
+         'merge_key= names one output column: compound keys are not supported on extracts yet, so write one, as merge_key=["order_id"]',
+         EXTRACT_MERGE_KEY_INVALID_CODE,
+      );
+      return undefined;
+   }
+   const name = list !== undefined ? list[0]?.text() : tag.text("merge_key");
+   if (name === undefined || !PLAIN.test(name)) {
+      fail('merge_key= names one output column, as merge_key=["order_id"]');
+      return undefined;
+   }
+   return name;
 }
 
 /** The declaration's keys, or undefined with a finding for each that is wrong. */
@@ -3564,13 +3596,16 @@ function readDeclaration(
    // Incremental keys are read and kept for the build (phase 3), which
    // validates them as a stored table's are.
    const incremental: NonNullable<ExtractDeclaration["incremental"]> = {};
-   for (const key of ["refresh", "watermark", "merge_key", "lookback"]) {
+   for (const key of ["refresh", "watermark", "lookback"]) {
       const value = tag.text(key);
       if (value !== undefined) incremental[key] = value;
    }
-   const incrementalBuild = readIncremental(tag, (m) =>
-      fail("extract-invalid", m),
+   const incrementalBuild = readIncremental(tag, (m, code) =>
+      fail(code ?? "extract-invalid", m),
    );
+   if (incrementalBuild?.mergeKey !== undefined) {
+      incremental.merge_key = incrementalBuild.mergeKey;
+   }
    if (!ok || into === undefined) return undefined;
    return {
       connection: parts[0],

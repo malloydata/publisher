@@ -15,18 +15,21 @@ import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { duckdbString } from "../domain/duckdb_sql";
-import type { ExtractBuildOrder } from "../domain/extract_generation";
+import type {
+   ExtractBuildOrder,
+   StoredTableFacts,
+} from "../domain/extract_generation";
 import {
    deltaPredicate,
    finiteMaxSql,
    markSql,
    watermarkType,
    type DeltaBound,
-} from "../domain/extract_watermark";
+} from "../domain/watermark";
 import { fromSubselect, subselectFor } from "../subselect";
 import {
    claimGeneration,
-   confirmedSnapshot,
+   confirmedWithFacts,
    settleCommit,
    quoted,
    rowsOf,
@@ -59,6 +62,10 @@ export interface GenerationWritten {
    watermark?: string;
    schema: { name: string; type: string }[];
    rowCount: number | null;
+   /** Warehouse bytes the origin read scanned, when the warehouse reported them. */
+   readBytes?: number;
+   /** The table's files and bytes after the build; absent when unread. */
+   storedTable?: StoredTableFacts;
 }
 
 /**
@@ -304,9 +311,14 @@ export async function commitDelta(
    );
    // Committed: whatever fails from here never reports the generation as a
    // retryable failure.
-   const snapshot = await confirmedSnapshot(session, site, order);
+   const { snapshot, storedTable } = await confirmedWithFacts(
+      session,
+      site,
+      order,
+   );
    return {
       snapshot,
+      ...(storedTable ? { storedTable } : {}),
       ...(await reachedAt(session, target, watermark, kind, snapshot)),
    };
 }

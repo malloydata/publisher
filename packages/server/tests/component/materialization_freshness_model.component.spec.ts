@@ -357,7 +357,9 @@ describe("one freshness model for every mechanism, on a standalone server", () =
       expect([m.status, m.error]).toEqual(["MANIFEST_FILE_READY", null]);
       expect(m.metadata).toMatchObject({ mode: "orchestrated" });
       for (const entry of Object.values(entriesOf(m))) {
-         expect(entry.dataAsOf).toBeUndefined();
+         // Its anchor, which an extract over the table reads its age from;
+         // the window and fallback are the host's to stamp.
+         expect(entry.dataAsOf).toBeDefined();
          expect(entry.freshnessWindowSeconds).toBeUndefined();
          expect(entry.freshnessFallback).toBeUndefined();
       }

@@ -16,11 +16,17 @@
  * that bind serves; nothing expires on a clock. This module keeps none.
  */
 
+import {
+   type ForwardedCollations,
+   RELAYED_COLUMNS_CUT,
+   TOO_MANY_FIELD_PATHS,
+} from "../../../dialects/types";
 import { quoteIdentifier } from "../../../quoting";
 import {
    BINARY_COLLATION,
    type BigQueryBuildUnread,
    bigqueryCollatedSql,
+   bigqueryHoldsOwnCollation,
    bigqueryResultIdentity,
    type DryRunGap,
 } from "../../domain/collation";
@@ -126,6 +132,126 @@ export interface DatasetTable {
    readonly type: string;
    readonly collated: ReadonlyMap<string, string>;
 }
+
+/**
+ * A table's columns as the host a `publisher` proxy forwards to reports them
+ * with `include=collations`, as the proxy relays them: each column's
+ * collation identity, null for a column that is not a string, each field
+ * below a `STRUCT` by dotted path, what the host read the relation as, and
+ * where it read the collations.
+ */
+export type HostTableCollations = Readonly<
+   Pick<
+      ForwardedCollations,
+      "relationKind" | "collationRead" | "collationUnsupported" | "columns"
+   >
+>;
+
+/**
+ * A table's collated columns and fields, by path, as a build's catalog read
+ * records them ({@link DatasetTable}) (the collation's BigQuery name), from
+ * a host's answer; undefined when the answer cannot prove every string's
+ * collation. It proves nothing unless it says the relation is a table, read
+ * from the catalog a build reads (`collationRead: "information_schema"`): a
+ * view's columns may read binary over a collated column, a table the host
+ * read from its own metadata (`table_metadata`) is one its own build cannot
+ * read, and a host on an older release says neither. A `STRING` or an `ARRAY<STRING>` is judged by
+ * its own collation; a `STRUCT` (or an array of one) carries none, so it is
+ * judged by its fields, and only when the answer lists a string field for
+ * every `STRING` its type holds, at any depth.
+ */
+export function hostCollated(
+   answer: HostTableCollations | undefined,
+): ReadonlyMap<string, string> | undefined {
+   if (!answer || answer.collationUnsupported !== undefined) return undefined;
+   if (answer.relationKind !== "table") return undefined;
+   if (answer.collationRead !== "information_schema") return undefined;
+   const columns = answer.columns;
+   if (!columns || columns.length === 0) return undefined;
+   const collated = new Map<string, string>();
+   for (const c of columns) {
+      const { nativeType } = c;
+      if (nativeType.trim() === "") return undefined;
+      if (bigqueryHoldsOwnCollation(nativeType)) {
+         const { collation } = c;
+         if (collation === undefined || collation === null) return undefined;
+         if (collation === BINARY_COLLATION) continue;
+         if (!collation.startsWith(BIGQUERY_IDENTITY)) return undefined;
+         collated.set(c.name, collation.slice(BIGQUERY_IDENTITY.length));
+         continue;
+      }
+      const strings = stringsIn(nativeType);
+      if (strings === 0) continue;
+      const prefix = `${c.name}.`;
+      const listed = columns.filter(
+         (m) =>
+            m.name.startsWith(prefix) &&
+            bigqueryHoldsOwnCollation(m.nativeType),
+      ).length;
+      if (listed < strings) return undefined;
+   }
+   return collated;
+}
+
+/**
+ * `collationUnsupported` reasons a table keeps until it changes: reading it
+ * again gives the same answer.
+ */
+const LASTING_REASONS: ReadonlySet<string> = new Set([
+   TOO_MANY_FIELD_PATHS,
+   RELAYED_COLUMNS_CUT,
+]);
+
+/**
+ * Why a host's answer {@link hostCollated} does not prove is unread.
+ * `host_read_failed` when the answer shows a read of the host's own failed,
+ * which a later read may complete: a table whose collations or fields did
+ * not read (`relationKind: "table"` with `collationUnsupported`), or one
+ * whose collations read but whose kind did not (`collationRead` with no
+ * `relationKind`). The answer does not say why the kind did not read, so an
+ * account refused `tables.get`, which no later read clears, is labeled this
+ * way too. Otherwise `host_table_unread`, an answer that is the same until
+ * the table or the host changes: a view, a table read through `tables.get`,
+ * a string field it did not list, a table with too many fields to read, a
+ * column list the proxy cut, or a host on an earlier release, which says
+ * neither field. A host on this release whose kind and collations both
+ * failed to read says neither too, and is read as one on an earlier release.
+ */
+export function hostUnreadReason(
+   answer: HostTableCollations,
+): "host_table_unread" | "host_read_failed" {
+   if (
+      answer.collationUnsupported !== undefined &&
+      LASTING_REASONS.has(answer.collationUnsupported)
+   ) {
+      return "host_table_unread";
+   }
+   if (
+      answer.relationKind === "table" &&
+      answer.collationUnsupported !== undefined
+   ) {
+      return "host_read_failed";
+   }
+   if (
+      answer.relationKind === undefined &&
+      answer.collationRead !== undefined
+   ) {
+      return "host_read_failed";
+   }
+   return "host_table_unread";
+}
+
+/**
+ * How many `STRING`s a BigQuery type spells, at any depth: at least the
+ * string fields it holds (a field named `STRING` counts too, which only
+ * asks for more than the answer lists).
+ */
+function stringsIn(nativeType: string): number {
+   return nativeType.match(/\bSTRING\b/gi)?.length ?? 0;
+}
+
+/** The prefix of a BigQuery collation's identity (`bigquery:und:ci`). */
+const BIGQUERY_IDENTITY = "bigquery:";
 
 /**
  * Every table of BigQuery dataset `dataset` (`project.dataset`, or a dataset

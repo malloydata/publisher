@@ -44,7 +44,7 @@ import {
    watermarkTextSql,
    withStatementTimeout,
 } from "./warehouse_sql";
-import { widenedColumns } from "./delta_type_widening";
+import { widenedColumns } from "../domain/lossless_widening";
 import { fromSubselect } from "../subselect";
 import type { LateRows } from "../domain/types";
 import {
@@ -61,13 +61,6 @@ import {
 export interface WatermarkBound {
    malloyType: string;
    value: string;
-}
-
-/** Malloy types a bound can be rendered for; the gate rejects everything else. */
-const RENDERABLE_TYPES = new Set(["date", "timestamp", "number", "string"]);
-
-export function isRenderableWatermarkType(malloyType: string): boolean {
-   return RENDERABLE_TYPES.has(malloyType);
 }
 
 /**
@@ -406,11 +399,30 @@ export function deltaSelect(params: {
    start: WatermarkBound;
    end: WatermarkBound;
 }): string {
-   const watermark = quoteIdentifier(params.watermarkName, params.dialect);
    return (
       `SELECT * ${fromSubselect(params.sourceSQL, "__d")} ` +
-      `WHERE ${watermark} >= ${renderSqlBound(params.start, params.dialect)}` +
-      ` AND ${watermark} < ${renderSqlBound(params.end, params.dialect)}`
+      `WHERE ${deltaRange(params)}`
+   );
+}
+
+/**
+ * The rows one delta recomputes: the half-open range, plus every row whose
+ * watermark is NULL. A NULL watermark falls in no range, so without the
+ * second term a new NULL row would never arrive, a range replace would never
+ * delete a NULL row the source dropped, and a merge would keep the old values
+ * of a row whose watermark became NULL.
+ */
+function deltaRange(params: {
+   dialect: string;
+   watermarkName: string;
+   start: WatermarkBound;
+   end: WatermarkBound;
+}): string {
+   const watermark = quoteIdentifier(params.watermarkName, params.dialect);
+   return (
+      `((${watermark} >= ${renderSqlBound(params.start, params.dialect)}` +
+      ` AND ${watermark} < ${renderSqlBound(params.end, params.dialect)})` +
+      ` OR ${watermark} IS NULL)`
    );
 }
 
@@ -939,10 +951,12 @@ export function deltaStatements(params: {
       return inOneTransaction(dialect, [clauses.join("\n"), ...windowDeletes]);
    }
 
-   const watermark = q(watermarkName);
-   const range =
-      `${watermark} >= ${renderSqlBound(params.start, dialect)} AND ` +
-      `${watermark} < ${renderSqlBound(params.end, dialect)}`;
+   const range = deltaRange({
+      dialect,
+      watermarkName,
+      start: params.start,
+      end: params.end,
+   });
    const body = [
       `DELETE FROM ${quotedTablePath} WHERE ${range}`,
       `INSERT INTO ${quotedTablePath} (${columnList}) ` +
@@ -1467,7 +1481,7 @@ export interface DeltaTarget {
     * Each column of a delta's rows (`deltaSQL`, from {@link deltaRows}) with
     * its type as the TARGET's catalog would spell it, read without reading a
     * row. Absent where it cannot be read: the delta's types are then not
-    * judged (see delta_type_widening.ts).
+    * judged (see domain/lossless_widening.ts).
     */
    deltaColumnTypes?(
       deltaSQL: string,
@@ -1806,7 +1820,7 @@ export async function planIncrementalStep(inputs: {
  * Why the stored table cannot hold the delta's values as they are, or
  * undefined when it can: a column whose stored type is narrower than the
  * delta's (an upstream widened after the table was built, which Malloy's
- * types do not show; see delta_type_widening.ts), or a delta whose types
+ * types do not show; see domain/lossless_widening.ts), or a delta whose types
  * could not be read, which is not proven to fit (`failedCheck`, which the
  * package warns of). Either rebuilds the table in full, at the source's
  * types. Not judged when the target reads no types.
@@ -1934,11 +1948,9 @@ export async function probeRepeatedKeyInRange(params: {
    const { dialect } = params;
    const q = (name: string) => quoteIdentifier(name, dialect);
    const keys = params.matchNames.map(q);
-   const w = q(params.watermark);
    const touched =
       `SELECT DISTINCT ${keys.join(", ")} FROM ${params.quotedTablePath} ` +
-      `WHERE ${w} >= ${renderSqlBound(params.start, dialect)} AND ` +
-      `${w} < ${renderSqlBound(params.end, dialect)}`;
+      `WHERE ${deltaRange({ dialect, watermarkName: params.watermark, start: params.start, end: params.end })}`;
    const sql = probeSelect(
       dialect,
       `SELECT 1 AS ${probeAlias("repeated", dialect)} FROM ` +

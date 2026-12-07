@@ -18,13 +18,14 @@
 import {
    FRESHNESS_WINDOW_PROBLEM,
    freshnessWindowSeconds,
-   isFreshnessFallback,
+   freshnessFallbackProblem,
 } from "./materialization/domain/freshness";
 import {
    payloadOf,
    routeOf,
    type Annotations,
    type DocumentLocation,
+   type LogMessage,
 } from "@malloydata/malloy";
 import { parseAnnotation, type Tag } from "@malloydata/malloy-tag";
 import { parseBounded, parseRouteTag } from "./motly";
@@ -47,6 +48,89 @@ export function payloadOfNote(text: string): string {
 }
 
 /**
+ * Whether one of `notes` is on `route`, as Malloy routes it: a line or a
+ * block note, a malformed prefix on none. Every reader that asks "is this a
+ * `#(materialize)` (or `#(rollup)`, `#(extract)`) note" asks it here, never
+ * with a regex of its own (the annotation ratchet, `layer_rules.spec.ts`).
+ */
+export function declaresRoute(
+   notes: Iterable<string | { text?: unknown }>,
+   route: string,
+): boolean {
+   for (const note of notes) {
+      const text = typeof note === "string" ? note : note?.text;
+      if (typeof text === "string" && routeOfNote(text) === route) return true;
+   }
+   return false;
+}
+
+/**
+ * Whether `text` is a line written with `#` and the sigil `sigil` (`"@"`
+ * for `#@`) and, given `key`, opening with that key after them:
+ * `sigilLineOpens(text, "@", "persist")` holds for `#@ persist name="t"`.
+ * Read from the text, as Publisher's `#@` readers always have, so it holds
+ * for a line the tag parser refuses, and for one Malloy routes nowhere or
+ * elsewhere because the key is glued to the sigil (`#@persist`, malformed;
+ * `#@-persist`, Malloy's route `@-`). `spaced` asks for whitespace between
+ * the sigil and the key. A key written `-name` is the clearing line
+ * (`#@ -persist`, `#@-persist`); written `- name`, a space may follow its
+ * `-`. A key written after another (`#@ name="t" persist`) does not open
+ * the line. Every reader that asks "is this a `#@ persist` (or
+ * `#@ preaggregate`, `#@ -persist`) line" asks it here (the annotation
+ * ratchet, `layer_rules.spec.ts`).
+ */
+export function sigilLineOpens(
+   text: string,
+   sigil: string,
+   key?: string,
+   spaced = false,
+): boolean {
+   const line = text.trimStart();
+   const prefix = `#${sigil}`;
+   if (!line.startsWith(prefix)) return false;
+   const rest = line.slice(prefix.length);
+   if (spaced && !/^\s/.test(rest)) return false;
+   return key === undefined || opensWith(rest, key);
+}
+
+/**
+ * Whether `text` is a line written with `#` and the sigil `sigil` that names
+ * `word` as a word among its keys, anywhere after the sigil (`#@ name="t"
+ * preaggregate`, `#@ {preaggregate}`), not only first ({@link
+ * sigilLineOpens}). Read from the text, so it holds for a line the tag
+ * parser refuses.
+ */
+export function sigilLineNames(
+   text: string,
+   sigil: string,
+   word: string,
+): boolean {
+   if (!sigilLineOpens(text, sigil)) return false;
+   const rest = text.trimStart().slice(`#${sigil}`.length);
+   return new RegExp(`^[^\\n]*[\\s{]${word}\\b`).test(rest);
+}
+
+/**
+ * Whether `payload` opens with `key`, after any whitespace: a word that ends
+ * where a name does. `-name` asks for `-` then the name, `- name` lets
+ * whitespace come between them.
+ */
+function opensWith(payload: string, key: string): boolean {
+   let head = payload.trimStart();
+   let name = key;
+   if (key.startsWith("-")) {
+      if (!head.startsWith("-")) return false;
+      head = head.slice(1);
+      name = key.slice(1);
+      if (name.startsWith(" ")) {
+         head = head.trimStart();
+         name = name.trimStart();
+      }
+   }
+   return head.startsWith(name) && !/^\w/.test(head.slice(name.length));
+}
+
+/**
  * A prefix glued to its payload on a route Publisher reads: `#(carries)["x"]`,
  * `#"Orders`. Malloy calls these malformed and declares nothing, but
  * Publisher's readers have always read them, and a `#(carries)` that silently
@@ -63,14 +147,17 @@ function readNote(
    const route = routeOfNote(text);
    if (route !== undefined) return { route, payload: payloadOfNote(text) };
    const glued = GLUED_PREFIX.exec(text);
-   // Only the routes that were always read glued: a v2 route's reader is
-   // Malloy's `routeOf`, so a glued `#(materialize)…` declares nothing and
-   // must stay visible to the near-miss scan.
+   // Only the routes that were always read glued: a route Malloy's `routeOf`
+   // reads declares nothing glued, so it must stay visible to the near-miss
+   // scan, which fails the load on it.
+   // A reserved route is read by nothing, so a glued one stays the
+   // malformed prefix it always was.
    if (
       glued &&
       glued[1] !== undefined &&
       glued[1] in PUBLISHER_ROUTES &&
-      !MATERIALIZE_V2_ROUTES.has(glued[1])
+      !ROUTES_READ_BY_MALLOY.has(glued[1]) &&
+      !PUBLISHER_ROUTES[glued[1]]?.reserved
    ) {
       return { route: glued[1], payload: glued[2] ?? "" };
    }
@@ -138,41 +225,116 @@ export function tagPayloadKeys(payload: string): string[] {
 }
 
 /**
- * An `#(index)` / `#(index_values)` tagline: `#(` (or `# (`) and the word, at
- * the object level. Parenthesis-only, and a block note (`#|(index)`) is not
- * one: see `hasIndexTag` in `dim_index_discovery.ts` for why widening it is a
- * change of its own.
+ * `#(index)`'s keys, as dotted paths: the ones the hosted indexer reads. A
+ * closed set: any other key is `index-unknown-key`, which fails the load
+ * (service/index_note.ts).
  */
-const INDEX_NOTE = /^#\s*\(\s*index(?:_values)?\b/;
-/** A tagline Malloy does not route to `index`: the bracket's body and what follows it. */
-const INDEX_NOTE_PARTS = /^#\s*\(\s*index(?:_values)?\b([^)]*)\)(.*)$/;
+export const INDEX_KEY_PATHS: readonly string[] = [
+   "refresh",
+   "freshness.window",
+   "freshness.fallback",
+];
 
-/** Whether a tagline opts its field into the dimension index. */
+/** `#(index)`'s top-level keys, from {@link INDEX_KEY_PATHS}. */
+const INDEX_KEYS: ReadonlySet<string> = new Set(
+   INDEX_KEY_PATHS.map((path) => path.split(".")[0] ?? path),
+);
+
+/** The one spelling the index reads: `#(index)`, then a space or the end. */
+const INDEX_NOTE = /^#\(index\)(?=\s|$)/;
+
+/**
+ * Every spelling an index tag was ever read in: `#(index)` and
+ * `#(index_values)`, spaced inside or before the parens, or glued to a
+ * payload. Each one that is not {@link INDEX_NOTE} fails the load
+ * (service/index_note.ts), so no note that was read goes quietly unread.
+ */
+const INDEX_FAMILY_NOTE = /^#\s*\(\s*index(?:_values)?\b/;
+
+/** Whether a tagline opts its field into the dimension index: `#(index)`, exactly. */
 export function isIndexNote(text: string): boolean {
-   return INDEX_NOTE.test(text);
+   return INDEX_NOTE.test(text.trimStart());
+}
+
+/** The route word a bracketed note is written with: `index` in `#( index )`. */
+export const INDEX_ROUTE_WORD = /^##?\|?\s*[([{<]?\s*([A-Za-z_][\w-]*)/;
+
+/** A bracketed note: `#` (or `#|`), then a bracket, spaces allowed. */
+const BRACKETED_NOTE = /^#\|?\s*[([{<]/;
+
+/** Inflections of the route word, read as reaching for it. */
+const INDEX_INFLECTIONS: ReadonlySet<string> = new Set([
+   "indexes",
+   "indices",
+   "indexed",
+   "indexvalue",
+]);
+
+/**
+ * Whether `word` reaches for `index` or `index_values`: either one in any
+ * case or with `-`/`_` dropped, an inflection, a single edit or swap of
+ * `index` (`idnex`, `indx`), or within two of `index_values`. Narrower than
+ * two edits of `index`, which takes in words such as `indent` and `inbox`.
+ */
+function reachesForIndex(word: string): boolean {
+   const folded = foldRouteName(word);
+   return (
+      folded === "index" ||
+      folded === "indexvalues" ||
+      INDEX_INFLECTIONS.has(folded) ||
+      swapDistance(folded, "index") <= 1 ||
+      swapDistance(folded, "indexvalues") <= 2
+   );
+}
+
+/** Edit distance counting a swap of neighbours as one edit. */
+function swapDistance(a: string, b: string): number {
+   const d = Array.from({ length: a.length + 1 }, (_, i) =>
+      Array.from({ length: b.length + 1 }, (_, j) =>
+         i === 0 ? j : j === 0 ? i : 0,
+      ),
+   );
+   for (let i = 1; i <= a.length; i++) {
+      for (let j = 1; j <= b.length; j++) {
+         const row = d[i]!;
+         const prev = d[i - 1]!;
+         row[j] = Math.min(
+            prev[j]! + 1,
+            row[j - 1]! + 1,
+            prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1),
+         );
+         if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+            row[j] = Math.min(row[j]!, d[i - 2]![j - 2]! + 1);
+         }
+      }
+   }
+   return d[a.length]![b.length]!;
 }
 
 /**
- * An index tagline's payload, or `undefined` when `text` is none. Malloy's
- * own payload when it routes the note (`#(index) n=200`); otherwise the
- * shapes authors write that Malloy calls malformed or reads as a MOTLY tag,
- * which have always been read: the payload inside the parens
- * (`#( index_values n=200 )`), glued to them (`#(index)n=200`), or after a
- * spaced prefix (`# (index) n=200`). An unclosed paren is no payload.
+ * Whether a field note reaches for the index in any spelling: an
+ * {@link INDEX_FAMILY_NOTE}, a note on the `index` or `index_values` route
+ * (`#[index]`, `#|(index) … |#`), or a bracketed note whose route word
+ * reaches for one of them (`#(indexed)`, `#(idnex)`, `#(Index)`). A
+ * model-level `##` note is not one: the placement check refuses it.
  */
-export function indexNotePayload(text: string): string | undefined {
-   const trimmed = text.trim();
-   if (!isIndexNote(trimmed)) return undefined;
-   const route = routeOfNote(trimmed);
-   if (route === "index" || route === "index_values") {
-      return payloadOfNote(trimmed);
+export function isIndexFamilyNote(text: string): boolean {
+   const trimmed = text.trimStart();
+   if (trimmed.startsWith("##")) return false;
+   const route = publisherRouteOf(trimmed);
+   if (
+      INDEX_FAMILY_NOTE.test(trimmed) ||
+      route === "index" ||
+      route === "index_values"
+   ) {
+      return true;
    }
-   const parts = INDEX_NOTE_PARTS.exec(trimmed);
-   if (!parts) return undefined;
-   return [parts[1], parts[2]]
-      .map((part) => (part ?? "").trim())
-      .filter(Boolean)
-      .join(" ");
+   const word = INDEX_ROUTE_WORD.exec(trimmed)?.[1];
+   return (
+      BRACKETED_NOTE.test(trimmed) &&
+      word !== undefined &&
+      reachesForIndex(word)
+   );
 }
 
 /** The mark that keeps a source out of agent retrieval. Deprecated, still read. */
@@ -229,12 +391,70 @@ export type RoutePayload =
    /** No payload: the route alone says it, `#(secure)`. */
    | "none";
 
+/** Where in a model a note sits: the object it annotates. */
+export type Placement =
+   /** The model file itself, a `##` note. */
+   | "model"
+   | "source"
+   /** A top-level `query:`. */
+   | "query"
+   | "given"
+   | "dimension"
+   | "measure"
+   | "view"
+   | "join";
+
+/** Every field placement. */
+export const FIELD_PLACEMENTS: readonly Placement[] = [
+   "dimension",
+   "measure",
+   "view",
+   "join",
+];
+
+/** Every placement, for a route that may be written anywhere. */
+export const EVERY_PLACEMENT: readonly Placement[] = [
+   "model",
+   "source",
+   "query",
+   "given",
+   ...FIELD_PLACEMENTS,
+];
+
 export interface RouteSpec {
    payload: RoutePayload;
+   /**
+    * Where the route may be written: the placements its reader reads it on.
+    * A note on the route anywhere else does nothing, and fails the load as
+    * `<route>-invalid` (`annotation_placement.ts`).
+    */
+   attachesTo: readonly Placement[];
+   /**
+    * Where each directive on the route attaches, when they differ: a note
+    * naming one attaches where it does (`#@ persist`, `#@ preaggregate`).
+    */
+   directives?: Readonly<Record<string, readonly Placement[]>>;
+   /** What the payload holds, in a sentence: the reference page shows it. */
+   grammar: string;
    /** For a `tag` payload: every top-level key the route accepts. */
    keys?: ReadonlySet<string>;
    /** Keys the route no longer accepts, each with what to write instead. */
    retiredKeys?: Readonly<Record<string, string>>;
+   /**
+    * Owned but not built yet: no reader, so nothing on it is checked. The
+    * name is held so the near-miss scan and ownership work before it is.
+    */
+   reserved?: true;
+   /**
+    * An older spelling of this route, read as it is. The near-miss scan
+    * never suggests an alias, and a note spelled as one is no near miss.
+    */
+   aliasOf?: string;
+   /**
+    * With {@link aliasOf}: the older spelling is no longer read, and every
+    * note on it fails the load, with the rewrite to the route it aliases.
+    */
+   retired?: true;
 }
 
 /**
@@ -250,8 +470,15 @@ const PERSIST_KEYS: ReadonlySet<string> = new Set([
    "merge_key",
    "lookback",
    "freshness",
-   "queryMetadata",
+   "query_metadata",
 ]);
+
+/**
+ * Keys a route's key-set check leaves alone because they are an old key form
+ * (old_key_forms.ts), which fails the load with its rewrite: one finding,
+ * not an unknown key beside it. Read by nothing.
+ */
+export const OLD_FORM_KEYS: ReadonlySet<string> = new Set(["queryMetadata"]);
 
 /** The keys of a `freshness` group (`freshness.window=`, `freshness.fallback=`). */
 const FRESHNESS_KEYS: ReadonlySet<string> = new Set(["window", "fallback"]);
@@ -260,7 +487,7 @@ const FRESHNESS_KEYS: ReadonlySet<string> = new Set(["window", "fallback"]);
  * Why a `freshness` group's values cannot be read, or undefined: a window
  * that is not a whole number greater than zero and a unit (`s`, `m`, `h`,
  * `d`, `w`), or a
- * fallback other than `live`, `stale_ok`, `fail`. The one grammar every
+ * fallback other than `live` or `stale_ok` (the retired `fail` named as such). The one grammar every
  * mechanism reads (materialization/domain/freshness.ts).
  */
 export function freshnessValueProblem(group: {
@@ -276,8 +503,9 @@ export function freshnessValueProblem(group: {
          return FRESHNESS_WINDOW_PROBLEM;
       }
    }
-   if (group.has("fallback") && !isFreshnessFallback(group.text("fallback"))) {
-      return "has a freshness.fallback= that is not one of live, stale_ok, fail";
+   if (group.has("fallback")) {
+      const problem = freshnessFallbackProblem(group.text("fallback"));
+      if (problem !== undefined) return problem;
    }
    return undefined;
 }
@@ -302,7 +530,7 @@ export const MATERIALIZE_KEYS: ReadonlySet<string> = new Set([
    "merge_key",
    "lookback",
    "freshness",
-   "queryMetadata",
+   "query_metadata",
    "inline",
 ]);
 
@@ -338,6 +566,14 @@ export const EXTRACT_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * `#(column)`'s keys: how an extract's output column compares
+ * (`compare="exact"`). A closed set, on every field: any other key, `type=`
+ * included, is `column-unknown-key`, which fails the load
+ * (service/column_note.ts).
+ */
+export const COLUMN_KEYS: ReadonlySet<string> = new Set(["compare"]);
+
+/**
  * The rewrite for a `partition=` on `#@ persist` or `#(materialize)`, both of
  * which once laid a storage table out by the named columns. Partitioning was a
  * layout choice only, never isolation, so dropping the key costs scan time and
@@ -367,31 +603,125 @@ export const MATERIALIZE_V2_ROUTES: ReadonlySet<string> = new Set([
    "preaggregate",
 ]);
 
+/** A reserved route: owned, not read yet, so never checked. */
+const RESERVED: RouteSpec = {
+   payload: "tag",
+   attachesTo: [],
+   grammar: "Reserved: nothing reads it yet, so nothing on it is checked.",
+   reserved: true,
+};
+
+/** A gate's payload. */
+const GATE_GRAMMAR =
+   "An unquoted Malloy expression over the source's fields and declared givens (`$NAME`).";
+
+/** A prose route's payload. */
+const PROSE_GRAMMAR = "Free text for a person.";
+
+/**
+ * The routes whose reader is Malloy's own `routeOf` (`Annotations.forRoute`),
+ * which reads nothing glued to its prefix: `#(extract)into="…"` declares no
+ * extract. Every other owned route's reader reads a glued payload
+ * ({@link publisherRouteOf}).
+ */
+export const ROUTES_READ_BY_MALLOY: ReadonlySet<string> = new Set([
+   ...MATERIALIZE_V2_ROUTES,
+   "extract",
+   "column",
+]);
+
 /**
  * The routes Publisher reads, keyed by route: the bracketed app routes it
- * owns, and the Malloy routes it reads directives from (`@`, `!`, and `""`
- * for MOTLY tags).
+ * owns, the routes it reserves for what is not built yet, and the Malloy
+ * routes it reads directives from (`@`, `!`, and `""` for MOTLY tags).
+ * `docs/annotation-reference.md` is generated from this table
+ * (`bun run generate-annotation-reference`).
  */
 export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
-   authorize: { payload: "expression" },
-   access_filter: { payload: "expression" },
-   classification: { payload: "list" },
-   carries: { payload: "list" },
-   secure: { payload: "none" },
+   // A gate on a query, a field or the model is refused by the gate check
+   // itself (`assertNoMisplacedAuthorizeAnnotations`).
+   authorize: {
+      payload: "expression",
+      attachesTo: ["source"],
+      grammar: GATE_GRAMMAR,
+   },
+   access_filter: {
+      payload: "expression",
+      attachesTo: ["source"],
+      grammar: GATE_GRAMMAR,
+   },
+   classification: {
+      payload: "list",
+      attachesTo: FIELD_PLACEMENTS,
+      grammar:
+         'A quoted class or a quoted, comma-separated list of classes: `"phi.direct_identifier"`, `["phi.direct_identifier", "gdpr.personal"]`.',
+   },
+   carries: {
+      payload: "list",
+      attachesTo: ["source", "join"],
+      grammar:
+         'A quoted, comma-separated list of the classes the source may expose: `["phi.clinical", "none"]`.',
+   },
+   secure: {
+      payload: "none",
+      attachesTo: ["given"],
+      grammar: "None: the route alone marks the given secure.",
+   },
    index: {
       payload: "tag",
-      // Package-level knobs a dimension may not set: refused at load
-      // (`findForbiddenIndexPolicyKeys`). The route's other keys are open.
+      attachesTo: ["dimension"],
+      grammar:
+         "MOTLY tag properties, written `#(index)` exactly, on a line of its own. `refresh` as the hosted indexer reads it; `freshness.window` and `freshness.fallback` as on `#(materialize)`. A bare word (`#(index) primary_key`) or another note on the same line fails the load as `index-invalid`.",
+      keys: INDEX_KEYS,
+      // Package-level knobs a dimension may not set.
       retiredKeys: {
          sharing: "set materialization.scope in publisher.json",
          schedule: "set materialization.schedule in publisher.json",
       },
    },
-   dbmeta: { payload: "tag" },
-   doc: { payload: "prose" },
-   markdown: { payload: "prose" },
+   // `#(index)`'s retired spelling, registered so every note on it fails
+   // the load (service/index_note.ts) with the rewrite to `#(index)`.
+   index_values: {
+      payload: "tag",
+      attachesTo: ["dimension"],
+      grammar: "Retired: write `#(index)`.",
+      keys: INDEX_KEYS,
+      aliasOf: "index",
+      retired: true,
+   },
+   dbmeta: {
+      payload: "tag",
+      attachesTo: ["source", "query", ...FIELD_PLACEMENTS],
+      grammar:
+         'MOTLY tag properties, open; `description="…"` is the database\'s description of the table or column.',
+   },
+   doc: {
+      payload: "prose",
+      attachesTo: EVERY_PLACEMENT,
+      grammar: PROSE_GRAMMAR,
+   },
+   markdown: {
+      payload: "prose",
+      attachesTo: ["model", "source", "query", "given"],
+      grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose.`,
+   },
+   // The report prose spelling `(markdown)` replaced, read only as a
+   // floating `##(text)` note.
+   text: {
+      payload: "prose",
+      attachesTo: ["model"],
+      grammar: `${PROSE_GRAMMAR} Markdown, shown as a report's prose.`,
+      aliasOf: "markdown",
+   },
    "@": {
       payload: "tag",
+      attachesTo: ["source", "query", "view", "measure"],
+      directives: {
+         persist: ["source", "query", "view"],
+         preaggregate: ["measure"],
+      },
+      grammar:
+         "MOTLY tag properties: the `persist` or `preaggregate` directive and its keys. Values as on `#(materialize)` and `#(rollup)`.",
       keys: new Set([...PERSIST_KEYS, ...PREAGGREGATE_KEYS]),
       retiredKeys: {
          sharing: SHARING_RETIRED,
@@ -401,8 +731,13 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
             "remove it: every table is built by CREATE TABLE AS SELECT",
       },
    },
+   // On a view or named query it stores the result, as `#@ persist` there
+   // does (`plan/materialize_result.ts`).
    materialize: {
       payload: "tag",
+      attachesTo: ["source", "query", "view"],
+      grammar:
+         'MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2d"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.fallback` `live` or `stale_ok`; `inline` a list of the source\'s joins; `storage` a destination name, rewritten to an extract. On a view or a named query it stores the result, as `#@ persist` there does: `name`, `freshness` and `query_metadata` are read; `inline=` and the incremental keys are `materialize-view-invalid` or `materialize-query-invalid`, and `storage=` is `materialize-retired-key`.',
       keys: MATERIALIZE_KEYS,
       retiredKeys: {
          sharing: SHARING_RETIRED,
@@ -410,13 +745,94 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          partition: PARTITION_RETIRED,
       },
    },
-   rollup: { payload: "tag", keys: ROLLUP_ROUTE_KEYS },
+   // A rollup on the source or on a field that is not a measure is refused
+   // by the rollup planner itself (`rollup-not-a-measure`).
+   rollup: {
+      payload: "tag",
+      attachesTo: ["measure"],
+      grammar:
+         "MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`.",
+      keys: ROLLUP_ROUTE_KEYS,
+   },
    // `#(rollup)`'s deprecated spelling, read the same for one release.
-   preaggregate: { payload: "tag", keys: ROLLUP_ROUTE_KEYS },
-   extract: { payload: "tag", keys: EXTRACT_KEYS },
-   "!": { payload: "tag" },
-   "": { payload: "tag" },
+   preaggregate: {
+      payload: "tag",
+      attachesTo: ["measure"],
+      grammar: "As `#(rollup)`, whose deprecated spelling it is.",
+      keys: ROLLUP_ROUTE_KEYS,
+   },
+   // An extract anywhere else is refused by the extract scan itself
+   // (`extract-invalid`).
+   extract: {
+      payload: "tag",
+      attachesTo: ["source", "query", "view"],
+      grammar:
+         "MOTLY tag properties. `into` the quoted target table; `freshness.window` and `freshness.max` durations; `refresh`, `watermark`, `merge_key` and `lookback` as on `#(materialize)`.",
+      keys: EXTRACT_KEYS,
+   },
+   // How an extract's output column compares. On a source or the model it
+   // is misplaced; its own reader checks its keys and its parse.
+   column: {
+      payload: "tag",
+      attachesTo: FIELD_PLACEMENTS,
+      grammar:
+         'MOTLY tag properties. `compare` how an extract\'s output column compares: `"exact"`.',
+      keys: COLUMN_KEYS,
+   },
+   test: RESERVED,
+   dbt: RESERVED,
+   ingest: RESERVED,
+   contract: RESERVED,
+   "!": {
+      payload: "tag",
+      attachesTo: EVERY_PLACEMENT,
+      grammar: "Malloy's compiler flags, MOTLY tag properties.",
+   },
+   "": {
+      payload: "tag",
+      attachesTo: EVERY_PLACEMENT,
+      grammar: "Malloy's MOTLY tags, read by the renderer and by Publisher.",
+   },
 };
+
+/**
+ * The word a route's codes are spelled with: `persist` for `#@`, the route
+ * an alias spells for an alias, `rollup` for `#(rollup)`'s deprecated
+ * spelling `#(preaggregate)`, and the route's own name otherwise, its `_`
+ * written `-`.
+ */
+export function routeCodeWord(route: string): string {
+   if (route === "@") return "persist";
+   if (route === "preaggregate") return "rollup";
+   // A code is kebab-case: `access-filter-invalid`.
+   return (PUBLISHER_ROUTES[route]?.aliasOf ?? route).replaceAll("_", "-");
+}
+
+/**
+ * Where a note on `route` attaches: where each directive it names attaches
+ * (`#@ persist`, `#@ preaggregate`), else where the route does.
+ */
+export function attachesToOf(
+   route: string,
+   text: string,
+): { placements: readonly Placement[]; directive?: string } {
+   const spec = PUBLISHER_ROUTES[route];
+   const named = Object.entries(spec?.directives ?? {}).filter(([directive]) =>
+      sigilLineNames(text, route, directive),
+   );
+   if (named.length === 0) return { placements: spec?.attachesTo ?? [] };
+   return {
+      placements: [...new Set(named.flatMap(([, placements]) => placements))],
+      directive: named.map(([directive]) => directive).join(" "),
+   };
+}
+
+/** How a route is written: `#@` for a sigil route, `#(name)` for an app route. */
+export function routeSpelling(route: string): string {
+   return route === "@" || route === "!" || route === ""
+      ? `#${route}`
+      : `#(${route})`;
+}
 
 /**
  * Every key a `#@ persist` line may carry, retired ones included so they get
@@ -431,16 +847,6 @@ export const RECOGNIZED_PERSIST_KEYS: ReadonlySet<string> = new Set([
    ...PERSIST_KEYS,
    ...Object.keys(PUBLISHER_ROUTES["@"]?.retiredKeys ?? {}),
 ]);
-
-/**
- * The word a route's codes are spelled with: `persist` for `#@`, `rollup`
- * for `#(rollup)` and its deprecated spelling `#(preaggregate)`, and the
- * route's own name otherwise.
- */
-function codeRouteOf(route: string): string {
-   if (route === "@") return "persist";
-   return route === "preaggregate" ? "rollup" : route;
-}
 
 /**
  * The materialization warning-code taxonomy. The suffix tells the outcome:
@@ -461,6 +867,16 @@ export const PERSIST_VIEW_INVALID_CODE = "persist-view-invalid";
 export const PERSIST_QUERY_INVALID_CODE = "persist-query-invalid";
 export const PERSIST_VIEW_UNPARSEABLE_CODE = "persist-view-unparseable";
 export const PERSIST_QUERY_UNPARSEABLE_CODE = "persist-query-unparseable";
+export const MATERIALIZE_VIEW_INVALID_CODE = "materialize-view-invalid";
+export const MATERIALIZE_QUERY_INVALID_CODE = "materialize-query-invalid";
+export const MATERIALIZE_VIEW_UNPARSEABLE_CODE = "materialize-view-unparseable";
+export const MATERIALIZE_QUERY_UNPARSEABLE_CODE =
+   "materialize-query-unparseable";
+/** A valid `#(materialize)` view Publisher refuses alone. */
+export const MATERIALIZE_VIEW_NOT_BUILT_CODE = "materialize-view-not-built";
+/** A valid `#(materialize)` named query Publisher refuses alone. */
+export const MATERIALIZE_QUERY_NOT_BUILT_CODE = "materialize-query-not-built";
+
 /** Two sources an author's `name=` puts on one table. */
 export const MATERIALIZATION_TABLE_COLLISION_CODE =
    "materialization-table-collision";
@@ -505,7 +921,7 @@ export function codesOfLines(text: string): string[] {
    return [...new Set(codes)];
 }
 
-/** One diagnostic about an annotation, with its tier from the outcome rule. */
+/** One diagnostic about an annotation, with its outcome under the outcome rule. */
 export interface AnnotationFinding {
    route: string;
    /**
@@ -514,7 +930,7 @@ export interface AnnotationFinding {
     * honoured here; a coded warning, served live. `deprecated`: still read,
     * with its rewrite.
     */
-   tier: "malformed" | "unservable" | "deprecated";
+   outcome: "malformed" | "unservable" | "deprecated";
    /** Stable, for counting and for clients: `persist-unknown-key`. */
    code: string;
    /**
@@ -546,36 +962,37 @@ export function readRouteTag(
    route: string,
    /** The keys to accept, when narrower than the route's (a persist source's). */
    keys?: ReadonlySet<string>,
-): { tag: Tag; findings: AnnotationFinding[] } {
-   const { tag } = parseRouteTag(annotations, route);
+): {
+   tag: Tag;
+   /** The parse's own messages: an `error` means the payload does not parse. */
+   log: LogMessage[];
+   findings: AnnotationFinding[];
+} {
+   const { tag, log } = parseRouteTag(annotations, route);
    const spec = PUBLISHER_ROUTES[route];
    const accepted = keys ?? spec?.keys;
    const findings: AnnotationFinding[] = [];
-   // `#@`, `#!` and `#` are sigil routes; an app route is written `#(name)`.
-   const spelled =
-      route === "@" || route === "!" || route === ""
-         ? `#${route}`
-         : `#(${route})`;
+   const spelled = routeSpelling(route);
    if (accepted) {
       for (const [key] of tag.entries()) {
          const retired = retiredRewrite(spec, key);
          if (retired !== undefined) {
             findings.push({
                route,
-               tier: "malformed",
+               outcome: "malformed",
                code: `${route === "@" ? "persist" : route}-retired-key`,
                message: `\`${key}=\` is no longer read on \`${spelled}\``,
                rewrite: retired,
                key,
             });
-         } else if (!accepted.has(key)) {
+         } else if (!accepted.has(key) && !OLD_FORM_KEYS.has(key)) {
             const near = nearestKey(key, accepted);
             findings.push({
                route,
                // Every materialization route's key set is closed: a typo
                // (`nmae=`) would otherwise build under a defaulted name.
-               tier: "malformed",
-               code: `${codeRouteOf(route)}-unknown-key`,
+               outcome: "malformed",
+               code: `${routeCodeWord(route)}-unknown-key`,
                message: `\`${key}=\` is not a key \`${spelled}\` reads, so it does nothing${near ? ` (did you mean \`${near}=\`?)` : ""}`,
             });
          }
@@ -593,18 +1010,18 @@ export function readRouteTag(
             if (retired !== undefined) {
                findings.push({
                   route,
-                  tier: "malformed",
+                  outcome: "malformed",
                   code: "persist-retired-key",
                   message: `\`${key}=\` is no longer read on \`#@ persist { … }\``,
                   rewrite: retired,
                   key,
                   nested: true,
                });
-            } else if (!nestedKeys.has(key)) {
+            } else if (!nestedKeys.has(key) && !OLD_FORM_KEYS.has(key)) {
                const near = nearestKey(key, nestedKeys);
                findings.push({
                   route,
-                  tier: "malformed",
+                  outcome: "malformed",
                   code: "persist-unknown-key",
                   message: `\`${key}=\` is not a key \`#@ persist { … }\` reads, so it does nothing${near ? ` (did you mean \`${near}=\`?)` : ""}`,
                   nested: true,
@@ -630,7 +1047,7 @@ export function readRouteTag(
             if (problem !== undefined) {
                findings.push({
                   route,
-                  tier: "malformed",
+                  outcome: "malformed",
                   code: PERSIST_INVALID_CODE,
                   message: `\`#@ persist\` ${problem}`,
                   nested: true,
@@ -642,15 +1059,15 @@ export function readRouteTag(
             const near = nearestKey(key, FRESHNESS_KEYS);
             findings.push({
                route,
-               tier: "malformed",
-               code: `${codeRouteOf(route)}-unknown-key`,
+               outcome: "malformed",
+               code: `${routeCodeWord(route)}-unknown-key`,
                message: `\`freshness.${key}=\` is not a key \`${spelled}\` reads, so it does nothing${near ? ` (did you mean \`freshness.${near}=\`?)` : ""}`,
                nested: true,
             });
          }
       }
    }
-   return { tag, findings };
+   return { tag, log, findings };
 }
 
 /**
@@ -768,16 +1185,15 @@ export function persistUnparseableFinding(
     */
    planned?: { subject: string; line: string },
 ): PackageAnnotationFinding {
-   const where = entry.at ? ` (line ${entry.at.range.start.line + 1})` : "";
    const message = planned
-      ? `#@ persist source "${planned.subject}": the #@ line${where} ` +
+      ? `#@ persist source "${planned.subject}": the #@ line ` +
         `\`${planned.line.trim()}\` does not parse (${entry.message}), so its ` +
         `directives cannot be read. Fix the line's syntax.`
-      : `a #@ annotation${where} does not parse (${entry.message}), so the ` +
+      : `a #@ annotation does not parse (${entry.message}), so the ` +
         `source it is on cannot be read. Fix the annotation's syntax.`;
    return {
       route: "@",
-      tier: "malformed",
+      outcome: "malformed",
       code: "persist-unparseable",
       message,
       model,
@@ -786,11 +1202,11 @@ export function persistUnparseableFinding(
    };
 }
 
-/** A package warning's severity for a finding's tier: malformed is an error. */
+/** A package warning's severity for a finding's outcome: malformed is an error. */
 export function findingSeverity(
-   finding: Pick<AnnotationFinding, "tier">,
+   finding: Pick<AnnotationFinding, "outcome">,
 ): "error" | "warn" {
-   return finding.tier === "malformed" ? "error" : "warn";
+   return finding.outcome === "malformed" ? "error" : "warn";
 }
 
 /**

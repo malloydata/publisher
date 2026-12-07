@@ -49,13 +49,13 @@ import {
    type RunPlan,
 } from "./run_plan";
 import { capabilitiesOf } from "../domain/dialect";
+import { isRenderableWatermarkType } from "../domain/watermark";
 import { errMessage } from "../../../utils";
 import {
    applyDeltaScript,
    countLateRows,
    isMergeKeyGuardFailure,
    mergeGuardedInStatement,
-   isRenderableWatermarkType,
    planIncrementalStep,
    probeRepeatedKey,
    probeRepeatedKeyInRange,
@@ -209,7 +209,10 @@ export interface IncrementalRunContext {
     */
    heldAdvanced?: ReadonlyMap<
       string,
-      Pick<ManifestEntry, "physicalTableName" | "storageDestinationName">
+      Pick<
+         ManifestEntry,
+         "physicalTableName" | "destination" | "storageDestinationName"
+      >
    >;
 }
 

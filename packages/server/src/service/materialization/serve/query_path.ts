@@ -37,7 +37,7 @@ import type { TableOrigin } from "../domain/table_plans";
 import { forEachFieldPath } from "../../governance/ir/array_query";
 import { declineOfCode } from "../domain/leg_decline";
 import { splitSourceID } from "../domain/table_plans";
-import type { Tier } from "../domain/vocabulary";
+import type { StoredTier } from "../domain/vocabulary";
 
 export type ApiQueryPath = components["schemas"]["QueryPath"];
 type ApiQueryShape = components["schemas"]["QueryShape"];
@@ -122,7 +122,10 @@ export interface MaterializedTableCatalog {
 }
 
 /** The key of {@link MaterializedTableCatalog.liveVerdicts}. */
-export function liveVerdictKey(tier: Tier, sourceEntityId: string): string {
+export function liveVerdictKey(
+   tier: StoredTier,
+   sourceEntityId: string,
+): string {
    return `${tier}:${sourceEntityId}`;
 }
 
@@ -131,7 +134,7 @@ export function liveVerdictKey(tier: Tier, sourceEntityId: string): string {
  * or `#@ persist` table the served copy reads on the source's own
  * connection.
  */
-export interface StorageTable {
+export interface ServedCopyTable {
    /** The source it materializes, or a rollup's synthesized name. */
    sourceName: string;
    sourceIDs?: readonly string[];
@@ -164,7 +167,7 @@ interface TableState {
    kind: "materialized" | "rollup" | "view" | "query";
    /** The mechanism that declared it, when known. */
    origin?: TableOrigin;
-   tier: Tier;
+   tier: StoredTier;
    /** Built and bound, but withheld by its freshness window. */
    stale: boolean;
    /** Not bound to the package at all. */
@@ -173,7 +176,7 @@ interface TableState {
    /** For a database table: the name the SQL substitutes. */
    tableName?: string;
    /** For a table the served copy reads through a binding: the binding. */
-   binding?: StorageTable;
+   binding?: ServedCopyTable;
    /** For a rollup: its synthesized source name. */
    rollupName?: string;
    /** A `#(rollup)` rollup: the rollup leg decides it. */
@@ -205,7 +208,10 @@ export interface QueryPathInput {
     */
    withdrawnUnread?: ReadonlySet<string>;
    /** This model's served copy bindings, and the fresh subset of them. */
-   storage: { all: readonly StorageTable[]; fresh: readonly StorageTable[] };
+   storage: {
+      all: readonly ServedCopyTable[];
+      fresh: readonly ServedCopyTable[];
+   };
    rollups: readonly ModelRollup[];
    /**
     * The bases of the rollups the query could read through one of its
@@ -215,7 +221,7 @@ export interface QueryPathInput {
    /** The router's decision; empty when no candidate existed. */
    considered: readonly ConsideredVariant[];
    /** For a served copy answer: the bindings whose tables the routed query read. */
-   storageTablesRead?: readonly StorageTable[];
+   storageTablesRead?: readonly ServedCopyTable[];
    /**
     * The `sourceID`s the queried source's own `%{}` embeds read, when it is
     * a `.sql()` source (`ownSqlEmbedReach`): the tables of a union it reads
@@ -255,7 +261,7 @@ export interface QueryPathInput {
    view?: {
       kind?: "query";
       tableId?: string;
-      tier: Tier;
+      tier: StoredTier;
       built: boolean;
       stale: boolean;
       dataAsOf?: string;
@@ -1002,7 +1008,7 @@ function tablesFor(
    // The served copy's table when it was tried, else the source's own
    // database table, which Malloy substitutes.
    const addSource = (
-      binding: StorageTable | undefined,
+      binding: ServedCopyTable | undefined,
       plan: PlannedTable | undefined,
       kind: TableState["kind"],
       rollupName?: string,
@@ -1091,7 +1097,7 @@ function planForRollup(
 /** A served copy binding's state, named through the plan where it knows it. */
 function stateOfBinding(
    input: QueryPathInput,
-   binding: StorageTable,
+   binding: ServedCopyTable,
    fresh: ReadonlySet<string>,
 ): TableState {
    const rollup = binding.origin === "rollup";
@@ -1112,7 +1118,7 @@ function stateOfBinding(
 }
 
 function storageState(
-   binding: StorageTable,
+   binding: ServedCopyTable,
    plan: PlannedTable | undefined,
    kind: TableState["kind"],
    fresh: ReadonlySet<string>,

@@ -22,7 +22,7 @@ function binding(name: string, fresh = "2026-11-01T00:00:00Z"): Binding {
       tier: "database",
       sourceName: name,
       sourceIDs: [`${name}@m.malloy`],
-      destinationName: "duckdb",
+      connectionName: "duckdb",
       virtualHandle: `addr-${name}`,
       tablePath: `t_${name}`,
       schema: [{ name: "id", type: "BIGINT" }],

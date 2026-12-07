@@ -265,7 +265,7 @@ for (const tier of tiers) {
                .map((b) => [
                   b.sourceName,
                   b.tier === "database",
-                  b.destinationName,
+                  b.connectionName,
                   b.virtualHandle === fixture.tableIds[b.sourceName],
                ])
                .sort(),

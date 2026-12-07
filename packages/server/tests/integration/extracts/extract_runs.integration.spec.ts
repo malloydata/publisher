@@ -395,7 +395,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
             queryName: "orders_extract",
             modelPath: "hosted.malloy",
             address,
-            state: "not_built",
+            state: "awaiting_build",
          },
       ]);
    });
@@ -411,7 +411,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       );
       const [status] = (await statusOf("coded")) as { state: string }[];
       // Not refused: the server's encoding was read as UTF8.
-      expect(status.state).toBe("not_built");
+      expect(status.state).toBe("awaiting_build");
    });
 
    it("refuses an instruction the contract does not admit with a 400, building nothing", async () => {
@@ -455,11 +455,11 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       g1 = built.manifest!.entries![address] as Entry;
       expect(g1).toMatchObject({
          physicalTableName: `${address}__g1`,
-         storageDestinationName: "credible",
+         destination: "credible",
          extract: { target: "credible.orders", address, generation: 1 },
       });
       expect(typeof g1.dataAsOf).toBe("string");
-      // Not bound yet: its readers answer EXTRACT_NOT_BUILT.
+      // Not bound yet: its readers answer EXTRACT_AWAITING_BUILD.
       const before = await query(
          "hosted",
          "hosted.malloy",
@@ -467,7 +467,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       );
       expect([before.status, before.body.reason]).toEqual([
          409,
-         "EXTRACT_NOT_BUILT",
+         "EXTRACT_AWAITING_BUILD",
       ]);
       await bind("hosted", [g1]);
       const after = await query(
@@ -513,7 +513,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          generation: 1,
          manifestGeneration: 1,
          physicalTableName: `${address}__g1`,
-         storageDestinationName: "credible",
+         destination: "credible",
          dataAsOf: g1.dataAsOf,
       });
    });
@@ -559,6 +559,8 @@ describe.skipIf(!url)("extract runs, end to end", () => {
          "run: orders -> { aggregate: n, total }",
       );
       expect(answered.rows).toEqual([{ n: 3, total: 9.1 }]);
+      // Never live: the result says an extract answered.
+      expect(answered.body.servedFrom).toBe("extract");
       // The path report names the generation that answered, at its snapshot.
       expect(
          (answered.body.path as { servedBy?: unknown } | undefined)?.servedBy,
@@ -638,20 +640,21 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       ).toEqual([{ n: 2 }]);
    });
 
-   it("refuses a numeric array at load today, so no NaN in one can reach a copy unchecked", async () => {
-      // Malloy's type predictor maps no array of numbers to a DuckDB type,
-      // so the extract is refused before any build; the build's numeric-
-      // array check (extract_builds.integration.spec.ts) applies once the
+   it("fails the load of a numeric array today, so no NaN in one can reach a copy unchecked", async () => {
+      // Malloy's type predictor maps no array of numbers to a DuckDB type:
+      // a finding of the origin's state, with no generation bound, fails
+      // the package's load before any build; the build's numeric-array
+      // check (extract_builds.integration.spec.ts) applies once the
       // describe maps arrays from the origin's own types.
-      const settled = await run("arrays");
-      expect(Object.keys(settled.manifest?.entries ?? {})).toEqual([]);
-      expect(await statusOf("arrays")).toMatchObject([
-         {
-            target: "credible.arrs",
-            state: "refused",
-            finding: { code: "extract-type-unmapped" },
-         },
-      ]);
+      const status = (await (
+         await fetch(`${server.baseUrl}/api/v0/status`)
+      ).json()) as { loadErrors?: { package?: string; message?: string }[] };
+      const arrays = (status.loadErrors ?? []).filter(
+         (e) => e.package === "arrays",
+      );
+      expect(arrays.map((e) => e.message ?? "").join("\n")).toContain(
+         "[extract-type-unmapped]",
+      );
    });
 
    it("builds and serves a standalone package's own generations, the second extending the first", async () => {
@@ -717,7 +720,7 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       // never from the origin.
       for (const target of ["credible.duck_totals", "credible.duck_named"]) {
          expect(byTarget[target].extract.upstreams).toEqual([
-            { target: "credible.duck_orders", generation: 1 },
+            { kind: "extract", target: "credible.duck_orders", generation: 1 },
          ]);
          expect(byTarget[target].dataAsOf).toBe(up.dataAsOf);
          expect(byTarget[target].connectionName).toBe("credible");
@@ -726,7 +729,11 @@ describe.skipIf(!url)("extract runs, end to end", () => {
       // served, and the extract chains to the view's copy.
       const view = byTarget["credible.duck_view"];
       expect(byTarget["credible.duck_view_down"].extract.upstreams).toEqual([
-         { target: "credible.duck_view", generation: view.extract.generation },
+         {
+            kind: "extract",
+            target: "credible.duck_view",
+            generation: view.extract.generation,
+         },
       ]);
       expect(byTarget["credible.duck_view_down"].dataAsOf).toBe(view.dataAsOf);
       await until(

@@ -361,7 +361,7 @@ describe.skipIf(!MYSQL_URL)(
             const read = bigIntegerReadOf(
                field,
                { name: column, type: "DOUBLE" },
-               { dialect: "mysql", database: true, nativeTypeOf: lookup },
+               { dialect: "mysql", nativeTypeOf: lookup },
             );
             const live = await runtime
                .loadQuery(`run: mysql.table('t') -> { select: ${column} }`)
@@ -425,7 +425,6 @@ describe.skipIf(!TRINO_URL)(
             { name: "id", type: "DOUBLE" },
             {
                dialect: "trino",
-               database: true,
                nativeTypeOf: nativeTypeLookup(captured),
             },
          );

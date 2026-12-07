@@ -20,6 +20,7 @@
  * {@link BindingLifecycle.dispose}.
  */
 
+import { outsideQueryPin } from "../extracts/extract_pin";
 import {
    digestSharedConnections,
    digestSharedConnectionsOf,
@@ -84,13 +85,14 @@ import * as warnings from "./package_warnings";
 import type { PlanLifecycle } from "./plan_lifecycle";
 import type { BoundTables } from "./host";
 import { SourceMap } from "./text/source_map";
-import type { LateRows } from "./domain/types";
+import { entryDestination, type LateRows } from "./domain/types";
 import type { LedgerParent } from "./run/incremental_apply";
 import {
    boundParentReads,
    incrementalEntriesOf,
 } from "./run/incremental_upstream";
 import { pairLeavesOf } from "./domain/table_plans";
+import { HOST_COLLATIONS } from "./simulation_facts";
 import type {
    BuildManifest,
    FreshnessManifest,
@@ -260,9 +262,9 @@ export interface BindUpdate {
    observed?: ReadonlyMap<string, ObservedColumns>;
    /**
     * The entries in a storage destination: an extract's generations are
-    * bound; any other is never served.
+    * bound; any other is declined and never served.
     */
-   storage?: Record<string, ManifestEntry>;
+   extracts?: Record<string, ManifestEntry>;
    /** Models a reload just installed: publish to them even when the bindings did not move. */
    models?: "installed";
 }
@@ -577,6 +579,14 @@ export class BindingLifecycle implements BoundTables {
     * Per replica: each finds drift at its own next bind or failed read.
     */
    onIncompatible(handles: readonly string[]): void {
+      // Reported from inside a query (a stored read that failed), and
+      // outliving it: the publish and the rebind it starts, and every timer
+      // they arm, read the generations bound, never the query's pin.
+      outsideQueryPin(() => this.failClosedAndRebind(handles));
+   }
+
+   /** {@link onIncompatible}, outside any query's pin. */
+   private failClosedAndRebind(handles: readonly string[]): void {
       if (this.disposed) return;
       // The plan was derived from the tables as they were: derived again
       // after the rebind, from what it then binds.
@@ -662,7 +672,8 @@ export class BindingLifecycle implements BoundTables {
 
    /**
     * Every table this package serves now, as one immutable snapshot: the
-    * database tables the served copy reads, and the database entries. Memoized on
+    * database tables the served copy reads, the database entries, and the
+    * extract generations bound. Memoized on
     * every fact it is made from, and the bindings array is kept while they
     * do not change, so caches keyed by it survive an unrelated rebind.
     */
@@ -682,25 +693,73 @@ export class BindingLifecycle implements BoundTables {
          plan.compilerKeys,
          this.owner.models(),
          this.mode(),
+         this.extractEntries,
       ];
       const memo = this.snapshotMemo;
       if (memo && memo.key.every((part, i) => part === key[i])) {
          return memo.snapshot;
       }
+      const made = this.snapshotOf(
+         this.databaseEntries ?? {},
+         this.observedColumns,
+         this.readFailed,
+         memo && {
+            bindings: memo.snapshot.bindings,
+            signature: memo.signature,
+         },
+      );
+      this.observedOutcome = made.outcome;
+      const { snapshot, signature } = made;
+      this.snapshotMemo = { key, snapshot, signature };
+      return snapshot;
+   }
+
+   /**
+    * The snapshot a bind of `entries` would make, without binding them: the
+    * database entries the plan admits, each table's columns read from its
+    * warehouse now. A build that reads stored tables in a query's place (an
+    * extract over a stored source) routes its query through it. Nothing a
+    * query reads changes.
+    */
+   async snapshotOver(entries: FreshnessManifest): Promise<Snapshot> {
+      const admitted = this.admissionOf(entries).entries;
+      const observed =
+         Object.keys(admitted).length > 0
+            ? await this.readDatabaseColumns(admitted, "run")
+            : undefined;
+      return this.snapshotOf(admitted, observed, new Set()).snapshot;
+   }
+
+   /**
+    * The snapshot of `entries`, each table held to `observedColumns`, those
+    * in `readFailed` serving nothing; with `previous`, its bindings array is
+    * kept when the bindings are unchanged.
+    */
+   private snapshotOf(
+      entries: FreshnessManifest,
+      observedColumns: ReadonlyMap<string, ObservedColumns> | undefined,
+      readFailed: ReadonlySet<string>,
+      previous?: { bindings: readonly Binding[]; signature: string },
+   ): {
+      snapshot: Snapshot;
+      signature: string;
+      outcome: NonNullable<BindingLifecycle["observedOutcome"]>;
+   } {
+      const plan = this.plan;
       // Each database table held to the columns its warehouse holds now.
       const observed = applyObservedColumns({
-         entries: this.databaseEntries ?? {},
-         bindings: this.databaseServeBindings(),
-         observed: this.observedColumns,
+         entries,
+         bindings: this.databaseServeBindings(entries),
+         observed: observedColumns,
          declared: (id) => this.driftDeclaration(id),
       });
-      this.observedOutcome = {
+      const outcome = {
          // A table a stored read failed on is unread until the rebind reads
          // it: a failed read is never a verdict on the table (a swap's
          // rename window, a permission, a live table it joined).
          unread: [
             ...observed.unread,
-            ...[...this.readFailed].map((id) => ({
+            ...[...readFailed].map((id) => ({
                sourceEntityId: id,
                reason: "not_read" as const,
                detail: "a query's read of it failed; it is read again",
@@ -715,14 +774,14 @@ export class BindingLifecycle implements BoundTables {
       );
       // A table a stored read failed on serves nothing until the rebind
       // judges it again.
-      const failed = this.readFailed;
+      const failed = readFailed;
       const served =
          failed.size === 0
             ? bindings
             : bindings.filter((b) => !failed.has(b.virtualHandle));
       bindings.splice(0, bindings.length, ...served);
       const signature = JSON.stringify(bindings);
-      const entries =
+      const servedEntries =
          failed.size === 0
             ? observed.entries
             : Object.fromEntries(
@@ -731,25 +790,25 @@ export class BindingLifecycle implements BoundTables {
                  ),
               );
       const snapshot = makeSnapshot(
-         memo && memo.signature === signature
-            ? memo.snapshot.bindings
+         previous && previous.signature === signature
+            ? previous.bindings
             : Object.freeze(bindings),
          addresses.size === 0
-            ? entries
+            ? servedEntries
             : Object.fromEntries(
-                 Object.entries(entries).map(([id, e]) => [
+                 Object.entries(servedEntries).map(([id, e]) => [
                     id,
                     addresses.has(id) ? { ...e, asOfBuild: true } : e,
                  ]),
               ),
          plan.withdrawn,
          plan.compilerKeys,
-         this.servedContracts(bindings, entries),
+         this.servedContracts(bindings, servedEntries, entries),
          this.mode(),
          plan.withdrawnUnread,
+         Object.values(this.extractEntries),
       );
-      this.snapshotMemo = { key, snapshot, signature };
-      return snapshot;
+      return { snapshot, signature, outcome };
    }
 
    /**
@@ -759,6 +818,8 @@ export class BindingLifecycle implements BoundTables {
    private servedContracts(
       bindings: readonly Binding[],
       entries: Readonly<FreshnessManifest>,
+      /** The entries the bindings were made from, for a table `entries` leaves out. */
+      bound: Readonly<FreshnessManifest>,
    ): Map<string, ColumnContract> {
       const out = new Map<string, ColumnContract>();
       const keep = (id: string, raw: unknown) => {
@@ -769,10 +830,7 @@ export class BindingLifecycle implements BoundTables {
       for (const b of bindings) {
          keep(
             b.virtualHandle,
-            (
-               entries[b.virtualHandle] ??
-               this.databaseEntries?.[b.virtualHandle]
-            )?.contract,
+            (entries[b.virtualHandle] ?? bound[b.virtualHandle])?.contract,
          );
       }
       for (const [id, entry] of Object.entries(entries))
@@ -957,7 +1015,7 @@ export class BindingLifecycle implements BoundTables {
                model.setStringCapabilityReader(readStringCapabilitiesLogged);
                model.setScopeFactsRecorder(recordScopeFacts);
             }
-            void this.readCapabilities(loaded);
+            void outsideQueryPin(() => this.readCapabilities(loaded));
          }
          if (next.bindings !== this.publishedBindings || models) {
             this.publishedBindings = next.bindings;
@@ -1023,11 +1081,17 @@ export class BindingLifecycle implements BoundTables {
       if (edge === undefined) return;
       // setTimeout's longest delay; a later edge re-arms when this fires.
       const delay = Math.min(edge - now, 2_147_483_647);
-      const timer = setTimeout(() => {
-         this.lapseTimer = undefined;
-         const run = this.commitChain.then(() => this.commitLapse());
-         this.commitChain = run.catch(() => undefined);
-      }, delay);
+      // Armed by a commit, which may run inside a query: the lapse's commit
+      // reads the generations bound when it fires.
+      const timer = setTimeout(
+         () =>
+            outsideQueryPin(() => {
+               this.lapseTimer = undefined;
+               const run = this.commitChain.then(() => this.commitLapse());
+               this.commitChain = run.catch(() => undefined);
+            }),
+         delay,
+      );
       (timer as { unref?: () => void }).unref?.();
       this.lapseTimer = timer;
    }
@@ -1170,8 +1234,17 @@ export class BindingLifecycle implements BoundTables {
          this.observedColumns = update.observed;
          this.cancelUnreadRetry();
       }
-      if (update.storage) {
-         this.extractEntries = this.declineStorageTables(update.storage);
+      if (update.extracts) {
+         this.extractEntries = this.declineStorageTables(update.extracts);
+         // An extract generation needs no served copy compiled over it: a
+         // query pinned while this commit compiles reads the generations
+         // bound now, beside the database tables from before the bind.
+         if (this.committing) {
+            this.committing = Object.freeze({
+               ...this.committing,
+               extracts: Object.freeze(Object.values(this.extractEntries)),
+            });
+         }
       }
    }
 
@@ -1202,7 +1275,9 @@ export class BindingLifecycle implements BoundTables {
       this.snapshot();
       // The bindings before the observation leaves the unread ones out.
       const known = new Set<string>(
-         this.databaseServeBindings().map((b) => b.virtualHandle),
+         this.databaseServeBindings(this.databaseEntries ?? {}).map(
+            (b) => b.virtualHandle,
+         ),
       );
       for (const source of Object.values(
          (this.plan.servingPlan() ?? this.plan.buildPlan)?.sources ?? {},
@@ -1297,9 +1372,13 @@ export class BindingLifecycle implements BoundTables {
          UNREAD_RETRY_BASE_MS * 2 ** (attempt - 1),
          UNREAD_RETRY_MAX_MS,
       );
-      const timer = setTimeout(() => {
-         void this.retryUnread(entries, observed, unread, attempt);
-      }, delay);
+      const timer = setTimeout(
+         () =>
+            outsideQueryPin(
+               () => void this.retryUnread(entries, observed, unread, attempt),
+            ),
+         delay,
+      );
       (timer as { unref?: () => void }).unref?.();
       this.unreadRetry = { timer, attempt };
    }
@@ -1365,7 +1444,7 @@ export class BindingLifecycle implements BoundTables {
       options: { budgetMs?: number; signal?: AbortSignal } = {},
    ): Promise<CarriedHold> {
       const prior = Object.fromEntries(
-         Object.entries(all).filter(([, e]) => !e.storageDestinationName),
+         Object.entries(all).filter(([, e]) => !entryDestination(e)),
       );
       if (Object.keys(prior).length === 0) {
          return { moved: new Set(), unread: new Set() };
@@ -1636,9 +1715,10 @@ export class BindingLifecycle implements BoundTables {
       }
    }
 
-   /** The database entries the bind admits, logging and counting the rest. */
-   private admitDatabase(entries: FreshnessManifest): FreshnessManifest {
-      const eligibility = this.plan.databaseSourceEligibility;
+   /** The database entries the plan admits, and those it declines with why. */
+   private admissionOf(
+      entries: FreshnessManifest,
+   ): ReturnType<typeof bindDatabaseEntries> {
       const dialects = new Map<string, string>();
       const planned = Object.values(this.plan.buildPlan?.sources ?? {});
       for (const source of planned) {
@@ -1646,13 +1726,19 @@ export class BindingLifecycle implements BoundTables {
             dialects.set(source.sourceEntityId, source.dialect);
          }
       }
-      const admitted = bindDatabaseEntries({
+      return bindDatabaseEntries({
          entries,
-         eligibility,
+         eligibility: this.plan.databaseSourceEligibility,
          dialects,
          connections: connectionsByAddress(planned),
          guard: this.connectionGuard(),
       });
+   }
+
+   /** The database entries the bind admits, logging and counting the rest. */
+   private admitDatabase(entries: FreshnessManifest): FreshnessManifest {
+      const eligibility = this.plan.databaseSourceEligibility;
+      const admitted = this.admissionOf(entries);
       for (const _entry of Object.keys(admitted.entries)) recordSourceBound();
       for (const decline of admitted.declined) {
          recordSourceDeclined(decline.reason);
@@ -1719,7 +1805,7 @@ export class BindingLifecycle implements BoundTables {
             continue;
          }
          // A database entry is bound by the database map, not declined here.
-         if (!entry.storageDestinationName) continue;
+         if (!entryDestination(entry)) continue;
          recordSourceDeclined("missing_table");
          this.logDecline(
             `storage\u0000${entry.sourceName ?? id}`,
@@ -1757,12 +1843,12 @@ export class BindingLifecycle implements BoundTables {
     * `#@ persist` tables the bound build manifest holds, admitted by the
     * database tier's positive eligibility, keyed by content address.
     */
-   private databaseServeBindings(): Binding[] {
+   private databaseServeBindings(entries: FreshnessManifest): Binding[] {
       const sources = this.plan.servingPlan()?.sources ?? {};
       const eligible = this.plan.databaseSourceEligibility?.eligibleEntityIds;
       const viewBuilds = this.persistedViewBuildIDs();
       return deriveDatabaseServeBindings({
-         entries: this.databaseEntries,
+         entries,
          planSources: sources,
          materializePlans: this.plan.materializePlans,
          eligible: (sourceID) =>
@@ -1816,12 +1902,18 @@ export class BindingLifecycle implements BoundTables {
       // Behind any commit in flight, as a lapse is: run now, each copy and
       // its scope facts would be recorded over the snapshot from before that
       // commit's bind (`servedSnapshot`), and could land after the commit's.
-      const run = this.commitChain.then(async () => {
-         if (this.disposed) return;
-         await this.inCapabilityRound((round) =>
-            Promise.all(targets.map((model) => model.prepareServedCopy(round))),
-         );
-      });
+      // Published from a query's drift report too: the copies compile over
+      // the generations bound, never that query's pin.
+      const run = this.commitChain.then(() =>
+         outsideQueryPin(async () => {
+            if (this.disposed) return;
+            await this.inCapabilityRound((round) =>
+               Promise.all(
+                  targets.map((model) => model.prepareServedCopy(round)),
+               ),
+            );
+         }),
+      );
       this.commitChain = run.catch(() => undefined);
       this.scheduleLapse();
    }
@@ -2047,4 +2139,5 @@ const readStringCapabilitiesLogged: typeof refreshStringCapabilities = (
       ...args,
       onUnread: logStringCapabilityUnread,
       onDryRunFallback: logDryRunFallback,
+      host: HOST_COLLATIONS,
    });

@@ -18,6 +18,7 @@ import {
    placementOf,
    readRouteIfAny,
 } from "./declaration";
+import type { AnnotationFields } from "../domain/types";
 import { components } from "../../../api";
 import { reportPlanDiagnostic } from "./plan_diagnostics";
 
@@ -55,7 +56,7 @@ export function deriveColumns(persistSource: PersistSource): WireColumn[] {
  */
 export function deriveAnnotationFields(
    persistSource: PersistSource,
-): Record<string, string> {
+): AnnotationFields {
    return persistAnnotationFields(persistSource.annotations);
 }
 

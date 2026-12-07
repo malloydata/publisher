@@ -27,8 +27,12 @@
 
 import { sourceDefOf } from "../../governance/ir/compiled_model";
 import type { PersistSource } from "@malloydata/malloy";
-import { RECOGNIZED_PERSIST_KEYS } from "../../annotation_reader";
+import {
+   OLD_FORM_KEYS,
+   RECOGNIZED_PERSIST_KEYS,
+} from "../../annotation_reader";
 import { readRoute } from "./declaration";
+import type { AnnotationFields } from "../domain/types";
 import type { Tag } from "@malloydata/malloy-tag";
 
 import type {
@@ -38,22 +42,12 @@ import type {
 } from "../domain/incremental";
 import type { IncrementalStrategy } from "../domain/types";
 import { durationSeconds } from "../domain/freshness";
+import { STORED_WATERMARK_TYPES } from "../domain/watermark";
 import { deriveColumns } from "./persist_source_fields";
 import { readTimeDynamicTerms } from "./persist_dynamic_terms";
 
 /** The `refresh=` values the publisher recognizes; unset means "full". */
 const REFRESH_MODES = ["full", "incremental"] as const;
-
-/**
- * Malloy types a `<`/`>=` range can be built over. Struct/array columns never
- * reach the output schema, so they fail name resolution instead.
- */
-const ORDERABLE_TYPES: ReadonlySet<string> = new Set([
-   "number",
-   "string",
-   "date",
-   "timestamp",
-]);
 
 /** The source's `#@` tag, or undefined when it does not parse. */
 function safeTag(source: PersistSource): Tag | undefined {
@@ -156,6 +150,59 @@ function readKey(
 }
 
 /**
+ * `merge_key=` read as a list of names: `merge_key=["order_id","region"]`,
+ * or a scalar standing for a one-item list. A comma inside a scalar is not a
+ * separator: that spelling is an old key form the load refuses with its
+ * rewrite (old_key_forms.ts), so here it is one (unresolvable) name.
+ */
+function readMergeKeyNames(tag: Tag | undefined): {
+   declared: boolean;
+   names: string[];
+   malformed: MalformedValue[];
+} {
+   if (!tag || !tag.has("merge_key")) {
+      return { declared: false, names: [], malformed: [] };
+   }
+   const list = tag.array("merge_key");
+   const read = readKey(tag, "merge_key");
+   const written =
+      list !== undefined
+         ? list.map((item) => item.text())
+         : read.text !== undefined
+           ? [read.text]
+           : undefined;
+   if (written === undefined || written.length === 0) {
+      return {
+         declared: true,
+         names: [],
+         malformed: [{ key: "merge_key", problem: "empty" }],
+      };
+   }
+   const names: string[] = [];
+   const malformed: MalformedValue[] = [];
+   for (const entry of written) {
+      const name = entry?.trim() ?? "";
+      if (name.length === 0) {
+         // `merge_key=["id", ""]` would otherwise silently narrow row identity.
+         if (!malformed.some((m) => m.problem === "empty-entry")) {
+            malformed.push({ key: "merge_key", problem: "empty-entry" });
+         }
+         continue;
+      }
+      if (names.includes(name)) {
+         malformed.push({
+            key: "merge_key",
+            problem: "duplicate",
+            detail: name,
+         });
+         continue;
+      }
+      names.push(name);
+   }
+   return { declared: true, names, malformed };
+}
+
+/**
  * An incremental declaration's keys as written, read off its tag alone, with
  * no compiled source: the mode, which keys are present, the malformed values,
  * and the names it gives, unresolved. Enough to judge the declaration's own
@@ -176,7 +223,7 @@ interface WrittenIncrementalKeys
    > {
    /** `watermark=` as written, when it is one usable string. */
    watermarkName?: string;
-   /** `merge_key=` split on commas, empty and repeated entries left out. */
+   /** `merge_key=` as a list (a scalar is one name), empty and repeated entries left out. */
    mergeKeyNames: string[];
    lookback?: { text: string; seconds?: number };
 }
@@ -207,34 +254,9 @@ export function writtenIncrementalKeys(
       : readKey(tag, "watermark");
    if (readWatermark.malformed) malformed.push(readWatermark.malformed);
 
-   const readMergeKey = readKey(tag, "merge_key");
-   if (readMergeKey.malformed) malformed.push(readMergeKey.malformed);
-   const mergeKeyNames: string[] = [];
-   if (readMergeKey.text !== undefined) {
-      for (const piece of readMergeKey.text.split(",")) {
-         const name = piece.trim();
-         if (name.length === 0) {
-            // `merge_key="id,,region"` would otherwise silently narrow row identity.
-            if (
-               !malformed.some(
-                  (m) => m.key === "merge_key" && m.problem === "empty-entry",
-               )
-            ) {
-               malformed.push({ key: "merge_key", problem: "empty-entry" });
-            }
-            continue;
-         }
-         if (mergeKeyNames.includes(name)) {
-            malformed.push({
-               key: "merge_key",
-               problem: "duplicate",
-               detail: name,
-            });
-            continue;
-         }
-         mergeKeyNames.push(name);
-      }
-   }
+   const readMergeKey = readMergeKeyNames(tag);
+   malformed.push(...readMergeKey.malformed);
+   const mergeKeyNames = readMergeKey.names;
 
    const readLookback = readKey(tag, "lookback");
    if (readLookback.malformed) malformed.push(readLookback.malformed);
@@ -273,7 +295,7 @@ export function writtenIncrementalKeys(
  */
 export function resolveIncrementalDeclaration(
    source: PersistSource,
-   annotationFields: Record<string, string>,
+   annotationFields: AnnotationFields,
 ): IncrementalDeclaration {
    const tag = safeTag(source);
    const columns = outputColumnTypes(source);
@@ -309,7 +331,7 @@ export function resolveIncrementalDeclaration(
    const watermarkOrderable =
       watermark !== undefined &&
       watermark.kind !== "unresolved" &&
-      ORDERABLE_TYPES.has(watermark.malloyType);
+      STORED_WATERMARK_TYPES.has(watermark.malloyType);
    const mergeKeys = written.mergeKeyNames.map((name) =>
       resolveName(name, columns, aggregates),
    );
@@ -330,7 +352,9 @@ export function resolveIncrementalDeclaration(
    if (tag) {
       try {
          for (const [key] of tag.entries()) {
-            if (!RECOGNIZED_PERSIST_KEYS.has(key)) unknownKeys.push(key);
+            if (!RECOGNIZED_PERSIST_KEYS.has(key) && !OLD_FORM_KEYS.has(key)) {
+               unknownKeys.push(key);
+            }
          }
       } catch {
          // Degrade to no unknown keys — mirrors deriveAnnotationFields.

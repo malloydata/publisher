@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { outsideQueryPin } from "./extracts/extract_pin";
 import type { ExtractReaderStoredSource } from "./materialization/domain/plan_input";
 import {
    ALL_PEERS,
@@ -17,7 +18,6 @@ import {
 } from "./extracts/extract_binding";
 import { describeExtractColumns } from "./extracts/describe_extract";
 import { extractRefinedLines } from "./extracts/extract_query_checks";
-import { ExtractPlanState } from "./extracts/extract_plan_state";
 import type { BoundTableContract } from "./materialization/domain/plan_input";
 import { quotedIdentifier, quotedPath, stringLiteral } from "./malloy_text";
 import { INCREMENTAL_NO_MERGE_KEY_CODE } from "./materialization/plan/incremental_policy";
@@ -36,6 +36,7 @@ import {
    connectionMismatch,
    connectionsByAddress,
    withoutWithheldKeys,
+   unfinalizedPostgresSQL,
 } from "./materialization";
 import {
    type UpstreamSchemaReadings,
@@ -143,7 +144,7 @@ import {
 } from "./duckdb_instance_sharing";
 import { formatDuration, logger } from "../logger";
 import { errorCodeOf } from "../error_code";
-import { withExtractPlan } from "./extracts/extract_plan";
+import { EXTRACT_UPSTREAM_REFUSED } from "./extracts/extract_stored_upstreams";
 import { ExtractStatusCache } from "./extracts/extract_status_cache";
 import type { PlannedExtract } from "./materialization/domain/extract_generation";
 import {
@@ -192,6 +193,7 @@ import {
    BuildPlan,
    FreshnessManifest,
    ManifestEntry,
+   entryDestination,
 } from "./materialization/domain/types";
 import type { KeptTable } from "./materialization/domain/types";
 import type {
@@ -2081,6 +2083,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          extractBinderOf(malloyConfig)?.setManifestEntries(() =>
             pkg.mz.boundTables().boundExtractEntries(),
          );
+         // An extract whose stored upstream the build plan refused is
+         // refused alone: its readers answer 409 naming that upstream.
+         extractBinderOf(malloyConfig)?.setUpstreamRefusals((address) =>
+            pkg.storedUpstreamRefusal(address),
+         );
          // What the build plan and `/status` say of each extract.
          await pkg.refreshExtracts();
          void pkg.mz.recordStringCapabilitiesAtLoad();
@@ -2227,7 +2234,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          .filter(
             (e) =>
                (destination === undefined ||
-                  e.storageDestinationName === destination) &&
+                  entryDestination(e) === destination) &&
                e.physicalTableName,
          )
          .map((e) => e.physicalTableName!);
@@ -2284,31 +2291,63 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * plan, its indexes listed all the same.
     */
    public getServedBuildPlan(): BuildPlan {
-      return withExtractPlan(
-         this.mz.withIndexUpstreams(
-            this.mz.getBuildPlan() ?? Package.EMPTY_BUILD_PLAN,
-         ),
-         this.getExtractPlan(),
-      );
+      return this.mz.getServedBuildPlan();
    }
-
-   /** The extracts the served models declare, as their binding plans them. */
-   private readonly extractPlan = new ExtractPlanState(
-      () => this.packageName,
-      (error) =>
-         logger.warn("Could not plan the package's extracts", {
-            packageName: this.packageName,
-            code: errorCodeOf(error),
-         }),
-   );
 
    /**
     * The extracts the package declares (`PlannedExtract`), as its load
     * planned them; while that planning outlasts its bound, a
-    * BuildPlanRefreshingError (extracts/extract_plan_state.ts).
+    * BuildPlanRefreshingError (materialization/extract_plan_state.ts).
     */
    public getExtractPlan(): readonly PlannedExtract[] {
-      return this.extractPlan.current();
+      return this.mz.getExtractPlan();
+   }
+
+   /**
+    * What an extract over stored tables builds from (docs/extracts.md, "An
+    * extract over a stored source"): its query routed over the stored
+    * tables `entries` name (the run's own, and those it carries or was
+    * handed), the SQL of the leg that answers and the tables it reads; or
+    * why none answers. Never the origin's raw rows.
+    */
+   public async storedReadOf(
+      planned: PlannedExtract,
+      entries: Record<string, ManifestEntry>,
+   ): ReturnType<Model["routeOverStoredTables"]> {
+      const model = this.getModel(planned.modelPath);
+      if (!model || !planned.queryExpression) {
+         return {
+            notAnswered: `its query cannot be routed: ${planned.modelPath} serves no model it is declared in`,
+         };
+      }
+      const routed = await model.routeOverStoredTables(
+         // malloy-text: the extract's own query, token for token as declared
+         `run: ${planned.queryExpression}`,
+         await this.mz.snapshotOver(entries),
+      );
+      // Its rows, as a persisted query's build SQL reads them: Postgres's
+      // final stage (one JSON column per row) taken off.
+      return "sql" in routed
+         ? { ...routed, sql: unfinalizedPostgresSQL(routed.sql) }
+         : routed;
+   }
+
+   /**
+    * Why the extract at `address` is refused for a stored upstream the
+    * build plan refused (`extract-upstream-refused`); undefined when it is
+    * not, or while the extract plan is still being made.
+    */
+   public storedUpstreamRefusal(
+      address: string,
+   ): PlannedExtract["refusal"] | undefined {
+      let plan: readonly PlannedExtract[];
+      try {
+         plan = this.getExtractPlan();
+      } catch {
+         return undefined;
+      }
+      const refusal = plan.find((p) => p.address === address)?.refusal;
+      return refusal?.code === EXTRACT_UPSTREAM_REFUSED ? refusal : undefined;
    }
 
    /** An extract origin's columns as it describes them now: a staged build's types. */
@@ -2328,7 +2367,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public async refreshExtracts(): Promise<void> {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder) return;
-      await this.extractPlan.refresh(() => binder.planExtracts());
+      await this.mz.refreshExtractPlan(() => binder.planExtracts());
       await this.refreshExtractStatuses();
    }
 
@@ -2365,15 +2404,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       | undefined {
       return this.extractStatuses()?.now();
    }
-
-   /** The plan of a package that declares no persist source. */
-   private static readonly EMPTY_BUILD_PLAN: BuildPlan = Object.freeze({
-      graphs: [],
-      sources: {},
-      refusedSources: {},
-      omittedSources: [],
-      omittedFiles: [],
-   });
 
    /**
     * Record each fingerprinted `#(index)` dimension's reach against the plan
@@ -3403,12 +3433,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          // Optional: a model a spec stands in for need not implement it.
          for (const finding of model.annotationNearMisses?.() ?? []) {
             const line = finding.at
-               ? ` (line ${finding.at.range.start.line + 1})`
+               ? `line ${finding.at.range.start.line + 1}: `
                : "";
             warnings.push({
                model: modelPath,
                ...(finding.subject ? { subject: finding.subject } : {}),
-               message: `${finding.message}${line}; ${finding.rewrite}`,
+               message: `${line}${finding.message}; ${finding.rewrite}`,
                code: finding.code,
                severity: findingSeverity(finding),
             });
@@ -3840,8 +3870,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          );
          return;
       }
+      // A timer outlives whatever armed it: never under a query's pin.
       const timer = setTimeout(() => {
-         void (async () => {
+         void outsideQueryPin(async () => {
             if (this.upstreamReread?.timer !== timer) return;
             this.upstreamReread = undefined;
             const withdrawn = await this.withdrawChangedUpstreams({
@@ -3862,7 +3893,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             if (this.keptUnread.names.size > 0 && !this.upstreamReread) {
                this.scheduleUpstreamReread(attempt + 1);
             }
-         })().catch((error: unknown) =>
+         }).catch((error: unknown) =>
             logger.warn("Reading upstream tables again failed", {
                packageName: this.packageName,
                error: errMessage(error),

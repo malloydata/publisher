@@ -23,11 +23,12 @@
  */
 
 import { DUCKDB } from "../../dialects/duckdb";
+import { type RelationKind, relationKindWords } from "../../dialects/types";
 import { MOTHERDUCK } from "../../dialects/motherduck";
 import { sqlLiteral } from "../../introspection_sql";
 import { fromSubselect, plainSubselect, type SqlSubselect } from "../subselect";
 import { SQLSERVER } from "../../dialects/sqlserver";
-import { deltaPredicate, type DeltaBound } from "../domain/extract_watermark";
+import { deltaPredicate, type DeltaBound } from "../domain/watermark";
 import { quoteIdentifier, quotePathParts, quoteTablePath } from "../../quoting";
 import {
    bigqueryColumnCollation,
@@ -763,7 +764,7 @@ export function targetColumnsProbeSql(
 ): string | undefined {
    const alias = quoteIdentifier("column_name", dialect);
    // Each column's type as the catalog spells it, which a delta's own types
-   // are compared with (delta_type_widening.ts).
+   // are compared with (domain/lossless_widening.ts).
    const typeAlias = quoteIdentifier("column_type", dialect);
    const knownDialect = registeredDialect(dialect);
    if (knownDialect === "duckdb") {
@@ -1985,32 +1986,18 @@ export function readsThroughDuckDBGate(dialect: string): boolean {
    }
 }
 
-/** What a relation is, as a metadata read judges it. */
-export type RelationKind =
-   | "table"
-   | "partitioned table"
-   | "materialized view"
-   | "view"
-   | "foreign table"
-   | "index"
-   | "partitioned index"
-   | "sequence"
-   | "TOAST table"
-   | "composite type"
-   | "relation";
-
 /** Postgres's `pg_class.relkind`, named. */
 const POSTGRES_RELKINDS: Readonly<Record<string, RelationKind>> = {
    r: "table",
-   p: "partitioned table",
-   m: "materialized view",
+   p: "partitioned_table",
+   m: "materialized_view",
    v: "view",
-   f: "foreign table",
+   f: "foreign_table",
    i: "index",
-   I: "partitioned index",
+   I: "partitioned_index",
    S: "sequence",
-   t: "TOAST table",
-   c: "composite type",
+   t: "toast_table",
+   c: "composite_type",
 };
 
 /**
@@ -2135,7 +2122,8 @@ export interface StatsNumbers {
 /**
  * What a stats read finds: the numbers, no such table, a name that matched
  * more than one, or a relation whose catalog keeps no size of its own (a
- * view, an index, an external table), named.
+ * view, an index, an external table), named in words for a message
+ * (`relationKindWords` where the warehouse's kind is a `RelationKind`).
  */
 type StatsFound =
    | StatsNumbers
@@ -2287,9 +2275,11 @@ function postgresStatsRead(quotedLiteral: string): StatsRead {
          const kind = String(field(row, "kind") ?? "");
          if (!["r", "p", "m"].includes(kind)) {
             return {
-               notATable: Object.hasOwn(POSTGRES_RELKINDS, kind)
-                  ? POSTGRES_RELKINDS[kind]
-                  : "relation",
+               notATable: relationKindWords(
+                  Object.hasOwn(POSTGRES_RELKINDS, kind)
+                     ? POSTGRES_RELKINDS[kind]
+                     : "relation",
+               ),
             };
          }
          return postgresStatsNumbers(row);
@@ -2329,11 +2319,14 @@ function postgresStatsNumbers(row: Record<string, unknown>): StatsNumbers {
    };
 }
 
-/** BigQuery's `__TABLES__.type`: a table, a view, an external table. */
-const BIGQUERY_TABLE_TYPES: Readonly<Record<string, string>> = {
+/**
+ * BigQuery's `__TABLES__.type` (a table, a view, an external table), named
+ * as a table read with `include=collations` names the same relation.
+ */
+const BIGQUERY_TABLE_TYPES: Readonly<Record<string, RelationKind>> = {
    "1": "table",
    "2": "view",
-   "3": "external table",
+   "3": "foreign_table",
 };
 
 /**
@@ -2357,7 +2350,12 @@ function bigqueryStatsRead(
          if (row === undefined) return "not_found";
          const type = String(field(row, "type") ?? "1");
          if (type !== "1") {
-            return { notATable: BIGQUERY_TABLE_TYPES[type] ?? "relation" };
+            return {
+               notATable: relationKindWords(
+                  BIGQUERY_TABLE_TYPES[type] ?? "relation",
+                  dialect,
+               ),
+            };
          }
          return {
             rowCount: catalogNumber(field(row, "row_count")),
@@ -2405,7 +2403,7 @@ function snowflakeStatsRead(
 }
 
 // ---------------------------------------------------------------------------
-// An incremental extract's delta bound (domain/extract_watermark.ts)
+// An incremental extract's delta bound (domain/watermark.ts)
 // ---------------------------------------------------------------------------
 
 const MARK_NUMBER = /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/;
@@ -2540,7 +2538,7 @@ export function bytewiseWatermarkSql(
 /**
  * The rows of `selectSQL` (in `dialect`) an extract's delta reads: those
  * at or past `literal` on `column`, and every one whose watermark no mark
- * bounds (domain/extract_watermark.ts, `deltaPredicate`). With no mark
+ * bounds (domain/watermark.ts, `deltaPredicate`). With no mark
  * (every stored watermark NULL), every row. Nested by the dialect's
  * `subselect` (subselect.ts), so a trailing `--` comment or `;` in the
  * extract's SQL cannot break it, and a dialect that hoists a WITH can.

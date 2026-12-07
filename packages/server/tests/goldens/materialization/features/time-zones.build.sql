@@ -128,6 +128,12 @@ source: wide__mat is wide__mat__base -> {
     customers__signup_date is customers.signup_date
 }
 
+query: wide__mat__key_types is wide__mat__base -> {
+  select:
+    k0_joined is `customers`.`id`
+    k0_joining is `customer_id`
+}
+
 query: wide__mat__unique__customers is wide__mat__unique__customers__source -> {
   where: id is not null
   group_by: id

@@ -19,6 +19,7 @@
 
 import type { components } from "../../../api";
 import type { BuildInstruction, ManifestEntry } from "./types";
+import type { TableKind } from "./vocabulary";
 
 type ExtractPlanWire = components["schemas"]["ExtractPlan"];
 type ExtractFields = components["schemas"]["ExtractManifestFields"];
@@ -97,6 +98,40 @@ export interface PlannedExtract {
    upstreams: string[];
    /** The upstreams' addresses, by target: what its SQL names until a build renames them. */
    upstreamAddresses: Record<string, string>;
+   /**
+    * The definitions its query reads, transitively, by name and declaring
+    * file, with each one's text as its scan read it: what decides which of
+    * the package's stored tables it reads. Never on the wire.
+    */
+   reads?: { name: string; modelPath: string; text: string }[];
+   /**
+    * Its query as a query statement runs it (`<expression>`, no name): what
+    * a build over stored tables routes. Never on the wire.
+    */
+   queryExpression?: string;
+   /**
+    * The views its compiled query reaches, each by its declaring source and
+    * file, and whether as a call at its head or any other way
+    * (governance/ir/extract_view_reads.ts): what decides whether a stored view's table can
+    * answer it. Absent when its model could not be read. Never on the wire.
+    */
+   viewReads?: {
+      modelPath: string;
+      source: string;
+      view: string;
+      head: boolean;
+      other: boolean;
+      /** The compiled query cannot locate it: decided from the text instead. */
+      unlocated?: boolean;
+   }[];
+   /**
+    * The package's stored tables its query reads (a `#(materialize)` or
+    * `#@ persist` source, a `#(rollup)` rollup's base, a `#@ persist` view it
+    * calls or query it reads): its build reads their tables, never its
+    * origin's raw rows, and waits for them (docs/extracts.md, "An extract
+    * over a stored source"). Set from the build plan.
+    */
+   storedUpstreams?: StoredUpstreamPlan[];
    incremental?: ExtractIncremental;
    /** `freshness.window=`, as written, and in seconds. */
    freshnessWindow?: string;
@@ -120,11 +155,33 @@ export interface PlannedExtract {
    };
 }
 
+/** A stored table an extract's query reads, as the build plan plans it. */
+export interface StoredUpstreamPlan {
+   /** Its plan entry's `sourceEntityId`: the table's content address. */
+   sourceEntityId: string;
+   /** Its plan entry's `sourceID`, the build graph's node. */
+   sourceID: string;
+   /** How a message names it: the source, `s.v` for a view, the query. */
+   label: string;
+   origin: Exclude<TableKind, "pair">;
+}
+
+/**
+ * Whether `table` (a path as a build reads it) names an extract's address:
+ * `<target>__x<16 hex>`, or `<target>__xrefused` for one refused at load,
+ * any case. A reader compiles to it and no build writes it. Told by the name
+ * alone, so a package that reads another package's extract by its address
+ * is told the same.
+ */
+export function namesExtractAddress(table: string): boolean {
+   return /__x(?:[0-9a-f]{16}|refused)"?$/i.test(table);
+}
+
 /**
  * Whether `table` is named as some extract's generation table:
  * `<target>__x<16 hex>__g<n>`, any case.
  */
-export function isGenerationTableName(table: string | undefined): boolean {
+export function namesExtractGeneration(table: string | undefined): boolean {
    return /__x[0-9a-f]{16}__g[1-9][0-9]*$/i.test(table ?? "");
 }
 
@@ -263,6 +320,19 @@ export function chainedDataAsOf(
    return oldest?.text;
 }
 
+/** One `extract.upstreams` entry: what a build read in its query's place. */
+export type ExtractUpstream = NonNullable<ExtractFields["upstreams"]>[number];
+
+/**
+ * `storedTable` on an extract's build event: its table's live Parquet files,
+ * and their bytes (data and delete files) as the catalog records them. Read
+ * by run/stored_table_facts.ts.
+ */
+export interface StoredTableFacts {
+   files: number;
+   bytes: number;
+}
+
 /** What a build of one generation reports, to become its manifest entry. */
 export interface ExtractBuildOutcome {
    order: ExtractBuildOrder;
@@ -273,11 +343,15 @@ export interface ExtractBuildOutcome {
    snapshot: number;
    /** The high-water mark an incremental extract's table reached. */
    watermark?: string;
-   /** Each upstream generation a chained extract read. */
-   upstreams?: { target: string; generation: number }[];
+   /** Each upstream the build read: another extract's generation, or a stored table. */
+   upstreams?: ExtractUpstream[];
    schema: { name: string; type: string }[];
    rowCount: number | null;
+   /** Warehouse bytes the build's origin read scanned, when the warehouse reported them. */
+   readBytes?: number;
    buildDurationMs: number;
+   /** The table's files and bytes after the build, for its build event; absent when unread. */
+   storedTable?: StoredTableFacts;
 }
 
 /**
@@ -316,9 +390,12 @@ export function extractManifestEntry(
       materializedTableId: order.instruction.materializedTableId,
       physicalTableName: order.table,
       connectionName: planned.originConnection,
-      storageDestinationName: planned.destination!.name,
+      destination: planned.destination!.name,
       schema: outcome.schema.map((c) => ({ name: c.name, type: c.type })),
       rowCount: outcome.rowCount,
+      // Null is "not reported": a chained build reads no warehouse, and a
+      // delta's read reports none.
+      queryCostBytes: outcome.readBytes ?? null,
       buildDurationMs: outcome.buildDurationMs,
       builtAt: outcome.builtAt,
       dataAsOf: outcome.dataAsOf,

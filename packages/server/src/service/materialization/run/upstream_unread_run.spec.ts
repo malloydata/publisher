@@ -17,7 +17,7 @@ import { Environment } from "../../environment";
 import { parsePackageName } from "../../identity";
 import { QueryPrivileges } from "../../model_query_request";
 import type { Package } from "../../package";
-import { storageBindingResolverFor } from "../../versions/materialization_scope";
+import { runStoreBindingResolverFor } from "../../versions/materialization_scope";
 import { MaterializationService } from "./materialization_service";
 import {
    openTempStorage,
@@ -115,7 +115,7 @@ describe("an upstream table whose catalog read fails", () => {
       await env?.closeAllConnections().catch(() => undefined);
       env = await Environment.create(ENV, envPath, [WAREHOUSE as never]);
       // As at startup: a load binds the tables the local store records.
-      env.setStorageBindingResolver(storageBindingResolverFor(repo, ENV_ID));
+      env.setRunStoreBindingResolver(runStoreBindingResolverFor(repo, ENV_ID));
       env.restoreUnversionedBindingsFromLocalStore();
       await env.addPackage(PKG);
       service = serviceOverEnvironment(

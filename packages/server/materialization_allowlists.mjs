@@ -139,9 +139,83 @@ export const MATERIALIZATION_TEST_SEAMS = {
       "every decline reason, held equal to the metric's label values",
 };
 /** Annotation payload reads outside plan/declaration.ts, per file. */
-export const RATCHET_ANNOTATION_READS = {};
+export const RATCHET_ANNOTATION_READS = {
+   // EXTRACT_NOTE: a cheap whole-file test for an extract note in any
+   // spelling, before a parse decides (declaresExtract).
+   "service/extracts/extract_scan.ts": { count: 1, step: "table" },
+};
 /** Reads of `_modelDef`, `_query`, `_sourceDef` or `_explore` outside governance/ir, per file. */
 export const RATCHET_IR_READS = {};
+/**
+ * Walks over a compiled query or source outside governance/ir and reads/,
+ * per file: reads of a compiled `.pipeline` or `.structRef`, by a property
+ * access or a destructuring (`const { structRef, pipeline } = query`). Frozen
+ * (`table`): each is today's, and a new walk belongs in governance/ir. A
+ * compiled `.fields` is not counted: the word names too many other lists.
+ */
+export const RATCHET_IR_WALKS = {
+   "service/extracts/extract_query_checks.ts": { count: 4, step: "table" },
+   "service/extracts/extract_target_shape.ts": { count: 5, step: "table" },
+   "service/materialization/domain/live_float4.ts": { count: 6, step: "table" },
+   "service/materialization/domain/upstream_schemas.ts": {
+      count: 2,
+      step: "table",
+   },
+   "service/materialization/plan/build_plan.ts": { count: 1, step: "table" },
+   "service/materialization/plan/incremental_declaration.ts": {
+      count: 1,
+      step: "table",
+   },
+   // Destructured: const { structRef, pipeline } = query.
+   "service/materialization/plan/persist_dynamic_terms.ts": {
+      count: 2,
+      step: "table",
+   },
+   "service/materialization/plan/persisted_view.ts": {
+      count: 1,
+      step: "table",
+   },
+   "service/materialization/plan/persisted_view_compile.ts": {
+      count: 5,
+      step: "table",
+   },
+   "service/materialization/serve/admission_lookup.ts": {
+      count: 6,
+      step: "table",
+   },
+   "service/materialization/serve/bind.ts": { count: 1, step: "table" },
+   "service/materialization/serve/composite_member.ts": {
+      count: 7,
+      step: "table",
+   },
+   "service/materialization/serve/query_path.ts": { count: 3, step: "table" },
+   "service/materialization/serve/query_variants.ts": {
+      count: 5,
+      step: "table",
+   },
+   "service/materialization/serve/read_admission.ts": {
+      count: 5,
+      step: "table",
+   },
+   "service/materialization/serve/rollup_variants.ts": {
+      count: 9,
+      step: "table",
+   },
+   "service/materialization/serve/served_copy_checks.ts": {
+      count: 11,
+      step: "table",
+   },
+   "service/materialization/serve/served_copy_serve.ts": {
+      count: 7,
+      step: "table",
+   },
+   "service/materialization/serve/view_variants.ts": {
+      count: 4,
+      step: "table",
+   },
+   "service/materialization/serve_verdicts.ts": { count: 1, step: "table" },
+   "service/materialization/text/source_map.ts": { count: 19, step: "table" },
+};
 /** Clock reads in serve/ and domain/, per file. */
 export const RATCHET_CLOCK_READS = {};
 /**

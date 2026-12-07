@@ -1249,7 +1249,7 @@ export class Model {
 
    /**
     * This file's own model-level `queryMetadata` declaration
-    * (`## materialization.queryMetadata.*` or `## queryMetadata.*`), or null.
+    * (`## query_metadata.*`), or null.
     * Exposed for the publish gate, which otherwise sees only persist sources'
     * declarations. Memoized: called per package inside `listPackages`, and a
     * reload replaces the `Model`, so no invalidation is needed.
@@ -1265,7 +1265,7 @@ export class Model {
    }
 
    /**
-    * Each top-level source's OWN `#@ queryMetadata.*`, for the sources that
+    * Each top-level source's OWN `#@ query_metadata.*`, for the sources that
     * declare one — including sources that persist nothing, which the publish
     * gate would otherwise never validate. Memoized like
     * {@link getDeclaredQueryMetadata}.
@@ -1395,10 +1395,37 @@ export class Model {
    public annotationNearMisses(): AnnotationFinding[] {
       if (this.nearMissFindings === undefined) {
          this.nearMissFindings = this.modelDef
-            ? annotationNearMisses(authoredNotes(this.modelDef))
+            ? annotationNearMisses(authoredNotes(this.modelDef)).map(
+                 (finding) => this.atFileLine(finding),
+              )
             : [];
       }
       return this.nearMissFindings;
+   }
+
+   /**
+    * A finding's position in the file: a `.malloynb` cell compiles as a
+    * document of its own, so a note in one is placed at its cell's line.
+    */
+   private atFileLine(finding: AnnotationFinding): AnnotationFinding {
+      const at = finding.at;
+      const cell = at
+         ? this.runnableNotebookCells?.find(
+              (c) => c.line !== undefined && c.modelDef?.modelID === at.url,
+           )
+         : undefined;
+      if (!at || cell?.line === undefined) return finding;
+      const shift = (p: { line: number; character: number }) => ({
+         ...p,
+         line: p.line + cell.line!,
+      });
+      return {
+         ...finding,
+         at: {
+            ...at,
+            range: { start: shift(at.range.start), end: shift(at.range.end) },
+         },
+      };
    }
 
    /** The compiled query of each notebook cell that runs one, with the model state its query compiled in. */
@@ -2980,8 +3007,10 @@ export class Model {
       return this.getNotebookModel();
    }
 
-   /** The served copy reading this model's state. */
-   private newServedCopy(): ServedCopyServe {
+   /** The served copy reading this model's state, over the tables `pinned` gives. */
+   private newServedCopy(
+      pinned: () => Pinned = () => this.pinNow(),
+   ): ServedCopyServe {
       return new ServedCopyServe({
          // The author's compile of a query, reading no table: what a query
          // over a table with a column left out is checked against.
@@ -3008,7 +3037,7 @@ export class Model {
          modelPath: () => this.modelPath,
          modelDef: () => this.modelDef,
          siblingModelDef: (url) => this.siblingModelDefResolver?.(url),
-         pinned: () => this.pinNow(),
+         pinned,
          // Off this thread when a load worker is free; inline otherwise.
          compileElsewhere: (args) =>
             compileServedCopyOnWorker(currentPackageLoadPool(), args),
@@ -3042,6 +3071,9 @@ export class Model {
             undefined,
             undefined,
             contracts,
+            undefined,
+            undefined,
+            pkg.extracts,
          );
       }
       return override.snapshot;
@@ -3465,6 +3497,45 @@ export class Model {
          chainDeclined: copy.chainDeclinedSourceIDs(),
          problems: copy.problems(),
       };
+   }
+
+   /**
+    * Author query text routed over `snapshot`'s tables and compiled, never
+    * run (ModelServing.compileStoredRoute): the SQL a build that reads
+    * stored tables in the query's place runs, or why no leg answers. Its
+    * served copy is compiled over that snapshot alone and discarded.
+    */
+   public async routeOverStoredTables(
+      queryString: string,
+      snapshot: Snapshot,
+   ): ReturnType<ModelServing["compileStoredRoute"]> {
+      if (
+         this.modelType !== "model" ||
+         this.isNotebook() ||
+         !this.servedCopyContext
+      ) {
+         return { notAnswered: `${this.modelPath} has no served model` };
+      }
+      const pinned = pin(snapshot, new Date());
+      const copy = this.newServedCopy(() => pinned);
+      copy.setContext(...this.servedCopyContext);
+      await copy.prepare();
+      // Every leg, the served copy included even in a file that declares an
+      // extract: the text routed is the extract's own query, which reads
+      // stored tables and no extract target.
+      const legs = makeLegs(pinned, {
+         servedCopy: copy,
+         ...(this.rollupVariantsEnabled()
+            ? { rollupVariants: this.rollupVariants }
+            : {}),
+         ...(this.persistedViewsEnabled()
+            ? { persistedViews: this.persistedViews }
+            : {}),
+         ...(this.persistedQueriesEnabled()
+            ? { persistedQueries: this.persistedQueries }
+            : {}),
+      });
+      return this.serving.compileStoredRoute(queryString, pinned, legs);
    }
 
    /**

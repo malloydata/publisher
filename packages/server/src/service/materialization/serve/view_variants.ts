@@ -45,6 +45,7 @@
 
 import { VIEW_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
+import { runTargetName } from "./run_target";
 import type {
    ModelDef,
    ModelMaterializer,
@@ -65,7 +66,8 @@ import {
 } from "../../malloy_text";
 import { queryTimezoneOf } from "../../governance/ir/compiled_model";
 import type { ModelConnectionInput } from "../../model_runtime";
-import { extractRunViewCall, type RunViewCall } from "../../query_text";
+import type { RunViewCall } from "../../query_text";
+import { calledView } from "../../view_call";
 import type { BuildManifest } from "../domain/types";
 import {
    generatePersistedResultFile,
@@ -78,7 +80,7 @@ import {
    type PersistedQueryPlan,
    type PersistedViewPlan,
 } from "../domain/table_plans";
-import type { Tier } from "../domain/vocabulary";
+import type { StoredTier } from "../domain/vocabulary";
 import { SourceMap } from "../text/source_map";
 import { compileDeclaringFileVariant } from "./declaring_file_variant";
 import {
@@ -141,7 +143,7 @@ export interface ViewAnswer {
    databaseTableRead?: {
       tier: "database";
       tablePath?: string;
-      destinationName?: string;
+      connectionName?: string;
       /** Its content address, which its column contract is kept under. */
       virtualHandle?: string;
       /** Stored as of its build: see `Binding.asOfBuild`. */
@@ -160,7 +162,7 @@ export interface ViewAnswer {
 export interface ViewTable {
    /** The table's `sourceEntityId`, when the plan knows it. */
    tableId?: string;
-   tier: Tier;
+   tier: StoredTier;
    /** Bound to the package at all. */
    built: boolean;
    /** Bound, but past its freshness window. */
@@ -236,21 +238,24 @@ export class PersistedViewServe {
       return this.plans().length > 0;
    }
 
-   /** The view the query text calls, when it is a persisted view of this model. */
+   /**
+    * The view the query text calls, when it is a persisted view of this
+    * model: the exact-view-call predicate (view_call.ts), with this leg's
+    * target, the plan of the view on the called source by its sourceID.
+    */
    calledView(
       queryString: string,
    ): { call: RunViewCall; plan: PersistedViewPlan } | undefined {
       if (!this.hasViews()) return undefined;
-      const call = extractRunViewCall(queryString);
-      if (!call) return undefined;
-      const sourceID = SourceMap.of(this.host.modelDef()).sourceIDOf(
-         call.source,
-      );
-      if (sourceID === undefined) return undefined;
-      const plan = this.plans().find(
-         (p) => p.sourceID === sourceID && p.viewName === call.view,
-      );
-      return plan ? { call, plan } : undefined;
+      const called = calledView(queryString, (source, view) => {
+         const sourceID = SourceMap.of(this.host.modelDef()).sourceIDOf(source);
+         if (sourceID === undefined) return undefined;
+         const plan = this.plans().find(
+            (p) => p.sourceID === sourceID && p.viewName === view,
+         );
+         return plan ? { target: plan, itself: true } : undefined;
+      });
+      return called ? { call: called.call, plan: called.target } : undefined;
    }
 
    /** The table a query calling a persisted view would read, for the path report. */
@@ -316,10 +321,11 @@ export class PersistedViewServe {
          prepared.structRef,
          prepared.modelDef ?? this.host.modelDef(),
       );
-      const localName =
-         typeof prepared.structRef === "string"
-            ? prepared.structRef
-            : undefined;
+      const localName = runTargetName(
+         prepared.structRef,
+         prepared.modelDef ?? this.host.modelDef(),
+         plan.sourceName,
+      );
       const offTarget = callTargetDecline(
          call,
          plan,
@@ -423,7 +429,7 @@ export class PersistedViewServe {
             binding: held,
             quotedPath: held.tablePath,
             virtualMap: new Map([
-               [held.destinationName, new Map([[tableId, held.tablePath]])],
+               [held.connectionName, new Map([[tableId, held.tablePath]])],
             ]),
             ...leftOut,
             ...asOfBuild,
@@ -458,7 +464,7 @@ export class PersistedViewServe {
          plan.buildSourceID,
          localName,
          table.binding
-            ? `${table.binding.destinationName}/${table.binding.virtualHandle}`
+            ? `${table.binding.connectionName}/${table.binding.virtualHandle}`
             : "database",
       ].join("\u0000");
       return this.compiled.get(
@@ -761,7 +767,7 @@ export async function readStoredVariant(args: {
               databaseTableRead: {
                  tier: "database" as const,
                  tablePath: binding.tablePath,
-                 destinationName: binding.destinationName,
+                 connectionName: binding.connectionName,
                  virtualHandle: binding.virtualHandle,
                  ...stamp,
               },
@@ -1018,7 +1024,6 @@ export function storedColumnCasts(
    const plan = storedColumnReadPlan(schema, declared, {
       queryTimezone: shape.queryTimezone,
       dialect: shape.dialect,
-      database: true,
       nativeTypeOf,
    });
    const [unservable] = plan.leftOut;

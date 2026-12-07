@@ -95,6 +95,24 @@ export interface MaterializationPackage extends BuildPlanPackage {
     */
    describeExtractOrigin?: OriginDescribe;
    /**
+    * An extract over stored tables' query routed over the stored tables
+    * `entries` name, never run: the SQL of the leg that answers, its
+    * connection and columns, and the tables it reads by content address;
+    * or why no leg answers. Absent, no such extract is built.
+    */
+   storedReadOf?(
+      planned: PlannedExtract,
+      entries: Record<string, ManifestEntry>,
+   ): Promise<
+      | {
+           sql: string;
+           connectionName: string | undefined;
+           columns: string[];
+           reads: ReadonlySet<string>;
+        }
+      | { notAnswered: string }
+   >;
+   /**
     * Resolves once the plan reflects the current connections (a connection
     * edit re-derives it).
     */
@@ -235,6 +253,8 @@ export interface MaterializationEnvironment {
    getEnvironmentPath(): string;
    getApiConnection(connectionName: string): ApiConnection;
    getStorageDestination(destinationName: string): ApiConnection;
+   /** Every configured storage destination (see `BuildEnvironment`). */
+   listStorageDestinations?(): readonly ApiConnection[];
    getMalloyConnection(connectionName: string): Promise<MalloyConnection>;
 
    getPackage(
@@ -288,7 +308,7 @@ export interface MaterializationEnvironment {
       packageName: string;
       versionId?: string;
       database: FreshnessManifest;
-      storage: Record<string, ManifestEntry>;
+      extracts: Record<string, ManifestEntry>;
       commit: (outcome: RunManifestLoad) => Promise<void>;
    }): Promise<RunManifestLoad>;
    /** Bind a freshly built database manifest into a slot's models. */
@@ -306,7 +326,7 @@ export interface MaterializationEnvironment {
       packageName: string,
       read: () => Promise<{
          database: FreshnessManifest;
-         storage?: Record<string, ManifestEntry>;
+         extracts?: Record<string, ManifestEntry>;
       }>,
    ): Promise<void>;
    rebindVersionFromStore(

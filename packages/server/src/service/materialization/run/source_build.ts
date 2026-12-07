@@ -33,6 +33,7 @@ import {
    BuildInstruction,
    isLegacyFailedEntry,
    ManifestEntry,
+   entryDestination,
 } from "../domain/types";
 import { isPersistedResultSourceID } from "../domain/table_plans";
 import type { ExtensionParent } from "./incremental_apply";
@@ -185,7 +186,7 @@ async function movedUpstreams(args: {
       if (tables.has(address) || args.builtThisRun?.has(address)) continue;
       const entry = builtEntries[address];
       if (!entry || !(address in manifest.buildManifest.entries)) continue;
-      if (entry.storageDestinationName) continue;
+      if (entryDestination(entry)) continue;
       tables.set(address, {
          name: driftCheckedUpstreamName({
             sourceID,
@@ -815,7 +816,8 @@ export async function buildSource(
       ...(signal ? { signal } : {}),
    };
    // A managed DuckLake catalog's serve attach is read-only: its build runs
-   // on a session of its own that holds the catalog read-write.
+   // on a session of its own that holds the catalog read-write, with the
+   // credentials of the storage destination over the catalog, if any.
    const apiConnection = managedConnectionOf(environment, persistSource);
    const built = apiConnection
       ? await withManagedBuildSession(
@@ -825,6 +827,7 @@ export async function buildSource(
               sourceName: presentedName ?? persistSource.name,
               physicalTableName,
               buildSQL,
+              destinations: environment.listStorageDestinations?.() ?? [],
               ...(environment.managedStorageScope
                  ? {
                       managedScope: () =>
@@ -983,7 +986,7 @@ function suppliedAtWrongTier(
 ): boolean {
    return (
       !isLegacyFailedEntry(entry) &&
-      !entry.storageDestinationName &&
+      !entryDestination(entry) &&
       address in manifest.buildManifest.entries &&
       !upstreamEntryIsCurrent(address, entry, planFacts)
    );

@@ -25,6 +25,7 @@ import { AsyncLocalStorage } from "async_hooks";
 import { causeChain } from "../../../driver_errors";
 import { errorCodeOf, runtimeErrorTextOf } from "../../../error_code";
 import { logger } from "../../../logger";
+import type { StoredTableFacts } from "../domain/extract_generation";
 import type { EligibilityRefusals } from "../domain/package_plan";
 import type { PlanDiagnostic } from "../domain/plan_diagnostic";
 import {
@@ -342,6 +343,8 @@ export function reportSourceBuilt(
       ManifestEntry,
       "buildDurationMs" | "rowCount" | "queryCostBytes" | "refresh"
    >,
+   /** An extract table's files and bytes after the build. */
+   storedTable?: StoredTableFacts,
 ): void {
    const run = currentRun.getStore();
    if (run) {
@@ -375,6 +378,7 @@ export function reportSourceBuilt(
          ? { bytesRead: entry.queryCostBytes }
          : {}),
       ...(entry.refresh === "none" ? { refresh: "skipped" } : {}),
+      ...(storedTable ? { storedTable } : {}),
    });
 }
 
@@ -583,7 +587,7 @@ export async function withReclaimReport<T>(
 /** Record a best-effort table drop, and count it in the reclaim pass it is in. */
 export function recordDropTables(
    outcome: "success" | "failure",
-   tier: BuildTier | "storage",
+   tier: BuildTier,
    occasion: DropOccasion,
 ): void {
    const tally = currentReclaim.getStore();

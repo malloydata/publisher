@@ -1,0 +1,112 @@
+{
+  "extracts": [
+    {
+      "target": "credible.recent_body",
+      "targetKind": "source",
+      "queryName": "recent_body",
+      "modelPath": "m.malloy",
+      "origin": "pg (postgres)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "amount",
+          "type": "number"
+        },
+        {
+          "name": "created_at",
+          "type": "timestamp"
+        }
+      ],
+      "upstreams": []
+    },
+    {
+      "target": "credible.recent_read",
+      "targetKind": "source",
+      "queryName": "recent_read",
+      "modelPath": "m.malloy",
+      "origin": "pg (postgres)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "amount",
+          "type": "number"
+        },
+        {
+          "name": "created_at",
+          "type": "timestamp"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "a window in the persisted query",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "total": 885
+          },
+          {
+            "region": "north",
+            "total": 1316
+          },
+          {
+            "region": "south",
+            "total": 1257.5
+          },
+          {
+            "region": "west",
+            "total": 1112.5
+          },
+          {
+            "region": null,
+            "total": 71.5
+          }
+        ]
+      },
+      {
+        "query": "a window in the extend block",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "total": 885
+          },
+          {
+            "region": "north",
+            "total": 1316
+          },
+          {
+            "region": "south",
+            "total": 1257.5
+          },
+          {
+            "region": "west",
+            "total": 1112.5
+          },
+          {
+            "region": null,
+            "total": 71.5
+          }
+        ]
+      }
+    ]
+  ]
+}

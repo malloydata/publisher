@@ -51,6 +51,7 @@ import { SourceMap } from "../../../src/service/materialization/text/source_map"
 import type { RollupVariantPlan } from "../../../src/service/materialization/domain/table_plans";
 import {
    pairLeafKeyChecksOf,
+   runGrainJoinKeyCheck,
    runKeyCheck,
 } from "../../../src/service/materialization/run/inline_uniqueness";
 import { createModelRuntime } from "../../../src/service/model_runtime";
@@ -296,7 +297,7 @@ export interface R4Fixture {
       freshness: {
          dataAsOf: string;
          freshnessWindowSeconds: number;
-         freshnessFallback: "live" | "stale_ok" | "fail";
+         freshnessFallback: "live" | "stale_ok";
       },
    ): () => void;
    /** One query under the bindings already set, with nothing around it. */
@@ -656,7 +657,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
          const record =
             checks === "unique"
                ? { unique: true }
-               : await runKeyCheck(
+               : await runGrainJoinKeyCheck(
                     check,
                     connections.get(check.connectionName ?? "duckdb") ?? duckdb,
                  );
@@ -689,9 +690,17 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
             dialect: duckdb.dialectName,
             sourceName: source.name,
          });
+         // And the warehouse's own column types (database_native_types.ts).
+         const rollupNative = await strictCapture(capturedNativeSchema, {
+            run: (sql) => duckdb.runSQL(sql, { rowLimit: 100_000 }),
+            physicalTableName: table,
+            dialect: duckdb.dialectName,
+            sourceName: source.name,
+         });
          databaseEntries[target.buildId] = {
             tableName: table,
             ...(rollupSchema ? { schema: rollupSchema } : {}),
+            ...(rollupNative ? { nativeSchema: rollupNative } : {}),
             // Its column contract, as a build records it.
             contract: await captureTableContract({
                connection: duckdb,
@@ -1116,7 +1125,7 @@ export async function buildScenario(scenario: R4Scenario): Promise<R4Fixture> {
       model,
       viewRefusals,
       rollupRefusals: (rollups?.refused ?? []).map((r) => ({
-         reason: r.tier === "unservable" ? r.refused.reason : r.code,
+         reason: r.outcome === "unservable" ? r.refused.reason : r.code,
          sourceName: r.sourceName,
       })),
       materializePlans: Object.fromEntries(

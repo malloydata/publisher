@@ -236,7 +236,7 @@ describe("each mechanism's refusal projector", () => {
          ),
       ).toEqual({
          route: "materialize",
-         tier: "malformed",
+         outcome: "malformed",
          code: "materialize-invalid",
          message: '#(materialize) on source "s" is invalid: bad key.',
          subject: "s",
@@ -260,7 +260,7 @@ describe("each mechanism's refusal projector", () => {
          ),
       ).toEqual({
          route: "materialize",
-         tier: "malformed",
+         outcome: "malformed",
          code: "materialization-table-collision",
          message: '#(materialize) on source "s" is invalid: collides.',
          subject: "s",
@@ -286,7 +286,7 @@ describe("each mechanism's refusal projector", () => {
          ),
       ).toEqual({
          route: "materialize",
-         tier: "unservable",
+         outcome: "unservable",
          code: "materialize-not-built",
          message:
             '#(materialize) on source "s" is not built, so the source is served live: no id.',
@@ -308,7 +308,7 @@ describe("each mechanism's refusal projector", () => {
          ),
       ).toEqual({
          route: "@",
-         tier: "malformed",
+         outcome: "malformed",
          code: "persist-invalid",
          message:
             '#@ persist on view "v" of source "s" is invalid: unreadable.',
@@ -326,7 +326,7 @@ describe("each mechanism's refusal projector", () => {
          ),
       ).toEqual({
          route: "@",
-         tier: "unservable",
+         outcome: "unservable",
          code: "persist-view-not-built",
          message:
             '#@ persist on view "v" of source "s" is not built, so the view is served live: off.',
@@ -354,7 +354,7 @@ describe("each mechanism's refusal projector", () => {
          ),
       ).toEqual({
          route: "@",
-         tier: "unservable",
+         outcome: "unservable",
          code: "persist-query-not-built",
          message:
             '#@ persist on query "q" is not built, so the query is answered live: multi. To store its result, persist a source over it instead (`#@ persist` on `source: q_result is q`) and query that source.',
@@ -373,7 +373,7 @@ describe("each mechanism's refusal projector", () => {
       expect(
          rollupRefusalFinding(
             {
-               tier: "malformed",
+               outcome: "malformed",
                code: "rollup-invalid",
                message: "m1",
                sourceName: "s",
@@ -383,7 +383,7 @@ describe("each mechanism's refusal projector", () => {
          ),
       ).toEqual({
          route: "rollup",
-         tier: "malformed",
+         outcome: "malformed",
          code: "rollup-invalid",
          message: "m1",
          subject: "s.t",
@@ -392,7 +392,7 @@ describe("each mechanism's refusal projector", () => {
       expect(
          rollupRefusalFinding(
             {
-               tier: "deprecated",
+               outcome: "deprecated",
                code: "deprecated-preaggregate-annotation",
                message: "m2",
                sourceName: "s",
@@ -401,7 +401,7 @@ describe("each mechanism's refusal projector", () => {
          ),
       ).toEqual({
          route: "rollup",
-         tier: "deprecated",
+         outcome: "deprecated",
          code: "deprecated-preaggregate-annotation",
          message: "m2",
          subject: "s",

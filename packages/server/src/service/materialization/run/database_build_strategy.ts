@@ -28,7 +28,6 @@ import type {
    DroppedTable,
    KeyCheck,
    KeyCheckRecord,
-   TierAdapter,
 } from "./tier";
 import { runKeyCheck } from "./inline_uniqueness";
 import { buildDatabaseDelta } from "./incremental_delta_strategy";
@@ -96,9 +95,7 @@ async function assertContainerExists(args: {
  * incremental source it also clears the ledger before the rebuild and records
  * the new boundary after it.
  */
-export class DatabaseTier
-   implements TierAdapter<DatabaseBuildRequest, DatabaseSite>
-{
+export class DatabaseTier {
    readonly tier = "database" as const;
 
    /** A delta for an incremental table the run can advance, else a rebuild in full. */
@@ -139,7 +136,12 @@ export class DatabaseTier
       if (dropErr !== undefined) throw dropErr;
    }
 
-   /** On the warehouse connection itself. */
+   /**
+    * Run a key check over a table on the warehouse connection itself: what
+    * it found, or undefined when it did not run. A throw is read as the
+    * same: the key is unknown and the build goes on (instructed_build.ts,
+    * checkKeyAndWarn).
+    */
    checkKey(
       site: DatabaseSite,
       check: KeyCheck,

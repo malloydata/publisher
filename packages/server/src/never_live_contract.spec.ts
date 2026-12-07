@@ -35,7 +35,7 @@ describe("the neverLive contract", () => {
       ["v1", schemasOf("api-doc.v1.yaml")],
    ] as const) {
       for (const schema of ["PersistSourcePlan", "RefusedSource"]) {
-         it(`${name}: ${schema}.neverLive is an optional boolean, absent meaning false, not yet emitted`, () => {
+         it(`${name}: ${schema}.neverLive is an optional boolean, absent meaning false`, () => {
             const field = schemas[schema].properties?.neverLive;
             expect(field?.type).toBe("boolean");
             expect(schemas[schema].required ?? []).not.toContain("neverLive");

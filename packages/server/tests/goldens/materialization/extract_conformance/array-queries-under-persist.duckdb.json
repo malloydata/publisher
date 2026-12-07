@@ -1,0 +1,7 @@
+{
+  "loadError": [
+    "The package's #(extract) declarations cannot be bound:",
+    "m.malloy:19: [extract-type-unmapped] cart_rows.items is array on duckdb; no DuckDB type holds it exactly"
+  ],
+  "rounds": []
+}

@@ -6,8 +6,9 @@
  * DuckLake connection (catalog in Postgres), on a real server: each is
  * planned as a database-tier table in its own connection (no extract, no
  * destination); a run builds it with no `destination` in its instructions,
- * into the catalog's `main`, and refuses an instruction that names one; once
- * bound, its readers answer from the stored table, not live, and keep doing
+ * into the catalog's `main` (an instruction that names one is accepted and
+ * ignored for one release: managed_build_credentials.integration.spec.ts);
+ * once bound, its readers answer from the stored table, not live, and keep doing
  * so across a restart.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres server the test may
@@ -322,31 +323,6 @@ describe.skipIf(!url)(
          }
          expect(planned[QUERY].origin).toBe("query");
          expect(planned.amounts.origin).toBe("materialize");
-      });
-
-      it("refuses an instruction that names a destination for them", async () => {
-         for (const name of BUILT) {
-            const id = planned[name].sourceEntityId;
-            const refused = await createRun({
-               buildInstructions: {
-                  sources: [
-                     {
-                        sourceEntityId: id,
-                        materializedTableId: `${name}_d`,
-                        physicalTableName: `${name}_d`,
-                        destination: "lake",
-                     },
-                  ],
-               },
-            });
-            expect([refused.status, refused.body.reason]).toEqual([
-               400,
-               "BUILD_INSTRUCTIONS_INVALID",
-            ]);
-            expect(String(refused.body.message)).toContain(
-               "BuildInstruction.destination",
-            );
-         }
       });
 
       it("builds both into the catalog's main with no destination", async () => {

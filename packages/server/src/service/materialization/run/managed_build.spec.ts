@@ -18,7 +18,7 @@ import {
 } from "../../../errors";
 import { fakeSource } from "../../../test_helpers/materialization_test_fixtures";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
-import type { BuildInstruction } from "../domain/types";
+import { entryDestination, type BuildInstruction } from "../domain/types";
 import { onWritableConnection } from "./managed_build";
 import { buildSource } from "./source_build";
 import { markOwnedTable, probeTableHolder } from "./table_ownership";
@@ -90,7 +90,7 @@ describe.skipIf(process.platform === "win32")(
          );
          expect(entry.physicalTableName).toBe("orders_by_k");
          expect(entry.connectionName).toBe("lake");
-         expect(entry.storageDestinationName).toBeUndefined();
+         expect(entryDestination(entry)).toBeUndefined();
          const rows = await lake.query(
             "SELECT k, total FROM lake.main.orders_by_k ORDER BY k",
          );

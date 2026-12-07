@@ -37,6 +37,10 @@ import {
    dialectsWith,
 } from "../domain/dialect";
 import { DURATION_UNIT_TEXT } from "../domain/freshness";
+import {
+   MAX_LOOKBACK_SECONDS,
+   STORED_LOOKBACK_TYPES,
+} from "../domain/watermark";
 import type {
    IncrementalDeclaration,
    ResolvedName,
@@ -117,7 +121,7 @@ function malformedMessage(
    if (key === "lookback" && (problem === "array" || problem === "empty")) {
       return (
          `${where} declares lookback=${problem === "array" ? "[…] as a tag ARRAY" : '"" (empty)'}. ` +
-         `Write ONE quoted duration, such as lookback="2 days", or remove the ` +
+         `Write ONE quoted duration, such as lookback="2d", or remove the ` +
          `key (use -lookback to strip one inherited from a parent source).`
       );
    }
@@ -125,13 +129,8 @@ function malformedMessage(
       case "array":
          return (
             `${where} declares ${key}=[…] as a tag ARRAY. Write ONE quoted ` +
-            `string instead: ${key}="order_date"` +
-            (key === "merge_key"
-               ? `, and separate a compound key with commas inside that one ` +
-                 `string — merge_key="order_id, region".`
-               : `.`) +
-            ` An array value is dropped from the annotation's scalar fields, so ` +
-            `the key would otherwise read as undeclared.`
+            `string instead: ${key}="order_date". A list is read only on ` +
+            `merge_key=, as merge_key=["order_id","region"].`
          );
       case "empty":
          return (
@@ -142,7 +141,7 @@ function malformedMessage(
       case "empty-entry":
          return (
             `${where} declares a merge_key= list with an empty entry (e.g. ` +
-            `merge_key="order_id,,region"). Remove the stray comma — an empty ` +
+            `merge_key=["order_id","","region"]). Remove it — an empty ` +
             `entry would silently narrow row identity to fewer columns than ` +
             `intended.`
          );
@@ -417,9 +416,6 @@ function judgeSource(source: IncrementalPolicySource): {
    return { invalid: out, unbuildable };
 }
 
-/** The longest `lookback=` a source may declare: 365 days. */
-export const MAX_LOOKBACK_SECONDS = 365 * 86_400;
-
 /**
  * Rule 13: `lookback=` moves a delta's start back by a duration, below the
  * newest stored watermark, and re-reads rows the table already holds. A
@@ -449,7 +445,7 @@ function lookbackRejections(
       out.push(
          `${where} declares lookback=${JSON.stringify(d.lookback.text)}, ` +
             `which is not a duration. Write a positive whole number and one ` +
-            `unit of ${DURATION_UNIT_TEXT}, such as lookback="2 days" or ` +
+            `unit of ${DURATION_UNIT_TEXT}, such as lookback="2d" or ` +
             `lookback="36h".`,
       );
    }
@@ -466,8 +462,7 @@ function lookbackRejections(
    if (
       watermark !== undefined &&
       watermark.kind !== "unresolved" &&
-      watermark.malloyType !== "date" &&
-      watermark.malloyType !== "timestamp"
+      !STORED_LOOKBACK_TYPES.has(watermark.malloyType)
    ) {
       out.push(
          `${where} declares lookback= with watermark="${watermark.name}", of ` +

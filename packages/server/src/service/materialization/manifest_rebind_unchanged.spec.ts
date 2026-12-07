@@ -96,7 +96,7 @@ async function bindManifest(
       database: database(),
       databaseAsGiven: true,
       observed: new Map([[ADDRESS, observed]]),
-      storage: stored(),
+      extracts: stored(),
    });
    b.markManifestBound("gs://bucket/manifest.json");
    b.recordManifestBound(KEY);
@@ -138,14 +138,14 @@ describe("each way it can differ binds in full", () => {
    it("a commit since (a bind of other entries, a retry's, a rebind after drift)", async () => {
       const { binding } = await lifecycle();
       await bindManifest(binding);
-      await binding.bindCompiled({ storage: stored() });
+      await binding.bindCompiled({ extracts: stored() });
       expect(binding.manifestRebindUnchanged(KEY)).toBe(false);
    });
 
    it("a direct bind since", async () => {
       const { binding } = await lifecycle();
       await bindManifest(binding);
-      binding.bind({ storage: {} });
+      binding.bind({ extracts: {} });
       expect(binding.manifestRebindUnchanged(KEY)).toBe(false);
    });
 

@@ -22,6 +22,7 @@
  * (`ducklakeStoresAsDouble`), so the bind never reads it as exact.
  */
 
+import { runBounded } from "../domain/bounded_pool";
 import { runAsInternalStatement } from "../../duckdb_lockdown";
 import type { Connection } from "@malloydata/malloy";
 import { isTransientDatabaseError } from "../../../transient_database_errors";
@@ -642,21 +643,4 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
          timer = setTimeout(() => reject(new CatalogReadTimeout(ms)), ms);
       }),
    ]).finally(() => clearTimeout(timer));
-}
-
-/** Run `tasks`, at most `limit` at once. */
-async function runBounded(
-   tasks: (() => Promise<void>)[],
-   limit: number,
-): Promise<void> {
-   let next = 0;
-   const worker = async () => {
-      while (next < tasks.length) {
-         const task = tasks[next++];
-         await task();
-      }
-   };
-   await Promise.all(
-      Array.from({ length: Math.min(limit, tasks.length) }, worker),
-   );
 }

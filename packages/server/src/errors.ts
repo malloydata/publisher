@@ -1980,19 +1980,19 @@ export class IndexSourceUnbuiltError extends Error {
 
 /**
  * Why a reader of an extract was refused ({@link ExtractUnavailableError}):
- * `EXTRACT_NOT_BUILT`, no table for the target here (not built, or not yet
+ * `EXTRACT_AWAITING_BUILD`, no table for the target here (not built, or not yet
  * bound on this replica); `EXTRACT_REFUSED`, the extract was refused when
  * the package loaded, the message saying why; `EXTRACT_EXPIRED`, its table
  * is older than its `freshness.max=`.
  */
 export type ExtractUnavailableReason =
-   | "EXTRACT_NOT_BUILT"
+   | "EXTRACT_AWAITING_BUILD"
    | "EXTRACT_REFUSED"
    | "EXTRACT_EXPIRED";
 
 /** What each {@link ExtractUnavailableReason} says, in the refusal's message. */
 const EXTRACT_UNAVAILABLE_PHRASES: Record<ExtractUnavailableReason, string> = {
-   EXTRACT_NOT_BUILT: "it has no built table here yet",
+   EXTRACT_AWAITING_BUILD: "it has no built table here yet",
    EXTRACT_REFUSED: "it was refused when the package loaded",
    EXTRACT_EXPIRED: "its table is older than its freshness.max=",
 };
@@ -3597,7 +3597,7 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: (error) => [
             "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
-            error.reason === "EXTRACT_NOT_BUILT"
+            error.reason === "EXTRACT_AWAITING_BUILD"
                ? "Retry once the extract is built."
                : error.reason === "EXTRACT_EXPIRED"
                  ? "Its table is older than its freshness.max=; it answers again once a refresh succeeds."

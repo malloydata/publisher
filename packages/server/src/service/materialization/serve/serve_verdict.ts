@@ -19,7 +19,7 @@
 
 import type { components } from "../../../api";
 import { SQL_EMBED_FIX } from "../domain/source_decline";
-import type { Tier } from "../domain/vocabulary";
+import type { StoredTier } from "../domain/vocabulary";
 import {
    isPersistedQuerySourceID,
    isPersistedResultSourceID,
@@ -178,7 +178,7 @@ export interface ServeVerdict {
     */
    origin: TableOrigin;
    /** Where its table lives: the source's own connection. */
-   tier: Tier;
+   tier: StoredTier;
    /**
     * `serves`: bound, and queries can be answered from its table.
     * `awaiting_build`: nothing is bound yet; queries will be answered from
@@ -743,16 +743,13 @@ function boundVerdict(
          : {}),
    };
    const base = { ...s.base, ...where };
-   // Left out of every copy only because a `.sql()` source's `%{}` reads it
-   // on another connection than its table: said as that, with its fix.
-   const sqlEmbedReasons = new Set(
-      (copy?.notServedIn ?? []).flatMap((n) => n.reasons),
-   );
+   // Left out of every copy only because a `.sql()` source embeds it bare:
+   // said as that, with its fix.
    const onlySqlEmbed =
       copy !== undefined &&
       copy.notServedIn.length > 0 &&
-      [...sqlEmbedReasons].every(
-         (r) => r === "sql_embed_cross_connection" || r === "sql_embed_bare",
+      copy.notServedIn.every((n) =>
+         n.reasons.every((r) => r === "sql_embed_bare"),
       );
    const notServed = (): ServeVerdict =>
       onlySqlEmbed
@@ -760,19 +757,13 @@ function boundVerdict(
               ...live(
                  "served_copy",
                  `${subject}'s table is bound, but a \`.sql()\` source's ` +
-                    "`%{}` reads it " +
-                    (sqlEmbedReasons.has("sql_embed_bare")
-                       ? "whole (`%{ <source> }`), which its stored table " +
-                         "cannot be embedded as"
-                       : "with SQL that runs on another connection than its " +
-                         "table is read on, which a `%{}` cannot reach") +
-                    ", so no query is answered from it (" +
+                    "`%{}` reads it whole (`%{ <source> }`), which its " +
+                    "stored table cannot be embedded as, so no query is " +
+                    "answered from it (" +
                     copy.notServedIn.map((n) => n.model).join(", ") +
                     "). The served-copy-not-served warning names the " +
                     "`.sql()` source.",
-                 [...sqlEmbedReasons].map(
-                    (r) => SQL_EMBED_FIX[r as keyof typeof SQL_EMBED_FIX],
-                 ),
+                 [SQL_EMBED_FIX],
               ),
               ...where,
            }

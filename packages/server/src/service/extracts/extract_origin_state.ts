@@ -2,23 +2,26 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The origin-state rule (settled 29; `docs/extracts.md`, Findings): a
- * load-time finding that comes from the origin's state rather than the
- * author's text does not refuse an extract that has a generation bound at
- * its current address in the manifest bound at (re)load. The extract stays
- * `bound`, keeps serving that generation with `finding` set and a package
- * warning naming it, and the next build fails without changing what serves.
- * With no generation bound it refuses the extract. Every other finding
- * refuses the extract whatever is bound.
+ * The extract outcome rule (`docs/extracts.md`, Findings), for a
+ * hand-written extract and a generated one alike, decided at load the same
+ * way standalone and hosted:
  *
- * Five codes are origin-state, all from the load-time describe: an origin
- * that cannot be reached, a column retyped to a type no stored type holds, a
- * numeric that lost its fixed scale, and text recollated to compare
- * differently, acknowledgeably or not. `extract-precision-lost` is not
- * among them: it is a build failure, never a load finding.
+ * - An author or configuration finding fails the load, whatever is bound.
+ * - A finding of the origin's state fails the load when no generation is
+ *   bound at the extract's current address in the manifest bound at
+ *   (re)load. With one bound, the extract stays `bound`, keeps serving that
+ *   generation with `finding` set and a package warning naming it, and the
+ *   next build fails without changing what serves.
+ * - An origin that cannot be reached never fails the load: with nothing
+ *   bound the extract is refused alone (its readers answer 409
+ *   `EXTRACT_REFUSED`), and with a generation bound it holds.
  *
- * Owned by phase 1 (#2197), whose binder applies it (extract_binding.ts);
- * the one implementation every origin stream calls.
+ * Six codes are origin-state: an origin that answered without what the
+ * query reads, a column retyped to a type no stored type holds, a numeric
+ * that lost its fixed scale, text recollated to compare differently,
+ * acknowledgeably or not, and a watermark retyped to one an incremental
+ * extract cannot bound exactly. `extract-precision-lost` is not among them:
+ * it is a build failure, never a load finding.
  *
  * Pure.
  */
@@ -28,7 +31,7 @@ import type { components } from "../../api";
 /** The contract's finding codes (`ExtractFindingCode`). */
 export type ExtractFindingCode = components["schemas"]["ExtractFindingCode"];
 
-/** The load-time finding codes that can come from the origin's state. */
+/** The load-time finding codes that come from the origin's state: each outlives a bound generation. */
 export const ORIGIN_STATE_CODES: ReadonlySet<ExtractFindingCode> = new Set([
    "extract-origin-unreachable",
    "extract-origin-incompatible",
@@ -36,7 +39,35 @@ export const ORIGIN_STATE_CODES: ReadonlySet<ExtractFindingCode> = new Set([
    "extract-numeric-unconstrained",
    "extract-collation-unacknowledged",
    "extract-collation-unsupported",
+   "extract-watermark-unsupported",
 ]);
+
+/** What a finding at load does to its extract's package load. */
+export type LoadOutcome =
+   /** The package's load fails. */
+   | "fails_load"
+   /** The extract keeps serving its bound generation, warned. */
+   | "holds"
+   /** The extract alone is refused; the package loads. */
+   | "refused";
+
+/**
+ * What `finding` does at load, given whether a generation is bound at its
+ * extract's current address (the module comment). A code this module does
+ * not know is an author's finding, and fails the load.
+ */
+export function loadOutcome(
+   finding: OriginStateFinding,
+   generationBound: boolean,
+): LoadOutcome {
+   if (ORIGIN_STATE_CODES.has(finding.code as ExtractFindingCode)) {
+      if (generationBound) return "holds";
+      return finding.code === "extract-origin-unreachable"
+         ? "refused"
+         : "fails_load";
+   }
+   return "fails_load";
+}
 
 /** The parts of a finding the rule reads. */
 export interface OriginStateFinding {

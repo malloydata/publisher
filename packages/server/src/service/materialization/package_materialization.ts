@@ -61,6 +61,7 @@ import {
 } from "./plan/load_gate_text";
 import { incrementalPolicyAdvisories } from "./plan/incremental_policy";
 import type { PersistNameProblem } from "./domain/package_plan";
+import type { PlannedExtract } from "./domain/extract_generation";
 import { type Snapshot } from "./domain/binding";
 import { type ServeVerdict } from "./serve/serve_verdict";
 import * as warnings from "./package_warnings";
@@ -84,6 +85,7 @@ import { SourceMap } from "./text/source_map";
 import { gateJoinFreshnessWarnings } from "./plan/gate_join_freshness";
 import type { KeptTable } from "./domain/types";
 import { type UnprovenGeneration } from "./run/incremental_upstream";
+import { splitManifestEntries } from "./run/manifest_loader";
 import { isRollupOrigin } from "./domain/table_plans";
 import type {
    BuildManifest,
@@ -98,6 +100,15 @@ type ApiPackageWarning = NonNullable<ApiPackage["warnings"]>[number];
 
 /** A plan that plans nothing, as the build-plan route answers for none. */
 const EMPTY_PLAN: BuildPlan = { graphs: [], sources: {} };
+
+/** The served plan of a package that declares no persist source. */
+const EMPTY_SERVED_PLAN: BuildPlan = Object.freeze({
+   graphs: [],
+   sources: {},
+   refusedSources: {},
+   omittedSources: [],
+   omittedFiles: [],
+});
 
 import type { BoundTables } from "./host";
 import {
@@ -244,6 +255,30 @@ export class PackageMaterialization {
 
    getBuildPlan(): BuildPlan | null {
       return this.plan.buildPlan;
+   }
+
+   /**
+    * The build plan as a host reads it (`GET …/build-plan`): the persist
+    * plan, with each `#(index)` dimension's upstreams rendered against it,
+    * and the package's extracts. A package that declares no persist source
+    * answers an empty persist plan, its indexes listed all the same.
+    */
+   getServedBuildPlan(): BuildPlan {
+      return this.plan.servedBuildPlan(
+         this.withIndexUpstreams(this.plan.buildPlan ?? EMPTY_SERVED_PLAN),
+      );
+   }
+
+   /** See PlanLifecycle.extractPlan. */
+   getExtractPlan(): readonly PlannedExtract[] {
+      return this.plan.extractPlan;
+   }
+
+   /** See PlanLifecycle.refreshExtractPlan. */
+   refreshExtractPlan(
+      plan: () => Promise<readonly PlannedExtract[]>,
+   ): Promise<void> {
+      return this.plan.refreshExtractPlan(plan);
    }
 
    /** Whether the build plan could not be derived, so `getBuildPlan` says nothing. */
@@ -479,6 +514,18 @@ export class PackageMaterialization {
    }
 
    /**
+    * The snapshot a bind of a run's database `entries` would make, without
+    * binding them ({@link BindingLifecycle.snapshotOver}): what a build
+    * over this run's stored tables routes its query through.
+    */
+   snapshotOver(entries: Record<string, ManifestEntry>): Promise<Snapshot> {
+      return this.binding.snapshotOver(
+         splitManifestEntries(entries, "a run's entries", { quiet: true })
+            .tableNameManifest,
+      );
+   }
+
+   /**
     * The `sourceEntityId`s pre-aggregation synthesized, read off the plan's
     * `origin` (never the rollup naming convention, which an author's source
     * could share). Memoized on plan identity; the plan is replaced wholesale.
@@ -668,8 +715,8 @@ export class PackageMaterialization {
 
    /**
     * Give the package the environment's deployment facts its publish warnings
-    * read, read live on every package read, so a destination configured
-    * after the load clears its warning with no reload.
+    * read, read live on every package read, so a connection edited after the
+    * load changes its warning with no reload.
     */
    setDeploymentFacts(facts: DeploymentFacts): void {
       this.deploymentFacts = facts;
@@ -1104,10 +1151,7 @@ export class PackageMaterialization {
    }
 
    servedCopyWarnings(): ApiPackageWarning[] {
-      const materialized = this.plan.materializePlans;
-      return warnings.servedCopyWarnings(this.owner.models(), (sourceID) =>
-         Object.hasOwn(materialized, sourceID),
-      );
+      return warnings.servedCopyWarnings(this.owner.models());
    }
 
    /** See {@link BindingLifecycle.databaseTableUnreadWarnings}. */

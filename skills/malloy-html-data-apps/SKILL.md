@@ -15,7 +15,7 @@ SPDX-License-Identifier: MIT
 
 | The user wants | Use |
 |---|---|
-| A dashboard, a notebook, a report or a data story | a Malloy report (`<slug>.malloy` at the package root, `layout=grid` for a dashboard, `layout=linear` for a story; the `malloy-reports` skill) |
+| A dashboard, a notebook, a report or a data story | a Malloy report (`<slug>.malloy` at the package root, `layout="grid"` for a dashboard, `layout="linear"` for a story; the `malloy-reports` skill) |
 | An app or a page of its own: several pages a reader moves between, a page for each thing they open, its own design, HTML and JavaScript with no toolchain | this skill (an HTML data app) |
 | A React app with managed components | the Publisher React SDK (out of scope here) |
 | Point-and-click exploration, no code | the Publisher Explorer |

@@ -4,12 +4,15 @@
 /**
  * The one reader of materialization's annotations: every `#@` line
  * (`persist`, a v1 `preaggregate`, a persisted view's), `#(materialize)`,
- * `#(rollup)` and a model's `##` and `##!` lines are parsed here and
- * nowhere else in materialization (the annotation ratchet,
- * `layer_rules.spec.ts`), and a declaration's place is decided by one rule,
- * {@link placementOf}.
+ * `#(rollup)`, `#(extract)` and a model's `##` and `##!` lines are parsed
+ * here and nowhere else in materialization or `service/extracts` (the
+ * annotation ratchet, `layer_rules.spec.ts`), and a declaration's place is
+ * decided by one rule, {@link placementOf}. Whether a note is on a route,
+ * and which key opens it, is `declaresRoute` (annotation_reader.ts), which
+ * serve and text read too.
  *
- * Internal to plan: a table plan carries what it resolved.
+ * Read by plan, and by `service/extracts` (the extract scan and the
+ * `storage=` rewrite, rule R12): a table plan carries what it resolved.
  *
  * The placement rule, for every route alike: a table builds in the
  * database tier, in the source's own warehouse; `name=` names it, written
@@ -26,6 +29,7 @@
  * Pure: reads only the annotations it is handed.
  */
 
+import type { AnnotationFields } from "../domain/types";
 import { Annotations } from "@malloydata/malloy";
 import { isQueryShaped } from "../domain/query_shaped";
 import { routeOfNote } from "../../annotation_reader";
@@ -238,10 +242,8 @@ export function tableOwnerOf(
  * `#(rollup)`) has none.
  */
 export function placementOf(tag: RouteTag, key?: string): PlacementRead {
-   const inside = (k: string) =>
-      key === undefined ? undefined : tag.text(key, k);
    const nested = key !== undefined && tag.has(key, "storage");
-   const name = inside("name") ?? tag.text("name");
+   const name = placedNameOf(tag, key);
    const placement: Placement = {
       tier: "database",
       ...(name !== undefined ? { name } : {}),
@@ -250,28 +252,47 @@ export function placementOf(tag: RouteTag, key?: string): PlacementRead {
    return { refused: EMPTY_STORAGE_REFUSAL };
 }
 
-/**
- * Whether `tag` writes a `storage=` that names nothing (empty, only
- * whitespace, or not text: a list or a block). The nested form wins whenever
- * it is written, even when it is unusable.
- */
-export function emptyStorageOf(tag: RouteTag, key?: string): boolean {
-   const nested = key !== undefined && tag.has(key, "storage");
-   if (!nested && !tag.has("storage")) return false;
-   const storage = nested ? tag.text(key, "storage") : tag.text("storage");
-   return (storage?.trim() ?? "") === "";
+/** The `name=` a declaration read as `tag` writes, inside `key` or beside it, the form inside winning. */
+export function placedNameOf(tag: RouteTag, key?: string): string | undefined {
+   return (
+      (key === undefined ? undefined : tag.text(key, "name")) ??
+      tag.text("name")
+   );
 }
 
 /**
- * Every scalar `key=value` of a source's `#@` route, with `name=` as
- * {@link placementOf} reads it for `#@ persist` (written inside the key or
- * beside it); {} when the route does not parse. The control plane reads
- * `name` as the table's name; the rest flows through unread.
+ * The destination a declaration read as `tag` names with `storage=`, trimmed,
+ * or undefined when it writes none or one that names nothing (empty, only
+ * whitespace, or not text: a list or a block). The nested form wins whenever
+ * it is written, even when it is unusable.
+ */
+export function storageOf(tag: RouteTag, key?: string): string | undefined {
+   const nested = key !== undefined && tag.has(key, "storage");
+   const storage = nested ? tag.text(key, "storage") : tag.text("storage");
+   return storage?.trim() || undefined;
+}
+
+/** Whether `tag` writes a `storage=` that names nothing ({@link storageOf}). */
+export function emptyStorageOf(tag: RouteTag, key?: string): boolean {
+   const nested = key !== undefined && tag.has(key, "storage");
+   if (!nested && !tag.has("storage")) return false;
+   return storageOf(tag, key) === undefined;
+}
+
+/** The {@link AnnotationFields} keys the control plane reads, each always a string. */
+const STRING_FIELDS: ReadonlySet<string> = new Set(["name", "refresh"]);
+
+/**
+ * Every `key=value` of a source's `#@` route whose value is a string or a
+ * list of strings, with `name=` as {@link placementOf} reads it for
+ * `#@ persist` (written inside the key or beside it); {} when the route does
+ * not parse. The control plane reads `name` as the table's name; the rest
+ * flows through unread.
  */
 export function persistAnnotationFields(
    annotations: Annotations,
-): Record<string, string> {
-   const out: Record<string, string> = {};
+): AnnotationFields {
+   const out: AnnotationFields = {};
    let tag: RouteTag;
    try {
       tag = readRoute(annotations, "@").tag;
@@ -279,6 +300,15 @@ export function persistAnnotationFields(
       return out;
    }
    for (const [key, value] of tag.entries()) {
+      const list = tag.array(key);
+      if (list !== undefined) {
+         if (STRING_FIELDS.has(key)) continue;
+         const texts = list.map((item) => item.text());
+         if (texts.every((t): t is string => typeof t === "string")) {
+            out[key] = texts;
+         }
+         continue;
+      }
       const text = value.text();
       if (text !== undefined) out[key] = text;
    }

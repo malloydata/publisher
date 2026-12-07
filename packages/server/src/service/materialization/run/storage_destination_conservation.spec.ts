@@ -22,7 +22,7 @@ import * as connection from "../../connection";
 import { storageDestinationRoot } from "../../connection_config";
 import {
    assertSupportedDestination,
-   buildSourceIntoStorage,
+   buildGeneration,
    requireDuckLakeConfig,
 } from "./materialization_build_session";
 import { cleanupStorageFiles, listStorageTables } from "./storage_admin";
@@ -242,7 +242,7 @@ const load = (dest: ApiConnection) =>
 /** A build from a stubbed Postgres warehouse; the session's opening SETs too. */
 async function build(dest: ApiConnection): Promise<Record<string, unknown>> {
    const result = await outcome(async () => {
-      const built = await buildSourceIntoStorage({
+      const built = await buildGeneration({
          destinationName: "lake",
          destinationConnection: dest,
          sourceConnection: { name: "wh", type: "postgres" },
@@ -272,7 +272,7 @@ async function build(dest: ApiConnection): Promise<Record<string, unknown>> {
 /** A build whose source is the destination's own connection: never passed through. */
 const selfBuild = (dest: ApiConnection) =>
    traced(async () => {
-      const built = await buildSourceIntoStorage({
+      const built = await buildGeneration({
          destinationName: "lake",
          destinationConnection: dest,
          sourceConnection: dest,

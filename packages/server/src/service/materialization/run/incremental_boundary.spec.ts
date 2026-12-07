@@ -210,19 +210,23 @@ describe("a stored timestamp read back as text", () => {
 });
 
 describe("durationSeconds", () => {
-   it("reads a window's letters and the units' words", () => {
-      expect(durationSeconds("2 days")).toBe(172_800);
-      expect(durationSeconds("1 day")).toBe(86_400);
+   it("reads a window's letters, the one duration grammar", () => {
+      expect(durationSeconds("2d")).toBe(172_800);
+      expect(durationSeconds("1d")).toBe(86_400);
       expect(durationSeconds("36h")).toBe(129_600);
-      expect(durationSeconds("90 minutes")).toBe(5400);
-      expect(durationSeconds("1 week")).toBe(604_800);
-      expect(durationSeconds("45 seconds")).toBe(45);
+      expect(durationSeconds("90m")).toBe(5400);
+      expect(durationSeconds("1w")).toBe(604_800);
+      expect(durationSeconds("45s")).toBe(45);
    });
 
-   it("refuses anything else", () => {
+   it("refuses anything else, word units included", () => {
       for (const text of [
          "",
          "2",
+         "2 days",
+         "1 day",
+         "90 minutes",
+         "1 week",
          "0 days",
          "-1 day",
          "1.5 days",
@@ -748,6 +752,9 @@ describe("the late-row warning", () => {
       });
       expect(w.message).toContain('merge_key="id" is not unique');
       expect(w.message).toContain("merge_key_not_unique");
+      expect(w.message).toContain(
+         "a key repeated among them fails every refresh",
+      );
       expect(
          incrementalCheckWarnings(
             plan("persist", { merge_key: "id" }),

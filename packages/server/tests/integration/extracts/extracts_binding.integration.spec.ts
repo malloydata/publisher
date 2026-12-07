@@ -71,7 +71,7 @@ source: customers is credible.table('customers') extend {
 `;
 
 /** Its report: a page whose tiles run through the query route under its own path. */
-const REPORT = `##| artifact { layout=grid title="Orders"
+const REPORT = `##| artifact { layout="grid" title="Orders"
   tiles=[ "orders -> by_name" ]
 }
 |##
@@ -201,26 +201,6 @@ source: w_sales is pg.table('public.orders') -> {
   measure: revenue is amount.sum()
 }
 
-#(authorize) 'admin' = $ROLE
-source: locked is pg.table('public.orders')
-
-#(extract) into="credible.l_sales"
-source: l_sales is locked -> { select: id, amount } extend {
-  measure: revenue is amount.sum()
-}
-
-#(extract) into="credible.g_down"
-source: g_down is credible.table('g_sales') -> { select: id, amount } extend {
-  measure: revenue is amount.sum()
-}
-
-#(extract) into="credible.g_down_full"
-source: g_down_full is credible.table('credible.main.g_sales') -> {
-  select: id, amount
-} extend {
-  measure: revenue is amount.sum()
-}
-
 #(extract) into="credible.o_up"
 source: o_up is pg.table('public.orders') -> {
   select: id, account_id, name, amount
@@ -230,6 +210,44 @@ source: o_up is pg.table('public.orders') -> {
 
 #(extract) into="credible.o_down"
 source: o_down is credible.table('o_up') -> { select: id, amount } extend {
+  measure: revenue is amount.sum()
+}
+`;
+
+/**
+ * Extracts whose copied query reads a gated source, directly or as a chain
+ * over a gated upstream target: an author's finding, which fails the load.
+ */
+const GATED_REFUSED = `##! experimental.givens
+
+given:
+  ROLE :: string
+
+#(extract) into="credible.gr_sales"
+#(authorize) 'admin' = $ROLE
+source: gr_sales is pg.table('public.orders') -> {
+  select: id, account_id, name, amount
+} extend {
+  measure: revenue is amount.sum()
+}
+
+#(authorize) 'admin' = $ROLE
+source: locked is pg.table('public.orders')
+
+#(extract) into="credible.l_sales"
+source: l_sales is locked -> { select: id, amount } extend {
+  measure: revenue is amount.sum()
+}
+
+#(extract) into="credible.g_down"
+source: g_down is credible.table('gr_sales') -> { select: id, amount } extend {
+  measure: revenue is amount.sum()
+}
+
+#(extract) into="credible.g_down_full"
+source: g_down_full is credible.table('credible.main.gr_sales') -> {
+  select: id, amount
+} extend {
   measure: revenue is amount.sum()
 }
 `;
@@ -251,19 +269,22 @@ source: x_orders is pg.table('public.orders') -> {
 }
 `;
 
-/** Freshness and refusal: a max age, and an extract whose column maps to no DuckDB type. */
+/** An extract whose column maps to no DuckDB type, with no generation bound: its package fails to load. */
+const TAGGED = `#(extract) into="credible.tagged" freshness.window="1h"
+query: tagged_extract is pg.table('public.tagged') -> { select: id, tags }
+
+source: tagged is credible.table('tagged') extend { measure: n is count() }
+`;
+
+/** Freshness: a max age, and an entry with no dataAsOf. */
 const EDGES = `#(extract) into="credible.fresh" freshness.window="1s" freshness.max="1s"
 query: fresh_extract is pg.table('public.orders') -> { select: id }
-
-#(extract) into="credible.tagged" freshness.window="1h"
-query: tagged_extract is pg.table('public.tagged') -> { select: id, tags }
 
 #(extract) into="credible.undated" freshness.window="1h" freshness.max="1h"
 query: undated_extract is pg.table('public.orders') -> { select: id }
 
 source: fresh is credible.table('fresh') extend { measure: n is count() }
 source: undated is credible.table('undated') extend { measure: n is count() }
-source: tagged is credible.table('tagged') extend { measure: n is count() }
 source: customers is credible.table('customers') extend { measure: n is count() }
 `;
 
@@ -456,7 +477,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
       manifests[pkg][`extract-${target}`] = {
          sourceEntityId: `extract-${target}`,
          physicalTableName: `${address}__g${generation}`,
-         storageDestinationName: "credible",
+         destination: "credible",
          ...(dataAsOf !== null ? { dataAsOf } : {}),
          extract: {
             target,
@@ -612,11 +633,11 @@ describe.skipIf(!url)("extracts, bound at load", () => {
    const toolText = (result: unknown) =>
       JSON.stringify((result as { content?: unknown }).content ?? result);
 
-   /** EXTRACT_NOT_BUILT, 409, never a row: the assertion every surface makes. */
+   /** EXTRACT_AWAITING_BUILD, 409, never a row: the assertion every surface makes. */
    function expectNotBuilt(answer: Answer) {
       expect([answer.status, answer.body.reason]).toEqual([
          409,
-         "EXTRACT_NOT_BUILT",
+         "EXTRACT_AWAITING_BUILD",
       ]);
       expect(JSON.stringify(answer.body)).not.toContain("DECOY");
    }
@@ -674,6 +695,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          other: { "other.malloy": OTHER },
          plain: { "plain.malloy": PLAIN },
          edges: { "edges.malloy": EDGES },
+         tagged: { "tagged.malloy": TAGGED },
          served: { "served.malloy": SERVED },
          // Stored sources in a file that reads an extract's readers: one
          // joining a reader in an extension, one stored over a reader.
@@ -701,6 +723,11 @@ source: st_over is st_reader extend { primary_key: id }
 
 #@ persist
 query: pq is st_reader -> { group_by: name }
+
+source: st_rolled is st_reader extend {
+  #(rollup) grain=[name]
+  measure: n is count()
+}
 `,
          },
          // An extract, database rollups, a persisted view and a persisted
@@ -750,6 +777,7 @@ query: md_pq is md_queried -> { group_by: account_id; aggregate: q_total; order_
             "readers2.malloy": READERS2,
          },
          gated: { "gated.malloy": GATED },
+         gated_refused: { "gated.malloy": GATED_REFUSED },
          xconn: { "xconn.malloy": XCONN },
          // A served copy whose model reaches a re-rooted file only through
          // an import of an import: b imports m, m imports a, a declares.
@@ -830,6 +858,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
                "other",
                "plain",
                "edges",
+               "tagged",
                "served",
                "shapes",
                "astral",
@@ -837,6 +866,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
                "served2",
                "readers",
                "gated",
+               "gated_refused",
                "xconn",
                "stored",
                "stored_over",
@@ -846,7 +876,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
          );
       });
 
-      it("loads a package before its extract is built, and its readers fail EXTRACT_NOT_BUILT", async () => {
+      it("loads a package before its extract is built, and its readers fail EXTRACT_AWAITING_BUILD", async () => {
          const status = (await (
             await fetch(`${server!.baseUrl}/api/v0/status`)
          ).json()) as { loadErrors?: { package?: string }[] };
@@ -933,7 +963,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
          }
       });
 
-      it("fails EXTRACT_EXPIRED past freshness.max, and EXTRACT_REFUSED for an extract refused at load while the file's other sources serve", async () => {
+      it("fails EXTRACT_EXPIRED past freshness.max", async () => {
          const fresh = generationTable("edges", "credible.fresh", 1);
          await asBuild(fresh, [
             `CREATE TABLE ${fresh} AS SELECT 1::BIGINT AS id`,
@@ -962,18 +992,18 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
             generation: 1,
             freshnessMaxSeconds: 1,
          });
-         // `tags` is an array: no exact DuckDB type in this release's map.
-         const refused = await run(
-            "edges",
-            "edges.malloy",
-            "run: tagged -> { aggregate: n }",
+      });
+
+      it("fails the load of a package whose extract's column maps to no DuckDB type, with no generation bound, while the other packages serve", async () => {
+         const status = (await (
+            await fetch(`${server!.baseUrl}/api/v0/status`)
+         ).json()) as { loadErrors?: { package?: string; message?: string }[] };
+         const tagged = (status.loadErrors ?? []).filter(
+            (e) => e.package === "tagged",
          );
-         expect([refused.status, refused.body.reason]).toEqual([
-            409,
-            "EXTRACT_REFUSED",
-         ]);
-         expect(String(refused.body.message)).toContain(
-            "extract-type-unmapped",
+         // `tags` is an array: no exact DuckDB type in this release's map.
+         expect(tagged.map((e) => e.message ?? "").join("\n")).toContain(
+            "tagged.malloy:2: [extract-type-unmapped] tagged_extract.tags is array on pg",
          );
          const other = await run(
             "edges",
@@ -997,7 +1027,7 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
          );
          expect([answer.status, answer.body.reason]).toEqual([
             409,
-            "EXTRACT_NOT_BUILT",
+            "EXTRACT_AWAITING_BUILD",
          ]);
          await bindGeneration("edges", "credible.undated", 1);
          const dated = await run(
@@ -1117,7 +1147,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                   "sales.malloy",
                   "run: customers -> { aggregate: customer_count }",
                );
-               return answer.body.reason === "EXTRACT_NOT_BUILT";
+               return answer.body.reason === "EXTRACT_AWAITING_BUILD";
             }, 30_000);
             expectNotBuilt(
                await run(
@@ -1141,7 +1171,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             "run: base -> by_acct -> { aggregate: s is n.sum() }",
             "run: big -> { aggregate: total }",
          ];
-         // Before a generation is bound, each fails EXTRACT_NOT_BUILT.
+         // Before a generation is bound, each fails EXTRACT_AWAITING_BUILD.
          for (const malloy of calls) {
             const answer = await run("shapes", "shapes.malloy", malloy);
             expect([
@@ -1149,7 +1179,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                answer.status,
                answer.body.reason,
                answer.status === 409 ? "" : answer.body.message,
-            ]).toEqual([malloy, 409, "EXTRACT_NOT_BUILT", ""]);
+            ]).toEqual([malloy, 409, "EXTRACT_AWAITING_BUILD", ""]);
          }
          expectNotBuilt(
             await query("shapes", "shapes.malloy", {
@@ -1359,7 +1389,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             expect([malloy, answer.status, answer.body.reason]).toEqual([
                malloy,
                409,
-               "EXTRACT_NOT_BUILT",
+               "EXTRACT_AWAITING_BUILD",
             ]);
          }
          const viewTable = generationTable("astral", "credible.a_acct", 1);
@@ -1441,7 +1471,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             return (status.loadErrors ?? []).filter((e) => e.package === pkg);
          }
 
-         /** Run each of `calls` on `pkg`/`model`, expecting EXTRACT_NOT_BUILT. */
+         /** Run each of `calls` on `pkg`/`model`, expecting EXTRACT_AWAITING_BUILD. */
          async function allNotBuilt(
             pkg: string,
             model: string,
@@ -1452,7 +1482,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                expect([malloy, answer.status, answer.body.reason]).toEqual([
                   malloy,
                   409,
-                  "EXTRACT_NOT_BUILT",
+                  "EXTRACT_AWAITING_BUILD",
                ]);
             }
          }
@@ -1737,7 +1767,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             ]);
          });
 
-         it("refuses a stored source over an extract's reader alone (extract-reader-stored), and answers it from the copy", async () => {
+         it("refuses a stored source over an extract's reader alone, under its own mechanism's not-built code and route, and answers it from the copy", async () => {
             // The package loads: only that source is refused.
             expect(await loadErrorsOf("stored_over")).toEqual([]);
             const message =
@@ -1759,14 +1789,28 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             };
             const queryMessage =
                "pq stores a table over st_reader, which reads the extract into credible.st_q: an extract's refresh would not rebuild it. Read st_reader live, or store over the extract query's own source";
+            const rolledMessage =
+               "st_rolled stores a table over st_reader, which reads the extract into credible.st_q: an extract's refresh would not rebuild it. Read st_reader live, or store over the extract query's own source";
             const refused = Object.values(plan.refusedSources ?? {});
             expect(
                refused
-                  .map((r) => [r.name, r.reason, r.modelPath, r.message])
+                  .map((r) => [
+                     // A rollup's table name ends in its definition's hash.
+                     r.name.replace(/__[0-9a-f]{8}$/, ""),
+                     r.reason,
+                     r.modelPath,
+                     r.message,
+                  ])
                   .sort(),
             ).toEqual([
                ["pq__query", "extract_reader_stored", "b.malloy", queryMessage],
                ["st_over", "extract_reader_stored", "b.malloy", message],
+               [
+                  "st_rolled__rollup__name",
+                  "extract_reader_stored",
+                  "b.malloy",
+                  rolledMessage,
+               ],
             ]);
             const pkg = (await (
                await fetch(
@@ -1779,12 +1823,27 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                   severity?: string;
                }[];
             };
-            const warning = (pkg.warnings ?? []).filter(
-               (w) => w.code === "extract-reader-stored",
+            const warning = (pkg.warnings ?? []).filter((w) =>
+               w.message.includes("an extract's refresh would not rebuild it"),
             );
-            expect(warning.map((w) => [w.severity, w.message]).sort()).toEqual([
-               ["warn", `b.malloy:5: [extract-reader-stored] ${message}`],
-               ["warn", `b.malloy:8: [extract-reader-stored] ${queryMessage}`],
+            expect(
+               warning.map((w) => [w.code, w.severity, w.message]).sort(),
+            ).toEqual([
+               [
+                  "materialize-not-built",
+                  "warn",
+                  `b.malloy:5: [materialize-not-built] ${message}`,
+               ],
+               [
+                  "persist-query-not-built",
+                  "warn",
+                  `b.malloy:8: [persist-query-not-built] ${queryMessage}`,
+               ],
+               [
+                  "rollup-not-built",
+                  "warn",
+                  `b.malloy:10: [rollup-not-built] ${rolledMessage}`,
+               ],
             ]);
             // Not stored: it runs over the extract's copy, never the origin.
             const call = "run: st_over -> { group_by: name; order_by: name }";
@@ -1810,7 +1869,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             const before = await gatedRun(call, { ROLE: "admin" });
             expect([before.status, before.body.reason]).toEqual([
                409,
-               "EXTRACT_NOT_BUILT",
+               "EXTRACT_AWAITING_BUILD",
             ]);
             const table = generationTable("gated", "credible.g_sales", 1);
             await asBuild(table, ORDERS_SQL(table));
@@ -1834,7 +1893,7 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
                expect([call, before.status, before.body.reason]).toEqual([
                   call,
                   409,
-                  "EXTRACT_NOT_BUILT",
+                  "EXTRACT_AWAITING_BUILD",
                ]);
             }
             for (const target of ["credible.f_sales", "credible.w_sales"]) {
@@ -1859,46 +1918,33 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
             }
          });
 
-         it("refuses a chained extract over a gated upstream target, and binds one over an ungated upstream", async () => {
-            for (const down of ["g_down", "g_down_full"]) {
-               const gated = await gatedRun(
-                  `run: ${down} -> { aggregate: revenue }`,
-                  { ROLE: "admin" },
-               );
-               expect([down, gated.status, gated.body.reason]).toEqual([
-                  down,
-                  409,
-                  "EXTRACT_REFUSED",
+         it("fails the load for a chained extract over a gated upstream target, or one whose copied query reads a gated source, and binds one over an ungated upstream", async () => {
+            const refused = (await loadErrorsOf("gated_refused")) as {
+               message?: string;
+            }[];
+            const message = refused.map((e) => e.message ?? "").join("\n");
+            for (const name of ["l_sales", "g_down", "g_down_full"]) {
+               expect([name, message]).toEqual([
+                  name,
+                  expect.stringMatching(
+                     new RegExp(
+                        `\\[extract-caller-dependent\\] ${name} reads `,
+                     ),
+                  ),
                ]);
-               expect(JSON.stringify(gated.body)).toContain(
-                  "extract-caller-dependent",
-               );
-               expect(JSON.stringify(gated.body)).not.toMatch(/Acme|Globex/);
             }
+            expect(message).not.toMatch(/Acme|Globex/);
             const open = await gatedRun(
                "run: o_down -> { aggregate: revenue }",
                {},
             );
             expect([open.status, open.body.reason]).toEqual([
                409,
-               "EXTRACT_NOT_BUILT",
+               "EXTRACT_AWAITING_BUILD",
             ]);
             expect(boundTable("gated", "credible.o_down")).toMatch(
                /^credible\.extracts\.o_down__x[0-9a-f]{16}$/,
             );
-         });
-
-         it("still refuses an extract whose copied query reads a gated source", async () => {
-            const call = "run: l_sales -> { aggregate: revenue }";
-            const admitted = await gatedRun(call, { ROLE: "admin" });
-            expect([admitted.status, admitted.body.reason]).toEqual([
-               409,
-               "EXTRACT_REFUSED",
-            ]);
-            expect(JSON.stringify(admitted.body)).toContain(
-               "extract-caller-dependent",
-            );
-            expect(JSON.stringify(admitted.body)).not.toMatch(/Acme|Globex/);
          });
 
          it("joins two extracts from two origins over the managed connection, answering from both copies", async () => {
@@ -2168,7 +2214,7 @@ run: customers -> { aggregate: customer_count }
          await start(["sales", "plain"]);
       });
 
-      it("fails EXTRACT_NOT_BUILT on the REST query route, a data app's named view and a report, and never reads the decoy", async () => {
+      it("fails EXTRACT_AWAITING_BUILD on the REST query route, a data app's named view and a report, and never reads the decoy", async () => {
          expectNotBuilt(
             await run(
                "sales",
@@ -2202,7 +2248,7 @@ run: customers -> { aggregate: customer_count }
          expect(rows(plain)).toEqual([{ name: "DECOY" }]);
       });
 
-      it("fails EXTRACT_NOT_BUILT over MCP execute_query", async () => {
+      it("fails EXTRACT_AWAITING_BUILD over MCP execute_query", async () => {
          const result = await mcp((client) =>
             client.callTool({
                name: "execute_query",
@@ -2215,7 +2261,7 @@ run: customers -> { aggregate: customer_count }
             }),
          );
          expect(result.isError).toBe(true);
-         expect(toolText(result)).toContain("EXTRACT_NOT_BUILT");
+         expect(toolText(result)).toContain("EXTRACT_AWAITING_BUILD");
          expect(toolText(result)).not.toContain("DECOY");
       });
 

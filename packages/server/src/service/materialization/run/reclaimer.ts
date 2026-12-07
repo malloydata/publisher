@@ -18,6 +18,9 @@
 import { errorCodeOf } from "../../../error_code";
 import {
    dropVerdict,
+   droppedGenerationSnapshots,
+   generationKept,
+   isExtractGeneration,
    isTransientGuard,
    keptReasonOf,
    renameVerdict,
@@ -68,6 +71,7 @@ import {
    type KeptTable,
    type KeptTableReason,
    ManifestEntry,
+   entryDestination,
 } from "../domain/types";
 import { DatabaseTier } from "./database_build_strategy";
 import {
@@ -96,15 +100,12 @@ import {
    type TableSiteContext,
 } from "./table_site";
 import { capabilitiesOf } from "../domain/dialect";
-import { isGenerationTableName } from "../domain/extract_generation";
 import { type RunLifecycle } from "./run_lifecycle";
 import {
-   entryTable,
    leafKey,
    mayBeSameTable,
    recordedTableKey,
-   type TableRecord,
-   tableKey,
+   referencedTableKey,
 } from "../domain/physical_table";
 import { previousDestinationOf, type RenamedTable } from "./run_instructions";
 import { hasReservedTableSuffix } from "../domain/table_name";
@@ -241,17 +242,6 @@ function committedAt(m: Materialization): number {
 }
 
 /**
- * Whether an entry is an extract's generation: its `extract`, or a table
- * named as one, as a run's write targets name it without the entry.
- */
-function isExtractTableEntry(entry: ManifestEntry): boolean {
-   return (
-      entry.extract !== undefined ||
-      isGenerationTableName(entry.physicalTableName)
-   );
-}
-
-/**
  * Expire the snapshots of the extract generations a reclaim dropped
  * (`dropped`), per destination, but each snapshot a run in `others` still
  * names: a drop alone frees no files (docs/extracts.md, "Garbage
@@ -263,21 +253,10 @@ async function expireDroppedGenerations(
    dropped: readonly ManifestEntry[],
    others: readonly Materialization[],
 ): Promise<void> {
-   const keep = new Set<number>();
-   for (const m of others) {
-      for (const e of Object.values(m.manifest?.entries ?? {})) {
-         if (typeof e.extract?.snapshot === "number")
-            keep.add(e.extract.snapshot);
-      }
-   }
-   const byDestination = new Map<string, number[]>();
-   for (const e of dropped) {
-      const snapshot = e.extract?.snapshot;
-      if (!e.storageDestinationName || typeof snapshot !== "number") continue;
-      const list = byDestination.get(e.storageDestinationName) ?? [];
-      list.push(snapshot);
-      byDestination.set(e.storageDestinationName, list);
-   }
+   const { byDestination, keep } = droppedGenerationSnapshots(
+      dropped,
+      others.map((m) => Object.values(m.manifest?.entries ?? {})),
+   );
    for (const [destinationName, snapshots] of byDestination) {
       const destinationConnection = destinationForCleanup(
          environment,
@@ -462,11 +441,11 @@ async function dropStorageTable(
               }
             : {}),
       });
-      recordDropTables("success", "storage", occasion);
+      recordDropTables("success", "extract", occasion);
       logger.info("Dropped a table in a storage destination", context);
       return true;
    } catch (err) {
-      recordDropTables("failure", "storage", occasion);
+      recordDropTables("failure", "extract", occasion);
       logger.warn("Failed to drop a table in a storage destination", {
          ...context,
          // The drop attaches read-write, so a failure can echo the catalog
@@ -475,16 +454,6 @@ async function dropStorageTable(
       });
       return false;
    }
-}
-
-/**
- * The key {@link tablesStillReferenced} holds a referenced table under, in its
- * place: case-folded in a destination (DuckDB folds), exactly as written on a
- * connection, whose dialect is not known here. A case variant on a folding
- * warehouse is still kept, by its table segment ({@link leafReferenceKey}).
- */
-function referenceKey(entry: TableRecord): string {
-   return tableKey(entryTable(entry), !!entry.storageDestinationName);
 }
 
 /**
@@ -513,7 +482,7 @@ function tablesStillReferenced(
       if (other.status !== "MANIFEST_FILE_READY") continue;
       for (const e of Object.values(other.manifest?.entries ?? {})) {
          if (e.physicalTableName) {
-            stillReferenced.add(referenceKey(e));
+            stillReferenced.add(referencedTableKey(e));
             stillReferenced.add(leafReferenceKey(e.physicalTableName));
          }
       }
@@ -536,10 +505,10 @@ async function keptInPlace(
    { siteContext, owner }: ReturnType<typeof dropReach>,
    materializationId: string,
 ): Promise<boolean> {
-   const destForKey = entry.storageDestinationName ?? connectionName;
+   const destForKey = entryDestination(entry) ?? connectionName;
    const verdict = dropVerdict({
       referencedThere: stillReferenced.has(
-         referenceKey({ ...entry, connectionName, physicalTableName }),
+         referencedTableKey({ ...entry, connectionName, physicalTableName }),
       ),
       referencedByLeaf: stillReferenced.has(
          leafReferenceKey(physicalTableName),
@@ -568,8 +537,8 @@ async function keptInPlace(
    const markedBy = await atTableSite(
       {
          connectionName,
-         ...(entry.storageDestinationName
-            ? { storageDestinationName: entry.storageDestinationName }
+         ...(entryDestination(entry)
+            ? { storageDestinationName: entryDestination(entry) }
             : {}),
       },
       siteContext,
@@ -677,7 +646,7 @@ function entryRenamedKey(entry: ManifestEntry): string {
    return renamedKey({
       previousName: entry.physicalTableName,
       connectionName: entry.connectionName ?? "",
-      storageDestinationName: entry.storageDestinationName,
+      storageDestinationName: entryDestination(entry),
    });
 }
 
@@ -700,8 +669,8 @@ function keptOf(entry: ManifestEntry, reason: KeptTableReason): KeptTable {
       sourceEntityId: entry.sourceEntityId,
       physicalTableName: entry.physicalTableName,
       connectionName: entry.connectionName ?? "",
-      ...(entry.storageDestinationName
-         ? { storageDestinationName: entry.storageDestinationName }
+      ...(entryDestination(entry)
+         ? { storageDestinationName: entryDestination(entry) }
          : {}),
       reason,
    };
@@ -1296,7 +1265,7 @@ export class Reclaimer {
       const recordsHere = (m: Materialization) =>
          reclaimableEntries(m).find(
             (e) =>
-               !e.storageDestinationName &&
+               !entryDestination(e) &&
                e.connectionName === connectionName &&
                e.physicalTableName === physicalTableName,
          );
@@ -1499,7 +1468,7 @@ export class Reclaimer {
          );
       }
       const here = (e: ManifestEntry) =>
-         e.storageDestinationName === destinationName &&
+         entryDestination(e) === destinationName &&
          !!e.physicalTableName &&
          mayBeSameTable(e.physicalTableName, physicalTableName);
       const entriesOf = (m: Materialization) =>
@@ -1750,19 +1719,17 @@ export class Reclaimer {
       // referenced, another package's now, or in an unloaded version's
       // in-memory duckdb), for a caller that must not read them as dropped.
       skipped?: ManifestEntry[],
-      // Whether an extract's generation may be dropped: only an archived or
-      // deleted version's own auto-run tables (docs/extracts.md, "Garbage
-      // collection"). Every other reclaim keeps them: deleting a run is
-      // record-only for an extract, a host's generations are the host's,
-      // and an incremental generation's table is an earlier one's.
+      // Whether this reclaims an archived or deleted version's own auto-run
+      // tables, the only reclaim that may drop an extract's generation
+      // (generationKept; docs/extracts.md, "Garbage collection").
       dropsExtracts = false,
    ): Promise<ManifestEntry[]> {
       const m = { id: materializationId };
       const owed: ManifestEntry[] = [];
-      if (!dropsExtracts) {
-         const kept = entries.filter(isExtractTableEntry);
+      if (generationKept({ versionReclaimed: dropsExtracts })) {
+         const kept = entries.filter(isExtractGeneration);
          skipped?.push(...kept);
-         entries = entries.filter((e) => !isExtractTableEntry(e));
+         entries = entries.filter((e) => !isExtractGeneration(e));
       }
       const reach = dropReach(
          environment,
@@ -1799,10 +1766,11 @@ export class Reclaimer {
 
          // A table in a storage destination lives there, not in the source
          // warehouse. A failure is logged and the sweep continues.
-         if (entry.storageDestinationName) {
+         const destination = entryDestination(entry);
+         if (destination) {
             const dropped = await dropStorageTable(
                environment,
-               entry.storageDestinationName,
+               destination,
                {
                   physicalTableName,
                   // Its backup name, which an earlier release's build could
@@ -2048,10 +2016,8 @@ export class Reclaimer {
       // A table in a destination no longer configured cannot be reached.
       const toDrop: ManifestEntry[] = [];
       for (const entry of decision.reclaimable) {
-         if (
-            entry.storageDestinationName &&
-            !destinationConfigured(environment, entry.storageDestinationName)
-         ) {
+         const destination = entryDestination(entry);
+         if (destination && !destinationConfigured(environment, destination)) {
             logKept(entry, "destination_missing");
             kept.push(keptOf(entry, "destination_missing"));
             continue;
@@ -2249,8 +2215,8 @@ export class Reclaimer {
          await this.repository
             .deleteIncrementalLedgerEntry(environmentId, {
                connectionName: entry.connectionName ?? "",
-               ...(entry.storageDestinationName
-                  ? { storageDestinationName: entry.storageDestinationName }
+               ...(entryDestination(entry)
+                  ? { storageDestinationName: entryDestination(entry) }
                   : {}),
                physicalTableName: entry.physicalTableName,
             })
@@ -2614,7 +2580,7 @@ export class Reclaimer {
          droppedGenerations.push(
             ...entries.filter(
                (e) =>
-                  isExtractTableEntry(e) &&
+                  isExtractGeneration(e) &&
                   !skipped.includes(e) &&
                   !owed.includes(e),
             ),

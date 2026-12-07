@@ -132,12 +132,12 @@ A flat layout at the package root is the simplest default, for models and report
   user_order_facts.malloy       # Computed source
   order_analysis.malloy         # Source file (joins base sources)
   customer_health.malloy        # Source file
-  monthly_report.malloy         # Report (optional): ## artifact { layout=linear … }
+  monthly_report.malloy         # Report (optional): ## artifact { layout="linear" … }
 ```
 
 Publishable contents:
 - `.malloy` files - Semantic model definitions (base sources + joined sources)
-- Reports: `.malloy` files with an `## artifact { layout=linear … }` or `## artifact { layout=grid … }` tag, anywhere in the package (outside `public/`), written as tiles (see `skill:malloy-reports`). A linear tag with no tiles, the retired `run:`-cell form, is no report. The tag alone makes a file a report and sets its layout; the folder means nothing.
+- Reports: `.malloy` files with an `## artifact { layout="linear" … }` or `## artifact { layout="grid" … }` tag, anywhere in the package (outside `public/`), written as tiles (see `skill:malloy-reports`). A linear tag with no tiles, the retired `run:`-cell form, is no report. The tag alone makes a file a report and sets its layout; the folder means nothing.
 - Data files (CSV/Parquet/XLSX) - Embedded data published with package
 
 ## Version Management

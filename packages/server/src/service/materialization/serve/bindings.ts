@@ -13,6 +13,7 @@
  * Pure.
  */
 
+import { sigilLineOpens } from "../../annotation_reader";
 import type { Binding } from "../domain/binding";
 import type { DerivedSourceDef } from "../text/author_model";
 
@@ -29,7 +30,7 @@ export function optsOutOfPersist(def: DerivedSourceDef): boolean {
    return (notes ?? []).some(
       (note) =>
          typeof note?.text === "string" &&
-         /^\s*#@\s*-persist\b/.test(note.text),
+         sigilLineOpens(note.text, "@", "-persist"),
    );
 }
 
@@ -55,7 +56,7 @@ export function sqlTableReads(sql: string, tablePath: string): number {
 }
 
 /**
- * Assemble the per-call `virtualMap` (`destinationName -> handle -> table
+ * Assemble the per-call `virtualMap` (`connectionName -> handle -> table
  * path`). Core pastes each path verbatim: a binding's path is already
  * canonical for its own connection's dialect.
  */
@@ -64,10 +65,10 @@ export function buildVirtualMap(
 ): Map<string, Map<string, string>> {
    const map = new Map<string, Map<string, string>>();
    for (const b of bindings) {
-      let inner = map.get(b.destinationName);
+      let inner = map.get(b.connectionName);
       if (!inner) {
          inner = new Map<string, string>();
-         map.set(b.destinationName, inner);
+         map.set(b.connectionName, inner);
       }
       inner.set(b.virtualHandle, b.tablePath);
    }

@@ -33,7 +33,7 @@ import {
 interface ContainedParts {
    builds: unknown[];
    tables: Record<string, unknown>;
-   annotationFindings: { tier?: string }[];
+   annotationFindings: { outcome?: string }[];
    modelGateLines: {
       nearMiss: unknown[];
       nameProblems: unknown[];
@@ -146,7 +146,7 @@ export function checkpointParts(parts: ContainedParts): Checkpoint {
             lengths.annotationFindings,
          );
          parts.annotationFindings.push(
-            ...findings.filter((f) => f.tier === "malformed"),
+            ...findings.filter((f) => f.outcome === "malformed"),
          );
          parts.accessReads = accessReads;
          return planned;

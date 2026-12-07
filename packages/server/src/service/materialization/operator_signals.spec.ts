@@ -51,7 +51,7 @@ describe("materialization.reclaim.finished", () => {
             "renamed",
             { environmentName: "env", packageName: "pkg", runId: "run-1" },
             async () => {
-               recordDropTables("success", "storage", "reclaim");
+               recordDropTables("success", "extract", "reclaim");
                recordDropTables("success", "database", "reclaim");
                reportReclaimKept();
                // A pass run inside another counts in the outer one.
@@ -238,7 +238,7 @@ describe("a query pin's left-out tables", () => {
       tier: "storage",
       sourceName: "orders",
       sourceIDs: ["orders@m"],
-      destinationName: "lake",
+      connectionName: "lake",
       virtualHandle: "eid-orders",
       tablePath: "lake.t_orders",
       schema: [],

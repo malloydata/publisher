@@ -148,7 +148,7 @@ export function recordPackageLoadPhaseDurations(
 
 const entitiesFindings = lazyCounter(
    "publisher_package_entities_findings_total",
-   "Annotations a package load warned about and left out of its entities because an index cannot honor them, one per declaration. Label: reason (multiple_required_filters, parameterized_source, not_a_dimension, schedule_not_allowed_on_dimension, sharing_not_allowed_on_dimension, required_filter_missing_dimension, required_filter_non_public_dimension).",
+   "Annotations a package load warned about and left out of its entities because an index cannot honor them, one per declaration. Label: reason (multiple_required_filters, parameterized_source, required_filter_missing_dimension, required_filter_non_public_dimension).",
 );
 
 /** Count a load's annotations an index cannot honor, one per reason code. */

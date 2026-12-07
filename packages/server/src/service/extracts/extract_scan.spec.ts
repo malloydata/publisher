@@ -6,6 +6,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import {
+   formatExtractFindings,
    NO_EXTRACTS,
    persistNoteSpans,
    scanExtracts,
@@ -331,7 +332,34 @@ query: h_extract is pg.table('public.t') -> { select: id }
          ],
          [
             "extract-invalid",
-            '#(extract) on h_extract: lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column\'s own units for a numeric one, such as lookback="100"',
+            '#(extract) on h_extract: lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column\'s own units for a numeric one, such as lookback=100',
+         ],
+      ]);
+   });
+
+   it("reads merge_key= as a one-item list, and refuses a compound key", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `#(extract) into="credible.a" freshness.window="1h" refresh="incremental" watermark="updated_at" merge_key=["id"] lookback=100
+query: a_extract is pg.table('public.t') -> { select: id, updated_at }
+
+#(extract) into="credible.b" freshness.window="1h" refresh="incremental" watermark="updated_at" merge_key=["id", "region"]
+query: b_extract is pg.table('public.t') -> { select: id, region, updated_at }
+`,
+         }),
+      });
+      expect(
+         scan.declarations.map((d) => [d.queryName, d.incrementalBuild]),
+      ).toEqual([
+         [
+            "a_extract",
+            { watermark: "updated_at", mergeKey: "id", lookback: "100" },
+         ],
+      ]);
+      expect(scan.findings.map((f) => [f.code, f.message])).toEqual([
+         [
+            "extract-merge-key-invalid",
+            '#(extract) on b_extract: merge_key= names one output column: compound keys are not supported on extracts yet, so write one, as merge_key=["order_id"]',
          ],
       ]);
    });
@@ -625,7 +653,7 @@ query: b_extract is deep -> { select: * }
       expect(byName.b_extract).toEqual([]);
    });
 
-   it("reads #(column) compare= on the extract query's outputs: exact, and nothing else", async () => {
+   it('reads #(column) compare="exact" on the extract query\'s outputs, and leaves every unreadable note to the #(column) check', async () => {
       const scan = await scanExtracts({
          packagePath: pkg({
             "m.malloy": `#(column) compare="nocase"
@@ -637,23 +665,39 @@ query: a_extract is pg.table('public.t') -> {
     name
     #(column) compare="nocase"
     city
-    #(column) compare="whatever"
+    #(column) compare="exact" type="string"
     zip
+    #(column) compare="exact
+    street
+    #(colum) compare="exact"
+    state
 }
 `,
          }),
       });
-      expect(scan.findings.map((f) => [f.code, f.line, f.message])).toEqual([
-         [
-            "extract-compare-invalid",
-            7,
-            `#(column) on a_extract.city: compare="nocase" is not read; an extract column takes compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved)`,
-         ],
-         [
-            "extract-compare-invalid",
-            9,
-            `#(column) on a_extract.zip: compare="whatever" is not read; an extract column takes compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved)`,
-         ],
+      // One owner: the package's #(column) check reports each of these, so
+      // the scan reports none, and only a note that reads cleanly counts.
+      expect(scan.findings).toEqual([]);
+      expect(scan.declarations.map((d) => d.exactCompare)).toEqual([["name"]]);
+   });
+
+   it("tells an #(extract) payload that does not parse from one that parses but is invalid", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `#(extract) into="credible.a
+query: a_extract is pg.table('public.t') -> { select: * }
+
+#(extract) into="credible.b" freshness.window="soon"
+query: b_extract is pg.table('public.t') -> { select: * }
+`,
+         }),
+      });
+      expect(scan.declarations).toEqual([]);
+      expect(formatExtractFindings(scan.findings).split("\n")).toEqual([
+         'm.malloy:1: [extract-unparseable] #(extract) on a_extract: the payload does not parse (Unterminated string), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"',
+         expect.stringMatching(
+            /^m\.malloy:5: \[extract-invalid\] #\(extract\) on b_extract: freshness\.window /,
+         ),
       ]);
    });
 
@@ -1150,41 +1194,21 @@ source: joined_many is credible.table('customers') extend {
       // Each refused alone, never a load-failing finding.
       expect(scan.findings).toEqual([]);
       expect(
-         (scan.readerStored ?? []).map((f) => [
-            "extract-reader-stored",
-            f.modelPath,
-            f.message,
-         ]),
+         (scan.readerStored ?? []).map((f) => [f.modelPath, f.message]),
       ).toEqual([
-         ["extract-reader-stored", "b.malloy", message("over", "st_reader")],
-         ["extract-reader-stored", "b.malloy", message("by_table", "by_table")],
-         ["extract-reader-stored", "b.malloy", message("by_conn", "by_conn")],
-         ["extract-reader-stored", "b.malloy", message("by_full", "by_full")],
-         ["extract-reader-stored", "b.malloy", message("joins", "st_reader")],
-         ["extract-reader-stored", "b.malloy", message("rolled", "st_reader")],
-         [
-            "extract-reader-stored",
-            "b.malloy",
-            message("preaggregated", "st_reader"),
-         ],
-         ["extract-reader-stored", "b.malloy", message("viewed", "st_reader")],
+         ["b.malloy", message("over", "st_reader")],
+         ["b.malloy", message("by_table", "by_table")],
+         ["b.malloy", message("by_conn", "by_conn")],
+         ["b.malloy", message("by_full", "by_full")],
+         ["b.malloy", message("joins", "st_reader")],
+         ["b.malloy", message("rolled", "st_reader")],
+         ["b.malloy", message("preaggregated", "st_reader")],
+         ["b.malloy", message("viewed", "st_reader")],
          // A dimension or a join alias named like a target or a reader is no
          // read of it; a join's source is, second in its list included.
-         [
-            "extract-reader-stored",
-            "b.malloy",
-            message("parens_join", "st_reader"),
-         ],
-         [
-            "extract-reader-stored",
-            "b.malloy",
-            message("composed", "st_reader"),
-         ],
-         [
-            "extract-reader-stored",
-            "b.malloy",
-            message("joined_many", "st_reader"),
-         ],
+         ["b.malloy", message("parens_join", "st_reader")],
+         ["b.malloy", message("composed", "st_reader")],
+         ["b.malloy", message("joined_many", "st_reader")],
       ]);
    });
 
@@ -1666,5 +1690,51 @@ describe("a diagnostic's generated query names", () => {
             "undefined '__publisher_extract__credible__odd'",
          ),
       ).toBe(`undefined 'b"$&s.v$1"x'`);
+   });
+});
+
+describe("#(extract) beside a stored-table annotation", () => {
+   it("fails the load for #(extract) with #(materialize) or #@ persist on one definition (extract-and-stored)", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `##! experimental.persistence
+#(extract) into="credible.a"
+#(materialize)
+source: a is pg.table('public.orders') -> { select: id }
+
+#(extract) into="credible.q"
+#@ persist
+query: q is pg.table('public.orders') -> { select: id }
+
+source: s is pg.table('public.orders') extend {
+  #(extract) into="credible.v"
+  #@ persist
+  view: v is { group_by: id }
+}
+
+#(extract) into="credible.ok"
+#@ -persist
+query: ok is pg.table('public.orders') -> { select: id }
+`,
+         }),
+      });
+      expect(scan.findings.map((f) => [f.code, f.line, f.message])).toEqual([
+         [
+            "extract-and-stored",
+            3,
+            "a declares both #(extract) and #(materialize): an extract is a copy that replaces its origin, and #(materialize) stores a table in the source's own database, so keep one",
+         ],
+         [
+            "extract-and-stored",
+            7,
+            "q declares both #(extract) and #@ persist: an extract is a copy that replaces its origin, and #@ persist stores a table in the source's own database, so keep one",
+         ],
+         [
+            "extract-and-stored",
+            12,
+            "s.v declares both #(extract) and #@ persist: an extract is a copy that replaces its origin, and #@ persist stores a table in the source's own database, so keep one",
+         ],
+      ]);
+      expect(scan.declarations.map((d) => d.queryName)).toEqual(["ok"]);
    });
 });

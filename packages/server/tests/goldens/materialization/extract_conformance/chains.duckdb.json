@@ -1,0 +1,143 @@
+{
+  "extracts": [
+    {
+      "target": "credible.down",
+      "targetKind": "query",
+      "queryName": "down",
+      "modelPath": "m.malloy",
+      "origin": "credible (duckdb)",
+      "columns": [
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "total",
+          "type": "number"
+        },
+        {
+          "name": "n",
+          "type": "number"
+        }
+      ],
+      "upstreams": [
+        "credible.up"
+      ]
+    },
+    {
+      "target": "credible.over_stored",
+      "targetKind": "query",
+      "queryName": "over_stored",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "t",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    },
+    {
+      "target": "credible.up",
+      "targetKind": "source",
+      "queryName": "up",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "amount",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "the downstream extract",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "total": 885,
+            "n": "11n"
+          },
+          {
+            "region": "north",
+            "total": 1316,
+            "n": "11n"
+          },
+          {
+            "region": "south",
+            "total": 1257.5,
+            "n": "11n"
+          },
+          {
+            "region": "west",
+            "total": 1112.5,
+            "n": "11n"
+          },
+          {
+            "region": null,
+            "total": 71.5,
+            "n": "4n"
+          }
+        ]
+      },
+      {
+        "query": "the extract over the stored table",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "status": "placed",
+            "t": 1658.25
+          },
+          {
+            "status": "returned",
+            "t": 1347.5
+          },
+          {
+            "status": "shipped",
+            "t": 1636.75
+          }
+        ]
+      },
+      {
+        "query": "the upstream extract",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "status": "placed",
+            "n": 16
+          },
+          {
+            "status": "returned",
+            "n": 16
+          },
+          {
+            "status": "shipped",
+            "n": 16
+          }
+        ]
+      }
+    ]
+  ]
+}

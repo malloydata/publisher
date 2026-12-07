@@ -7,6 +7,7 @@
  * and the per-tier eligibility records the serve side requires.
  */
 
+import type { AnnotationFields } from "../domain/types";
 import { refusalKey } from "./refusal_key";
 import { errorCodeOf } from "../../../error_code";
 import { components } from "../../../api";
@@ -127,7 +128,7 @@ export function persistTableTarget(
          destination,
       };
    }
-   const folded = tableNamesFoldCase(written.dialect, false)
+   const folded = tableNamesFoldCase(written.dialect)
       ? name.toLowerCase()
       : name;
    // Keyed by the table segment: `main.t` and `t` may be one table, which
@@ -294,7 +295,7 @@ export function sharedTables(
          shared.set(
             member.sourceID,
             `Sources ${describeMembers(members)} all write the table ` +
-               `"${table}" in destination "${destination}", so it holds ` +
+               `"${table}" on connection "${destination}", so it holds ` +
                `whichever was built last; none is served from it, and queries ` +
                `on them are answered live. Give each a distinct name=.`,
          );
@@ -335,7 +336,7 @@ export function refuseCollidingMaterialize<
             ? `with no name=, its table takes the source's name \`${table}\``
             : `its name= \`${table}\` is a table`;
          const reason =
-            `${named} in "${destination}", which ${describeMembers(others)} also ` +
+            `${named} on connection "${destination}", which ${describeMembers(others)} also ` +
             `${others.length > 1 ? "write" : "writes"}, so each build would ` +
             `overwrite the other and one source would read the other's rows; ` +
             `give each source a distinct name=`;
@@ -360,7 +361,7 @@ export function refuseCollidingMaterialize<
                  )
                : {
                     route: "@",
-                    tier: "malformed",
+                    outcome: "malformed",
                     code: MATERIALIZATION_TABLE_COLLISION_CODE,
                     message: `${collisionSubjectOf(member.sourceID, compiled.tables[member.sourceID].source.name)} is invalid: ${reason}.`,
                     subject: compiled.tables[member.sourceID].source.name,
@@ -451,7 +452,7 @@ export function refuseRewrittenNames<
       if (
          (compiled.annotationFindings ?? []).some(
             (f) =>
-               f.tier === "malformed" &&
+               f.outcome === "malformed" &&
                f.subject === subject &&
                (f.model ?? "") === model,
          )
@@ -460,7 +461,7 @@ export function refuseRewrittenNames<
       }
       findings.push({
          route: table.materialize ? MATERIALIZE_ROUTE : "@",
-         tier: "malformed",
+         outcome: "malformed",
          code,
          message:
             `${who} is invalid: its name="${name}" starts its table's name ` +
@@ -625,7 +626,7 @@ function refusalOf(
  */
 function eligibilityOf(
    table: TablePlan,
-   annotationFields: Record<string, string>,
+   annotationFields: AnnotationFields,
    ctx: {
       gateInputs: TierGateInputs;
       /** The database gate's refusal of this table, decided once. */
@@ -721,7 +722,7 @@ export interface TableVerdict {
     * projection from deciding (thrown again where it is projected).
     */
    wire:
-      | (WireVerdict & { annotationFields: Record<string, string> })
+      | (WireVerdict & { annotationFields: AnnotationFields })
       | { failed: unknown };
    /**
     * The database gate's refusal, before any table it shares

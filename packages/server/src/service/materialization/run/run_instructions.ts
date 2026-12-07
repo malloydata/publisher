@@ -79,6 +79,7 @@ import {
    LedgerEntry,
    ManifestEntry,
    RefusedSource,
+   entryDestination,
 } from "../domain/types";
 import {
    sourceIncrementalRefresh,
@@ -415,7 +416,6 @@ function selfTableName(
            ? { prefix: rollupPrefix }
            : {}),
       dialect: persistSource.dialectName,
-      inDestination: false,
    });
 }
 
@@ -642,7 +642,7 @@ function tableNameDecision(
       hasAuthorTableName(compiled, persistSource);
    const prior = priorEntries[sourceEntityId];
    const sameDestination =
-      !!prior?.physicalTableName && !prior.storageDestinationName;
+      !!prior?.physicalTableName && !entryDestination(prior);
    // The table an earlier run built under the name Publisher gave it
    // before readable names (see previousTableName).
    const previous =
@@ -709,7 +709,7 @@ function supersededTable(
    ) {
       return undefined;
    }
-   const before = prior.storageDestinationName ?? undefined;
+   const before = entryDestination(prior) ?? undefined;
    if (!before && mayBeSameTable(prior.physicalTableName, built)) {
       return undefined;
    }
@@ -745,7 +745,7 @@ function notWrittenThisRun(
       })),
       ...Object.values(carried).map((e) => ({
          connectionName: e.connectionName,
-         storageDestinationName: e.storageDestinationName ?? undefined,
+         storageDestinationName: entryDestination(e) ?? undefined,
          physicalTableName: e.physicalTableName,
       })),
    ];
@@ -928,8 +928,7 @@ function advancedTableEntry(
    if (!deltaEligible) return undefined;
    const { sourceEntityId, logicalName } = table;
    const entry = prior ?? table.options.incrementalPriors?.[sourceEntityId];
-   return entry?.physicalTableName === logicalName &&
-      !entry.storageDestinationName
+   return entry?.physicalTableName === logicalName && !entryDestination(entry)
       ? entry
       : undefined;
 }
@@ -1541,7 +1540,7 @@ function carries(a: {
       samePath(
          a.prior.physicalTableName,
          a.logicalName,
-         tableNamesFoldCase(a.persistSource.dialectName, false),
+         tableNamesFoldCase(a.persistSource.dialectName),
       )
    );
 }

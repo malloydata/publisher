@@ -142,12 +142,35 @@ source: ops is orders include {
 }`,
       });
       expect(plans).toEqual([]);
-      expect(refused.map((r) => [r.measure, r.tier, why(r)])).toEqual([
+      expect(refused.map((r) => [r.measure, r.outcome, why(r)])).toEqual([
          ["big", "malformed", "rollup-not-a-measure"],
          ["a", "malformed", "rollup-invalid"],
          ["b", "malformed", "rollup-unknown-key"],
          ["c", "malformed", "rollup-unknown-grain"],
          ["d", "malformed", "rollup-not-mergeable"],
+      ]);
+   });
+
+   it("names only the keys it reads, never a retired storage=, and refuses an empty one", async () => {
+      const { refused } = await plan({
+         "orders.malloy": `source: orders is ${ROWS} extend {
+  #(rollup) grain=["category"] colour="red"
+  measure: a is amount.sum()
+  #(rollup) grain=["category"] storage=""
+  measure: b is amount.sum()
+}`,
+      });
+      expect(refused.map((r) => [r.measure, r.code, r.message])).toEqual([
+         [
+            "a",
+            "rollup-unknown-key",
+            '#(rollup) on measure "a" of source "orders" has `colour=`, which it does not read; it reads grain=, name= and freshness.window= / freshness.fallback=',
+         ],
+         [
+            "b",
+            "rollup-invalid",
+            '#(rollup) on measure "b" of source "orders" has a storage= that names nothing; remove it, since a rollup is built in its base\'s own warehouse',
+         ],
       ]);
    });
 });
@@ -211,7 +234,7 @@ source: orders is ${ROWS} extend {
 }`,
       });
       expect(plans).toEqual([]);
-      expect(refused.map((r) => [r.measure, r.tier, why(r)])).toEqual([
+      expect(refused.map((r) => [r.measure, r.outcome, why(r)])).toEqual([
          ["big_fleet_regions", "unservable", "unreadable_measure"],
          ["keyed_regions", "unservable", "unreadable_measure"],
       ]);
@@ -227,7 +250,7 @@ source: orders is ${ROWS} extend {
       expect(plans).toEqual([]);
       expect(refused).toEqual([
          expect.objectContaining({
-            tier: "malformed",
+            outcome: "malformed",
             code: "rollup-not-mergeable",
             measure: "regions",
             message:
@@ -260,7 +283,7 @@ source: orders is ${ROWS} extend {
          [["carrier"], ["fleet"]],
          [["category", "line_kind"], ["total"]],
       ]);
-      expect(refused.map((r) => [r.measure, r.tier, why(r)])).toEqual([
+      expect(refused.map((r) => [r.measure, r.outcome, why(r)])).toEqual([
          ["fleet", "unservable", "join_not_in_grain"],
       ]);
    });
@@ -333,7 +356,7 @@ describe("#(rollup) access filters (A4)", () => {
       expect(plans.map((p) => p.grainDimensions)).toEqual([
          ["category", "region"],
       ]);
-      expect(refused.map((r) => [r.tier, why(r)])).toEqual([
+      expect(refused.map((r) => [r.outcome, why(r)])).toEqual([
          ["unservable", "access_filter"],
       ]);
    });
@@ -350,7 +373,7 @@ describe("#(rollup) over a gated source with gated sources off (G3 for rollups)"
       ]);
       expect(rollupGateEnforcedAtRead(plans[0])).toBe(true);
       // The grain that drops the gate's field.
-      expect(refused.map((r) => [r.tier, why(r)])).toEqual([
+      expect(refused.map((r) => [r.outcome, why(r)])).toEqual([
          ["unservable", "access_filter"],
       ]);
    });
@@ -513,7 +536,7 @@ source: orders is ${ROWS} extend {
          true,
       );
       expect(plans).toEqual([]);
-      expect(refused.map((r) => [r.tier, why(r)])).toEqual([
+      expect(refused.map((r) => [r.outcome, why(r)])).toEqual([
          ["unservable", "access_filter"],
       ]);
    });
@@ -595,7 +618,7 @@ source: orders is ${ROWS} extend {
 }`,
       });
       expect(plans).toEqual([]);
-      expect(refused.map((r) => [r.tier, why(r)])).toEqual([
+      expect(refused.map((r) => [r.outcome, why(r)])).toEqual([
          ["unservable", "unreadable_measure"],
       ]);
    });
@@ -705,7 +728,7 @@ source: parent_utc is ${ROWS} extend {
       ]);
       const message = refused.find((r) => r.sourceName === "lonely")?.message;
       expect(message).toContain("timezone: 'America/New_York'");
-      expect(refused.find((r) => r.sourceName === "lonely")?.tier).toBe(
+      expect(refused.find((r) => r.sourceName === "lonely")?.outcome).toBe(
          "unservable",
       );
    });
@@ -971,7 +994,7 @@ describe("v1 #@ preaggregate read as the rollup leg's declarations (the v1 cutov
 source: orders is ${ROWS} extend {
   dimension: order_day is order_time.day
   #@ preaggregate grain="category"
-  #@ preaggregate grain="order_day, category"
+  #@ preaggregate grain=["order_day", "category"]
   measure: total is amount.sum()
   #@ preaggregate grain="category"
   #@ -preaggregate
@@ -1021,7 +1044,7 @@ source: orders is ${ROWS} -> {
     #@ preaggregate grain="category"
     total is amount.sum()
   measure:
-    #@ preaggregate grain="category, region"
+    #@ preaggregate grain=["category", "region"]
     both is amount.sum()
 }`,
       });
@@ -1055,7 +1078,7 @@ describe("#(preaggregate), #(rollup)'s deprecated spelling", () => {
       const alias = await plan({ "orders.malloy": model("#(preaggregate)") });
       expect(current.refused).toEqual([]);
       expect(alias.plans).toEqual(current.plans);
-      expect(alias.refused.map((r) => [r.tier, r.code, r.measure])).toEqual([
+      expect(alias.refused.map((r) => [r.outcome, r.code, r.measure])).toEqual([
          ["deprecated", "deprecated-preaggregate-annotation", "total"],
          ["deprecated", "deprecated-preaggregate-annotation", "order_count"],
       ]);
@@ -1074,7 +1097,7 @@ describe("#(preaggregate), #(rollup)'s deprecated spelling", () => {
 }`,
       });
       expect(plans).toEqual([]);
-      expect(refused.map((r) => [r.tier, r.code, r.measure])).toEqual([
+      expect(refused.map((r) => [r.outcome, r.code, r.measure])).toEqual([
          ["malformed", "rollup-invalid", "total"],
       ]);
       expect(refused[0]?.message).toContain(
@@ -1090,7 +1113,7 @@ source: orders is ${ROWS} extend {
   measure: total is amount.sum()
 }`,
       });
-      expect(refused.map((r) => [r.tier, r.code])).toContainEqual([
+      expect(refused.map((r) => [r.outcome, r.code])).toContainEqual([
          "malformed",
          "rollup-invalid",
       ]);

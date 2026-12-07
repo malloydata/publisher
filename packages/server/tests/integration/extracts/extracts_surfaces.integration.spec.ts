@@ -176,7 +176,7 @@ const REFINED_VIEW_AGG = `source: va is pg.table('public.orders') extend {
 query: y2 is va -> va_by_acct + { aggregate: c2 is count() }
 `;
 
-const REPORT = `##| artifact { layout=grid title="Surfaces"
+const REPORT = `##| artifact { layout="grid" title="Surfaces"
   tiles=[ "s_reader -> { group_by: name; aggregate: c }" ]
 }
 |##
@@ -349,6 +349,7 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
          (answer.body.path as { servedBy?: { kind?: string } } | undefined)
             ?.servedBy?.kind,
       ).toBe("extract");
+      expect(answer.body.servedFrom).toBe("extract");
    }
 
    /** A refusal with `reason`, never a row. */

@@ -214,6 +214,19 @@ describe("a database rollup over a database #(materialize) base", () => {
       }
    }
 
+   /** Strips `name`'s `dataAsOf` from a committed run, as an earlier release left it. */
+   async function withoutAnchor(m: Materialization, name: string) {
+      const manifest = structuredClone(m.manifest) as {
+         entries: Record<string, { sourceName?: string; dataAsOf?: string }>;
+      };
+      for (const e of Object.values(manifest.entries)) {
+         if (e.sourceName === name) delete e.dataAsOf;
+      }
+      await repo.updateMaterialization(m.id, {
+         manifest: manifest as never,
+      });
+   }
+
    function entries(m: Materialization): Entry[] {
       return Object.values(
          (m.manifest as { entries: Record<string, Entry> }).entries,
@@ -526,8 +539,9 @@ source: clipped is raw extend {
          await setUp(modelOf("cat", windowed));
          const first = await build();
          expect(rollupOf(first, "orders").upstreamReuse).toBe("reused");
-         // The base declares nothing, so its carried entry has no anchor.
-         expect(entryOf(first, "orders").dataAsOf).toBeUndefined();
+         // An entry an earlier release committed carries no anchor.
+         expect(entryOf(first, "orders").dataAsOf).toBeDefined();
+         await withoutAnchor(first, "orders");
          await rewrite(modelOf("sub", windowed));
          const started = Date.now();
          const second = await build();

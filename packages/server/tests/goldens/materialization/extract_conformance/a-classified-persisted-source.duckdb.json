@@ -1,0 +1,8 @@
+{
+  "loadError": [
+    "source classified (m.malloy) carries [none, pii] but exposes customer_id, which has no class (it declares none and reads no classified field). Every field reachable from a source with #(carries) needs a #(classification) on the list.",
+    "source classified (m.malloy) carries [none, pii] but exposes region, which has no class (it declares none and reads no classified field). Every field reachable from a source with #(carries) needs a #(classification) on the list.",
+    "source classified (m.malloy) carries [none, pii] but exposes total, which has no class (it declares none and reads no classified field). Every field reachable from a source with #(carries) needs a #(classification) on the list."
+  ],
+  "rounds": []
+}

@@ -23,6 +23,8 @@ import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "bun:test";
 import {
    answerKeepsGates,
+   EXTRACT_GATE_PLACES,
+   extractKeepsGate,
    GATE_KINDS,
    GATE_LEGS,
    GATE_TIERS,
@@ -199,5 +201,10 @@ describe("the gate policy, frozen until the security review (plan question 14)",
       expect(legMayPassGate("view")).toBe(false);
       for (const tables of Object.values(GATE_READS))
          expect(answerKeepsGates("view", tables)).toBe(false);
+   });
+
+   it("keeps an extract's gates on its target alone, never one its copied query part reads", () => {
+      const kept = EXTRACT_GATE_PLACES.filter((p) => extractKeepsGate(p));
+      expectFrozen([...kept], ["target"]);
    });
 });

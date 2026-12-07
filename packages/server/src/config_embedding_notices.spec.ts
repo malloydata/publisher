@@ -45,6 +45,18 @@ describe("embeddingStartupNotices", () => {
       ).toEqual([]);
    });
 
+   it("does not warn when a credential file is set and the key variable is not", () => {
+      for (const provider of [
+         "openai",
+         "openai-compatible",
+         "google",
+      ] as const) {
+         expect(
+            run({ provider, model: "m", credentialFile: "/run/key.json" }),
+         ).toEqual([]);
+      }
+   });
+
    it("does not warn for providers that need no key", () => {
       expect(run({ provider: "ollama", model: "m" })).toEqual([]);
       expect(run({ provider: "vertex", model: "m" })).toEqual([]);

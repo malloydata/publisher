@@ -4,7 +4,7 @@
 import type { components } from "../api";
 
 type ApiQueryPath = components["schemas"]["QueryPath"];
-/** REST's `QueryResult.servedFrom`: `database`, `storage`, `live_fallback` or null. */
+/** REST's `QueryResult.servedFrom`: `database`, `extract`, `live_fallback` or null. */
 type ServedFrom = components["schemas"]["QueryResult"]["servedFrom"];
 
 type SkipReason = components["schemas"]["SkipReason"];
@@ -28,6 +28,11 @@ export interface McpQueryPath {
       tableId?: string;
       /** The package's materialization mode (`MaterializationMode`), e.g. `local` or `published`. */
       mode?: MaterializationMode;
+      /**
+       * On an extract answer only: the oldest `dataAsOf` among the extracts
+       * the query read, so the answer is no fresher than this.
+       */
+      dataAsOf?: string;
    };
    /**
     * A live answer's one skipped table, and why it could not answer: the
@@ -84,6 +89,21 @@ function shortened(text: string): string {
       : `${text.slice(0, MAX_SKIP_MESSAGE - 1).trimEnd()}…`;
 }
 
+/** The earliest instant among `extracts`' `dataAsOf`, as written; absent when none parses. */
+function oldestDataAsOf(
+   extracts: readonly { dataAsOf?: string }[],
+): string | undefined {
+   let oldest: { text: string; at: number } | undefined;
+   for (const { dataAsOf } of extracts) {
+      if (dataAsOf === undefined) continue;
+      const at = Date.parse(dataAsOf);
+      if (Number.isNaN(at)) continue;
+      if (oldest === undefined || at < oldest.at)
+         oldest = { text: dataAsOf, at };
+   }
+   return oldest?.text;
+}
+
 /**
  * The compact path from the REST path report. `mode` is the answering
  * package's materialization mode, read by the caller.
@@ -108,6 +128,10 @@ export function compactQueryPath(
          ...(mode !== undefined ? { mode } : {}),
       },
    };
+   if (servedBy.kind === "extract") {
+      const dataAsOf = oldestDataAsOf(servedBy.extracts ?? []);
+      if (dataAsOf !== undefined) compact.servedBy.dataAsOf = dataAsOf;
+   }
    if (servedBy.kind !== "live") return compact;
    // REST lists rollups, then database tables, and
    // appends every `NOT_BUILT` table last, so its first skip can be a rollup

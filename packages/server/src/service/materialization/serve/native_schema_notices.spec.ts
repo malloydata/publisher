@@ -63,7 +63,7 @@ source: sw is raw -> { group_by: sub; aggregate: total is v.sum(), n is count() 
          kind: "persist",
          tier: "database",
          sourceName: "sw",
-         destinationName: "duckdb",
+         connectionName: "duckdb",
          virtualHandle: "addr_sw",
          tablePath: "sw_c",
          schema: [

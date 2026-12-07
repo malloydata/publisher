@@ -434,10 +434,7 @@ describe("served-copy reason goldens", () => {
       // Every reason but `classification_not_kept`, which no model reaches
       // end to end now that the build view is gone (the copy never
       // classifies past the compile of record); it is pinned on real
-      // compiles in served_copy_classification_ceiling.spec.ts. Nor the
-      // `cross_connection_*` reasons, which need a stored table in another
-      // connection than its source's: every table here builds in its
-      // source's own connection.
+      // compiles in served_copy_classification_ceiling.spec.ts.
       const covered = new Set(CASES.flatMap((c) => c.reasons));
       expect(covered.size).toBe(10);
       expect(covered.has("classification_not_kept")).toBe(false);

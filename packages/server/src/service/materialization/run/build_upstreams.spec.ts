@@ -153,6 +153,11 @@ describe("upstreamEntryIsCurrent", () => {
          ),
       ).toBe(false);
    });
+   it("rejects an extract's entry, which names its destination", () => {
+      expect(upstreamEntryIsCurrent("up", { destination: "lake" }, facts)).toBe(
+         false,
+      );
+   });
    it("rejects an entry built on a connection none of the address's sources is on", () => {
       expect(
          upstreamEntryIsCurrent("co", { connectionName: "other" }, facts),
@@ -531,6 +536,11 @@ describe("wrongTierDetail", () => {
       ).toBe(
          "'up''s manifest entry is a table in storage destination 'lake', which a warehouse build cannot read, so this build does not use it",
       );
+   });
+   it("names an extract entry's destination", () => {
+      expect(
+         wrongTierDetail("up", "up", { destination: "lake" }, facts),
+      ).toContain("in storage destination 'lake'");
    });
    it("says an address shared across connections names neither's table", () => {
       expect(wrongTierDetail("s", "shared", {}, facts)).toContain(

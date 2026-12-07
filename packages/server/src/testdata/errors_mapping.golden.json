@@ -3436,8 +3436,8 @@
       "status": 409,
       "json": {
         "code": 409,
-        "message": "EXTRACT_NOT_BUILT: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: it has no built table here yet. Its readers are answered only from its own table, never from its origin or from another table of credible.",
-        "reason": "EXTRACT_NOT_BUILT",
+        "message": "EXTRACT_AWAITING_BUILD: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: it has no built table here yet. Its readers are answered only from its own table, never from its origin or from another table of credible.",
+        "reason": "EXTRACT_AWAITING_BUILD",
         "extract": {
           "target": "credible.orders",
           "queryName": "orders_extract",
@@ -3448,21 +3448,21 @@
       "logs": []
     },
     "mcp": {
-      "message": "EXTRACT_NOT_BUILT: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: it has no built table here yet. Its readers are answered only from its own table, never from its origin or from another table of credible.",
+      "message": "EXTRACT_AWAITING_BUILD: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: it has no built table here yet. Its readers are answered only from its own table, never from its origin or from another table of credible.",
       "suggestions": [
         "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
         "Retry once the extract is built."
       ],
-      "reason": "EXTRACT_NOT_BUILT",
+      "reason": "EXTRACT_AWAITING_BUILD",
       "logs": []
     },
     "mcpSetup": {
-      "message": "EXTRACT_NOT_BUILT: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: it has no built table here yet. Its readers are answered only from its own table, never from its origin or from another table of credible.",
+      "message": "EXTRACT_AWAITING_BUILD: the extract into credible.orders (query orders_extract in sales.malloy) cannot answer: it has no built table here yet. Its readers are answered only from its own table, never from its origin or from another table of credible.",
       "suggestions": [
         "The query is fine. Do not rewrite it, and do not query another source in its place: this source reads an extract, which is answered only from its own table, never live.",
         "Retry once the extract is built."
       ],
-      "reason": "EXTRACT_NOT_BUILT",
+      "reason": "EXTRACT_AWAITING_BUILD",
       "logs": [
         [
           "warn",

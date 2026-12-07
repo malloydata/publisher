@@ -83,7 +83,7 @@ describe("R-13: a source whose upstream table has no reading", () => {
 });
 
 describe("a stored source over an extract's table, with no reading of it", () => {
-   it("says it is answered from the extract, never live", async () => {
+   it("says it is answered from the extract, never live, and never built: no reload plans it", async () => {
       const pkg = await packages.create(
          `##! experimental.persistence
 #@ persist name="over_extract"
@@ -107,9 +107,10 @@ source: over_extract is duckdb.table('orders__xaaaaaaaaaaaaaaaa') -> { group_by:
       const [refusal] = (plan.annotationFindings ?? []).filter(
          (f) => f.refused?.reason === "upstream_unread",
       );
-      expect(refusal.message).toContain(
-         "answered from the extract it reads (never from the extract's origin)",
+      // Said in full: what answers it (never live), and that no reload
+      // plans it, since its address is never a table.
+      expect(refusal.message).toBe(
+         `#@ persist source "over_extract" is not built, so it is answered from the extract it reads (never from the extract's origin), and fails until that extract is built: its build reads "orders__xaaaaaaaaaaaaaaaa" on connection "duckdb", an extract's address, which no build writes (a reader reads the extract's bound generation), so its table is never built: read it without storing it, or store over the extract query's own source.`,
       );
-      expect(refusal.message).not.toContain("live");
    });
 });

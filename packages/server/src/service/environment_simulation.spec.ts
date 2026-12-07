@@ -131,7 +131,7 @@ describe("a package with a manifestLocation, simulation off", () => {
 /** A resolver standing in for the run store, which records being read. */
 function storeResolver(env: Environment): sinon.SinonStub {
    const resolver = sinon.stub().resolves({});
-   env.setStorageBindingResolver(resolver);
+   env.setRunStoreBindingResolver(resolver);
    env.restoreUnversionedBindingsFromLocalStore(true);
    return resolver;
 }

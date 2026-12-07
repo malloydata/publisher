@@ -35,12 +35,14 @@ import { keyCheckCompilerKey } from "../domain/key_check";
 import {
    assertInlinedJoinsUnique,
    pairLeafKeyChecksOf,
+   runGrainJoinKeyCheck,
    tableIdentityKey,
    keyCollationReader,
    type StoredJoin,
    type UniquenessLedger,
 } from "./inline_uniqueness";
 import { movedSinceBuild } from "./database_column_read";
+import { assertManagedWriteResolvable } from "./managed_build";
 import type {
    GrainJoinKeyCheck,
    ParentKeyCheck,
@@ -95,6 +97,7 @@ import {
    ManifestEntry,
    RefusedSource,
    SourceFailure,
+   entryDestination,
 } from "../domain/types";
 import { sourceIncrementalRefresh } from "./incremental_build";
 import {
@@ -903,7 +906,7 @@ export class InstructedBuild {
       // refused by assertNoTableCollisions.
       const target = tableKey(
          instructedTable(instruction, graphConnectionName),
-         tableNamesFoldCase(persistSource.dialectName, false),
+         tableNamesFoldCase(persistSource.dialectName),
       );
       const written = run.writtenTargets.get(target);
       if (written && written.sourceEntityId === sourceEntityId) {
@@ -1122,6 +1125,9 @@ export class InstructedBuild {
          if (!run.clearedTiers?.has(persistSource.sourceID)) {
             assertTierEligible(persistSource, tierGateInputs(compiled));
          }
+         // Read from the configuration now: a destination added since the
+         // plan can make a managed connection's write credentials ambiguous.
+         assertManagedWriteResolvable(run.environment, persistSource);
       } catch (err) {
          if (!(err instanceof MaterializationEligibilityError)) throw err;
          // Keyed by the caller's address: a refused source may have no
@@ -1259,6 +1265,8 @@ export function tableSiteContext(
       },
       environmentPath: run.environment.getEnvironmentPath(),
       apiConnectionFor: (name) => run.environment.getApiConnection(name),
+      storageDestinations: () =>
+         run.environment.listStorageDestinations?.() ?? [],
    };
 }
 
@@ -1683,7 +1691,7 @@ async function storedJoinOf(
       const entry = run.entries[address];
       if (
          !entry?.physicalTableName ||
-         entry.storageDestinationName ||
+         entryDestination(entry) ||
          entry.connectionName !== connectionName
       ) {
          return undefined;
@@ -1807,7 +1815,7 @@ async function checkRollupKeys(
       if (check.connectionName !== connectionName) continue;
       const record = await checkKeyAndWarn(
          "grain_join",
-         () => DATABASE.checkKey({ connection }, check),
+         () => runGrainJoinKeyCheck(check, connection),
          {
             notRun:
                "A #(rollup) rollup's grain join key check did not run; queries that read nothing through the join are answered live",
@@ -2092,7 +2100,7 @@ function rollupBaseUnusable(
       },
    );
    if (
-      baseEntry.storageDestinationName ||
+      entryDestination(baseEntry) ||
       !upstreamEntryIsCurrent(baseAddress, baseEntry, run.planFacts)
    ) {
       // A host's reference the build cannot use: the host must change it.
@@ -2114,8 +2122,8 @@ function rollupBaseUnusable(
       }
       return (
          `its table ${baseEntry.physicalTableName} is ` +
-         (baseEntry.storageDestinationName
-            ? `in destination '${baseEntry.storageDestinationName}'`
+         (entryDestination(baseEntry)
+            ? `in destination '${entryDestination(baseEntry)}'`
             : `in its warehouse`) +
          `, not where the plan builds over it`
       );
@@ -2383,8 +2391,8 @@ function withBuiltProvenance(
       builtFrom.push({
          sourceEntityId: upstream,
          physicalTableName: read.physicalTableName,
-         ...(read.storageDestinationName
-            ? { storageDestinationName: read.storageDestinationName }
+         ...(entryDestination(read)
+            ? { storageDestinationName: entryDestination(read) }
             : {}),
          ...(read.builtAt ? { builtAt: read.builtAt } : {}),
          ...(read.ledger ? { coveredThrough: read.ledger.coveredThrough } : {}),

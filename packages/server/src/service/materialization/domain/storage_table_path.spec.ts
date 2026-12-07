@@ -93,8 +93,7 @@ describe("destinationSchema validation", () => {
 });
 
 describe("which table names fold case", () => {
-   it("a storage destination, and the dialects that resolve names case-insensitively", () => {
-      expect(tableNamesFoldCase(undefined, true)).toBe(true);
+   it("the dialects that resolve names case-insensitively", () => {
       for (const dialect of [
          "duckdb",
          "trino",
@@ -102,13 +101,13 @@ describe("which table names fold case", () => {
          "databricks",
          "sqlserver",
       ]) {
-         expect(tableNamesFoldCase(dialect, false)).toBe(true);
+         expect(tableNamesFoldCase(dialect)).toBe(true);
       }
       // MySQL depends on lower_case_table_names; Postgres, Snowflake and
       // BigQuery keep the case Publisher quotes.
       for (const dialect of ["mysql", "postgres", "snowflake", "standardsql"]) {
-         expect(tableNamesFoldCase(dialect, false)).toBe(false);
+         expect(tableNamesFoldCase(dialect)).toBe(false);
       }
-      expect(tableNamesFoldCase(undefined, false)).toBe(false);
+      expect(tableNamesFoldCase(undefined)).toBe(false);
    });
 });

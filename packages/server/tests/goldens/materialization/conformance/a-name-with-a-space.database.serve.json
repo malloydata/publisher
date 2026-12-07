@@ -74,6 +74,7 @@
           "sourceName": "spaced"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",

@@ -23,7 +23,6 @@ describe("the decline reasons", () => {
          "unquotable_name",
          "connection_mismatch",
          "compile_failed",
-         "cross_connection_unbuilt",
          "column_types",
          "no_declaration",
          "definition_not_parsed",
@@ -32,18 +31,15 @@ describe("the decline reasons", () => {
          "pair_not_compiled",
          "fields_not_carried",
          "read_terms_not_kept",
-         "cross_connection_join",
          "inline_join_kept",
          "reroot_not_compiled",
          "classification_not_kept",
-         "sql_embed_cross_connection",
          "sql_embed_bare",
       ]);
    });
 
-   it("serves in part only for a join read as written or left out", () => {
+   it("serves in part only for an inlined join read as written", () => {
       expect(SOURCE_DECLINE_REASONS.filter(servesInPart)).toEqual([
-         "cross_connection_join",
          "inline_join_kept",
       ]);
    });
@@ -69,14 +65,13 @@ describe("servedCopyOutcomes", () => {
 
    it("counts a source served in part as partial only while it is still re-rooted", () => {
       const problems = [
-         { sourceID: "a@f", reason: "cross_connection_join" as const },
          { sourceID: "a@f", reason: "inline_join_kept" as const },
       ];
       expect(servedCopyOutcomes(problems, new Set(["a@f"]))).toEqual([
-         { outcome: "partial", reason: "cross_connection_join" },
+         { outcome: "partial", reason: "inline_join_kept" },
       ]);
       expect(servedCopyOutcomes(problems, new Set())).toEqual([
-         { outcome: "declined", reason: "cross_connection_join" },
+         { outcome: "declined", reason: "inline_join_kept" },
       ]);
    });
 
@@ -132,12 +127,12 @@ describe("byActionability", () => {
          byActionability([
             "fields_not_carried",
             "some_new_reason",
-            "cross_connection_join",
+            "sql_embed_bare",
             "fields_not_carried",
             "compile_failed",
          ]),
       ).toEqual([
-         "cross_connection_join",
+         "sql_embed_bare",
          "fields_not_carried",
          "compile_failed",
          "some_new_reason",

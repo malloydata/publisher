@@ -108,6 +108,7 @@ import {
    buildPostgresConnectionString,
    postgresStatementTimeoutMs,
 } from "./postgres_conninfo";
+import { secretFreeDigest } from "./secret_free_digest";
 import { buildSnowflakeConnection } from "./snowflake_connection";
 import { extendBigQueryRequestTimeout } from "./bigquery_request_timeout";
 import { guardBigQueryTruncation } from "./bigquery_truncation";
@@ -120,6 +121,7 @@ import {
    proxyRemoteTypeOf,
    recordConnectionType,
 } from "./connection_type";
+import { POSTGRES } from "./dialects/postgres";
 import { PUBLISHER, refusedProxyCredentials } from "./dialects/publisher";
 import {
    managedCatalogMessage,
@@ -166,6 +168,10 @@ import {
    type DuckDBEviction,
 } from "./duckdb_hard_close";
 import { DestinationSessionPool } from "./destination_session_pool";
+import {
+   enableStorageReadLogging,
+   storageReadStatsEnabled,
+} from "./storage_read";
 import {
    forgetDestinationSessions,
    noteDestinationSessions,
@@ -1274,7 +1280,30 @@ export function resolveProxiedTls(
    return { query: buildProxiedSslQuery(name, sslmode) };
 }
 
-function buildProxiedPostgresConnection(
+/**
+ * A proxied Postgres connection's digest: the database it reaches (the
+ * configured host, port, user and database), the bastion it is reached
+ * through (its host and SSH port), and Publisher's own setupSQL. Never the tunnel's local endpoint,
+ * whose port is chosen afresh each time the tunnel opens, and never a
+ * credential. Read from config, so a digest read opens no tunnel.
+ */
+export function proxiedPostgresDigest(
+   metadata: EnvironmentConnectionMetadata,
+): string {
+   const name = metadata.apiConnection.name!;
+   const pg = metadata.apiConnection.postgresConnection ?? {};
+   return makeDigest(
+      POSTGRES.type,
+      pg.host,
+      pg.port === undefined ? undefined : String(pg.port),
+      pg.userName,
+      pg.databaseName,
+      `ssh:${metadata.proxy?.ssh?.host ?? ""}:${metadata.proxy?.ssh?.port ?? 22}`,
+      statementTimeoutSetupSQL(name, pg),
+   );
+}
+
+export function buildProxiedPostgresConnection(
    metadata: EnvironmentConnectionMetadata,
    endpoint: ProxyEndpoint,
 ): EnvironmentPooledPostgresConnection {
@@ -1295,12 +1324,15 @@ function buildProxiedPostgresConnection(
    const { query, ssl } = resolveProxiedTls(name, pg.host, pg.sslmode);
    const connectionString = `postgresql://${auth}${endpoint.host}:${endpoint.port}${db}${query}`;
    const setupSQL = statementTimeoutSetupSQL(name, pg);
-   return new EnvironmentPooledPostgresConnection({
+   const connection = new EnvironmentPooledPostgresConnection({
       name,
       connectionString,
       ...(ssl ? { ssl } : {}),
       ...(setupSQL ? { setupSQL } : {}),
    });
+   const digest = proxiedPostgresDigest(metadata);
+   connection.getDigest = () => digest;
+   return connection;
 }
 
 // One query per session, so session state (SET, SET ROLE, an open BEGIN) from
@@ -1551,7 +1583,8 @@ export function buildDuckDBConnection(
  * logs in with the token, a network round trip that can outlast the digest
  * read's timeout. The constructor here runs as written but with that open
  * skipped, so `getDigest()` reads the fields the constructor set and nothing
- * is opened, attached or locked.
+ * is opened, attached or locked. Read with no credential hashed into it, as
+ * the lookup serves it ({@link applyConnectionFingerprint}).
  */
 export function duckDBDigestUnopened(
    metadata: EnvironmentConnectionMetadata,
@@ -1572,7 +1605,7 @@ export function duckDBDigestUnopened(
       args,
       Unopened,
    ) as DuckDBConnection;
-   return connection.getDigest();
+   return secretFreeDigest(connection) ?? connection.getDigest();
 }
 
 /**
@@ -1592,25 +1625,28 @@ function getMetadataForLookup(
 }
 
 /**
- * Make a connection's digest the caller-supplied API `fingerprint`, verbatim.
+ * Make a connection's digest the caller-supplied API `fingerprint`, verbatim;
+ * without one, the driver's digest with no credential hashed into it
+ * (secret_free_digest.ts).
  *
  * The fingerprint is the caller-declared data identity (secret-free, stable
- * across credential rotation). It replaces `getDigest()` everywhere a digest is
- * read: build planning, the package-load worker's metadata RPC, and Malloy's
- * serve-time manifest resolution.
+ * across credential rotation). Either replaces `getDigest()` everywhere a
+ * digest is read: build planning, the package-load worker's metadata RPC, and
+ * Malloy's serve-time manifest resolution.
  *
  * Overriding it on the resolved instance, inside the one `lookupConnection`
  * wrapper, keeps build-time and serve-time ids identical; per-call-site
  * application would risk divergence and a silent live-serving fallback. The
- * value is an opaque token: never re-hashed, logged or parsed.
+ * fingerprint is an opaque token: never re-hashed, logged or parsed.
  */
 export function applyConnectionFingerprint(
    connection: Connection,
    metadata: EnvironmentConnectionMetadata | undefined,
 ): Connection {
-   const fingerprint = metadata?.apiConnection.fingerprint;
-   if (fingerprint) {
-      connection.getDigest = () => fingerprint;
+   const digest =
+      metadata?.apiConnection.fingerprint || secretFreeDigest(connection);
+   if (digest) {
+      connection.getDigest = () => digest;
    }
    return connection;
 }
@@ -1851,7 +1887,7 @@ export function buildEnvironmentMalloyConfig(
    // connection_digest_peers.ts).
    recordDigestConnections(
       malloyConfig,
-      connectionDigestReaders(assembled, environmentPath, malloyConfig),
+      connectionDigestReaders(assembled, environmentPath),
    );
    // Each DuckLake destination keeps its own sessions, all waiting on the
    // process's one native pool: warn when the sum outgrows it.
@@ -2371,6 +2407,15 @@ export function buildEnvironmentMalloyConfig(
       await lockDownDuckDBSession(connection, {
          ...(metadata?.apiConnection.type === "motherduck"
             ? { motherDuck: name }
+            : {}),
+         // A destination's read log is turned on before the lock, which
+         // refuses it after: every session of the instance logs to it.
+         ...(origin === "storage-destination" && storageReadStatsEnabled()
+            ? {
+                 beforeLock: async () => {
+                    await enableStorageReadLogging(connection, name);
+                 },
+              }
             : {}),
          allow: localRoot ? [localRoot, ...relative.directories] : [],
          // Its own database file, which checkpoints write.
@@ -3241,15 +3286,14 @@ function withoutStandingSessions(
  * from the class it is served through, constructed with its open skipped
  * ({@link duckDBDigestUnopened}); any other from the driver's own
  * `getDigest()` on a connection constructed from its config by an unwrapped
- * lookup, which never attaches, tunnels or connects.
- * Only a connection reached through a proxy tunnel is read through
- * `malloyConfig`'s own lookup, which opens the tunnel; the reader times it
- * out.
+ * lookup, which never attaches, tunnels or connects. Each with no credential
+ * hashed into it (secret_free_digest.ts), as the lookup serves it. A
+ * proxied Postgres connection's from its config ({@link proxiedPostgresDigest}),
+ * so no tunnel is opened either.
  */
 export function connectionDigestReaders(
    assembled: ReturnType<typeof assembleEnvironmentConnections>,
    environmentPath: string,
-   malloyConfig: MalloyConfig,
 ): DigestConnection[] {
    let unwrapped: MalloyConfig | undefined;
    const constructed = () =>
@@ -3300,10 +3344,7 @@ export function connectionDigestReaders(
             {
                name,
                family,
-               digest: async () =>
-                  (
-                     await malloyConfig.connections.lookupConnection(name)
-                  ).getDigest(),
+               digest: async () => proxiedPostgresDigest(m),
             },
          ];
       }
@@ -3315,7 +3356,10 @@ export function connectionDigestReaders(
                const connection =
                   await constructed().connections.lookupConnection(name);
                try {
-                  return await connection.getDigest();
+                  return (
+                     secretFreeDigest(connection) ??
+                     (await connection.getDigest())
+                  );
                } finally {
                   await connection.close().catch(() => undefined);
                }

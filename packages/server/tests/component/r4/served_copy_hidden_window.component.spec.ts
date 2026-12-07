@@ -352,8 +352,7 @@ describe("R4: a rolling window over a hidden dimension, served at a pinned clock
  * join as written, and reports it (`inline_join_kept`) once the copy
  * compiles. A later pass that keeps every other source's inlined joins as
  * written (a failure outside every re-root) must not drop that report: the
- * source still reads its join as written, and the cross-connection warning
- * on that join sends the reader to it.
+ * source still reads its join as written.
  */
 describe("R4: containment's kept inlined join is reported beside a model-wide one", () => {
    let fixture: R4Fixture;

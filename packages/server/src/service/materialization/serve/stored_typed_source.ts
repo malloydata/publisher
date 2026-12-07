@@ -49,7 +49,7 @@ interface ResultColumn {
 export function storedTypedSource(args: {
    columns: readonly ResultColumn[];
    casts: ReadonlyMap<string, ColumnCast>;
-   binding: Pick<Binding, "schema" | "destinationName" | "virtualHandle">;
+   binding: Pick<Binding, "schema" | "connectionName" | "virtualHandle">;
    typeName: string;
    stored: string;
 }): { typeText: string; timeframes: string } {
@@ -93,6 +93,6 @@ export function storedTypedSource(args: {
    );
    // malloy-text: the type emitter and names through identifier
    const typeText = `${typeDeclaration({ typeName, columns: typed })}
-source: ${identifier(stored)} is ${identifier(binding.destinationName)}.virtual(${stringLiteral(binding.virtualHandle)})::${identifier(typeName)}`;
+source: ${identifier(stored)} is ${identifier(binding.connectionName)}.virtual(${stringLiteral(binding.virtualHandle)})::${identifier(typeName)}`;
    return { typeText, timeframes };
 }

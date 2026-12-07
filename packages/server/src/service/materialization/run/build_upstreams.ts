@@ -31,7 +31,12 @@ import {
    UpstreamConnectionUnprovenError,
 } from "../../../errors";
 import { logger } from "../../../logger";
-import { ManifestEntry, RefusedSource, SourceFailure } from "../domain/types";
+import {
+   ManifestEntry,
+   RefusedSource,
+   SourceFailure,
+   entryDestination,
+} from "../domain/types";
 import { groupAliasesByName, planSourceIds } from "../domain/source_aliases";
 import type { ApiConnection } from "../../model";
 import { packageRelativeText } from "../../../package_relative_text";
@@ -277,8 +282,8 @@ export function upstreamReuseFromManifest(params: {
          // says a stored table was inlined; otherwise an unused join.
          if (!params.sqlInlinesStored) continue;
          inManifestOnly.push(name);
-         const destination =
-            params.builtEntries[address]?.storageDestinationName;
+         const built = params.builtEntries[address];
+         const destination = built && entryDestination(built);
          inlined.push(
             destination
                ? `persisted upstream '${name}' is materialized in storage ` +
@@ -454,7 +459,10 @@ export function chainedPlanFacts(
  */
 export function upstreamEntryIsCurrent(
    address: string,
-   entry: Pick<ManifestEntry, "storageDestinationName" | "connectionName">,
+   entry: Pick<
+      ManifestEntry,
+      "destination" | "storageDestinationName" | "connectionName"
+   >,
    planFacts: Pick<
       ChainedPlanFacts,
       | "namesByAddress"
@@ -484,7 +492,7 @@ export function upstreamEntryIsCurrent(
       return false;
    }
    if (!planFacts.namesByAddress?.[address]) return true;
-   return !entry.storageDestinationName;
+   return !entryDestination(entry);
 }
 
 /**
@@ -652,16 +660,20 @@ export class HostSuppliedWrongTierError extends Error {
 export function wrongTierDetail(
    name: string,
    address: string,
-   entry: Pick<ManifestEntry, "storageDestinationName" | "connectionName">,
+   entry: Pick<
+      ManifestEntry,
+      "destination" | "storageDestinationName" | "connectionName"
+   >,
    planFacts: Pick<
       ChainedPlanFacts,
       "connectionsByAddress" | "withheldKeys" | "digestSharedConnections"
    >,
 ): string {
-   if (entry.storageDestinationName) {
+   const destination = entryDestination(entry);
+   if (destination) {
       return (
          `'${name}''s manifest entry is a table in storage destination ` +
-         `'${entry.storageDestinationName}', which a warehouse build cannot ` +
+         `'${destination}', which a warehouse build cannot ` +
          `read, so this build does not use it`
       );
    }
@@ -703,6 +715,12 @@ export function wrongTierDetail(
 export interface BuildEnvironment {
    getApiConnection(connectionName: string): ApiConnection;
    getStorageDestination(destinationName: string): ApiConnection;
+   /**
+    * Every configured storage destination: a managed connection's tables
+    * are written with the credentials of the one over its catalog
+    * (managed_build.ts). Absent in test doubles: none.
+    */
+   listStorageDestinations?(): readonly ApiConnection[];
    getEnvironmentPath(): string;
    /**
     * The configured connections that may share a digest with another
@@ -784,7 +802,7 @@ export function manifestExcludingStorage(
    const quoted = manifest.buildManifest.entries;
    for (const [id, entry] of Object.entries(builtEntries)) {
       if (
-         !entry.storageDestinationName &&
+         !entryDestination(entry) &&
          quoted[id] &&
          upstreamEntryIsCurrent(id, entry, planFacts)
       ) {
@@ -882,8 +900,8 @@ function builtFromAddresses(
       out.push({
          sourceEntityId: address,
          physicalTableName: entry.physicalTableName,
-         ...(entry.storageDestinationName
-            ? { storageDestinationName: entry.storageDestinationName }
+         ...(entryDestination(entry)
+            ? { storageDestinationName: entryDestination(entry) }
             : {}),
          ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
          // An incremental upstream's boundary as read: an extension's range

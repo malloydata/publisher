@@ -53,7 +53,7 @@ function invalidFindings(
    c: Awaited<ReturnType<typeof compiled>>,
 ): [string, string][] {
    return (c.annotationFindings ?? [])
-      .filter((f) => f.tier === "malformed")
+      .filter((f) => f.outcome === "malformed")
       .map((f) => [f.code, f.message]);
 }
 
