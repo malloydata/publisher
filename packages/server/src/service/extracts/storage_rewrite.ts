@@ -295,7 +295,10 @@ function storageDeclaration(def: StorageDefinition):
      }
    | undefined {
    const notes = [...def.blockNotes, ...def.notes];
-   const materialize = routeTag(notes, "materialize");
+   // `#(materialize)` on a view or named query refuses `storage=` itself
+   // (plan/materialize_result.ts): never rewritten.
+   const materialize =
+      def.kind === "source" ? routeTag(notes, "materialize") : undefined;
    if (materialize) {
       const destination = storageOf(materialize);
       if (destination) {
@@ -334,7 +337,8 @@ function storageDeclaration(def: StorageDefinition):
 function storageAnnotations(def: StorageDefinition): string[] {
    const notes = [...def.blockNotes, ...def.notes];
    const out: string[] = [];
-   const materialize = routeTag(notes, "materialize");
+   const materialize =
+      def.kind === "source" ? routeTag(notes, "materialize") : undefined;
    if (materialize && storageOf(materialize)) out.push("#(materialize)");
    const persist = routeTag(notes, "@");
    // Inside `persist` when it is text there, else beside it: which
@@ -836,7 +840,9 @@ export function rewriteStorage(
             if (!isRollupNote(n)) continue;
             const text = file.text.slice(n.start, n.end);
             const found = ROLLUP_STORAGE.exec(text);
-            if (!found) continue;
+            // An empty value names nothing: left for the rollup planner to
+            // refuse (`rollup-invalid`).
+            if (!found || /=\s*(?:""|'')$/.test(found[0])) continue;
             const kept =
                text.slice(0, found.index) +
                text.slice(found.index + found[0].length);

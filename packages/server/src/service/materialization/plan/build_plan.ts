@@ -1069,12 +1069,14 @@ async function collectGeneratedPersistedViews(
       name(persistedViewRefusalSourceID(r), {
          sourceName: r.sourceName,
          viewName: r.viewName,
+         ...(r.spelling ? { spelling: r.spelling } : {}),
       });
    }
    for (const plan of generated?.plans ?? []) {
       name(plan.buildSourceID, {
          sourceName: plan.sourceName,
          viewName: plan.viewName,
+         ...(plan.spelling ? { spelling: plan.spelling } : {}),
       });
    }
    for (const [sourceID, view] of names) {

@@ -480,6 +480,31 @@ source: orders is orders_raw -> { select: * } extend {
       expect(s.texts?.get("m.malloy") ?? text).toBe(text);
    });
 
+   it('leaves a rollup\'s empty storage="" for the rollup planner to refuse', async () => {
+      const text = `source: other is pg.table('public.other') extend {
+  #(rollup) grain=[id] storage=""
+  measure: total is amount.sum()
+}
+`;
+      const s = await scan({ "m.malloy": text });
+      expect(s.storageWarnings ?? []).toEqual([]);
+      expect(s.texts?.get("m.malloy") ?? text).toBe(text);
+   });
+
+   it("never rewrites #(materialize) storage= on a view or a named query, which refuses it itself", async () => {
+      const text = `source: orders is pg.table('public.orders') extend {
+  #(materialize) storage="lake"
+  view: by_id is { group_by: id }
+}
+#(materialize) storage="lake"
+query: q is orders -> { group_by: id }
+`;
+      const s = await scan({ "m.malloy": text });
+      expect(s.declarations).toEqual([]);
+      expect(s.findings).toEqual([]);
+      expect(s.texts?.get("m.malloy") ?? text).toBe(text);
+   });
+
    it("names the columns an access gate and a given-reading where: read", async () => {
       const s = await scan({
          "m.malloy": `##! experimental.givens

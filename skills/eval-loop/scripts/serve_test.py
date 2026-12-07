@@ -235,6 +235,24 @@ class WarmRetrievalSeparatesFailureFromAbsence(unittest.TestCase):
         self.assertIn("do not report discoverability findings", line)
         self.assertNotIn("semantic index", line)
 
+    def test_lexical_with_a_withheld_key_is_not_called_a_missing_provider(self):
+        status, line = self.warm([{"embeddingIndex": {
+            "status": "lexical", "reason": "credential-withheld"}}])
+        self.assertEqual(status, "lexical")
+        self.assertNotIn("no embedding provider", line)
+        self.assertIn("holds no key for now", line)
+        self.assertIn("re-run", line)
+
+    def test_lexical_after_a_failed_rebuild_names_the_failure_and_the_retry(self):
+        status, line = self.warm([{"embeddingIndex": {
+            "status": "lexical", "reason": "cooldown",
+            "lastError": {"message": "429 from provider",
+                          "retryAt": "2026-12-06T10:00:00Z"}}}])
+        self.assertEqual(status, "lexical")
+        self.assertNotIn("no embedding provider", line)
+        self.assertIn("429 from provider", line)
+        self.assertIn("2026-12-06T10:00:00Z", line)
+
     def test_error_is_terminal_and_prints_the_reason_and_the_message(self):
         status, line = self.warm([{"embeddingIndex": {
             "status": "error", "reason": "provider-error",
