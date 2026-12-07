@@ -338,6 +338,23 @@ describe("an `#(index)` note", () => {
       ]);
    });
 
+   it("fails on a value written on the `freshness` group, which holds only keys", () => {
+      expect(indexNoteFindings('#(index) freshness="24h"')).toEqual([
+         expect.objectContaining({
+            code: "index-invalid",
+            message:
+               '`#(index) freshness="24h"`: `freshness=` has a value of its own, which #(index) does not read',
+            rewrite: "write `freshness.window=…` or `freshness.fallback=…`",
+         }),
+      ]);
+      expect(codes('#(index) freshness="24h" { window="6h" }')).toEqual([
+         "index-invalid",
+      ]);
+      expect(
+         codes('#(index) freshness="24h" { window="bad" fallback="live" }'),
+      ).toEqual(["index-invalid", "index-invalid"]);
+   });
+
    it("reads the last of a repeated key", () => {
       expect(
          codes('#(index) freshness.window="24h" freshness.window="bad"'),

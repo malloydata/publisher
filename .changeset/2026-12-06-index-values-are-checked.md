@@ -13,4 +13,6 @@
 
 **[breaking] A property nested under an `#(index)` key, such as `refresh="full" { x=1 }`, now fails as `index-unknown-key`.** A key's value takes no properties of its own; before, they were never read.
 
+**[breaking] A value written on the `freshness` group itself, `freshness="24h"` or `freshness="24h" { window="6h" }`, now fails as `index-invalid`:** `#(index)` reads only `freshness.window=` and `freshness.fallback=`, so write those.
+
 **Who is affected:** a package with such a value on an `#(index)` note, which loaded before because only the key names were checked. **What to do:** apply the fix the error names. See [annotation-reference.md](../docs/annotation-reference.md#index).

@@ -306,7 +306,20 @@ function keyFindings(
          }
          continue;
       }
-      if (INDEX_KEY_PATHS.some((known) => known.startsWith(`${path}.`))) {
+      const grouped = INDEX_KEY_PATHS.filter((known) =>
+         known.startsWith(`${path}.`),
+      );
+      if (grouped.length > 0) {
+         // A group holds keys; a value written on it is never read.
+         if (value.getEq() !== undefined) {
+            findings.push(
+               malformed(
+                  INDEX_INVALID_CODE,
+                  `\`${path}=\` has a value of its own, which #(index) does not read`,
+                  `write ${grouped.map((known) => `\`${known}=…\``).join(" or ")}`,
+               ),
+            );
+         }
          findings.push(...keyFindings(value, path, malformed));
          continue;
       }
