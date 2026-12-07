@@ -37,6 +37,7 @@ import {
 } from "../constants";
 import {
    BadRequestError,
+   ExtractRefinementRefusedError,
    ModelCompilationError,
    ModelNotFoundError,
    NotQueryableError,
@@ -3571,8 +3572,18 @@ export class Model {
       privileges: QueryPrivileges = QueryPrivileges.none,
    ): Promise<ModelQueryResults> {
       // A call of an extract's view target answers from its stored copy,
-      // never live (extracts/extract_reroot_query.ts).
-      const rerooted = this.rerootExtractViewCall(request);
+      // never live (extracts/extract_reroot_query.ts). A refusal naming the
+      // target waits for the boundary and the gates, so a caller they deny
+      // learns nothing of it.
+      let rerooted: ReturnType<typeof rerootViewCall>;
+      let refused: ExtractRefinementRefusedError | undefined;
+      try {
+         rerooted = this.rerootExtractViewCall(request);
+      } catch (error) {
+         if (!(error instanceof ExtractRefinementRefusedError)) throw error;
+         if (!error.declaredBy) throw error;
+         refused = error;
+      }
       return withSpan(
          "publisher.query",
          {
@@ -3609,7 +3620,12 @@ export class Model {
                           : error;
                     })
                : this.serving
-                    .run(audit, request, privileges)
+                    .run(
+                       audit,
+                       request,
+                       privileges,
+                       refused ? { refused } : undefined,
+                    )
                     .catch(async (error: unknown) => {
                        throw error instanceof MalloyError
                           ? await this.refinedQueryRefusal(request, error)

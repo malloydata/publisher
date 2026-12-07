@@ -432,25 +432,33 @@ interface RoutedRead {
    readonly compilerKeys: Snapshot["compilerKeys"];
 }
 
-/** The query's request fields and privileges, read once. */
-/** A call of a view target re-rooted on its copy, as the run reads it. */
-export interface ViewCall {
-   /** The call's drill metadata as live gives it. */
-   live: Promise<LiveCall | undefined>;
-   /** The target's source, by name. */
-   source: string;
-}
+/** A call of an extract's view target, as the run reads it. */
+export type ViewCall =
+   | {
+        /** Re-rooted on its copy: the call's drill metadata as live gives it. */
+        live: Promise<LiveCall | undefined>;
+        /** The target's source, by name, whose `#(filter)`s the call takes. */
+        source: string;
+     }
+   | {
+        /**
+         * Refused, naming its target: answered only after the boundary and
+         * the gates admit the caller's query as written.
+         */
+        refused: Error;
+     };
 
+/** The query's request fields and privileges, read once. */
 interface QueryContext {
    readonly audit: QueryAudit;
    readonly request: QueryRequest;
    readonly privileges: QueryPrivileges;
    readonly startTime: number;
    /**
-    * A call of a view target re-rooted on its copy: the call's drill
-    * metadata as live gives it (extract_result_metadata.ts), read while
-    * the query runs (undefined when it could not be read), and the
-    * target's source, whose `#(filter)`s the call takes as live does.
+    * A call of an extract's view target: re-rooted on its copy, with the
+    * call's drill metadata as live gives it (extract_result_metadata.ts),
+    * read while the query runs, and the target's source, whose `#(filter)`s
+    * the call takes as live does; or refused once the gates admit it.
     */
    readonly viewCall?: ViewCall;
    /**
@@ -552,6 +560,9 @@ export class ModelServing {
          }
          const governed = await this.govern(ctx, admitted, prepared, answer);
          // After the gates, so a denied caller learns nothing of the target.
+         if (ctx.viewCall && "refused" in ctx.viewCall) {
+            throw ctx.viewCall.refused;
+         }
          await this.assertExtractReads(prepared);
          await this.refuseUnbuiltIndexSource(ctx, {
             pinned,
@@ -768,7 +779,9 @@ export class ModelServing {
       let injectedFilterSourceName: string | undefined;
       if (!ctx.privileges.bypassFilters) {
          const effectiveSource =
-            ctx.viewCall?.source ??
+            (ctx.viewCall && "source" in ctx.viewCall
+               ? ctx.viewCall.source
+               : undefined) ??
             (isAdHocQuery
                ? this.host.governor.resolveFilterSource(query)
                : sourceName);
@@ -1700,7 +1713,9 @@ export class ModelServing {
       restoreTargetOutputMetadata(
          queryResults,
          this.host.extractQueryTargets?.() ?? [],
-         await ctx.viewCall?.live,
+         ctx.viewCall && "live" in ctx.viewCall
+            ? await ctx.viewCall.live
+            : undefined,
       );
       let serializedWithinCaps: ReturnType<typeof serializeWithinCaps>;
       try {

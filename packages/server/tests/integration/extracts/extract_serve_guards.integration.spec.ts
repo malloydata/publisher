@@ -9,7 +9,10 @@
  * - a view target's call takes its source's `#(filter)` values, as live
  *   does, in the REST form and as text;
  * - a caller may not write the re-root marker, however escaped, so no
- *   query of theirs takes a target's live drill metadata.
+ *   query of theirs takes a target's live drill metadata;
+ * - a call refused for naming a view target is refused only once the gates
+ *   admit the caller: a denied caller hears the gate's 403, never the
+ *   target.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL, for the managed catalog.
  */
@@ -47,6 +50,16 @@ const MARKED = `source: s is ${ROWS}
 query: q is s -> { where: region = 'b'; group_by: region; aggregate: n is count() }
 `;
 
+/** A view target, a locked extension and an open one. */
+const GATED = `source: s is ${ROWS} extend {
+  #(extract) into="credible.lv"
+  view: v is { group_by: region; aggregate: n is count() }
+}
+#(authorize) false
+source: locked is s extend {}
+source: open is s extend {}
+`;
+
 describe.skipIf(!URL)("an extract's copy answers a call as live does", () => {
    let x: ExtractEnvironment;
 
@@ -59,7 +72,10 @@ describe.skipIf(!URL)("an extract's copy answers a call as live does", () => {
          undefined,
       );
       expect(await x.addPackage("mk", { "m.malloy": MARKED })).toBe(undefined);
-      for (const pkg of ["ext", "mk"]) {
+      expect(await x.addPackage("gated", { "m.malloy": GATED })).toBe(
+         undefined,
+      );
+      for (const pkg of ["ext", "mk", "gated"]) {
          expect((await x.build(pkg)).status).toBe("MANIFEST_FILE_READY");
       }
    });
@@ -121,5 +137,41 @@ describe.skipIf(!URL)("an extract's copy answers a call as live does", () => {
       expect(
          await rowsOf("mk", "run: q + { where: region = 'b' }", {}),
       ).toEqual([{ region: "b", n: 2 }]);
+   });
+
+   it("answers a refused view call's gate first, and the refusal only once the gate admits it", async () => {
+      const errorOf = async (
+         query: string,
+         request: Record<string, unknown>,
+      ) => {
+         const outcome = await x.run(
+            "gated",
+            "m.malloy",
+            query,
+            undefined,
+            request,
+         );
+         return "error" in outcome ? outcome.error : "answered";
+      };
+      for (const [query, request] of [
+         ["run: locked -> v", {}],
+         ["", { sourceName: "locked", queryName: "v" }],
+      ] as const) {
+         expect(await errorOf(query, request)).toBe(
+            'Access denied for source "locked".',
+         );
+      }
+      for (const [query, request] of [
+         ["run: open -> v", {}],
+         ["", { sourceName: "open", queryName: "v" }],
+      ] as const) {
+         expect(await errorOf(query, request)).toStartWith(
+            "EXTRACT_REFINEMENT_REFUSED: the extract into credible.lv (view s.v in m.malloy) cannot answer: a refinement of it cannot be answered from its stored copy (open -> v calls it through open, which is not s",
+         );
+      }
+      expect(await rowsOf("gated", "run: s -> v", {})).toEqual([
+         { region: "b", n: 2 },
+         { region: "a", n: 1 },
+      ]);
    });
 });
