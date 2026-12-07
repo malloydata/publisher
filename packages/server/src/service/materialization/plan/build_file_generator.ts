@@ -106,7 +106,7 @@
  * with one row flag per level above the leaf ({@link pairLevelRowColumn}), and
  * more than one inlined join_many as blocks of one table, one block per path,
  * marked by {@link PAIR_LANE_COLUMN} ({@link pairBlocksSource}); the served
- * copy reads one block per query (served_copy_serve.ts). A path through a
+ * copy reads one block per query (served_copy_pairs.ts). A path through a
  * join_one is refused: live aggregates past it by the joined row's key,
  * however many parents share the row, which no stored row reproduces.
  *
