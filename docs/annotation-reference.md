@@ -30,8 +30,10 @@ output the statement declares. On a route Publisher reads, a note before a state
 two or more of them fails the load with the route's `-invalid` code, in a source, an `extend {}`,
 a view's or query's stages and a query source alike: `dimension:`, `measure:`, `join_one:`,
 `join_many:`, `join_cross:`, `view:`, `rename:`, `group_by:`, `select:`, `aggregate:`,
-`calculate:` and `nest:`. Write the note before each field it is for. A note before a statement
-that declares one field is that field's, and a note before `source:` or `query:` is the object's.
+`calculate:` and `nest:`. The same holds for an `include` access list (`public:`, `private:`,
+`internal:`) that names two or more fields. Write the note before each field it is for. A note
+before a statement or list that covers one field is that field's, and a note before `source:` or
+`query:` is the object's.
 
 ```malloy
 -- fails: classification-invalid

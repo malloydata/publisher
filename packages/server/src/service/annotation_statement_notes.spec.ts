@@ -45,7 +45,7 @@ source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b")
 async function statementFindings(text: string) {
    const findings = annotationNearMisses(authoredNotes(await compile(text)));
    return findings
-      .filter((f) => f.message.includes("fields it declares"))
+      .filter((f) => / fields it (declares|names) /.test(f.message))
       .map((f) => [f.code, f.message]);
 }
 
@@ -219,20 +219,52 @@ query: q is raw -> { group_by: a }`),
       ).toEqual([]);
    });
 
-   it("fails before a rename: list, and leaves an include's access list", async () => {
+   it("fails before a rename: list", async () => {
       expect(
          await statementFindings(`source: s is raw extend {
   #(doc) both
   rename: aa is a, bb is b
-}
-source: t is raw include {
-  #(classification) "none"
-  public: a, b
 }`),
       ).toEqual([
          [
             "doc-invalid",
             "`#(doc) both` before `rename:` applies to all 2 fields it declares (aa, bb)",
+         ],
+      ]);
+   });
+
+   it("fails before an include's access list that names two fields, and loads before one that names one", async () => {
+      expect(
+         await statementFindings(`source: t is raw include {
+  #(classification) "none"
+  public: a, b
+}
+source: u is raw include {
+  #(classification) "none"
+  public: a
+  #(classification) "none"
+  internal: b
+}`),
+      ).toEqual([
+         [
+            "classification-invalid",
+            '`#(classification) "none"` before `public:` applies to all 2 fields it names (a, b)',
+         ],
+      ]);
+   });
+
+   it("fails before an include's access list in a join's source", async () => {
+      expect(
+         await statementFindings(`source: s is raw extend {
+  join_one: j is raw include {
+    #(doc) both
+    internal: a, b
+  } on 1 = 1
+}`),
+      ).toEqual([
+         [
+            "doc-invalid",
+            "`#(doc) both` before `internal:` applies to all 2 fields it names (a, b)",
          ],
       ]);
    });

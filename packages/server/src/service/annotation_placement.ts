@@ -236,6 +236,13 @@ export function misplacedRouteFindings(
    return findings;
 }
 
+/** An include's access lists, which name fields rather than declare them. */
+const ACCESS_LISTS: ReadonlySet<string> = new Set([
+   "public:",
+   "private:",
+   "internal:",
+]);
+
 /**
  * A `<route>-invalid` finding for each note on an owned route written before
  * a statement that declares two or more fields (`#(classification) "pii"`
@@ -273,7 +280,7 @@ export function statementRouteFindings(
          code: invalidCode(owned.route),
          message:
             `\`${shown}\` before \`${statement.keyword}\` applies to all ` +
-            `${names.length} fields it declares (${listedNames})`,
+            `${names.length} fields it ${ACCESS_LISTS.has(statement.keyword) ? "names" : "declares"} (${listedNames})`,
          rewrite: "write it before each field",
          ...whereOf(note),
       });

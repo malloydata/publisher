@@ -431,20 +431,20 @@ function fieldPlacement(field: FieldDef): Placement {
 
 /**
  * The keyword of the statement `note` was written before, on a source's
- * field, or `undefined` for an `include`'s access list (`public: a, b`),
- * which names fields declared before it rather than declaring any.
+ * field: the statement that declares the field, or an `include`'s access
+ * list (`public: a, b`), which names a field declared before it, or
+ * elsewhere.
  */
-function fieldStatement(
-   field: FieldDef,
-   note: AnnotationNote,
-): string | undefined {
+function fieldStatement(field: FieldDef, note: AnnotationNote): string {
    const declared = field.location;
+   const written = note.at;
    if (
-      declared &&
-      note.at?.url === declared.url &&
-      note.at.range.start.line > declared.range.start.line
+      written &&
+      (!declared ||
+         written.url !== declared.url ||
+         written.range.start.line > declared.range.start.line)
    ) {
-      return undefined;
+      return `${field.accessModifier ?? "public"}:`;
    }
    const placement = fieldPlacement(field);
    if (placement === "join" && "join" in field) return `join_${field.join}:`;
@@ -596,22 +596,17 @@ export function authoredNotes(
    const addField = (
       annotations: AnnotationsDef | undefined,
       where: Parameters<typeof add>[1],
-      keyword: (note: AnnotationNote) => string | undefined,
+      keyword: (note: AnnotationNote) => string,
       declared: ReadonlyMap<string, readonly string[]>,
    ) => {
       for (const note of annotations?.blockNotes ?? []) {
-         const written = keyword(note);
-         const statement: NoteStatement | undefined =
-            written === undefined
-               ? undefined
-               : {
-                    keyword: written,
-                    fields: (note.at &&
-                       declared.get(notePositionKey(note.at))) || [
-                       where.subject ?? "",
-                    ],
-                 };
-         add([note], { ...where, ...(statement ? { statement } : {}) });
+         const statement: NoteStatement = {
+            keyword: keyword(note),
+            fields: (note.at && declared.get(notePositionKey(note.at))) || [
+               where.subject ?? "",
+            ],
+         };
+         add([note], { ...where, statement });
       }
       add(annotations?.notes ?? [], where);
    };

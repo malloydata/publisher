@@ -834,7 +834,9 @@ import "raw.malloy"
 ${persist}
 source: customer_c is customers_raw -> {
   #(classification) "none"
-  select: id, segment
+  select: id
+  #(classification) "none"
+  select: segment
   #(classification) "pii.location"
   select: home_region
 } include { internal: home_region; public: * } extend {
