@@ -18,6 +18,7 @@ import {
    type RouteSpec,
 } from "./annotation_reader";
 import {
+   checksStatementNotes,
    invalidCode,
    listed,
    OWN_PARSE_CHECKS,
@@ -134,6 +135,11 @@ function routeSection(route: string, spec: RouteSpec): string {
    );
    const parse = parseLine(route, spec);
    if (parse) lines.push(`- **Does not parse:** ${parse}`);
+   if (checksStatementNotes(route)) {
+      lines.push(
+         `- **Before a statement that declares two or more fields:** ${code(invalidCode(route))}, which fails the load.`,
+      );
+   }
    return lines.join("\n");
 }
 

@@ -22,8 +22,31 @@ annotated source, for one), and a copy never changes the verdict. The fields a j
 declares, and those of an inline query source (`t extend { … } -> { … }`), are checked like a
 source's own; a route's own reader that reads only a source's own fields leaves them to the
 `-invalid` code. A note in a view's or query's stages (`group_by:`, `nest:`) or on a `run:`
-statement is not checked. In a `.malloynb` notebook, only code cells are read, and a finding names
-its line in the file.
+statement is not checked for placement. In a `.malloynb` notebook, only code cells are read, and a
+finding names its line in the file.
+
+**Statements.** In Malloy a note written before a statement applies to every field, join or
+output the statement declares. On a route Publisher reads, a note before a statement that declares
+two or more of them fails the load with the route's `-invalid` code, in a source, an `extend {}`,
+a view's or query's stages and a query source alike: `dimension:`, `measure:`, `join_one:`,
+`join_many:`, `join_cross:`, `view:`, `rename:`, `group_by:`, `select:`, `aggregate:`,
+`calculate:` and `nest:`. Write the note before each field it is for. A note before a statement
+that declares one field is that field's, and a note before `source:` or `query:` is the object's.
+
+```malloy
+-- fails: classification-invalid
+#(classification) "pii"
+dimension: email is user_email, phone is user_phone
+
+-- loads
+dimension:
+  #(classification) "pii"
+  email is user_email
+  #(classification) "pii"
+  phone is user_phone
+#(doc) "The order's total, tax included"
+dimension: order_total is subtotal + tax
+```
 
 **Parsing.** A route whose payload is a tag fails the load with its `-unparseable` code when the
 tag does not parse, rather than being dropped. A note that reads the server's environment (`@env.`)
@@ -66,24 +89,28 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 - **Attaches to:** A source. The model file (`##`), a named query, a dimension, a measure, a view or a join, among a source's own fields: the gate check's refusal (`assertNoMisplacedAuthorizeAnnotations`). Anywhere else: `access-filter-invalid`, which fails the load.
 - **Payload:** An unquoted Malloy expression over the source's fields and declared givens (`$NAME`).
 - **Keys:** None: the payload is not a tag.
+- **Before a statement that declares two or more fields:** `access-filter-invalid`, which fails the load.
 
 ### `#(authorize)`
 
 - **Attaches to:** A source. The model file (`##`), a named query, a dimension, a measure, a view or a join, among a source's own fields: the gate check's refusal (`assertNoMisplacedAuthorizeAnnotations`). Anywhere else: `authorize-invalid`, which fails the load.
 - **Payload:** An unquoted Malloy expression over the source's fields and declared givens (`$NAME`).
 - **Keys:** None: the payload is not a tag.
+- **Before a statement that declares two or more fields:** `authorize-invalid`, which fails the load.
 
 ### `#(carries)`
 
 - **Attaches to:** A source or a join. Anywhere else: `carries-invalid`, which fails the load.
 - **Payload:** A quoted, comma-separated list of the classes the source may expose: `["phi.clinical", "none"]`.
 - **Keys:** None: the payload is not a tag.
+- **Before a statement that declares two or more fields:** `carries-invalid`, which fails the load.
 
 ### `#(classification)`
 
 - **Attaches to:** A dimension, a measure, a view or a join. Anywhere else: `classification-invalid`, which fails the load.
 - **Payload:** A quoted class or a quoted, comma-separated list of classes: `"phi.direct_identifier"`, `["phi.direct_identifier", "gdpr.personal"]`.
 - **Keys:** None: the payload is not a tag.
+- **Before a statement that declares two or more fields:** `classification-invalid`, which fails the load.
 
 ### `#(column)`
 
@@ -91,6 +118,7 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 - **Payload:** MOTLY tag properties. `compare` how an extract's output column compares: `"exact"`.
 - **Keys:** `compare`. Closed: any other key is `column-unknown-key`, which fails the load.
 - **Does not parse:** `column-unparseable`, which fails the load.
+- **Before a statement that declares two or more fields:** `column-invalid`, which fails the load.
 
 ### `#(contract)`
 
@@ -104,6 +132,7 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 - **Payload:** MOTLY tag properties, open; `description="…"` is the database's description of the table or column.
 - **Keys:** Open: any key is read as written.
 - **Does not parse:** `dbmeta-unparseable`, which fails the load.
+- **Before a statement that declares two or more fields:** `dbmeta-invalid`, which fails the load.
 
 ### `#(dbt)`
 
@@ -116,6 +145,7 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 - **Attaches to:** Anywhere.
 - **Payload:** Free text for a person.
 - **Keys:** None: the payload is not a tag.
+- **Before a statement that declares two or more fields:** `doc-invalid`, which fails the load.
 
 ### `#(extract)`
 
@@ -123,6 +153,7 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 - **Payload:** MOTLY tag properties. `into` the quoted target table; `freshness.window` and `freshness.max` durations; `refresh`, `watermark`, `merge_key` and `lookback` as on `#(materialize)`.
 - **Keys:** `freshness`, `into`, `lookback`, `merge_key`, `refresh`, `watermark`. Closed: any other key is `extract-unknown-key`, which fails the load.
 - **Does not parse:** `extract-unparseable`, which fails the load.
+- **Before a statement that declares two or more fields:** `extract-invalid`, which fails the load.
 
 ### `#(index)`
 
@@ -133,6 +164,7 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
   - `sharing=`: set materialization.scope in publisher.json.
   - `schedule=`: set materialization.schedule in publisher.json.
 - **Does not parse:** `index-unparseable`, which fails the load.
+- **Before a statement that declares two or more fields:** `index-invalid`, which fails the load.
 
 ### `#(ingest)`
 
@@ -145,6 +177,7 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 - **Attaches to:** The model file (`##`), a source, a named query or a given. Anywhere else: `markdown-invalid`, which fails the load.
 - **Payload:** Free text for a person. Markdown, shown as a report's prose.
 - **Keys:** None: the payload is not a tag.
+- **Before a statement that declares two or more fields:** `markdown-invalid`, which fails the load.
 
 ### `#(materialize)`
 
@@ -156,6 +189,7 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
   - `schedule=`: set materialization.schedule in publisher.json; a source no longer sets its own schedule.
   - `partition=`: remove it: partition= is not supported, and the stored table is written unpartitioned. It was a layout choice only, so the cost is scan time; what each caller sees is unchanged.
 - **Does not parse:** `materialize-unparseable`, which fails the load.
+- **Before a statement that declares two or more fields:** `materialize-invalid`, which fails the load.
 
 ### `#(preaggregate)`
 
@@ -163,6 +197,7 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 - **Payload:** As `#(rollup)`, whose deprecated spelling it is.
 - **Keys:** `freshness`, `grain`, `name`, `namespace`, `storage`. Closed: any other key is `rollup-unknown-key`, which fails the load.
 - **Does not parse:** `rollup-unparseable`, which fails the load.
+- **Before a statement that declares two or more fields:** `rollup-invalid`, which fails the load.
 
 ### `#(rollup)`
 
@@ -170,12 +205,14 @@ suggests one, so `#(text)` is not taken for a misspelled `#(test)`.
 - **Payload:** MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`.
 - **Keys:** `freshness`, `grain`, `name`, `namespace`, `storage`. Closed: any other key is `rollup-unknown-key`, which fails the load.
 - **Does not parse:** `rollup-unparseable`, which fails the load.
+- **Before a statement that declares two or more fields:** `rollup-invalid`, which fails the load.
 
 ### `#(secure)`
 
 - **Attaches to:** A given. Anywhere else: `secure-invalid`, which fails the load.
 - **Payload:** None: the route alone marks the given secure.
 - **Keys:** None: the payload is not a tag.
+- **Before a statement that declares two or more fields:** `secure-invalid`, which fails the load.
 
 ### `#(test)`
 
@@ -190,6 +227,7 @@ An older spelling of `#(markdown)`, read as it is. Its codes are spelled `markdo
 - **Attaches to:** The model file (`##`). Anywhere else: `markdown-invalid`, which fails the load.
 - **Payload:** Free text for a person. Markdown, shown as a report's prose.
 - **Keys:** None: the payload is not a tag.
+- **Before a statement that declares two or more fields:** `markdown-invalid`, which fails the load.
 
 ### `#` (a MOTLY tag)
 
@@ -216,5 +254,6 @@ An older spelling of `#(markdown)`, read as it is. Its codes are spelled `markdo
   - `partition=`: remove it: partition= is not supported, and the stored table is written unpartitioned. It was a layout choice only, so the cost is scan time; what each caller sees is unchanged.
   - `realization=`: remove it: every table is built by CREATE TABLE AS SELECT.
 - **Does not parse:** `persist-unparseable`, which fails the load.
+- **Before a statement that declares two or more fields:** `persist-invalid`, which fails the load.
 
 <!-- annotation-reference:end -->

@@ -1,0 +1,278 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import {
+   FixedConnectionMap,
+   InMemoryURLReader,
+   Runtime,
+} from "@malloydata/malloy";
+import { afterAll, describe, expect, it } from "bun:test";
+import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
+import { checksStatementNotes, invalidCode } from "./annotation_placement";
+import {
+   attachesToOf,
+   PUBLISHER_ROUTES,
+   type Placement,
+} from "./annotation_reader";
+import { nearMissLogMessages } from "./compile_source";
+import { testFileURL } from "../test_helpers/test_file_url";
+
+const duckdb = new DuckDBConnection("duckdb");
+afterAll(async () => {
+   await duckdb.close();
+});
+
+async function compile(text: string) {
+   const runtime = new Runtime({
+      urlReader: new InMemoryURLReader(
+         new Map([[testFileURL("m.malloy"), `${HEAD}${text}`]]),
+      ),
+      connections: new FixedConnectionMap(
+         new Map([["duckdb", duckdb]]),
+         "duckdb",
+      ),
+   });
+   return (await runtime.loadModel(new URL(testFileURL("m.malloy"))).getModel())
+      ._modelDef;
+}
+
+const HEAD = `##! experimental { persistence givens access_modifiers }
+source: raw is duckdb.sql("SELECT 1 AS a, 2 AS b")
+`;
+
+/** The statement findings on one file, as `[code, message]`. */
+async function statementFindings(text: string) {
+   const findings = annotationNearMisses(authoredNotes(await compile(text)));
+   return findings
+      .filter((f) => f.message.includes("fields it declares"))
+      .map((f) => [f.code, f.message]);
+}
+
+/** A note on `route` as it is written. */
+function noteOn(route: string): string {
+   return route === "@" ? "#@ persist" : `#(${route})`;
+}
+
+const ROUTES = Object.keys(PUBLISHER_ROUTES).filter(checksStatementNotes);
+
+/**
+ * Each statement, declaring one field and two, with where the note sits:
+ * on a source's field (a placement) or a query's output (none).
+ */
+const STATEMENTS: {
+   keyword: string;
+   placement?: Placement;
+   one: (note: string) => string;
+   two: (note: string) => string;
+   names: string;
+}[] = [
+   {
+      keyword: "dimension:",
+      placement: "dimension",
+      one: (n) => `source: s is raw extend {\n  ${n}\n  dimension: x is a\n}`,
+      two: (n) =>
+         `source: s is raw extend {\n  ${n}\n  dimension: x is a, y is b\n}`,
+      names: "x, y",
+   },
+   {
+      keyword: "measure:",
+      placement: "measure",
+      one: (n) =>
+         `source: s is raw extend {\n  ${n}\n  measure: x is count()\n}`,
+      two: (n) =>
+         `source: s is raw extend {\n  ${n}\n  measure: x is count(), y is sum(a)\n}`,
+      names: "x, y",
+   },
+   {
+      keyword: "join_one:",
+      placement: "join",
+      one: (n) =>
+         `source: s is raw extend {\n  ${n}\n  join_one: j1 is raw on j1.a = a\n}`,
+      two: (n) =>
+         `source: s is raw extend {\n  ${n}\n  join_one: j1 is raw on j1.a = a, j2 is raw on j2.a = a\n}`,
+      names: "j1, j2",
+   },
+   {
+      keyword: "view:",
+      placement: "view",
+      one: (n) =>
+         `source: s is raw extend {\n  ${n}\n  view: v1 is { group_by: a }\n}`,
+      two: (n) =>
+         `source: s is raw extend {\n  ${n}\n  view: v1 is { group_by: a }, v2 is { group_by: b }\n}`,
+      names: "v1, v2",
+   },
+   {
+      keyword: "group_by:",
+      one: (n) =>
+         `source: s is raw extend {\n  view: v is {\n    ${n}\n    group_by: a\n  }\n}`,
+      two: (n) =>
+         `source: s is raw extend {\n  view: v is {\n    ${n}\n    group_by: a, b\n  }\n}`,
+      names: "a, b",
+   },
+   {
+      keyword: "select:",
+      one: (n) =>
+         `source: s is raw extend {\n  view: v is {\n    ${n}\n    select: a\n  }\n}`,
+      two: (n) =>
+         `source: s is raw extend {\n  view: v is {\n    ${n}\n    select: a, b\n  }\n}`,
+      names: "a, b",
+   },
+   {
+      keyword: "aggregate:",
+      one: (n) => `query: q is raw -> {\n  ${n}\n  aggregate: n is count()\n}`,
+      two: (n) =>
+         `query: q is raw -> {\n  ${n}\n  aggregate: n is count(), t is sum(a)\n}`,
+      names: "n, t",
+   },
+];
+
+describe("a route note before a field statement", () => {
+   for (const { keyword, placement, one, two, names } of STATEMENTS) {
+      describe(keyword, () => {
+         it("loads before a statement that declares one field, on every route", async () => {
+            for (const route of ROUTES) {
+               expect([
+                  route,
+                  await statementFindings(one(noteOn(route))),
+               ]).toEqual([route, []]);
+            }
+         });
+
+         it("fails the load before a statement that declares two, on every route that attaches there", async () => {
+            for (const route of ROUTES) {
+               const note = noteOn(route);
+               const attaches =
+                  placement === undefined ||
+                  attachesToOf(route, note).placements.includes(placement);
+               expect([route, await statementFindings(two(note))]).toEqual([
+                  route,
+                  attaches
+                     ? [
+                          [
+                             invalidCode(route),
+                             `\`${note}\` before \`${keyword}\` applies to all 2 fields it declares (${names})`,
+                          ],
+                       ]
+                     : [],
+               ]);
+            }
+         });
+      });
+   }
+
+   it("fails on a source defined by a query, naming its statement", async () => {
+      expect(
+         await statementFindings(
+            `source: q is raw -> {\n  #(column) compare="exact"\n  select: a, b\n}`,
+         ),
+      ).toEqual([
+         [
+            "column-invalid",
+            '`#(column) compare="exact"` before `select:` applies to all 2 fields it declares (a, b)',
+         ],
+      ]);
+      expect(
+         await statementFindings(
+            `source: q is raw -> {\n  #(classification) "pii"\n  group_by: a, b\n}`,
+         ),
+      ).toEqual([
+         [
+            "classification-invalid",
+            '`#(classification) "pii"` before `group_by:` applies to all 2 fields it declares (a, b)',
+         ],
+      ]);
+   });
+
+   it("names a measure a view aggregates by reference as `aggregate:`", async () => {
+      expect(
+         await statementFindings(`source: s is raw extend {
+  measure: n is count()
+  measure: t is sum(a)
+  view: v is {
+    #(doc) totals
+    aggregate: n, t
+  }
+}`),
+      ).toEqual([
+         [
+            "doc-invalid",
+            "`#(doc) totals` before `aggregate:` applies to all 2 fields it declares (n, t)",
+         ],
+      ]);
+   });
+
+   it("leaves a note written on each field, and one before source:, view: or query:", async () => {
+      expect(
+         await statementFindings(`#(doc) a source
+source: s is raw extend {
+  dimension:
+    #(index)
+    x is a
+    #(classification) "pii"
+    y is b
+  #(doc) one view
+  view: v is { group_by: a }
+}
+#(doc) a query
+query: q is raw -> { group_by: a }`),
+      ).toEqual([]);
+   });
+
+   it("fails before a rename: list, and leaves an include's access list", async () => {
+      expect(
+         await statementFindings(`source: s is raw extend {
+  #(doc) both
+  rename: aa is a, bb is b
+}
+source: t is raw include {
+  #(classification) "none"
+  public: a, b
+}`),
+      ).toEqual([
+         [
+            "doc-invalid",
+            "`#(doc) both` before `rename:` applies to all 2 fields it declares (aa, bb)",
+         ],
+      ]);
+   });
+
+   it("is an error on compile_model, with the rewrite", async () => {
+      const messages = nearMissLogMessages(
+         await compile(`source: s is raw extend {
+  #(classification) "pii"
+  dimension: x is a, y is b
+}`),
+      );
+      expect(
+         messages.map((m) => [
+            m.code,
+            m.severity,
+            m.message,
+            m.at?.range.start.line,
+         ]),
+      ).toEqual([
+         [
+            "classification-invalid",
+            "error",
+            '`#(classification) "pii"` before `dimension:` applies to all 2 fields it declares (x, y); write it before each field',
+            3,
+         ],
+      ]);
+   });
+
+   it("is reported once, where the note was written, when a source extends it", async () => {
+      expect(
+         await statementFindings(`source: s is raw extend {
+  #(doc) both
+  dimension: x is a, y is b
+}
+source: t is s extend { dimension: z is a }`),
+      ).toEqual([
+         [
+            "doc-invalid",
+            "`#(doc) both` before `dimension:` applies to all 2 fields it declares (x, y)",
+         ],
+      ]);
+   });
+});

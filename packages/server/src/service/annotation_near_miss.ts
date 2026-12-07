@@ -39,9 +39,14 @@ import type {
    FieldDef,
    ModelDef,
    PipeSegment,
+   QueryFieldDef,
    StructDef,
 } from "@malloydata/malloy";
-import { expressionIsAggregate, isSourceDef } from "@malloydata/malloy";
+import {
+   expressionIsAggregate,
+   expressionIsAnalytic,
+   isSourceDef,
+} from "@malloydata/malloy";
 import {
    editDistance,
    foldRouteName,
@@ -57,7 +62,9 @@ import {
 } from "./annotation_reader";
 import {
    misplacedRouteFindings,
+   statementRouteFindings,
    unparseableRouteFindings,
+   type NoteStatement,
    type PlacedNote,
 } from "./annotation_placement";
 import {
@@ -66,6 +73,7 @@ import {
    ownLevelNotes,
    ownModelNoteObjects,
    type AnnotationNote,
+   type AnnotationsDef,
 } from "./annotations";
 import { collectAuthorizeNearMissesAllRoutes } from "./authorize";
 import { readColumnNote } from "./column_note";
@@ -397,6 +405,7 @@ export function annotationNearMisses(
       ...findings,
       ...misplacedRouteFindings(declared),
       ...unparseableRouteFindings(declared),
+      ...statementRouteFindings(notes.filter((note) => !note.unread)),
    ];
 }
 
@@ -418,6 +427,114 @@ function fieldPlacement(field: FieldDef): Placement {
       expressionIsAggregate(field.expressionType)
       ? "measure"
       : "dimension";
+}
+
+/**
+ * The keyword of the statement `note` was written before, on a source's
+ * field, or `undefined` for an `include`'s access list (`public: a, b`),
+ * which names fields declared before it rather than declaring any.
+ */
+function fieldStatement(
+   field: FieldDef,
+   note: AnnotationNote,
+): string | undefined {
+   const declared = field.location;
+   if (
+      declared &&
+      note.at?.url === declared.url &&
+      note.at.range.start.line > declared.range.start.line
+   ) {
+      return undefined;
+   }
+   const placement = fieldPlacement(field);
+   if (placement === "join" && "join" in field) return `join_${field.join}:`;
+   if (placement === "dimension" && field.as !== undefined) return "rename:";
+   return `${placement}:`;
+}
+
+/** The keyword of the statement a query's output field is declared in. */
+function outputStatement(
+   segment: PipeSegment,
+   field: QueryFieldDef,
+   input: readonly FieldDef[] | undefined,
+): string {
+   if (segment.type === "project") return "select:";
+   if (field.type === "turtle") return "nest:";
+   const def =
+      field.type === "fieldref"
+         ? fieldAt(input, field.path)
+         : (field as FieldDef);
+   if (def && "expressionType" in def) {
+      if (expressionIsAnalytic(def.expressionType)) return "calculate:";
+      if (expressionIsAggregate(def.expressionType)) return "aggregate:";
+   }
+   return "group_by:";
+}
+
+/** The field `path` names among `fields`, through joins, or `undefined`. */
+function fieldAt(
+   fields: readonly FieldDef[] | undefined,
+   path: readonly string[],
+): FieldDef | undefined {
+   let found: FieldDef | undefined;
+   let scope = fields;
+   for (const name of path) {
+      found = scope?.find((f) => (f.as ?? f.name) === name);
+      scope = found && "fields" in found ? found.fields : undefined;
+   }
+   return found;
+}
+
+/**
+ * For a source defined by a query (`raw -> { group_by: a }`), the statement
+ * each of its fields is declared in: its query's last stage's outputs.
+ */
+function queryStatements(
+   struct: StructDef,
+): ReadonlyMap<string, string> | undefined {
+   if (struct.type !== "query_source") return undefined;
+   const last = struct.query.pipeline.at(-1);
+   if (!last || !("queryFields" in last)) return undefined;
+   const input = struct.query.structRef;
+   const fields =
+      input && typeof input === "object" && isSourceDef(input as StructDef)
+         ? (input as StructDef).fields
+         : undefined;
+   // A stage after the first runs on the one before it, whose fields this
+   // does not read: its outputs that name a field are `group_by:`.
+   const inputOf = struct.query.pipeline.length === 1 ? fields : undefined;
+   return new Map(
+      last.queryFields.map((field) => [
+         field.type === "fieldref"
+            ? (field.path.at(-1) ?? "")
+            : (field.as ?? field.name),
+         outputStatement(last, field, inputOf),
+      ]),
+   );
+}
+
+/**
+ * The names of `fields` that carry each statement-level note, by where it
+ * was written: the fields the statement after it declares.
+ */
+function statementFields(
+   fields: readonly {
+      annotations?: AnnotationsDef;
+      name?: string;
+      as?: string;
+      path?: readonly string[];
+   }[],
+): Map<string, string[]> {
+   const declared = new Map<string, string[]>();
+   for (const field of fields) {
+      const name = field.as ?? field.name ?? field.path?.join(".") ?? "";
+      for (const note of field.annotations?.blockNotes ?? []) {
+         if (!note.at) continue;
+         const key = notePositionKey(note.at);
+         declared.set(key, [...(declared.get(key) ?? []), name]);
+      }
+   }
+   return declared;
 }
 
 /**
@@ -457,6 +574,7 @@ export function authoredNotes(
          subject?: string;
          nested?: true;
          output?: true;
+         statement?: NoteStatement;
       },
    ) => {
       for (const note of notes) {
@@ -473,21 +591,54 @@ export function authoredNotes(
          });
       }
    };
-   // A query's or view's output fields, nested views included.
-   const addOutputs = (pipeline: readonly PipeSegment[], subject: string) => {
+   // A field's notes: those written before its statement (`blockNotes`),
+   // which carry the statement, then its own.
+   const addField = (
+      annotations: AnnotationsDef | undefined,
+      where: Parameters<typeof add>[1],
+      keyword: (note: AnnotationNote) => string | undefined,
+      declared: ReadonlyMap<string, readonly string[]>,
+   ) => {
+      for (const note of annotations?.blockNotes ?? []) {
+         const written = keyword(note);
+         const statement: NoteStatement | undefined =
+            written === undefined
+               ? undefined
+               : {
+                    keyword: written,
+                    fields: (note.at &&
+                       declared.get(notePositionKey(note.at))) || [
+                       where.subject ?? "",
+                    ],
+                 };
+         add([note], { ...where, ...(statement ? { statement } : {}) });
+      }
+      add(annotations?.notes ?? [], where);
+   };
+   // A query's or view's output fields, nested views included. `input` is
+   // the source the pipeline runs on, when known, to tell `aggregate:` from
+   // `group_by:` for a field it names.
+   const addOutputs = (
+      pipeline: readonly PipeSegment[],
+      subject: string,
+      input: readonly FieldDef[] | undefined,
+   ) => {
       for (const segment of pipeline) {
          if (!("queryFields" in segment)) continue;
+         const declared = statementFields(segment.queryFields);
          for (const field of segment.queryFields) {
             const name =
                field.type === "fieldref"
                   ? field.path.join(".")
                   : (field.as ?? field.name);
-            add(ownLevelNotes(field.annotations), {
-               subject: `${subject}.${name}`,
-               output: true,
-            });
+            addField(
+               field.annotations,
+               { subject: `${subject}.${name}`, output: true },
+               () => outputStatement(segment, field, input),
+               declared,
+            );
             if (field.type === "turtle") {
-               addOutputs(field.pipeline, `${subject}.${name}`);
+               addOutputs(field.pipeline, `${subject}.${name}`, input);
             }
          }
       }
@@ -503,8 +654,13 @@ export function authoredNotes(
    // The source an inline `t extend { … } -> …` query runs on, whose fields
    // a query source or a named query declares in that extension.
    const queryBases: { name: string; struct: StructDef }[] = [];
-   // The pipelines whose outputs are read last, after every declaration.
-   const outputs: { name: string; pipeline: readonly PipeSegment[] }[] = [];
+   // The pipelines whose outputs are read last, after every declaration,
+   // with the fields of the source each runs on, when known.
+   const outputs: {
+      name: string;
+      pipeline: readonly PipeSegment[];
+      input?: readonly FieldDef[];
+   }[] = [];
    const baseOf = (structRef: unknown): StructDef | undefined =>
       structRef &&
       typeof structRef === "object" &&
@@ -521,7 +677,7 @@ export function authoredNotes(
          });
          const base = baseOf(obj.structRef);
          if (base) queryBases.push({ name, struct: base });
-         outputs.push({ name, pipeline: obj.pipeline });
+         outputs.push({ name, pipeline: obj.pipeline, input: base?.fields });
       }
    }
    for (const value of Object.values(modelDef.sourceRegistry ?? {})) {
@@ -539,7 +695,11 @@ export function authoredNotes(
       if (struct.type === "query_source") {
          const base = baseOf(struct.query.structRef);
          if (base) queryBases.push({ name, struct: base });
-         outputs.push({ name, pipeline: struct.query.pipeline });
+         outputs.push({
+            name,
+            pipeline: struct.query.pipeline,
+            input: base?.fields,
+         });
       }
    }
    // Breadth first: every source's own fields before any join's, so a join's
@@ -547,9 +707,16 @@ export function authoredNotes(
    // is read, at any depth; a struct's fields are read once, which also
    // ends a cycle. A walk past its budget stops reading fields and says so
    // with an error finding (`unread`), so no note goes unchecked unseen.
-   let level: { owner: string; fields: readonly FieldDef[] }[] = structs.map(
-      ({ name, struct }) => ({ owner: name, fields: struct.fields }),
-   );
+   let level: {
+      owner: string;
+      fields: readonly FieldDef[];
+      /** The statement each field is declared in, by name, when not its own. */
+      statements?: ReadonlyMap<string, string>;
+   }[] = structs.map(({ name, struct }) => ({
+      owner: name,
+      fields: struct.fields,
+      statements: queryStatements(struct),
+   }));
    // A struct's fields, keyed by what declares them and the notes each
    // carries, so a join to a named source is read once even when its copy
    // is not the same object (a model that crossed a JSON boundary), and two
@@ -577,11 +744,12 @@ export function authoredNotes(
             ...queryBases.map(({ name, struct }) => ({
                owner: name,
                fields: struct.fields,
+               statements: queryStatements(struct),
             })),
          );
       }
       const next: typeof level = [];
-      for (const { owner, fields } of level) {
+      for (const { owner, fields, statements } of level) {
          const key = keyOf(fields);
          if (walked.has(key)) continue;
          walked.add(key);
@@ -591,23 +759,41 @@ export function authoredNotes(
             break;
          }
          budget -= fields.length;
+         const declared = statementFields(fields);
          for (const field of fields) {
             const subject = `${owner}.${field.as ?? field.name}`;
-            add(ownLevelNotes(field.annotations), {
-               placement: fieldPlacement(field),
-               subject,
-               ...(depth > 0 ? { nested: true as const } : {}),
-            });
+            addField(
+               field.annotations,
+               {
+                  placement: fieldPlacement(field),
+                  subject,
+                  ...(depth > 0 ? { nested: true as const } : {}),
+               },
+               (note) =>
+                  statements?.get(field.as ?? field.name) ??
+                  fieldStatement(field, note),
+               declared,
+            );
             if (field.type === "turtle") {
-               outputs.push({ name: subject, pipeline: field.pipeline });
+               outputs.push({
+                  name: subject,
+                  pipeline: field.pipeline,
+                  input: fields,
+               });
             }
             if ("join" in field && "fields" in field) {
-               next.push({ owner: subject, fields: field.fields });
+               next.push({
+                  owner: subject,
+                  fields: field.fields,
+                  statements: queryStatements(field as StructDef),
+               });
             }
          }
       }
       level = next;
    }
-   for (const { name, pipeline } of outputs) addOutputs(pipeline, name);
+   for (const { name, pipeline, input } of outputs) {
+      addOutputs(pipeline, name, input);
+   }
    return out;
 }
