@@ -36,7 +36,7 @@
  */
 
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
-import type { AuthorSql } from "../service/author_sql";
+import type { AuthorSqlInventory } from "../service/author_sql_inventory";
 import type {
    AnnotationFinding,
    PackageAnnotationFinding,
@@ -116,10 +116,12 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  *
  * 14: `SerializedModel.annotationFindings`.
  *
- * 15: `LoadPackageRequest.refuseInvalidAnnotations` and
+ * 15: `SerializedModel.authorSql`.
+ *
+ * 16: `LoadPackageRequest.refuseInvalidAnnotations` and
  * `LoadPackageResult.refused`.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 15;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 16;
 
 // ──────────────────────────────────────────────────────────────────────
 // Direction: main ──▶ worker (load-package job)
@@ -364,6 +366,13 @@ export interface SerializedModel {
     * did not compile.
     */
    annotationFindings?: AnnotationFinding[];
+   /**
+    * The model's author SQL (`authorSqlInventory` in
+    * service/author_sql_inventory.ts), read here so the main thread never
+    * walks the IR for it; it only parses what this lists. Absent when the
+    * model did not compile.
+    */
+   authorSql?: AuthorSqlInventory;
 }
 
 export type { SerializedNotebookCell } from "./notebook_cell_wire";
@@ -475,8 +484,8 @@ export interface LoadPackageResult {
 export interface LoadRefusal {
    /** `Package.formatLoadGateText` of the package; never empty. */
    gateText: string;
-   /** Each model's author SQL (author_sql.ts), in the package's model order. */
-   authorSql: [modelPath: string, sql: AuthorSql][];
+   /** Each model's `SerializedModel.authorSql`, in the package's model order. */
+   authorSql: [modelPath: string, sql: AuthorSqlInventory][];
 }
 
 /**

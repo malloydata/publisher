@@ -13,13 +13,14 @@
  * declares no extract (whose re-rooted files and bound connections the main
  * thread reads). The author SQL check, which runs ahead of the gate and needs
  * DuckDB and the main thread's connections, is shipped as each model's
- * author SQL for the main thread to judge.
+ * author SQL inventory for the main thread to judge.
  */
 
 import type { ModelDef } from "@malloydata/malloy";
 import { MODEL_FILE_SUFFIX } from "../constants";
 import type { AnnotationFinding } from "../service/annotation_reader";
-import { collectAuthorSql } from "../service/author_sql";
+import type { AuthorSqlInventory } from "../service/author_sql_inventory";
+import { authorSqlInventory } from "../service/author_sql_inventory";
 import type { PersistNameProblem } from "../service/materialization/domain/package_plan";
 import {
    loadGateText,
@@ -83,9 +84,11 @@ export function workerLoadRefusal(
    if (!gateText) return undefined;
    return {
       gateText,
+      // As the hydrated model reads it (Model.authorSqlInventory).
       authorSql: models.map((model) => [
          model.modelPath,
-         collectAuthorSql(model.modelDef),
+         (model.authorSql as AuthorSqlInventory | undefined) ??
+            authorSqlInventory(model.modelDef ?? {}),
       ]),
    };
 }

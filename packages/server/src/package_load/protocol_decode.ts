@@ -91,6 +91,7 @@ const OPTIONAL_MODEL_FIELDS: ReadonlyArray<[keyof SerializedModel, Expect]> = [
    ["entities", "object"],
    ["governsAccess", "boolean"],
    ["annotationFindings", "array"],
+   ["authorSql", "object"],
 ];
 
 /** The arrays a planned `SerializedModel.entities` carries. */

@@ -2,21 +2,20 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The author SQL a compiled model runs on DuckDB-dialect connections, read off
- * its IR: what the load's author SQL check (`authorSqlRefusals` in
- * duckdb_lockdown.ts) judges with DuckDB's parser. Kept apart from that check,
- * which loads DuckDB, so the package-load worker can read it too.
+ * The author SQL a compiled model holds on DuckDB-dialect sources, read from
+ * its IR: what `authorSqlRefusals` (duckdb_lockdown.ts) parses and judges.
+ * Reading it walks the whole IR, so the load worker reads it and ships it with
+ * the compiled model (`SerializedModel.authorSql`); the main thread only runs
+ * the parses. Plain data, so it crosses the worker boundary as it is.
  */
-
-/** A model's author SQL, as plain data that crosses the worker boundary. */
-export interface AuthorSql {
-   /** Each `.sql()` source's text, once, with what wrote it. */
-   checks: [sql: string, what: string][];
-   /** Table paths named by `.table()` sources, once each. */
+export interface AuthorSqlInventory {
+   /** Each `.sql()` source's SELECT text, once, in the order first met. */
+   sqlSources: string[];
+   /** Each table path a `.table()` source names, once, in the order first met. */
    tablePaths: string[];
    /** Raw SQL expressions, by their fragments and how many arguments each places. */
    expressions: { fragments: string[]; argCount: number }[];
-   /** Author SQL by the connection it runs on, for the managed scope. */
+   /** Author SQL by the connection it runs on, for the managed and extract scopes. */
    byConnection: {
       connection: string;
       what: string;
@@ -27,18 +26,16 @@ export interface AuthorSql {
 }
 
 /**
- * The author SQL in `modelDef` on the DuckDB dialect: `.sql()` sources,
- * `.table()` paths and raw SQL expressions. A built-in function's own
- * template (its `overload`) is the compiler's SQL and is not read.
+ * The author SQL in `modelDef` on sources of the DuckDB dialect: `.sql()`
+ * sources, `.table()` paths, and raw SQL expressions (`sql_number()` and its
+ * siblings). A built-in function's own template (its `overload`) is the
+ * compiler's SQL and is not read.
  */
-export function collectAuthorSql(modelDef: unknown): AuthorSql {
-   const checks = new Map<string, string>();
-   /** Table paths named by `.table()` sources. */
+export function authorSqlInventory(modelDef: unknown): AuthorSqlInventory {
+   const sqlSources = new Set<string>();
    const tablePaths = new Set<string>();
-   /** Raw SQL expressions, by their fragments and how many arguments each places. */
-   const expressions: AuthorSql["expressions"] = [];
-   /** Author SQL by the connection it runs on, for the managed scope. */
-   const byConnection: AuthorSql["byConnection"] = [];
+   const expressions: AuthorSqlInventory["expressions"] = [];
+   const byConnection: AuthorSqlInventory["byConnection"] = [];
    const seen = new Set<object>();
    const walk = (
       node: unknown,
@@ -74,7 +71,7 @@ export function collectAuthorSql(modelDef: unknown): AuthorSql {
             record.type === "sql_select" &&
             typeof record.selectStr === "string"
          ) {
-            checks.set(record.selectStr, `a .sql() source`);
+            sqlSources.add(record.selectStr);
             if (on) {
                byConnection.push({
                   connection: on,
@@ -124,7 +121,7 @@ export function collectAuthorSql(modelDef: unknown): AuthorSql {
    };
    walk(modelDef, undefined, undefined, 0);
    return {
-      checks: [...checks],
+      sqlSources: [...sqlSources],
       tablePaths: [...tablePaths],
       expressions,
       byConnection,

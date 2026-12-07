@@ -125,10 +125,10 @@ import {
    type WorkflowNotFoundReason,
 } from "../errors";
 import { applyExtensionSessionSettings } from "./duckdb_session_setup";
-import { collectAuthorSql, type AuthorSql } from "./author_sql";
+import type { AuthorSqlInventory } from "./author_sql_inventory";
 import {
+   authorSqlRefusals,
    duckDBInstanceId,
-   judgeAuthorSql,
    sandboxedDuckDBOptions,
 } from "./duckdb_lockdown";
 import {
@@ -3302,19 +3302,19 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          this.malloyConfig,
          [...this.models].map(([modelPath, model]) => [
             modelPath,
-            collectAuthorSql(model.getModelDef()),
+            model.authorSqlInventory(),
          ]),
       );
    }
 
    /**
-    * {@link formatAuthorSqlRefusals} over each model's author SQL, read off
-    * its IR by {@link collectAuthorSql} here or in the load worker.
+    * {@link formatAuthorSqlRefusals} over each model's author SQL inventory
+    * (author_sql_inventory.ts), which the load worker reads.
     */
    private static async authorSqlRefusalText(
       packagePath: string,
       malloyConfig: MalloyConfig,
-      authorSql: readonly (readonly [string, AuthorSql])[],
+      authorSql: readonly (readonly [string, AuthorSqlInventory])[],
    ): Promise<string> {
       const lines: string[] = [];
       const connectionOf = (connectionName: string) =>
@@ -3349,7 +3349,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       };
       for (const [modelPath, sql] of authorSql) {
          lines.push(
-            ...(await judgeAuthorSql(modelPath, sql, {
+            ...(await authorSqlRefusals(modelPath, sql, {
                managedSchemas: schemasOf,
                extractScope,
                modelPathOf,

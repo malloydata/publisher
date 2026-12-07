@@ -73,7 +73,7 @@ import {
    isIntrospectionCall,
    isIntrospectionName,
 } from "./duckdb_introspection";
-import { collectAuthorSql, type AuthorSql } from "./author_sql";
+import type { AuthorSqlInventory } from "./author_sql_inventory";
 import type { BoundCatalogScope } from "./connection_type";
 import { extractRawSqlMessage } from "./extracts/extract_scan";
 import {
@@ -1444,38 +1444,14 @@ export async function assertStatementAllowed(
    }
 }
 
-/** How {@link judgeAuthorSql} reads the connections author SQL runs on. */
-export interface AuthorSqlOptions {
-   /**
-    * The schemas author SQL on the connection of that name may name when
-    * it is configured `managed`, undefined when it is not
-    * (managed_catalog_scope.ts).
-    */
-   managedSchemas?: (
-      connectionName: string,
-   ) => Promise<ReadonlySet<string> | undefined>;
-   /**
-    * What SQL on the connection of that name may name when it is a
-    * package's extract-bound connection (extracts/extract_binding.ts),
-    * undefined when it is not. Author SQL on one is refused outright: a
-    * `.sql()` source or a `sql_*` expression would run on the storage
-    * destination's session, which reads every package's tables.
-    */
-   extractScope?: (
-      connectionName: string,
-   ) => Promise<BoundCatalogScope | undefined>;
-   /** The package-relative path of a model file URL, when it is the package's. */
-   modelPathOf?: (url: string) => string | undefined;
-}
-
 /**
  * Why author SQL in a compiled model would not run read-only on a DuckDB
- * connection, one line per refusal: a `.sql()` source that is not one SELECT,
+ * connection, one line per refusal, judged from its `inventory`
+ * (author_sql_inventory.ts): a `.sql()` source that is not one SELECT,
  * or a raw SQL expression (`sql_number()` and its siblings) that is not one
  * expression of one SELECT, so it cannot end the query Malloy builds around
  * it and start another statement. Decided by DuckDB's parser, for sources of
- * the DuckDB dialect only; a built-in function's own template (its
- * `overload`) is the compiler's SQL and is not read. Author SQL and `.table()`
+ * the DuckDB dialect only. Author SQL and `.table()`
  * paths that name an introspection function, a DuckLake metadata catalog or
  * an attached database's Postgres system schema (duckdb_introspection.ts) are
  * refused here too, at load, because a build session runs author SQL before
@@ -1483,18 +1459,31 @@ export interface AuthorSqlOptions {
  */
 export async function authorSqlRefusals(
    modelPath: string,
-   modelDef: unknown,
-   options: AuthorSqlOptions = {},
+   inventory: AuthorSqlInventory,
+   options: {
+      /**
+       * The schemas author SQL on the connection of that name may name when
+       * it is configured `managed`, undefined when it is not
+       * (managed_catalog_scope.ts).
+       */
+      managedSchemas?: (
+         connectionName: string,
+      ) => Promise<ReadonlySet<string> | undefined>;
+      /**
+       * What SQL on the connection of that name may name when it is a
+       * package's extract-bound connection (extracts/extract_binding.ts),
+       * undefined when it is not. Author SQL on one is refused outright: a
+       * `.sql()` source or a `sql_*` expression would run on the storage
+       * destination's session, which reads every package's tables.
+       */
+      extractScope?: (
+         connectionName: string,
+      ) => Promise<BoundCatalogScope | undefined>;
+      /** The package-relative path of a model file URL, when it is the package's. */
+      modelPathOf?: (url: string) => string | undefined;
+   } = {},
 ): Promise<string[]> {
-   return judgeAuthorSql(modelPath, collectAuthorSql(modelDef), options);
-}
-
-/** {@link authorSqlRefusals} over SQL {@link collectAuthorSql} already read off a model. */
-export async function judgeAuthorSql(
-   modelPath: string,
-   { checks, tablePaths, expressions, byConnection }: AuthorSql,
-   options: AuthorSqlOptions = {},
-): Promise<string[]> {
+   const { sqlSources, tablePaths, expressions, byConnection } = inventory;
    const refusals: string[] = [];
    const bound = new Map<string, BoundCatalogScope | undefined>();
    if (options.extractScope) {
@@ -1585,16 +1574,16 @@ export async function judgeAuthorSql(
          refuse("a raw SQL expression", `SELECT ${shown}`);
       }
    }
-   for (const [sql, what] of checks) {
+   for (const sql of sqlSources) {
       if (containsStatementSeparator(sql)) {
-         separator(what);
+         separator("a .sql() source");
          continue;
       }
       const name =
          introspectionNameIn(sql) ??
          introspectionCallInParse((await serializeSQL(sql)).statements);
-      if (name) introspection(what, name);
-      else if (!(await isOneSelect(sql))) refuse(what, sql);
+      if (name) introspection("a .sql() source", name);
+      else if (!(await isOneSelect(sql))) refuse("a .sql() source", sql);
    }
    for (const tablePath of tablePaths) {
       if (containsStatementSeparator(tablePath)) {
