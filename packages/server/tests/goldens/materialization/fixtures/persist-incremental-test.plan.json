@@ -1,17 +1,6 @@
 {
   "internal": {
-    "annotationFindings": [
-      {
-        "code": "deprecated-persist-keys",
-        "key": "name",
-        "message": "#@ persist source \"daily_orders\": `name`, `refresh`, `watermark` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
-        "model": "persist_incremental_test.malloy",
-        "outcome": "deprecated",
-        "rewrite": "write `#(materialize) name=\"daily_orders\" refresh=\"incremental\" watermark=\"order_date\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "route": "@",
-        "subject": "daily_orders"
-      }
-    ],
+    "annotationFindings": [],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -24,9 +13,61 @@
       }
     ],
     "kinds": {
-      "daily_orders@<pkg>/persist_incremental_test.malloy": "persist"
+      "daily_orders@<pkg>/persist_incremental_test.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily_orders@<pkg>/persist_incremental_test.malloy": {
+        "buildSourceName": "daily_orders__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "category",
+            "computed": false,
+            "dimension": "category"
+          },
+          {
+            "column": "total_orders",
+            "computed": false,
+            "dimension": "total_orders"
+          },
+          {
+            "column": "total_revenue",
+            "computed": false,
+            "dimension": "total_revenue"
+          }
+        ],
+        "persist": {
+          "name": "daily_orders",
+          "refresh": "incremental",
+          "watermark": "order_date"
+        },
+        "sourceID": "daily_orders@<pkg>/persist_incremental_test.malloy",
+        "sourceName": "daily_orders",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "category",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total_orders",
+            "type": "BIGINT"
+          },
+          {
+            "name": "total_revenue",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily_orders@<pkg>/persist_incremental_test.malloy": {
@@ -39,13 +80,6 @@
     }
   },
   "loadWarnings": [
-    {
-      "code": "deprecated-persist-keys",
-      "message": "#@ persist source \"daily_orders\": `name`, `refresh`, `watermark` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load; write `#(materialize) name=\"daily_orders\" refresh=\"incremental\" watermark=\"order_date\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-      "model": "persist_incremental_test.malloy",
-      "severity": "warn",
-      "subject": "daily_orders"
-    },
     {
       "code": "persist-incremental-no-merge-key",
       "message": "is refresh=\"incremental\" with no merge_key=, so each refresh REPLACES the watermark range it just computed. Two consequences worth checking: (a) a row that is later restated with an ADVANCED watermark value appears twice rather than replacing its predecessor, since the older row sits below the new range — declare merge_key= with the row's identity dimensions if that happens; (b) if the destination table is not partitioned or clustered on \"order_date\", the range DELETE may re-read the whole table on every run.",
@@ -101,7 +135,7 @@
         "freshness": null,
         "modelPath": "persist_incremental_test.malloy",
         "name": "daily_orders",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -111,9 +145,9 @@
           }
         ],
         "refresh": "incremental",
-        "sourceEntityId": "d75fd9173d5819472406f7a4a3e4ccaebd5fab2239bb66fd3230bb54cd328966",
+        "sourceEntityId": "6cd3f84e267911e8786dd5c6096d29018e7170ed5a6e96c7ac35b0bbdc1c2fd2",
         "sourceID": "daily_orders@<pkg>/persist_incremental_test.malloy",
-        "sql": "sha256:f28da3fb459b7a8d",
+        "sql": "sha256:7a126041728f53c7",
         "upstreamSchemas": [
           {
             "columns": [

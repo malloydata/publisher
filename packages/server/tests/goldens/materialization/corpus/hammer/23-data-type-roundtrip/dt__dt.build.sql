@@ -5,31 +5,39 @@
 -- ==== source all_rows
 -- sourceID: all_rows@<hammer>/dt/dt.malloy
 -- connection: orders_pg
--- sourceEntityId: 0ccb468450fecdc2757aaa1cb779eb3180105131ee5266496fdca0ce066db65a
--- compiler key: 0ccb468450fecdc2757aaa1cb779eb3180105131ee5266496fdca0ce066db65a (the sourceEntityId)
+-- sourceEntityId: 06523427c8f8157db74bd97e46b3ac417e328daf1306343633c25d9160362d94
+-- compiler key: 06523427c8f8157db74bd97e46b3ac417e328daf1306343633c25d9160362d94 (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."id" as "id",
+     base."d" as "d",
+     base."amt" as "amt",
+     base."flag" as "flag",
+     base."label" as "label"
+  FROM public.dt_rows as base
+  ORDER BY 1 ASC NULLS LAST
+)
 SELECT 
    base."id" as "id",
    base."d" as "d",
    base."amt" as "amt",
    base."flag" as "flag",
    base."label" as "label"
-FROM public.dt_rows as base
-ORDER BY 1 ASC NULLS LAST
+FROM __stage0 as base
 
 -- generated files
 
--- ==== <hammer>/dt/dt.malloy
+-- ==== <hammer>/dt/dt.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-
-source: raw is orders_pg.table('public.dt_rows')
-
-                        
-source: all_rows is raw -> {
-  select: id, d, amt, flag, label
-  order_by: id
-}
+import { all_rows__mat__base is all_rows } from 'dt.malloy'
 
 #@ persist name="dt_all"
-source: all_rows__persist is all_rows
+source: all_rows__mat is all_rows__mat__base -> {
+  select:
+    id,
+    d,
+    amt,
+    flag,
+    label
+}

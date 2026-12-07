@@ -5,51 +5,58 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/rfs/rfs.malloy
 -- connection: orders_pg
--- sourceEntityId: 9e5e51436de410d2744df57f04a2f660aaebe9725a0d8bd9449f763a168c3f50
--- compiler key: 9e5e51436de410d2744df57f04a2f660aaebe9725a0d8bd9449f763a168c3f50 (the sourceEntityId)
+-- sourceEntityId: 63eb6f138def5a8cec8822721ecfcaf8283ab8c37d6c3f908ae852f806e0b582
+-- compiler key: 63eb6f138def5a8cec8822721ecfcaf8283ab8c37d6c3f908ae852f806e0b582 (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total"
+  FROM public.rfs_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total"
-FROM public.rfs_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."total" as "total"
+FROM __stage0 as base
 
 -- ==== source weekly
 -- sourceID: weekly@<hammer>/rfs/rfs.malloy
 -- connection: orders_pg
--- sourceEntityId: 5b1498387954654e207f8792e17e1bda2336913eda8007641eb0a025a713db6e
--- compiler key: 5b1498387954654e207f8792e17e1bda2336913eda8007641eb0a025a713db6e (the sourceEntityId)
+-- sourceEntityId: e0ed5e3dbe1b187a1a8c4eff065bfd44dcab5c94161cae2973de802ef7571f21
+-- compiler key: e0ed5e3dbe1b187a1a8c4eff065bfd44dcab5c94161cae2973de802ef7571f21 (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COUNT(1) as "orders_count"
+  FROM public.rfs_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COUNT(1) as "orders_count"
-FROM public.rfs_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."orders_count" as "orders_count"
+FROM __stage0 as base
 
 -- generated files
 
--- ==== <hammer>/rfs/rfs.malloy
+-- ==== <hammer>/rfs/rfs.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.rfs_orders')
-
-                           
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total is amount.sum()
-}
-
-                            
-source: weekly is orders -> {
-  group_by: order_date
-  aggregate: orders_count is count()
-}
+import { daily__mat__base is daily } from 'rfs.malloy'
+import { weekly__mat__base is weekly } from 'rfs.malloy'
 
 #@ persist name="rfs_daily"
-source: daily__persist is daily
+source: daily__mat is daily__mat__base -> {
+  select:
+    order_date,
+    total
+}
 
 #@ persist name="rfs_weekly"
-source: weekly__persist is weekly
+source: weekly__mat is weekly__mat__base -> {
+  select:
+    order_date,
+    orders_count
+}

@@ -5,36 +5,34 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/erb/erb.malloy
 -- connection: orders_pg
--- sourceEntityId: 4879af40cfeb86fb6982ff4b648b86b327244fbd980ca03f4ec5e4ea788251f1
--- compiler key: 4879af40cfeb86fb6982ff4b648b86b327244fbd980ca03f4ec5e4ea788251f1 (the sourceEntityId)
+-- sourceEntityId: c4ac01f183fc3444b6124bb865eddbf8ffdd78d4c2ab2558384a24c25a03fc81
+-- compiler key: c4ac01f183fc3444b6124bb865eddbf8ffdd78d4c2ab2558384a24c25a03fc81 (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total_amount",
+     COUNT(1) as "num_orders"
+  FROM public.erb_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total_amount",
-   COUNT(1) as "num_orders"
-FROM public.erb_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."total_amount" as "total_amount",
+   base."num_orders" as "num_orders"
+FROM __stage0 as base
 
 -- generated files
 
--- ==== <hammer>/erb/erb.malloy
+-- ==== <hammer>/erb/erb.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.erb_orders')
-
-                           
-source: daily is orders -> {
-  group_by: order_date
-  aggregate:
-    total_amount is amount.sum()
-    num_orders is count()
-}
-
-source: daily_with_avg is daily extend {
-  dimension: avg_order_value is total_amount / num_orders
-}
+import { daily__mat__base is daily } from 'erb.malloy'
 
 #@ persist name="erb_daily"
-source: daily__persist is daily
+source: daily__mat is daily__mat__base -> {
+  select:
+    order_date,
+    total_amount,
+    num_orders
+}
