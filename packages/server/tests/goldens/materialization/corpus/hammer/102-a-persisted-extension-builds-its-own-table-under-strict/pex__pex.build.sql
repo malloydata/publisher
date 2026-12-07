@@ -5,36 +5,34 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/pex/pex.malloy
 -- connection: orders_pg
--- sourceEntityId: ea3d999aa399c1f74cea22ac56a2d80a6cb73e11b188e6a63109f9e4dd41a97e
--- compiler key: ea3d999aa399c1f74cea22ac56a2d80a6cb73e11b188e6a63109f9e4dd41a97e (the sourceEntityId)
+-- sourceEntityId: 17cb36d952527fcff3ca17d276e5b573eed7a5b49ec275e54a393ea7a356deea
+-- compiler key: 17cb36d952527fcff3ca17d276e5b573eed7a5b49ec275e54a393ea7a356deea (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total_amount",
+     COUNT(1) as "num_orders"
+  FROM public.pex_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total_amount",
-   COUNT(1) as "num_orders"
-FROM public.pex_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."total_amount" as "total_amount",
+   base."num_orders" as "num_orders"
+FROM __stage0 as base
 
 -- generated files
 
--- ==== <hammer>/pex/pex.malloy
+-- ==== <hammer>/pex/pex.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.pex_orders')
-
-                           
-source: daily is orders -> {
-  group_by: order_date
-  aggregate:
-    total_amount is amount.sum()
-    num_orders is count()
-}
-
-source: daily_wide is daily extend {
-  dimension: avg_order is total_amount / num_orders
-}
+import { daily__mat__base is daily } from 'pex.malloy'
 
 #@ persist name="pex_daily"
-source: daily__persist is daily
+source: daily__mat is daily__mat__base -> {
+  select:
+    order_date,
+    total_amount,
+    num_orders
+}

@@ -48,13 +48,13 @@ const PKG = "pkg";
 const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
 
 const MODEL = `##! experimental { persistence }
-#@ persist name="n07_gone"
+#(materialize) name="n07_gone"
 source: gone is warehouse.table('public.up_gone') -> {
   group_by: cat
   aggregate: n is count()
 }
 
-#@ persist name="n07_kept"
+#(materialize) name="n07_kept"
 source: kept is warehouse.table('public.up_kept') -> {
   group_by: cat
   aggregate: n is count()

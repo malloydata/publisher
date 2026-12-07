@@ -202,7 +202,7 @@ describe("published versions across a restart", () => {
          [
             "##! experimental.persistence",
             `source: base is duckdb.sql("SELECT ${n} as n")`,
-            `#@ persist name="summary"`,
+            `#(materialize) name="summary"`,
             "source: summary is base -> { group_by: n }",
             "",
          ].join("\n"),

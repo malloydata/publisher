@@ -4,7 +4,7 @@
 // F-03 through a real package load (the load worker reads its containers
 // on the main thread): a database `#@ persist` whose `name=` names a schema
 // its warehouse does not hold is refused at plan as `container_not_found`,
-// with a `persist-not-built` warning naming the schema, rather than planned
+// with a `materialize-not-built` warning naming the schema, rather than planned
 // and failing at build; one in a schema that exists is planned.
 //
 // Then the schema is created after the load. A run's own plan builds the
@@ -49,10 +49,10 @@ const WAREHOUSE = {
 const MODEL = `##! experimental.persistence
 source: ev is warehouse.table('ev')
 
-#@ persist name="no_such_schema.by_region"
+#(materialize) name="no_such_schema.by_region"
 source: missing is ev -> { group_by: region }
 
-#@ persist name="present.by_region"
+#(materialize) name="present.by_region"
 source: placed is ev -> { group_by: region }
 `;
 
@@ -104,7 +104,7 @@ describe("F-03: a package load refuses a table whose container does not exist", 
       ]);
       expect(refused[0].message).toContain('schema "no_such_schema"');
       const warning = (loaded.getPackageMetadata().warnings ?? []).find(
-         (w) => w.code === "persist-not-built" && w.subject === "missing",
+         (w) => w.code === "materialize-not-built" && w.subject === "missing",
       );
       expect(warning?.message).toContain('schema "no_such_schema"');
       expect(warning?.message).toContain("or change name=");
@@ -139,7 +139,7 @@ describe("F-03: a package load refuses a table whose container does not exist", 
 
    function notBuilt(pkg: Package) {
       return (pkg.getPackageMetadata().warnings ?? []).find(
-         (w) => w.code === "persist-not-built" && w.subject === "missing",
+         (w) => w.code === "materialize-not-built" && w.subject === "missing",
       );
    }
 

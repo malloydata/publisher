@@ -59,7 +59,7 @@ const DECLARATIONS = `
 source: kids is ${KIDS} extend { primary_key: kid_id }
 
 GATE
-#@ persist name="persist_col_t"
+#(materialize) name="persist_col_t"
 source: persist_col is ${ROWS} -> { select: * }
 
 GATE

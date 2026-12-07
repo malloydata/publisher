@@ -39,7 +39,7 @@ given — see the eligibility unit tests and
 source: orders is orders_pg.table('public.az_orders')
 
 #(access_filter) true
-#@ persist name="az_daily"
+#(materialize) name="az_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

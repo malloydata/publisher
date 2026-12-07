@@ -28,7 +28,7 @@ setDefaultTimeout(150_000);
 
 const ENV = "digest-env";
 const MODEL = `##! experimental.persistence
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders is duckdb.sql("select 1 as id, 'east' as region") -> { select: * }
 `;
 
@@ -158,7 +158,7 @@ describe("the materialization summary on reload and compile", () => {
       expect(body.materializationSummary?.items).toEqual([
          expect.objectContaining({
             name: "orders",
-            kind: "persist",
+            kind: "materialize",
             state: "awaiting_build",
             serves: "after_build",
          }),

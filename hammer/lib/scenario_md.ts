@@ -2648,7 +2648,7 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                };
                const sources = Object.values(pkg.buildPlan?.sources ?? {});
                // One row per DISTINCT source name: `source | writes` (the resolved
-               // `#@ persist name=`, else the source name). Sorted both sides so the
+               // `name=`, else the source name). Sorted both sides so the
                // comparison is order-independent — build iteration order is not a
                // contract.
                const actual = [

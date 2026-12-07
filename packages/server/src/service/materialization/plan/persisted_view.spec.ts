@@ -72,7 +72,7 @@ describe("generatePersistedViewFile", () => {
       buildSourceName: "ops__by_carrier__view",
       buildSourceID:
          "ops__by_carrier__view@file:///pkg/m.malloy.persist-view.malloy",
-      persistLines: ['#@ persist name="ops_by_carrier"'],
+      persistLines: ['#(materialize) name="ops_by_carrier"'],
       declaringURL: "file:///pkg/m.malloy",
       ...o,
    });
@@ -82,7 +82,7 @@ describe("generatePersistedViewFile", () => {
          `##! experimental.persistence
 import { ops__pv_base is ops } from "m.malloy"
 
-#@ persist name="ops_by_carrier"
+#(materialize) name="ops_by_carrier"
 source: ops__by_carrier__view is ops__pv_base -> by_carrier
 `,
       );
@@ -110,7 +110,7 @@ source: ops__by_carrier__view is ops__pv_base -> by_carrier
    });
 });
 
-describe("the build plan for #@ persist views", () => {
+describe("the build plan for persisted views", () => {
    const model = `##! experimental.persistence
 source: ops is ${TABLE} extend {
   measure: n is count()

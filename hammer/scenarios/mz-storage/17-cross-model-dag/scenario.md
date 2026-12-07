@@ -27,7 +27,7 @@ The entry model. It imports the base model and persists an aggregate over it.
 
 import "base.malloy"
 
-#@ persist name="xm_daily"
+#(materialize) name="xm_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

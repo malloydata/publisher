@@ -456,7 +456,7 @@ describe("a database rollup over a database #(materialize) base", () => {
       await setUp(`##! experimental.persistence
 source: raw is ${RAW}
 
-#@ persist name="porders_tbl"
+#(materialize) name="porders_tbl"
 source: porders is raw extend {
   #(rollup) grain=["cat"]
   measure: pgrand is amt.sum()

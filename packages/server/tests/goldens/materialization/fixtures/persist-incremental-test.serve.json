@@ -12,11 +12,6 @@
     ],
     "warnings": [
       {
-        "code": "deprecated-persist-keys",
-        "message": "#@ persist source \"daily_orders\": `name`, `refresh`, `watermark` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load; write `#(materialize) name=\"daily_orders\" refresh=\"incremental\" watermark=\"order_date\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
-        "subject": "daily_orders"
-      },
-      {
         "code": "persist-incremental-no-merge-key",
         "message": "is refresh=\"incremental\" with no merge_key=, so each refresh REPLACES the watermark range it just computed. Two consequences worth checking: (a) a row that is later restated with an ADVANCED watermark value appears twice rather than replacing its predecessor, since the older row sits below the new range — declare merge_key= with the row's identity dimensions if that happens; (b) if the destination table is not partitioned or clustered on \"order_date\", the range DELETE may re-read the whole table on every run.",
         "subject": "daily_orders"
@@ -56,10 +51,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "daily_orders",
-            "tableId": "d75fd9173d5819472406f7a4a3e4ccaebd5fab2239bb66fd3230bb54cd328966"
+            "tableId": "6cd3f84e267911e8786dd5c6096d29018e7170ed5a6e96c7ac35b0bbdc1c2fd2"
           }
         ],
         "notConsidered": [],
@@ -74,8 +69,8 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
-          "tableId": "d75fd9173d5819472406f7a4a3e4ccaebd5fab2239bb66fd3230bb54cd328966",
+          "origin": "materialize",
+          "tableId": "6cd3f84e267911e8786dd5c6096d29018e7170ed5a6e96c7ac35b0bbdc1c2fd2",
           "tableSql": "sha256:0876d5130fc61a6d",
           "tier": "database",
           "via": "served_copy"

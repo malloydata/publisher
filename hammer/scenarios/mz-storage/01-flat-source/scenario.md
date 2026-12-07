@@ -32,7 +32,7 @@ the materialized snapshot (not recomputed live).
 
 source: orders is orders_pg.table('public.orders')
 
-#@ persist name="d0_daily"
+#(materialize) name="d0_daily"
 source: daily_orders is orders -> {
   group_by: order_date
   aggregate:

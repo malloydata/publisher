@@ -1267,7 +1267,7 @@ source: orders is orders_raw
 given: GROUPS :: string[]
 ${BASE}
 #(access_filter) region in $GROUPS
-#@ persist name="o_all"
+#@ persist
 source: orders is orders_raw -> { select: * }
 `,
          );

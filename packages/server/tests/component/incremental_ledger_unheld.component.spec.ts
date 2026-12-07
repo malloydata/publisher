@@ -76,7 +76,7 @@ const rows = (r: [number, number, number][]) =>
 const model = (table: string) => `##! experimental.persistence
 source: raw is warehouse.table('public.raw')
 
-#@ persist name="${table}" refresh="incremental" watermark="ts" merge_key="id"
+#(materialize) name="${table}" refresh="incremental" watermark="ts" merge_key="id"
 source: a is raw -> { select: id, ts, amt }
 
 source: live_a is raw -> { select: id, ts, amt }

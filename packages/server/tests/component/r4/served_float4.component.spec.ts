@@ -105,7 +105,7 @@ source: fmk is fm extend { join_many: k is fbig on k.g = g }
       "persist.malloy": `##! experimental { persistence }
 import "raw.malloy"
 
-#@ persist name="f4_p"
+#@ persist
 source: fp is f_raw -> { select: * }
 
 source: fv is f_raw extend {

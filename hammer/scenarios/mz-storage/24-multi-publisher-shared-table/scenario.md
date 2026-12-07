@@ -39,7 +39,7 @@ live (`1150`).
 
 source: orders is orders_pg.table('public.cl_orders')
 
-#@ persist name="cl_daily"
+#(materialize) name="cl_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

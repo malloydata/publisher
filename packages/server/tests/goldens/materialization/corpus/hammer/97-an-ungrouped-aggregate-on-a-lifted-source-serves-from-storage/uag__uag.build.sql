@@ -5,34 +5,31 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/uag/uag.malloy
 -- connection: orders_pg
--- sourceEntityId: 0b24a07d9e9b13815d748b6717a3aa1477876823bbe8f801afa6f706e6a9e233
--- compiler key: 0b24a07d9e9b13815d748b6717a3aa1477876823bbe8f801afa6f706e6a9e233 (the sourceEntityId)
+-- sourceEntityId: 3e75f73fd9eacbefeead7937d9606b9c842442a8e5bc1ab88c5b5913711bbc4a
+-- compiler key: 3e75f73fd9eacbefeead7937d9606b9c842442a8e5bc1ab88c5b5913711bbc4a (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."region" as "region",
+     COALESCE(SUM(base."amount"),0) as "total"
+  FROM public.uag_orders as base
+  GROUP BY 1
+  ORDER BY 2 desc NULLS LAST
+)
 SELECT 
    base."region" as "region",
-   COALESCE(SUM(base."amount"),0) as "total"
-FROM public.uag_orders as base
-GROUP BY 1
-ORDER BY 2 desc NULLS LAST
+   base."total" as "total"
+FROM __stage0 as base
 
 -- generated files
 
--- ==== <hammer>/uag/uag.malloy
+-- ==== <hammer>/uag/uag.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.uag_orders')
-
-                           
-source: daily is orders -> {
-  group_by: region
-  aggregate: total is amount.sum()
-}
-
-source: shares is daily extend {
-  measure: share is total.sum() / all(total.sum())
-  view: by_region is { group_by: region; aggregate: share; order_by: region asc }
-}
+import { daily__mat__base is daily } from 'uag.malloy'
 
 #@ persist name="uag_daily"
-source: daily__persist is daily
+source: daily__mat is daily__mat__base -> {
+  select:
+    region,
+    total
+}

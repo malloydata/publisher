@@ -63,12 +63,12 @@ source: raw_grants is warehouse.sql("""
   ) AS t(org_id, user_id, opp_id)
 """)
 
-#@ persist name="cd_grants"
+#(materialize) name="cd_grants"
 source: grants is raw_grants -> { select: * } extend {
   where: org_id = $ORG_ID and user_id = $USER_ID
 }
 
-#@ persist name="cd_opps"
+#(materialize) name="cd_opps"
 source: opps is raw_opps -> { select: * } extend {
   where: org_id = $ORG_ID
   join_one: g is grants on opp_id = g.opp_id
@@ -78,7 +78,7 @@ source: opps is raw_opps -> { select: * } extend {
     hidden is count() { where: not visible }
 }
 
-#@ persist name="cd_plain"
+#(materialize) name="cd_plain"
 source: plain is raw_opps -> { select: * } extend {
   dimension:
     big is amount > 150
@@ -86,7 +86,7 @@ source: plain is raw_opps -> { select: * } extend {
   measure: big_amount is amount.sum() { where: big }
 }
 
-#@ persist name="cd_tab"
+#(materialize) name="cd_tab"
 source: tab is raw_opps extend {
   dimension: big is amount > 150
   measure: big_amount is amount.sum() { where: big }

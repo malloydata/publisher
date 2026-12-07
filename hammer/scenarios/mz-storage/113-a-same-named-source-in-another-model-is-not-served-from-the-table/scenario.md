@@ -42,7 +42,7 @@ source: daily is orders -> {
 
 source: orders is orders_pg.table('public.shadow_orders')
 
-#@ persist name="shadow_daily"
+#(materialize) name="shadow_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

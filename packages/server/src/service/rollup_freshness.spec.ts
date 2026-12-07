@@ -74,7 +74,7 @@ const ROWS = `duckdb.sql("SELECT 1 AS amount, 'A' AS category")`;
 describe("a rollup's resolved freshness", () => {
    it("reads its own declaration on either spelling, field by field over its base's", async () => {
       const pkg = await load(`${HEAD}
-#@ persist freshness.window="1h" freshness.fallback="stale_ok"
+#(materialize) freshness.window="1h" freshness.fallback="stale_ok"
 source: persisted is ${ROWS} -> { select: * } extend {
   #(rollup) grain=["category"] freshness.window="15m"
   measure: total is amount.sum()
@@ -268,7 +268,7 @@ query: by_category is q -> { group_by: category; aggregate: total is amount.sum(
 
    it("loads a well-formed window and fallback on every mechanism", async () => {
       const pkg = await load(`${HEAD}
-#@ persist freshness.window="90s" freshness.fallback="stale_ok"
+#(materialize) freshness.window="90s" freshness.fallback="stale_ok"
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 #(materialize) freshness.window="2w" freshness.fallback="live"
 source: m is ${ROWS} extend { dimension: big is amount > 0 }
@@ -400,7 +400,7 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
          const pkg = await load(
             `${HEAD}
 ## materialization.freshness.fallback="${fallback}"
-#@ persist freshness.fallback="${fallback}"
+#(materialize) freshness.fallback="${fallback}"
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 #(materialize) freshness.fallback="${fallback}"
 source: m is ${ROWS} extend {

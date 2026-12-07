@@ -67,12 +67,12 @@ given:
 source: raw_opps is duckdb.table('pvj_opps')
 source: raw_grants is duckdb.table('pvj_grants')
 
-#@ persist name="pvj_grants_t"
+#(materialize) name="pvj_grants_t"
 source: grants is raw_grants -> { select: * } extend {
   where: org_id = $ORG_ID and user_id = $USER_ID
 }
 
-#@ persist name="pvj_opps_t"
+#(materialize) name="pvj_opps_t"
 source: opps is raw_opps -> { select: * } extend {${visibility("grants")}}
 
 source: live_grants is raw_grants extend {
@@ -85,21 +85,21 @@ source: live_opps is raw_opps extend {${visibility("live_grants")}}
 // not materialized, a dimension that reads a given; then the same on
 // \`#(materialize)\`.
 source: org_grants is raw_grants extend { where: org_id = $ORG_ID }
-#@ persist name="pvj_opps_on"
+#(materialize) name="pvj_opps_on"
 source: opps_on is raw_opps -> { select: * } extend {${visibility(
    "org_grants",
 ).replace(
    "on opp_id = g.opp_id",
    "on opp_id = g.opp_id and g.user_id = $USER_ID",
 )}}
-#@ persist name="pvj_opps_inline"
+#(materialize) name="pvj_opps_inline"
 source: opps_inline is raw_opps -> { select: * } extend {${visibility(
    "(raw_grants extend { where: org_id = $ORG_ID and user_id = $USER_ID })",
 )}}
-#@ persist name="pvj_opps_live"
+#(materialize) name="pvj_opps_live"
 source: opps_live is raw_opps -> { select: * } extend {${visibility("live_grants")}}
 
-#@ persist name="pvj_opps_dim"
+#(materialize) name="pvj_opps_dim"
 source: opps_dim is raw_opps -> { select: * } extend {${visibility(
    "grants",
 ).replace("g.opp_id is not null", "(g.opp_id is not null and $USER_ID > 0)")}}

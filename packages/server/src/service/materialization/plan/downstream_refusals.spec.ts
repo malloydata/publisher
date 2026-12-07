@@ -106,7 +106,7 @@ source: a is raw extend {
    });
 });
 
-describe("a database downstream over a #@ persist upstream that is refused", () => {
+describe("a database downstream over a #(materialize) upstream that is refused", () => {
    it("is refused at plan as upstream_table_unusable, naming the upstream and why", async () => {
       // The upstream joins a gated source its table could not keep, so it is
       // refused; the view over it reads no gated field.
@@ -122,7 +122,7 @@ source: cats is duckdb.sql("""select 'a' as cat, 'Alpha' as label""") extend {
   primary_key: cat
 }
 
-#@ persist name="dr_a"
+#(materialize) name="dr_a"
 source: a is raw -> { select: cat, amt } extend {
   join_one: k is cats on cat = k.cat
 }

@@ -65,7 +65,7 @@ ${ACCOUNTS}
 source: acct_mz is accounts -> { where: id > -1; select: * } extend { measure: n is count() }
 
 #(access_filter) acct = $ACCT
-#@ persist name="acct_v1"
+#(materialize) name="acct_v1"
 source: acct_v1 is accounts -> { where: id > -2; select: id, acct, region, amount }
 
 // The control: the same shape, its gate column left exact.
@@ -142,13 +142,13 @@ source: comp_named is compose(w_plain, ub)
 #(materialize) name="acct_db_mz"
 source: acct_db_mz is accounts -> { where: id > -5; select: * }
 #(access_filter) acct = $ACCT
-#@ persist name="acct_db_v1"
+#(materialize) name="acct_db_v1"
 source: acct_db_v1 is accounts -> { where: id > -6; select: id, acct, region, amount }
 #(access_filter) acct = $ACCT
 #(materialize) name="acct_db_mz_bigint"
 source: acct_db_mz_bigint is accounts_bigint -> { where: id > -7; select: * }
 #(access_filter) acct = $ACCT
-#@ persist name="acct_db_v1_bigint"
+#(materialize) name="acct_db_v1_bigint"
 source: acct_db_v1_bigint is accounts_bigint -> { where: id > -8; select: id, acct, region, amount }
 // An ungated database table altered the same way: the served copy declines
 // any database table whose columns moved, gated or not.

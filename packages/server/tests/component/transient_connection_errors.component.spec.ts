@@ -113,7 +113,7 @@ const SEED = [
 ];
 
 const MODEL = `##! experimental.persistence
-#@ persist name="public.t_deals"
+#(materialize) name="public.t_deals"
 source: deals is warehouse.table('public.deals') -> { select: * } extend {
   measure: n is count()
   measure: total is amt.sum()
@@ -284,7 +284,7 @@ function tooManyClients(): Error {
 const VERSION_MODEL = `##! experimental.persistence
 source: base is warehouse.table('public.t')
 
-#@ persist name="summary"
+#(materialize) name="summary"
 source: summary is base -> {
   group_by: a
   aggregate: n is count()

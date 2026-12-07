@@ -57,7 +57,7 @@ function modelOf(persist: string, mergeKey = 'merge_key="id"'): string {
    return `##! experimental.persistence
 source: ev is warehouse.table('${q("ev")}')
 
-#@ persist name="${q("events")}" refresh="incremental" watermark="loaded_at" ${mergeKey} ${persist}
+#(materialize) name="${q("events")}" refresh="incremental" watermark="loaded_at" ${mergeKey} ${persist}
 source: events is ev -> { select: id, loaded_at, amt }
 `;
 }
