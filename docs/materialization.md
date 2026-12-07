@@ -1317,7 +1317,8 @@ from its own tag.
   `#@ persist`, `#(materialize)` or `#(rollup)` line, the model file's `##`, or `publisher.json`)
   fails to load with "`freshness.fallback="fail"` is no longer supported: remove it, or use "live"
   or "stale_ok"", and a build manifest at a `manifestLocation` whose entry carries
-  `freshnessFallback: "fail"` is refused with 422 `MANIFEST_INVALID`.
+  `freshnessFallback: "fail"` is refused with 422 `MANIFEST_INVALID`. Any other value outside
+  `live` and `stale_ok` fails the same way (see "One grammar, checked at load" below).
 - A table whose DuckLake catalog the worker cannot reach (a catalog missing from the worker's
   DuckDB instance) answers live whatever the fallback says, and the path report names it
   `READ_FAILED`. The worker logs it at error level with code `ducklake_catalog_unavailable` and
@@ -1387,10 +1388,14 @@ control plane to stamp from.
 a view or a named query, and the v1 source annotations), a window that is not a whole
 number and a unit, or a fallback other than `live` or `stale_ok` (the retired `fail` included), fails the load with the
 route's `-invalid` code (`materialize-invalid`, `rollup-invalid`, `persist-view-invalid`, `persist-query-invalid`, `persist-invalid`), and a key
-in the group other than `window` and `fallback` with its unknown-key code. A model file's own
-`## freshness.fallback="fail"` or `## materialization.freshness.fallback="fail"` fails it with
-`materialize-invalid`, and `"fallback": "fail"` in `publisher.json`'s `materialization.freshness`
-fails the package's load.
+in the group other than `window` and `fallback` with its unknown-key code. The same fallback rule
+holds everywhere else a fallback is written: a model file's own `## freshness.fallback` or
+`## materialization.freshness.fallback` fails with `materialize-invalid`; a source served through its
+base's table that writes its own `#@ freshness.fallback` fails with `persist-invalid`; a `storage=`
+declaration fails on its route (`persist-invalid`, `materialize-invalid`) before it is rewritten into
+an extract; `materialization.freshness.fallback` in `publisher.json` fails the package's load; and a
+build manifest at a `manifestLocation` whose entry carries any other `freshnessFallback` is refused
+with 422 `MANIFEST_INVALID`.
 
 ## The persistence policy (the publish gate)
 

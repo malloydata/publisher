@@ -8498,7 +8498,9 @@ components:
       description: >-
         Freshness policy declared in publisher.json's
         `materialization.freshness` block. Fields are surfaced verbatim;
-        invalid values are dropped (reported as absent), never defaulted.
+        a `fallback` other than `live` or `stale_ok` fails the package's
+        load, and any other invalid value is dropped (reported as absent),
+        never defaulted.
       properties:
         window:
           type: string
