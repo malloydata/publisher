@@ -90,12 +90,12 @@ query read from the extract's storage:
 }
 ```
 
-| Field           | What it is                                                                                                                                                                                                                  |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `httpRequests`  | HTTP requests the query made to the storage, every method and retry included. A warm read still makes one: a `HEAD` that checks the file has not changed.                                                                   |
-| `bytesFetched`  | Body bytes of the query's successful `GET` responses (200 and 206), from their `Content-Length`. `0` when nothing was fetched: the file cache, or a filter, served it all. `null`, never 0, when a response gave no length. |
-| `rowGroupsRead` | Parquet row groups the query read.                                                                                                                                                                                          |
-| `filesRead`     | Distinct Parquet files those row groups are in. Compare it with `storedTable.files` on the extract's build event to see how much a filter pruned.                                                                           |
+| Field           | What it is                                                                                                                                                                                                                                                                                                             |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `httpRequests`  | HTTP requests the query made to the storage, every method and retry included. A warm read still makes one: a `HEAD` that checks the file has not changed.                                                                                                                                                              |
+| `bytesFetched`  | Body bytes of the query's successful `GET` responses (200 and 206), from their `Content-Length`. `0` when nothing was fetched: the file cache, or a filter, served it all. `null`, never 0, when a response gave no length.                                                                                            |
+| `rowGroupsRead` | Parquet row groups the query read.                                                                                                                                                                                                                                                                                     |
+| `filesRead`     | Distinct Parquet files those row groups are in. Compare it with `storedTable.files` on the extract's build event to see how many files a filter skipped. That compares files only: row groups skipped inside a file are not visible from the build event, so a one-file table shows 1 of 1 however selective the scan. |
 
 Time spent waiting for a DuckDB session is not here. The query's usage record already has it, as
 `gate_wait_ms`.
