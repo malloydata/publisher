@@ -326,9 +326,7 @@ describe.skipIf(!url)(
                      String(refused.body.message),
                   ]).toEqual([
                      400,
-                     expect.stringContaining(
-                        "a table Publisher stores for a model",
-                     ),
+                     "Raw SQL on managed connection 'credible' names a table this connection does not expose to raw SQL.",
                   ]);
                }
             }

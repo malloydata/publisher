@@ -95,6 +95,7 @@ import {
 } from "../service/statement_usage";
 import { ConnectionService } from "../service/connection_service";
 import {
+   catalogSnapshot,
    type ColumnCollations,
    driverStatements,
    managedStoredTables,
@@ -102,7 +103,6 @@ import {
    readColumnCollations,
    readTableStats,
    statsCountRows,
-   storedTableMessage,
    storedTableNamedIn,
    type StoredTables,
 } from "../service/materialization";
@@ -749,6 +749,12 @@ export interface TableMetadataOptions {
 export class ConnectionController {
    private environmentStore: ConnectionAdmin;
    private connectionService: ConnectionService;
+   /** {@link storedTablesOf}'s sets, by environment and connection, each with the catalog snapshot it was read at. */
+   private readonly storedTablesKept = new Map<
+      string,
+      { snapshot: string; stored: StoredTables }
+   >();
+
    constructor(environmentStore: ConnectionAdmin) {
       this.environmentStore = environmentStore;
       this.connectionService = new ConnectionService(environmentStore);
@@ -922,8 +928,10 @@ export class ConnectionController {
     * The tables Publisher stores on managed connection `connectionName`
     * (materialization/run/managed_stored_tables.ts), which its raw SQL,
     * listing and table reads never reach; empty for any other connection.
-    * 503 when its catalog or the run store cannot be read: unread is never
-    * "none stored".
+    * Kept per environment and connection while the catalog's snapshot
+    * stands (a build, drop or reclaim commits a new one), so a read costs
+    * one snapshot read. 503 when the snapshot, the catalog or the run store
+    * cannot be read: unread is never "none stored".
     */
    private async storedTablesOf(
       environment: Environment,
@@ -937,18 +945,24 @@ export class ConnectionController {
          environmentName,
          connectionName,
       );
+      const key = `${environmentName}\u0000${connectionName}`;
       try {
+         const snapshot = await catalogSnapshot(connection, connectionName);
+         const kept = this.storedTablesKept.get(key);
+         if (kept?.snapshot === snapshot) return kept.stored;
          const repository =
             this.environmentStore.storageManager.getRepository();
          const runs = await repository.listEnvironmentMaterializations(
             await resolveEnvironmentId(repository, environmentName),
          );
-         return await managedStoredTables({
+         const stored = await managedStoredTables({
             connection,
             connectionName,
             environmentName,
             runs,
          });
+         this.storedTablesKept.set(key, { snapshot, stored });
+         return stored;
       } catch (error) {
          throw new ServiceUnavailableError(
             `The tables Publisher stores on managed connection '${connectionName}' could not be read, so this read of it is refused until they can be.`,
@@ -975,7 +989,7 @@ export class ConnectionController {
       );
       if (refused) {
          throw new BadRequestError(
-            storedTableMessage("Raw SQL", connectionName, refused),
+            `Raw SQL on managed connection '${connectionName}' names a table this connection does not expose to raw SQL.`,
          );
       }
    }

@@ -2709,6 +2709,94 @@ describe("ConnectionController getTable DuckLake paths", () => {
    });
 });
 
+describe("the stored tables a managed connection's routes hide, kept per catalog snapshot", () => {
+   afterEach(() => sinon.restore());
+
+   function controllerOver() {
+      const state = { snapshot: "1" as string | Error };
+      const listRuns = sinon.stub().resolves([]);
+      const catalogReads: string[] = [];
+      const runSQL = sinon.stub().callsFake(async (sql: string) => {
+         if (sql.includes("current_snapshot()")) {
+            if (state.snapshot instanceof Error) throw state.snapshot;
+            return { rows: [{ id: state.snapshot }], totalRows: 1 };
+         }
+         if (sql.includes("duckdb_tables()")) {
+            catalogReads.push(state.snapshot as string);
+            return {
+               rows: [
+                  {
+                     s: "main",
+                     t: "gated__p1",
+                     comment: "malloy-publisher:table owner=env%2Fpkg",
+                  },
+               ],
+               totalRows: 1,
+            };
+         }
+         return { rows: [{ n: 1 }], totalRows: 1 };
+      });
+      const controller = new ConnectionController(
+         fakeOf<ConnectionAdmin>({
+            getEnvironment: sinon.stub().resolves({
+               assertCanAdmitQuery: sinon.stub(),
+               getApiConnection: unmanagedConnection,
+            }),
+            storageManager: {
+               getRepository: () => ({
+                  getEnvironmentByName: async () => ({ id: "env-id" }),
+                  listEnvironmentMaterializations: listRuns,
+               }),
+            } as unknown as ConnectionAdmin["storageManager"],
+         }),
+      );
+      const internals = controller as unknown as {
+         getMalloyConnection: (...args: unknown[]) => Promise<Connection>;
+         getApiConnectionForLookup: (...args: unknown[]) => unknown;
+      };
+      sinon
+         .stub(internals, "getMalloyConnection")
+         .resolves({ runSQL } as unknown as Connection);
+      sinon
+         .stub(internals, "getApiConnectionForLookup")
+         .returns({ name: "sales", type: "ducklake", managed: true });
+      const query = (sql: string) =>
+         controller.getConnectionQueryData(
+            "env",
+            "sales",
+            sql,
+            "",
+            undefined,
+            undefined,
+            undefined,
+            {},
+         );
+      return { state, listRuns, catalogReads, query };
+   }
+
+   it("reads the catalog and the run store once per snapshot, and again when it moves", async () => {
+      const c = controllerOver();
+      await c.query("SELECT * FROM main.orders");
+      await c.query("SELECT * FROM main.orders");
+      await expect(c.query("SELECT * FROM gated__p1")).rejects.toThrow(
+         "does not expose to raw SQL",
+      );
+      expect([c.listRuns.callCount, c.catalogReads]).toEqual([1, ["1"]]);
+      c.state.snapshot = "2";
+      await c.query("SELECT * FROM main.orders");
+      expect([c.listRuns.callCount, c.catalogReads]).toEqual([2, ["1", "2"]]);
+   });
+
+   it("refuses with a 503 when the snapshot cannot be read, whatever it kept", async () => {
+      const c = controllerOver();
+      await c.query("SELECT * FROM main.orders");
+      c.state.snapshot = new Error("catalog unreachable");
+      await expect(c.query("SELECT * FROM main.orders")).rejects.toBeInstanceOf(
+         ServiceUnavailableError,
+      );
+   });
+});
+
 describe("raw SQL on a managed database", () => {
    afterEach(() => sinon.restore());
 
@@ -2781,11 +2869,11 @@ describe("raw SQL on a managed database", () => {
          );
          await expect(refused).rejects.toBeInstanceOf(BadRequestError);
          await expect(refused).rejects.toThrow(
-            "a table Publisher stores for a model",
+            "Raw SQL on managed connection 'sales' names a table this connection does not expose to raw SQL.",
          );
          await expect(
             controller.getConnectionSqlSource("env", "sales", sql),
-         ).rejects.toThrow("a table Publisher stores for a model");
+         ).rejects.toThrow("does not expose to raw SQL");
          expect(runSQL.called).toBe(false);
          expect(fetchSelectSchema.called).toBe(false);
       },

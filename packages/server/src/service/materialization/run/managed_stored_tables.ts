@@ -19,6 +19,13 @@
  * record of the environment that names it on this connection, with the
  * staging and backup copies a build writes beside it. Each read fails when
  * it cannot answer: an unread catalog or run store is never "none stored".
+ * A reader may keep the set while the catalog's snapshot
+ * ({@link catalogSnapshot}) stands: a build, drop or reclaim of a table
+ * commits a new one, and a run records a table only beside writing it.
+ *
+ * Time travel (`AT (VERSION => n)`) is not held to this: a snapshot from
+ * before a stored table's mark and records were gone, or from before a base
+ * table's rows were deleted, stays readable until it expires.
  */
 
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
@@ -57,6 +64,26 @@ function placedIn(path: string, alias: string): string | undefined {
       return `${parts[0] === catalog ? "main" : parts[0]}.${parts[1]}`;
    }
    return parts[0] === catalog ? `${parts[1]}.${parts[2]}` : undefined;
+}
+
+/**
+ * The id of managed connection `connectionName`'s current catalog snapshot,
+ * read on `connection`; throws when it cannot be read.
+ */
+export async function catalogSnapshot(
+   connection: Pick<MalloyConnection, "runSQL">,
+   connectionName: string,
+): Promise<string> {
+   const quoted = `"${connectionName.replace(/"/g, '""')}"`;
+   const { rows } = await runInternalSQL(
+      connection,
+      `SELECT id FROM ${quoted}.current_snapshot()`,
+   );
+   const id = (rows as Record<string, unknown>[])[0]?.id;
+   if (id === undefined || id === null) {
+      throw new Error(`no current snapshot of ${connectionName}`);
+   }
+   return String(id);
 }
 
 /**

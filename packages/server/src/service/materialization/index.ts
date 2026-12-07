@@ -29,6 +29,7 @@ export { MaterializationService } from "./run/materialization_service";
 export { keptTablesResolverFor, Reclaimer } from "./run/reclaimer";
 // A managed connection's routes and a package's load hide Publisher's stored tables.
 export {
+   catalogSnapshot,
    managedStoredTables,
    storedTableMessage,
    storedTableNamedIn,
