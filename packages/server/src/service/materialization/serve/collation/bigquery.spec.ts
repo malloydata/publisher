@@ -47,6 +47,13 @@ import {
 } from "../source_capability";
 import type { DryRunFallbackTold } from "../source_capability";
 import recordedDryRuns from "../../../../test_helpers/bigquery_dry_run_fixtures.json";
+import type { TableCollations } from "../../domain/collation";
+import { dryRunCollations } from "../../simulated_build";
+import {
+   predictedCollations,
+   predictStoredColumns,
+   simulatedContract,
+} from "../../simulated_columns";
 
 /** A dry-run job the stub's client answers with: its metadata, or its error. */
 type DryRunJob =
@@ -1783,5 +1790,53 @@ source: scoped is words extend {
             null,
          ),
       ).toBeUndefined();
+   });
+
+   it("serves a simulated copy's strings, its collations predicted from a dry run of its build SQL (recorded)", async () => {
+      // The table a simulated build of `s1` predicts, its strings named as
+      // a dry run of the build SQL names them (the recorded one).
+      const { connection } = stubBigQuery(base());
+      const recorded = await dryRunCollations(
+         connection,
+         DRY_RUNS.customerBuild.sql,
+         ["corpus", "word"],
+      );
+      expect([...recorded]).toEqual([
+         ["corpus", "binary"],
+         ["word", "binary"],
+      ]);
+      const columns = predictStoredColumns({
+         dialect: "standardsql",
+         fields: SHAKESPEARE,
+         declared: new Map(SHAKESPEARE.map((f) => [f.name, f.type])),
+      });
+      const simulated = (collations: TableCollations) =>
+         simulatedContract({
+            sourceDialect: "standardsql",
+            columns,
+            collations,
+            producer: "spec",
+         });
+      const query = "run: s1 -> { where: corpus = 'hamlet'; group_by: word }";
+      const withRead = await judge(base(), query, readsOf("corpus"), () =>
+         boundCopy(simulated(predictedCollations({ columns, recorded }))),
+      );
+      expect(withRead.why).toBeUndefined();
+      // Without the dry run every string is predicted unknown, which the
+      // lookup refuses: the copy answers live.
+      const unread = await judge(base(), query, readsOf("corpus"), () =>
+         boundCopy(
+            simulated(
+               predictedCollations({
+                  columns,
+                  live: new Map([
+                     ["word", "unknown"],
+                     ["corpus", "unknown"],
+                  ]),
+               }),
+            ),
+         ),
+      );
+      expect(unread.why).toBe(LIVE("`word` stored under predicted:unknown"));
    });
 });

@@ -31,7 +31,11 @@ import { withoutMetrics } from "../../telemetry";
 import { SERVER_VERSION } from "../../version";
 import { exploreOf, outputColumnsOf } from "../governance/ir/compiled_model";
 import { quoteTablePath } from "../quoting";
-import type { Collation, TableCollations } from "./domain/collation";
+import {
+   BINARY_COLLATION,
+   type Collation,
+   type TableCollations,
+} from "./domain/collation";
 import {
    type ColumnContract,
    dialectReadsCollations,
@@ -46,6 +50,10 @@ import {
    liveCollationsOf,
 } from "./run/column_contract_capture";
 import { capabilitiesOf } from "./domain/dialect";
+import { connectionConfigOf } from "../connection_type";
+import { PUBLISHER } from "../dialects/publisher";
+import { BigQueryCatalog, columnKey } from "./serve/collation/bigquery";
+import { catalogIO } from "./serve/collation/catalog_io";
 import { readsDescribedNativeTypes } from "./run/warehouse_sql";
 import {
    buildReadsTable,
@@ -136,6 +144,11 @@ interface CachedRead {
    live: ReadonlyMap<string, Collation> | undefined;
    /** A database table's: each string column's collation identity. */
    identities?: ReadonlyMap<string, string | null>;
+   /**
+    * BigQuery: each string column's collation as a build's contract records
+    * it, from a dry run of the build SQL; a column absent is unknown.
+    */
+   recorded?: ReadonlyMap<string, string>;
    /** Each column's native type, as the warehouse types the output. */
    natives?: ReadonlyMap<string, string>;
 }
@@ -394,6 +407,62 @@ async function noted<T>(
    }
 }
 
+/**
+ * Whether a simulated build reads its strings' collations from a dry run of
+ * the build SQL ({@link dryRunCollations}) rather than from statements
+ * (`liveCollationReads`, in `run/warehouse_sql.ts`): BigQuery, whose
+ * collations are read per dataset.
+ */
+function readsCollationsByDryRun(dialect: string): boolean {
+   return capabilitiesOf(dialect).stringCollation === "dataset";
+}
+
+/**
+ * BigQuery: the collation each of `columns` of `sql` would hold in a table
+ * a build wrote from it, named as a build's contract records it (`binary`,
+ * or `bigquery:<name>`), read without running it from one dry run of `sql`.
+ * It is the query-time check's own read (`BigQueryCatalog.resultCollations`):
+ * a `CREATE TABLE AS` keeps each column's collation, which the dry run's
+ * result schema names. A column reads `binary` only when the result schema
+ * names no collation for it and every table the dry run references lists no
+ * collated column in its dataset's catalog. A column the dry run leaves
+ * unproved is absent, which the caller reads as unknown, never as binary.
+ *
+ * Throws when the dry run itself failed (a rate limit, the network, a
+ * refused job), so the caller notes it and reads again. A `publisher` proxy
+ * runs no dry run here (the host holds the warehouse connection), so every
+ * column is absent.
+ */
+export async function dryRunCollations(
+   connection: MalloyConnection,
+   sql: string,
+   columns: readonly string[],
+): Promise<Map<string, string>> {
+   const config = connectionConfigOf(connection) as
+      | { type?: unknown }
+      | undefined;
+   if (columns.length === 0 || config?.type === PUBLISHER.type) {
+      return new Map();
+   }
+   const read = await new BigQueryCatalog(
+      new Map(),
+      catalogIO(connection),
+      connection.name,
+   ).resultCollations(
+      sql,
+      columns.map((c) => [c]),
+   );
+   if (read.gap === "dry_run_failed") {
+      throw new Error("the build SQL's dry run failed");
+   }
+   return new Map(
+      columns.flatMap((c) => {
+         const identity = read.identities.get(columnKey([c]));
+         return identity === undefined ? [] : [[c, identity] as const];
+      }),
+   );
+}
+
 /** What one table's metadata reads found, from the cache or read now. */
 async function tableReads(
    planned: PlannedInstruction,
@@ -413,6 +482,7 @@ async function tableReads(
    let natives: ReadonlyMap<string, string> | undefined;
    let live: ReadonlyMap<string, Collation> | undefined;
    let identities: ReadonlyMap<string, string | null> | undefined;
+   let recorded: ReadonlyMap<string, string> | undefined;
    // A read that failed, or never started because the budget was spent, is
    // not kept: a later save reads it again, so each save makes progress
    // through a large package. One that started and ran out of time is kept
@@ -440,30 +510,49 @@ async function tableReads(
             retry,
          );
       }
-      identities = await noted(
-         context.budget,
-         noteOf("collations"),
-         (signal) =>
-            builtCollationIdentities(
-               connection,
-               readSQL,
-               names.strings,
-               signal,
-            ),
-         retry,
-      );
-      live = await noted(
-         context.budget,
-         noteOf("collations"),
-         () => liveCollationsOf(connection, readSQL)(names.strings),
-         retry,
-      );
-      // A collation read that fails answers no column rather than throwing
-      // (`liveCollationsOf`): a string it left out was not read, so the
-      // read failed and is asked again next save.
-      if (live && !answersEvery(live, names.strings)) {
-         retry.any = true;
-         noteOf("collations")()(COLLATIONS_UNREAD);
+      if (readsCollationsByDryRun(connection.dialectName)) {
+         recorded = await noted(
+            context.budget,
+            noteOf("collations"),
+            () => dryRunCollations(connection, readSQL, names.strings),
+            retry,
+         );
+         // Every string is judged, the ones the dry run left unproved (or
+         // the whole read, when it failed and is asked again next save)
+         // unknown. Never unread: a BigQuery string recorded with no
+         // collation would read as byte-wise.
+         live = new Map(
+            names.strings.map((c) => [
+               c,
+               recorded?.get(c) === BINARY_COLLATION ? "binary" : "unknown",
+            ]),
+         );
+      } else {
+         identities = await noted(
+            context.budget,
+            noteOf("collations"),
+            (signal) =>
+               builtCollationIdentities(
+                  connection,
+                  readSQL,
+                  names.strings,
+                  signal,
+               ),
+            retry,
+         );
+         live = await noted(
+            context.budget,
+            noteOf("collations"),
+            () => liveCollationsOf(connection, readSQL)(names.strings),
+            retry,
+         );
+         // A collation read that fails answers no column rather than
+         // throwing (`liveCollationsOf`): a string it left out was not read,
+         // so the read failed and is asked again next save.
+         if (live && !answersEvery(live, names.strings)) {
+            retry.any = true;
+            noteOf("collations")()(COLLATIONS_UNREAD);
+         }
       }
    }
    const read: CachedRead = {
@@ -472,6 +561,7 @@ async function tableReads(
       live,
       ...(natives ? { natives } : {}),
       ...(identities ? { identities } : {}),
+      ...(recorded ? { recorded } : {}),
    };
    if (!retry.any) context.cache.keep(planned.address, read);
    return read;
@@ -538,6 +628,7 @@ async function simulateTable(
       columns,
       ...(reads.live && !collationsUnread ? { live: reads.live } : {}),
       ...(reads.identities ? { identities: reads.identities } : {}),
+      ...(reads.recorded ? { recorded: reads.recorded } : {}),
    });
    const base = {
       address: planned.address,

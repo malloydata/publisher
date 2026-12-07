@@ -1924,7 +1924,8 @@ everything a build makes but the data:
   catalog type, modifier and all (`numeric(10,2)`). When the output cannot be described, the build
   source's declared output is used, and the `storedTypes` fact says `method: declared`;
 - **the column contract**, from the real contract writer, with each string column's collation read
-  off the build SQL (`WHERE false`) as a build's contract capture reads it;
+  off the build SQL without running it (`WHERE false`, or a BigQuery dry run), as a build's
+  contract capture would record it;
 - **the key checks** a build records on its contract, predicted (below);
 - **a manifest entry** with `mode: "simulated"`, the real address and name, and `builtAt` set to the
   simulated build's time.
@@ -1960,7 +1961,7 @@ What is read, by connector:
 | --- | --- | --- | --- |
 | DuckDB (and MotherDuck) | `DESCRIBE` of the SELECT, planned, never run | the same `DESCRIBE` | the instance's `default_collation` and `COLLATE` definitions |
 | Postgres | the row descriptor of a `LIMIT 0` | `pg_typeof` of each column of an all-NULL row joined to the SELECT `WHERE false` (no modifier: `numeric`, not `numeric(10,2)`, unless the column is a plain copy) | `pg_collation_for` under `WHERE false` |
-| BigQuery | a dry run | the dry run's schema, as Malloy reads it | the dataset's `INFORMATION_SCHEMA` |
+| BigQuery | a dry run | the dry run's schema, as Malloy reads it | a dry run of the build SQL: each column's collation as its result schema names it (`binary` only when every table it reads lists no collated column in its dataset's `INFORMATION_SCHEMA`), as a build records it; a column the dry run does not settle, and every column through a `publisher` proxy, is unknown |
 | MySQL, Snowflake, Databricks, Trino, SQL Server, others | not described: their connector may run the statement (MySQL's `CREATE TEMPORARY TABLE … AS`) or create an object (a temporary view), so the declared output is used | the declared output's | not read: `not_knowable_locally` |
 
 **Binding and serving.** The simulated entries bind as a run's manifest does. Every read of a
