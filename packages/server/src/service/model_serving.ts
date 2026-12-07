@@ -62,7 +62,6 @@ import {
    InvalidQueryRequestError,
    ModelCompilationError,
    PayloadTooLargeError,
-   StaleTableRefusedError,
 } from "../errors";
 import { logger } from "../logger";
 import {
@@ -300,9 +299,6 @@ export function countingExclusions(pinned: Pinned): Pinned {
       get hasEntries() {
          return pinned.hasEntries;
       },
-      get staleFail() {
-         return pinned.staleFail;
-      },
       serves: (binding: Binding) => pinned.serves(binding),
       tableFor(sourceID: string, kind: Parameters<Pinned["tableFor"]>[1]) {
          const lookup = pinned.tableFor(sourceID, kind);
@@ -537,14 +533,6 @@ export class ModelServing {
          await this.assertExtractReads(prepared);
          await this.refuseUnbuiltIndexSource(ctx, {
             pinned,
-            prepared,
-            answer,
-            governed,
-            servedCopy,
-         });
-         await this.refuseStaleTableReads(ctx, {
-            pinned,
-            viewManifest,
             prepared,
             answer,
             governed,
@@ -963,13 +951,6 @@ export class ModelServing {
          ),
          ...(answer.answer.tablesRead ?? []).map((b) => b.virtualHandle),
       ]);
-      // A table past its window under `fallback=fail` is never read stale.
-      if ([...reads].some((id) => pinned.staleFail.has(id))) {
-         return {
-            notAnswered:
-               'a stored table its query reads is past its freshness window, and its source declares freshness.fallback="fail"',
-         };
-      }
       return {
          sql: compiled.sql,
          connectionName: compiled.connectionName,
@@ -1253,108 +1234,6 @@ export class ModelServing {
       );
    }
 
-   /**
-    * A routed answer that reads a table past its freshness window under
-    * `freshness.fallback="fail"` (`Pinned.staleFail`) is refused (409
-    * `STALE_TABLE_REFUSED`): such a table is routed to as a fresh one is, so
-    * the query goes where it would go were the table fresh, and is then
-    * neither run against the stale rows nor answered live. A live answer
-    * reads no stored table, so it is never refused here.
-    *
-    * What the answer reads: the tables of its virtual map, and the database
-    * entries Malloy looks up when the governed runnable is prepared over the
-    * run's manifest (`recordingManifest`). The prepare runs no SQL, and runs
-    * only when the pin holds such a table. AFTER govern, so a caller who may
-    * not query the source never learns its table's age; a prepare that
-    * fails is answered as the run's failure would be, never live.
-    */
-   private async refuseStaleTableReads(
-      ctx: QueryContext,
-      args: {
-         pinned: Pinned;
-         viewManifest: BuildManifest | undefined;
-         prepared: Prepared;
-         answer: Answer;
-         governed: Governed;
-         servedCopy: ServedCopyServe;
-      },
-   ): Promise<void> {
-      const { pinned, answer, governed, prepared } = args;
-      if (answer.leg === "live" || pinned.staleFail.size === 0) return;
-      const reads = new Set<string>(
-         [
-            ...(answer.answer.tablesRead ?? []),
-            ...answer.answer.shapeBindings,
-         ].map((b) => b.virtualHandle),
-      );
-      const read = routedReadOf(pinned, args.viewManifest, answer);
-      if (read.effectiveBuildManifest) {
-         const looked = new Set<string>();
-         try {
-            await preparedSQL(governed.runnable, {
-               givens: prepared.surfaceGivens,
-               buildManifest: recordingManifest(
-                  read.effectiveBuildManifest,
-                  looked,
-               ),
-               ...(answer.answer.virtualMap
-                  ? { virtualMap: answer.answer.virtualMap }
-                  : {}),
-            });
-         } catch (error) {
-            this.failQuery(ctx, governed, answer, error);
-         }
-         for (const id of readsUnderCompilerKeys(
-            readsByAddress(looked, read.keyedTable),
-            read.runManifest,
-            read.compilerKeys,
-         )) {
-            reads.add(id);
-         }
-      }
-      const refused = [...reads].find((id) => pinned.staleFail.has(id));
-      if (refused === undefined) return;
-      const entry = pinned.snapshot.entries[refused];
-      const binding = pinned.snapshot.bindings.find(
-         (b) => b.virtualHandle === refused,
-      );
-      const host = this.host.servingHost(args.servedCopy);
-      // The plan's name; a held read's binding is named by its address.
-      const sourceName =
-         [...(host.materializedTables()?.planned.values() ?? [])].find(
-            (t) => t.sourceEntityId === refused,
-         )?.name ?? binding?.sourceName;
-      const published = host.publishedNames();
-      const visible =
-         sourceName !== undefined &&
-         (ctx.privileges.includeHiddenFilesAndSources ||
-            published === undefined ||
-            published.has(sourceName));
-      queryExecutionHistogram().record(
-         performance.now() - ctx.startTime,
-         this.queryMetricAttributes({
-            environment: ctx.request.queryMetadataInput?.environment,
-            queryName: ctx.request.queryName,
-            sourceName: ctx.request.sourceName,
-            status: "rejected",
-         }),
-      );
-      logger.info(
-         "Query refused: a stored table it reads is past its freshness window under fallback=fail",
-         {
-            packageName: this.host.packageName,
-            modelPath: this.host.modelPath,
-            tableId: refused,
-            ...(sourceName !== undefined ? { source: sourceName } : {}),
-         },
-      );
-      throw new StaleTableRefusedError(
-         visible ? sourceName : undefined,
-         entry?.dataAsOf ?? binding?.freshAsOf,
-         entry?.freshnessWindowSeconds ?? binding?.freshnessWindowSeconds,
-      );
-   }
-
    // ---- Stage 5: run ----------------------------------------------------
 
    /**
@@ -1380,9 +1259,32 @@ export class ModelServing {
       const { abortSignal, queryMetadataInput } = ctx.request;
       const { prepared, governed, admitted } = args;
       let answer = args.answer;
-      const routedRead = routedReadOf(args.pinned, args.viewManifest, answer);
-      const { effectiveBuildManifest, runManifest, keyedTable, compilerKeys } =
-         routedRead;
+      const buildManifest = pinnedManifest(args.pinned);
+      const runManifest = runManifestOf(answer, {
+         pinned: buildManifest,
+         withoutRollups: args.viewManifest,
+         // The live compile reads no table at all: an explicit empty
+         // manifest, since with none Malloy falls back to the manifest the
+         // model's runtime was reloaded with, which no freshness window
+         // filters and no path report names.
+         live: EMPTY_BUILD_MANIFEST,
+      });
+      // A stored answer's table that Malloy files under a key not its address
+      // is read under that key, as the leg compiled it; a read of the key is
+      // a read of that table.
+      const keyed =
+         answer.leg !== "live" && !answer.runFailed
+            ? answer.answer.keyedTable
+            : undefined;
+      const keyedTable =
+         keyed && runManifest?.entries[keyed.tableId] ? keyed : undefined;
+      // As Malloy reads it: each entry also under its compiler key, and the
+      // answer's own table under its key over any sibling's.
+      const compilerKeys = args.pinned.snapshot.compilerKeys;
+      const effectiveBuildManifest = manifestUnderCompilerKey(
+         underCompilerKeys(runManifest, compilerKeys),
+         keyedTable,
+      );
       const maxRows = getMaxQueryRows();
       const maxBytes = getMaxResponseBytes();
       let executionTime = 0;
@@ -1412,7 +1314,12 @@ export class ModelServing {
             governed,
             prepared,
             answer,
-            read: routedRead,
+            read: {
+               effectiveBuildManifest,
+               runManifest,
+               keyedTable,
+               compilerKeys,
+            },
             runOptions,
             maxRows,
             maxBytes,
@@ -1982,48 +1889,6 @@ export class ModelServing {
 /** The pinned build manifest, or undefined when nothing database is bound. */
 function pinnedManifest(pinned: Pinned): BuildManifest | undefined {
    return pinned.hasEntries ? pinned.compilerManifest : undefined;
-}
-
-/**
- * The manifests the run of `answer` reads its tables through: a run on a
- * virtual map (the served copy) takes none; a database rollup reads the
- * full pinned one, a database persisted view or query `viewManifest` (the
- * one without rollups), and the live compile an explicit empty one, since
- * with none Malloy falls back to the manifest the model's runtime was
- * reloaded with, which no freshness window filters and no path report
- * names.
- */
-function routedReadOf(
-   pinned: Pinned,
-   viewManifest: BuildManifest | undefined,
-   answer: Answer,
-): RoutedRead {
-   const runManifest = runManifestOf(answer, {
-      pinned: pinnedManifest(pinned),
-      withoutRollups: viewManifest,
-      live: EMPTY_BUILD_MANIFEST,
-   });
-   // A stored answer's table that Malloy files under a key not its address
-   // is read under that key, as the leg compiled it; a read of the key is
-   // a read of that table.
-   const keyed =
-      answer.leg !== "live" && !answer.runFailed
-         ? answer.answer.keyedTable
-         : undefined;
-   const keyedTable =
-      keyed && runManifest?.entries[keyed.tableId] ? keyed : undefined;
-   // As Malloy reads it: each entry also under its compiler key, and the
-   // answer's own table under its key over any sibling's.
-   const compilerKeys = pinned.snapshot.compilerKeys;
-   return {
-      effectiveBuildManifest: manifestUnderCompilerKey(
-         underCompilerKeys(runManifest, compilerKeys),
-         keyedTable,
-      ),
-      runManifest,
-      keyedTable,
-      compilerKeys,
-   };
 }
 
 /**

@@ -54,44 +54,15 @@ describe("pin", () => {
       staleFail,
    ]);
 
-   it("routes to fresh, un-gated, stale_ok and stale fail tables, and leaves stale live ones to live", () => {
+   it("reads fresh, un-gated and stale_ok tables, and leaves stale live/fail ones to live", () => {
       const pinned = pin(snapshot, NOW);
       expect(pinned.fresh.map((b) => b.sourceName)).toEqual([
          "fresh",
          "ungated",
          "stale_ok",
-         "stale_fail",
       ]);
       expect(pinned.serves(staleLive)).toBe(false);
       expect(pinned.serves(staleOk)).toBe(true);
-      expect(pinned.serves(staleFail)).toBe(true);
-   });
-
-   it("names only the tables past their window under fallback fail as refusing", () => {
-      const entries: FreshnessManifest = {
-         fresh_fail: { tableName: "f_t", ...asOfEntry(1800, "fail") },
-         stale_fail_entry: { tableName: "s_t", ...asOfEntry(7200, "fail") },
-         stale_live_entry: { tableName: "l_t", ...asOfEntry(7200, "live") },
-         stale_ok_entry: { tableName: "o_t", ...asOfEntry(7200, "stale_ok") },
-      };
-      const freshFail = binding("fresh_fail", window(1800, "fail"));
-      const pinned = pin(
-         makeSnapshot(
-            [fresh, staleLive, staleOk, staleFail, freshFail],
-            entries,
-         ),
-         NOW,
-      );
-      expect([...pinned.staleFail].sort()).toEqual([
-         "h_stale_fail",
-         "stale_fail_entry",
-      ]);
-      // Withdrawn is not served at all, so it is not refusing either.
-      const withdrawn = pin(
-         makeSnapshot([staleFail], entries, new Set(["h_stale_fail"])),
-         NOW,
-      );
-      expect([...withdrawn.staleFail]).toEqual(["stale_fail_entry"]);
    });
 
    it("answers a lookup as fresh, stale_ok, stale or not built, by kind and sourceID", () => {
@@ -107,10 +78,6 @@ describe("pin", () => {
       expect(pinned.tableFor("stale_live@m", "persist")).toEqual({
          state: "stale",
          binding: staleLive,
-      });
-      expect(pinned.tableFor("stale_fail@m", "persist")).toEqual({
-         state: "stale_fail",
-         binding: staleFail,
       });
       // The kind is the plan's: a persist table is no rollup's.
       expect(pinned.tableFor("fresh@m", "rollup")).toEqual({
@@ -151,7 +118,6 @@ describe("pin", () => {
             fresh: { tableName: "fresh_t" },
             ungated: { tableName: "ungated_t" },
             staleOk: { tableName: "stale_ok_t" },
-            staleFail: { tableName: "stale_fail_t" },
          },
          strict: false,
       });

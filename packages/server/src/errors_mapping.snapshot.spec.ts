@@ -50,7 +50,6 @@ import {
    InvalidStateTransitionError,
    MaterializationConflictError,
    IndexSourceUnbuiltError,
-   StaleTableRefusedError,
    ExtractRefinementRefusedError,
    ExtractSqlRefusedError,
    ExtractTargetRefusedError,
@@ -589,19 +588,6 @@ const CASES: Array<[string, () => unknown]> = [
    [
       "IndexSourceUnbuiltError refused",
       () => new IndexSourceUnbuiltError("orders", "refused"),
-   ],
-   [
-      "StaleTableRefusedError named",
-      () =>
-         new StaleTableRefusedError(
-            "orders",
-            "2026-01-01T00:00:00.000Z",
-            86400,
-         ),
-   ],
-   [
-      "StaleTableRefusedError unnamed",
-      () => new StaleTableRefusedError(undefined, undefined, undefined),
    ],
    [
       "ExtractUnavailableError not built",

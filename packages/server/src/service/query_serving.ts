@@ -439,14 +439,8 @@ export async function queryPathFor(
          modelPath: host.modelPath,
          chain: queriedChain(host, struct, modelDef),
          catalog,
-         // A table past its window under `fallback=fail` is routed to, but
-         // reported stale: a query that read it was refused.
          freshDatabase: pinned.hasEntries
-            ? new Set(
-                 Object.keys(pinned.compilerManifest.entries).filter(
-                    (id) => !pinned.staleFail.has(id),
-                 ),
-              )
+            ? new Set(Object.keys(pinned.compilerManifest.entries))
             : undefined,
          ...(pinned.snapshot.withdrawnUnread
             ? { withdrawnUnread: pinned.snapshot.withdrawnUnread }
@@ -457,7 +451,6 @@ export async function queryPathFor(
             all: servedBound.map(toTable),
             fresh: host.servedCopy
                .materializeBindings(pinned, "fresh")
-               .filter((b) => !pinned.staleFail.has(b.virtualHandle))
                .map(toTable),
          },
          rollups: variantRollups.map((r) => ({ ...r, variant: true })),

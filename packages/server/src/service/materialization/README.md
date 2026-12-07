@@ -16,9 +16,8 @@ materialization v2 plan is historical.
 
 - **Stored:** a cache in the source's own warehouse. It must equal live (R4
   checks it). A declaration it cannot build is answered live, and a stale
-  table falls back per its `freshness.fallback` (`live`, the default,
-  answers live; `stale_ok` keeps reading the table; `fail` refuses a query
-  that reads it).
+  table falls back per its `freshness.fallback` (`live`, the default, and
+  `fail` answer live; `stale_ok` keeps reading the table).
 - **Extract:** a copy in a managed DuckLake catalog that replaces its origin.
   It never answers live.
 
@@ -53,7 +52,7 @@ mechanisms is written down here, and nowhere left implicit.
 | ------- | ------ | ------- |
 | Address inputs | the connection digest, the compiled SQL, the table fold and the upstream schemas; the same in every package that compiles it | the extract query's Malloy text and the definitions it reads, `into=`, the environment and package, and each read connection's identity; never the emitted SQL, so a Malloy upgrade alone does not re-address it |
 | Build protocol and generations | pre-build key checks, a staging table, the contract capture, a swap onto a stable name, the ownership mark, the post-build key checks, the ledger; no generation | a claim on the per-address head row, a write-once generation `<address>__g<N>`, the origin findings checked in the transaction, a tagged commit; the echoed manifest entry is the binding |
-| Freshness consequence | `window` passed means stale, and a stale table falls back per its `freshness.fallback`: `live` (the default) answers live, `stale_ok` keeps reading the table, `fail` refuses a query that reads it | `window` passed means stale, which is a signal; `max` is the hard expiry, past which readers are refused |
+| Freshness consequence | `window` passed means stale, and a stale table falls back per its `freshness.fallback`: `live` (the default) and `fail` answer live, `stale_ok` keeps reading the table | `window` passed means stale, which is a signal; `max` is the hard expiry, past which readers are refused |
 | Outcome fallback | a valid declaration this deployment cannot build is refused alone and answered live | refused alone, and readers are answered 409 |
 | Correctness invariant | equals live (R4) | equals the origin at its `dataAsOf`, under its declared comparisons |
 

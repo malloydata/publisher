@@ -13,7 +13,6 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
-import { StaleTableRefusedError } from "../../src/errors";
 import { unrecordedAudit } from "../../src/service/access_record";
 import { Environment } from "../../src/service/environment";
 import type { Model } from "../../src/service/model";
@@ -651,48 +650,33 @@ describe("a table past its freshness window, bound by a host's reload", () => {
 
    for (const mode of ["on"] as const) {
       for (const fallback of ["live", "fail"] as const) {
-         it(
-            fallback === "live"
-               ? `answers live, not from the table [${mode}, fallback ${fallback}]`
-               : `refuses the query, answering it neither live nor from the table [${mode}, fallback ${fallback}]`,
-            async () => {
-               await underMode(mode);
-               const pkg = await loadPackage();
-               // Live first, before any table exists.
-               expect((await run(pkg, DAILY_QUERY)).compactResult).toEqual(
-                  DAILY_LIVE as never,
-               );
-               const dailyId = entityIdOf(pkg, "daily");
-               await bindThroughReload(pkg, [
-                  {
-                     entityId: dailyId,
-                     table: "built_daily_sentinel",
-                     sql: DAILY_SENTINEL,
-                     extra: STALE(fallback),
-                  },
-               ]);
-               if (fallback === "fail") {
-                  const refused = await run(pkg, DAILY_QUERY).then(
-                     () => undefined,
-                     (error: unknown) => error,
-                  );
-                  expect(refused).toBeInstanceOf(StaleTableRefusedError);
-                  expect((refused as StaleTableRefusedError).sourceName).toBe(
-                     "daily",
-                  );
-                  return;
-               }
-               await expectAnsweredLive(
-                  pkg,
-                  mode,
-                  DAILY_QUERY,
-                  DAILY_LIVE,
-                  dailyId,
-                  "built_daily_sentinel",
-               );
-            },
-            60_000,
-         );
+         it(`answers live, not from the table [${mode}, fallback ${fallback}]`, async () => {
+            await underMode(mode);
+            const pkg = await loadPackage();
+            // Live first, before any table exists.
+            expect((await run(pkg, DAILY_QUERY)).compactResult).toEqual(
+               DAILY_LIVE as never,
+            );
+            const dailyId = entityIdOf(pkg, "daily");
+            await bindThroughReload(pkg, [
+               {
+                  entityId: dailyId,
+                  table: "built_daily_sentinel",
+                  sql: DAILY_SENTINEL,
+                  extra: STALE(fallback),
+               },
+            ]);
+            // `fail` degrades to live today (freshness.ts), with the switch
+            // off as on: the same answer either way.
+            await expectAnsweredLive(
+               pkg,
+               mode,
+               DAILY_QUERY,
+               DAILY_LIVE,
+               dailyId,
+               "built_daily_sentinel",
+            );
+         }, 60_000);
       }
 
       it(`still answers from a table within its window [${mode}]`, async () => {

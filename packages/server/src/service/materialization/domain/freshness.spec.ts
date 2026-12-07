@@ -8,7 +8,6 @@ import {
    declaredFreshnessFacts,
    freshnessOf,
    freshnessWindowSeconds,
-   stopsReadAt,
 } from "./freshness";
 
 // A fixed "now" so age math is deterministic.
@@ -78,26 +77,14 @@ describe("freshnessOf", () => {
       expect(freshnessOf(entry, NOW)).toBe("stale_ok");
    });
 
-   it("marks a stale entry with fallback fail as refusing (=> refuse the query)", () => {
+   it("drops a stale entry with fallback fail (interim: serve live in v1)", () => {
       const entry: FreshnessAwareManifestEntry = {
          tableName: "t",
          dataAsOf: asOf(7200),
          freshnessWindowSeconds: 3600,
          freshnessFallback: "fail",
       };
-      expect(freshnessOf(entry, NOW)).toBe("stale_fail");
-   });
-
-   it("keeps every fallback fresh inside its window", () => {
-      for (const fallback of ["live", "stale_ok", "fail"] as const) {
-         const entry: FreshnessAwareManifestEntry = {
-            tableName: "t",
-            dataAsOf: asOf(1800),
-            freshnessWindowSeconds: 3600,
-            freshnessFallback: fallback,
-         };
-         expect(freshnessOf(entry, NOW)).toBe("fresh");
-      }
+      expect(freshnessOf(entry, NOW)).toBe("stale");
    });
 
    it("drops a stale entry with no declared fallback (=> serve live)", () => {
@@ -107,23 +94,6 @@ describe("freshnessOf", () => {
          freshnessWindowSeconds: 3600,
       };
       expect(freshnessOf(entry, NOW)).toBe("stale");
-   });
-});
-
-describe("stopsReadAt", () => {
-   const facts = (fallback: "live" | "stale_ok" | "fail") => ({
-      dataAsOf: asOf(0),
-      freshnessWindowSeconds: 60,
-      freshnessFallback: fallback,
-   });
-
-   it("stops reading a live table the instant its window lapses", () => {
-      expect(stopsReadAt(facts("live"))).toBe(NOW_MS + 60_000 + 1);
-   });
-
-   it("never stops reading a stale_ok table, nor a fail one, which refuses its queries instead", () => {
-      expect(stopsReadAt(facts("stale_ok"))).toBeUndefined();
-      expect(stopsReadAt(facts("fail"))).toBeUndefined();
    });
 });
 
