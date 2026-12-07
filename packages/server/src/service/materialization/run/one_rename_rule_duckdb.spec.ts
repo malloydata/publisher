@@ -45,7 +45,7 @@ const WAREHOUSE = {
    duckdbConnection: { setupSQL: "SELECT 1" },
 } as const;
 
-/** The model, with `summary`'s `#@ persist` line as given. */
+/** The model, with `summary`'s `#(materialize)` line as given. */
 const model = (persist: string, who = "fresh") =>
    [
       "##! experimental.persistence",
@@ -75,7 +75,7 @@ describe("the one rename rule on DuckDB", () => {
       for (const pkg of [PKG, "pb"]) {
          writePackageFiles(
             path.join(envPath, pkg),
-            { "model.malloy": model("#@ persist", pkg) },
+            { "model.malloy": model("#(materialize)", pkg) },
             { manifest: { name: pkg, description: "fixture" } },
          );
       }
@@ -118,7 +118,7 @@ describe("the one rename rule on DuckDB", () => {
       }
    }
 
-   /** Edit `summary`'s persist line, and reload the package. */
+   /** Edit `summary`'s materialize line, and reload the package. */
    async function edit(persist: string): Promise<void> {
       fs.writeFileSync(
          path.join(envPath, PKG, "model.malloy"),
@@ -154,7 +154,7 @@ describe("the one rename rule on DuckDB", () => {
       const first = await build();
       const readable = tableOf(first);
       expect(readable).toMatch(/^pa__model__summary__p[0-9a-f]{8}$/);
-      await edit('#@ persist name="summary_t"');
+      await edit('#(materialize) name="summary_t"');
       const second = await build();
       expect(second.status).toBe("MANIFEST_FILE_READY");
       expect(tableOf(second)).toBe("summary_t");
@@ -166,9 +166,9 @@ describe("the one rename rule on DuckDB", () => {
    });
 
    it("keeps and lists an author's exact name= when it changes, until the name is used again", async () => {
-      await edit('#@ persist name="summary_t"');
+      await edit('#(materialize) name="summary_t"');
       await build();
-      await edit('#@ persist name="summary_v2"');
+      await edit('#(materialize) name="summary_v2"');
       const renamed = (await build()).id;
       const m = (await repo.getMaterializationById(renamed))!;
       expect(tableOf(m)).toBe("summary_v2");
@@ -198,14 +198,14 @@ describe("the one rename rule on DuckDB", () => {
       expect(carried.metadata?.[KEPT_TABLES_KEY]).toHaveLength(1);
 
       // Removed: kept too. Then back at its first name: no longer listed.
-      await edit("#@ persist");
+      await edit("#(materialize)");
       const removed = await build();
       expect(
          (removed.metadata?.[KEPT_TABLES_KEY] as KeptTable[]).map(
             (t) => t.physicalTableName,
          ),
       ).toEqual(["summary_t", "summary_v2"]);
-      await edit('#@ persist name="summary_t"');
+      await edit('#(materialize) name="summary_t"');
       const back = await build();
       expect(
          (back.metadata?.[KEPT_TABLES_KEY] as KeptTable[]).map(
@@ -220,7 +220,7 @@ describe("the one rename rule on DuckDB", () => {
       await sql(
          `COMMENT ON TABLE ${readable} IS '${ownedTableComment(`${ENV}/pb`)}'`,
       );
-      await edit('#@ persist name="summary_t"');
+      await edit('#(materialize) name="summary_t"');
       const second = await build();
       expect(tableOf(second)).toBe("summary_t");
       expect(await tables()).toContain(readable);
@@ -231,7 +231,7 @@ describe("the one rename rule on DuckDB", () => {
    it("never drops another package's table, whatever a record names", async () => {
       const theirs = tableOf(await build("pb"));
       await build();
-      await edit('#@ persist name="summary_t"');
+      await edit('#(materialize) name="summary_t"');
       // A record of this package's that names the other package's table.
       const plan = (
          await env.getPackage(parsePackageName(PKG), false)
@@ -293,7 +293,7 @@ describe("the one rename rule on DuckDB", () => {
 
    it("never drops the table a run committed while an earlier run's reclaim was deciding", async () => {
       const readable = tableOf(await build());
-      await edit('#@ persist name="summary_t"');
+      await edit('#(materialize) name="summary_t"');
       // Hold the renaming run's reclaim at its bind, after it has decided
       // the readable table is reclaimable, until a later run has committed.
       const committer = (
@@ -320,7 +320,7 @@ describe("the one rename rule on DuckDB", () => {
       const renaming = await service.createMaterialization(ENV, PKG, {});
       await held;
       // The author reverts: the next run rebuilds the readable name.
-      await edit("#@ persist");
+      await edit("#(materialize)");
       const reverted = await build();
       expect(tableOf(reverted)).toBe(readable);
       release();
@@ -332,11 +332,11 @@ describe("the one rename rule on DuckDB", () => {
    it("drops a table whose record outlived its replacement (A to B to C) once it is provably this package's", async () => {
       const a = tableOf(await build());
       await sql(`COMMENT ON TABLE ${a} IS '${ownedTableComment(`${ENV}/pb`)}'`);
-      await edit('#@ persist name="b_t"');
+      await edit('#(materialize) name="b_t"');
       const r2 = await build();
       // Another package's mark: left in place, still recorded.
       expect(r2.metadata?.[RENAMED_TABLES_KEY]).toHaveLength(1);
-      await edit('#@ persist name="c_t"');
+      await edit('#(materialize) name="c_t"');
       await build();
       expect(await tables()).toContain(a);
       // The mark goes: A is now provably this package's.
@@ -358,9 +358,9 @@ describe("the one rename rule on DuckDB", () => {
    });
 
    it("stops listing, and warning about, a kept table dropped by hand", async () => {
-      await edit('#@ persist name="summary_t"');
+      await edit('#(materialize) name="summary_t"');
       await build();
-      await edit('#@ persist name="summary_v2"');
+      await edit('#(materialize) name="summary_v2"');
       await build();
       expect(await keptWarnings()).toHaveLength(1);
       await sql("DROP TABLE summary_t");
@@ -371,11 +371,11 @@ describe("the one rename rule on DuckDB", () => {
 
    it("never drops, by reclaim, a table a container-only change still names", async () => {
       const [{ db: catalog }] = await sql("SELECT current_database() AS db");
-      await edit('#@ persist name="main.summary_t"');
+      await edit('#(materialize) name="main.summary_t"');
       const first = await build();
       expect(tableOf(first)).toBe("main.summary_t");
       // The same table, through the database's catalog name.
-      await edit(`#@ persist name="${String(catalog)}.summary_t"`);
+      await edit(`#(materialize) name="${String(catalog)}.summary_t"`);
       const second = await build();
       expect(tableOf(second)).toBe(`${String(catalog)}.summary_t`);
       expect(await tables()).toContain("summary_t");

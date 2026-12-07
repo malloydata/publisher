@@ -230,7 +230,7 @@ describe("a parameterized #@ persist source", () => {
       const parts = await planSingleModel(
          "t_params",
          `##! experimental { persistence parameters }
-#@ persist name="p_t"
+#(materialize) name="p_t"
 source: p(
   lim::number is 5,
   label::string is 'x',
@@ -906,10 +906,10 @@ source: leaky is base -> { aggregate: c is count() }
 given: tenant :: string is 'acme'
 source: base is duckdb.sql("SELECT 1 AS amount, 'acme' AS tenant")
 
-#@ persist name="mz_given"
+#(materialize) name="mz_given"
 source: mz_given is base -> { where: tenant = $tenant; aggregate: c is count() }
 
-#@ persist name="mz_free"
+#(materialize) name="mz_free"
 source: mz_free(threshold::number) is base -> { aggregate: c is count() }
 `);
 
@@ -949,7 +949,7 @@ source: mz_free(threshold::number) is base -> { aggregate: c is count() }
 given: tenant :: string is 'acme'
 source: base is duckdb.sql("SELECT 1 AS amount, 'acme' AS tenant")
 
-#@ persist name="mz_given"
+#(materialize) name="mz_given"
 source: mz_given is base -> { where: tenant = $tenant; aggregate: c is count() }
 `);
 
@@ -989,7 +989,7 @@ given: ORG :: number
 source: base is duckdb.sql("select 1 as org_id")
 
 #(access_filter) org_id = $ORG
-#@ persist name="gated"
+#(materialize) name="gated"
 source: gated is base -> { select: org_id } extend {}
 `);
 

@@ -40,7 +40,7 @@ given:
   REGION :: number
 
 #(access_filter) subscriber_type = $SUB
-#@ persist name="gated_persist"
+#(materialize) name="gated_persist"
 source: gated_persist is trips -> { group_by: subscriber_type, start_station_id; aggregate: trip_count }
 
 #(access_filter) subscriber_type = $SUB
@@ -57,12 +57,12 @@ source: gated_mat is duckdb.sql("""
 
 #(access_filter) subscriber_type = $SUB
 source: gated_base is trips extend {}
-#@ persist name="inherits"
+#(materialize) name="inherits"
 source: inherits is gated_base -> { group_by: subscriber_type; aggregate: trip_count }
 
 #(access_filter) region_id = $REGION
 source: gated_stations is stations extend {}
-#@ persist name="via_join"
+#(materialize) name="via_join"
 source: via_join is trips extend {
   join_one: st is gated_stations on start_station_id = st.station_key
 } -> { group_by: st.region_id; aggregate: trip_count }
