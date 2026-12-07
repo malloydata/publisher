@@ -949,9 +949,10 @@ export function assertTierEligible(
 }
 
 /**
- * Refuse a v1 `#@ persist` source, persisted view or persisted query whose
- * build reads the current time ({@link buildReadsCurrentTime}: `now`, or a
- * relative time filter string) where a table as of its build is unsafe:
+ * Refuse a v1 `#@ persist` source, a `#(materialize)` source, a persisted
+ * view or a persisted query whose build reads the current time
+ * ({@link buildReadsCurrentTime}: `now`, or a relative time filter string)
+ * where a table as of its build is unsafe:
  *
  * - it is gated (`#(authorize)` or `#(access_filter)` beneath it): the rows a
  *   caller may see would be decided by a clock frozen at the build;
@@ -961,17 +962,22 @@ export function assertTierEligible(
  *   so a window over the clock would never drop the rows it has passed.
  *
  * Every other such source builds, and is served as of its build and rebuilt
- * on every run (see {@link storedAsOfBuild}). A rollup (rollup_plan.ts) and
- * a `#(materialize)` source (materialize_plan.ts) are judged by their own
- * planners.
+ * on every run (see {@link storedAsOfBuild}). A rollup is judged by its own
+ * planner (rollup_plan.ts). A `#(materialize)` source's own `where:` is
+ * judged by its planner (materialize_plan.ts), which re-applies a rolling
+ * window at read; the build this checks is the rest of its relation, the
+ * query of a query-shaped source above all, which nothing re-applies.
  */
 export function assertBuildReadsNoCurrentTime(
    source: PersistSource,
    plan: TierGateInputs | undefined,
 ): void {
    const table = plan?.tables?.[source.sourceID];
-   if (table?.rollup || table?.materialize) return;
-   if (!buildReadsCurrentTime(source)) return;
+   if (table?.rollup) return;
+   const reads = table?.materialize
+      ? table.materialize.buildReadsCurrentTime === true
+      : buildReadsCurrentTime(source);
+   if (!reads) return;
    const why = currentTimeRefusalCause(source, plan);
    if (why === undefined) return;
    throw new MaterializationEligibilityError({
@@ -981,9 +987,15 @@ export function assertBuildReadsNoCurrentTime(
          `persists reads the current time (\`now\`, or a relative time ` +
          `filter such as \`f'last 7 days'\`), so its table would hold the ` +
          `rows as of its build, and ${why}. It is not built and is answered ` +
-         `live. To serve it from a table, move the \`now\` or the filter into ` +
-         `the persisted source's own extend block (a \`where:\`, dimension or ` +
-         `measure there is applied at every read).`,
+         `live. To serve it from a table, ${
+            table?.materialize
+               ? "move the window out of its query into the source's own " +
+                 "extend block as a rolling window (`where: ts >= now - 7 " +
+                 "days`), which is applied again at every read."
+               : "move the `now` or the filter into the persisted source's " +
+                 "own extend block (a `where:`, dimension or measure there " +
+                 "is applied at every read)."
+         }`,
    });
 }
 
