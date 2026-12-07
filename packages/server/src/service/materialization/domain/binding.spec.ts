@@ -34,7 +34,7 @@ function binding(sourceName: string, over: Partial<Binding> = {}): Binding {
    };
 }
 
-const window = (age: number, fallback?: "live" | "stale_ok" | "fail") => ({
+const window = (age: number, fallback?: "live" | "stale_ok") => ({
    freshAsOf: asOf(age),
    freshnessWindowSeconds: 3600,
    ...(fallback ? { freshnessFallback: fallback } : {}),
@@ -45,16 +45,9 @@ describe("pin", () => {
    const ungated = binding("ungated", { freshAsOf: asOf(999_999) });
    const staleLive = binding("stale_live", window(7200, "live"));
    const staleOk = binding("stale_ok", window(7200, "stale_ok"));
-   const staleFail = binding("stale_fail", window(7200, "fail"));
-   const snapshot = makeSnapshot([
-      fresh,
-      ungated,
-      staleLive,
-      staleOk,
-      staleFail,
-   ]);
+   const snapshot = makeSnapshot([fresh, ungated, staleLive, staleOk]);
 
-   it("reads fresh, un-gated and stale_ok tables, and leaves stale live/fail ones to live", () => {
+   it("reads fresh, un-gated and stale_ok tables, and leaves stale live ones to live", () => {
       const pinned = pin(snapshot, NOW);
       expect(pinned.fresh.map((b) => b.sourceName)).toEqual([
          "fresh",
@@ -109,7 +102,6 @@ describe("pin", () => {
          ungated: { tableName: "ungated_t", dataAsOf: asOf(999_999) },
          staleLive: { tableName: "stale_live_t", ...asOfEntry(7200, "live") },
          staleOk: { tableName: "stale_ok_t", ...asOfEntry(7200, "stale_ok") },
-         staleFail: { tableName: "stale_fail_t", ...asOfEntry(7200, "fail") },
       };
       const pinned = pin(makeSnapshot([], entries), NOW);
       expect(pinned.hasEntries).toBe(true);
@@ -180,7 +172,7 @@ describe("makeSnapshot", () => {
    });
 });
 
-function asOfEntry(age: number, fallback: "live" | "stale_ok" | "fail") {
+function asOfEntry(age: number, fallback: "live" | "stale_ok") {
    return {
       dataAsOf: asOf(age),
       freshnessWindowSeconds: 3600,
