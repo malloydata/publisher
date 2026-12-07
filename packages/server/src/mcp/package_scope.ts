@@ -76,7 +76,7 @@ function holdNames(args: Args, scope: PackageScope): string | undefined {
       `This MCP URL is scoped to package ${label(scope.environment, scope.package)}, ` +
       `but the call names ${label(environment, pkg)}. Fix: pass ` +
       `environmentName='${scope.environment}' and packageName='${scope.package}', ` +
-      "or connect to the URL for the other package."
+      "or connect to a URL for the other package."
    );
 }
 
@@ -91,7 +91,7 @@ function holdScopes(args: Args, scope: PackageScope): string | undefined {
       `This MCP URL is scoped to package ${label(scope.environment, scope.package)}, ` +
       `so every scope must have environment '${scope.environment}' and package ` +
       `'${scope.package}'. Got ${outside.map((s) => label(s.environment, s.package)).join(", ")}. ` +
-      "Fix: drop those scopes, or connect to the URL for the other package."
+      "Fix: drop those scopes, or connect to a URL for the other package."
    );
 }
 

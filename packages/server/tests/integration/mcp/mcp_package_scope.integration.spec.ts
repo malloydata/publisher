@@ -35,9 +35,9 @@ function payload(result: { content?: unknown }): Record<string, unknown> {
 
 const SCOPED_TO = `This MCP URL is scoped to package '${ENV}/${PKG}'`;
 
-const OTHER_NAMES_REFUSAL = `${SCOPED_TO}, but the call names '${ENV}/${OTHER}'. Fix: pass environmentName='${ENV}' and packageName='${PKG}', or connect to the URL for the other package.`;
+const OTHER_NAMES_REFUSAL = `${SCOPED_TO}, but the call names '${ENV}/${OTHER}'. Fix: pass environmentName='${ENV}' and packageName='${PKG}', or connect to a URL for the other package.`;
 
-const OTHER_SCOPES_REFUSAL = `${SCOPED_TO}, so every scope must have environment '${ENV}' and package '${PKG}'. Got '${ENV}/${OTHER}'. Fix: drop those scopes, or connect to the URL for the other package.`;
+const OTHER_SCOPES_REFUSAL = `${SCOPED_TO}, so every scope must have environment '${ENV}' and package '${PKG}'. Got '${ENV}/${OTHER}'. Fix: drop those scopes, or connect to a URL for the other package.`;
 
 async function connect(url: string): Promise<Client> {
    const client = new Client({ name: "package-scope-test", version: "1.0" });

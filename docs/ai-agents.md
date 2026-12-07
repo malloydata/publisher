@@ -157,7 +157,7 @@ On a package URL:
 - `search_malloy_docs` is unchanged, since it reads no package.
 - `search_database_schema` is not offered. It lists a connection's tables, which belong to no one package. Use `/mcp` to build a model from a database.
 
-A refusal is an error answer that names both packages, for example: `This MCP URL is scoped to package 'examples/storefront', but the call names 'examples/html-data-app'. Fix: pass environmentName='examples' and packageName='storefront', or connect to the URL for the other package.`
+A refusal is an error answer that names both packages, for example: `This MCP URL is scoped to package 'examples/storefront', but the call names 'examples/html-data-app'. Fix: pass environmentName='examples' and packageName='storefront', or connect to a URL for the other package.`
 
 The names in the URL are not checked when a client connects. A URL naming a package the server does not serve answers each call with the tool's usual "not found" error. There is no version in the path, so the URL serves the package's latest version.
 
