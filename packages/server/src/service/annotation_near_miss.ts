@@ -987,7 +987,7 @@ export function authoredNotes(
          )
          .join("\u0000");
    let budget = fieldBudget;
-   for (let depth = 0; level.length > 0 && budget > 0; depth++) {
+   walk: for (let depth = 0; level.length > 0; depth++) {
       const next: typeof level = [];
       for (const { owner, fields, statements } of level) {
          // The same list again is skipped before its key is built.
@@ -1000,8 +1000,7 @@ export function authoredNotes(
          walked.add(key);
          if (budget < fields.length) {
             out.push({ text: "", subject: owner, unread: true });
-            budget = 0;
-            break;
+            break walk;
          }
          budget -= fields.length;
          const declared = statementFields(fields);

@@ -349,6 +349,24 @@ query: q is raw -> {
       ).toEqual(["column-invalid", "secure-invalid"]);
    });
 
+   it("fails the load when the budget runs out exactly at the end of a level with a list still to read", async () => {
+      const modelDef = await compile({
+         "m.malloy": `${HEAD}source: s is raw extend {
+  join_one: j is raw extend {
+    #(secure)
+    dimension: d is a
+  } on a = j.a
+}
+`,
+      });
+      // s's three fields use the whole budget; j, still to read, is unread.
+      expect(
+         annotationNearMisses(authoredNotes(modelDef, 3))
+            .filter((f) => f.outcome === "malformed")
+            .map((f) => [f.code, f.subject]),
+      ).toEqual([[ANNOTATION_WALK_INCOMPLETE_CODE, "s.j"]]);
+   });
+
    it("places #(column) on a field, and fails it on a source or the model as column-invalid", async () => {
       expect(
          await failures(`##(column) compare="exact"
