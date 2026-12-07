@@ -39,6 +39,9 @@
  *    served copy answered;
  *  - the served copy compiled on the load worker equals the one compiled on
  *    the main thread, byte for byte (served_copy_parity.ts).
+ *
+ * The same shapes served from extracts are the extract variant,
+ * extract_conformance.component.spec.ts.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";

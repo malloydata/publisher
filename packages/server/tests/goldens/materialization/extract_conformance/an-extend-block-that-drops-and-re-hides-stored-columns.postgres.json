@@ -1,0 +1,103 @@
+{
+  "extracts": [
+    {
+      "target": "credible.dropped",
+      "targetKind": "source",
+      "queryName": "dropped",
+      "modelPath": "m.malloy",
+      "origin": "pg (postgres)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "amount",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    },
+    {
+      "target": "credible.rehidden",
+      "targetKind": "source",
+      "queryName": "rehidden",
+      "modelPath": "m.malloy",
+      "origin": "pg (postgres)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "segment",
+          "type": "string"
+        },
+        {
+          "name": "home_region",
+          "type": "string"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "a measure beside the excepted column",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "total": 885
+          },
+          {
+            "region": "north",
+            "total": 1316
+          },
+          {
+            "region": "south",
+            "total": 1257.5
+          },
+          {
+            "region": "west",
+            "total": 1112.5
+          },
+          {
+            "region": null,
+            "total": 71.5
+          }
+        ]
+      },
+      {
+        "query": "a measure over the re-hidden column",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "segment": "consumer",
+            "n": 3,
+            "west_n": 0
+          },
+          {
+            "segment": "enterprise",
+            "n": 2,
+            "west_n": 1
+          },
+          {
+            "segment": "smb",
+            "n": 3,
+            "west_n": 1
+          }
+        ]
+      }
+    ]
+  ]
+}

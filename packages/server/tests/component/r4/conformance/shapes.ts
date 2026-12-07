@@ -36,6 +36,15 @@
 
 import { COVERAGE_SHAPES } from "./coverage_shapes";
 import { RAW_MODEL } from "./data";
+import {
+   CROSS_CONNECTION,
+   EXTRACT_ANNOTATIONS_DROPPED,
+   EXTRACT_SQL_SOURCE_UNBOUND,
+   EXTRACT_TIMEFRAME_LOST,
+   type ExtractExpect,
+   NESTED_REFUSED,
+   NOT_QUERY,
+} from "./extract_expectations";
 
 export type Variant =
    | "storage"
@@ -73,6 +82,8 @@ export interface ConformanceQuery {
     * Parquet run (`<variant>@parquet`) when that differs again.
     */
    expect?: Expect | Partial<Record<Variant | `${Variant}@parquet`, Expect>>;
+   /** The `extract` variant: a known bug its answer shows; run as `test.failing`. */
+   extractBug?: string;
 }
 
 /**
@@ -123,6 +134,8 @@ export interface Shape {
    gaps?: GapMap;
    /** Settings the shape is loaded under, over the runner's. */
    env?: Record<string, string>;
+   /** The `extract` variant's expectation, when its extract does not load. */
+   extract?: ExtractExpect;
 }
 
 /** The managed connection an `extract` rendering copies into. */
@@ -411,6 +424,14 @@ source: daily_r3 is daily_r2 extend {
    },
    {
       name: "inline extend in joins",
+      extract: {
+         refusal: {
+            duckdb:
+               "Cannot join 'cust', which is on connection 'duckdb', into a source on connection 'credible'",
+            postgres: "[extract-collation-unacknowledged]",
+         },
+         reason: `${CROSS_CONNECTION}; on Postgres the extract is refused first: a computed text column's collation cannot be read (docs/extracts.md, Collations)`,
+      },
       about: "A persisted query that reads through a join to an inline-extended source; an extension, in another file, joining an inline-extended warehouse source",
       files: {
          "m.malloy": `${HEADER}
@@ -490,11 +511,13 @@ source: annotated is orders_raw -> {
       queries: [
          {
             name: "an annotated output field and an annotated measure",
+            extractBug: EXTRACT_ANNOTATIONS_DROPPED,
             malloy:
                "run: annotated -> { group_by: region, order_month; aggregate: grand }",
          },
          {
             name: "a stored measure column re-aggregated",
+            extractBug: EXTRACT_TIMEFRAME_LOST,
             malloy:
                "run: annotated -> { group_by: order_month; aggregate: t is total.sum() }",
          },
@@ -597,6 +620,7 @@ query: top_regions is from_view -> {
    },
    {
       name: "query-shaped: a nest",
+      extract: { refusal: "[extract-type-unmapped]", reason: NESTED_REFUSED },
       about: "A persisted query with a nest: (a repeated record column)",
       files: {
          "m.malloy": `${HEADER}
@@ -792,6 +816,11 @@ source: summary is orders_raw -> {
    },
    {
       name: "joined persisted source from another file",
+      extract: {
+         refusal:
+            "which is on connection 'credible', into a source on connection",
+         reason: CROSS_CONNECTION,
+      },
       issue: "#6643",
       about: "A persisted dimension source declared in one file, joined by a persisted fact in a second, queried through an index that imports only the second",
       files: {
@@ -916,6 +945,11 @@ source: order_facts is orders_raw -> {
    },
    {
       name: "keyed join_one with",
+      extract: {
+         refusal:
+            "which is on connection 'credible', into a source on connection",
+         reason: CROSS_CONNECTION,
+      },
       issue: "#6983",
       about: "A persisted source with primary_key: joined by `join_one: … with`, from a persisted source and from a warehouse source",
       files: {
@@ -1003,11 +1037,13 @@ source: monthly is orders_raw -> {
       queries: [
          {
             name: "a stored month, with its doc",
+            extractBug: EXTRACT_TIMEFRAME_LOST,
             malloy:
                "run: monthly -> { group_by: order_month; aggregate: share }",
          },
          {
             name: "a stored hour and week",
+            extractBug: EXTRACT_TIMEFRAME_LOST,
             malloy:
                "run: monthly -> { group_by: created_hour, order_week; aggregate: t is total.sum() }",
          },
@@ -1018,6 +1054,7 @@ source: monthly is orders_raw -> {
          },
          {
             name: "a percent column selected",
+            extractBug: EXTRACT_ANNOTATIONS_DROPPED,
             malloy:
                "run: monthly -> { select: region, discount_rate; order_by: region, discount_rate }",
          },
@@ -1025,6 +1062,10 @@ source: monthly is orders_raw -> {
    },
    {
       name: "extensions of persisted sources",
+      extract: {
+         refusal: "into a source on connection 'credible'",
+         reason: CROSS_CONNECTION,
+      },
       about: "A chain of extensions with a where: and a dimension; a query-shaped source over an extension; an extension in another file; and one joining a warehouse source",
       files: {
          "m.malloy": `${HEADER}
@@ -1096,6 +1137,11 @@ source: ext_joined is ext2 extend {
    },
    {
       name: "a warehouse join beside a stored source",
+      extract: {
+         refusal:
+            "which is on connection 'credible', into a source on connection",
+         reason: CROSS_CONNECTION,
+      },
       about: "One model holding a persisted source and, beside it, a warehouse source that joins it: a query on the persisted source alone must still be served",
       files: {
          "m.malloy": `${HEADER}
@@ -1312,6 +1358,7 @@ source: orders_rollup is orders_base -> {
    },
    {
       name: "persist on a raw SQL source",
+      extract: { bug: EXTRACT_SQL_SOURCE_UNBOUND },
       about: "The persist annotation directly on a duckdb.sql(...) source, with no -> query",
       files: {
          "m.malloy": `${HEADER}
@@ -1382,6 +1429,7 @@ source: fact_joined is fact_s extend {
    },
    {
       name: "materialize: a refined source with an inline join",
+      extract: { refusal: "[extract-not-query]", reason: NOT_QUERY },
       about: "#(materialize) on a source declared by refinement, with an inline-extended join_one and computed dimensions (v2 only: v1 persists query-shaped sources)",
       variants: ["materialize_database"],
       files: {
@@ -1425,6 +1473,7 @@ source: enriched_ext is enriched extend {
    },
    {
       name: "materialize: an inline join_one on a composite key",
+      extract: { refusal: "[extract-not-query]", reason: NOT_QUERY },
       about: "#(materialize) inline= on a join_one keyed by (region, order_date): each order meets its region's day, stored as columns of the order (v2 only)",
       variants: ["materialize_database"],
       files: {
@@ -1477,6 +1526,7 @@ source: with_day is orders_raw extend {
    },
    {
       name: "materialize: a refined source",
+      extract: { refusal: "[extract-not-query]", reason: NOT_QUERY },
       about: "#(materialize) on a source declared by refinement with a where:, computed dimensions and an extension (v2 only)",
       variants: ["materialize_database"],
       files: {
@@ -1795,16 +1845,19 @@ source: ov is orders_raw extend {
       queries: [
          {
             name: "the view called",
+            extractBug: EXTRACT_ANNOTATIONS_DROPPED,
             malloy: "run: ov -> by_region",
             expect: "view",
          },
          {
             name: "a later stage after the view",
+            extractBug: EXTRACT_ANNOTATIONS_DROPPED,
             malloy: "run: ov -> by_region -> { select: region, total }",
             expect: "view",
          },
          {
             name: "a refinement (live)",
+            extractBug: EXTRACT_ANNOTATIONS_DROPPED,
             malloy: "run: ov -> by_region + { limit: 2 }",
             expect: "live",
          },
@@ -1812,6 +1865,7 @@ source: ov is orders_raw extend {
    },
    {
       name: "materialize: a base with measures and views",
+      extract: { refusal: "[extract-not-query]", reason: NOT_QUERY },
       about: "A #(materialize) source extending a base that declares measures and a view in the same file (G8: the re-root replaces the base, so it keeps the base's blocks)",
       variants: ["materialize_database"],
       files: {

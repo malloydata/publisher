@@ -1,0 +1,56 @@
+{
+  "extracts": [
+    {
+      "target": "credible.daily_nf",
+      "targetKind": "source",
+      "queryName": "daily_nf",
+      "modelPath": "m.malloy",
+      "origin": "pg (postgres)",
+      "columns": [
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "order_date",
+          "type": "date"
+        },
+        {
+          "name": "total",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "a stored measure by region",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "grand": 885
+          },
+          {
+            "region": "north",
+            "grand": 1316
+          },
+          {
+            "region": "south",
+            "grand": 1257.5
+          },
+          {
+            "region": "west",
+            "grand": 1112.5
+          },
+          {
+            "region": null,
+            "grand": 71.5
+          }
+        ]
+      }
+    ]
+  ]
+}

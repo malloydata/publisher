@@ -10,10 +10,11 @@
  * catalog building into `extracts`. Queries are answered as
  * {@link package_runner.ts} answers them ({@link answerOf}).
  *
- * The origin is the package sandbox (`duckdb`), or the Postgres connection
+ * The origin is the package sandbox (`duckdb`); the Postgres connection
  * `pg` over a database of its own, created with C collation so a text
- * column compares as the copy does unless a fixture declares otherwise.
- * Every database and directory it makes is dropped by `close`.
+ * column compares as the copy does unless a fixture declares otherwise; or
+ * a warehouse connection the caller configures, `wh` (a real-warehouse
+ * run). Every database and directory it makes is dropped by `close`.
  *
  * Opt-in: the catalog needs PUBLISHER_TEST_POSTGRES_URL.
  */
@@ -27,6 +28,7 @@ import { unrecordedAudit } from "../../service/access_record";
 import { Environment } from "../../service/environment";
 import { parsePackageName } from "../../service/identity";
 import type { MaterializationService } from "../../service/materialization/run/materialization_service";
+import type { PlannedExtract } from "../../service/materialization/domain/extract_generation";
 import { QueryPrivileges } from "../../service/model_query_request";
 import type {
    Materialization,
@@ -45,6 +47,8 @@ import { answerOf, freshLoadPool, type Outcome } from "./package_runner";
 export const MANAGED = "credible";
 /** The Postgres origin's connection name. */
 export const POSTGRES_ORIGIN = "pg";
+/** A caller-configured warehouse origin's connection name. */
+export const WAREHOUSE_ORIGIN = "wh";
 
 export interface ExtractEnvironment {
    /**
@@ -64,9 +68,11 @@ export interface ExtractEnvironment {
       query: string,
       givens?: Record<string, GivenValue>,
    ): Promise<Outcome>;
+   /** Package `name`'s extract plan, as its load planned it. */
+   extractPlan(name: string): Promise<readonly PlannedExtract[]>;
    /** A standalone run of package `name`, settled: what it built and failed. */
    build(name: string): Promise<Materialization>;
-   /** Statements on the Postgres origin's database (none without one). */
+   /** Statements on the origin connection, `pg` or `wh` (none without one). */
    origin(...statements: string[]): Promise<void>;
    /** The catalog, as a writer sees it: the last statement's rows. */
    lake(sql: string): Promise<Record<string, unknown>[]>;
@@ -77,6 +83,8 @@ export async function openExtractEnvironment(options: {
    postgresUrl: string;
    /** Also configure a Postgres origin, `pg`. */
    postgresOrigin?: boolean;
+   /** Also configure this warehouse connection as the origin, `wh`. */
+   warehouseOrigin?: Record<string, unknown>;
 }): Promise<ExtractEnvironment> {
    await freshLoadPool();
    const token = `${process.pid}_${Date.now().toString(36)}`;
@@ -97,9 +105,6 @@ export async function openExtractEnvironment(options: {
       name: "admin",
       connectionString: options.postgresUrl,
    });
-   const dbUrl = (name: string) =>
-      `postgres://${encodeURIComponent(pg.userName)}:${encodeURIComponent(pg.password)}@${pg.host}:${pg.port}/${name}`;
-   let seeder: PostgresConnection | undefined;
    const dataPath = path.join(root, "lake") + "/";
    fs.mkdirSync(dataPath);
    const attach = `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS ${MANAGED} (DATA_PATH '${dataPath}')`;
@@ -124,7 +129,6 @@ export async function openExtractEnvironment(options: {
    const close = async () => {
       await env?.closeAllConnections().catch(() => undefined);
       await (db as DuckDBConnection).close().catch(() => undefined);
-      await seeder?.close().catch(() => undefined);
       for (const name of [catalogDb, originDb]) {
          await admin
             .runSQL(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
@@ -141,10 +145,6 @@ export async function openExtractEnvironment(options: {
          await admin.runSQL(
             `CREATE DATABASE ${originDb} ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0`,
          );
-         seeder = new PostgresConnection({
-            name: "seed",
-            connectionString: dbUrl(originDb),
-         });
       }
       const catalog = {
          postgresConnection: { ...pg, databaseName: catalogDb },
@@ -168,6 +168,9 @@ export async function openExtractEnvironment(options: {
                        postgresConnection: { ...pg, databaseName: originDb },
                     },
                  ]
+               : []),
+            ...(options.warehouseOrigin
+               ? [{ ...options.warehouseOrigin, name: WAREHOUSE_ORIGIN }]
                : []),
          ] as never,
          [
@@ -225,11 +228,18 @@ export async function openExtractEnvironment(options: {
             };
          }
       },
+      extractPlan: async (name) => (await packageOf(name)).getExtractPlan(),
       build: (name) => runToSettled(service, repo, "e1", name),
       async origin(...statements) {
-         if (!seeder)
-            throw new Error("this environment has no Postgres origin");
-         for (const sql of statements) await seeder.runSQL(sql);
+         if (statements.length === 0) return;
+         const name = options.warehouseOrigin
+            ? WAREHOUSE_ORIGIN
+            : options.postgresOrigin
+              ? POSTGRES_ORIGIN
+              : undefined;
+         if (!name) throw new Error("this environment has no origin to seed");
+         const connection = await env!.getMalloyConnection(name);
+         for (const sql of statements) await connection.runSQL(sql);
       },
       lake,
       close,

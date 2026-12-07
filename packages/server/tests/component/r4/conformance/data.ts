@@ -128,28 +128,74 @@ source: lines_raw is duckdb.sql("""
 """) extend { primary_key: line_id }
 `;
 
-/** The CSV columns' Postgres types, by table, as {@link RAW_MODEL} casts them. */
-const POSTGRES_COLUMNS: Record<string, Record<string, string>> = {
+/** A corpus column's kind, which each warehouse spells as its own type. */
+type Kind = "int" | "text" | "float" | "date" | "timestamp";
+
+/** The CSV columns' kinds, by table, as {@link RAW_MODEL} casts them. */
+const CORPUS_COLUMNS: Record<string, Record<string, Kind>> = {
    orders: {
-      id: "bigint",
-      customer_id: "bigint",
+      id: "int",
+      customer_id: "int",
       region: "text",
       status: "text",
-      amount: "double precision",
-      discount: "double precision",
+      amount: "float",
+      discount: "float",
       order_date: "date",
       created_at: "timestamp",
-      order: "bigint",
+      order: "int",
    },
    customers: {
-      id: "bigint",
+      id: "int",
       name: "text",
       segment: "text",
       home_region: "text",
       signup_date: "date",
    },
-   lines: { line_id: "bigint", order_id: "bigint", sku: "text", qty: "bigint" },
+   lines: { line_id: "int", order_id: "int", sku: "text", qty: "int" },
 };
+
+/** The warehouses the corpus can be loaded into. */
+export type CorpusWarehouse =
+   | "postgres"
+   | "bigquery"
+   | "snowflake"
+   | "sqlserver";
+
+const TYPES: Record<CorpusWarehouse, Record<Kind, string>> = {
+   postgres: {
+      int: "bigint",
+      text: "text",
+      float: "double precision",
+      date: "date",
+      timestamp: "timestamp",
+   },
+   bigquery: {
+      int: "INT64",
+      text: "STRING",
+      float: "FLOAT64",
+      date: "DATE",
+      timestamp: "DATETIME",
+   },
+   snowflake: {
+      int: "NUMBER(18,0)",
+      text: "VARCHAR",
+      float: "FLOAT",
+      date: "DATE",
+      timestamp: "TIMESTAMP_NTZ(6)",
+   },
+   sqlserver: {
+      int: "bigint",
+      text: "nvarchar(400)",
+      float: "float",
+      date: "date",
+      timestamp: "datetime2(6)",
+   },
+};
+
+/** `name` quoted for `warehouse`, its case kept. */
+function quoted(warehouse: CorpusWarehouse, name: string): string {
+   return warehouse === "bigquery" ? `\`${name}\`` : `"${name}"`;
+}
 
 /** One CSV line's cells: a quoted string, a number, or empty for NULL. */
 function cells(line: string): (string | null)[] {
@@ -159,37 +205,78 @@ function cells(line: string): (string | null)[] {
 }
 
 /**
- * The statements that load {@link DATA_FILES} into a Postgres database's
- * `public` schema, typed as {@link RAW_MODEL} casts them.
+ * The statements that load {@link DATA_FILES} into `warehouse`, each table
+ * named `<prefix><table>` (a prefix carries its schema or dataset), typed
+ * as {@link RAW_MODEL} casts them, every column named in lower case.
  */
-export function postgresSeedSql(): string[] {
-   return Object.entries(POSTGRES_COLUMNS).flatMap(([table, columns]) => {
+export function corpusSeedSql(
+   warehouse: CorpusWarehouse,
+   prefix: string,
+): string[] {
+   return Object.entries(CORPUS_COLUMNS).flatMap(([table, columns]) => {
       const [header, ...rows] = DATA_FILES[`data/${table}.csv`].split("\n");
       const names = header.split(",");
-      const literal = (v: string | null) =>
-         v === null ? "NULL" : `'${v.replace(/'/g, "''")}'`;
+      const literal = (name: string, v: string | null) =>
+         v === null
+            ? "NULL"
+            : columns[name] === "int" || columns[name] === "float"
+              ? v
+              : `'${v.replace(/'/g, "''")}'`;
       return [
-         `CREATE TABLE public.${table} (${names
-            .map((n) => `"${n}" ${columns[n]}`)
+         `CREATE TABLE ${prefix}${table} (${names
+            .map(
+               (n) => `${quoted(warehouse, n)} ${TYPES[warehouse][columns[n]]}`,
+            )
             .join(", ")})`,
-         `INSERT INTO public.${table} VALUES ${rows
-            .map((r) => `(${cells(r).map(literal).join(", ")})`)
+         `INSERT INTO ${prefix}${table} VALUES ${rows
+            .map(
+               (r) =>
+                  `(${cells(r)
+                     .map((v, i) => literal(names[i], v))
+                     .join(", ")})`,
+            )
             .join(", ")}`,
       ];
    });
 }
 
-/** {@link RAW_MODEL} over the Postgres origin `pg` that {@link postgresSeedSql} loads. */
-export const POSTGRES_RAW_MODEL = `source: orders_raw is pg.sql("""
-  SELECT id, customer_id, region, status, amount, discount, order_date,
-         created_at, "order" FROM public.orders
-""") extend { primary_key: id }
+/** The statements that drop what {@link corpusSeedSql} created. */
+export function corpusDropSql(prefix: string): string[] {
+   return Object.keys(CORPUS_COLUMNS).map(
+      (table) => `DROP TABLE IF EXISTS ${prefix}${table}`,
+   );
+}
 
-source: customers_raw is pg.sql("""
-  SELECT id, name, segment, home_region, signup_date FROM public.customers
-""") extend { primary_key: id }
+/**
+ * {@link RAW_MODEL} over the tables {@link corpusSeedSql} loads into
+ * `warehouse`, read through `connection`.
+ */
+export function corpusRawModel(
+   warehouse: CorpusWarehouse,
+   connection: string,
+   prefix: string,
+): string {
+   const keys: Record<string, string> = {
+      orders: "id",
+      customers: "id",
+      lines: "line_id",
+   };
+   return Object.entries(CORPUS_COLUMNS)
+      .map(
+         ([table, columns]) => `source: ${table}_raw is ${connection}.sql("""
+  SELECT ${Object.keys(columns)
+     .map((c) => quoted(warehouse, c))
+     .join(", ")} FROM ${prefix}${table}
+""") extend { primary_key: ${keys[table]} }
+`,
+      )
+      .join("\n");
+}
 
-source: lines_raw is pg.sql("""
-  SELECT line_id, order_id, sku, qty FROM public.lines
-""") extend { primary_key: line_id }
-`;
+/** {@link RAW_MODEL} over the Postgres origin `pg`, its tables in `public`. */
+export const POSTGRES_RAW_MODEL = corpusRawModel("postgres", "pg", "public.");
+
+/** The statements that load the corpus into a Postgres origin's `public`. */
+export function postgresSeedSql(): string[] {
+   return corpusSeedSql("postgres", "public.");
+}
