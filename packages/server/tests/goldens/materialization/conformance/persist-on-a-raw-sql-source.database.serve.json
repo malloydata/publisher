@@ -74,6 +74,7 @@
           "sourceName": "raw_direct"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",

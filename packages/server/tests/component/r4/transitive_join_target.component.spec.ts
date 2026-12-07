@@ -6,10 +6,10 @@
  * third file, which a file importing the stored source reaches only through
  * the stored source's own imports (Malloy imports are not transitive).
  *
- * `users.malloy` stores `users` in the lake; `activity.malloy` imports it and
- * stores `activity`, which joins `users`; `ext.malloy` imports only
+ * `users.malloy` stores `users`; `activity.malloy` imports it and stores
+ * `activity`, which joins `users`; `ext.malloy` imports only
  * `activity.malloy`, so `users` is no name of its own there. Both tables are
- * in one destination, so the join never crosses connections: every file
+ * in one warehouse, so the join never crosses connections: every file
  * serves both a query that uses the join and one that does not from the
  * tables, equal to live, and no file is warned that the join crosses
  * connections. #2041 covered a base's measures and `where:` across files;
@@ -35,12 +35,12 @@ const SHAPES: { label: string; files: Record<string, string> }[] = [
    {
       label: "#(materialize)",
       files: {
-         "users.malloy": `#(materialize) name="users_t" storage=lake
+         "users.malloy": `#(materialize) name="users_t"
 source: users is duckdb.table('users.csv')
 `,
          "activity.malloy": `import "users.malloy"
 
-#(materialize) name="activity_t" storage=lake
+#(materialize) name="activity_t"
 source: activity is duckdb.table('activity.csv') extend {
   join_one: users on user_id = users.id
   measure: n is count()
@@ -52,12 +52,12 @@ source: activity is duckdb.table('activity.csv') extend {
    {
       label: "#@ persist",
       files: {
-         "users.malloy": `#@ persist name="users_t" storage=lake
+         "users.malloy": `#@ persist name="users_t"
 source: users is duckdb.table('users.csv') -> { select: id, name }
 `,
          "activity.malloy": `import "users.malloy"
 
-#@ persist name="activity_t" storage=lake
+#@ persist name="activity_t"
 source: activity is duckdb.table('activity.csv') -> {
   select: id, user_id, kind
 } extend {

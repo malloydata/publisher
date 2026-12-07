@@ -16,7 +16,6 @@ import {
    type Result,
 } from "@malloydata/malloy";
 import type { GovernedRunnable } from "./governance/governed_runnable";
-import { servedCopyMeteredSource } from "./served_copy_metering";
 import * as Malloy from "@malloydata/malloy-interfaces";
 import { getDefaultQueryRowLimit } from "../config";
 import {
@@ -24,6 +23,7 @@ import {
    ConnectionError,
    databaseAccessFailure,
    DuckDBQueryCrashedError,
+   ExtractUnavailableError,
    ResultShapeError,
    ServiceUnavailableError,
    storageAccessFailure,
@@ -153,14 +153,10 @@ async function prepareAndRunUntraced(
       maxRows: run.maxRows,
    });
    const queryMetadata = await run.queryMetadata(prepared.connectionName);
-   // Where the statement is metered, captured now, from the connections it
-   // is prepared over: a read served from storage runs on the destination
-   // generation its served copy was compiled against, which a cutover or a
-   // removal after this point does not change, so neither may its record.
+   // Where the statement is metered, captured now.
    const usage = run.usage;
    const source = usage
-      ? (boundSource(runnable, prepared.connectionName) ??
-        safeSource(usage.source, prepared.connectionName))
+      ? safeSource(usage.source, prepared.connectionName)
       : undefined;
    const execute = () =>
       runnable.run({
@@ -332,6 +328,9 @@ export function mapRunError(err: unknown, ctx: RunErrorContext): never {
    // A classified database failure (truncated page, misshapen row, exhausted
    // pool, unreachable database) keeps its own status on every run path.
    if (err instanceof ConnectionError) throw err;
+   // An extract that cannot answer keeps its own 409 and reason: it is the
+   // extract's state, never the query, and never answered live.
+   if (err instanceof ExtractUnavailableError) throw err;
    // A refusal that says "retry" keeps its 503 on every run path.
    if (err instanceof ServiceUnavailableError) throw err;
    for (const passThrough of ctx.passThrough) {
@@ -386,33 +385,6 @@ export function isGivenBindingFailure(err: unknown): boolean {
       Array.isArray(problems) &&
       problems.some((p) => isGivenCode((p as { code?: unknown })?.code))
    );
-}
-
-/**
- * Where a statement on `connectionName` is metered, as the connections
- * `runnable` runs with bind it: for a served copy's alias, the destination and
- * catalog of the generation it was compiled over (`servedCopyMeteredSource`).
- * Undefined for any other statement, which the environment's reader decides.
- *
- * Malloy exposes a runnable's Runtime to subclasses only, so this reads it by
- * name; were it renamed, this finds nothing and metering falls back to the
- * environment's current list (statement_usage.spec.ts pins it on a real
- * runnable).
- */
-function boundSource(
-   runnable: QueryMaterializer,
-   connectionName: string,
-): MeteredSource | undefined {
-   try {
-      const connections = (
-         runnable as unknown as { runtime?: { connections?: unknown } }
-      ).runtime?.connections;
-      return connections && typeof connections === "object"
-         ? servedCopyMeteredSource(connections, connectionName)
-         : undefined;
-   } catch {
-      return undefined;
-   }
 }
 
 /** A metering lookup must never fail a query: one that throws meters nothing. */

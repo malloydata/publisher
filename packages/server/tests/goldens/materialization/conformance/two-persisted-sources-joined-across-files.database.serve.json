@@ -1,0 +1,250 @@
+{
+  "bind": {
+    "buildErrors": {},
+    "built": [
+      {
+        "name": "dim_c",
+        "tier": "database"
+      },
+      {
+        "name": "fact_s",
+        "tier": "database"
+      }
+    ],
+    "verdicts": [
+      "dim_c:serves",
+      "fact_s:serves"
+    ],
+    "warnings": []
+  },
+  "queries": [
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "segment"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "segment"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "7d710d22ba364f32",
+          "kind": "reduce",
+          "measures": [
+            "aggregate:count()"
+          ],
+          "source": "dim_c",
+          "stages": 1
+        },
+        "source": "dim_c"
+      },
+      "equalToLive": true,
+      "malloy": "run: dim_c -> { group_by: segment; aggregate: n is count() }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "persist",
+            "outcome": "used",
+            "sourceName": "dim_c",
+            "tableId": "820d6af004bafcff7762f225f8837cdf222b2d7dfa966299a5f66b074f48d280"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "segment"
+          ],
+          "measures": [],
+          "sourceName": "dim_c"
+        },
+        "servedBy": {
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "persist",
+          "tableId": "820d6af004bafcff7762f225f8837cdf222b2d7dfa966299a5f66b074f48d280",
+          "tableSql": "sha256:f2ac081f89111a57",
+          "tier": "database",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "the dimension source alone",
+      "servedBy": "materialized",
+      "servedFrom": "database",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "region"
+          },
+          {
+            "classifications": [],
+            "path": "total"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "region"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "eff5d3b6be404aa4",
+          "kind": "reduce",
+          "measures": [
+            "total"
+          ],
+          "source": "fact_s",
+          "stages": 1
+        },
+        "source": "fact_s"
+      },
+      "equalToLive": true,
+      "malloy": "run: fact_s -> { group_by: region; aggregate: total }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "persist",
+            "outcome": "used",
+            "sourceName": "fact_s",
+            "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "region"
+          ],
+          "measures": [
+            "total"
+          ],
+          "sourceName": "fact_s"
+        },
+        "servedBy": {
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "persist",
+          "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee",
+          "tableSql": "sha256:ec4f033d2523e411",
+          "tier": "database",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "the fact source alone",
+      "servedBy": "materialized",
+      "servedFrom": "database",
+      "switch": "on"
+    },
+    {
+      "access": {
+        "decision": "open",
+        "fieldsRead": [
+          {
+            "classifications": [],
+            "path": "c.segment"
+          },
+          {
+            "classifications": [],
+            "path": "total"
+          }
+        ],
+        "fieldsReadComplete": true,
+        "gateGivenNames": [],
+        "gates": {
+          "accessFilter": [],
+          "authorize": []
+        },
+        "givenNames": [],
+        "shape": {
+          "complete": true,
+          "dimensions": [
+            "c.segment"
+          ],
+          "filteredDimensions": [],
+          "filters": [],
+          "key": "3f4ef3caab1bf020",
+          "kind": "reduce",
+          "measures": [
+            "total"
+          ],
+          "source": "fact_joined",
+          "stages": 1
+        },
+        "source": "fact_joined"
+      },
+      "equalToLive": true,
+      "malloy": "run: fact_joined -> { group_by: c.segment; aggregate: total }",
+      "path": {
+        "considered": [
+          {
+            "kind": "materialized",
+            "origin": "persist",
+            "outcome": "used",
+            "sourceName": "fact_s",
+            "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee"
+          }
+        ],
+        "notConsidered": [],
+        "query": {
+          "filteredBy": [],
+          "groupedBy": [
+            "c.segment"
+          ],
+          "measures": [
+            "total"
+          ],
+          "sourceName": "fact_joined"
+        },
+        "servedBy": {
+          "dataAsOf": "<timestamp>",
+          "kind": "materialized",
+          "measuredOn": "table",
+          "mode": "local",
+          "origin": "persist",
+          "tableId": "f68477c5c4c6c8217554876309cf1fe3d9adc67f71f024f9e5ccfd74d6ad1bee",
+          "tableSql": "sha256:1d8bfe9408bb9fb5",
+          "tier": "database",
+          "via": "served_copy"
+        },
+        "warnings": []
+      },
+      "query": "the fact source joined to the dimension",
+      "servedBy": "materialized",
+      "servedFrom": "database",
+      "switch": "on"
+    }
+  ]
+}

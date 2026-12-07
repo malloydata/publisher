@@ -2381,15 +2381,15 @@ def run_answerer(case: dict[str, Any], a: argparse.Namespace,
                                   "retrieval_mode": (payload or {}).get("retrieval"),
                                   "rankedSummary": {
                                       "entityIds": ids,
-                                      # `ranks` WAS list(range(1, n+1)) and was
-                                      # called a rank. It is not one: the
-                                      # response is sorted globally by
-                                      # relevance and then bucketed into source
-                                      # cards, so a flattened position
-                                      # interleaves the cards. `hits` carries
-                                      # the server's own `relevance` and the
-                                      # targets that matched, which is what a
-                                      # rank question should be asked of.
+                                      # `hits` carries each entity's position
+                                      # and the targets that matched. On a
+                                      # current Publisher the response order
+                                      # is the ranking (sources best first,
+                                      # each card's entities best first) and
+                                      # no `relevance` is sent; an older
+                                      # server sorted by `relevance` and then
+                                      # bucketed into cards, so read its
+                                      # `relevance` instead.
                                       "hits": entity_hits(payload or {}),
                                       "resultCount": len(ids),
                                       # identifiers named in the returned

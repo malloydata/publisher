@@ -15,16 +15,15 @@
  *   or a query base's truncated column), a base `where:` reading a time,
  *   a measure that reads a time (an hour extracted in the build's zone), and either read through a join.
  *
- * Each runs in four zones (one with a 45-minute offset), on a database and
- * a `storage=` rollup, for `#(rollup)` and `#@ preaggregate`, and
- * every answer equals live.
+ * Each runs in four zones (one with a 45-minute offset), with the joining
+ * source live and stored by `#@ persist`, for `#(rollup)` and
+ * `#@ preaggregate`, and every answer equals live.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
-   DESTINATION,
    disposeScenarios,
    rowDifference,
    type R4Fixture,
@@ -52,14 +51,14 @@ const seedSql = [
 ];
 
 const ROUTES = {
-   "#(rollup)": (grain: string[], p: string) =>
-      `#(rollup) grain=[${grain.map((g) => `"${g}"`).join(", ")}]${p}`,
-   "#@ preaggregate": (grain: string[], p: string) =>
-      `#@ preaggregate grain="${grain.join(",")}"${p}`,
+   "#(rollup)": (grain: string[]) =>
+      `#(rollup) grain=[${grain.map((g) => `"${g}"`).join(", ")}]`,
+   "#@ preaggregate": (grain: string[]) =>
+      `#@ preaggregate grain="${grain.join(",")}"`,
 };
 
-function model(route: keyof typeof ROUTES, p: string): string {
-   const r = (grain: string[]) => ROUTES[route](grain, p);
+function model(route: keyof typeof ROUTES, stored: boolean): string {
+   const r = ROUTES[route];
    return `##! experimental { persistence }
 source: timed is duckdb.table('orders_tz') extend {
   dimension: order_day is order_time.day
@@ -96,10 +95,8 @@ source: lines is duckdb.table('orders_tz') extend {
   measure: line_hours is sum(hour(order_time))
 }
 ${
-   // A storage= rollup is joined in its destination, so only from a source
-   // stored there too.
-   p
-      ? `#@ persist storage="${DESTINATION}"
+   stored
+      ? `#@ persist
 source: cats is duckdb.table('cats_tz') -> { select: * } extend {`
       : `source: cats is duckdb.table('cats_tz') extend {`
 }
@@ -202,11 +199,11 @@ function expectLive(run: R4Run): void {
 }
 
 for (const route of Object.keys(ROUTES) as (keyof typeof ROUTES)[]) {
-   for (const [placement, p] of [
-      ["database", ""],
-      ["storage=", ` storage="${DESTINATION}"`],
+   for (const [label, stored] of [
+      ["the joining source live", false],
+      ["the joining source stored", true],
    ] as const) {
-      describe(`R4: a caller's time zone over a ${route} rollup [${placement}]`, () => {
+      describe(`R4: a caller's time zone over a ${route} rollup [${label}]`, () => {
          let restore: () => void;
          let fixture: R4Fixture;
          beforeAll(async () => {
@@ -214,7 +211,7 @@ for (const route of Object.keys(ROUTES) as (keyof typeof ROUTES)[]) {
                env: {},
             }).restore;
             fixture = await buildScenario({
-               files: { "m.malloy": model(route, p) },
+               files: { "m.malloy": model(route, stored) },
                seedSql,
                preaggregate: true,
             });
@@ -257,9 +254,15 @@ for (const route of Object.keys(ROUTES) as (keyof typeof ROUTES)[]) {
                         expectLive: true,
                      }),
                   );
-                  // Declined for the zone, not for anything else.
                   fixture.setBindings(fixture.bindings);
                   const { path } = await fixture.runAsIs(c.malloy(zone));
+                  if (stored && c.name.includes("through a join")) {
+                     // The rollup declined, so the joining source's own
+                     // table answers it.
+                     expect(path?.servedBy.kind).toBe("materialized");
+                     return;
+                  }
+                  // Declined for the zone, not for anything else.
                   expect(
                      (path?.considered ?? []).map((x) => [x.kind, x.reason]),
                   ).toContainEqual(["rollup", "TIME_ZONE"]);

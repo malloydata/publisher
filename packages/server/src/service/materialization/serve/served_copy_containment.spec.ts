@@ -10,7 +10,6 @@ import {
    type Reroot,
 } from "./served_copy";
 import { failingReroots } from "./served_copy_containment";
-import { JOIN_CONNECTION_MISMATCH } from "../text/cross_connection_text";
 
 const URL = "file:///m.malloy";
 
@@ -131,13 +130,11 @@ describe("buildServedCopy's spans", () => {
    it("traces a problem in one re-root's text to that re-root alone", () => {
       const inW = errorAt(served, "where: t2");
       expect(
-         failingReroots(inW, copy.files, copy.spans, "precise").map(
-            (f) => f.sourceName,
-         ),
+         failingReroots(inW, copy.files, copy.spans).map((f) => f.sourceName),
       ).toEqual(["w"]);
       const inType = errorAt(served, "type: c__served");
       expect(
-         failingReroots(inType, copy.files, copy.spans, "precise").map(
+         failingReroots(inType, copy.files, copy.spans).map(
             (f) => f.sourceName,
          ),
       ).toEqual(["c"]);
@@ -145,94 +142,20 @@ describe("buildServedCopy's spans", () => {
 
    it("traces nothing for a problem in the author's own text, outside every re-root", () => {
       const outside = errorAt(served, "duckdb.table('events')");
+      expect(failingReroots(outside, copy.files, copy.spans)).toEqual([]);
       expect(
-         failingReroots(outside, copy.files, copy.spans, "precise"),
-      ).toEqual([]);
-      expect(
-         failingReroots(outside, copy.files, copy.spans, "last_resort"),
-      ).toEqual([]);
-      expect(
-         failingReroots(
-            new Error("not Malloy's"),
-            copy.files,
-            copy.spans,
-            "precise",
-         ),
+         failingReroots(new Error("not Malloy's"), copy.files, copy.spans),
       ).toEqual([]);
    });
 
-   it("leaves a join refused across connections, and what may follow from it, to the leave-out pass", () => {
-      const refusal = errorAt(
-         served,
-         "measure: total",
-         JOIN_CONNECTION_MISMATCH,
-      );
-      expect(
-         failingReroots(refusal, copy.files, copy.spans, "precise"),
-      ).toEqual([]);
-      // A missing field in the same re-root may follow from the refusal:
-      // precise leaves it; the last resort traces it.
-      const followOn = new MalloyError("x", [
-         ...refusal.problems,
-         ...errorAt(served, "total is amount").problems,
-      ]);
-      expect(
-         failingReroots(followOn, copy.files, copy.spans, "precise"),
-      ).toEqual([]);
-      expect(
-         failingReroots(followOn, copy.files, copy.spans, "last_resort").map(
-            (f) => f.sourceName,
-         ),
-      ).toEqual(["c"]);
-      // A failure that is nothing but a refusal and missing fields is the
-      // leave-out pass's first, wherever the fields are; once that cannot
-      // clear it, the last resort traces the one in another re-root.
-      const elsewhere = new MalloyError("x", [
-         ...refusal.problems,
-         ...errorAt(served, "where: t2").problems,
-      ]);
-      expect(
-         failingReroots(elsewhere, copy.files, copy.spans, "precise"),
-      ).toEqual([]);
-      expect(
-         failingReroots(elsewhere, copy.files, copy.spans, "last_resort").map(
-            (f) => f.sourceName,
-         ),
-      ).toEqual(["w"]);
-      // Beside a problem no leave-out can cause, a missing field in the
-      // refused join's own re-root is still left to the leave-out pass.
-      const mixed = new MalloyError("x", [
-         ...followOn.problems,
-         ...errorAt(served, "where: t2", "unexpected-type").problems,
-      ]);
-      expect(
-         failingReroots(mixed, copy.files, copy.spans, "precise").map(
-            (f) => f.sourceName,
-         ),
-      ).toEqual(["w"]);
-      // A problem no leave-out can cause, beside a refusal, is traced at once.
-      const unrelated = new MalloyError("x", [
-         ...refusal.problems,
-         ...errorAt(served, "where: t2", "unexpected-type").problems,
-      ]);
-      expect(
-         failingReroots(unrelated, copy.files, copy.spans, "precise").map(
-            (f) => f.sourceName,
-         ),
-      ).toEqual(["w"]);
-   });
-
-   it("keeps offsets right after a pass blanks a definition in place", () => {
+   it("reads offsets from the text each file compiled with", () => {
       const blanked = new Map([
          [URL, served.replace("measure: n is count()", " ".repeat(21))],
       ]);
       expect(
-         failingReroots(
-            errorAt(served, "where: t2"),
-            blanked,
-            copy.spans,
-            "precise",
-         ).map((f) => f.sourceName),
+         failingReroots(errorAt(served, "where: t2"), blanked, copy.spans).map(
+            (f) => f.sourceName,
+         ),
       ).toEqual(["w"]);
    });
 });

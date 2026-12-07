@@ -29,13 +29,12 @@ import {
    incrementalPolicyAdvisories,
    incrementalPolicyRejections,
    incrementalUnbuildableReason,
-   MAX_LOOKBACK_SECONDS,
    type IncrementalPolicySource,
 } from "./incremental_policy";
+import { MAX_LOOKBACK_SECONDS } from "../domain/watermark";
 import type { Package } from "../../package";
 import { writePackageFiles } from "../../../test_helpers/temp_package";
 import { parsePackageName } from "../../identity";
-import { unrecordedAudit } from "../../access_record";
 
 /** A declaration with nothing declared; each test overrides what it needs. */
 function declaration(
@@ -319,12 +318,14 @@ describe("incrementalPolicyRejections", () => {
    });
 
    it("rule 6: an unsupported dialect is valid but unbuildable: refused alone, listing the supported ones", () => {
-      expect(rejections({ dialect: "duckdb", declaration: COHERENT })).toEqual(
+      expect(rejections({ dialect: "trino", declaration: COHERENT })).toEqual(
          [],
       );
-      const reason = unbuildable({ dialect: "duckdb", declaration: COHERENT });
-      expect(reason).toContain('dialect "duckdb"');
-      expect(reason).toContain("postgres, snowflake, standardsql (BigQuery)");
+      const reason = unbuildable({ dialect: "trino", declaration: COHERENT });
+      expect(reason).toContain('dialect "trino"');
+      expect(reason).toContain(
+         "duckdb, postgres, snowflake, standardsql (BigQuery)",
+      );
       expect(reason).toContain('refresh="full"');
    });
 
@@ -339,7 +340,7 @@ describe("incrementalPolicyRejections", () => {
       // independently, but a dialect that fails rule 6 must not produce two
       // reasons about the same thing.
       const reason = unbuildable({
-         dialect: "duckdb",
+         dialect: "trino",
          declaration: declaration({
             ...COHERENT,
             declaredMergeKey: true,
@@ -359,7 +360,7 @@ describe("incrementalPolicyRejections", () => {
          watermark: undefined,
       };
       const overrides = {
-         dialect: "duckdb",
+         dialect: "trino",
          declaration: declaration(invalid),
       };
       expect(rejections(overrides).join(" ")).toContain("no watermark=");
@@ -373,16 +374,6 @@ describe("incrementalPolicyRejections", () => {
       for (const dialect of ["postgres", "snowflake", "standardsql"]) {
          expect(rejections({ dialect, declaration: COHERENT })).toEqual([]);
       }
-   });
-
-   it("accepts incremental into a storage= destination", () => {
-      // A stored table's rows are computed by the source warehouse and its DML is
-      // issued in the destination engine, so the source dialect (checked by rule
-      // 6) is the only dialect an author can get wrong here: a destination can
-      // only be a DuckDB-family one, whose transactional apply is proven.
-      expect(
-         rejections({ declaration: COHERENT, storageDestination: "lake" }),
-      ).toEqual([]);
    });
 
    // ── Rules 8 to 11: what the names resolved to ─────────────────────────
@@ -644,7 +635,7 @@ describe("incrementalPolicyAdvisories", () => {
       ).toEqual([]);
    });
 
-   it("states the keyless delta's cost for the engine the table lives in", () => {
+   it("states the keyless delta's cost in the warehouse the table lives in", () => {
       const keyless = {
          refresh: "incremental",
          incremental: true,
@@ -652,21 +643,11 @@ describe("incrementalPolicyAdvisories", () => {
          watermark: DATE_WATERMARK,
          watermarkOrderable: true,
       };
-      const [stored] = incrementalPolicyAdvisories([
-         source({
-            declaration: declaration(keyless),
-            storageDestination: "lake",
-         }),
-      ]);
-      // A stored table has no partitioning knob to point the author at, so the
-      // advisory names what the DELETE actually does there instead.
-      expect(stored.message).toContain("stored file");
-      expect(stored.message).not.toContain("partitioned or clustered");
-
       const [database] = incrementalPolicyAdvisories([
          source({ declaration: declaration(keyless) }),
       ]);
       expect(database.message).toContain("partitioned or clustered");
+      expect(database.message).not.toContain("stored file");
    });
 
    it("warns about a keyless delta with both consequences", () => {
@@ -991,43 +972,20 @@ source: raw is duckdb.sql("""
    );
 
    it(
-      "refuses a coherent declaration on DuckDB alone: the package loads, the source is not built, and it answers live",
+      "plans a coherent declaration on DuckDB, as on any warehouse that derives a bounded range",
       async () => {
          const pkg = await loadPackage(
             `${RAW}#@ persist name="t" refresh="incremental" watermark="order_date"\n${ROLLUP}`,
          );
-         // The declaration itself is coherent; only the dialect stands in the
-         // way, which refuses that source alone.
-         const warnings = pkg.getPackageMetadata().warnings ?? [];
-         const notBuilt = warnings.filter(
-            (w) => w.code === "persist-not-built",
-         );
-         expect(notBuilt).toHaveLength(1);
-         expect(notBuilt[0]).toMatchObject({
-            severity: "warn",
-            subject: "daily",
-         });
-         expect(notBuilt[0].message).toContain('dialect "duckdb"');
-         // A refusal persist-source-refused never named: no alias.
          expect(
-            warnings.filter((w) => w.code === "persist-source-refused"),
+            (pkg.getPackageMetadata().warnings ?? []).filter(
+               (w) => w.code === "persist-not-built",
+            ),
          ).toEqual([]);
          expect(pkg.formatLoadGateText()).toBe("");
-         // Not built: neither planned nor in the run's plan.
-         expect(Object.values(pkg.getBuildPlan()?.sources ?? {})).toEqual([]);
-         // Answered live, with live's rows.
-         const model = pkg.getModel("model.malloy");
-         const rows = async (query: string) =>
-            (
-               (await model!.runQuery(unrecordedAudit(), {
-                  query,
-               })) as unknown as {
-                  compactResult?: unknown[];
-               }
-            ).compactResult;
          expect(
-            await rows("run: daily -> { aggregate: r is revenue.sum() }"),
-         ).toEqual(await rows("run: raw -> { aggregate: r is amount.sum() }"));
+            Object.values(pkg.getBuildPlan()?.sources ?? {}).map((s) => s.name),
+         ).toEqual(["daily"]);
       },
       { timeout: 30000 },
    );
@@ -1073,13 +1031,12 @@ source: daily is raw -> {
   aggregate: buyers is count(order_id)
 }`,
          );
-         // Only the dialect refusal: the non-additive aggregate is fine.
-         const allowedReason = (allowed.getPackageMetadata().warnings ?? [])
-            .filter((w) => w.code === "persist-not-built")
-            .map((w) => w.message)
-            .join("\n");
-         expect(allowedReason).toContain('dialect "duckdb"');
-         expect(allowedReason).not.toContain("calculate:");
+         // The non-additive aggregate is fine: nothing is refused.
+         expect(
+            (allowed.getPackageMetadata().warnings ?? []).filter(
+               (w) => w.code === "persist-not-built",
+            ),
+         ).toEqual([]);
       },
       { timeout: 60000 },
    );
@@ -1177,15 +1134,17 @@ source: child is daily extend { }`,
 #@ persist name="child_t" refresh="full" -watermark
 source: child is daily extend { }`,
          );
-         // Only the parent is refused (its dialect); the child builds in full.
+         // The parent builds incrementally; the child opts out, in full.
          expect(
-            (pkg.getPackageMetadata().warnings ?? [])
-               .filter((w) => w.code === "persist-not-built")
-               .map((w) => w.subject),
-         ).toEqual(["daily"]);
+            (pkg.getPackageMetadata().warnings ?? []).filter(
+               (w) => w.code === "persist-not-built",
+            ),
+         ).toEqual([]);
+         const plan = Object.values(pkg.getBuildPlan()?.sources ?? {});
+         expect(plan.map((s) => s.name).sort()).toEqual(["child", "daily"]);
          expect(
-            Object.values(pkg.getBuildPlan()?.sources ?? {}).map((s) => s.name),
-         ).toEqual(["child"]);
+            plan.find((s) => s.name === "child")?.annotationFields,
+         ).not.toHaveProperty("watermark");
       },
       { timeout: 30000 },
    );

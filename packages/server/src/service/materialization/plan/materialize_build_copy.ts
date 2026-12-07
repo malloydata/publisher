@@ -8,8 +8,7 @@
  * field lift), and an extension's materialized parent re-rooted on the
  * parent's generated build source.
  *
- * Read by the companion compiler (`materialize_compile.ts`) and the stored
- * chain (`materialize_stored_chain.ts`).
+ * Read by the companion compiler (`materialize_compile.ts`).
  *
  * Pure: text in, text out.
  */
@@ -43,13 +42,7 @@ import type { TermUse } from "../domain/read_time_terms";
 import { givenReadTerms, type SourceDefLike } from "./build_file_generator";
 import { leftOutWindowTerms } from "./rolling_window";
 import { pairRerootBase, pairRerootJoins } from "../text/pair_reroot";
-import {
-   dropJoinDefinition,
-   intoFirstExtend,
-   inlinedJoinStatements,
-   inlinedJoinRenames,
-   type InlinedJoinText,
-} from "../text/inlined_join_text";
+import { dropJoinDefinition } from "../text/inlined_join_text";
 
 /**
  * Ends the name of a build copy: the author's file with one materialized
@@ -254,9 +247,8 @@ export function copyEdits(
    plan: MaterializePlan,
    parent?: RerootParent,
    liftAccess = false,
-   joinRecords = false,
 ): { edits: TextEdit[] } | { reason: string } {
-   const found = ownAndParentEdits(text, plan, parent, liftAccess, joinRecords);
+   const found = ownAndParentEdits(text, plan, parent, liftAccess);
    if ("reason" in found) return found;
    if (found.edits.length === 0) return { reason: NOT_FOUND };
    return found;
@@ -268,7 +260,6 @@ export function ownAndParentEdits(
    plan: MaterializePlan,
    parent?: RerootParent,
    liftAccess = false,
-   joinRecords = false,
 ): { edits: TextEdit[] } | { reason: string } {
    const edits: TextEdit[] = [];
    const given = givenReadTerms(plan);
@@ -296,7 +287,7 @@ export function ownAndParentEdits(
       edits.push({ ...span, insert: "true" });
    }
    if (parent) {
-      const reroot = parentRerootEdit(text, plan, parent, joinRecords);
+      const reroot = parentRerootEdit(text, plan, parent);
       if (
          reroot === undefined ||
          edits.some((e) => e.start < reroot.end && reroot.start < e.end)
@@ -339,7 +330,6 @@ export function parentRerootEdit(
    text: string,
    plan: MaterializePlan,
    parent: RerootParent,
-   joinRecords = false,
 ): TextEdit | undefined {
    const over = plan.buildsOver;
    const range = over?.declaration.range;
@@ -370,12 +360,13 @@ export function parentRerootEdit(
       (parentPlan.pair !== undefined || parentPlan.pairBlocks !== undefined);
    const pairBase = pair && parentPlan ? pairRerootBase(parentPlan) : undefined;
    if (pair && pairBase === undefined) return undefined;
-   const rerooted = rerootOnBuildSource(declaration, parent, {
-      joinRecords,
-      ...(pairBase === undefined || parentPlan === undefined
+   const rerooted = rerootOnBuildSource(
+      declaration,
+      parent,
+      pairBase === undefined || parentPlan === undefined
          ? {}
-         : { base: pairBase, dropJoinManys: pairRerootJoins(parentPlan) }),
-   });
+         : { base: pairBase, dropJoinManys: pairRerootJoins(parentPlan) },
+   );
    return rerooted === undefined
       ? undefined
       : { start: from, end: to, insert: rerooted };
@@ -533,18 +524,14 @@ export function storedSourceCopyText(
  * computed dimension its table stores, so the stored column stands in for it,
  * as the served copy re-roots a source on its table. Its measures, joins,
  * views, its fields computed at read and its `where:` are kept as written, so
- * the extension reads every field it read from the parent. With
- * `joinRecords` (the build in a `storage=` destination, {@link storedChainText}),
- * each join_one the parent inlines is replaced by the record of its stored
- * columns ({@link inlinedJoinStatements}), since the destination holds no
- * joined source. Undefined when the declaration does not parse, or a join to
- * replace is declared there by another kind of join.
+ * the extension reads every field it read from the parent. Undefined when
+ * the declaration does not parse, or a join_many to drop is declared there by
+ * another kind of join.
  */
 function rerootOnBuildSource(
    declaration: string,
    parent: RerootParent,
    options: {
-      joinRecords?: boolean;
       /** The source expression to re-root on, in place of the build source. */
       base?: string;
       /** The join_manys the base declares, whose own definitions go. */
@@ -587,56 +574,6 @@ function rerootOnBuildSource(
       if (dropped === undefined) return undefined;
       text = dropped;
    }
-   if (options.joinRecords) {
-      const records = parentJoinRecords(parent);
-      for (const j of records) {
-         const dropped = dropJoinDefinition(text, j.join);
-         if (dropped === undefined) return undefined;
-         text = dropped;
-      }
-      if (records.length > 0) {
-         const opened = intoFirstExtend(
-            text,
-            inlinedJoinStatements(
-               records,
-               inlinedJoinRenames(
-                  records,
-                  parent.columns.map((c) => c.column),
-               ),
-               true,
-            ),
-         );
-         if (opened === undefined) return undefined;
-         text = opened;
-      }
-   }
    const base = options.base ?? identifier(parent.buildSourceName);
    return `${name} is ${base}${renames}${text ? ` ${text}` : ""}`;
-}
-
-/**
- * The join_ones a parent's table stores inline (`inline=`), each with its
- * stored columns and the join's modifier, as {@link inlinedJoinStatements}
- * writes their records. A pair table's join_manys are not: its re-root puts
- * each back as a join over the table's own rows (text/pair_reroot.ts).
- */
-function parentJoinRecords(parent: RerootParent): InlinedJoinText[] {
-   const out: InlinedJoinText[] = [];
-   const plan = materializeParentPlan(parent);
-   // A `#@ persist` parent's table inlines no join.
-   if (plan === undefined) return out;
-   // A pair table's join_manys are put back by its re-root, not recorded.
-   const pairJoins = new Set(pairRerootJoins(plan));
-   for (const join of plan.inline ?? []) {
-      if (pairJoins.has(join.split(".")[0])) continue;
-      const columns = plan.columns.filter((c) => c.join === join);
-      if (columns.length === 0) continue;
-      const access = columns[0].access;
-      out.push({
-         join,
-         columns: columns.map((c) => ({ name: c.dimension, column: c.column })),
-         ...(access ? { access } : {}),
-      });
-   }
-   return out;
 }

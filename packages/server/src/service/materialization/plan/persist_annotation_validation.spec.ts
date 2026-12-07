@@ -26,6 +26,12 @@ describe("persistNameProblems", () => {
       );
    });
 
+   it("reads only a line with whitespace after its #@", () => {
+      // A glued `#@persist` is the near-miss check's to refuse, not this one's.
+      expect(problemText(`#@persist name=x`)).toBe("");
+      expect(problemText(`#@\tpersist name=x`)).toMatch(/must be quoted/);
+   });
+
    it("accepts a double-quoted name", () => {
       expect(problemText(`#@ persist name="engaged_events"`)).toBe("");
    });
@@ -43,7 +49,7 @@ describe("persistNameProblems", () => {
    it("ignores non-persist annotations and persist lines with no name field", () => {
       expect(
          problemText(
-            `# number=2\n#@ persist storage="lake"\nsource: x is y -> { select: * }`,
+            `# number=2\n#@ persist refresh="full"\nsource: x is y -> { select: * }`,
          ),
       ).toBe("");
    });

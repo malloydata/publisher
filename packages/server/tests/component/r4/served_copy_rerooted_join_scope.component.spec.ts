@@ -23,10 +23,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
    type Answer,
-   openPostgresLake,
+   openPostgresWarehouse,
    POSTGRES_URL,
-   type PostgresLake,
-} from "./postgres_lake";
+   type PostgresWarehouse,
+} from "./postgres_warehouse";
 
 const SEED = [
    `CREATE TABLE steps AS SELECT * FROM (VALUES
@@ -59,7 +59,7 @@ source: events_live is warehouse.table('public.events') -> {
     cancel_count is count() { where: kind = 'cancel' }
 }
 
-#@ persist name="t_status_now" storage="lake"
+#@ persist name="t_status_now"
 source: status_now is warehouse.table('public.statuses') -> {
   where: status != 'void'
   group_by: order_id, status, seq
@@ -69,13 +69,13 @@ source: status_now is warehouse.table('public.statuses') -> {
   select: order_id, status
 }
 
-#@ persist name="t_attrs" storage="lake"
+#@ persist name="t_attrs"
 source: attrs is warehouse.table('public.attrs') -> {
   where: region != 'north'
   select: *
 }
 
-#@ persist name="t_accounts" storage="lake"
+#@ persist name="t_accounts"
 source: accounts is warehouse.table('public.accounts') -> {
   where: active >= 0
   select: *
@@ -88,7 +88,7 @@ source: progress is warehouse.table('public.steps') extend {
   aggregate: step_count is count(), top_rank is step_rank.max()
 }
 
-#@ persist name="t_orders_all" storage="lake"
+#@ persist name="t_orders_all"
 source: orders_all is progress include {
   public: order_id, is_cancelled, step_count, top_rank
 } extend {
@@ -99,10 +99,10 @@ source: orders_all is progress include {
   measure: order_count is count()
 }
 
-#@ persist name="t_orders" storage="lake"
+#@ persist name="t_orders"
 source: orders is orders_all extend { where: not is_cancelled }
 
-#@ persist name="t_deep_orders" storage="lake"
+#@ persist name="t_deep_orders"
 source: deep_orders is orders extend { where: top_rank >= 2 }
 
 #(access_filter) top_rank in $RANKS
@@ -169,29 +169,37 @@ const CASES: Case[] = [
 ];
 
 describe.skipIf(!POSTGRES_URL)(
-   "a stored source joining stored sources whose builds filtered their rows (Postgres into DuckLake)",
+   "a stored source joining stored sources whose builds filtered their rows (Postgres)",
    () => {
-      let lake: PostgresLake;
+      let warehouse: PostgresWarehouse;
       const live: Record<string, Answer> = {};
       const served: Record<string, Answer> = {};
 
       beforeAll(async () => {
-         lake = await openPostgresLake(
+         warehouse = await openPostgresWarehouse(
             "rrj",
             { "orders.malloy": ORDERS, "index.malloy": INDEX },
             SEED,
          );
          for (const c of CASES) {
-            live[c.name] = await lake.ask("index.malloy", c.query, c.givens);
+            live[c.name] = await warehouse.ask(
+               "index.malloy",
+               c.query,
+               c.givens,
+            );
          }
-         await lake.build();
+         await warehouse.build();
          for (const c of CASES) {
-            served[c.name] = await lake.ask("index.malloy", c.query, c.givens);
+            served[c.name] = await warehouse.ask(
+               "index.malloy",
+               c.query,
+               c.givens,
+            );
          }
       }, 300_000);
 
       afterAll(async () => {
-         await lake?.close();
+         await warehouse?.close();
       });
 
       it("answers live as the data says, before any build", () => {

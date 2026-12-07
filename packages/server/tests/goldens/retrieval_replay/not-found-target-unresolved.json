@@ -1,0 +1,128 @@
+{
+  "case": "not-found-target-unresolved",
+  "about": "A target the model does not hold: no field is picked for it, so it is in unresolved_targets and no card stands in for it.",
+  "request": {
+    "search_targets": [
+      {
+        "target_type": "measure",
+        "search_text": "rainfall millimetres"
+      }
+    ],
+    "scopes": [
+      {
+        "environment": "replay",
+        "package": "replay-clusters"
+      }
+    ]
+  },
+  "response": {
+    "is_error": false,
+    "payload": {
+      "sources": [],
+      "ranking": "relevance",
+      "total_available": 0,
+      "returned": 0,
+      "retrieval": "semantic",
+      "engine": "fcj",
+      "clusters": [],
+      "unresolved_targets": [
+        {
+          "target_index": 0,
+          "target_type": "measure",
+          "search_text": "rainfall millimetres"
+        }
+      ],
+      "warnings": [
+        "No source in this package answered 1 target(s); see unresolved_targets. Rephrase them, ask the user, or answer without them."
+      ]
+    }
+  },
+  "traffic": {
+    "embedding_calls": 1,
+    "embedded_texts": [
+      "rainfall millimetres"
+    ],
+    "judge_calls": 6,
+    "judge": [
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "2bca627b763c5615d0ef5ceea189f43f1d55d2a4277f580a0012d8d3957f5e09",
+        "reply": {
+          "picks": [
+            {
+              "target": 1,
+              "candidates": []
+            }
+          ]
+        }
+      },
+      {
+        "call": "order",
+        "system_sha256": "9f40894afb1ad7f2fe5efb8eaa1854a21d6f03ac890ad3069e37e040ac666185",
+        "prompt_sha256": "44760799df569224fdb9d1c4e0751867d6b3bc67dcc8f0bca63ae7161849c86c",
+        "reply": {
+          "sources": [
+            5,
+            2,
+            1,
+            3,
+            4
+          ]
+        }
+      },
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "4fe62cc6fd7681148f1335280681edcc7f7693722c1e818a79a9673448482fca",
+        "reply": {
+          "picks": [
+            {
+              "target": 1,
+              "candidates": []
+            }
+          ]
+        }
+      },
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "b56d9ef23b517b2874c196a02f8e38c3a805ad27cbd675949e59b571441ba563",
+        "reply": {
+          "picks": [
+            {
+              "target": 1,
+              "candidates": []
+            }
+          ]
+        }
+      },
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "c645fa69ff9011d75c4304102020efe915b848da54a1aa4031c9f4eff0b30fe3",
+        "reply": {
+          "picks": [
+            {
+              "target": 1,
+              "candidates": []
+            }
+          ]
+        }
+      },
+      {
+        "call": "pick",
+        "system_sha256": "bb7b6bf926274323b49fd1b42f96c9604b929b7536d07920a309db862cf5efa8",
+        "prompt_sha256": "f0e683e3d34acd5f4db624e3d7071a14cf546a3aad30afc3adf4d002e4f4b8c4",
+        "reply": {
+          "picks": [
+            {
+              "target": 1,
+              "candidates": []
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

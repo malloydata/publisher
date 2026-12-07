@@ -33,7 +33,7 @@ const seedSql = [
 const model = `##! experimental { persistence }
 source: ev is duckdb.table('ev')
 
-#@ persist name="daily" storage="lake"
+#@ persist name="daily"
 source: daily is ev -> {
   group_by: region, d
   aggregate: total is amt.sum(), n is count()
@@ -60,7 +60,7 @@ source: weekly is daily -> {
 
 async function expectServedCopy(fixture: R4Fixture, query: R4Query) {
    const run = await fixture.run(query);
-   expect(run.servedFrom).toBe("storage");
+   expect(run.servedFrom).toBe("database");
    expect(run.servedVia).toBe("served_copy");
    expect(rowDifference(run.live, run.served)).toBeUndefined();
    return run;

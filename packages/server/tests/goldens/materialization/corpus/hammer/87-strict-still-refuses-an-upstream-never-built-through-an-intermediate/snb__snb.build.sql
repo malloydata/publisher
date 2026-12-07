@@ -58,7 +58,7 @@ FROM __stage0 as base
 
 source: orders is orders_pg.table('public.snb_orders')
 
-                                        
+                           
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -68,15 +68,15 @@ source: daily_wide is daily -> { select: * } extend {
   dimension: big_day is total_amount > 100
 }
 
-                                         
+                            
 source: rollup is daily_wide -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="snb_daily" storage=lake
+#@ persist name="snb_daily"
 source: daily__persist is daily
 
-#@ persist name="snb_rollup" storage=lake
+#@ persist name="snb_rollup"
 source: rollup__persist is rollup
 
 -- ==== <hammer>/snb/snb.malloy (text 2 of 2)
@@ -85,7 +85,7 @@ source: rollup__persist is rollup
 
 source: orders is orders_pg.table('public.snb_orders')
 
-#@ persist name="snb_daily" storage=lake
+#@ persist name="snb_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -95,10 +95,10 @@ source: daily_wide is daily -> { select: * } extend {
   dimension: big_day is total_amount > 100
 }
 
-                                         
+                            
 source: rollup is daily_wide -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="snb_rollup" storage=lake
+#@ persist name="snb_rollup"
 source: rollup__persist is rollup

@@ -34,17 +34,17 @@ const model = `source: flights is duckdb.table('fl') extend {
     n is count()
     dist is d.sum()
   # bar_chart
-  #@ persist storage="duckdb"
+  #@ persist
   view: by_carrier is { group_by: carrier; aggregate: n, dist }
-  #@ persist storage="duckdb"
+  #@ persist
   view: by_month is { group_by: m is ts.month; aggregate: n }
-  #@ persist storage="duckdb"
+  #@ persist
   view: two_stage is { group_by: carrier; aggregate: n } -> { select: carrier, n; where: n > 1 }
   #@ persist name="flights_nested"
   view: nested is { group_by: carrier; nest: by_tenant is { group_by: tenant; aggregate: n } }
-  #@ persist storage="duckdb"
+  #@ persist
   view: recent is { where: ts > now - 30 days; group_by: carrier; aggregate: n }
-  #@ persist storage="duckdb"
+  #@ persist
   view: top is { group_by: carrier; aggregate: n; limit: 2 }
   view: plain is { group_by: carrier; aggregate: n }
 }
@@ -61,46 +61,39 @@ describe("R4: a persisted view answers its exact call, equal to live", () => {
          files: { "m.malloy": model },
          seedSql,
          persistedViews: true,
-         database: ["flights__nested__view"],
       });
    });
    afterAll(async () => {
       await disposeScenarios();
    });
 
-   it("refuses a nested view database at plan: no read could use its table", () => {
+   it("refuses a nested view at plan: no read could use its table", () => {
       expect(fixture.viewRefusals.some((r) => r.includes("nests"))).toBe(true);
-      expect(
-         fixture.bindings.some((b) => b.sourceName === "flights__nested__view"),
-      ).toBe(false);
+      expect(fixture.physicalTables.flights__nested__view).toBeUndefined();
    });
 
    it("builds a view whose result reads the current time, as of its build", () => {
       expect(fixture.viewRefusals.some((r) => r.includes("current time"))).toBe(
          false,
       );
-      expect(
-         fixture.bindings.some((b) => b.sourceName === "flights__recent__view"),
-      ).toBe(true);
+      expect(fixture.physicalTables.flights__recent__view).toBeDefined();
    });
 
-   const served: [string, string, boolean][] = [
-      ["an exact call", "run: flights -> by_carrier", true],
-      ["a timeframe column", "run: flights -> by_month", true],
-      ["a multi-stage view", "run: flights -> two_stage", true],
-      ["a limited view", "run: flights -> top", true],
+   const served: [string, string][] = [
+      ["an exact call", "run: flights -> by_carrier"],
+      ["a timeframe column", "run: flights -> by_month"],
+      ["a multi-stage view", "run: flights -> two_stage"],
+      ["a limited view", "run: flights -> top"],
       [
          "a query that starts from the view",
          "run: flights -> by_carrier -> { select: carrier, n; where: n > 1 }",
-         true,
       ],
       [
          "a query that starts from the view and aggregates",
          "run: flights -> by_carrier -> { aggregate: total is n.sum() }",
-         true,
       ],
    ];
-   for (const [label, malloy, storage] of served) {
+   for (const [label, malloy] of served) {
       it(`serves ${label} from the view's table, equal to live`, async () => {
          const run = await fixture.run({ name: label, malloy });
          expect(rowDifference(run.live, run.served)).toBeUndefined();
@@ -112,7 +105,7 @@ describe("R4: a persisted view answers its exact call, equal to live", () => {
                return [f.name, t?.kind, t?.timeframe];
             });
          expect(shape(run.servedFields)).toEqual(shape(run.liveFields));
-         if (storage) expect(run.servedFrom).toBe("storage");
+         expect(run.servedFrom).toBe("database");
          fixture.setBindings(fixture.bindings);
          const { path } = await fixture.runAsIs(malloy);
          expect(path?.servedBy.kind).toBe("view");
@@ -152,8 +145,8 @@ describe("R4: a persisted view answers its exact call, equal to live", () => {
       ["a view that is not persisted", "run: flights -> plain", undefined],
       // Its nest's stored rows cannot be rebuilt exactly (a `select:` nest's
       // duplicates, an empty nest), so the plan refuses it (`nested_result`)
-      // on either tier and no table is built.
-      ["a nested view, database", "run: flights -> nested", undefined],
+      // and no table is built.
+      ["a nested view", "run: flights -> nested", undefined],
       [
          "a caller's redefinition of the source",
          "source: flights2 is flights\nrun: flights2 -> by_carrier",
@@ -171,7 +164,7 @@ describe("R4: a persisted view answers its exact call, equal to live", () => {
          fixture.setBindings(fixture.bindings);
          const { path, servedFrom } = await fixture.runAsIs(malloy);
          expect(path?.servedBy.kind).not.toBe("view");
-         expect(servedFrom).not.toBe("storage");
+         expect(servedFrom).not.toBe("database");
          const viewSkip = path?.considered.find((c) => c.kind === "view");
          if (reason) {
             expect(viewSkip?.outcome).toBe("skipped");
@@ -183,16 +176,12 @@ describe("R4: a persisted view answers its exact call, equal to live", () => {
       });
    }
 
-   it("reports an unbuilt view NOT_BUILT and answers live", async () => {
-      fixture.setBindings(
-         fixture.bindings.filter(
-            (b) => b.sourceName !== "flights__by_carrier__view",
-         ),
-      );
+   it("reports a view with no bound table NOT_BUILT and answers live", async () => {
+      fixture.setBindings([]);
       const { path, servedFrom } = await fixture.runAsIs(
          "run: flights -> by_carrier",
       );
-      expect(servedFrom).not.toBe("storage");
+      expect(servedFrom).not.toBe("database");
       expect(path?.servedBy.kind).toBe("live");
       expect(path?.considered.find((c) => c.kind === "view")?.reason).toBe(
          "NOT_BUILT",
@@ -200,22 +189,16 @@ describe("R4: a persisted view answers its exact call, equal to live", () => {
    });
 
    it("reports a view past its freshness window STALE and answers live", async () => {
-      fixture.setBindings(
-         fixture.bindings.map((b) =>
-            b.sourceName === "flights__by_carrier__view"
-               ? {
-                    ...b,
-                    freshAsOf: "2020-01-01T00:00:00.000Z",
-                    freshnessWindowSeconds: 60,
-                    freshnessFallback: "live",
-                 }
-               : b,
-         ),
-      );
+      const restore = fixture.setFreshness("flights__by_carrier__view", {
+         dataAsOf: "2020-01-01T00:00:00.000Z",
+         freshnessWindowSeconds: 60,
+         freshnessFallback: "live",
+      });
       const { path, servedFrom } = await fixture.runAsIs(
          "run: flights -> by_carrier",
       );
-      expect(servedFrom).not.toBe("storage");
+      restore();
+      expect(servedFrom).not.toBe("database");
       expect(path?.servedBy.kind).toBe("live");
       expect(path?.considered.find((c) => c.kind === "view")?.reason).toBe(
          "STALE",
@@ -247,7 +230,6 @@ describe("R4: a persisted view on a gated source", () => {
          files: { "m.malloy": gatedModel },
          seedSql,
          persistedViews: true,
-         database: ["ops__by_tenant__view"],
       });
    });
    afterAll(async () => {
@@ -311,7 +293,7 @@ describe("R4: a persisted view on a gated source", () => {
 const declaringModel = `##! experimental.access_modifiers
 source: flights is duckdb.table('fl') extend {
   measure: n is count()
-  #@ persist storage="duckdb"
+  #@ persist
   view: by_carrier is { group_by: carrier; aggregate: n }
   view: by_tenant is { group_by: tenant; aggregate: n }
 }
@@ -319,7 +301,7 @@ source: flights is duckdb.table('fl') extend {
 source: renamed is flights extend { rename: carriers is by_carrier }
 
 source: public_flights is flights include {
-  #@ persist storage="duckdb"
+  #@ persist
   public: by_tenant
   public: *
 }
@@ -339,7 +321,7 @@ describe("R4: a persisted view answers only on the source whose statement annota
    });
 
    it("builds the base's view and the include's re-annotated view, not the renamed one", () => {
-      expect(fixture.bindings.map((b) => b.sourceName).sort()).toEqual([
+      expect(Object.keys(fixture.physicalTables).sort()).toEqual([
          "flights__by_carrier__view",
          "public_flights__by_tenant__view",
       ]);
@@ -409,7 +391,6 @@ describe("R4: a persisted view reading a gated join", () => {
          files: { "m.malloy": joinGatedModel },
          seedSql,
          persistedViews: true,
-         database: ["ops__by_joined_tenant__view"],
       });
    });
    afterAll(async () => {

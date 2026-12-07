@@ -4,8 +4,8 @@
 /**
  * A gated extension that only inherits `#@ persist` has no table of its own:
  * it is served through its ungated base's stored table, with its own gate
- * grafted and proven at read. The persisted-view leg and the storage-tier
- * rollup leg are handed the pinned manifest too, so each is tried here on
+ * grafted and proven at read. The persisted-view leg and the rollup leg are
+ * handed the pinned manifest too, so each is tried here on
  * such an extension, through the real package path, for an allowed caller, a
  * caller its lock refuses, empty givens and no givens. Every answer must be
  * live's answer, or live's denial.
@@ -49,15 +49,15 @@ import "raw.malloy"
 given: REGIONS :: string[]
 given: ROLE :: string
 
-#@ persist name="base_tbl" storage="lake"
+#@ persist name="base_tbl"
 source: base is orders_raw -> {
   select: id, region, status, amount
 } extend {
   primary_key: id
   measure: n is count()
-  #(rollup) grain=["region"] storage="lake"
+  #(rollup) grain=["region"]
   measure: rn is amount.sum()
-  #@ persist name="by_region_tbl" storage="lake"
+  #@ persist name="by_region_tbl"
   view: by_region is { group_by: region; aggregate: n }
 }
 
@@ -86,7 +86,7 @@ const LEGS = [
       query: (s: string) => `run: ${s} -> by_region`,
    },
    {
-      leg: "storage rollup",
+      leg: "rollup",
       servedBy: "rollup",
       query: (s: string) =>
          `run: ${s} -> { group_by: region; aggregate: rn; order_by: region }`,

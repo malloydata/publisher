@@ -84,8 +84,7 @@
     "sources": {
       "big_orders@<hammer>/fmj/fmj.malloy": {
         "annotationFields": {
-          "name": "fmj_big",
-          "storage": "lake"
+          "name": "fmj_big"
         },
         "columns": [
           {
@@ -116,8 +115,7 @@
       },
       "broken_orders@<hammer>/fmj/fmj.malloy": {
         "annotationFields": {
-          "name": "fmj_broken",
-          "storage": "lake"
+          "name": "fmj_broken"
         },
         "columns": [
           {
@@ -148,8 +146,7 @@
       },
       "north_orders@<hammer>/fmj/fmj.malloy": {
         "annotationFields": {
-          "name": "fmj_north",
-          "storage": "lake"
+          "name": "fmj_north"
         },
         "columns": [
           {
@@ -180,8 +177,7 @@
       },
       "regions@<hammer>/fmj/fmj.malloy": {
         "annotationFields": {
-          "name": "fmj_regions",
-          "storage": "lake"
+          "name": "fmj_regions_t"
         },
         "columns": [
           {

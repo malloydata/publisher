@@ -24,7 +24,7 @@ ORDER BY 1 desc NULLS LAST
 
 source: orders is orders_pg.table('public.pex_orders')
 
-                                        
+                           
 source: daily is orders -> {
   group_by: order_date
   aggregate:
@@ -36,5 +36,5 @@ source: daily_wide is daily extend {
   dimension: avg_order is total_amount / num_orders
 }
 
-#@ persist name="pex_daily" storage=lake
+#@ persist name="pex_daily"
 source: daily__persist is daily

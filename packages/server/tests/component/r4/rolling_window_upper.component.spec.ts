@@ -45,7 +45,7 @@ given: GROUPS :: string[]
 
 source: events is duckdb.table('events')
 
-#(materialize) storage="lake"
+#(materialize)
 source: older is events extend {
   where: ts < now - 30 days
   measure: n is count(), total is amount.sum()
@@ -55,12 +55,12 @@ source: older_base is events extend {
   where: now - 30 days > ts
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: older_inherited is older_base extend {
   measure: n is count(), total is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: between is events extend {
   where: ts >= now - 60 days and ts < now - 30 days
   measure: n is count(), total is amount.sum()
@@ -71,13 +71,13 @@ source: between_base is events extend {
   where: ts < now - 30 days
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: between_inherited is between_base extend {
   measure: n is count(), total is amount.sum()
 }
 
 #(access_filter) org in $GROUPS
-#(materialize) storage="lake"
+#(materialize)
 source: older_gated is events extend {
   where: ts < now - 30 days
   measure: n is count(), total is amount.sum()
@@ -147,7 +147,7 @@ describe("R4: an upper-bound or two-sided window served at a pinned clock answer
             fixture.setClock(at);
             const run = await fixture.run({ name, malloy });
             expect(run.servedVia).toBe("served_copy");
-            expect(run.servedFrom).toBe("storage");
+            expect(run.servedFrom).toBe("database");
             // 90 days on, a two-sided window is past every row there is,
             // and a grouped read is rightly empty.
             if (!(name.startsWith("between") && at === READS[4])) {
@@ -174,16 +174,15 @@ describe("R4: an upper-bound or two-sided window served at a pinned clock answer
 
    for (const at of [READS[1], READS[4]]) {
       for (const GROUPS of [["acme"], ["acme", "globex"], []]) {
-         it(`answers the gate over an upper bound live for ${JSON.stringify(GROUPS)}, read at ${at}`, async () => {
+         it(`serves the gate over an upper bound from its table, the gate kept, for ${JSON.stringify(GROUPS)}, read at ${at}`, async () => {
             fixture.setClock(at);
             const run = await fixture.run({
                name: "gated",
                malloy: "run: older_gated -> { group_by: org; aggregate: n }",
                givens: { GROUPS },
             });
-            // A gated storage= table is read past its gate only when the
-            // bind marks it, which this harness does not run.
-            expect(run.servedFrom).not.toBe("storage");
+            // Served from its table with the gate re-applied per caller.
+            expect(run.servedFrom).toBe("database");
             expect(rowDifference(run.live, run.served)).toBeUndefined();
             for (const row of run.served) {
                expect(GROUPS).toContain(row.org as string);
@@ -199,7 +198,7 @@ describe("R4: an upper-bound or two-sided window served at a pinned clock answer
          malloy:
             "run: older -> { timezone: 'America/Los_Angeles' aggregate: n }",
       });
-      expect(run.servedFrom).not.toBe("storage");
+      expect(run.servedFrom).not.toBe("database");
       expect(rowDifference(run.live, run.served)).toBeUndefined();
    });
 });

@@ -82,13 +82,13 @@ FROM built.daily as base
 
 source: orders is orders_pg.table('public.ctp_orders')
 
-                                        
+                           
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-                                               
+                                  
 source: daily_counts is orders -> {
   group_by: order_date
   aggregate: order_count is count()
@@ -98,20 +98,20 @@ source: joined is daily extend {
   join_one: c is daily_counts on order_date = c.order_date
 }
 
-                                         
+                            
 source: rollup is joined -> {
   aggregate:
     grand_total is total_amount.sum()
     orders is c.order_count.sum()
 }
 
-#@ persist name="ctp_daily" storage=lake
+#@ persist name="ctp_daily"
 source: daily__persist is daily
 
-#@ persist name="ctp_daily_counts" storage=lake
+#@ persist name="ctp_daily_counts"
 source: daily_counts__persist is daily_counts
 
-#@ persist name="ctp_rollup" storage=lake
+#@ persist name="ctp_rollup"
 source: rollup__persist is rollup
 
 -- ==== <hammer>/ctp/ctp.malloy (text 2 of 2)
@@ -120,13 +120,13 @@ source: rollup__persist is rollup
 
 source: orders is orders_pg.table('public.ctp_orders')
 
-#@ persist name="ctp_daily" storage=lake
+#@ persist name="ctp_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="ctp_daily_counts" storage=lake
+#@ persist name="ctp_daily_counts"
 source: daily_counts is orders -> {
   group_by: order_date
   aggregate: order_count is count()
@@ -136,12 +136,12 @@ source: joined is daily extend {
   join_one: c is daily_counts on order_date = c.order_date
 }
 
-                                         
+                            
 source: rollup is joined -> {
   aggregate:
     grand_total is total_amount.sum()
     orders is c.order_count.sum()
 }
 
-#@ persist name="ctp_rollup" storage=lake
+#@ persist name="ctp_rollup"
 source: rollup__persist is rollup

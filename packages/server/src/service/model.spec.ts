@@ -29,11 +29,6 @@ import { Model, ModelType } from "./model";
 import { ModelServing } from "./model_serving";
 import { logger } from "../logger";
 import { ServedCopyServe } from "./materialization/serve/served_copy_serve";
-import {
-   destinationOfAlias,
-   servedCopyAlias,
-} from "./materialization/serve/served_copy_config";
-import { meteringReaders } from "./query_metadata";
 import { installSettings } from "../test_helpers/settings_env";
 
 /**
@@ -79,6 +74,7 @@ describe("service/model", () => {
          dataStyles: {},
          modelType: "model",
          compiledTextFor: () => undefined,
+         rerootedTextFor: () => undefined,
       });
 
       sinon.stub(Model, "getModelMaterializer").resolves({
@@ -863,7 +859,7 @@ describe("service/model", () => {
       const binding = (sourceName: string, freshnessFallback?: string) =>
          ({
             sourceName,
-            destinationName: "lake",
+            connectionName: "lake",
             virtualHandle: `eid-${sourceName}`,
             tablePath: `lake.t_${sourceName}`,
             schema: [{ name: "region", type: "string" }],
@@ -1112,10 +1108,6 @@ describe("service/model", () => {
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
             (opts.packageBindings ?? opts.shapeBindings) as any,
          );
-         // Only presence matters here: the served copy is stubbed below, so
-         // the provider is never called.
-         // eslint-disable-next-line @typescript-eslint/no-explicit-any
-         model.setServeDestinationConfig((() => ({})) as any);
          sinon.stub(ServedCopyServe.prototype, "hasBindings").returns(true);
          sinon.stub(ServedCopyServe.prototype, "loadQuery").resolves({
             runnable: storageRunnable,
@@ -1211,121 +1203,6 @@ describe("service/model", () => {
             surface: "serve",
             status: "ok",
             bytes_out: Buffer.byteLength(result.serializedResult, "utf8"),
-         });
-      });
-
-      describe("a read served from a storage destination (hosted shape)", () => {
-         // Hosted: a destination `credible` and a managed connection view
-         // `credible` share the name by design. The served read's statement
-         // carries the destination's served-copy alias; a live statement
-         // carries the connection's name.
-         const alias = servedCopyAlias("credible");
-         const ducklake = (metadataSchema: string) => ({
-            ducklakeConnection: { catalog: { metadataSchema } },
-         });
-         const metering = (connectionManaged: boolean) => ({
-            environment: "acme___prod",
-            ...meteringReaders({
-               getApiConnection: (name: string) => {
-                  if (name !== "credible") throw new Error("not a connection");
-                  return {
-                     managed: connectionManaged,
-                     ...ducklake("view_catalog"),
-                  };
-               },
-               getStorageDestination: (name: string) => {
-                  if (name !== "credible") throw new Error("not a destination");
-                  return ducklake("lake_catalog");
-               },
-               storageDestinationOfServedAlias: destinationOfAlias,
-            }),
-         });
-         const usageRecords = async (
-            model: Model,
-            queryMetadataInput: ReturnType<typeof metering>,
-         ) => {
-            const info = sinon.stub(logger, "info");
-            try {
-               await model.runQuery(unrecordedAudit(), {
-                  query: "run: daily -> x",
-                  queryMetadataInput,
-               });
-               return info
-                  .getCalls()
-                  .map(
-                     (c) =>
-                        c.args as unknown as [unknown, Record<string, unknown>],
-                  )
-                  .filter(([message]) => message === "statement_usage")
-                  .map(([, record]) => record);
-            } finally {
-               info.restore();
-            }
-         };
-
-         it("records a served read once, under the destination's name and catalog, never the alias", async () => {
-            const { model, liveRun } = routedModel({
-               shapeBindings: [binding("daily", "live")],
-               storageFailsAt: "never",
-               storageConnectionName: alias,
-               liveConnectionName: "credible",
-            });
-            const records = await usageRecords(model, metering(true));
-            expect(liveRun.called).toBe(false);
-            expect(records).toHaveLength(1);
-            expect(records[0]).toMatchObject({
-               connection: "credible",
-               catalog: "lake_catalog",
-               surface: "serve",
-               status: "ok",
-            });
-            expect(JSON.stringify(records)).not.toContain(
-               "__publisher_storage_",
-            );
-         });
-
-         it("records each statement of a stored-then-live answer once, under its own source", async () => {
-            // The stored statement fails and the live retry answers: the stored
-            // one under the destination, the live one under the managed
-            // connection of the same name, each with its own catalog.
-            const { model } = routedModel({
-               shapeBindings: [binding("daily", "live")],
-               storageFailsAt: "run",
-               storageConnectionName: alias,
-               liveConnectionName: "credible",
-            });
-            const records = await usageRecords(model, metering(true));
-            expect(records).toHaveLength(2);
-            expect(records[0]).toMatchObject({
-               connection: "credible",
-               catalog: "lake_catalog",
-               status: "error",
-            });
-            expect(records[1]).toMatchObject({
-               connection: "credible",
-               catalog: "view_catalog",
-               status: "ok",
-            });
-            expect(records[0].statement_id).not.toBe(records[1].statement_id);
-            expect(JSON.stringify(records)).not.toContain(
-               "__publisher_storage_",
-            );
-         });
-
-         it("records the live part of a stored-then-live answer only when its connection is managed", async () => {
-            const { model } = routedModel({
-               shapeBindings: [binding("daily", "live")],
-               storageFailsAt: "run",
-               storageConnectionName: alias,
-               liveConnectionName: "credible",
-            });
-            const records = await usageRecords(model, metering(false));
-            expect(records).toHaveLength(1);
-            expect(records[0]).toMatchObject({
-               connection: "credible",
-               catalog: "lake_catalog",
-               status: "error",
-            });
          });
       });
 

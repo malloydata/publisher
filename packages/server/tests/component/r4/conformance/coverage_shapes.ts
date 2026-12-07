@@ -6,8 +6,7 @@
  * through named views and extensions, rollups over typed and zoned bases,
  * persisted sources over a zoned base, a rolling window under `#@ persist`, joins declared on or read by a
  * persisted source, persisted views over persisted and materialized sources,
- * and `#(materialize)` over database and `storage=` sources joined in one
- * model. Each is served like every other shape (conformance.component.spec.ts):
+ * and two `#(materialize)` sources joined across files. Each is served like every other shape (conformance.component.spec.ts):
  * every answer equal to live, at the tier it names.
  */
 
@@ -63,7 +62,7 @@ source: orders_ext is orders extend {
    },
    {
       name: "rollup over a base with typed columns",
-      about: "A database rollup over a base whose grain is a DECIMAL or a TIMESTAMPTZ, whose measures sum a BIGINT past 2^53 and a DECIMAL, and which carries STRUCT and MAP columns outside the grain. In a storage= destination every one of these reads back exact too (r4/rollup_coverage). On the Parquet run the database rollup's BIGINT sum is held as a DOUBLE, which the bind's column read guards: answered live, with every digit (F-13). An array column is the next shape: v1 refuses it as a fan-out join",
+      about: "A database rollup over a base whose grain is a DECIMAL or a TIMESTAMPTZ, whose measures sum a BIGINT past 2^53 and a DECIMAL, and which carries STRUCT and MAP columns outside the grain. On the Parquet run the database rollup's BIGINT sum is held as a DOUBLE, which the bind's column read guards: answered live, with every digit (F-13). An array column is the next shape: v1 refuses it as a fan-out join",
       variants: ["database"],
       files: {
          "m.malloy": `${HEADER}
@@ -124,7 +123,7 @@ source: typed is duckdb.sql("""
    {
       name: "rollup over a base with an array column",
       about: "A #(rollup) rollup over a base carrying an array column outside its grain (v1 #@ preaggregate refuses that base as a fan-out join and fails the load: r4/coverage_refusals)",
-      variants: ["materialize", "materialize_database"],
+      variants: ["materialize_database"],
       files: {
          "m.malloy": `${HEADER}
 
@@ -205,7 +204,6 @@ source: bestellungen is orders_raw extend {
    {
       name: "array queries under persist",
       about: "##! experimental.array_queries: a persisted query that stores an array query's result, and a persisted source that stores the array a caller's array query reads",
-      variants: ["database", "storage", "materialize", "materialize_database"],
       files: {
          "m.malloy": `##! experimental { persistence array_queries }
 
@@ -278,7 +276,7 @@ source: classified is orders_raw -> {
    {
       name: "persist with a rolling window",
       about: "#@ persist on a query whose body filters on now (built and served as of its build, rebuilt every run, with a persist-reads-current-time warning), and on one whose extend block does (built, the window applied at read). The window is wide, so the goldens hold still; r4/persist_rolling_window_coverage cuts the rows at a pinned clock",
-      variants: ["storage", "database"],
+      variants: ["database"],
       files: {
          "m.malloy": `${HEADER}
 import "raw.malloy"
@@ -367,10 +365,8 @@ source: reader is orders_raw extend {
             name: "through a join: a truncation of the inherited-zone column",
             malloy:
                "run: reader -> { group_by: zd is z.created_at.day; aggregate: n is count() }",
-            // Database, the join is on one connection and the truncation is
-            // computed in the reader's zone over the stored instant; stored,
-            // the joined table is on another connection.
-            expect: { storage: "live", materialize: "live" },
+            // The join is on one connection and the truncation is computed
+            // in the reader's zone over the stored instant.
          },
       ],
    },
@@ -425,8 +421,6 @@ source: with_lines is orders_raw -> {
             name: "the declared join_many, read",
             malloy:
                "run: with_lines -> { group_by: region; aggregate: total, lines is l.count() }",
-            // The warehouse source it joins is not in the destination.
-            expect: { storage: "live", materialize: "live" },
          },
       ],
    },
@@ -451,17 +445,9 @@ source: pv_base is orders_raw -> {
          {
             name: "the view called",
             malloy: "run: pv_base -> by_region",
-            // v2's view is a database view over a `storage=` source: refused
-            // at plan under strict upstreams, so answered from the source's
-            // stored table by its served copy.
-            expect: {
-               database: "view",
-               storage: "view",
-               // Over a database `#(materialize)` source it builds from the
-               // source's table, re-rooted, and the view leg answers.
-               materialize_database: "view",
-               materialize: "served",
-            },
+            // Over a `#(materialize)` source the view builds from the
+            // source's table, re-rooted, and the view leg answers.
+            expect: "view",
          },
          {
             name: "the persisted source itself",
@@ -470,9 +456,9 @@ source: pv_base is orders_raw -> {
       ],
    },
    {
-      name: "materialize: database and storage= in one model",
-      about: "A database #(materialize) dimension source and a storage= #(materialize) fact source in one model, each alone and joined (fixed annotations, not rendered per variant)",
-      variants: ["materialize"],
+      name: "materialize: two sources joined across files",
+      about: "A #(materialize) dimension source with a name= and a #(materialize) fact source in one model, each alone, and the fact joined to the dimension in another file (fixed annotations, not rendered per variant)",
+      variants: ["materialize_database"],
       files: {
          "m.malloy": `${HEADER}
 import "raw.malloy"
@@ -482,7 +468,7 @@ source: mz_dim is customers_raw extend {
   measure: customers is count()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: mz_fact is orders_raw extend {
   measure: total is amount.sum()
 }
@@ -497,21 +483,19 @@ source: mz_joined is mz_fact extend {
       },
       queries: [
          {
-            name: "the database source alone",
+            name: "the dimension source alone",
             malloy:
                "run: mz_dim -> { group_by: segment; aggregate: customers }",
-            expect: "database",
          },
          {
-            name: "the storage= source alone",
+            name: "the fact source alone",
             malloy: "run: mz_fact -> { group_by: region; aggregate: total }",
          },
          {
-            name: "the storage= source joined to the database one",
+            name: "the fact source joined to the dimension",
             model: "joined.malloy",
             malloy:
                "run: mz_joined -> { group_by: c.segment; aggregate: total }",
-            expect: "live",
          },
       ],
    },

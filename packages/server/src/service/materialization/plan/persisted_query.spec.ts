@@ -263,9 +263,17 @@ describe("#@ persist on a named query", () => {
          "persist-query-invalid",
       ],
       [
+         // The load rewrites a named `storage=` into an extract first; one
+         // that reaches the planner is refused, named or empty.
+         "a storage=",
+         "#@ persist storage=lake",
+         "`storage=` places no table",
+         "persist-query-invalid",
+      ],
+      [
          "an empty storage=",
          '#@ persist storage=""',
-         "names no destination",
+         "`storage=` places no table",
          "persist-query-invalid",
       ],
       [
@@ -284,7 +292,7 @@ describe("#@ persist on a named query", () => {
          expect(built(c)).not.toContain("q__query");
          expect(notBuilt(c)).toEqual([]);
          const invalid = (c.annotationFindings ?? []).filter(
-            (f) => f.tier === "malformed",
+            (f) => f.outcome === "malformed",
          );
          expect(invalid.map((f) => f.code)).toEqual([code]);
          expect(invalid[0].message).toContain(reason);

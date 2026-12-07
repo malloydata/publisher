@@ -59,6 +59,7 @@
           "sourceName": "order_summary"
         },
         "servedBy": {
+          "dataAsOf": "<timestamp>",
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",

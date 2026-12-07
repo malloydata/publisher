@@ -78,8 +78,7 @@
     "sources": {
       "counts@<hammer>/ujs/ujs.malloy": {
         "annotationFields": {
-          "name": "ujs_counts",
-          "storage": "lake"
+          "name": "ujs_counts"
         },
         "columns": [
           {
@@ -145,8 +144,7 @@
       },
       "rollup@<hammer>/ujs/ujs.malloy": {
         "annotationFields": {
-          "name": "ujs_rollup",
-          "storage": "lake"
+          "name": "ujs_rollup"
         },
         "columns": [
           {

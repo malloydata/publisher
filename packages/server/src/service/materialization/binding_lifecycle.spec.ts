@@ -36,7 +36,7 @@ const READ: ObservedColumns = { dialect: "duckdb", columns: COLUMNS };
 const UNREAD: ObservedColumns = { unread: "catalog_query_failed" };
 
 /**
- * A source that records each read as `tier:trigger:ids` and answers
+ * A source that records each read as `database:trigger:ids` and answers
  * `answer` for every table.
  */
 function recordingSource(answer: () => ObservedColumns) {
@@ -44,10 +44,6 @@ function recordingSource(answer: () => ObservedColumns) {
    const source: ObservedColumnsSource = {
       readDatabase: async (entries, trigger: TableReadTrigger) => {
          reads.push(`database:${trigger}:${Object.keys(entries).join(",")}`);
-         return new Map(Object.keys(entries).map((id) => [id, answer()]));
-      },
-      readStorage: async (entries, _site, trigger: TableReadTrigger) => {
-         reads.push(`storage:${trigger}:${Object.keys(entries).join(",")}`);
          return new Map(Object.keys(entries).map((id) => [id, answer()]));
       },
    };
@@ -77,7 +73,6 @@ async function lifecycle(columns: ObservedColumnsSource) {
       },
       plan,
       mode: () => "local",
-      destinationSchema: () => undefined,
       columns,
    });
    held.binding = binding;
@@ -130,7 +125,7 @@ afterEach(() => {
 });
 
 describe("simulatedColumns", () => {
-   it("answers each predicted table's columns, and not_found for the rest, on both tiers", async () => {
+   it("answers each predicted table's columns, and not_found for the rest", async () => {
       const source = simulatedColumns(build());
       const entries = {
          [ADDRESS]: {},
@@ -139,12 +134,6 @@ describe("simulatedColumns", () => {
       const db = await source.readDatabase(entries, "bind");
       expect(db.get(ADDRESS)).toBe(READ);
       expect(db.get("other")).toEqual({ unread: "not_found" });
-      const st = await source.readStorage(
-         entries as unknown as Record<string, ManifestEntry>,
-         undefined,
-         "retry",
-      );
-      expect(st.get(ADDRESS)).toBe(READ);
    });
 });
 
@@ -165,44 +154,21 @@ describe("every read goes through the one source, with its trigger", () => {
       expect(b.hasUnreadDatabaseTables()).toBe(false);
    });
 
-   it("the storage= tier's retry", async () => {
-      let answer: ObservedColumns = UNREAD;
-      const { source, reads } = recordingSource(() => answer);
-      const b = await lifecycle(source);
-      b.bind({
-         storage: stored(),
-         storageObserved: new Map([["stored-orders", UNREAD]]),
-      });
-      await advance(1_000);
-      answer = READ;
-      await advance(2_000);
-      await advance(60_000);
-      expect(reads).toEqual([
-         "storage:retry:stored-orders",
-         "storage:retry:stored-orders",
-      ]);
-   });
-
-   it("the rebind after a failed stored read, on both tiers", async () => {
+   it("the rebind after a failed stored read", async () => {
       const { source, reads } = recordingSource(() => READ);
       const b = await lifecycle(source);
       b.bind({
          database: database(),
          databaseAsGiven: true,
          observed: new Map([[ADDRESS, READ]]),
-         storage: stored(),
-         storageObserved: new Map([["stored-orders", READ]]),
       });
       b.reportIncompatible([ADDRESS]);
       await advance(0);
-      expect(reads).toEqual([
-         `database:bind:${ADDRESS}`,
-         "storage:bind:stored-orders",
-      ]);
+      expect(reads).toEqual([`database:bind:${ADDRESS}`]);
       expect(b.hasUnreadDatabaseTables()).toBe(false);
    });
 
-   it("a run's hold of the tables it would carry", async () => {
+   it("a run's hold of the tables it would carry, never a storage destination's entry", async () => {
       const { source, reads } = recordingSource(() => READ);
       const b = await lifecycle(source);
       const held = await b.holdCarriedToContracts({
@@ -215,10 +181,7 @@ describe("every read goes through the one source, with its trigger", () => {
             contract: contractFor(),
          } as unknown as ManifestEntry,
       });
-      expect(reads.sort()).toEqual([
-         `database:run:${ADDRESS}`,
-         "storage:run:stored-orders",
-      ]);
+      expect(reads).toEqual([`database:run:${ADDRESS}`]);
       expect(held.unread.size).toBe(0);
    });
 });
@@ -240,15 +203,13 @@ describe("readColumnsFrom", () => {
 });
 
 describe("a released lifecycle", () => {
-   it("reads nothing more: no retry on either tier, no rebind", async () => {
+   it("reads nothing more: no retry, no rebind", async () => {
       const { source, reads } = recordingSource(() => UNREAD);
       const b = await lifecycle(source);
       b.bind({
          database: database(),
          databaseAsGiven: true,
          observed: new Map([[ADDRESS, UNREAD]]),
-         storage: stored(),
-         storageObserved: new Map([["stored-orders", UNREAD]]),
       });
       b.dispose();
       b.reportIncompatible([ADDRESS]);
@@ -266,7 +227,6 @@ describe("a released lifecycle", () => {
             await gate;
             return new Map(Object.keys(entries).map((id) => [id, READ]));
          },
-         readStorage: async () => new Map(),
       };
       const b = await lifecycle(source);
       b.bind({

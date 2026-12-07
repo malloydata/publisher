@@ -472,8 +472,9 @@ jobs:
       contents: read
       issues: write
       pull-requests: read
-      # The preview names the newest commit that passed the gates.
+      # The preview reads each commit's gate marks and the gate runs.
       statuses: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -485,11 +486,7 @@ jobs:
       - name: Rewrite the Next release issue
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          node scripts/release/next-release.mjs --out preview >/dev/null
-          node scripts/release/preview.mjs update --plan preview/plan.json --notes preview/notes.md \
-            --creator "$EVIDENCE_BOT"
+        run: node scripts/release/preview.mjs update --creator "$EVIDENCE_BOT"
 
   # The release, in three phases (RELEASING.md, "How a release happens"):
   # stage (build, pack, check, sign; nothing released, everything in a draft
@@ -918,8 +915,9 @@ jobs:
       contents: read
       issues: write
       pull-requests: read
-      # The preview names the newest commit that passed the gates.
+      # The preview reads each commit's gate marks and the gate runs.
       statuses: read
+      actions: read
     steps:
       - name: Release App token
         id: app
@@ -984,9 +982,7 @@ jobs:
           set -euo pipefail
           git fetch --tags --force origin >/dev/null
           git checkout -q origin/main
-          node scripts/release/next-release.mjs --out preview >/dev/null
-          node scripts/release/preview.mjs update --plan preview/plan.json --notes preview/notes.md \
-            --creator "$EVIDENCE_BOT"
+          node scripts/release/preview.mjs update --creator "$EVIDENCE_BOT"
 
   mark-release:
     name: Mark the release

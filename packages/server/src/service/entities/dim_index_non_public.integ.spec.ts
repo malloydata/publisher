@@ -12,16 +12,16 @@
  *  - a child source that internalizes an inherited indexed dimension via
  *    ``include { internal: ... }`` (the tag can't be stripped in Malloy)
  *    gets no fingerprint on the child while the load still succeeds;
- *  - an ``#(index)`` tag on an *internal measure* is skipped too, not
- *    rejected as ``not_a_dimension`` (the access check runs first: the tag is
- *    inert on any non-public field).
+ *  - an ``#(index)`` tag on an *internal measure* is skipped too, and still
+ *    warned about as ``not_a_dimension``, as on a public one, without
+ *    failing the load (the tag is inert on any non-public field).
  *
  * No external services — DuckDB runs in-process over a CSV written to a tmpdir.
  */
 
 import { describe, test } from "bun:test";
 import assert from "node:assert";
-import { compileFixture } from "./test_support";
+import { compileFixture, extractFixture } from "./test_support";
 import type { ModelCompileResult } from "./internal_types";
 
 /** The (source, field) pairs that carry an `#(index)` fingerprint. */
@@ -57,10 +57,9 @@ source: orders_discovery is orders include {
 }
 `;
 
-// An #(index) tag on an INTERNAL measure: the access check runs before the
-// dimension check, so this is a skip (inert tag), not a not_a_dimension
-// rejection — \`internal: *\` over an inherited tagged measure must never
-// fail a publish either.
+// An #(index) tag on an INTERNAL measure: a skip (inert tag) that still warns
+// not_a_dimension — \`internal: *\` over an inherited tagged measure must never
+// fail a publish.
 const INTERNAL_INDEXED_MEASURE_MODEL = `source: orders is duckdb.table('orders.csv') extend {
   internal measure:
     #(index)
@@ -108,14 +107,22 @@ describe("dim-index non-public #(index) skip (integration)", () => {
       );
    }, 30_000);
 
-   test("skips an internal #(index) measure (access check precedes the dimension check)", async () => {
+   test("skips an internal #(index) measure, and warns that it is not a dimension", async () => {
       const result = await compile(INTERNAL_INDEXED_MEASURE_MODEL);
 
       assert.strictEqual(
          result.compileStatus,
          "SUCCESS",
-         `expected SUCCESS (skip, not a not_a_dimension rejection); got ${result.compileStatus} (${result.errorMessage})`,
+         `expected SUCCESS (a warning, never a load failure); got ${result.compileStatus} (${result.errorMessage})`,
       );
       assert.deepEqual(fingerprinted(result), []);
+      const { findings } = await extractFixture({
+         "orders.csv": "rep_id,channel_name\n1,web\n2,store\n",
+         "model.malloy": INTERNAL_INDEXED_MEASURE_MODEL,
+      });
+      assert.deepEqual(
+         findings.map((f) => f.reason),
+         ["not_a_dimension"],
+      );
    }, 30_000);
 });

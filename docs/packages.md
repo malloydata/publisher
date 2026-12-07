@@ -64,7 +64,7 @@ The fields the server reads:
 | `scope`            | Deprecated at the root: declare it as `materialization.scope`. `"package"` (the default) or `"version"`. Any other value fails the package load.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `skillSets`        | Named skill sets the package declares, keyed by set name: `{ path, description?, overrides? }`. Its `default` set holds the package's own skills. See [Skill sets and workflows](#skill-sets-and-workflows). |
 | `workflows`        | Named workflows the package declares, keyed by workflow name: `{ description?, instructions, skillSets? }`, where `skillSets` lists set names. See [Skill sets and workflows](#skill-sets-and-workflows). |
-| `retrieval`        | How `get_context` searches and indexes this package: `fcj` (the engine's settings, such as `perTarget` and `judge`), `sourceSummary` (`{ "enabled": "auto" \| true \| false }`), and `prompts` (a file path inside the package for each of `judge`, `docParts`, `questions`, `sourceSummary`). Any other key under `retrieval`, or an invalid value, fails the package load, except `engine`, `representation`, `keyphrases`, `refine`, `rerank`, `sourceMatch` and the prompts `keyphrase`, `refine`, `rerank` and `sourceMatch`: those no longer do anything, are ignored, and are named in the package's `warnings`. See [configuration.md](configuration.md#package-settings-retrieval-in-publisherjson). |
+| `retrieval`        | How `get_context` searches and indexes this package: `fcj` (the engine's settings, such as `judge` and `values`), `sourceSummary` (`{ "enabled": "auto" \| true \| false }`), and `prompts` (a file path inside the package for each of `judge`, `docParts`, `questions`, `sourceSummary`). Any other key under `retrieval`, or an invalid value, fails the package load (`engine` among them), except `representation`, `keyphrases`, `refine`, `rerank`, `sourceMatch` and the prompts `keyphrase`, `refine`, `rerank` and `sourceMatch`: those no longer do anything, are ignored, and are named in the package's `warnings`. See [configuration.md](configuration.md#package-settings-retrieval-in-publisherjson). |
 
 Unknown top-level keys are ignored and preserved. Inside `retrieval` they are not: an unknown key fails the
 package load with a message naming the valid ones. `version` is read when the package is published
@@ -335,9 +335,13 @@ with the line and the spelling it meant:
   attempt at a route Publisher reads (`#(doc)`, `#(markdown)`, `#(classification)`, `#(carries)`,
   `#(secure)`, `#(index)`, `#(dbmeta)`) but does not reach it.
 - `materialization-near-miss` (a load failure): a near miss of a materialization route or directive,
-  `#@ persist`, `#@ preaggregate`, `#(materialize)` and `#(rollup)`, so `#(materialise)`, `#(Materialize)` and `#(preaggregates)` are caught. A
+  `#@ persist`, `#@ preaggregate`, `#(materialize)`, `#(rollup)`, `#(extract)` and `#(column)`, so `#(materialise)`, `#(Materialize)`, `#(preaggregates)` and `#(colum)` are caught, and so is one of these routes with its payload glued on (`#(extract)into="…"`), which Malloy routes nowhere: put a space after the route. A
   declaration that silently builds nothing is a mistake in the model, so it fails the publish and
   the load ([materialization.md](materialization.md#fails-the-load-or-refused-alone)).
+- `column-unparseable`, `column-unknown-key` and `column-invalid` (load failures): a `#(column)`
+  note on any field, a query's or view's output included, that does not parse, sets a key other than
+  `compare=`, or sets a `compare=` other than `"exact"` ([extracts.md](extracts.md#declaring-how-a-column-compares)).
+  On a query's or view's output, `#(column)` is the only route this check reads.
 - `annotation-malformed-route`: a prefix Malloy cannot route at all, such as `#percent` (write
   `# percent` for a tag, or `#(name)` for an app route). Malloy warns about these when it compiles,
   and the package now carries the warning.
@@ -357,6 +361,12 @@ their line, and a misspelled gate or materialization route as an `error` (code
 save. A capitalized directive (`#@ Persist`, `# Persist`) is a materialization
 near miss too: Malloy reads only the lower-case `persist`. They are
 counted in `publisher_annotation_findings_total` with the other annotation findings.
+
+A note on a route Publisher reads also fails the load when it sits where its route does not
+attach (`#(secure)` on a source, `#(materialize)` on a view, `#(index)` on a given), with the
+route's `-invalid` code, and when a tag route's payload does not parse (`#(dbmeta)`,
+`#(index)`), with its `-unparseable` code. [annotation-reference.md](annotation-reference.md)
+lists where each route attaches, generated from the route registry.
 
 ## Lifecycle: what is served
 

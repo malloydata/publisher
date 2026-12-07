@@ -20,6 +20,9 @@ import {
 } from "./build_plan_compile";
 import { setEventLoopYieldBudgetMsForTesting } from "../../event_loop_yield";
 import * as modelRuntime from "../../model_runtime";
+// Installs the observer that logs and counts a finding reported outside a
+// collected derivation, as every server that runs a plan has loaded it.
+import "../run/run_plan";
 
 /**
  * Compiling a package's build plan on the main thread (build_plan_compile.ts):

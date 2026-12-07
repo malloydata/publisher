@@ -30,7 +30,6 @@ import {
    servedFromOf,
 } from "./materialization/serve/leg";
 import type { RollupVariantServe } from "./materialization/serve/rollup_variants";
-import { tablesReadForGates } from "./materialization/serve/bindings";
 import { answerOf, recordingManifest, variantsOf } from "./query_serving";
 import {
    readStringCapabilities,
@@ -72,11 +71,11 @@ afterAll(async () => {
 const binding = (sourceName: string, extra: Partial<Binding> = {}): Binding =>
    ({
       kind: "persist",
-      tier: "storage",
+      tier: "database",
       sourceName,
-      destinationName: "lake",
+      connectionName: "duckdb",
       virtualHandle: `eid-${sourceName}`,
-      tablePath: `lake.t_${sourceName}`,
+      tablePath: `t_${sourceName}`,
       // The gate column of the author compile below, stored exactly.
       schema: [{ name: "acct", type: "DECIMAL(38,0)" }],
       ...extra,
@@ -84,9 +83,8 @@ const binding = (sourceName: string, extra: Partial<Binding> = {}): Binding =>
 
 /**
  * A snapshot holding each of `bindings`' column contracts as its build
- * records it: a `storage=` column's gate exact by its stored type, a
- * database column unless the bind found it held as a double
- * (`retypedColumns`).
+ * records it: a column's gate exact unless the bind found it held as a
+ * double (`retypedColumns`).
  */
 const pinnedOver = (bindings: readonly Binding[]) =>
    pin(
@@ -111,17 +109,11 @@ const pinnedOver = (bindings: readonly Binding[]) =>
                              nativeType: c.type,
                              collation: null,
                              compare: "exact" as const,
-                             gateExact:
-                                b.tier === "storage"
-                                   ? gateColumnTypeExact(c.type, undefined)
-                                   : !retyped.some(
-                                        (r) =>
-                                           r.name === c.name &&
-                                           !gateColumnTypeExact(
-                                              r.type,
-                                              undefined,
-                                           ),
-                                     ),
+                             gateExact: !retyped.some(
+                                (r) =>
+                                   r.name === c.name &&
+                                   !gateColumnTypeExact(r.type, undefined),
+                             ),
                           },
                        ]
                      : [],
@@ -147,7 +139,7 @@ const legAnswer = (extra: Partial<LegAnswer> = {}): LegAnswer => ({
    ...extra,
 });
 
-function storageRoute(bindings: Binding[]): RouteDecision<LegAnswer> {
+function servedRoute(bindings: Binding[]): RouteDecision<LegAnswer> {
    return {
       served: "variant",
       kind: "served",
@@ -186,39 +178,23 @@ describe("Answer", () => {
       expect(servedFromOf(answer)).toBeUndefined();
    });
 
-   it("reads a storage route as a storage hit with its tables", () => {
+   it("reads a served copy route as a database hit with its tables", () => {
       const bindings = [binding("daily")];
-      const answer = answerOf(storageRoute(bindings)) as RoutedAnswer;
+      const answer = answerOf(servedRoute(bindings)) as RoutedAnswer;
       expect(answer.leg).toBe("served");
       expect(answer.answer.runnable).toBe(runnable);
       expect(answer.answer.virtualMap).toBe(virtualMap);
       expect(answer.answer.shapeBindings).toEqual(bindings);
       expect(answer.answer.tablesRead).toEqual(bindings);
-      expect(servedFromOf(answer)).toBe("storage");
+      expect(servedFromOf(answer)).toBe("database");
    });
 
-   it("reads a database rollup route as a database hit, not a storage hit", () => {
+   it("reads a database rollup route as a database hit", () => {
       const answer = answerOf(rollupRoute) as RoutedAnswer;
       expect(answer.leg).toBe("rollup");
       expect(answer.answer.rollupMember).toBe("orders__by_day");
       expect(answer.answer.virtualMap).toBeUndefined();
       expect(servedFromOf(answer)).toBe("database");
-   });
-
-   it("reads a storage= #(rollup) rollup route as a storage hit", () => {
-      const b = { ...binding("rollup"), kind: "rollup" as const };
-      const answer = answerOf({
-         ...rollupRoute,
-         extra: legAnswer({
-            rollupMember: "orders__rollup__category",
-            virtualMap,
-            shapeBindings: [b],
-         }),
-      }) as RoutedAnswer;
-      expect(answer.leg).toBe("rollup");
-      expect(answer.answer.virtualMap).toBe(virtualMap);
-      expect(answer.answer.shapeBindings).toEqual([b]);
-      expect(servedFromOf(answer)).toBe("storage");
    });
 
    it("lets a join-to-rollup answer's query-source table decide whether a failed run degrades (known limitation 26)", () => {
@@ -233,7 +209,7 @@ describe("Answer", () => {
          }),
       }) as RoutedAnswer;
       expect(answer.answer.shapeBindings).toEqual([source, rollup]);
-      expect(servedFromOf(answer)).toBe("storage");
+      expect(servedFromOf(answer)).toBe("database");
       // The rollup alone would degrade; the query source's table vetoes.
       expect(
          canDegradeToLive(answer, new Error("store down"), {
@@ -244,7 +220,7 @@ describe("Answer", () => {
    });
 
    it("never mutates: each stage returns a new frozen record", () => {
-      const routed = answerOf(storageRoute([binding("daily")])) as RoutedAnswer;
+      const routed = answerOf(servedRoute([binding("daily")])) as RoutedAnswer;
       const failed = liveFallbackAnswer(routed);
       const read = new Set(["k1"]);
       const answered = answeredWith(failed, read);
@@ -259,9 +235,9 @@ describe("Answer", () => {
       expect(LIVE_ANSWER.databaseRead.size).toBe(0);
    });
 
-   it("reads a failed storage run answered live as live_fallback, never a hit", () => {
+   it("reads a failed served copy run answered live as live_fallback, never a hit", () => {
       const answer = liveFallbackAnswer(
-         answerOf(storageRoute([binding("daily")])) as RoutedAnswer,
+         answerOf(servedRoute([binding("daily")])) as RoutedAnswer,
       );
       expect(servedFromOf(answer)).toBe("live_fallback");
    });
@@ -269,18 +245,18 @@ describe("Answer", () => {
 
 describe("canDegradeToLive", () => {
    const open = { hasLiveRunnable: true, aborted: false };
-   const storage = (fallback?: string) =>
+   const served = (fallback?: string) =>
       answerOf(
-         storageRoute([
+         servedRoute([
             binding("daily", {
                freshnessFallback: fallback,
             } as Partial<Binding>),
          ]),
       );
 
-   it("degrades a storage answer whose shape's bindings all say live", () => {
+   it("degrades a served copy answer whose shape's bindings all say live", () => {
       expect(
-         canDegradeToLive(storage("live"), new Error("store down"), open),
+         canDegradeToLive(served("live"), new Error("store down"), open),
       ).toBe(true);
    });
 
@@ -308,15 +284,15 @@ describe("canDegradeToLive", () => {
       const given = Object.assign(new Error("bad given"), {
          code: "runtime-given-missing",
       });
-      expect(canDegradeToLive(storage("live"), given, open)).toBe(false);
+      expect(canDegradeToLive(served("live"), given, open)).toBe(false);
       expect(
-         canDegradeToLive(storage("live"), new Error("x"), {
+         canDegradeToLive(served("live"), new Error("x"), {
             ...open,
             aborted: true,
          }),
       ).toBe(false);
       expect(
-         canDegradeToLive(storage("live"), new Error("x"), {
+         canDegradeToLive(served("live"), new Error("x"), {
             ...open,
             hasLiveRunnable: false,
          }),
@@ -324,7 +300,7 @@ describe("canDegradeToLive", () => {
    });
 
    it("lets an authored non-live binding veto the shape", () => {
-      expect(canDegradeToLive(storage("stale_ok"), new Error("x"), open)).toBe(
+      expect(canDegradeToLive(served("stale_ok"), new Error("x"), open)).toBe(
          false,
       );
    });
@@ -393,47 +369,22 @@ describe("the #(rollup) rollup candidate past an entry-point gate (row 1)", () =
          { modelPath: "m.malloy" },
       ).find((c) => c.kind === "rollup");
 
-   it("is tried past the gate with gated sources off (G3), and keeps it only for a database rollup", async () => {
+   it("is tried past the gate with gated sources off (G3), and keeps it for a database rollup", async () => {
       const { restore } = installSettings({});
       try {
          const candidate = rollupCandidate();
          expect(candidate?.keepsContracts).toBe(true);
-         const read = (tier: "database" | "storage") =>
-            candidate?.keepsContractsFor?.({
+         expect(
+            await candidate?.keepsContractsFor?.({
                runnable,
                tablesRead: undefined,
-               gateTablesRead: [
-                  tier === "storage" ? binding("rollup") : { tier },
-               ],
+               gateTablesRead: [{ tier: "database" }],
                shapeBindings: [],
-            } as never);
-         expect(await read("database")).toBe(true);
-         // A `storage=` rollup plan did not mark does not keep the gate
-         // (P3/P4).
-         expect(await read("storage")).toBe(false);
+            } as never),
+         ).toBe(true);
       } finally {
          restore();
       }
-   });
-
-   it("carries every table a join branch in a storage destination reads into the route", async () => {
-      const rollup = { ...binding("rollup"), kind: "rollup" as const };
-      const source = binding("flights");
-      const candidate = rollupCandidate({
-         attempt: async () => ({
-            runnable,
-            rollupSourceName: "segments__rollup",
-            virtualMap,
-            binding: rollup,
-            bindings: [source, rollup],
-         }),
-      });
-      const routed = await candidate?.attempt();
-      expect(routed?.extra).toMatchObject({
-         rollupMember: "segments__rollup",
-         virtualMap,
-         shapeBindings: [source, rollup],
-      });
    });
 
    it("carries the variant's graft scope into the answer, for govern()", () => {
@@ -467,22 +418,13 @@ describe("the served copy past an entry-point gate under G3 (gated sources off)"
    const database = binding("c", {
       kind: "materialize",
       tier: "database",
-      destinationName: "duckdb",
+      connectionName: "duckdb",
       tablePath: '"c_tbl"',
    });
-   const storage = binding("s", {
-      kind: "materialize",
-      tablePath: "main.s_tbl",
-   });
-   // The storage table read unquoted beside the database one. Only the
-   // quoting defeats the served copy's exact match against the bound
-   // `"main"."s_tbl"` (sqlTableReads ignores case), so it finds only "c_tbl".
-   const sql =
-      'SELECT 1 FROM "c_tbl" AS base LEFT JOIN main.s_tbl AS j ON j.id = base.id';
    const servedCandidate = (
       gateTablesRead: Binding[] | undefined,
       authorRunnable: QueryMaterializer = author("gated"),
-      pinned = pinnedOver([database, storage, ...(gateTablesRead ?? [])]),
+      pinned = pinnedOver([database, ...(gateTablesRead ?? [])]),
    ) =>
       variantsOf(
          makeLegs(pinned, {
@@ -491,7 +433,7 @@ describe("the served copy past an entry-point gate under G3 (gated sources off)"
                loadQuery: async () => ({
                   runnable,
                   virtualMap,
-                  bindings: [database, storage],
+                  bindings: [database],
                   // The exact-match result, which gateTablesRead overrides.
                   tablesRead: [database],
                   gateTablesRead,
@@ -518,24 +460,6 @@ describe("the served copy past an entry-point gate under G3 (gated sources off)"
       }
    };
 
-   it("judges an answer by the tables it is judged to read for its gates, so a storage table spelled another way keeps it off G3", async () => {
-      await withG3(async () => {
-         const judged = tablesReadForGates(
-            sql,
-            [database, storage],
-            [database],
-         );
-         expect(judged).toEqual([database, storage]);
-         const candidate = servedCandidate(judged);
-         // Tried past the gate (every table it may read could be in the database tier)…
-         expect(candidate.keepsContracts).toBe(true);
-         const routed = await candidate.attempt();
-         // …but the answer it produced reads a storage table: not kept.
-         expect(routed.extra?.gateTablesRead).toEqual([database, storage]);
-         expect(await candidate.keepsContractsFor!(routed.extra!)).toBe(false);
-      });
-   });
-
    it("still keeps a database-only answer under G3", async () => {
       await withG3(async () => {
          const candidate = servedCandidate([database]);
@@ -544,50 +468,17 @@ describe("the served copy past an entry-point gate under G3 (gated sources off)"
       });
    });
 
-   it("keeps an answer reading only storage tables plan admitted past their own gate, and judges a mixed one by every table it may read", async () => {
-      const kept = { ...storage, ownGateKept: true };
-      const other = binding("o", {
-         kind: "materialize",
-         tablePath: "main.o_tbl",
-      });
-      await withG3(async () => {
-         for (const [read, keeps] of [
-            [[kept], true],
-            [[database, kept], true],
-            [[kept, other], false],
-            [[storage], false],
-         ] as const) {
-            const candidate = servedCandidate([...read]);
-            const routed = await candidate.attempt();
-            expect(await candidate.keepsContractsFor!(routed.extra!)).toBe(
-               keeps,
-            );
-         }
-         // The kept table found, the other spelled another way: the fail
-         // closed read still counts the other, so the answer stays live.
-         const respelled =
-            'SELECT 1 FROM "main"."s_tbl" AS base LEFT JOIN MAIN.O_TBL AS j ON TRUE';
-         const judged = tablesReadForGates(respelled, [kept, other], [kept]);
-         expect(judged).toEqual([kept, other]);
-         const candidate = servedCandidate(judged);
-         expect(
-            await candidate.keepsContractsFor!(
-               (await candidate.attempt()).extra!,
-            ),
-         ).toBe(false);
-      });
-   });
-
-   it("L2: keeps no answer whose gate column a storage table stores as a float, under any switch", async () => {
+   it("L2: keeps no answer whose gate column a table holds as a float, under any switch", async () => {
+      // A database table whose gate column the bind found held as `type`.
       const stored = (type: string) =>
          binding("s", {
             kind: "materialize",
-            tablePath: "main.s_tbl",
-            ownGateKept: true,
+            tablePath: "s_tbl",
             schema: [
                { name: "id", type: "BIGINT" },
-               { name: "acct", type },
+               { name: "acct", type: "DECIMAL(38,0)" },
             ],
+            retypedColumns: [{ name: "acct", type }],
          });
       const { restore } = installSettings({});
       try {
@@ -595,8 +486,8 @@ describe("the served copy past an entry-point gate under G3 (gated sources off)"
             ["DECIMAL(38,0)", true],
             ["BIGINT", true],
             ["DOUBLE", false],
+            ["double precision", false],
             ["FLOAT", false],
-            ["HUGEINT", false],
          ] as const) {
             const candidate = servedCandidate([stored(type)]);
             expect(
@@ -625,26 +516,14 @@ describe("the served copy past an entry-point gate under G3 (gated sources off)"
                ).toBe(keeps);
             }
          }
-         // A gate column the table does not hold under any name: unproven.
-         const missing = servedCandidate([
-            binding("s", {
-               kind: "materialize",
-               tablePath: "main.s_tbl",
-               ownGateKept: true,
-               schema: [{ name: "id", type: "BIGINT" }],
-            }),
-         ]);
-         expect(
-            await missing.keepsContractsFor!((await missing.attempt()).extra!),
-         ).toBe(false);
          // A lock reads no column: nothing to prove.
          const lock = servedCandidate(
             [
                binding("s", {
                   kind: "materialize",
-                  tablePath: "main.s_tbl",
-                  ownGateKept: true,
+                  tablePath: "s_tbl",
                   schema: [{ name: "id", type: "DOUBLE" }],
+                  retypedColumns: [{ name: "id", type: "DOUBLE" }],
                }),
             ],
             author("locked"),
@@ -652,24 +531,16 @@ describe("the served copy past an entry-point gate under G3 (gated sources off)"
          expect(
             await lock.keepsContractsFor!((await lock.attempt()).extra!),
          ).toBe(true);
-         // A database table on a DuckLake catalog that holds the gate's
-         // column as a DOUBLE (a 128-bit integer): live. Another column
-         // held so leaves the gate alone.
-         // A database table whose gate column the bind found altered
-         // since its build: judged by the type it holds now.
-         for (const [moved, keeps] of [
-            [[{ name: "acct", type: "DOUBLE" }], false],
-            [[{ name: "acct", type: "double precision" }], false],
-            [[{ name: "acct", type: "DECIMAL(38,0)" }], true],
-            [[{ name: "total", type: "DOUBLE" }], true],
-         ] as const) {
-            const lake = servedCandidate([
-               { ...database, retypedColumns: [...moved] },
-            ]);
-            expect(
-               await lake.keepsContractsFor!((await lake.attempt()).extra!),
-            ).toBe(keeps);
-         }
+         // Another column held as a double leaves the gate alone.
+         const other = servedCandidate([
+            {
+               ...database,
+               retypedColumns: [{ name: "total", type: "DOUBLE" }],
+            },
+         ]);
+         expect(
+            await other.keepsContractsFor!((await other.attempt()).extra!),
+         ).toBe(true);
          // An author's compile that cannot be read: the served copy is
          // never answered from (its composite member cannot be checked).
          await expect(

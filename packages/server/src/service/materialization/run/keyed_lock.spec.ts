@@ -125,7 +125,6 @@ describe("the owned-name lock", () => {
          buildOneSource: async () => {
             throw new Error("not built in this spec");
          },
-         reclaimStorageTablesFromFailedRun: async () => {},
          // A retire that takes the table lock, as the service's does.
          tableNotOwned: (env, pkg) =>
             claims.withTableLock(env, pkg, async () => {}),

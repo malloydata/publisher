@@ -27,7 +27,6 @@ import { resetMaterializationTelemetryForTesting } from "../../../src/materializ
 import {
    type Answer,
    freshLoadPool,
-   LAKE,
    type LoadedFixture,
    loadFixture,
    type Outcome,
@@ -66,7 +65,7 @@ source: fl is ${TABLE} extend {
 }
 
 # bar_chart
-#@ persist storage="${LAKE}"
+#@ persist
 query: by_carrier is fl -> { group_by: carrier; aggregate: n, dist; order_by: dist desc }
 
 #@ persist
@@ -78,8 +77,8 @@ query: top is fl -> { group_by: carrier; aggregate: n; order_by: n desc, carrier
 #@ persist
 query: by_month is fl -> { group_by: m is ts.month; aggregate: n; order_by: m }
 
-#@ persist storage="${LAKE}"
-query: by_month_stored is fl -> { group_by: m is ts.month; aggregate: n, dist; order_by: m }
+#@ persist
+query: by_month_dist is fl -> { group_by: m is ts.month; aggregate: n, dist; order_by: m }
 
 #@ persist
 query: listing is fl -> { select: id, carrier, tenant; order_by: id }
@@ -181,7 +180,7 @@ const FILES = {
    "other.malloy": OTHER_FILE,
 };
 
-/** A number's integer/decimal subtype, which a `storage=` read loses (a separate tolerance, as for views). */
+/** A number's integer/decimal subtype, which a stored read loses (a separate tolerance, as for views). */
 function stripSubtype(t: unknown): unknown {
    if (Array.isArray(t)) return t.map(stripSubtype);
    if (t && typeof t === "object") {
@@ -220,12 +219,20 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
 
    /** Shapes queried live before the bind, served after it, by model. */
    const served: [label: string, model: string, malloy: string][] = [
-      ["an exact call, storage=", "m.malloy", "run: by_carrier"],
+      ["an exact call", "m.malloy", "run: by_carrier"],
       ["a backticked call", "m.malloy", "run: `by_carrier`"],
-      ["an exact call, database", "m.malloy", "run: by_carrier_database"],
+      [
+         "an exact call ordered by two columns",
+         "m.malloy",
+         "run: by_carrier_database",
+      ],
       ["a limited query", "m.malloy", "run: top"],
-      ["a timeframe column, database", "m.malloy", "run: by_month"],
-      ["a timeframe column, storage=", "m.malloy", "run: by_month_stored"],
+      ["a timeframe column", "m.malloy", "run: by_month"],
+      [
+         "a timeframe column beside two measures",
+         "m.malloy",
+         "run: by_month_dist",
+      ],
       ["a query that selects", "m.malloy", "run: listing"],
       ["a query that selects duplicate rows", "m.malloy", "run: with_dupes"],
       ["an inline run target", "inline.malloy", "run: inline_target"],
@@ -340,10 +347,10 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
       expect(fixture.buildErrors).toEqual({});
       expect(fixture.built.map((b) => `${b.name}:${b.tier}`).sort()).toEqual(
          [
-            "by_carrier__query:storage",
+            "by_carrier__query:database",
             "by_carrier_database__query:database",
             "by_month__query:database",
-            "by_month_stored__query:storage",
+            "by_month_dist__query:database",
             "elsewhere__query:database",
             "flagged__query:database",
             "inline_target__query:database",
@@ -445,7 +452,7 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
             QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
          );
          expect(byName.path?.servedBy.kind).toBe("query");
-         expect(byName.servedFrom).toBe("storage");
+         expect(byName.servedFrom).toBe("database");
          const before = live.get("m.malloy\u0000run: by_carrier")!;
          expect(byName.compactResult as unknown).toEqual(before.rows);
       });
@@ -471,7 +478,7 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
          const before = live.get(`${model}\u0000${malloy}`)!;
          const after = answerOf(await fixture.run(model, malloy, givens));
          expect(after.servedBy).not.toBe("query");
-         expect(after.servedFrom).not.toBe("storage");
+         expect(after.servedFrom).not.toBe("database");
          expect(rowDifference(before.rows, after.rows)).toBeUndefined();
          const result = await fixture.pkg
             .getModel(model)!
@@ -632,7 +639,6 @@ describe("R4: a persisted named query answers its exact call, equal to live", ()
          "a join to another model source after the query",
          "query",
          "m.malloy",
-         // A database table: a storage= one cannot join a warehouse source.
          "run: by_carrier_database -> { extend: { join_one: cc is carrier_counts on carrier = cc.carrier }; select: carrier, n, cc.c; order_by: carrier }",
       ],
    ];

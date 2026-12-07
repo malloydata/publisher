@@ -39,7 +39,6 @@ export const SAFE_VALUES: Readonly<Capabilities> = Object.freeze({
    incrementalTargetDml: false,
    merge: false,
    mergeGatedByServerVersion: false,
-   pairDelta: false,
    transactionalSwap: false,
    relationProbe: false,
    tableOwnership: false,
@@ -53,12 +52,15 @@ export const SAFE_VALUES: Readonly<Capabilities> = Object.freeze({
    foldsTableNameCase: false,
    decodedTablePath: false,
    utcSessions: false,
+   naiveWatermarkExact: false,
+   bytewiseStringCompare: false,
    leafBudget: 50,
    passthroughNumericAsDouble: false,
    catalogHidesTables: false,
    stringCollation: undefined,
    describesWithoutRunning: false,
    ungroupableTypes: undefined,
+   mixedBigintKeys: false,
    unprovenKeyGrouping: undefined,
    binary64Types: undefined,
    containerCatalog: undefined,
@@ -90,13 +92,21 @@ export const EVIDENCE: Readonly<
    Record<DialectName, Readonly<Partial<Record<keyof Capabilities, Evidence>>>>
 > = {
    duckdb: {
+      naiveWatermarkExact: {
+         unverified:
+            "a naive TIMESTAMP literal compared with a naive column, as written; no extract conformance probe yet",
+      },
+      bytewiseStringCompare: {
+         unverified:
+            "a session with no default_collation compares bytewise; no extract conformance probe yet",
+      },
+      incrementalSourceRange: duck(
+         "incrementalSourceRange: a bounded range over every watermark type's literal",
+      ),
       incrementalTargetDml: duck(
          "incrementalTargetDml: a delete and insert apply in one transaction and roll back together",
       ),
       merge: duck("merge: MERGE INTO updates and inserts"),
-      pairDelta: duck(
-         "pairDelta: a parent's rows are replaced by key in one transaction",
-      ),
       transactionalSwap: duck(
          "transactionalSwap: the swap's drop and rename roll back together",
       ),
@@ -133,11 +143,22 @@ export const EVIDENCE: Readonly<
       binary64Types: duck(
          "binary64Types: DOUBLE and FLOAT8 are binary64 with NaN equal to itself and above all",
       ),
+      mixedBigintKeys: duck(
+         "mixedBigintKeys: HUGEINT = UHUGEINT compares as DOUBLE, every other integer pair in an integer type",
+      ),
       containerCatalog: duck(
          "containerCatalog: duckdb_schemas() finds a schema, case-blind, and an attached database, and not a missing one",
       ),
    },
    postgres: {
+      naiveWatermarkExact: {
+         unverified:
+            "a naive TIMESTAMP literal compared with a naive column, as written; no extract conformance probe yet",
+      },
+      bytewiseStringCompare: {
+         unverified:
+            'COLLATE "C"; the extract integration spec runs it against PG16, not a conformance probe',
+      },
       stringCollation: pg(
          "stringCollation: pg_collation_for reads each column's collation",
       ),
@@ -191,6 +212,8 @@ export const EVIDENCE: Readonly<
       ),
    },
    standardsql: {
+      naiveWatermarkExact: NO_BIGQUERY,
+      bytewiseStringCompare: NO_BIGQUERY,
       decodedTablePath: NO_BIGQUERY,
       incrementalSourceRange: NO_BIGQUERY,
       incrementalTargetDml: NO_BIGQUERY,
@@ -208,6 +231,8 @@ export const EVIDENCE: Readonly<
       containerCatalog: NO_BIGQUERY,
    },
    snowflake: {
+      naiveWatermarkExact: NO_SNOWFLAKE,
+      bytewiseStringCompare: NO_SNOWFLAKE,
       catalogHidesTables: NO_SNOWFLAKE,
       decodedTablePath: NO_SNOWFLAKE,
       incrementalSourceRange: NO_SNOWFLAKE,
@@ -258,6 +283,10 @@ export const EVIDENCE: Readonly<
       castsToIntegerType: my("castsToIntegerType: CAST names no integer type"),
    },
    sqlserver: {
+      naiveWatermarkExact: {
+         unverified:
+            "a naive datetime2 literal compared with a datetime2 column, as written, whatever the server's zone, LANGUAGE, DATEFORMAT or the driver's useUTC: sqlserver_characterization.spec.ts, against SQL Server 2022; no SQL Server engine in CI",
+      },
       relationProbe: NO_SQLSERVER,
       tableOwnership: NO_SQLSERVER,
       castsToIntegerType: NO_SQLSERVER,

@@ -64,8 +64,7 @@
     "sources": {
       "daily@<hammer>/ch/ch.malloy": {
         "annotationFields": {
-          "name": "ch_daily",
-          "storage": "lake"
+          "name": "ch_daily"
         },
         "columns": [
           {
@@ -98,8 +97,7 @@
       },
       "rollup@<hammer>/ch/ch.malloy": {
         "annotationFields": {
-          "name": "ch_rollup",
-          "storage": "lake"
+          "name": "ch_rollup"
         },
         "columns": [
           {

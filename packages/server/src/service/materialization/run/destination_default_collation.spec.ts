@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A storage destination's session `default_collation` is held to the
- * column contract: the build records it (`contract.defaultCollation`), read
- * by the same catalog batch a bind reads its tables with, in a real DuckDB
- * session; a bind that finds another one reports `collation_changed`
+ * A DuckDB database's session `default_collation` is held to the column
+ * contract: the build records it (`contract.defaultCollation`), read by the
+ * same catalog batch a bind reads its tables with, in a real DuckDB session;
+ * a bind that finds another one reports `collation_changed`
  * (`incompatible`), and a table built under a non-default setting passes its
- * own contract at the next bind, recorded as compared unlike live.
+ * own contract at the next bind.
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -35,7 +35,6 @@ async function readCollations(): Promise<TableCollations | undefined> {
 /** The contract a build records for `t`, from what it reads now. */
 function contractOf(collations: TableCollations) {
    return deriveContract({
-      tier: "storage",
       stored: {
          dialect: "duckdb",
          columns: [
@@ -47,7 +46,6 @@ function contractOf(collations: TableCollations) {
             ? { defaultCollation: collations.defaultCollation }
             : {}),
       },
-      live: new Map([["name", "binary"]]),
    });
 }
 
@@ -63,7 +61,7 @@ async function observed() {
    };
 }
 
-describe("a destination's default_collation, held to the contract", () => {
+describe("a DuckDB database's default_collation, held to the contract", () => {
    it("reads the session's setting beside the table's collations", async () => {
       await connection.runSQL(
          "CREATE OR REPLACE TABLE t (id INTEGER, name VARCHAR)",
@@ -95,13 +93,14 @@ describe("a destination's default_collation, held to the contract", () => {
       }
    });
 
-   it("passes a table built under a non-default setting at the next bind, compared unlike live", async () => {
+   it("passes a table built under a non-default setting at the next bind, compared where it lives", async () => {
       await connection.runSQL("SET default_collation = 'nocase'");
       try {
          const contract = contractOf((await readCollations())!);
          expect(contract.defaultCollation).toBe("duckdb:nocase");
+         // A database table is read on the engine that compares it live.
          expect(contract.columns.find((c) => c.name === "name")?.compare).toBe(
-            "none",
+            "exact",
          );
          expect(compatible(contract, await observed())).toEqual({ ok: true });
       } finally {
@@ -111,7 +110,6 @@ describe("a destination's default_collation, held to the contract", () => {
 
    it("passes a table with no string column whatever the setting becomes", async () => {
       const contract = deriveContract({
-         tier: "storage",
          stored: {
             dialect: "duckdb",
             columns: [{ name: "id", nativeType: "INTEGER", isString: false }],

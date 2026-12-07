@@ -503,3 +503,55 @@ describe("what the Snowflake and DuckDB describes add", () => {
       ).toBe("INTEGER[3]");
    });
 });
+
+describe("a describer that types a column as a 128-bit integer", () => {
+   it("is refused, at any depth, with a cast to BIGINT: DuckLake holds no HUGEINT exactly", () => {
+      // As any describer might: a HUGEINT at the top, a UHUGEINT in a list.
+      const judged = judgeExtractColumns(
+         [
+            {
+               name: "big",
+               type: { kind: "scalar", origin: "bigint128", duckdb: "HUGEINT" },
+            },
+            {
+               name: "bigs",
+               type: {
+                  kind: "list",
+                  origin: "list<u128>",
+                  element: {
+                     kind: "scalar",
+                     origin: "u128",
+                     duckdb: "UHUGEINT",
+                  },
+               },
+            },
+            {
+               name: "ok",
+               type: { kind: "scalar", origin: "int8", duckdb: "BIGINT" },
+            },
+         ],
+         CTX,
+      );
+      expect(judged.columns.map((c) => [c.name, c.duckdbType])).toEqual([
+         ["big", undefined],
+         ["bigs", undefined],
+         ["ok", "BIGINT"],
+      ]);
+      expect(
+         judged.findings.map((f) => [f.code, f.location.column, f.fix.length]),
+      ).toEqual([
+         ["extract-type-unmapped", "big", 1],
+         ["extract-type-unmapped", "bigs[]", 0],
+      ]);
+      expect(judged.findings[0].fix[0]).toMatchObject({
+         requiresConfirmation: true,
+         edits: [
+            {
+               kind: "set_query_column",
+               column: "big",
+               expression: 'big::"bigint"',
+            },
+         ],
+      });
+   });
+});

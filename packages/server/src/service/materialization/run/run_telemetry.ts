@@ -21,7 +21,6 @@
  * a run records, re-exported: the rest of `run/` imports no metric itself.
  */
 
-import { instructionTier } from "../domain/placement";
 import { AsyncLocalStorage } from "async_hooks";
 import { causeChain } from "../../../driver_errors";
 import { errorCodeOf, runtimeErrorTextOf } from "../../../error_code";
@@ -40,7 +39,6 @@ import {
    recordBuildReadBytes,
    recordConnectionDigestSkipped,
    recordDropTables as recordDropTablesMetric,
-   recordStorageTableRetained as recordStorageTableRetainedMetric,
    type DropOccasion,
    recordEligibilityRefused,
    recordMaterializationRun,
@@ -54,7 +52,6 @@ import {
    type TablePlan,
 } from "../domain/table_plans";
 import {
-   type BuildInstruction,
    type BuildPlan,
    isLegacyFailedEntry,
    type ManifestEntry,
@@ -77,8 +74,6 @@ type PlannedTables = { tables: Readonly<Record<string, TablePlan>> };
 export {
    recordAttributionSkipped,
    recordAutoLoadOutcome,
-   recordBuildColumnsLeftOut,
-   recordChainedStorageBuild,
    recordContractCapture,
    recordEligibilityRefused,
    recordIncrementalStep,
@@ -154,13 +149,6 @@ export function buildKindsByAddress(
       }
    }
    return kinds;
-}
-
-/** The tier an instruction builds into, decided as the build decides it. */
-export function buildTierOf(
-   instruction: Pick<BuildInstruction, "destination">,
-): BuildTier {
-   return instructionTier(instruction);
 }
 
 /**
@@ -352,11 +340,7 @@ export function reportSourceBuilt(
    source: SourceIdentity,
    entry: Pick<
       ManifestEntry,
-      | "buildDurationMs"
-      | "rowCount"
-      | "queryCostBytes"
-      | "refresh"
-      | "storageDestinationName"
+      "buildDurationMs" | "rowCount" | "queryCostBytes" | "refresh"
    >,
 ): void {
    const run = currentRun.getStore();
@@ -390,9 +374,6 @@ export function reportSourceBuilt(
       ...(typeof entry.queryCostBytes === "number"
          ? { bytesRead: entry.queryCostBytes }
          : {}),
-      ...(entry.storageDestinationName
-         ? { destinationName: entry.storageDestinationName }
-         : {}),
       ...(entry.refresh === "none" ? { refresh: "skipped" } : {}),
    });
 }
@@ -409,8 +390,6 @@ export function reportSourceFailed(
       method: BuildMethod;
       /** Absent when the source failed before its build started. */
       durationMs?: number;
-      /** The configured destination name, for a `storage=` build. */
-      destination?: string;
    },
    err: unknown,
    retryable: BuildRetryable,
@@ -458,7 +437,6 @@ export function reportSourceFailed(
       outcome: failureClass === "none" ? "cancelled" : "failed",
       failureClass,
       ...errorLogFields(err),
-      ...(source.destination ? { destinationName: source.destination } : {}),
    });
 }
 
@@ -540,14 +518,13 @@ export function recordOmissions(
 
 /**
  * Which reclaim pass ran (`materialization.reclaim.finished`'s `pass`): a
- * failed run's tables (`failed_run`), a run's retired tables
+ * run's retired tables
  * (`retired_runs`), the tables a readable name replaced (`renamed`), an
  * archived version's (`version_archived`), the reclaim a version owed
  * (`owed`), a deleted version's (`version_deleted`), and the sweep at
  * startup (`startup`).
  */
 export type ReclaimPass =
-   | "failed_run"
    | "retired_runs"
    | "renamed"
    | "version_archived"
@@ -559,7 +536,6 @@ interface ReclaimTally {
    dropped: number;
    failed: number;
    kept: number;
-   retained: number;
 }
 
 const currentReclaim = new AsyncLocalStorage<ReclaimTally>();
@@ -567,7 +543,7 @@ const currentReclaim = new AsyncLocalStorage<ReclaimTally>();
 /**
  * Run one reclaim pass, then log what it did as
  * `materialization.reclaim.finished` (info; warn when a drop failed): the
- * tables it dropped, failed to drop, kept and retained, and how long it
+ * tables it dropped, failed to drop and kept, and how long it
  * took. A pass that touched no table logs nothing. A pass run inside
  * another is counted in the outer one.
  */
@@ -582,13 +558,13 @@ export async function withReclaimReport<T>(
    fn: () => Promise<T>,
 ): Promise<T> {
    if (currentReclaim.getStore()) return fn();
-   const tally: ReclaimTally = { dropped: 0, failed: 0, kept: 0, retained: 0 };
+   const tally: ReclaimTally = { dropped: 0, failed: 0, kept: 0 };
    const startedAt = Date.now();
    try {
       return await currentReclaim.run(tally, fn);
    } finally {
-      const { dropped, failed, kept, retained } = tally;
-      if (dropped + failed + kept + retained > 0) {
+      const { dropped, failed, kept } = tally;
+      if (dropped + failed + kept > 0) {
          logger[failed > 0 ? "warn" : "info"](
             "materialization.reclaim.finished",
             {
@@ -597,7 +573,6 @@ export async function withReclaimReport<T>(
                dropped,
                failed,
                kept,
-               retained,
                durationMs: Date.now() - startedAt,
             },
          );
@@ -614,13 +589,6 @@ export function recordDropTables(
    const tally = currentReclaim.getStore();
    if (tally) tally[outcome === "success" ? "dropped" : "failed"]++;
    recordDropTablesMetric(outcome, tier, occasion);
-}
-
-/** Record a table a failed run retained, and count it in its reclaim pass. */
-export function recordStorageTableRetained(): void {
-   const tally = currentReclaim.getStore();
-   if (tally) tally.retained++;
-   recordStorageTableRetainedMetric();
 }
 
 /** Count a table a reclaim pass decided to keep. */

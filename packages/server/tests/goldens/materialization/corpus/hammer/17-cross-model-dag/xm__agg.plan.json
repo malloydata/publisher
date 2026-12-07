@@ -48,8 +48,7 @@
     "sources": {
       "daily@<hammer>/xm/agg.malloy": {
         "annotationFields": {
-          "name": "xm_daily",
-          "storage": "lake"
+          "name": "xm_daily"
         },
         "columns": [
           {

@@ -46,9 +46,17 @@ const MODEL = `##! experimental.persistence
 #@ persist name="daily"
 source: daily is duck.sql("SELECT 1 AS id, 2 AS amount") -> { select: id, amount }
 `;
-/** An environment DuckDB connection; its setupSQL is part of its digest. */
-function duck(setupSQL: string) {
-   return { name: "duck", type: "duckdb", duckdbConnection: { setupSQL } };
+/**
+ * An environment DuckDB connection whose digest is `fingerprint`: an edit to
+ * it is an edit that changes the data the connection reaches.
+ */
+function duck(fingerprint: string) {
+   return {
+      name: "duck",
+      type: "duckdb",
+      fingerprint,
+      duckdbConnection: { setupSQL: "SELECT 1" },
+   };
 }
 
 let root: string;
@@ -91,7 +99,7 @@ async function newEnvironment(
    extraConnections: unknown[] = [],
 ): Promise<Environment> {
    const env = await Environment.create("testEnv", envPath, [
-      duck("SELECT 1") as never,
+      duck("data-1") as never,
       ...(extraConnections as never[]),
    ]);
    opened.push(env);
@@ -118,7 +126,7 @@ async function publish(
 }
 
 beforeEach(async () => {
-   // The edit under test changes a DuckDB connection's setupSQL.
+   // The connections under test carry a setupSQL.
    restoreSettings = installSettings({
       env: { PUBLISHER_ALLOW_DUCKDB_SETUP_SQL: "true" },
    }).restore;
@@ -162,12 +170,12 @@ async function compiled(pkg: Package): Promise<string[]> {
 
 async function editConnection(
    env: Environment,
-   setupSQL: string,
+   fingerprint: string,
    extra: unknown[] = [],
 ) {
    await env.update({
       name: "testEnv",
-      connections: [duck(setupSQL), ...extra],
+      connections: [duck(fingerprint), ...extra],
    } as never);
 }
 
@@ -204,7 +212,7 @@ describe("a connection edit re-derives the loaded build plans", () => {
       expect(before).toHaveLength(1);
       expect(await compiled(v1)).toEqual(before);
 
-      await editConnection(env, "SELECT 2");
+      await editConnection(env, "data-2");
       await v1.whenBuildPlanCurrent();
 
       const after = await compiled(v1);
@@ -218,7 +226,7 @@ describe("a connection edit re-derives the loaded build plans", () => {
       const v2 = (await publish(env, source("2.0.0"))).loaded;
       expect(planned(v2)).toEqual(planned(v1));
 
-      await editConnection(env, "SELECT 3");
+      await editConnection(env, "data-3");
       await Promise.all([v1.whenBuildPlanCurrent(), v2.whenBuildPlanCurrent()]);
 
       expect(planned(v1)).toEqual(await compiled(v1));
@@ -239,7 +247,7 @@ source: daily_live is daily extend {
       const before = planned(v1);
       expect(reads()).toEqual([before]);
 
-      await editConnection(env, "SELECT 4");
+      await editConnection(env, "data-4");
       await v1.whenBuildPlanCurrent();
 
       expect(planned(v1)).not.toEqual(before);
@@ -251,7 +259,7 @@ source: daily_live is daily extend {
       const v1 = (await publish(env, source("1.0.0"))).loaded;
       const before = planned(v1);
 
-      await editConnection(env, "SELECT 1");
+      await editConnection(env, "data-1");
       await v1.whenBuildPlanCurrent();
 
       expect(planned(v1)).toEqual(before);
@@ -275,7 +283,7 @@ describe("re-deriving after a connection edit", () => {
             });
          },
       );
-      await editConnection(env, "SELECT 9");
+      await editConnection(env, "data-9");
       await v1.whenBuildPlanCurrent();
 
       expect(v1.isBuildPlanUnavailable()).toBe(true);
@@ -301,7 +309,7 @@ describe("re-deriving after a connection edit", () => {
             annotationFindings: [
                {
                   route: "@",
-                  tier: "malformed",
+                  outcome: "malformed",
                   code: "persist-unknown-key",
                   message: '#@ persist source "s": `nmae=` is not a key',
                   model: "m.malloy",
@@ -333,7 +341,7 @@ describe("re-deriving after a connection edit", () => {
       const v1 = (await publish(env, source("1.0.0"))).loaded;
       const [before] = planned(v1);
 
-      await editConnection(env, "SELECT 4");
+      await editConnection(env, "data-4");
       // Not awaited: run creation must wait for the re-derivation itself.
       const err = await serviceOver(env)
          .createMaterialization("testEnv", PKG, {
@@ -352,7 +360,7 @@ describe("re-deriving after a connection edit", () => {
       const v1 = (await publish(env, source("1.0.0"))).loaded;
       const refreshes = spyOn(Package.prototype, "refreshBuildPlan");
 
-      await editConnection(env, "SELECT 1", [
+      await editConnection(env, "data-1", [
          {
             name: "other",
             type: "duckdb",
@@ -388,8 +396,8 @@ describe("re-deriving after a connection edit", () => {
             running--;
          }
       });
-      await editConnection(env, "SELECT 5");
-      await editConnection(env, "SELECT 6");
+      await editConnection(env, "data-5");
+      await editConnection(env, "data-6");
       await Promise.all(loaded.map((p) => p.whenBuildPlanCurrent()));
       spy.mockRestore();
 
@@ -403,7 +411,7 @@ describe("re-deriving after a connection edit", () => {
       const env = await newEnvironment();
       await publish(env, source("1.0.0"));
       const publishing = publish(env, source("2.0.0"));
-      await editConnection(env, "SELECT 7");
+      await editConnection(env, "data-7");
       const v2 = (await publishing).loaded;
       await v2.whenBuildPlanCurrent();
       expect(planned(v2)).toEqual(await compiled(v2));
@@ -434,7 +442,6 @@ describe("a failed re-derivation", () => {
 
    /** The facade's plan lifecycle, whose fields these specs read. */
    function internals(pkg: Package): {
-      sourceEligibility: unknown;
       databaseSourceEligibility: unknown;
       buildPlan: unknown;
       servingPlan(): unknown;
@@ -463,20 +470,17 @@ describe("a failed re-derivation", () => {
       const v1 = (await publish(env, source("1.0.0"))).loaded;
       const state = internals(v1);
       const planBefore = v1.getBuildPlan();
-      const storageBefore = state.sourceEligibility;
       const [address] = planned(v1);
-      expect(storageBefore).toBeDefined();
       expect(database(v1).eligibleEntityIds.has(address)).toBe(true);
 
       failNextRefresh();
-      await editConnection(env, "SELECT 9");
+      await editConnection(env, "data-9");
       await v1.whenBuildPlanCurrent();
 
       expect(v1.isBuildPlanUnavailable()).toBe(true);
       // No route or run sees the pre-edit plan...
       expect(v1.getBuildPlan()).toBeNull();
       // ...but binding still matches entries as it did before the edit.
-      expect(state.sourceEligibility).toBe(storageBefore);
       expect(state.servingPlan()).toBe(planBefore);
       // Except a database table on the connection the edit changed: it was
       // built through that connection as it was, and would be read through it
@@ -515,7 +519,7 @@ source: weekly is duck2.sql("SELECT 3 AS id, 4 AS amount") -> { select: id, amou
       expect(database(v1).eligibleEntityIds.has(weekly)).toBe(true);
 
       failNextRefresh();
-      await editConnection(env, "SELECT 9", [duck2]);
+      await editConnection(env, "data-9", [duck2]);
       await v1.whenBuildPlanCurrent();
 
       expect(v1.isBuildPlanUnavailable()).toBe(true);
@@ -546,7 +550,7 @@ source: weekly is duck2.sql("SELECT 3 AS id, 4 AS amount") -> { select: id, amou
          }));
       });
 
-      await editConnection(env, "SELECT 6");
+      await editConnection(env, "data-6");
       await v1.whenBuildPlanCurrent();
       expect(v1.isBuildPlanUnavailable()).toBe(true);
       expect(v1.materialization().lastBuildPlanRefreshFailedTransiently()).toBe(
@@ -588,7 +592,7 @@ source: weekly is duck2.sql("SELECT 3 AS id, 4 AS amount") -> { select: id, amou
       const v1 = (await publish(env, source("1.0.0"))).loaded;
 
       failNextRefresh();
-      await editConnection(env, "SELECT 8");
+      await editConnection(env, "data-8");
       await v1.whenBuildPlanCurrent();
       expect(v1.isBuildPlanUnavailable()).toBe(true);
 
@@ -611,7 +615,7 @@ source: weekly is duck2.sql("SELECT 3 AS id, 4 AS amount") -> { select: id, amou
       internals(v1).buildConnectionNames = new Set(["duck", "late"]);
       const refreshes = spyOn(Package.prototype, "refreshBuildPlan");
 
-      await editConnection(env, "SELECT 1", [
+      await editConnection(env, "data-1", [
          {
             name: "late",
             type: "duckdb",

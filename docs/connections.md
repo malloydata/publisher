@@ -204,12 +204,13 @@ The script runs whenever the connection is opened, and again after it has been i
 - **Use absolute paths.** A relative path resolves against the directory the server was started from, not the environment directory. A read-write `ATTACH` of a path that does not exist there does not fail: DuckDB creates a new, empty database, and queries then run against no tables. Attach with `READ_ONLY` where you can, so a wrong path fails instead.
 - **Don't name an attachment after the connection.** The connection's own database already has its name, so `ATTACH … AS orca` on a connection named `orca` fails with `database with name "orca" already exists`.
 - **The script is withheld from API responses**, as credentials are, since it may hold them. Reads list it in `withheldFields` as `duckdbConnection.setupSQL`. An update that leaves it out keeps the stored script; to remove it, send `"setupSQL": ""`. See [Credentials in API responses](#credentials-in-api-responses).
+- **Editing the script does not move a stored table's address.** The script may hold credentials, so it is not part of the connection's digest, which every stored table's address hashes. This holds for a Databricks connection's `setupSQL` too. After an edit that changes the data the connection reads (a different `ATTACH`, a secret, a search path), run a full build, so no table built from the old data keeps serving. See [materialization.md](materialization.md#what-moves-an-address).
 
 ## DuckLake connections (`type: "ducklake"`)
 
 A `ducklake` connection attaches a [DuckLake](https://ducklake.select) lakehouse — a Postgres catalog plus an object-storage (S3/GCS) data path. Publisher attaches it lazily (on first use, never on the startup path), guarantees a derived catalog-format compatibility range, and can run fully offline. See **[ducklake.md](ducklake.md)** for the connection shape, the compatibility contract, and the DuckDB extension-provisioning / air-gapped story.
 
-The same shape also describes a storage **destination** — where a `#(materialize) storage="<name>"` source is built and served from — but a destination is **not** a connection and is declared in its own list. See [Storage destinations](#storage-destinations) below and [persist-storage-tutorial.md](persist-storage-tutorial.md).
+The same shape also describes a storage **destination** — where an extract's copy is built and served from — but a destination is **not** a connection and is declared in its own list. See [Storage destinations](#storage-destinations) below and [extracts.md](extracts.md).
 
 A `ducklake` connection pairs a **catalog** — a metadata database, typically Postgres — with **storage** — a `bucketUrl` for the Parquet data (an `s3://`/`gs://` URL in the cloud, or a local directory for dev):
 
@@ -232,14 +233,15 @@ A `ducklake` connection pairs a **catalog** — a metadata database, typically P
 }
 ```
 
-Materialized data always lands as **Parquet** in the storage bucket (Publisher disables DuckLake small-table inlining on the write path, so it never accumulates in the catalog database). A `storage=` source is always built into its destination and served from it; there is no setting that turns the tier off.
+Materialized data always lands as **Parquet** in the storage bucket (Publisher disables DuckLake small-table inlining on the write path, so it never accumulates in the catalog database).
 
 The storage credential reaches only the catalog's data path. Publisher scopes the DuckDB secret it creates to `bucketUrl` (or, when the config leaves it out, to the path the catalog recorded), and on S3 turns off DuckDB's fallback to the host's `AWS_*` keys, so a read of any other object through this connection is unsigned. See [What the storage credential reaches](ducklake.md#what-the-storage-credential-reaches).
 
 ## Storage destinations
 
-A `#(materialize) storage="<name>"` source is built into, and served from, a
-**storage destination**. Destinations are declared in
+An [extract](extracts.md)'s copy is built into, and served from, a
+**storage destination** over its target catalog. A `storage=` declaration names a destination
+too, and is [rewritten into an extract](extracts.md#rewritten-storage-declarations) at load. Destinations are declared in
 `storageDestinations`, a sibling of `connections`:
 
 ```jsonc
@@ -266,8 +268,7 @@ list it lives in, and that difference is the point:
 - **A destination is not resolvable from a model.** `connection.table(...)` /
   `connection.sql(...)`, a notebook cell, and query text all resolve against
   `connections`, so a model naming a destination does not compile — the name is
-  not in scope. Only the build path and the materialized-serve path resolve
-  destinations.
+  not in scope. Only an extract's build and its readers resolve destinations.
 - **A destination has no endpoint.** It is absent from
   `GET /connections` and `GET /connections/{name}` (404, exactly as for a name
   that does not exist), and the connection SQL endpoints cannot address it.
@@ -293,9 +294,43 @@ omit the field to leave them untouched. In the config file, or in rows restored 
 unusable entry is instead dropped with a warning: nothing can be asked to fix it
 there, and one bad entry must not take an environment offline.
 
-A `storage=` build naming a destination that is not configured fails with HTTP
-422. It does **not** fall back to a connection of that name: that fallback would
-materialize a tenant's data into a warehouse nobody chose.
+### A managed connection writes with its destination's credentials
+
+A stored source (`#(materialize)`, `#@ persist`, a rollup) on a `managed` DuckLake
+connection is built inside that connection's catalog, where the connection reads it:
+a bare `name=` in the catalog's `main`, a qualified one in `main` or a
+`readableSchemas` schema. The connection's serve attach is read-only, so its build,
+the ownership mark that follows it and a drop of its tables run on a session of
+their own that holds the catalog read-write. That session attaches with the
+**catalog and storage credentials of the storage destination over the same
+catalog** (matched as an extract's destination is: the catalog database's host,
+port and `databaseName`, the `metadataSchema`, and the data path when both state
+one). So a host can give the connection a catalog role that only reads, for
+serving, and keep the writing role on the destination.
+
+- Only the credentials are the destination's: its `postgresConnection` and its
+  `storage` keys. Where the table lands is decided by the connection, never by the
+  destination's `destinationSchema`. The data path is the connection's too: its
+  `bucketUrl` when it states one, else the path the catalog recorded, never the
+  destination's, so the files land where the catalog's own cleanup looks. A
+  failed build's recorded reason is redacted against the destination's secrets
+  as well as the connection's.
+- With **no** destination over the catalog, the connection's own credentials are
+  used, as in 0.19.0. A read-only role then fails the build (`permission denied
+  for table ducklake_snapshot`), and the source answers live.
+- With **more than one** destination over the catalog, Publisher picks the one that
+  also states the connection's data path when exactly one does; it never picks by
+  name. Otherwise that source alone is refused at build time: its
+  `SourceFailure` carries `refused: true` and `refusalReason:
+  managed_build_destination_ambiguous`, its message names the destinations, the
+  rest of the run builds, and the source answers live. A drop or ownership mark of
+  that connection's tables is refused the same way (HTTP 422,
+  `MATERIALIZATION_REFUSED`).
+
+A `storage=` declaration whose destination has no managed DuckLake connection over
+its catalog fails the package's load (`extract-destination-unconfigured`). Nothing
+falls back to a connection of that name: that would materialize a tenant's data
+into a warehouse nobody chose.
 
 ## Connection naming rules
 
@@ -591,7 +626,7 @@ local forward endpoint (`127.0.0.1`), not the real database host, so the certifi
   plus `NODE_EXTRA_CA_CERTS`. No bundle is required when the target's CA is publicly trusted.
 - `disable` — no TLS.
 
-A `storage=` build of a proxied source reaches it through its own tunnel with libpq rather
+An extract's build of a proxied source reaches it through its own tunnel with libpq rather
 than the query driver, and every mode above keeps its meaning there: libpq dials the tunnel
 endpoint as `hostaddr` while `host` stays the database's own name, so `verify-full` checks the
 certificate against the real host through the tunnel, with the same trust set the query path
@@ -623,7 +658,7 @@ applies `statementTimeoutMilliseconds`, the same way; its `sslmode` is described
   already in them is replaced by this field, with a warning logged. A connection pooler in
   transaction mode may not carry a session setting from one statement to the next. The timeout
   bounds every statement on the connection, including persisted-source builds: a database
-  materialization build and a federated `storage=` build run on sessions that carry it, so size it
+  materialization build and an extract's build run on sessions that carry it, so size it
   for the longest build, not only for interactive queries. It bounds a package load's schema
   reads too, and a schema read it cancels counts as a busy database (below).
 

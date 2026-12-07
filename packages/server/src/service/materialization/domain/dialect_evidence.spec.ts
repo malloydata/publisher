@@ -39,19 +39,23 @@ const END = "<!-- dialect-evidence:end -->";
 const UNVERIFIED_COUNTS: Record<DialectName, number> = {
    // describesWithoutRunning: read from the connector's source, which no
    // conformance probe can see (a describe that ran or created nothing
-   // leaves no trace to assert on).
-   duckdb: 1,
-   postgres: 1,
+   // leaves no trace to assert on). naiveWatermarkExact and
+   // bytewiseStringCompare: an incremental extract's bound, until an extract
+   // conformance probe lands.
+   duckdb: 3,
+   postgres: 3,
    // containerCatalog (F-03): a dataset's metadata, a schemata read; no
    // BigQuery or Snowflake runs in CI. describesWithoutRunning: the dry run.
    // nestedColumns: an ARRAY or STRUCT column read back as built.
-   standardsql: 15,
-   snowflake: 12,
+   standardsql: 17,
+   snowflake: 14,
    databricks: 5,
    trino: 0,
    presto: 3,
    mysql: 0,
-   sqlserver: 5,
+   // naiveWatermarkExact: the live characterization spec, which needs a
+   // SQL Server engine CI does not run.
+   sqlserver: 6,
 };
 
 const DIALECTS = Object.keys(CAPABILITIES) as DialectName[];

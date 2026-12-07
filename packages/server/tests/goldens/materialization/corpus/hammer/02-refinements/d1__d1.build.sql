@@ -24,7 +24,7 @@ ORDER BY 1 desc NULLS LAST
 
 source: orders is orders_pg.table('public.d1_orders')
 
-                                       
+                          
 source: daily_orders is orders -> {
   group_by: order_date
   aggregate:
@@ -40,5 +40,5 @@ source: daily_orders is orders -> {
   }
 }
 
-#@ persist name="d1_daily" storage=lake
+#@ persist name="d1_daily"
 source: daily_orders__persist is daily_orders

@@ -3,11 +3,10 @@
 
 /**
  * R4 for database `#(materialize)` (materialization v2, phase 3 pull request
- * 6): a source with no `storage=` is built into its own warehouse and the
- * served copy re-roots it on that table, read through the source's own
- * connection, so every served-copy feature applies to it as it does to a
- * `storage=` table: a stored computed dimension and timeframe, an inlined
- * join_one, a pair table, private and internal fields, a given-reading
+ * 6): a source is built into its own warehouse and the served copy re-roots
+ * it on that table, read through the source's own connection, so every
+ * served-copy feature applies to it: a stored computed dimension and
+ * timeframe, an inlined join_one, a pair table, private and internal fields, a given-reading
  * `where:` re-applied per caller, and a row-level gate grafted and proven on
  * the served compile. Every answer equals live, on DuckDB and, when
  * `PUBLISHER_TEST_POSTGRES_URL` names one, on a real Postgres (the docker
@@ -266,7 +265,7 @@ for (const tier of tiers) {
                .map((b) => [
                   b.sourceName,
                   b.tier === "database",
-                  b.destinationName,
+                  b.connectionName,
                   b.virtualHandle === fixture.tableIds[b.sourceName],
                ])
                .sort(),
@@ -305,7 +304,7 @@ for (const tier of tiers) {
             expectPairServedVia(run, PATH_COUNTS);
             // A count through the pair table's join is answered live.
             if (run.servedVia === undefined) return;
-            // The source's own warehouse: a database hit, not a storage one.
+            // The source's own warehouse: a database hit.
             expect(run.servedFrom).toBe("database");
             expect(run.servedBy?.kind).toBe("materialized");
          });
@@ -341,12 +340,6 @@ for (const tier of tiers) {
                reason: "COUNT_SEMANTICS",
             }),
          );
-      });
-
-      it("keeps a database table off every leg but the served copy", () => {
-         fixture.setBindings(fixture.bindings);
-         // The serve shape, the rollup and persisted-view legs hold none.
-         expect(fixture.model.servedStorageSourceNames()).toEqual([]);
       });
 
       it("denies a gated query with no group, as live does", async () => {
@@ -416,8 +409,8 @@ source: gated is orders_raw extend {
          // proven at read.
          expect(fixture.built).toEqual([{ name: "gated", tier: "database" }]);
          expect(fixture.verdicts).toEqual(["gated:serves"]);
-         // A database bind alone (no storage bind after it) reaches the
-         // served copy: unbound, the query is live; bound again, served.
+         // A database bind alone reaches the served copy: unbound, the
+         // query is live; bound again, served.
          const entries =
             fixture.pkg
                .materialization()

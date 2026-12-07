@@ -23,7 +23,7 @@ info:
 
     - An **environment** is a namespace for packages and connections.
 
-    - A **connection** is a warehouse handle the models read. A **destination** is where materialization builds write;
+    - A **connection** is a warehouse handle the models read. A **destination** is where extract builds write;
     it is not a connection, models cannot name it, and it is set on the environment (`destinations`).
 
     - A **package** is a record with pointers: its location, its description, and `latestVersionId`. It holds no content.
@@ -1715,13 +1715,13 @@ paths:
           description: "The request is malformed, or the Malloy or SQL in it was refused, or it crashed its connection's
             database engine and must not be resent unchanged. `reason`: `INVALID_REQUEST`, `COMPILE_ERROR`,
             `QUERY_REJECTED`, `CONNECTION_CRASHED_BY_QUERY`.
-            `EXTRACT_REFINEMENT_REFUSED` (in development): a refinement of an extract's target that its stored copy cannot answer.
-            `EXTRACT_TIMEZONE_REFUSED` (in development): a `timezone:` query reads a stored zone-dependent truncation that cannot be carried; the message names the field.
-            `EXTRACT_SQL_REFUSED` (in development): SQL the query runs on an extract-bound connection reads past its extracts' scope."
+            `EXTRACT_REFINEMENT_REFUSED`: a refinement of an extract's target that its stored copy cannot answer.
+            `EXTRACT_TIMEZONE_REFUSED`: a `timezone:` query reads a stored zone-dependent truncation that cannot be carried; the message names the field.
+            `EXTRACT_SQL_REFUSED`: SQL the query runs on an extract-bound connection reads past its extracts' scope."
         "409":
           $ref: "#/components/responses/Conflict"
-          description: "An extract the query reads cannot answer (in development; not yet emitted by any release). `reason`:
-            `EXTRACT_NOT_BUILT`: no table for its target here yet.
+          description: "An extract the query reads cannot answer. `reason`:
+            `EXTRACT_AWAITING_BUILD`: no table for its target here yet.
             `EXTRACT_REFUSED`: the extract was refused when the version loaded.
             `EXTRACT_EXPIRED`: its table is older than its `freshness.max=`."
         "403":
@@ -3288,7 +3288,7 @@ paths:
         - materialization
       summary: Drop a table the package's runs built
       description: "Drops one table a run of this package built and no version serves, addressed by its `tableId`: a
-        `database` table in one of the package's connections or a `storage` table in one of the environment's
+        `database` table in one of the package's connections or an extract's table in one of the environment's
         destinations, with the staging and backup copies a crashed build can leave beside it. Deleting a run never drops
         a table; this is the drop a caller makes before deleting the record of the run that built it. It works where the
         connection's own SQL cannot drop (a locked-down DuckDB, DuckLake or MotherDuck connection runs no DDL).
@@ -3303,7 +3303,7 @@ paths:
         `tableId`. 409 `RUN_ACTIVE` while a run of the package is active; retry once it settles. 409 `TABLE_IN_USE` when
         a
         version binds the table (a `Binding.tableId`), a committed run other than the one that recorded it names it, a
-        loaded version's bound manifest names an extract generation on it (in development; an incremental generation
+        loaded version's bound manifest names an extract generation on it (an incremental generation
         shares its base's table), or the warehouse refused because other objects depend on it. 409 `TABLE_OWNED_ELSEWHERE` when the table carries
         another package's ownership mark, or the warehouse refused because the connection may not drop it or the name
         holds something other than a table; the answer carries no `details` and does not name the holder, which the
@@ -3560,7 +3560,7 @@ paths:
       tags:
         - connections
       summary: Describe an extract query on the connection, for a proxy
-      description: "In development; not yet emitted by any release. Describes an extract query on this connection for a
+      description: "Describes an extract query on this connection for a
         `publisher` proxy whose remote it is: each output column's origin and stored types, how its strings compare, and
         the findings and notices. It takes a query slot: 503 when none is free. An origin that cannot be reached, or a
         describe that times out, is the `extract-origin-unreachable` finding inside a 200. On every dialect the route describes exactly one SELECT and executes nothing of the caller's text; the database itself enforces a single statement (on SQL Server, nothing executes) and describes the query without executing it: Postgres by extended-protocol Parse/Describe in a READ ONLY transaction; MySQL with
@@ -4617,13 +4617,15 @@ components:
           description: Logical, fully-qualified, unquoted table name to create; the server quotes each segment for the dialect.
         destinationName:
           type: string
-          description: The destination to build into. Absent means the source's own connection (a `database` build).
+          description: An extract's instruction only, the storage destination over the extract's target catalog that its
+            generation is written into (see `ExtractInstruction`). On any other instruction it is refused (400
+            `INVALID_REQUEST`, naming `destinationName`); a stored table builds only in its source's own connection.
         realization:
           $ref: "#/components/schemas/Realization"
         extract:
           $ref: "#/components/schemas/ExtractInstruction"
           description: >-
-            In development; not yet emitted by any release. The generation an
+            The generation an
             extract's build writes. Required on an extract's instruction and
             refused (400) on any other; see `ExtractInstruction` for the
             table name it requires and the write-once rule.
@@ -4794,7 +4796,10 @@ components:
             stages and `%{}` embeds, on every tier, plus every rollup over a source on that reach. Sorted. An
             over-approximation: an extra entry costs a needless re-embed, never a stale index. `[]`: no run changes
             this index. `null`: not known, so re-embed it after every run (a `compose()` source on the reach, an
-            upstream whose build is refused or reads a given, anything the plan could not place)."
+            upstream whose build is refused or reads a given, anything the plan could not place). In a plan that stores
+            nothing (no source planned, refused, skipped or omitted, and no rollup) nothing is walked, so a `compose()`
+            source, a walk's depth limit or a source on the reach that did not resolve gives `[]`; an unknown recorded
+            lookup or an unresolved indexed source is still `null`."
 
     Classification:
       type: object
@@ -5109,7 +5114,7 @@ components:
 
     Connection:
       type: object
-      description: "A warehouse handle the models read. Builds write to destinations, which are not connections
+      description: "A warehouse handle the models read. Extract builds write to destinations, which are not connections
         (`Environment.destinations`). Credential fields are write-only: accepted on create and update, never returned,
         and named in `withheldFields` so an editor can tell a set credential from an absent one. The dialect block named
         by `type` (`postgres` for `type: postgres`, …) carries the configuration; the envelope and every block reject a
@@ -5449,7 +5454,7 @@ components:
 
     Destination:
       type: object
-      description: "Where `#@ persist storage=<name>` builds write and their tables are served from. Not a connection: models
+      description: "Where extracts' tables are written and served from: the destination over an extract's target catalog. Not a connection: models
         cannot name it, the connection routes cannot reach it, and its name is independent of the connections'.
         Credential fields are write-only and named in `withheldFields`, as on a connection. The envelope rejects a field
         it does not define, and a block other than the one `type` names answers 400 `INVALID_REQUEST`."
@@ -5460,7 +5465,7 @@ components:
       properties:
         name:
           x-immutable: true
-          description: "The name `#@ persist storage=` uses. Set on create; a write that changes it answers 400 `INVALID_REQUEST`.
+          description: "The name an extract's build instruction names (`destination`), and a `storage=` declaration, rewritten into an extract at load, names. Set on create; a write that changes it answers 400 `INVALID_REQUEST`.
             `duckdb` is reserved, as for a connection: a destination named `duckdb` answers 400 `INVALID_REQUEST` with
             `details.field: name`."
           $ref: "#/components/schemas/IdentifierPattern"
@@ -5682,10 +5687,9 @@ components:
         destinationSchema:
           type: string
           x-immutable: true
-          description: "The schema a destination builds its tables into and binds them from, so an orchestrator can keep
+          description: "The schema a destination builds its extracts' tables into and binds them from, so an orchestrator can keep
             the tables it owns apart from a catalog's `main` (where people put their own). Absent means `main`, the
-            pre-existing layout. The schema must already exist in the catalog: a build does not create it. A `#@ persist
-            name=` that already names a schema keeps that schema. Must be a plain identifier (`[A-Za-z_][A-Za-z0-9_]*`).
+            pre-existing layout. The schema must already exist in the catalog: a build does not create it. Must be a plain identifier (`[A-Za-z_][A-Za-z0-9_]*`).
             Set on create and never changed, since serving reads it to find every bound table: a write that changes it
             answers 400 `INVALID_REQUEST`, and a new schema is a new destination."
       additionalProperties: false
@@ -5914,7 +5918,7 @@ components:
             $ref: "#/components/schemas/Connection"
         destinations:
           type: array
-          description: "Where materialization builds write: the `#@ persist storage=<name>` targets. Read and written as
+          description: "Where extracts' tables are written. Read and written as
             `connections` is, credentials withheld on a read. A destination is not a connection: no model can name it,
             no connection route reaches it, and its name is independent of the connections', so a connection and a
             destination may share a name and mean two configurations of one catalog (for example a read-only reader and
@@ -6014,8 +6018,7 @@ components:
             `REVISION_MISMATCH`: `RevisionMismatchDetails`. `INVALID_TRANSITION`: `InvalidTransitionDetails`.
             `INVALID_REQUEST`: `InvalidRequestDetails`, when one field is at fault. `CONFLICT`: `InvalidRequestDetails`,
             when one field's value is taken. `RESULT_TOO_LARGE`: `ResultTooLargeDetails`. `CONTENT_CHANGED`: `ContentChangedDetails`.
-            `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`, `EXTRACT_REFINEMENT_REFUSED`, `EXTRACT_TIMEZONE_REFUSED` (in development;
-            not yet emitted by any release): `ExtractUnavailableDetails`.
+            `EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`, `EXTRACT_REFINEMENT_REFUSED`, `EXTRACT_TIMEZONE_REFUSED`: `ExtractUnavailableDetails`.
             Any other reason, a new one included, carries no `details` a client should read. The schema is a plain
             object, not a union, so every generator reads it the same way."
       readOnly: true
@@ -6024,35 +6027,33 @@ components:
       type: string
       description: "The machine-readable reasons. Each operation's error responses list the reasons it answers. A new reason is
         an additive change within v1, so a client treats a reason it does not know as the status's generic case.
-        EXTRACT_NOT_BUILT, EXTRACT_REFUSED and EXTRACT_EXPIRED (each 409; in development, not yet emitted by any
-        release) mean a query read an extract (a `.table()`
+        EXTRACT_AWAITING_BUILD, EXTRACT_REFUSED and EXTRACT_EXPIRED (each 409) mean a query read an extract (a `.table()`
         of a target the package declares with `#(extract) into=`) whose own table cannot answer it: none for the target
         here, refused when the package loaded (the message says why), or older than its `freshness.max=`. An extract is
         never answered live, from its origin or from a same-named table of the managed database; the same query succeeds
         once the extract's state changes. The message names the target as the model writes it, never a physical table.
         A call of an extract's target (a named query, `<source> -> <view>`, or a query on a query-shaped source) is
-        answered from its stored copy, never live. EXTRACT_REFINEMENT_REFUSED (400, also in development) means a
+        answered from its stored copy, never live. EXTRACT_REFINEMENT_REFUSED (400) means a
         refinement of the call that the copy cannot answer: it does not compile against the copy, its `where:` reads an
         output that is not a plain projection of a same-named source field, or it nests a view target or calls it on
-        an extension of its source. EXTRACT_TIMEZONE_REFUSED (400, also in development) means a query that sets
+        an extension of its source. EXTRACT_TIMEZONE_REFUSED (400) means a query that sets
         `timezone:` reads a stored zone-dependent truncation of an extract that cannot be carried to read time (an
         aggregated `group_by: d is ts.day`): the copy holds it in the build's zone; the message names the field.
-        EXTRACT_SQL_REFUSED (400, also in development) means SQL on a connection the package extracts into
+        EXTRACT_SQL_REFUSED (400) means SQL on a connection the package extracts into
         that the package may not run: a model query's statement reading past its extracts' scope, or any statement on a
         package-scoped raw-SQL route; its message names the tables as the caller or model wrote them, never a bound physical name (`<address>__g<n>`) or another
-        package's table. EXTRACT_TARGET_REFUSED (400, also in development) means a package-scoped read of a declared
+        package's table. EXTRACT_TARGET_REFUSED (400) means a package-scoped read of a declared
         target's table in `main` (columns, collations, stats), which is not the extract; listings leave the target
         out.  In v1 only `query-model` answers EXTRACT_SQL_REFUSED, in its model-query
         form, and no operation answers EXTRACT_TARGET_REFUSED: a version's connection routes reach only its `duckdb`
-        sandbox, which binds no extract. v0's package-scoped connection routes and MCP answer both. EXTRACT_DESCRIBE_ORIGIN_REFUSED (400,
-        also in development) means the proxy describe route (`describe-extract`) was asked about a DuckDB, DuckLake or
+        sandbox, which binds no extract. v0's package-scoped connection routes and MCP answer both. EXTRACT_DESCRIBE_ORIGIN_REFUSED (400) means the proxy describe route (`describe-extract`) was asked about a DuckDB, DuckLake or
         MotherDuck connection, which it never describes. None of these is retried: EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED, EXTRACT_SQL_REFUSED, EXTRACT_TARGET_REFUSED and EXTRACT_DESCRIBE_ORIGIN_REFUSED."
       enum:
         - INVALID_REQUEST
         - ACCESS_DENIED
         - INHERITED_FILTER_UNVERIFIED
         - INDEX_SOURCE_UNBUILT
-        - EXTRACT_NOT_BUILT
+        - EXTRACT_AWAITING_BUILD
         - EXTRACT_REFUSED
         - EXTRACT_EXPIRED
         - EXTRACT_REFINEMENT_REFUSED
@@ -6117,7 +6118,7 @@ components:
     ExtractPlan:
       type: object
       description: >-
-        In development; not yet emitted by any release. What a build plan says
+        What a build plan says
         of an extract: a query-shaped target annotated `#(extract) into=` (a
         named query, a view, or a query-shaped source), whose rows are copied
         into a table of a managed database's storage destination and read in
@@ -6206,8 +6207,7 @@ components:
             query exists in no file; the build runs it from Publisher's
             compiled model. A generated extract that cannot be derived fails
             the package's load instead of being refused alone, so it is never
-            a `refusedSources` entry, and a host's empty-`fix` rejection never
-            applies to it.
+            a `refusedSources` entry.
           required: [modelPath, annotation]
           properties:
             modelPath:
@@ -6226,13 +6226,6 @@ components:
             viewName:
               type: string
               description: The declaration's view, when it is a view of `sourceName`.
-            joinName:
-              type: string
-              description: >-
-                Present when this extract is a joined source co-extracted for
-                an `inline=` join of the declaration's source: that join's
-                name. Absent on the declaration's own extract, so each
-                generated extract of one declaration is told apart.
         exactCompare:
           type: array
           description: >-
@@ -6247,14 +6240,14 @@ components:
     ExtractInstruction:
       type: object
       description: >-
-        In development; not yet emitted by any release. What a host adds to
+        What a host adds to
         the build instruction of an extract (`BuildInstruction.extract`): the
         generation it chooses for this build. Required on an instruction
         whose `sourceEntityId` is an extract's plan entry, and refused (400)
         on any other. The instruction's `tableName` must be
         `<address>__g<generation>` for a full generation, and `base.entry`'s
         table (`<address>__g<k>`) for an incremental one, bare (the table is written in the
-        destination's `destinationSchema`, as every storage build's is), for
+        destination's `destinationSchema`), for
         the plan's `ExtractPlan.address`, and its `destinationName` the storage
         destination over the target connection's catalog; otherwise the
         request answers 400. Generations are write-once: a build is refused
@@ -6385,7 +6378,7 @@ components:
     ExtractManifestFields:
       type: object
       description: >-
-        In development; not yet emitted by any release. What a build reports
+        What a build reports
         on the manifest entry of one generation of an extract, as `extract`
         (`RunManifest.entries`), and what a host stores and echoes unchanged on every
         manifest it binds that names this generation, a later version's
@@ -6408,7 +6401,7 @@ components:
 
         A manifest with no entries (v0 `{"entries": {}}`, v1 an external
         manifest `[]`) is a valid bind: it replaces the previous manifest, and
-        every target reports `not_built` (readers 409 `EXTRACT_NOT_BUILT`).
+        every target reports `awaiting_build` (readers 409 `EXTRACT_AWAITING_BUILD`).
         That is how a host unbinds a version's extracts.
 
 
@@ -6427,7 +6420,7 @@ components:
         no `dataAsOf`, a `dataAsOf` that is not an ISO 8601 timestamp with a
         date, a time and a zone, or one more than five minutes ahead of the
         server's clock) binds nothing for its
-        target, which reports `not_built` on `/status` with `problem` saying
+        target, which reports `awaiting_build` on `/status` with `problem` saying
         why; the rest of the manifest binds as usual. Two entries for one
         target, two generations or two addresses alike, bind neither:
         Publisher never picks one. `dataAsOf` is read as an instant (RFC 3339,
@@ -6435,7 +6428,7 @@ components:
         instant echoed at another precision or offset is the same `dataAsOf`.
         Binding checks the echoed `snapshot`: it must exist on the entry's
         table and be tagged with this address and generation, or the
-        generation is not built here (`not_built` with `problem`, or the
+        generation is not built here (`awaiting_build` with `problem`, or the
         previous generation kept serving).
 
 
@@ -6522,25 +6515,74 @@ components:
         upstreams:
           type: array
           description: >-
-            For a chained extract, each upstream extract generation it read.
-            It is due once a newer upstream generation binds, and its
-            `dataAsOf` is the oldest of its upstreams'.
+            Each upstream an extract's build read, by `kind`: `extract`, a
+            generation of another of the package's extracts (a chained
+            extract); `stored`, a stored table of the package's own (a
+            `#(materialize)` source, a `#(rollup)` rollup, a `#@ persist` view
+            or query) its query reads, which the build read in place of its
+            definition, never the origin's raw rows. An extract reads one
+            kind or the other: a stored table is on the origin's connection,
+            an extract's generation on the managed one. It is due once a
+            newer upstream binds (a newer generation, or a newer build of the
+            stored table), and its `dataAsOf` is the oldest of its upstreams'.
           items:
-            type: object
-            required: [target, generation]
-            properties:
-              target:
-                type: string
-                description: The upstream's target.
-              generation:
-                type: integer
-                format: int64
-                description: The upstream generation read.
+            oneOf:
+              - $ref: "#/components/schemas/ExtractUpstreamGeneration"
+              - $ref: "#/components/schemas/ExtractUpstreamStoredTable"
+            discriminator:
+              propertyName: kind
+              mapping:
+                extract: "#/components/schemas/ExtractUpstreamGeneration"
+                stored: "#/components/schemas/ExtractUpstreamStoredTable"
+
+    ExtractUpstreamGeneration:
+      type: object
+      description: >-
+        An `extract.upstreams` entry of kind `extract`: the generation of
+        another extract a chained extract's build read.
+      required: [kind, target, generation]
+      properties:
+        kind:
+          type: string
+          enum: [extract]
+        target:
+          type: string
+          description: The upstream's target.
+        generation:
+          type: integer
+          format: int64
+          description: The upstream generation read.
+
+    ExtractUpstreamStoredTable:
+      type: object
+      description: >-
+        An `extract.upstreams` entry of kind `stored`: a stored table an
+        extract's build read in place of the definition it stores, under
+        the strict upstream rule. Its build is the one named, and the
+        extract's `dataAsOf` is no newer than the start of the run (or
+        incremental refresh) that built it.
+      required: [kind, sourceEntityId, physicalTableName, builtAt]
+      properties:
+        kind:
+          type: string
+          enum: [stored]
+        sourceEntityId:
+          type: string
+          description: The stored table's content address, its plan entry's `sourceEntityId`.
+        physicalTableName:
+          type: string
+          description: The stored table the build read, as its manifest entry names it.
+        builtAt:
+          type: string
+          format: date-time
+          description: >-
+            Its manifest entry's `builtAt`: which build of the table the
+            extract read.
 
     ExtractStatus:
       type: object
       description: >-
-        In development; not yet emitted by any release. One extract target of
+        One extract target of
         a loaded version, as THIS server serves it right now. Publisher is one
         replica and reports only its own state; it knows nothing of other
         replicas. A control plane aggregates: its activation gate, which waits
@@ -6580,7 +6622,7 @@ components:
             Every replica computes the same one for a version.
         state:
           type: string
-          enum: [bound, not_built, refused, expired]
+          enum: [bound, awaiting_build, refused, expired]
           description: |
             What a reader of the target gets here now.
 
@@ -6589,23 +6631,28 @@ components:
               generation the manifest names keeps serving the one it has,
               with `manifestGeneration` ahead of `generation` and `problem`
               saying so.
-            * `not_built`: no table is bound here: the bound manifest names
+            * `awaiting_build`: no table is bound here: the bound manifest names
               no generation for the target, or its cached statuses were read under different bound entries (`manifestGeneration` from its bound entries, `problem` `the bound manifest names generation <n>, not yet verified on this replica`), or names one this replica did not
               find in the destination (its `snapshot` missing from the table,
               or not tagged with this address and generation) with none bound
               before, or its entry was not accepted (`problem`). Readers fail 409
-              `EXTRACT_NOT_BUILT`.
-            * `refused`: the extract was refused when this version loaded,
-              by a load finding (`finding`), with no generation bound.
-              Readers fail 409 `EXTRACT_REFUSED`; the file's other sources
-              still serve. Only a finding from the origin's state
-              (`extract-origin-unreachable`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged` and `extract-collation-unsupported`), on an extract with a generation
-              bound at its current address in the manifest bound at (re)load,
-              does not refuse it: it stays `bound` and keeps serving that
-              generation, with `finding` set and a package warning naming it,
-              and the next build fails without changing what serves. Such an
-              extract is not a `refusedSources` entry. Any other finding
-              refuses the extract whatever is bound.
+              `EXTRACT_AWAITING_BUILD`.
+            * `refused`: the extract's origin could not be reached when this
+              version loaded (`finding`, `extract-origin-unreachable`), with
+              no generation bound. Readers fail 409 `EXTRACT_REFUSED`; the
+              file's other sources still serve. Every other load finding
+              fails the package's load instead (`ExtractFindingCode`), except
+              a finding from the origin's state (`extract-origin-unreachable`,
+              `extract-origin-incompatible`, `extract-type-unmapped`,
+              `extract-numeric-unconstrained`,
+              `extract-collation-unacknowledged`,
+              `extract-collation-unsupported` and
+              `extract-watermark-unsupported`) on an extract with a generation
+              bound at its current address in the manifest bound at (re)load:
+              it stays `bound` and keeps serving that generation, with
+              `finding` set and a package warning naming it, and the next
+              build fails without changing what serves. Such an extract is
+              not a `refusedSources` entry.
             * `expired`: the bound generation's `dataAsOf` is older than
               `freshnessMaxSeconds`. Readers fail 409 `EXTRACT_EXPIRED` until
               a newer generation binds.
@@ -6682,20 +6729,39 @@ components:
         - extract-precision-lost
         - extract-caller-dependent
         - extract-origin-unreachable
+        - extract-origin-incompatible
         - extract-origin-unsupported
         - extract-key-not-output
         - extract-watermark-unsupported
+        - extract-upstream-refused
       description: |
-        In development; not yet emitted by any release. The code of a
+        The code of a
         finding that refuses one extract alone, as an `ExtractFinding`
-        carries it. Every one is a refusal (`error`): the extract's readers
-        fail `EXTRACT_REFUSED`, and the rest of the package serves. One
-        exception: `extract-precision-lost` appears only on a build failure,
-        as that build's `SourceFailure` (with `extractFinding`), never at
-        load. `extract-key-not-output` (a `watermark=` or `merge_key=` that
-        is not an output column of the target) and
-        `extract-watermark-unsupported` (a watermark of a type an incremental
-        extract cannot bound exactly) refuse the extract at load.
+        carries it. Each is decided at load, the same way standalone and
+        hosted, for a hand-written extract and a generated one alike: an
+        author's or a configuration's finding (`extract-caller-dependent`,
+        `extract-key-not-output`, `extract-table-unqualified`,
+        `extract-file-outside-package`,
+        `extract-connection-identity-incomplete`,
+        `extract-origin-unsupported`) fails the package's load. A finding of
+        the origin's state (`extract-type-unmapped`,
+        `extract-numeric-unconstrained`, `extract-collation-unacknowledged`,
+        `extract-collation-unsupported`, `extract-watermark-unsupported`,
+        `extract-origin-incompatible`) fails the load with no generation
+        bound at the extract's address, and with one bound leaves it serving
+        that generation, warned, while its builds fail.
+        `extract-origin-unreachable` never fails the load: with nothing bound
+        the extract alone is refused (`error`), its readers failing
+        `EXTRACT_REFUSED` while the rest of the package serves; with a
+        generation bound it keeps serving. `extract-upstream-refused` never
+        fails the load either: the build plan refused a stored table the
+        extract's query reads (a `#(materialize)` or `#@ persist` source, a
+        rollup's base, a persisted view or query), and an extract is built
+        over that table, never from its origin's raw rows, so the extract
+        alone is refused, whatever generation is bound, its readers failing
+        `EXTRACT_REFUSED` with a message naming that upstream. One exception:
+        `extract-precision-lost` appears only on a build failure, as that
+        build's `SourceFailure` (with `extractFinding`), never at load.
 
         `extract-merge-key-invalid`, `extract-generation-unconfirmed` and `extract-build-conflict` are not `ExtractFindingCode`s: each fails one build, as its `SourceFailure`'s code (v1 `reason` `EXTRACT_MERGE_KEY_INVALID`, `EXTRACT_GENERATION_UNCONFIRMED` or `EXTRACT_BUILD_CONFLICT`), with no `extractFinding`; the first two are never retryable, and `extract-build-conflict` is retryable.
 
@@ -6720,15 +6786,12 @@ components:
     ExtractFinding:
       type: object
       description: >-
-        In development; not yet emitted by any release. One finding about an
+        One finding about an
         extract, in model names, never a physical table. `fix` lists
         alternatives, first preferred, each an ordered list of edits; an
         alternative that changes answers (a `compare="exact"` declaration, a rounding
         cast) has `requiresConfirmation`, and an agent applies only the
-        unflagged ones and asks about the rest. A host rule, not Publisher's:
-        a publish carrying a refusal whose `fix` is empty is rejected, and a
-        refusal that comes with a fix leaves that extract refused alone until
-        the fix is applied.
+        unflagged ones and asks about the rest.
       required: [code, severity, location, message, why, fix]
       properties:
         code:
@@ -6841,7 +6904,7 @@ components:
     ExtractDescribeRequest:
       type: object
       description: >-
-        In development; not yet emitted by any release. What a `publisher`
+        What a `publisher`
         proxy sends its remote to describe an extract query on the remote's
         connection: the query's SQL as compiled for that connection, and its
         output columns.
@@ -6897,7 +6960,7 @@ components:
 
     ExtractDescribeColumn:
       type: object
-      description: In development; not yet emitted by any release. One output column of the extract query, as its describe reads it.
+      description: One output column of the extract query, as its describe reads it.
       required: [name]
       properties:
         name:
@@ -6923,7 +6986,7 @@ components:
     ExtractColumnRef:
       type: object
       description: >-
-        In development; not yet emitted by any release. A table column an
+        A table column an
         output column reads. Only `kind` `table` with a name-only `tablePath` is used; any other reference is dropped, and the column reads as unknown. A projection or an operand is read only when the SQL reads its table: on Postgres when its parts, folded as Postgres folds them (a plain identifier lower-cased, a quoted one as written), equal a table the SQL's parse reads, folded the same way, and a `tablePath` segment that is neither a plain nor a quoted identifier is refused; on BigQuery when the dry run lists its table, a two-part path matching only in the connection's resolved project (none while the project is a `{{projectId}}` placeholder); on any other dialect never.
       required: [kind]
       properties:
@@ -6940,7 +7003,7 @@ components:
     ExtractDescription:
       type: object
       description: >-
-        In development; not yet emitted by any release. What an extract
+        What an extract
         query's describe found: each output column's origin and stored types
         and how its strings compare, the findings that refuse it (`error`
         only), and the notices that refuse nothing. An origin that cannot be
@@ -6964,7 +7027,7 @@ components:
 
     ExtractDescribedColumn:
       type: object
-      description: In development; not yet emitted by any release. One output column, as the origin describes it.
+      description: One output column, as the origin describes it.
       required: [name, originType, strings]
       properties:
         name:
@@ -7008,7 +7071,7 @@ components:
 
     ExtractNotice:
       type: object
-      description: In development; not yet emitted by any release. A notice from the describe, which refuses nothing.
+      description: A notice from the describe, which refuses nothing.
       required: [code, message, why, path]
       properties:
         code:
@@ -7034,13 +7097,13 @@ components:
     ExtractUnavailableDetails:
       type: object
       description: >-
-        In development; not yet emitted by any release. What a 409 with
-        `reason` `EXTRACT_NOT_BUILT`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED`,
+        What a 409 with
+        `reason` `EXTRACT_AWAITING_BUILD`, `EXTRACT_REFUSED` or `EXTRACT_EXPIRED`,
         or a 400 with `EXTRACT_REFINEMENT_REFUSED` or `EXTRACT_TIMEZONE_REFUSED`, says about the extract that refused the query (v0: the error body's
         `extract`; v1: its `details`). It names the target as the model
         writes it and the target's declaration (a query, a view or a
         source), never a physical table. A router
-        retries `EXTRACT_NOT_BUILT` and `EXTRACT_EXPIRED` once on another
+        retries `EXTRACT_AWAITING_BUILD` and `EXTRACT_EXPIRED` once on another
         replica, which may hold a newer generation; `EXTRACT_REFUSED` is the
         version's own and is not retried, nor are `EXTRACT_REFINEMENT_REFUSED`
         and `EXTRACT_TIMEZONE_REFUSED` (each a 400, not a 409), which answer a
@@ -7104,7 +7167,7 @@ components:
     QueryPathExtract:
       type: object
       description: >-
-        In development; not yet emitted by any release. One extract a query
+        One extract a query
         read, on a path report whose `servedBy.kind` is `extract`.
       required: [target, tableName, generation, snapshot, dataAsOf]
       properties:
@@ -7162,7 +7225,7 @@ components:
           type: integer
           format: int64
           minimum: 1
-          description: "In development; not yet emitted by any release. Present only where a declaration sets it; today only
+          description: "Present only where a declaration sets it; today only
             an extract's plan entry (`PersistSourcePlan.freshness`). Never on a manifest entry, a package's declaration or a
             refused source. The declaration's
             `freshness.max=`, in seconds: the age past which readers fail `EXTRACT_EXPIRED`, measured from the bound
@@ -7553,8 +7616,10 @@ components:
         `realization`, and may carry `modelPath`, `kind`, `columns`, `rowCount`, `callerTableId`, `dataAsOf` and
         `extract`, so the file validates against this schema. An extract's entry (one with `extract`) must carry
         `dataAsOf`, echoed unchanged from the run's manifest that built it; one without binds nothing for its target,
-        which reports `not_built` with `problem`. The server sets the rest, `tableId` when it binds the file; a run's
-        manifest carries `tableId` on every entry."
+        which reports `awaiting_build` with `problem`. A run's manifest also carries `dataAsOf` on every database entry it
+        built or carried with one: the start of the run that built or last refreshed the table (or the oldest table that
+        build read), which an extract over the table measures its age from; a host echoes it. The server sets the rest,
+        `tableId` when it binds the file; a run's manifest carries `tableId` on every entry."
       allOf:
         - $ref: "#/components/schemas/TableAddress"
         - type: object
@@ -7566,7 +7631,7 @@ components:
             extract:
               $ref: "#/components/schemas/ExtractManifestFields"
               description: >-
-                In development; not yet emitted by any release. Present exactly when the entry is one generation of an
+                Present exactly when the entry is one generation of an
                 extract's table: written by the build, stored and echoed unchanged
                 by the host. See `ExtractManifestFields` for what the rest of
                 such an entry carries.
@@ -7610,7 +7675,8 @@ components:
               type: integer
               format: int64
               readOnly: true
-              description: Warehouse bytes the build scanned, as the backend reported them. Absent when not reported.
+              description: Warehouse bytes the build scanned, as the backend reported them, an extract's full build from its
+                origin included. Absent when not reported (a chained extract's build reads no warehouse).
             upstreamReuse:
               readOnly: true
               type: string
@@ -7661,8 +7727,7 @@ components:
                 timestamp watermark, at seven days or the source's `lookback=`, whichever is longer. Carried until the
                 source is rebuilt in full: a later delta or skip reports what earlier ones found, with its own findings
                 added to `count` and `to` moved up, so `count` is a lower bound. Absent when nothing was found since the
-                last full rebuild. Best-effort: not run for a pair table, a string watermark or a `storage=` source on
-                BigQuery, and a check that fails or runs past 60 seconds leaves what was carried. While the manifest is
+                last full rebuild. Best-effort: not run for a pair table or a string watermark, and a check that fails or runs past 60 seconds leaves what was carried. While the manifest is
                 bound, the version warns with code `persist-incremental-late-rows`. The same field as v0's."
               properties:
                 count:
@@ -8056,7 +8121,7 @@ components:
         neverLive:
           type: boolean
           description: True when this entry's table is the only answer its readers get, an extract's table (`#(extract)
-            into=`), which is never answered live, so a missing, refused or expired table is an error (`EXTRACT_NOT_BUILT`,
+            into=`), which is never answered live, so a missing, refused or expired table is an error (`EXTRACT_AWAITING_BUILD`,
             `EXTRACT_REFUSED`, `EXTRACT_EXPIRED`), never a fallback to the origin. Absent means false. A host must not plan or
             serve a `neverLive` entry with a live fallback. Not emitted by any release yet, which sets it only once it builds extracts and every
             serving surface fails an extract's readers closed.
@@ -8064,7 +8129,7 @@ components:
         extract:
           $ref: "#/components/schemas/ExtractPlan"
           description: >-
-            In development; not yet emitted by any release. Present exactly when this entry is an extract's (a named
+            Present exactly when this entry is an extract's (a named
             query, view or query-shaped source annotated `#(extract) into=`): its target, content address
             (its `freshness.max` is on the entry itself). Such an entry is never answered live, and carries
             `neverLive: true` once Publisher emits it.
@@ -8123,10 +8188,6 @@ components:
         realization:
           $ref: "#/components/schemas/Realization"
           description: The annotation's `realization=`. Absent when unset.
-        destinationName:
-          type: string
-          description: The destination the annotation's `storage=` names, for a `storage` build. Absent for a `database` build in
-            the source's own connection.
         watermark:
           type: string
           description: "The annotation's `watermark=`: one output dimension, monotone non-decreasing, from which each incremental
@@ -8210,7 +8271,7 @@ components:
             host. `verify-ca` validates the server cert chain against the trusted CA bundle (e.g. the baked Amazon RDS
             roots) without the hostname, `verify-full` validates the chain AND the hostname against the real host
             (verified via SNI through the tunnel; requires the target's CA to be trusted by Node's bundled CA roots or
-            NODE_EXTRA_CA_CERTS), `no-verify` encrypts without verifying, and `disable` uses no TLS. A `storage=` build
+            NODE_EXTRA_CA_CERTS), `no-verify` encrypts without verifying, and `disable` uses no TLS. An extract's build
             of a proxied source applies the same mode through its own tunnel, `verify-full` included. Note `verify-full`
             trusts a broader CA set than `verify-ca` here — ambient roots plus NODE_EXTRA_CA_CERTS, rather than the
             pinned NODE_EXTRA_CA_CERTS bundle that `verify-ca` uses — so it is intentionally not a strict superset; it
@@ -8419,8 +8480,7 @@ components:
         Per-query metadata: a flat bag of string properties attached to the statements a query issues, for the backend's
         own reporting — cost attribution, workload classification, tracing. Each backend applies it through a per-query
         mechanism: Snowflake a per-statement `QUERY_TAG` (the bag as JSON, so its properties are queryable in
-        `QUERY_HISTORY`) — except on a `storage=` build, whose read goes through DuckDB's query-passthrough and so sets
-        the tag for the SESSION, which means the driver's own connection probes carry the build's bag too, BigQuery
+        `QUERY_HISTORY`), BigQuery
         per-job `labels` (queryable in `INFORMATION_SCHEMA.JOBS`), and every other backend a leading SQL comment (`--
         team="finance"`, visible in query history / `pg_stat_activity`). It never affects results, and it is excluded
         from connection fingerprints and from build identity, so changing a property never re-addresses or rebuilds
@@ -8510,8 +8570,7 @@ components:
         code:
           type: string
           description: "The serve verdict's reason: `unreachable` (no published source reaches it), `row_level_gate` (every published entry point over it
-            carries a gate it cannot keep yet), `refused` (the package refuses to serve it) or `shadowed` (its storage
-            table is bound to another source of the same name). An open set: treat a code you do not know as a warning
+            carries a gate it cannot keep yet), `refused` (the package refuses to serve it); `shadowed` is retained, no longer produced. An open set: treat a code you do not know as a warning
             like any other."
         tableId:
           type: string
@@ -8552,7 +8611,7 @@ components:
         code:
           type: string
           description: "On a `NOT_SERVED` skip, the serve verdict's reason (the codes `QueryPathWarning.code` lists), or
-            `served_copy` when the served copy declined this query on a `storage=` table only it reads. An open set,
+            `served_copy` when the served copy declined this query whole on a table only it reads. An open set,
             not an enum. Absent on any other outcome, and on a `NOT_SERVED` skip whose verdict is not known."
         declineCode:
           type: string
@@ -8659,9 +8718,11 @@ components:
           type: array
           minItems: 1
           description: >-
-            In development; not yet emitted by any release. With `kind: extract`, each extract the query read: its
+            With `kind: extract`, each extract the query read: its
             target, the table and generation, and that generation's
-            `dataAsOf`. Absent otherwise.
+            `dataAsOf`, which is the answer's data age. Absent otherwise. When a database table answered
+            beside the extracts, `tableId` and `tier` name that table too;
+            `dataAsOf` is left out, since each extract carries its own.
           items:
             $ref: "#/components/schemas/QueryPathExtract"
         tableId:
@@ -8672,9 +8733,8 @@ components:
           type: string
           enum:
             - database
-            - storage
-          description: "Where the table that answered lives: `database`, the source's own connection; `storage`, a
-            destination. Absent when `kind` is `live`."
+          description: "Where the table that answered lives: `database`, the source's own connection. Absent when `kind` is
+            `live`."
         dataAsOf:
           type: string
           format: date-time
@@ -8687,12 +8747,13 @@ components:
       type: string
       enum:
         - view
+        - query
         - rollup
         - materialized
         - extract
         - live
-      description: "What kind of answer: `view`, a persisted view's table; `rollup`, a pre-aggregation; `materialized`, a
-        materialized source's table; `extract` (in development; not yet emitted by any release): the query read one or more extracts (`#(extract) into=`), each from its own table, never live; `extracts` names them. `live`, the source's own warehouse."
+      description: "What kind of answer: `view`, a persisted view's table; `query`, a persisted named query's table; `rollup`, a pre-aggregation; `materialized`, a
+        materialized source's table; `extract`: the query read one or more extracts (`#(extract) into=`), each from its own table, never live; `extracts` names them. `live`, the source's own warehouse."
 
     QueryRequest:
       type: object
@@ -8927,8 +8988,8 @@ components:
         - EXTRACT_FINDING
         - EXTRACT_READER_STORED
       description: "Why the eligibility check refused a persisted source at compile time. A run's build-time refusals add their
-        own codes on `SourceFailure.reason`. `EXTRACT_FINDING` (in development; not yet emitted by any release) is
-        an extract refused by a load finding, which the entry's `extractFinding` carries. `EXTRACT_READER_STORED` (in development; not yet emitted by any release) is a stored source (`#(materialize)`, `#(rollup)`, `#@ persist`, `#@ preaggregate`) that builds on, derives from or joins a definition reading an extract's target, whose table an extract's refresh would not rebuild: only that source is refused, never the version's load; the version also gets a `warn` problem `[extract-reader-stored]` with the same message, and a query on the source runs over the extract's copy, never the origin."
+        own codes on `SourceFailure.reason`. `EXTRACT_FINDING` is
+        an extract refused by a load finding, which the entry's `extractFinding` carries. `EXTRACT_READER_STORED` is a stored source (`#(materialize)`, `#(rollup)`, `#@ persist`, `#@ preaggregate`) that builds on, derives from or joins a definition reading an extract's target, whose table an extract's refresh would not rebuild: only that source is refused, never the version's load; the version also gets a `warn` problem with the same message, under the stored source's own mechanism's code (`materialize-not-built`, `rollup-not-built`, `persist-view-not-built`, `persist-query-not-built` or `persist-not-built`), and a query on the source runs over the extract's copy, never the origin."
 
     RefusedSource:
       type: object
@@ -8952,7 +9013,7 @@ components:
         extractFinding:
           $ref: "#/components/schemas/ExtractFinding"
           description: >-
-            In development; not yet emitted by any release. Present exactly when the refused declaration is an extract:
+            Present exactly when the refused declaration is an extract:
             the load finding that refused it, with its fix. Its readers fail
             `EXTRACT_REFUSED` (never live), and `neverLive` is true once
             Publisher emits it.
@@ -8963,10 +9024,10 @@ components:
         tier:
           type: string
           enum:
-            - storage
             - database
-          description: "The tier the source would have built in: `database`, the source's own connection; `storage`, a
-            destination."
+            - extract
+          description: "The tier the source would have built in: `database`, the source's own connection; `extract`, an
+            extract's table in the storage destination over its `into=` catalog."
         reason:
           $ref: "#/components/schemas/RefusalReason"
           description: "Why the source is refused, decided at compile time: `FREE_PARAMETER`; `AUTHORIZE`; `READS_GIVEN` (the stored
@@ -9864,7 +9925,8 @@ components:
         result answers; `ROW_LEVEL_GATE`, answering from it would bypass a row-level gate on the queried source, or an
         access decision would read a table stored as of its build; `GRAIN_TOO_COARSE`, a rollup's grain does not cover
         the query's groups or filters; `TIME_ZONE`, it was built in another time zone than the query's;
-        `CROSS_CONNECTION`, the query needs a join the table's connection cannot reach; `COUNT_SEMANTICS`, an aggregate
+        `CROSS_CONNECTION` (retained, no longer produced: a stored table is read on its source's own connection, so no
+        join it keeps crosses connections); `COUNT_SEMANTICS`, an aggregate
         the table cannot reproduce as the live query computes it; `COMPARISON_SEMANTICS`, from a rollup, persisted view
         or persisted query, the caller's filters or the string the result orders or groups by compare a string the
         table does not compare as the source does (a collation, or a zoned timestamp), or could not be read to tell;
@@ -10036,20 +10098,20 @@ components:
                 connection.
             reason:
               description: "Present when the source was refused, or failed for a reason a client may branch on: the
-                eligibility check's codes, the two build-time shape codes, and the extract build codes: `EXTRACT_PRECISION_LOST`, which the origin's
+                eligibility check's codes, the two build-time shape codes, the managed-build code `MANAGED_BUILD_DESTINATION_AMBIGUOUS`, and the extract build codes: `EXTRACT_PRECISION_LOST`, which the origin's
                 data decides, so a rebuild can succeed once the data changes, `EXTRACT_MERGE_KEY_INVALID`, `EXTRACT_GENERATION_UNCONFIRMED` and `EXTRACT_BUILD_CONFLICT`. A refusal by the eligibility check, before
                 any build ran, returns the same answer until the model changes. One flat list: `RefusalReason`'s
                 compile-time codes, which it repeats and adds to as `RefusalReason` does, and two build-time ones: `NOT_DUCKDB_PORTABLE`
-                (the built table's captured shape does not compile in DuckDB, so a storage destination cannot serve it)
-                or `PUBLIC_SURFACE_UNKNOWN` (the source's public columns could not be determined, so a storage build
-                refuses rather than store columns the source hides), and, in development, `EXTRACT_PRECISION_LOST` (an
+                (retained, no longer produced)
+                or `PUBLIC_SURFACE_UNKNOWN` (the source's public columns could not be determined, so a build
+                refuses rather than store columns the source hides), and `EXTRACT_PRECISION_LOST` (an
                 extract's build met a timestamp with a digit past the microsecond, or a NaN in a Postgres `numeric` column, which the copy's DECIMAL cannot hold; `message` is the finding's message and
                 `extractFinding` carries it with its fix; previous generations keep serving, and with none bound the
-                extract stays `not_built`), `EXTRACT_MERGE_KEY_INVALID` (in development: an orchestrated incremental
+                extract stays `awaiting_build`), `EXTRACT_MERGE_KEY_INVALID` (an orchestrated incremental
                 extract's staged delta held a null or duplicate merge key, so nothing was written; not retryable, and the
-                host reseeds with a full generation) and `EXTRACT_GENERATION_UNCONFIRMED` (in development: the build's
+                host reseeds with a full generation) and `EXTRACT_GENERATION_UNCONFIRMED` (the build's
                 transaction committed but its snapshot could not be confirmed; not retryable, since the generation may
-                exist: build the next generation) and `EXTRACT_BUILD_CONFLICT` (in development: a concurrent build of the address committed first, so nothing was written; retryable, `message` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`). None of the three carries `extractFinding`. An open set: a client treats a reason it does not know as a generic build
+                exist: build the next generation) and `EXTRACT_BUILD_CONFLICT` (a concurrent build of the address committed first, so nothing was written; retryable, `message` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`). None of the three carries `extractFinding`. `MANAGED_BUILD_DESTINATION_AMBIGUOUS` (a source on a connection configured `managed`, whose tables are written with the credentials of the storage destination over its catalog, when more than one destination is over that catalog and none is singled out; `message` names them; only that source is refused, and it answers live until one destination is left over the catalog). An open set: a client treats a reason it does not know as a generic build
                 failure."
               type: string
               enum:
@@ -10068,10 +10130,11 @@ components:
                 - EXTRACT_MERGE_KEY_INVALID
                 - EXTRACT_GENERATION_UNCONFIRMED
                 - EXTRACT_BUILD_CONFLICT
+                - MANAGED_BUILD_DESTINATION_AMBIGUOUS
             extractFinding:
               $ref: "#/components/schemas/ExtractFinding"
               description: >-
-                In development; not yet emitted by any release. Present on an
+                Present on an
                 extract's build failure that carries an `ExtractFinding` (today
                 `extract-precision-lost`), so its fix reaches an agent. Absent
                 otherwise.
@@ -10385,8 +10448,7 @@ components:
     TableAddress:
       type: object
       description: "Where a built table lives: its `tableName`, and exactly one of `connectionName` (a `database` table,
-        in the source's own connection) or `destinationName` (a `storage` table, in a destination). Which one is set is
-        the table's tier. A request that sets both or neither answers 400 `INVALID_REQUEST` naming the field in
+        in the source's own connection) or `destinationName` (an extract's table, in a destination). A request that sets both or neither answers 400 `INVALID_REQUEST` naming the field in
         `details.field`; the rule is checked by the server, not encoded in the schema."
       required:
         - tableName
@@ -10401,10 +10463,10 @@ components:
             the unquoted dots separate."
         connectionName:
           type: string
-          description: The connection a `database` table lives in. Absent for a `storage` table.
+          description: The connection a `database` table lives in. Absent for an extract's table.
         destinationName:
           type: string
-          description: The destination a `storage` table lives in. Absent for a `database` table.
+          description: The destination an extract's table lives in. Absent for a `database` table.
 
     TableList:
       type: object
@@ -10698,7 +10760,6 @@ components:
                 type: string
                 enum:
                   - database
-                  - storage
               state:
                 type: string
                 enum:
@@ -10792,8 +10853,8 @@ components:
         extracts:
           type: array
           description: >-
-            In development; not yet emitted by any release. One entry per extract target the version declares, as THIS
-            server serves it: its state (`bound`, `not_built`, `refused`,
+            One entry per extract target the version declares, as THIS
+            server serves it: its state (`bound`, `awaiting_build`, `refused`,
             `expired`), the generation bound and its `dataAsOf`, why it is
             refused, and the generation the bound manifest names. Publisher is one replica; a
             control plane aggregates the entries of every serving replica

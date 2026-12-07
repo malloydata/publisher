@@ -16,6 +16,7 @@ import {
 } from "../config";
 import {
    BadRequestError,
+   ExtractDescribeOriginRefusedError,
    ConnectionError,
    ConnectionNotFoundError,
    databaseAccessFailure,
@@ -51,6 +52,7 @@ import {
    toPublicConnections,
 } from "../service/connection_public_view";
 import {
+   PACKAGE_SANDBOX_CONNECTION,
    validateConnectionSqlFields,
    validateDuckdbApiSurface,
    validateReservedAttachNames,
@@ -63,6 +65,23 @@ import {
    withoutCatalogSuggestions,
 } from "../service/managed_catalog_scope";
 import { assertSingleSelect } from "../service/single_select";
+import {
+   assertNoRawSqlOnBoundConnection,
+   assertNotDeclaredTarget,
+   MANAGED_DIALECT,
+   routeExtractTargets,
+   withoutDeclaredTargets,
+} from "../service/extracts/extract_route_policy";
+import {
+   describeExtractColumns,
+   type ExtractDescription,
+} from "../service/extracts/describe_extract";
+import { extractDescribeRequestOf } from "../service/extracts/describe_request";
+import {
+   duckdbOriginRefusal,
+   relayedForProxy,
+   shapesReadBy,
+} from "../service/extracts/proxy_route";
 import {
    meterStatement,
    responseBytes,
@@ -82,12 +101,14 @@ import type { ForwardedCollations } from "../service/dialects/types";
 import {
    foldedTablePathParts,
    quotePathParts,
+   sqlStringLiteral,
    tablePathParts,
 } from "../service/quoting";
 import {
    columnsOfSchema,
    forwardedTableCollations,
    forwardedTableStats,
+   forwardsTableReads,
    getSchemasForConnection,
    listTablesForSchema,
    validateAzureUrl,
@@ -393,6 +414,21 @@ async function assertManagedTableScope(
 }
 
 /**
+ * `tablePath` as the SQL a table read runs: each part quoted for `dialect`,
+ * an unquoted part folded as the dialect folds it, so it names the table it
+ * names unquoted and nothing else. A path that does not parse is refused.
+ */
+function quotedTablePath(tablePath: string, dialect: string): string {
+   const parts = foldedTablePathParts(tablePath, dialect);
+   if (!parts) {
+      throw new BadRequestError(
+         `${JSON.stringify(tablePath)} is not a table path: each part is a name or a quoted name, separated by dots`,
+      );
+   }
+   return quotePathParts(parts, dialect);
+}
+
+/**
  * `refusal` marked managed when its URL lies under a data path `environment`
  * configures (StorageAccessDeniedError.managed).
  */
@@ -662,6 +698,89 @@ export class ConnectionController {
     * name the environment does not configure is not one; the lookup that
     * follows answers it.
     */
+   /**
+    * The extract targets package `packageName` declares into managed
+    * connection `connectionName`, for a package-scoped route
+    * (extracts/extract_route_policy.ts); empty at environment scope, for the
+    * package's sandbox and for any connection that is not a managed
+    * database, which no extract is built into. Reading them resolves the
+    * package, so a route on a package that does not load fails with its load
+    * error rather than answering in its name.
+    */
+   private async packageExtractTargets(
+      environment: Environment,
+      connectionName: string,
+      packageName: string | undefined,
+      versionId: VersionRef,
+   ): Promise<ReadonlySet<string>> {
+      if (
+         !packageName ||
+         connectionName === PACKAGE_SANDBOX_CONNECTION ||
+         !this.isManagedConnection(environment, connectionName)
+      ) {
+         return new Set();
+      }
+      const pkg = await environment.getPackage(
+         parsePackageName(packageName),
+         false,
+         { versionId },
+      );
+      return routeExtractTargets(pkg.getMalloyConfig(), connectionName);
+   }
+
+   /** Refuse raw SQL at package scope on a connection the package extracts into, before any SQL is read. */
+   private async assertNoPackageExtractRawSql(
+      environment: Environment,
+      connectionName: string,
+      packageName: string | undefined,
+      versionId: VersionRef,
+   ): Promise<void> {
+      if (!packageName) return;
+      assertNoRawSqlOnBoundConnection(
+         await this.packageExtractTargets(
+            environment,
+            connectionName,
+            packageName,
+            versionId,
+         ),
+         connectionName,
+         packageName,
+      );
+   }
+
+   /** Refuse a package-scoped read of a declared extract target's table, before anything is read. */
+   private async assertNoPackageExtractTarget(
+      environment: Environment,
+      connection: ApiConnection,
+      connectionName: string,
+      schemaName: string,
+      tablePath: string,
+      packageName: string | undefined,
+      versionId: VersionRef,
+   ): Promise<void> {
+      if (!packageName) return;
+      const targets = await this.packageExtractTargets(
+         environment,
+         connectionName,
+         packageName,
+         versionId,
+      );
+      if (targets.size === 0) return;
+      // Read with the managed connection's own quoting, as the binder reads a `.table()` path.
+      assertNotDeclaredTarget(
+         metadataTablePath(
+            connection,
+            connectionName,
+            schemaName,
+            tablePath,
+            MANAGED_DIALECT,
+         ),
+         connectionName,
+         targets,
+         packageName,
+      );
+   }
+
    private isManagedConnection(
       environment: Environment,
       connectionName: string,
@@ -832,12 +951,15 @@ export class ConnectionController {
 
    /**
     * Fetches a table's schema via the Malloy connection's fetchTableSchema,
-    * returning an ApiTable with columns and the raw source JSON.
+    * returning an ApiTable with columns and the raw source JSON. The driver
+    * reads `tablePath`; the answer names the table `resource`, in `source`
+    * too.
     */
    private async fetchTable(
       malloyConnection: Connection,
       tableKey: string,
       tablePath: string,
+      resource: string = tablePath,
    ): Promise<ApiTable> {
       try {
          const source = await (
@@ -875,8 +997,12 @@ export class ConnectionController {
          }
 
          return {
-            source: JSON.stringify(source),
-            resource: tablePath,
+            source: JSON.stringify(
+               resource === tablePath
+                  ? source
+                  : { ...source, tablePath: resource },
+            ),
+            resource,
             // A record column is followed by its members, as in a listing.
             columns: columnsOfSchema(source.fields),
          };
@@ -892,7 +1018,7 @@ export class ConnectionController {
             // cannot fill the error log while it is being typed.
             logger.warn("table not resolvable", {
                tableKey,
-               tablePath,
+               tablePath: resource,
                reason: classified.constructor.name,
             });
             throw classified;
@@ -904,7 +1030,7 @@ export class ConnectionController {
          logger.error("fetchTableSchema error", {
             error,
             tableKey,
-            tablePath,
+            tablePath: resource,
          });
          throw classified;
       }
@@ -990,8 +1116,15 @@ export class ConnectionController {
          versionId,
       );
 
+      const targets = await this.packageExtractTargets(
+         environment,
+         connectionName,
+         packageName,
+         versionId,
+      );
+      let tables;
       try {
-         return await withDatabaseAccessClassified(() =>
+         tables = await withDatabaseAccessClassified(() =>
             listTablesForSchema(
                connection,
                schemaName,
@@ -1005,6 +1138,13 @@ export class ConnectionController {
          // getTable, not a 500.
          throw snowflakeObjectMissing(error) ?? error;
       }
+      // A declared extract target is not one of this package's tables here.
+      return withoutDeclaredTargets(
+         tables,
+         schemaName,
+         connectionName,
+         targets,
+      );
    }
 
    public async getConnectionSqlSource(
@@ -1018,6 +1158,12 @@ export class ConnectionController {
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
+      );
+      await this.assertNoPackageExtractRawSql(
+         environment,
+         connectionName,
+         packageName,
+         versionId,
       );
       const singleSelect = this.singleSelectKind(environment, connectionName);
       if (singleSelect) {
@@ -1063,6 +1209,78 @@ export class ConnectionController {
          // 502 and a thrown string keeps its message.
          throw classifyDriverFailure(error);
       }
+   }
+
+   /**
+    * An extract query's columns described on this server's connection, for
+    * a `publisher` proxy whose remote it is (service/extracts/
+    * proxy_describe.ts): the connection's own describe, judged under the
+    * caller's options. The caller's SQL is held to what `sqlSource` holds
+    * it to (one SELECT on a locked or managed connection, in scope), and the
+    * query's shape is read only for its table columns, named as tables are.
+    */
+   public async describeExtract(
+      environmentName: string,
+      connectionName: string,
+      body: unknown,
+   ): Promise<ExtractDescription> {
+      let request;
+      try {
+         request = extractDescribeRequestOf(body);
+      } catch (error) {
+         throw new BadRequestError((error as Error).message);
+      }
+      const environment = await this.environmentStore.getEnvironment(
+         parseEnvironmentName(environmentName),
+         false,
+      );
+      const singleSelect = this.singleSelectKind(environment, connectionName);
+      if (singleSelect) {
+         await assertSingleSelect(connectionName, request.sql, singleSelect);
+      }
+      if (singleSelect === "managed database") {
+         await assertManagedCatalogScope(
+            connectionName,
+            request.sql,
+            this.configuredManagedSchemas(environment, connectionName),
+         );
+      }
+      const malloyConnection = await this.getMalloyConnection(
+         environmentName,
+         connectionName,
+      );
+      // A DuckDB-family origin is refused before anything binds: DuckDB
+      // reads files at bind, and the environment's instance is locked with
+      // its setup's paths allowed (service/extracts/proxy_route.ts).
+      const refused = await duckdbOriginRefusal(
+         malloyConnection,
+         connectionName,
+         this.getApiConnectionForLookup(environment, connectionName)?.type,
+         request.sql,
+      );
+      if (refused !== undefined) {
+         throw new ExtractDescribeOriginRefusedError(refused);
+      }
+      const described = await describeExtractColumns(
+         malloyConnection,
+         {
+            sql: request.sql,
+            columns: await shapesReadBy(
+               request.sql,
+               malloyConnection.dialectName,
+               request.columns,
+            ),
+         },
+         {
+            ...(request.target !== undefined ? { target: request.target } : {}),
+            ...(request.file !== undefined ? { file: request.file } : {}),
+            exactCompare: request.exactCompare ?? [],
+            ...(request.timeoutMs !== undefined
+               ? { timeoutMs: request.timeoutMs }
+               : {}),
+         },
+      );
+      return relayedForProxy(connectionName, described);
    }
 
    /**
@@ -1142,6 +1360,15 @@ export class ConnectionController {
          environment,
          connectionName,
       );
+      await this.assertNoPackageExtractTarget(
+         environment,
+         connection,
+         connectionName,
+         schemaName,
+         tablePath,
+         packageName,
+         versionId,
+      );
 
       tablePath = catalogTablePath(
          connection,
@@ -1186,6 +1413,7 @@ export class ConnectionController {
                const table = await this.fetchTable(
                   malloyConnection,
                   fileName,
+                  sqlStringLiteral(fullFileUrl),
                   fullFileUrl,
                );
                return { ...table, resource: tablePath };
@@ -1193,12 +1421,19 @@ export class ConnectionController {
          }
       }
 
+      // BigQuery's driver reads the path through its tables API, not as SQL,
+      // and answers it project-qualified; a `publisher` connection forwards
+      // it to its remote, which quotes it there.
+      const dialect = malloyConnection.dialectName;
+      const sqlPath =
+         forwardsTableReads(connection) || dialect === "standardsql"
+            ? tablePath
+            : quotedTablePath(tablePath, dialect);
       const tableKey = tablePath.split(".").pop();
       if (!tableKey) {
          throw new Error(`Invalid tablePath: ${tablePath}`);
       }
-
-      return this.fetchTable(malloyConnection, tableKey, tablePath);
+      return this.fetchTable(malloyConnection, tableKey, sqlPath, tablePath);
    }
 
    /**
@@ -1233,6 +1468,16 @@ export class ConnectionController {
       const connection = this.getApiConnectionForLookup(
          environment,
          connectionName,
+      );
+      // Before anything is read or forwarded.
+      await this.assertNoPackageExtractTarget(
+         environment,
+         connection,
+         connectionName,
+         schemaName,
+         tablePath,
+         packageName,
+         versionId,
       );
       // Held from here, once the connection is known, for every connection:
       // a DuckLake catalog read runs no query on the lake, but it loads the
@@ -1463,6 +1708,12 @@ export class ConnectionController {
             false,
          );
       environmentForAdmission.assertCanAdmitQuery();
+      await this.assertNoPackageExtractRawSql(
+         environmentForAdmission,
+         connectionName,
+         packageName,
+         versionId,
+      );
 
       // A managed database or a locked-down DuckDB connection runs one SELECT
       // and nothing else (single_select.ts).
@@ -1743,6 +1994,12 @@ export class ConnectionController {
             false,
          );
       environmentForAdmission.assertCanAdmitQuery();
+      await this.assertNoPackageExtractRawSql(
+         environmentForAdmission,
+         connectionName,
+         packageName,
+         versionId,
+      );
 
       // A CREATE is not a SELECT: refused on a managed database outright.
       if (this.isManagedConnection(environmentForAdmission, connectionName)) {

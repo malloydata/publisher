@@ -16,7 +16,7 @@
 
 import type { components } from "../../../api";
 import type { IncrementalDeclaration } from "./incremental";
-import type { MaterializePlan, TablePlan } from "./table_plans";
+import type { MaterializePlan, TablePlan, TableOrigin } from "./table_plans";
 import type { BuildPlan } from "./types";
 import type { TargetContainer } from "./target_containers";
 import type { UpstreamSchemaReadings } from "./upstream_schemas";
@@ -71,43 +71,9 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
    : never;
 
 /**
- * Which sources may be served from a `storage=` table, decided where the
+ * Which sources may be served from a DATABASE table, decided where the
  * compiled sources exist: binding a host's manifest skips the recompile, so
  * the serve side cannot decide it again.
- *
- * Carries the ELIGIBLE sources so the serve side requires a positive answer.
- * Absence is not eligibility: a `#@ persist` filtered pass-through (the
- * row-level-access shape) never reaches this record, and a refusal-only
- * record would read that silence as consent.
- *
- * Keyed by `sourceID`, never by name (the source map's keying rule): two
- * models may declare same-named sources, and a rollup is recorded under its
- * own `sourceID` rather than its generated name.
- */
-export interface SourceEligibility {
-   /** sourceIDs compiled, examined, and found eligible. */
-   eligible: string[];
-   /** sourceID -> why it was refused; for the operator-facing log. */
-   refused: Record<string, string>;
-   /**
-    * The eligible sourceIDs admitted past their own row-level gate
-    * (`gateEnforcedAtRead`), whose bindings the router lets a served answer
-    * read past that gate. Absent, as in a record made before it: none.
-    */
-   gateKept?: string[];
-   /**
-    * The eligible sourceIDs whose tables hold only ungated rows: no gate
-    * anywhere beneath the source, its joins and the sources it derives from
-    * included (`holdsOnlyUngatedRows`). A `storage=` table every source on
-    * whose address is listed here is read past a gated entry point's gate, as
-    * a database table is. Absent, as in a record made before it: none.
-    */
-   ungated?: string[];
-}
-
-/**
- * Which sources may be served from a DATABASE table, decided where the
- * compiled sources exist, as {@link SourceEligibility} is.
  *
  * Keyed by `sourceEntityId`, not name: a database binding carries only the
  * id, and two models may declare same-named sources, so a name key would let
@@ -135,7 +101,17 @@ export interface RefusedRollup {
  * `refusedSources` key: the record says why, the notice says how the
  * package warning names it.
  */
-export type RefusalNotices = Record<string, { code: string; subject?: string }>;
+export type RefusalNotices = Record<
+   string,
+   {
+      code: string;
+      subject?: string;
+      /** 1-based line its warning names (`<file>:<line>: [code] message`). */
+      line?: number;
+      /** The mechanism that declared it, from its refusal key. */
+      origin?: TableOrigin;
+   }
+>;
 
 /**
  * A `#@ persist name=` the raw model text holds that its DDL cannot take (not
@@ -219,7 +195,6 @@ export interface PackagePlan<Finding = unknown> {
    refusalNotices: RefusalNotices;
    /** The base and grain of each rollup in `plan.refusedSources`, by sourceID. */
    refusedRollups: Record<string, RefusedRollup>;
-   sourceEligibility: SourceEligibility;
    databaseSourceEligibility: DatabaseSourceEligibility;
    /**
     * The rollups over a gated base whose gates are grafted on their variant
@@ -237,8 +212,6 @@ export interface PackagePlan<Finding = unknown> {
    asOfBuild?: Record<string, AsOfBuildSource>;
    /** See `CompiledBuildPlan.accessReads`. */
    accessReads?: readonly string[];
-   /** See `CompiledBuildPlan.stringCapabilityReads`. */
-   stringCapabilityReads?: Readonly<Record<string, string>>;
    /** See `CompiledBuildPlan.missingContainers`. */
    missingContainers?: Readonly<Record<string, TargetContainer>>;
    /**

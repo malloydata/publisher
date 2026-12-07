@@ -2,10 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 // Two sources that compile to one build share one content address. An
-// author's `name=` is part of what identifies a table, and so is the set of
-// columns a `storage=` build stores: sources of one build that differ in
-// either get a table each (foldDistinctTableNames), whatever the build order.
-// Sources that agree (the same `name=`, none, the same projection) share one
+// author's `name=` is part of what identifies a table: sources of one build
+// that differ in it get a table each (foldDistinctTableNames), whatever the
+// build order. Sources that agree (the same `name=`, or none) share one
 // table, at the address they always had.
 
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
@@ -21,15 +20,7 @@ import { derivePackagePlan, sharedTables } from "../plan/build_plan";
 import { loadGateText } from "../plan/load_gate_text";
 import type { BuildInstruction } from "../domain/types";
 import { computeSourceEntityId } from "../plan/addressing";
-import {
-   foldDistinctTableNames,
-   planAddresses,
-   storedColumnNames,
-} from "../plan/build_plan";
-import {
-   assertNoTableCollisions,
-   indexInstructions,
-} from "./materialization_instructed_run";
+import { foldDistinctTableNames, planAddresses } from "../plan/build_plan";
 import { deriveSelfInstructions } from "./run_instructions";
 
 const ADDRESS = "shared";
@@ -201,163 +192,13 @@ describe("one table per name=", () => {
    });
 });
 
-describe("one table per stored projection", () => {
-   const STORED = { storage: "lake" };
-
-   function withStorage<T>(fn: () => T): T {
-      const { restore } = installSettings({
-         env: {},
-      });
-      try {
-         return fn();
-      } finally {
-         restore();
-      }
-   }
-
-   it("stores two projections of one build in a table each, in either order", () => {
-      const results = withStorage(() =>
-         ORDERS.map((order) =>
-            tables(
-               derive(
-                  {
-                     annotationFields: STORED,
-                     columns: ["id", "region", "status"],
-                  },
-                  { annotationFields: STORED, columns: ["id", "region"] },
-                  order,
-               ),
-            ),
-         ),
-      );
-      expect(results[0]).toHaveLength(2);
-      expect(results[0].map(([a]) => a)).not.toContain(ADDRESS);
-      expect(results[0][0][1]).toContain("__a__");
-      expect(results[0][1][1]).toContain("__b__");
-      expect(results[1]).toEqual(results[0]);
-   });
-
-   it("splits one name= stored as two projections, in either order: a collision an auto-run builds neither of, and a host run refuses, naming the columns", () => {
-      const results = withStorage(() =>
-         ORDERS.map((order) => {
-            const a = {
-               annotationFields: { ...STORED, name: "t" },
-               columns: ["id", "region", "status"],
-            };
-            const b = {
-               annotationFields: { ...STORED, name: "t" },
-               columns: ["id", "region"],
-            };
-            let autoRun: string | undefined;
-            try {
-               derive(a, b, order);
-            } catch (err) {
-               autoRun = (err as Error).message;
-            }
-            const compiled = compiledWith(
-               {
-                  a: fakeSource({ name: "a", sourceEntityId: ADDRESS, ...a }),
-                  b: fakeSource({ name: "b", sourceEntityId: ADDRESS, ...b }),
-               },
-               order,
-               CONNECTIONS,
-            );
-            const tableFolds = foldDistinctTableNames(
-               compiled,
-               storedColumnNames,
-            );
-            const addresses = Object.values(compiled.tables).map(
-               ({ source: s }) =>
-                  computeSourceEntityId(
-                     s,
-                     compiled.connectionDigests,
-                     undefined,
-                     tableFolds,
-                  ),
-            );
-            let hostRun: string | undefined;
-            try {
-               assertNoTableCollisions(
-                  compiled.builds,
-                  {
-                     tables: compiled.tables,
-                     connectionDigests: compiled.connectionDigests,
-                     tableFolds,
-                  },
-                  indexInstructions(
-                     addresses.map((sourceEntityId, i) => ({
-                        sourceEntityId,
-                        materializedTableId: `m${i}`,
-                        physicalTableName: "t",
-                        realization: "COPY" as const,
-                        destination: "lake",
-                     })),
-                  ),
-               );
-            } catch (err) {
-               hostRun = (err as Error).message;
-            }
-            return { addresses: [...addresses].sort(), autoRun, hostRun };
-         }),
-      );
-      for (const { addresses, autoRun, hostRun } of results) {
-         // Two addresses, one table: the auto-run builds neither, so neither
-         // projection is written over the other's.
-         expect(new Set(addresses).size).toBe(2);
-         expect(addresses).not.toContain(ADDRESS);
-         expect(autoRun).toContain('all write the table "t"');
-         expect(hostRun).toContain(
-            "compile to the same query but store different columns, yet both materialize into table 't'",
-         );
-      }
-      expect(results[1].addresses).toEqual(results[0].addresses);
-   });
-
-   it("leaves a database source of the build on the address it had", () => {
-      const built = withStorage(() =>
-         tables(
-            derive(
-               { annotationFields: STORED, columns: ["id", "region"] },
-               { columns: ["id", "region", "status"] },
-               [["a"], ["b"]],
-            ),
-         ),
-      );
-      // Twins in two tiers (P2-21): the stored one moves to an address of its
-      // own, the database `b` keeps the one it had.
-      expect(built).toHaveLength(2);
-      const database = built.find(([, t]) => t.includes("__b__"));
-      const stored = built.find(([, t]) => t.includes("__a__"));
-      expect(database?.[0]).toBe(ADDRESS);
-      expect(stored?.[0]).not.toBe(ADDRESS);
-   });
-
-   it("keeps one projection on one table, at the address it had", () => {
-      const built = withStorage(() =>
-         tables(
-            derive(
-               { annotationFields: STORED, columns: ["id", "region"] },
-               { annotationFields: STORED, columns: ["region", "id"] },
-               [["b"], ["a"]],
-            ),
-         ),
-      );
-      expect(built.map(([a]) => a)).toEqual([ADDRESS]);
-   });
-});
-
-describe("one table per stored projection, over the real compiler", () => {
+describe("an extension of a persisted source, over the real compiler", () => {
    const packages = tempBuildPlanPackages();
    afterEach(() => packages.cleanup());
 
    const RAW = `source: raw is duckdb.sql("""
   SELECT * FROM (VALUES (1, 'east', 'open'), (2, 'west', 'closed')) AS t(id, region, status)
 """)`;
-   const HIDES = `#@ persist name="proj_t" storage="lake"
-source: b_hides is raw -> { select: id, region, status } include { public: id, region; private: status }`;
-   const DROPS = `#@ persist name="proj_t" storage="lake"
-source: a_drops is raw -> { select: id, region, status } extend { except: status }`;
-
    async function addressesOf(model: string) {
       const { restore } = installSettings({
          env: {},
@@ -382,21 +223,12 @@ source: a_drops is raw -> { select: id, region, status } extend { except: status
       }
    }
 
-   it("addresses one name= stored as two projections apart, in either order", async () => {
-      const header = "##! experimental { persistence access_modifiers }";
-      const one = await addressesOf([header, RAW, HIDES, DROPS].join("\n"));
-      const two = await addressesOf([header, RAW, DROPS, HIDES].join("\n"));
-      expect(one.a_drops).not.toBe(one.b_hides);
-      // The same two addresses whichever is declared first.
-      expect(two).toEqual(one);
-   });
-
    it("plans no table for an extension of a persisted source, whatever it renames or adds", async () => {
       const addresses = await addressesOf(
          [
             "##! experimental.persistence",
             RAW,
-            '#@ persist name="base_t" storage="lake"',
+            '#@ persist name="base_t"',
             "source: base is raw -> { group_by: area is region, status } extend { rename: state is status }",
             "source: ext is base extend { rename: zone is area; dimension: one is 1 }",
          ].join("\n"),
@@ -419,17 +251,14 @@ describe("a bare name between two schemas", () => {
       ["c", "b", "a"],
    ];
 
-   function trio(order: string[], storage: boolean) {
+   function trio(order: string[]) {
       const sources = Object.fromEntries(
          order.map((id) => [
             id,
             fakeSource({
                name: id,
                sourceEntityId: ADDRESS,
-               annotationFields: {
-                  name: NAMES[id],
-                  ...(storage ? { storage: "lake" } : {}),
-               },
+               annotationFields: { name: NAMES[id] },
             }),
          ]),
       );
@@ -440,57 +269,51 @@ describe("a bare name between two schemas", () => {
       );
       return {
          ...compiled,
-         tableFolds: foldDistinctTableNames(compiled, storedColumnNames),
+         tableFolds: foldDistinctTableNames(compiled),
       };
    }
 
-   for (const storage of [false, true]) {
-      it(`gives each of s1.t and s2.t its own address, and t neither's, in every order (${storage ? "storage=" : "database"})`, () => {
-         const results = withStorage(() =>
-            ORDERS3.map((order) => {
-               const compiled = trio(order, storage);
-               const addressOf = (id: string) =>
-                  computeSourceEntityId(
-                     compiled.tables[id].source,
-                     compiled.connectionDigests,
-                     undefined,
-                     compiled.tableFolds,
-                  );
-               return {
-                  addresses: ["a", "b", "c"].map(addressOf),
-                  shared: [
-                     ...sharedTables({
-                        ...compiled,
-                        addresses: planAddresses(compiled),
-                     }).keys(),
-                  ].sort(),
-               };
-            }),
+   it("gives each of s1.t and s2.t its own address, and t neither's, in every order", () => {
+      const results = withSettings(() =>
+         ORDERS3.map((order) => {
+            const compiled = trio(order);
+            const addressOf = (id: string) =>
+               computeSourceEntityId(
+                  compiled.tables[id].source,
+                  compiled.connectionDigests,
+                  undefined,
+                  compiled.tableFolds,
+               );
+            return {
+               addresses: ["a", "b", "c"].map(addressOf),
+               shared: [
+                  ...sharedTables({
+                     ...compiled,
+                     addresses: planAddresses(compiled),
+                  }).keys(),
+               ].sort(),
+            };
+         }),
+      );
+      for (const { addresses, shared } of results) {
+         // Three addresses: neither schema's table is stood in for by t.
+         expect(new Set(addresses).size).toBe(3);
+         // t may be either table, so it collides with both, and each of
+         // the three is refused rather than one written for all.
+         expect(shared).toEqual(
+            ["a", "b", "c"]
+               .map((id) => trio(["a", "b", "c"]).tables[id].source.sourceID)
+               .sort(),
          );
-         for (const { addresses, shared } of results) {
-            // Three addresses: neither schema's table is stood in for by t.
-            expect(new Set(addresses).size).toBe(3);
-            // t may be either table, so it collides with both, and each of
-            // the three is refused rather than one written for all.
-            expect(shared).toEqual(
-               ["a", "b", "c"]
-                  .map(
-                     (id) =>
-                        trio(["a", "b", "c"], storage).tables[id].source
-                           .sourceID,
-                  )
-                  .sort(),
-            );
-         }
-         for (const r of results.slice(1)) {
-            expect(r.addresses).toEqual(results[0].addresses);
-         }
-      });
-   }
+      }
+      for (const r of results.slice(1)) {
+         expect(r.addresses).toEqual(results[0].addresses);
+      }
+   });
 
    it("refuses each of the three alone in an auto-run, in every order", () => {
       for (const order of ORDERS3) {
-         const compiled = trio(order, false);
+         const compiled = trio(order);
          let error: string | undefined;
          try {
             deriveSelfInstructions(compiled, undefined, {}, undefined, NAMING);
@@ -503,7 +326,7 @@ describe("a bare name between two schemas", () => {
    });
 });
 
-function withStorage<T>(fn: () => T): T {
+function withSettings<T>(fn: () => T): T {
    const { restore } = installSettings({ env: {} });
    try {
       return fn();
@@ -520,46 +343,44 @@ describe("a bare name between two schemas, over the real compiler", () => {
   SELECT * FROM (VALUES (1, 'east'), (2, 'west')) AS t(id, region)
 """)`;
 
-   for (const storage of [false, true]) {
-      for (const order of [
-         ["s1.t", "s2.t", "t"],
-         ["t", "s2.t", "s1.t"],
-         ["s2.t", "t", "s1.t"],
-      ]) {
-         it(`fails the load with materialization-table-collision (${storage ? "storage=" : "database"}, ${order.join(" ")})`, async () => {
-            const model = [
-               "##! experimental.persistence",
-               RAW,
-               ...order.map(
-                  (name, i) =>
-                     `#@ persist name="${name}"${storage ? ' storage="lake"' : ""}\nsource: src${i} is raw -> { select: id, region }`,
-               ),
-            ].join("\n");
-            const { restore } = installSettings({
-               env: {},
-            });
-            try {
-               const compiled = await compilePackageBuildPlan(
-                  await packages.create(model),
-               );
-               const outcome = derivePackagePlan(compiled, null);
-               const text = loadGateText(
-                  {
-                     plan: outcome.plan,
-                     annotationFindings: outcome.annotationFindings,
-                     incrementalDeclarations: outcome.incrementalDeclarations,
-                     ...(outcome.materializePlans
-                        ? { materializePlans: outcome.materializePlans }
-                        : {}),
-                  },
-                  { versionScoped: false },
-               );
-               expect(text).toContain("[materialization-table-collision]");
-               for (const i of [0, 1, 2]) expect(text).toContain(`"src${i}"`);
-            } finally {
-               restore();
-            }
+   for (const order of [
+      ["s1.t", "s2.t", "t"],
+      ["t", "s2.t", "s1.t"],
+      ["s2.t", "t", "s1.t"],
+   ]) {
+      it(`fails the load with materialization-table-collision (${order.join(" ")})`, async () => {
+         const model = [
+            "##! experimental.persistence",
+            RAW,
+            ...order.map(
+               (name, i) =>
+                  `#@ persist name="${name}"\nsource: src${i} is raw -> { select: id, region }`,
+            ),
+         ].join("\n");
+         const { restore } = installSettings({
+            env: {},
          });
-      }
+         try {
+            const compiled = await compilePackageBuildPlan(
+               await packages.create(model),
+            );
+            const outcome = derivePackagePlan(compiled, null);
+            const text = loadGateText(
+               {
+                  plan: outcome.plan,
+                  annotationFindings: outcome.annotationFindings,
+                  incrementalDeclarations: outcome.incrementalDeclarations,
+                  ...(outcome.materializePlans
+                     ? { materializePlans: outcome.materializePlans }
+                     : {}),
+               },
+               { versionScoped: false },
+            );
+            expect(text).toContain("[materialization-table-collision]");
+            for (const i of [0, 1, 2]) expect(text).toContain(`"src${i}"`);
+         } finally {
+            restore();
+         }
+      });
    }
 });

@@ -31,6 +31,19 @@ export interface Limits {
     * (ms2data/service#7641).
     */
    indexedLoadQueryModelBuilds: number;
+   /**
+    * Candidate event-loop time in blocks of 50 ms or more, per quiet load of
+    * the largest indexed fixture, over the baseline's, at most...
+    */
+   largeIndexedBlockedRatio: number;
+   /** ...once the candidate's is above this (ms per load). */
+   largeIndexedBlockedFloorMs: number;
+   /**
+    * Main-thread compiles of a persisted struct for an index's reach
+    * (`buildIdOf`) in one load of `mat-index`, at most: the load worker
+    * computes the reach, so any is a load that fell back to this thread.
+    */
+   persistedIndexMainThreadReach: number;
 }
 
 /** What `run.ts` knows about the machine, for the runner check. */
@@ -66,6 +79,14 @@ export interface RunEnv {
 //    package), so it only guards against a gross stall, like 0.12.5's 47 s.
 //  - indexed load: 0.12.0, 0.12.6, 0.13.1 and main build 4 QueryModels on
 //    the main thread; 0.12.1 and 0.12.5 build 256 (252 fingerprints).
+//  - large indexed load (gen-index-large, 576 #(index) dimensions), blocked
+//    ms per load in blocks >= 50 ms, measured on a 4-core-idle laptop, not
+//    yet on the runner: 0.18.10 276-321, 0.18.11 487-522 (#2190's
+//    main-thread reach walk), main with the walk moved to the load worker
+//    279-295. Hence 1.4x, above a 200 ms floor.
+//  - persisted indexed load (mat-index): 0.18.11 compiles persisted
+//    structs on the main thread (buildIdOf, one per model file); 0.18.10,
+//    which has no reach, and the worker-side reach compile none.
 export const DEFAULT_LIMITS: Limits = {
    cpuPerOpRatio: 1.3,
    statusP90Ratio: 1.6,
@@ -75,6 +96,9 @@ export const DEFAULT_LIMITS: Limits = {
    rebindCompiles: 0,
    statusLoads: 0,
    indexedLoadQueryModelBuilds: 20,
+   largeIndexedBlockedRatio: 1.4,
+   largeIndexedBlockedFloorMs: 200,
+   persistedIndexMainThreadReach: 0,
 };
 
 export type Outcome = "pass" | "fail" | "invalid";
@@ -186,6 +210,22 @@ export function judge(
          if (!r.indexedLoad?.ok) {
             problems.push(
                "the quiet load of the indexed package did not succeed",
+            );
+         }
+         if (r.persistedIndexLoad?.fixture) {
+            if (!r.persistedIndexLoad.ok) {
+               problems.push(
+                  `the quiet load of ${r.persistedIndexLoad.fixture} did not succeed`,
+               );
+            } else if (r.persistedIndexLoad.builds < 1) {
+               problems.push(
+                  `the quiet load of ${r.persistedIndexLoad.fixture} counted no QueryModel build, so its zero proves nothing`,
+               );
+            }
+         }
+         if (r.largeIndexedLoad?.fixture && !r.largeIndexedLoad.ok) {
+            problems.push(
+               `the quiet loads of ${r.largeIndexedLoad.fixture} did not succeed`,
             );
          }
          if (problems.length) {
@@ -348,12 +388,90 @@ export function judge(
          : undefined,
    });
 
+   const withLarge = (rs: StormResult[]) =>
+      rs.filter((r) => r.largeIndexedLoad?.ok);
+   const bLarge = withLarge(baseline);
+   const cLarge = withLarge(candidate);
+   if (bLarge.length > 0 && cLarge.length > 0) {
+      const bBlocked = med(
+         bLarge,
+         (r) => r.largeIndexedLoad.blockedMsOver50PerLoad,
+      );
+      const cBlocked = med(
+         cLarge,
+         (r) => r.largeIndexedLoad.blockedMsOver50PerLoad,
+      );
+      const blockedRatio = cBlocked / Math.max(1, bBlocked);
+      const large = cLarge[0].largeIndexedLoad;
+      checks.push({
+         name: "event-loop blocking per large indexed load vs baseline",
+         kind: "relative",
+         outcome:
+            blockedRatio > limits.largeIndexedBlockedRatio &&
+            cBlocked > limits.largeIndexedBlockedFloorMs
+               ? "fail"
+               : "pass",
+         value: `${x(blockedRatio)} (${ms(cBlocked)} vs ${ms(bBlocked)} per load)`,
+         limit: `<= ${x(limits.largeIndexedBlockedRatio)} (above ${ms(limits.largeIndexedBlockedFloorMs)})`,
+         detail: `time in blocks >= 50 ms over ${large.loads} quiet loads of ${large.fixture} (${large.indexedDimensions} #(index) dimensions)`,
+      });
+   } else if (env.baselineRange) {
+      checks.push(
+         notAgainstAnchor(
+            "event-loop blocking per large indexed load vs baseline",
+            "relative",
+         ),
+      );
+   }
+
+   const persisted = candidate.filter((r) => r.persistedIndexLoad?.ok);
+   if (persisted.length > 0) {
+      const reach = Math.max(
+         ...persisted.map((r) => r.persistedIndexLoad.byCaller.buildIdOf ?? 0),
+      );
+      checks.push({
+         name: "main-thread index-reach compiles on a persisted indexed load",
+         kind: "absolute",
+         outcome:
+            reach > limits.persistedIndexMainThreadReach ? "fail" : "pass",
+         value: `${reach} in a load of ${persisted[0].persistedIndexLoad.fixture}`,
+         limit: `<= ${limits.persistedIndexMainThreadReach}`,
+         detail:
+            reach > 0
+               ? "the index reach was walked on the main thread (buildIdOf), not in the load worker"
+               : undefined,
+      });
+   } else if (env.baselineRange) {
+      checks.push(
+         notAgainstAnchor(
+            "main-thread index-reach compiles on a persisted indexed load",
+            "absolute",
+         ),
+      );
+   }
+
    const outcome: Outcome = checks.some((c) => c.outcome === "invalid")
       ? "invalid"
       : checks.some((c) => c.outcome === "fail")
         ? "fail"
         : "pass";
    return { outcome, checks };
+}
+
+/**
+ * A check whose fixture stays out of a storm against the anchor release
+ * (`Fixture.notWithAnchor`): not applicable there, so it passes, saying so.
+ */
+function notAgainstAnchor(name: string, kind: "relative" | "absolute"): Check {
+   return {
+      name,
+      kind,
+      outcome: "pass",
+      value: "not run against the anchor release",
+      limit: "n/a",
+      detail:
+         "its fixture is left out of the anchor's storm, which was calibrated without it; it runs on pull requests (merge-base baseline)",
+   };
 }
 
 function mergeCounts(maps: Record<string, number>[]): Record<string, number> {
@@ -436,6 +554,16 @@ export function summarize(
    row(
       "indexed-load QueryModel builds",
       (r) => `${r.indexedLoad.builds} (${r.indexedLoad.ms} ms)`,
+   );
+   row("large indexed load, blocked per load", (r) =>
+      r.largeIndexedLoad?.ok
+         ? `${r.largeIndexedLoad.blockedMsOver50PerLoad} ms (CPU ${r.largeIndexedLoad.mainThreadCpuMsPerLoad} ms)`
+         : "n/a",
+   );
+   row("persisted indexed load, main-thread reach compiles", (r) =>
+      r.persistedIndexLoad?.ok
+         ? String(r.persistedIndexLoad.byCaller.buildIdOf ?? 0)
+         : "n/a",
    );
    row(
       "storm QueryModel builds",
