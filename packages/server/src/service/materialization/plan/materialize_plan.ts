@@ -40,10 +40,8 @@ import {
 } from "./declaration";
 import { incrementalDeclarationRejections } from "./incremental_policy";
 import { writtenIncrementalKeys } from "./incremental_declaration";
-import {
-   ENV_REFERENCE_REASON,
-   tableNameProblem,
-} from "./persist_annotation_validation";
+import { ENV_REFERENCE_REASON } from "./persist_annotation_validation";
+import { tableNameProblem } from "../domain/table_name";
 import {
    boundInvocationReason,
    readsBoundArgument,

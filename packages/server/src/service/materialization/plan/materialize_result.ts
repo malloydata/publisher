@@ -39,10 +39,8 @@ import type { ResultLeg } from "../domain/vocabulary";
 import { readNotes } from "./declaration";
 import { carriedPersistKeys } from "./materialize_plan";
 import { persistLineOf } from "./build_file_generator";
-import {
-   ENV_REFERENCE_REASON,
-   tableNameProblem,
-} from "./persist_annotation_validation";
+import { ENV_REFERENCE_REASON } from "./persist_annotation_validation";
+import { tableNameProblem } from "../domain/table_name";
 
 /** Where a stored result is declared. */
 export type ResultPosition = ResultLeg;
