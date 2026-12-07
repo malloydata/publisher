@@ -28,8 +28,11 @@ type Content = Array<{
 }>;
 
 /** The JSON payload of a tool answer's resource block. */
-function payload(result: { content?: unknown }): Record<string, unknown> {
-   const block = (result.content as Content).find((c) => c.resource);
+function payload(result: unknown): Record<string, unknown> {
+   // callTool's result type is a union that includes a shape with no
+   // `content`, so take it as unknown and read the field.
+   const content = (result as { content?: unknown }).content as Content;
+   const block = content.find((c) => c.resource);
    return JSON.parse(block!.resource!.text);
 }
 
