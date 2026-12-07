@@ -40,7 +40,7 @@ is built from `daily`'s stored table.
 
 source: orders is orders_pg.table('public.cfl_orders')
 
-#(materialize) name="cfl_daily"
+#@ persist name="cfl_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -53,7 +53,7 @@ source: daily_public is daily -> { select: * } include {
     total_amount
 }
 
-#(materialize) name="cfl_rollup"
+#@ persist name="cfl_rollup"
 source: rollup is daily_public -> {
   aggregate: grand_total is total_amount.sum()
 }

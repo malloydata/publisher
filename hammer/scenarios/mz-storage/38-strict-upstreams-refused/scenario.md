@@ -46,13 +46,13 @@ Contrast with `cross-worker-reference-isolation`, which refuses a build whose
 
 source: orders is orders_pg.table('public.su_orders')
 
-#(materialize) name="su_daily"
+#@ persist name="su_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#(materialize) name="su_rollup"
+#@ persist name="su_rollup"
 source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }

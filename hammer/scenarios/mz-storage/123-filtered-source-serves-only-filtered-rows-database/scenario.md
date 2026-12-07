@@ -36,7 +36,7 @@ at query time.
 
 source: raw is orders_pg.sql('SELECT order_id, amount FROM public.fsc_orders')
 
-#(materialize) name="fsc_high_value"
+#@ persist name="fsc_high_value"
 source: high_value is raw extend {
   where: amount >= 100
 }

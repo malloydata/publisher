@@ -41,7 +41,7 @@ nested field pays the live cost.
 
 source: orders is orders_pg.table('public.nd_orders')
 
-#(materialize) name="nd_daily"
+#@ persist name="nd_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

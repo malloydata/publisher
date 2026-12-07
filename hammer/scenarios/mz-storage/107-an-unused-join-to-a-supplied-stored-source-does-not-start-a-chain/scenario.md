@@ -36,19 +36,19 @@ the model declares.
 
 source: orders is orders_pg.table('public.ujs_orders')
 
-#(materialize) name="ujs_counts"
+#@ persist name="ujs_counts"
 source: counts is orders -> {
   group_by: order_date
   aggregate: order_count is count()
 }
 
-#(materialize) name="ujs_daily"
+#@ persist name="ujs_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#(materialize) name="ujs_rollup"
+#@ persist name="ujs_rollup"
 source: rollup is daily extend {
   join_one: c is counts on order_date = c.order_date
 } -> {

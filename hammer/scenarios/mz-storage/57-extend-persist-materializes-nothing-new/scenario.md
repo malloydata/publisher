@@ -44,7 +44,7 @@ collision). `daily_with_avg` only `extend`s `daily` with a query-time field.
 
 source: orders is orders_pg.table('public.xpn_orders')
 
-#(materialize) name="daily_tbl"
+#@ persist name="daily_tbl"
 source: daily is orders -> {
   group_by: order_date
   aggregate:
@@ -52,7 +52,7 @@ source: daily is orders -> {
     num_orders is count()
 }
 
-#(materialize) name="daily_with_avg_tbl"
+#@ persist name="daily_with_avg_tbl"
 source: daily_with_avg is daily extend {
   dimension: avg_order_value is total_amount / num_orders
 }

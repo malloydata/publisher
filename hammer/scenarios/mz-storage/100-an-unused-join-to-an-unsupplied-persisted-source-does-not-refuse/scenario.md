@@ -35,19 +35,19 @@ a recompute, and refusing it would turn a valid build away.
 
 source: orders is orders_pg.table('public.ujp_orders')
 
-#(materialize) name="ujp_counts"
+#@ persist name="ujp_counts"
 source: counts is orders -> {
   group_by: order_date
   aggregate: order_count is count()
 }
 
-#(materialize) name="ujp_daily"
+#@ persist name="ujp_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#(materialize) name="ujp_rollup"
+#@ persist name="ujp_rollup"
 source: rollup is daily extend {
   join_one: c is counts on order_date = c.order_date
 } -> {

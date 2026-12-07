@@ -7,9 +7,10 @@
  * annotated source with `@PERSIST(name)`, which each variant the corpus
  * serves ({@link VARIANTS}) renders as a table built in the origin warehouse:
  *
- *  - `database`: `#(materialize) name=…`, or a bare `#@ persist` for
- *    `@PERSIST()`, which renders no `name=`
+ *  - `database`: v1 `#@ persist name=…`
  *  - `materialize_database`: `#(materialize)` (v2)
+ *
+ * (`@PERSIST()` renders no `name=`, so the table takes the source's name.)
  * `@PREAGG(dim)` (or `@PREAGG(a, b)`) marks a rollup measure
  * (`#@ preaggregate grain=…` for `database`, `#(rollup) grain=[…]` for
  * `materialize_database`), and `@PVIEW(name)` a persisted view
@@ -248,7 +249,7 @@ export function renderFiles(
                case "storage":
                   return `#@ persist${name ? ` name="${name}"` : ""} storage="lake"`;
                case "database":
-                  return name ? `#(materialize) name="${name}"` : "#@ persist";
+                  return `#@ persist${name ? ` name="${name}"` : ""}`;
                case "materialize":
                   return `#(materialize) storage="lake"`;
                case "materialize_database":
@@ -1389,14 +1390,14 @@ source: raw_direct is duckdb.sql("""
          "m.malloy": `${HEADER}
 import "raw.malloy"
 
-#(materialize) name="dim_database"
+#@ persist name="dim_database"
 source: dim_c is customers_raw -> {
   select: id, segment
 } extend {
   primary_key: id
 }
 
-#(materialize) name="fact_database"
+#@ persist name="fact_database"
 source: fact_s is orders_raw -> {
   select: id, customer_id, region, amount
 } extend {

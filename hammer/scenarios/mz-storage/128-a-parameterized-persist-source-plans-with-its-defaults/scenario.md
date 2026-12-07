@@ -34,19 +34,19 @@ unbound, and is refused `free_parameter`: there is no single relation to store.
 
 source: orders is orders_pg.table('public.ppd_orders')
 
-#(materialize) name="ppd_by_region"
+#@ persist name="ppd_by_region"
 source: by_region(since::date is @2026-01-01, at::timestamp is @2026-01-01 00:00:00) is orders -> {
   group_by: region
   aggregate: total is amount.sum()
 }
 
-#(materialize) name="ppd_lake"
+#@ persist name="ppd_lake"
 source: by_region_lake(since::date is @2026-01-01) is orders -> {
   group_by: region
   aggregate: total is amount.sum()
 }
 
-#(materialize) name="ppd_unbound"
+#@ persist name="ppd_unbound"
 source: by_region_unbound(tenant::string) is orders -> {
   group_by: region
   aggregate: total is amount.sum()

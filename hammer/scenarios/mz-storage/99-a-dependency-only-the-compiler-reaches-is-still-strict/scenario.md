@@ -38,13 +38,13 @@ names, and it holds with or without `strictUpstreams`.
 
 source: orders is orders_pg.table('public.dcr_orders')
 
-#(materialize) name="dcr_counts"
+#@ persist name="dcr_counts"
 source: counts is orders -> {
   group_by: order_date
   aggregate: order_count is count()
 }
 
-#(materialize) name="dcr_daily"
+#@ persist name="dcr_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -52,7 +52,7 @@ source: daily is orders -> {
   join_one: c is counts on order_date = c.order_date
 }
 
-#(materialize) name="dcr_rollup"
+#@ persist name="dcr_rollup"
 source: rollup is daily -> {
   aggregate:
     grand_total is total_amount.sum()

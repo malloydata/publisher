@@ -47,13 +47,13 @@ one that never got far enough to matter.
 
 source: orders is orders_pg.table('public.iob_orders')
 
-#(materialize) name="iob_daily"
+#@ persist name="iob_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#(materialize) name="iob_rollup"
+#@ persist name="iob_rollup"
 source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }

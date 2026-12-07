@@ -43,7 +43,7 @@ table is dead weight.
 ```malloy
 ##! experimental.persistence
 
-#(materialize) name="sc_raw"
+#@ persist name="sc_raw"
 source: raw is orders_pg.sql('SELECT order_date, amount FROM public.sc_orders')
 ```
 

@@ -54,7 +54,7 @@ given:
 source: raw is orders_pg.sql('SELECT order_id, org_id, region_id, amount FROM public.wmf_orders')
 source: regions is orders_pg.sql('SELECT region_id, region FROM public.wmf_regions')
 
-#(materialize) name="wmf_orders_fact"
+#@ persist name="wmf_orders_fact"
 source: _orders_fact is raw -> { select: * } extend {
   where: org_id = $ORG_ID
   join_one: fr is regions on region_id = fr.region_id

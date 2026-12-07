@@ -32,10 +32,10 @@ own scope, so `q`, which the file does not export, plans beside `r`.
 
 source: orders is orders_pg.table('public.uxp_orders')
 
-#(materialize) name="uxp_q"
+#@ persist name="uxp_q"
 source: q is orders -> { group_by: region }
 
-#(materialize) name="uxp_r"
+#@ persist name="uxp_r"
 source: r is orders -> { group_by: order_date }
 
 export { r }

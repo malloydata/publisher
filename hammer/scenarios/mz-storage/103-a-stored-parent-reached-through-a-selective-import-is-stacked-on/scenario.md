@@ -48,13 +48,13 @@ import { weekly } from "orders.malloy"
 
 source: orders is orders_pg.table('public.sim_orders')
 
-#(materialize) name="sim_daily"
+#@ persist name="sim_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#(materialize) name="sim_weekly"
+#@ persist name="sim_weekly"
 source: weekly is daily -> {
   aggregate: grand_total is total_amount.sum()
 }

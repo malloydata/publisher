@@ -64,24 +64,24 @@ copy. `tiers` is not, so a filter through it is answered with `tiers` read live.
 ```malloy
 ##! experimental.persistence
 
-#(materialize) name="fmj_regions_t"
+#@ persist name="fmj_regions_t"
 source: regions is orders_pg.sql('SELECT region_id, region_name FROM public.fmj_regions')
 
 source: tiers is orders_pg.table('public.fmj_tiers')
 
-#(materialize) name="fmj_north"
+#@ persist name="fmj_north"
 source: north_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM public.fmj_orders') extend {
   join_one: regions on region_id = regions.region_id
   where: regions.region_name = 'North'
 }
 
-#(materialize) name="fmj_broken"
+#@ persist name="fmj_broken"
 source: broken_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM public.fmj_orders') extend {
   join_one: tiers on region_id = tiers.region_id
   where: tiers.tier_name = 'Gold'
 }
 
-#(materialize) name="fmj_big"
+#@ persist name="fmj_big"
 source: big_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM public.fmj_orders') extend {
   where: amount >= 100
 }

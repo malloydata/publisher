@@ -41,13 +41,13 @@ upstream's materialized table — where the downstream hides a column with
 
 source: orders is orders_pg.table('public.chv_orders')
 
-#(materialize) name="chv_daily"
+#@ persist name="chv_daily"
 source: daily is orders -> {
   group_by: order_date, region
   aggregate: total_amount is amount.sum()
 }
 
-#(materialize) name="chv_rollup"
+#@ persist name="chv_rollup"
 source: rollup is daily -> {
   group_by: order_date, region
   aggregate: t is total_amount.sum()

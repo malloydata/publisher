@@ -33,13 +33,13 @@ warehouse). Both then serve from its table.
 
 source: orders is orders_pg.table('public.ch_orders')
 
-#(materialize) name="ch_daily"
+#@ persist name="ch_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#(materialize) name="ch_rollup"
+#@ persist name="ch_rollup"
 source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }

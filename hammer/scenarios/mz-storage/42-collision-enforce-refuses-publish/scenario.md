@@ -35,13 +35,13 @@ is no opt-out.
 
 source: orders is orders_pg.table('public.coe_orders')
 
-#(materialize) name="coe_dup"
+#@ persist name="coe_dup"
 source: alpha is orders -> {
   group_by: order_date
   aggregate: n is count()
 }
 
-#(materialize) name="coe_dup"
+#@ persist name="coe_dup"
 source: beta is orders -> {
   group_by: region
   aggregate: total is amount.sum()

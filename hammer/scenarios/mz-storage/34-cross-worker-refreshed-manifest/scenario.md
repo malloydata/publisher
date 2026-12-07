@@ -40,13 +40,13 @@ recompute from the warehouse sees the mutation (`1350`). Wiring in `hooks.ts`.
 
 source: orders is orders_pg.table('public.xwr_orders')
 
-#(materialize) name="xwr_daily"
+#@ persist name="xwr_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#(materialize) name="xwr_monthly"
+#@ persist name="xwr_monthly"
 source: monthly is daily -> {
   aggregate: grand_total is total_amount.sum()
 }

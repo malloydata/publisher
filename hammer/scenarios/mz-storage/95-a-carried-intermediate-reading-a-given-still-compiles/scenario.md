@@ -42,7 +42,7 @@ given: REGION :: string
 
 source: orders is orders_pg.table('public.cig_orders')
 
-#(materialize) name="cig_daily"
+#@ persist name="cig_daily"
 source: daily is orders -> {
   group_by: order_date, region
   aggregate: total is amount.sum()
@@ -52,7 +52,7 @@ source: daily_wide is daily -> { select: * } extend {
   dimension: is_focus is pick 'yes' when region = $REGION else 'no'
 }
 
-#(materialize) name="cig_rollup"
+#@ persist name="cig_rollup"
 source: rollup is daily_wide -> {
   aggregate: grand_total is total.sum()
 }

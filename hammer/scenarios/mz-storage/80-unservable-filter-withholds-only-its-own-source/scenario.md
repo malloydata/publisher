@@ -54,7 +54,7 @@ filter.
 
 source: regions is orders_pg.table('public.ufw_regions')
 
-#(materialize) name="ufw_big"
+#@ persist name="ufw_big"
 source: big_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM public.ufw_orders') extend {
   where: amount >= 100
 
@@ -65,7 +65,7 @@ source: big_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM pub
   }
 }
 
-#(materialize) name="ufw_north"
+#@ persist name="ufw_north"
 source: north_orders is orders_pg.sql('SELECT order_id, amount, region_id FROM public.ufw_orders') extend {
   join_one: regions on region_id = regions.region_id
   where: regions.region_name = 'North'

@@ -45,13 +45,13 @@ fails because its caller-assigned name points at a schema nobody provisioned.
 
 source: orders is orders_pg.table('public.prt_orders')
 
-#(materialize) name="prt_a"
+#@ persist name="prt_a"
 source: a is orders -> {
   group_by: k
   aggregate: total is amount.sum()
 }
 
-#(materialize) name="prt_b"
+#@ persist name="prt_b"
 source: b is a -> {
   aggregate: grand is total.sum()
 }

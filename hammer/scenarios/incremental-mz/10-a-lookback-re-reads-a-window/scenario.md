@@ -39,7 +39,7 @@ UPDATE ivk_events SET loaded_at = (now() AT TIME ZONE 'UTC') - INTERVAL '2 hours
 
 source: ev is orders_pg.table('public.ivk_events')
 
-#(materialize) name="ivk_rows" refresh="incremental" watermark="loaded_at" merge_key="id" lookback="3h"
+#@ persist name="ivk_rows" refresh="incremental" watermark="loaded_at" merge_key="id" lookback="3h"
 source: events is ev -> { select: id, amount, loaded_at }
 ```
 

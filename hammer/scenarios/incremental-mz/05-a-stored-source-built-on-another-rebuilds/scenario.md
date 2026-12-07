@@ -38,13 +38,13 @@ Two stored sources, one reading the other.
 
 source: orders is orders_pg.table('public.ivc_orders')
 
-#(materialize) name="ivc_batches" refresh="incremental" watermark="batch"
+#@ persist name="ivc_batches" refresh="incremental" watermark="batch"
 source: batch_totals is orders -> {
   group_by: batch
   aggregate: total_amount is amount.sum()
 }
 
-#(materialize) name="ivc_doubled" refresh="incremental" watermark="batch"
+#@ persist name="ivc_doubled" refresh="incremental" watermark="batch"
 source: doubled is batch_totals -> {
   group_by: batch
   aggregate: doubled_total is total_amount.sum() * 2

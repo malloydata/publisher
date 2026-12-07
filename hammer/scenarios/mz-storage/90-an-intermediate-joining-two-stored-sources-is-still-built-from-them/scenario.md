@@ -35,13 +35,13 @@ neither from the warehouse.
 
 source: orders is orders_pg.table('public.ctp_orders')
 
-#(materialize) name="ctp_daily"
+#@ persist name="ctp_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#(materialize) name="ctp_daily_counts"
+#@ persist name="ctp_daily_counts"
 source: daily_counts is orders -> {
   group_by: order_date
   aggregate: order_count is count()
@@ -51,7 +51,7 @@ source: joined is daily extend {
   join_one: c is daily_counts on order_date = c.order_date
 }
 
-#(materialize) name="ctp_rollup"
+#@ persist name="ctp_rollup"
 source: rollup is joined -> {
   aggregate:
     grand_total is total_amount.sum()

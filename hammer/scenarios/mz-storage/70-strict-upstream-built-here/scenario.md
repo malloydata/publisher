@@ -47,13 +47,13 @@ instruction list. Absent, strict must refuse. Present, strict must be satisfied.
 
 source: orders is orders_pg.table('public.sbh_orders')
 
-#(materialize) name="sbh_daily"
+#@ persist name="sbh_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#(materialize) name="sbh_rollup"
+#@ persist name="sbh_rollup"
 source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }

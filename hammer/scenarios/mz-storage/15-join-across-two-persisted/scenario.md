@@ -44,12 +44,12 @@ the stored tables.
 ```malloy
 ##! experimental.persistence
 
-#(materialize) name="jt_regions_t"
+#@ persist name="jt_regions_t"
 source: regions is orders_pg.table('public.jt_regions') -> {
   group_by: region_id, region_name
 }
 
-#(materialize) name="jt_orders_t"
+#@ persist name="jt_orders_t"
 source: orders is orders_pg.table('public.jt_orders') -> {
   group_by: order_id, amount, region_id
 } extend {

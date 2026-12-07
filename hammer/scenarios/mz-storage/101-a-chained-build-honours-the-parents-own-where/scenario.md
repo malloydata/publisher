@@ -41,7 +41,7 @@ stored answer is wrong in a way nothing reports. The right answer is 350:
 
 source: orders is orders_pg.table('public.pow_orders')
 
-#(materialize) name="pow_daily"
+#@ persist name="pow_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -51,12 +51,12 @@ source: daily is orders -> {
 
 source: daily_wide is daily -> { select: * }
 
-#(materialize) name="pow_rollup"
+#@ persist name="pow_rollup"
 source: rollup is daily -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#(materialize) name="pow_rollup_wide"
+#@ persist name="pow_rollup_wide"
 source: rollup_wide is daily_wide -> {
   aggregate: grand_total is total_amount.sum()
 }

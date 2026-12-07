@@ -42,7 +42,7 @@ The entry model, declared first so queries run against it.
 ##! experimental.persistence
 import "base.malloy"
 
-#(materialize) name="cim_rollup"
+#@ persist name="cim_rollup"
 source: rollup is daily_public -> {
   aggregate: grand_total is total_amount.sum()
 }
@@ -55,7 +55,7 @@ source: rollup is daily_public -> {
 
 source: orders is orders_pg.table('public.cim_orders')
 
-#(materialize) name="cim_daily"
+#@ persist name="cim_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
