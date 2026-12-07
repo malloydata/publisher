@@ -21,7 +21,9 @@ import {
    deltaScript,
    deltaStatements,
    isMergeKeyGuardFailure,
+   isMergeKeyNullFailure,
    mergeGuardedInStatement,
+   mergeKeyNullProbeSql,
    ledgerLineageMismatch,
    deltaSelect,
    planIncrementalStep,
@@ -1554,7 +1556,9 @@ describe("a merge whose source repeats a key", () => {
       expect(merge("standardsql")).toContain(
          "USING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY `id`) " +
             "AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k " +
-            "WHERE (CASE WHEN __merge_key_rows > 1 THEN " +
+            "WHERE (CASE WHEN `id` IS NULL THEN " +
+            "ERROR('incremental-merge-key-null') END) IS NULL AND " +
+            "(CASE WHEN __merge_key_rows > 1 AND NOT (`id` IS NULL) THEN " +
             "ERROR('incremental-merge-key-not-unique') END) IS NULL) AS __s",
       );
    });
@@ -1602,5 +1606,58 @@ describe("a merge whose source repeats a key", () => {
       ]) {
          expect(isMergeKeyGuardFailure(new Error(message))).toBe(false);
       }
+   });
+});
+
+describe("a merge whose delta holds a NULL merge key", () => {
+   const merge = (dialect: string, deltaSQL: string, table = "tgt") =>
+      deltaStatements({
+         dialect,
+         quotedTablePath: table,
+         deltaSQL,
+         columns: ["id", "amount"],
+         mergeKeys: ["id"],
+         watermarkName: "updated_at",
+         start: { malloyType: "date", value: "2024-06-01" },
+         end: { malloyType: "date", value: "2024-07-01" },
+      });
+
+   it("fails and writes nothing on DuckDB, where a NULL key would otherwise merge null-safely", async () => {
+      await duckdb.runSQL(
+         "CREATE OR REPLACE TABLE null_key_tgt AS SELECT * FROM (VALUES (NULL::INTEGER, 1), (1, 1)) t(id, amount)",
+      );
+      const delta =
+         "SELECT * FROM (VALUES (NULL::INTEGER, 5), (2, 2)) t(id, amount)";
+      const failed = await duckdb
+         .runSQL(deltaScript(merge("duckdb", delta, "null_key_tgt")))
+         .then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+      await duckdb.runSQL("ROLLBACK").catch(() => undefined);
+      expect(isMergeKeyNullFailure(failed)).toBe(true);
+      // Not read as a repeated key, which would rebuild the table in full.
+      expect(isMergeKeyGuardFailure(failed)).toBe(false);
+      const rows = await duckdb.runSQL(
+         "SELECT id, amount FROM null_key_tgt ORDER BY id NULLS FIRST",
+      );
+      expect(rows.rows).toEqual([
+         { id: null, amount: 1 },
+         { id: 1, amount: 1 },
+      ]);
+   });
+
+   it("reads the delta for a NULL key before merging on Snowflake, which has no guard, and nowhere else", () => {
+      expect(
+         mergeKeyNullProbeSql("snowflake", "SELECT * FROM src", ["id"]),
+      ).toContain('FROM (SELECT * FROM src) AS __n WHERE "id" IS NULL LIMIT 1');
+      for (const dialect of ["postgres", "duckdb", "standardsql"]) {
+         expect(
+            mergeKeyNullProbeSql(dialect, "SELECT * FROM src", ["id"]),
+         ).toBe(undefined);
+      }
+      expect(mergeKeyNullProbeSql("snowflake", "SELECT * FROM src", [])).toBe(
+         undefined,
+      );
    });
 });

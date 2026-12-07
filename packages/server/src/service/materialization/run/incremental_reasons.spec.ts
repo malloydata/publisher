@@ -11,6 +11,8 @@ import {
 } from "../../../test_helpers/metrics_harness";
 import {
    MERGE_KEY_GUARD_MESSAGE,
+   MERGE_KEY_NULL_MESSAGE,
+   MergeKeyNullError,
    warehouseDeltaTarget,
    type DeltaTarget,
    type SqlRunner,
@@ -281,6 +283,68 @@ describe("incremental refresh fallback reasons", () => {
       });
       expect(applied).toMatchObject({ applied: true, refresh: "none" });
       expect(await counted("skip", "frontier_unreadable")).toBe(1);
+   });
+
+   it("fails the build, rebuilding nothing, when a merge's delta holds a NULL key: guarded in its statement, or read first where it is not", async () => {
+      const merge = {
+         ...LINEAGE,
+         mergeKeys: ["id"],
+         strategy: "merge",
+      } as unknown as typeof LINEAGE;
+      const step = {
+         mode: "delta",
+         start: { malloyType: "date", value: "2024-06-01" },
+         end: { malloyType: "date", value: "2024-07-01" },
+         coveredThrough: { malloyType: "date", value: "2024-07-01" },
+         statements: ["MERGE INTO t USING s ON true"],
+      };
+      const ran: string[] = [];
+      for (const [label, delta, runner] of [
+         [
+            "guarded",
+            step,
+            async (sql: string) => {
+               ran.push(sql);
+               throw new Error(
+                  `invalid input syntax for type integer: "${MERGE_KEY_NULL_MESSAGE}"`,
+               );
+            },
+         ],
+         [
+            "read first",
+            { ...step, nullKeyProbe: "SELECT 1 AS null_key" },
+            async (sql: string) => {
+               ran.push(sql);
+               return { rows: [{ null_key: 1 }] };
+            },
+         ],
+      ] as const) {
+         ran.length = 0;
+         const failed = await applyIncrementalStep({
+            context: context(),
+            lineage: merge,
+            step: delta as never,
+            target: { ...target(merge), runner },
+            sourceName: "daily",
+         }).then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+         expect([label, failed instanceof MergeKeyNullError]).toEqual([
+            label,
+            true,
+         ]);
+         expect((failed as MergeKeyNullError).code).toBe(
+            "incremental-merge-key-null",
+         );
+         expect((failed as Error).message).toBe(
+            'daily\'s merge_key="id" is null in its delta: a merge needs a key that is non-null and unique within each delta, so the delta was not written. Filter the rows with a NULL key out of the source, or merge on a key that is never null',
+         );
+         if (label === "read first") {
+            expect(ran).toEqual(["SELECT 1 AS null_key"]);
+         }
+      }
+      expect(await counted("seed", "merge_key_not_unique")).toBe(0);
    });
 
    it("rebuilds with merge_key_not_unique when a merge's delta repeats a key, and tells the package", async () => {
