@@ -11,6 +11,7 @@ The prompts now name their section, which is the actual fix. Salvage is the
 belt: it lifts what is present and, deliberately, does not invent `probes`.
 That last part is the one worth a test, because fabricating the record that
 something was checked is how a shape error becomes a false claim."""
+import json
 import pathlib
 import shutil
 import sys
@@ -702,6 +703,51 @@ class NothingToDiagnose(unittest.TestCase):
         self.main()
         self.assertEqual((self.run / "clusters.jsonl").read_text(),
                          '{"clusterId": "c1"}\n')
+
+
+class ModelGaps(unittest.TestCase):
+    """A term the judge named in `model_gap` becomes one issue for the model,
+    whatever the verdict, with no agent and nothing from the golden."""
+
+    def score(self, qid, gap, verdict="match", **kw):
+        return {"kind": "score", "qid": qid, "verdict": verdict, "reason": "r",
+                "model_gap": gap, **kw}
+
+    def test_one_issue_per_term_across_answers(self):
+        cases = {q: {"qid": q, "split": "dev"} for q in ("q1", "q2", "q3")}
+        events = [self.score("q1", ["Summer, on orders"]),
+                  self.score("q2", ["summer on orders"], verdict="no_match"),
+                  self.score("q3", [])]
+        out = diagnose.gap_issues(events, cases, "run1")
+        issues = [e for e in out if e["kind"] == "issue"]
+        self.assertEqual(len(issues), 1)
+        self.assertEqual(issues[0]["qids"], ["q1", "q2"])
+        self.assertEqual(issues[0]["primary_code"], "UNDEFINED-TERM")
+        self.assertEqual((issues[0]["owner"], issues[0]["component"]), ("model", "get_context/model"))
+        self.assertTrue(issues[0]["issue_id"].startswith("run1:model-gap-"))
+        self.assertIn("UNDEFINED-TERM", diagnose.skill_codes())
+
+    def test_holdout_test_and_contaminated_are_left_out(self):
+        cases = {"h": {"qid": "h", "split": "holdout"}, "t": {"qid": "t", "split": "test"},
+                 "c": {"qid": "c", "split": "dev"}}
+        events = [self.score("h", ["summer"]), self.score("t", ["summer"]),
+                  self.score("c", ["summer"], contaminated=True)]
+        self.assertEqual(diagnose.gap_issues(events, cases, "run1"), [])
+
+    def test_a_run_that_passed_everything_still_records_its_gaps(self):
+        root = pathlib.Path(tempfile.mkdtemp()).resolve()
+        set_dir, run = root / "set", root / "run"
+        set_dir.mkdir(); run.mkdir()
+        (set_dir / "set.json").write_text('{"name": "s"}')
+        (set_dir / "cases.jsonl").write_text(json.dumps({"qid": "q1", "split": "dev"}) + "\n")
+        (set_dir / "eval.toml").write_text('[model]\nenvironment = "e"\npackage = "p"\n')
+        (run / "events.jsonl").write_text(json.dumps(self.score("q1", ["summer, on orders"])) + "\n")
+        with mock.patch("builtins.print"):
+            self.assertEqual(diagnose.main(["--run", str(run), "--set", str(set_dir),
+                                            "--no-role-skills"]), 0)
+        kinds = [json.loads(l)["kind"] for l in (run / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(kinds.count("issue"), 1)
+        self.assertEqual(kinds.count("issue_status"), 1)
 
 
 class Effort(unittest.TestCase):

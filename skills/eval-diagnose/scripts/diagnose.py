@@ -794,6 +794,58 @@ def select_cases(events: list[dict[str, Any]],
     return failed, passed, retrieval_only, excluded, excluded_passes
 
 
+def gap_issues(events: list[dict[str, Any]], cases: dict[str, dict[str, Any]],
+               run_name: str) -> list[dict[str, Any]]:
+    """One `UNDEFINED-TERM` issue per term the judge named in `model_gap`.
+
+    Mechanical, with no agent: the judge already named the term and the source,
+    and the fix is always the model's, to define it. Written whatever the
+    verdict, because an answer that said "the model does not define summer"
+    passes and still leaves the gap. Dev cases only, and never a contaminated
+    attempt, for the reasons `select_cases` gives. The diagnosis quotes the
+    judge's few words and nothing from the golden, so the conductor can read it.
+    """
+    by_term: dict[str, dict[str, Any]] = {}
+    for e in events:
+        if e.get("kind") != "score" or ledger.is_contaminated(e):
+            continue
+        case = cases.get(e.get("qid")) or {}
+        if case.get("split") in ("holdout", "test") or not case:
+            continue
+        for g in e.get("model_gap") or []:
+            if not isinstance(g, str) or not g.strip():
+                continue
+            k = re.sub(r"[^a-z0-9]+", "-", g.strip().lower()).strip("-")[:48] or "term"
+            item = by_term.setdefault(k, {"term": g.strip(), "qids": []})
+            if e["qid"] not in item["qids"]:
+                item["qids"].append(e["qid"])
+    out: list[dict[str, Any]] = []
+    for k, item in sorted(by_term.items()):
+        issue_id = f"{run_name}:model-gap-{k}"
+        out.append(ledger.event(
+            "issue", issue_id=issue_id, qids=item["qids"],
+            primary_code="UNDEFINED-TERM", contributing_codes=["UNDEFINED-TERM"],
+            component="get_context/model", owner="model", severity="medium",
+            confidence="high", sufficiency="sufficient", traceIds=[],
+            diagnosis=(f"The model does not define \"{item['term']}\", or defines it in "
+                       f"competing versions, and the answer depended on it. Define it: a "
+                       f"dimension, a filter, or a doc that names the default."),
+            evidence=[f"the judge named this gap on {len(item['qids'])} answer(s)"],
+            diagnosedBy="judge model_gap"))
+        out.append(ledger.event("issue_status", issue_id=issue_id,
+                                status="open", at=ledger.now()))
+    return out
+
+
+def write_gap_issues(run: pathlib.Path, gaps: list[dict[str, Any]]) -> None:
+    """Replace this run's model-gap issues with `gaps`, leaving every other issue."""
+    ledger.replace_events(
+        run / "events.jsonl",
+        keep=lambda e: (e.get("kind") not in ("issue", "issue_status")
+                        or not str(e.get("issue_id", "")).startswith(f"{run.name}:model-gap-")),
+        new=gaps)
+
+
 def both_arms(failed: list[str], passed: list[str], retrieval_only: list[str],
               excluded: dict[str, list[str]], cases: dict[str, dict[str, Any]],
               theirs: dict[str, dict[str, Any]], want_verdicts: set[str] | tuple[str, ...],
@@ -1030,7 +1082,16 @@ def main(argv: list[str] | None = None) -> int:
               and (cases.get(q) or {}).get("split") not in ("test", "holdout")}
     effort = {q: v for q, v in effort.items() if q not in other_only}
     to_diagnose = failed + other_only + retrieval_only + sorted(effort)
+    gaps = [] if a.only or a.limit is not None else gap_issues(events, cases, a.run.name)
+    if gaps:
+        print(f"{len(gaps) // 2} term(s) the model does not define, from the judge's model_gap "
+              f"(one UNDEFINED-TERM issue each, owner model):")
+        for g in gaps:
+            if g["kind"] == "issue":
+                print(f"  {g['issue_id']}  {', '.join(g['qids'])}  {g['diagnosis']}")
     if not to_diagnose:
+        if gaps:
+            write_gap_issues(a.run, gaps)
         print("no diagnosable failures in this run")
         # An empty clusters.jsonl records "diagnosed, nothing to cluster", so
         # the report builder does not refuse a run where everything passed.
@@ -1180,7 +1241,7 @@ def main(argv: list[str] | None = None) -> int:
         keep=lambda e: (e.get("kind") not in ("issue", "issue_status")
                         or not str(e.get("issue_id", ""))
                         .startswith(f"{a.run.name}:")),
-        new=new)
+        new=new + gaps)
     ledger.update_run(a.run, diagnoserModel=a.model,
                       diagnoserManifest=a.manifest if a.role_skills else None)
     (a.run / "diagnoses.jsonl").write_text(

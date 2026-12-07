@@ -384,14 +384,18 @@ A question (`case.state`):
   question as `selected`.
 - `retired`: kept and not measured, and not sampled from the logs again.
   `R review --retire` moves a question there and `R review --select` brings
-  it back. A person decides both; you run the verb.
+  it back. A person decides both; you run the verb. A person may instead let
+  an agent decide a held question: the repair agent then retires or rewords
+  it with `R repair --decide`, which records that the agent chose.
 
 A golden (`golden.status`):
 
 - `verified`: scored. `R sample-logs keys` stores a golden as verified only
   when its two derivations returned the same rows on the truth model, or it
   is a refusal that two different queries confirmed.
-- `needs_review`: not scored. Every other golden `R sample-logs keys` stores.
+- `needs_review`: not scored. Every other golden `R sample-logs keys` stores,
+  and the repair agent's `R repair --hold`: a question it could not settle,
+  which ends the workflow run "Incomplete: needs a person".
   A person leaves this state with `R review`: `--accept` makes it read as
   verified, `--reject` as `invalid`, which is not scored. A later review of
   the same revision wins, so a rejection can be reversed.
@@ -399,7 +403,8 @@ A golden (`golden.status`):
   for a golden nobody has checked.
 - `repaired`: scored, and waiting for a person. The repair agent stores it
   with `R repair` during a workflow run (`../reference/repair-agent.md`), as the
-  golden's next revision. `R review --accept` makes it read as verified,
+  golden's next revision, when it repairs the key or the rubric, or rewords the
+  question (a new case revision too). `R review --accept` makes it read as verified,
   `--reject` as `invalid`. Until then every number that counts it is also
   reported without it.
 
@@ -412,13 +417,15 @@ when a person asks for a golden to be derived again.
 You are expected to clear blockers yourself, as a person would: look at the
 evidence, fix what you may, and carry on. Stop only when the table says to.
 Never clear a blocker by changing what is measured: you never edit a
-question, never retire one (a person does, with `R review --retire`), and
-never read a key.
+question, never retire one, and never read a key. The repair agent may
+reword a question, and a person (or an agent a person asks) retires one.
 
 | Stuck on | How you know | What you do | Give up when |
 | --- | --- | --- | --- |
-| The judge doubts a key | `R check` lists a doubted golden; `R decide` says "held for repair" or HALT | Gather what you may see: the judge's reason, both answers' queries, the model, the data. Start the repair agent (`../reference/repair-agent.md`) with it. A held question no longer stops the loop: carry on with the others | the repair agent finds nothing wrong, or this run already repaired 2 keys: list the question, with its evidence, in your reply |
-| A question fails on every candidate, whatever the edit | the same target is rejected twice, and diagnose's owner is not the model | Ask diagnose whether the question can be answered from the model at all. If the question itself reads two ways, report it as a set problem for a person. If the key may be wrong, start the repair agent | the repair agent finds the key right and the model cannot carry it: report it |
+| The judge doubts a key | `R check` lists a doubted golden; `R decide` says "held for repair" or HALT | Gather what you may see: the judge's reason, both answers' queries, the model, the data. Start the repair agent (`../reference/repair-agent.md`) with it. A held question no longer stops the loop: carry on with the others. Turn each model finding it replies with into a candidate | the repair agent holds it for a person (`R end` then says "Incomplete: needs a person"): list it, with its evidence, in your reply |
+| A question passes on one run and fails on the next, with the model unchanged | `R check` lists it as a flip in the baseline | Start the repair agent: an unstable question usually has two fair readings, or a doc the data contradicts | as above |
+| A question fails on every candidate, whatever the edit | the same target is rejected twice, and diagnose's owner is not the model | Ask diagnose whether the question can be answered from the model at all. If the question reads two ways or the key may be wrong, start the repair agent | the repair agent holds it |
+| The model does not define a term the answers depend on | diagnose writes an `UNDEFINED-TERM` issue from the judge's `model_gap`, whatever the verdict | A model fix: a candidate that defines the term (a dimension, a filter, or a doc that names the default). Once the model defines it, the question has one reading | never: it is ordinary improve work |
 | A model doc says something the data contradicts | diagnose quotes the doc line, and a query you run shows otherwise | This is a model fix: a candidate whose edit corrects the line | never: it is ordinary improve work |
 | A rule lives only in views, so a measure used on its own counts the wrong rows | the wrong answer used the measure directly; the view filters | A model fix: state the rule on the measure, or put it in the measure | never |
 | The harness failed, but it looks like a result: a package on 0 workers, a refused replay, every query erroring, a cutoff no stored table answered | a check is INVALID, a replay is aborted or undecided, or nearly every answer failed the same way | Find the cause (the host's status, the server's log), fix what is yours to fix (wait for workers, reload, start the server again) and measure again. Never record it as the model's number | the same failure twice in a row: stop, `R end --status stopped --reason blocked`, and report the cause |

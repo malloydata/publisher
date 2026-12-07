@@ -245,6 +245,7 @@ house default population is, what this business calls things.
 | `AMBIGUOUS` | several candidates and nothing says which this question means. Judged over the entities AND their docs: a `#(doc)` that resolves the choice makes it `MODELLED`, which is why a sentence of documentation is usually the whole fix | model: "use X for …, Y when …" |
 | `GUIDANCE-NOT-RETRIEVED` | entities came back, governing guidance did not | model: put guidance on the entities agents search for. package-skill when it governs several sources and belongs on none |
 | `GUIDANCE-DECLINED` | guidance was retrieved and judged inapplicable | model: state the business default, not a caveat. package-skill if the default is a house rule rather than a property of one field |
+| `UNDEFINED-TERM` | the answer depended on a term the model does not define, or defines in competing versions: the judge's `model_gap`, whatever the verdict. `diagnose.py` writes these itself, one issue per term, with no agent | model: define it: a dimension, a filter, or a doc that names the default. Then the question has one reading |
 
 **Before diagnosing a `NOT-RETURNED`, check the call actually returned
 nothing.** The `tool_call` event carries `retrieval_mode` and `rankedSummary`.

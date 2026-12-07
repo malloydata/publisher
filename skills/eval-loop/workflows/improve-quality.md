@@ -32,9 +32,12 @@ of up to 3 candidates and what became of each. Candidates are screened on
       diagnose the baseline check's runs instead, and do not target a
       question an earlier kept candidate targeted. It diagnoses the dev
       failures of both runs, and the questions that were near_match in both.
-      Read its clusters with the check's `model_ambiguous` flips. **Choose
-      what to fix:** clusters whose owner is `model` or `package-skill`, the
-      largest first, not a repeat of a rejected candidate unless you can say
+      Read its clusters with the check's `model_ambiguous` flips, and the
+      `UNDEFINED-TERM` issues it prints: each names a term the answers relied
+      on that the model does not define. **Choose what to fix:** clusters
+      whose owner is `model` or `package-skill`, and `UNDEFINED-TERM` issues
+      (define the term: a dimension, a filter, or a doc that names the
+      default, so the question has one reading), the largest first, not a repeat of a rejected candidate unless you can say
       what is different. Diagnose's owner decides, not the flip's class: a
       flip classed `answerer_slip` is still the model's to fix when diagnose
       finds that a doc line would have prevented the wrong query (for

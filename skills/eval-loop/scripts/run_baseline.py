@@ -2946,11 +2946,15 @@ with the keys in exactly this order:
   "verdict": "match|near_match|no_match|needs_human",
   "confidence": 1-10, "column_pairing": null,
   "gold_status": "verified|verified_benign|suspect|verified_wrong",
-  "gold_note": null, "depends_on": []}}
+  "gold_note": null, "depends_on": [], "model_gap": []}}
 
 `depends_on` lists the numbers of the EARLIER MESSAGES below that the question
 cannot be understood without, directly or through another earlier message.
 `[]` when it stands alone, or when there are no earlier messages.
+
+`model_gap` lists each term the answer depended on that the model does not
+define, or defines in competing versions, named in a few words ("summer, on
+orders"). Never a value from the golden. `[]` when there is none.
 
 `why` comes first because the verdict must follow from the reasoning. Before you
 emit `verdict`, re-read what you wrote in `why`: if it says the value and the
@@ -3117,10 +3121,29 @@ def parse_verdict(text: str) -> dict[str, Any]:
         gs = None
     dep = v.get("depends_on")
     dep = sorted({d for d in dep if isinstance(d, int) and d > 0}) if isinstance(dep, list) else []
+    gaps = model_gaps(v.get("model_gap"))
     return {"verdict": verdict, "reason": reason, "confidence": conf,
             "column_pairing": v.get("column_pairing"),
             "gold_status": gs, "gold_note": v.get("gold_note"),
-            **({"depends_on": dep} if dep else {})}
+            **({"depends_on": dep} if dep else {}),
+            **({"model_gap": gaps} if gaps else {})}
+
+
+# A gap names a term, never a value: diagnose files it as an issue the
+# conductor reads, and the conductor never reads a key. So short strings only,
+# and a few of them.
+MODEL_GAP_MAX, MODEL_GAP_CHARS = 5, 80
+
+
+def model_gaps(raw: Any) -> list[str]:
+    """The judge's `model_gap` list, kept to a few short, distinct strings."""
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for g in raw:
+        if isinstance(g, str) and g.strip() and g.strip()[:MODEL_GAP_CHARS] not in out:
+            out.append(g.strip()[:MODEL_GAP_CHARS])
+    return out[:MODEL_GAP_MAX]
 
 
 def void_contaminated(verdict: dict[str, Any],

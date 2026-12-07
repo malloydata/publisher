@@ -197,7 +197,8 @@ STEP_REASON_LABEL = {"logs_unreadable": "the logs could not be read",
                      "refused": "a command refused to run",
                      "check_invalid": "the check came out invalid",
                      "nothing_to_do": "there was nothing to do",
-                     "blocked": "it was blocked and needs a person"}
+                     "blocked": "it was blocked and needs a person",
+                     "needs_person": "incomplete: a question needs a person"}
 STEP_REASON = re.compile(r"exit \d+|[a-z][a-z0-9_]{1,39}")
 REJECT_REASONS = ("no_table_serves", "worse_than_predicted", "constraint", "other")
 # accept.py's rule names, as enums. A rejection stores these and nothing else.
@@ -343,7 +344,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # retrieval returned to the answerer: entity ids, comma-joined.
         ("entities_required", "varchar", V), ("entities_delivered", "varchar", V),
         # The content of the key it was scored against (golden.content_sha).
-        ("golden_sha", "varchar", V)]),
+        ("golden_sha", "varchar", V),
+        # Terms the answer depended on that the model does not define, or
+        # defines in competing versions, as the judge named them: a gap for
+        # the model to close (eval-judge rule 15). Joined with "; "; never a value.
+        ("model_gap", "varchar", V)]),
     "timing": (("run_id", "query_id"), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("query_id", "varchar", V), ("source_name", "varchar", V), ("median_ms", "double", V),
@@ -1068,7 +1073,10 @@ def resume(a) -> int:
                     c["last"] = ev
         elif table == "case" and re.fullmatch(r"k\d+", rest):
             st["set_rows_n"] = max(int(st.get("set_rows_n", 0)), int(rest[1:]))
-        elif table == "golden" and re.fullmatch(r"rp\d+", rest):
+        elif table in ("golden", "case") and re.fullmatch(r"rp\d+", rest):
+            # A hold writes an `rp` batch too, so after a resume a hold can
+            # count toward MAX_REPAIRS: the safe side of that limit.
+            st["repair_rows"] = max(int(st.get("repair_rows", 0)), int(rest[2:]))
             st["repair_n"] = max(int(st.get("repair_n", 0)), int(rest[2:]))
         elif table in ("case", "review") and re.fullmatch(r"rv\d+", rest):
             st["review_n"] = max(int(st.get("review_n", 0)), int(rest[2:]))
@@ -1237,9 +1245,15 @@ def cmd_end(a) -> int:
                       f"(at most 40 characters) or 'exit N'.",
                       f"--reason {' | '.join(STEP_REASON_LABEL)}, or a code of your own such as "
                       f"warehouse_down; put the sentence in your reply")
-    write_step(a, st, step["seq"], "ended", step["task"], status=a.status, reason=a.reason or "")
+    held = sorted(st.get("held") or [])
+    reason = a.reason or ("needs_person" if held else "")
+    write_step(a, st, step["seq"], "ended", step["task"], status=a.status, reason=reason)
     st["step"] = None
     st.save()
+    if held:
+        print(f"# Incomplete: needs a person: {', '.join(held)}. The repair agent could not settle "
+              f"{'it' if len(held) == 1 else 'them'}. A person decides each (the review-set workflow), or "
+              f"lets an agent decide (R repair --qid <qid> --decide).", file=sys.stderr)
     key_audit_gate(a, st)
     return 0
 
@@ -1693,6 +1707,7 @@ def answer_detail(run: pathlib.Path, events: list[dict], cases: dict[str, dict])
         out[k] = {"final_query": clip("answer", "final_query", e.get("final_query")),
                   "answer_text": clip("answer", "answer_text", text),
                   "judge_reason": clip("answer", "judge_reason", s.get("reason"), one_line=True),
+                  "model_gap": "; ".join(s.get("model_gap") or []) or None,
                   "seconds": e.get("wall_seconds"), "turns": e.get("num_turns"), "tool_calls": calls,
                   "cost_usd": total(e.get("cost_usd"), s.get("judge_cost_usd")),
                   "input_tokens": tokens(e.get("input_tokens"), e.get("cache_read_tokens"),
@@ -3124,19 +3139,31 @@ MAX_REPAIRS = 2
 
 
 def cmd_repair(a) -> int:
-    """A key an agent repaired during a run, stored as a new golden revision
-    with status `repaired`: scored at once, and listed for a person's review,
-    which accepts it (verified) or rejects it (invalid). The repair agent runs
-    this, never the conductor, which does not read keys (the blind rule).
+    """What the repair agent settles for one question, stored as rows. The
+    repair agent runs this, never the conductor, which does not read keys (the
+    blind rule). Exactly one of:
 
-    The question never changes (reference/auditing-an-answer-key.md): only
-    the golden. A changed value or query needs the derivation record, and
-    the record's two derivations must agree on the truth model. A new golden
-    revision sets the question aside in every comparison with a run scored
-    on the old key, so a repair can never count as an edit fixing it.
+    --golden FILE [--record FILE]: the key or its rubric was wrong. A new golden
+      revision with status `repaired`: scored at once, and listed for a
+      person's review, which accepts it (verified) or rejects it (invalid). A
+      changed value or query needs the derivation record, and its two
+      derivations must agree on the truth model.
+    --question TEXT [--golden FILE]: the question read two fair ways. A new
+      case revision with the new wording, and a new golden revision marked
+      `repaired` (the same key unless --golden changes it), so the question is
+      set aside in every comparison with a run scored before.
+    --hold: it cannot be settled here. A new golden revision with status
+      `needs_review`: not scored, and the workflow run ends "Incomplete: needs
+      a person". A person decides it, or lets an agent decide (--decide).
+    --retire --decide: a person let an agent decide a held question, and it
+      retires it. A new case revision with state `retired`.
 
-    It writes the new golden into <set> too, so the rest of this workflow
-    run scores against it, and prints no value."""
+    --decide marks a held question's resolution as the agent's choice, which a
+    person asked for. Only a held question takes it, and only --retire needs
+    it. A new revision of anything sets the question aside in every comparison
+    with a run scored on the old one, so a repair never counts as an edit
+    fixing it. It writes the new case into <set> too, so the rest of this
+    workflow run uses it, and prints no value."""
     import set_store
     st = State.load(a.out)
     wf = st.wf
@@ -3144,58 +3171,123 @@ def cmd_repair(a) -> int:
     if len(reason) < 40:
         raise Refused("a repair says what was wrong and how the new key settles it.",
                       '--reason "<one paragraph: the judge\'s doubt, what you found, what changed>"')
-    done = list(st.get("repaired") or [])
-    if a.qid in done:
-        raise Refused(f"{a.qid} was already repaired in this workflow run.",
-                      "a second repair is a person's call: R review --reject, then repair in a new run")
-    n = max(len(done), int(st.get("repair_n", 0)))
-    if n >= MAX_REPAIRS:
-        raise Refused(f"this workflow run already repaired {MAX_REPAIRS} keys ({', '.join(done) or 'see its rows'}).",
-                      "hold the rest for a person: list them in your reply, with the evidence")
+    modes = [m for m, on in (("--hold", a.hold), ("--retire", a.retire), ("--question", a.question is not None))
+             if on]
+    if len(modes) > 1 or (a.golden and (a.hold or a.retire)):
+        raise Refused(f"{' and '.join(modes + (['--golden'] if a.golden else []))} together.",
+                      "one of: --golden, --question (with --golden if the key changes too), --hold, "
+                      "--retire --decide")
+    if not modes and not a.golden:
+        raise Refused("nothing to store.", "--golden FILE, --question TEXT, --hold, or --retire --decide")
+    if a.retire and not a.decide:
+        raise Refused("retiring a question is a person's call.",
+                      "--hold it for a person; with their go-ahead, --retire --decide")
     path = a.set_dir / "cases.jsonl"
     cases = set_store.read_jsonl(path)
     old = next((c for c in cases if c.get("qid") == a.qid), None)
     if old is None:
         raise Refused(f"{a.qid} is not a measured question of {a.set_dir}.", "pull the set again (pull_set.py)")
-    try:
-        new = json.loads(a.golden.read_text())
-        record = json.loads(a.record.read_text()) if a.record else None
-    except (OSError, ValueError) as e:
-        raise Refused(f"could not read the repair's files: {e}.", "--golden FILE (and --record FILE) as JSON")
-    if not isinstance(new, dict) or "question" in new or "qid" in new:
-        raise Refused("--golden is the golden object alone (kind, value, rubric, canonicalQuery, ...), "
-                      "with no question: a repair never changes the question.",
-                      "an ambiguous question is held for a person, who retires it (R review --retire)")
     g0 = old.get("golden") or {}
+    held = bool((g0.get("repair") or {}).get("held"))
+    if a.decide and not held:
+        raise Refused(f"{a.qid} is not held for a person, so no one asked an agent to decide it.",
+                      "--hold it first; a person then lets an agent decide")
+    if a.hold and held:
+        raise Refused(f"{a.qid} is already held for a person.", "nothing to do: list it in your reply")
+    done = list(st.get("repaired") or [])
+    counts = not (a.hold or a.retire)
+    if counts and a.qid in done:
+        raise Refused(f"{a.qid} was already repaired in this workflow run.",
+                      "a second repair is a person's call: R review --reject, then repair in a new run")
+    n = max(len(done), int(st.get("repair_n", 0)))
+    if counts and n >= MAX_REPAIRS:
+        raise Refused(f"this workflow run already repaired {MAX_REPAIRS} keys ({', '.join(done) or 'see its rows'}).",
+                      "hold the rest for a person: R repair --hold, with the evidence")
+    new, record = dict(g0), None
+    if a.golden:
+        try:
+            new = json.loads(a.golden.read_text())
+            record = json.loads(a.record.read_text()) if a.record else None
+        except (OSError, ValueError) as e:
+            raise Refused(f"could not read the repair's files: {e}.", "--golden FILE (and --record FILE) as JSON")
+        if not isinstance(new, dict) or "question" in new or "qid" in new:
+            raise Refused("--golden is the golden object alone (kind, value, rubric, canonicalQuery, ...), "
+                          "with no question: the wording changes with --question.",
+                          "R repair --question TEXT, with --golden FILE when the key changes too")
+    question = " ".join((a.question or "").split())
+    if a.question is not None and (len(question) < 10 or question == " ".join(str(old.get("question") or "").split())):
+        raise Refused("--question is the new wording, and it differs from the old.", '--question "<the new wording>"')
     moved = any(new.get(k) != g0.get(k) for k in ("value", "canonicalQuery"))
     if moved and not ((record or {}).get("agreement") or {}).get("agree") is True:
         raise Refused("a repair that changes the key's value or query needs the derivation record, with "
                       "its two derivations agreeing on the truth model.",
                       "derive it twice on the truth model (truth_query.py), write the record, then --record FILE "
                       "(reference/repair-agent.md)")
-    rev = int(old.get("goldenRevision") or 1) + 1
-    golden = {k: v for k, v in new.items() if k != "status"}
-    golden.update(status="repaired", repair={"reason": reason, "fromRevision": rev - 1, "workflowRun": wf,
-                                             "changed": "key" if moved else "rubric"})
-    case = {**old, "golden": golden, "goldenRevision": rev}
-    target = st["target"]
-    rec = record
-    if rec is None:
-        gp = a.set_dir / "gold" / f"{a.qid}.json"
-        rec = json.loads(gp.read_text()) if gp.is_file() else None
-    row = set_store.golden_row(case, rec, target, wf, now())
-    case["goldenSha"] = check_row("golden", dict(row))["content_sha"]
-    done.append(a.qid)
-    st.update(repaired=done, repair_n=n + 1)
+    changed = ("held" if a.hold else "retired" if a.retire else "question" if question
+               else "key" if moved else "rubric")
+    note = {"reason": reason, "workflowRun": wf, "changed": changed,
+            **({"decidedBy": "agent"} if a.decide else {})}
+    target, at = st["target"], now()
+    case = dict(old)
+    rows_golden, rows_case = [], []
+    if a.retire or question:
+        case["caseRevision"] = int(old.get("caseRevision") or 1) + 1
+        case["repair"] = note
+        if question:
+            case["question"] = question
+            # A recorded rewording, not drift: the seal follows the new
+            # wording, and the old seal stays in the note.
+            if old.get("questionSha"):
+                stamp = str(old["questionSha"])
+                case["repair"] = {**note, "fromQuestionSha": stamp}
+                case["questionSha"] = hashlib.sha256(question.encode()).hexdigest()[:max(16, len(stamp))]
+        rows_case.append(set_store.case_row(case, target, wf, at, state="retired" if a.retire else None))
+    if not a.retire:
+        rev = int(old.get("goldenRevision") or 1) + 1
+        golden = {k: v for k, v in new.items() if k not in ("status", "repair")}
+        golden.update(status="needs_review" if a.hold else "repaired",
+                      repair={**note, "fromRevision": rev - 1, **({"held": True} if a.hold else {})})
+        case.update(golden=golden, goldenRevision=rev)
+        rec = record
+        if rec is None:
+            gp = a.set_dir / "gold" / f"{a.qid}.json"
+            rec = json.loads(gp.read_text()) if gp.is_file() else None
+        row = set_store.golden_row(case, rec, target, wf, at)
+        case["goldenSha"] = check_row("golden", dict(row))["content_sha"]
+        rows_golden.append(row)
+    if counts:
+        done.append(a.qid)
+        st.update(repaired=done, repair_n=n + 1)
+    if a.hold:
+        st["held"] = sorted({*(st.get("held") or []), a.qid})
+    elif a.decide:
+        st["held"] = sorted(set(st.get("held") or []) - {a.qid})
+    k = int(st.get("repair_rows", 0)) + 1
+    st["repair_rows"] = k
     st.save()
-    write(a.out, "golden", f"{wf}_rp{n + 1}", [row])
-    path.write_text("".join(json.dumps(case if c.get("qid") == a.qid else c, ensure_ascii=False) + "\n"
-                            for c in cases))
+    if rows_golden:
+        write(a.out, "golden", f"{wf}_rp{k}", rows_golden)
+    if rows_case:
+        write(a.out, "case", f"{wf}_rp{k}", rows_case)
+    if a.retire:
+        path.write_text("".join(json.dumps(c, ensure_ascii=False) + "\n" for c in cases if c.get("qid") != a.qid))
+        with (a.set_dir / set_store.NOT_SELECTED).open("a") as f:
+            f.write(json.dumps({**case, "state": "retired"}, ensure_ascii=False) + "\n")
+    else:
+        path.write_text("".join(json.dumps(case if c.get("qid") == a.qid else c, ensure_ascii=False) + "\n"
+                                for c in cases))
     if record is not None:
         (a.set_dir / "gold").mkdir(exist_ok=True)
         (a.set_dir / "gold" / f"{a.qid}.json").write_text(json.dumps(record, indent=1, ensure_ascii=False) + "\n")
-    print(f"# {target}: {a.qid} repaired ({'key' if moved else 'rubric'}), golden revision {rev}. Scored from "
-          f"now on; a person reviews it (R review --accept or --reject). Load the CSV.", file=sys.stderr)
+    said = {"held": "held for a person: not scored until a person decides it, or lets an agent decide "
+                    "(R repair --decide). The workflow run ends incomplete",
+            "retired": "retired, as the agent decided at a person's request. Not measured from now on",
+            "question": "reworded, and its key marked repaired. Scored from now on; a person reviews it "
+                        "(R review --accept or --reject)",
+            "key": "repaired (key). Scored from now on; a person reviews it (R review --accept or --reject)",
+            "rubric": "repaired (rubric). Scored from now on; a person reviews it (R review --accept or --reject)"}
+    print(f"# {target}: {a.qid} {said[changed]}{' (the agent decided)' if a.decide else ''}. Load the CSV.",
+          file=sys.stderr)
     return 0
 
 
@@ -3760,10 +3852,17 @@ def parser() -> argparse.ArgumentParser:
     rv.add_argument("--select", default=None, help="qids: retired questions to measure again")
     rv.add_argument("--reviewer", default=None, help="who decided")
 
-    rp = P("repair", "a key an agent repaired: scored at once, reviewed by a person (the repair agent only)")
+    rp = P("repair", "what the repair agent settled for one question: a key, a rubric or a wording repaired, "
+                     "or the question held for a person (the repair agent only)")
     rp.add_argument("--qid", required=True)
-    rp.add_argument("--golden", required=True, type=pathlib.Path,
+    rp.add_argument("--golden", default=None, type=pathlib.Path,
                     help="JSON: the new golden object (kind, value, rubric, canonicalQuery, ...), no question")
+    rp.add_argument("--question", default=None, help="the question's new wording, when it read two fair ways")
+    rp.add_argument("--hold", action="store_true",
+                    help="it cannot be settled here: not scored until a person decides it")
+    rp.add_argument("--retire", action="store_true", help="with --decide: retire a held question")
+    rp.add_argument("--decide", action="store_true",
+                    help="a person let an agent decide this held question; recorded as the agent's choice")
     rp.add_argument("--record", type=pathlib.Path, default=None,
                     help="JSON: the derivation record verify_goldens.py wrote; needed when the value or query changes")
     rp.add_argument("--reason", required=True, help="one paragraph: the doubt, what you found, what changed")

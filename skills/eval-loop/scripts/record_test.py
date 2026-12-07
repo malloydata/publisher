@@ -2036,9 +2036,67 @@ class RepairTest(Base):
         self.assertEqual(self.R(*self.repair("a", new, {"agreement": {"agree": True}}))[0], 0)
         self.assertEqual(self.cases()["a"]["golden"]["repair"]["changed"], "key")
 
-    def test_the_question_never_changes(self):
-        self.assertIn("never changes the question",
+    def test_the_golden_file_never_carries_the_question(self):
+        self.assertIn("the wording changes with --question",
                       self.refused(*self.repair("a", {"question": "easier?", "value": {"n": 1}})))
+
+    def test_a_reworded_question_is_a_new_case_and_golden_revision(self):
+        self.assertEqual(self.R("repair", "--qid", "a", "--question", "How many real users, leaving out tests?",
+                                "--reason", self.REASON)[0], 0)
+        (case,) = self.rows("opt_case__")
+        self.assertEqual((case["revision"], case["question"]), ("2", "How many real users, leaving out tests?"))
+        (g,) = self.rows("opt_golden__")
+        self.assertEqual((g["revision"], g["status"]), ("2", "repaired"))
+        c = self.cases()["a"]
+        self.assertEqual((c["caseRevision"], c["golden"]["repair"]["changed"], c["golden"]["value"]),
+                         (2, "question", {"n": 1}))
+        self.assertNotIn("questionSha", c)  # an unsealed set stays unsealed
+
+    def test_a_reworded_sealed_question_moves_its_seal(self):
+        import hashlib
+        cases = self.cases()
+        cases["b"]["questionSha"] = hashlib.sha256(b"qb").hexdigest()[:16]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases.values()))
+        wording = "How many real users, leaving out tests?"
+        self.R("repair", "--qid", "b", "--question", wording, "--reason", self.REASON)
+        c = self.cases()["b"]
+        self.assertEqual(c["questionSha"], hashlib.sha256(wording.encode()).hexdigest()[:16])
+        self.assertEqual(c["repair"]["fromQuestionSha"], hashlib.sha256(b"qb").hexdigest()[:16])
+        self.assertIn("differs from the old", self.refused("repair", "--qid", "c", "--question", "qc       ",
+                                                           "--reason", self.REASON))
+
+    def test_a_hold_stops_scoring_and_ends_the_run_incomplete(self):
+        self.assertEqual(self.R("repair", "--qid", "a", "--hold", "--reason", self.REASON)[0], 0)
+        (g,) = self.rows("opt_golden__")
+        self.assertEqual((g["revision"], g["status"]), ("2", "needs_review"))
+        self.assertTrue(self.cases()["a"]["golden"]["repair"]["held"])
+        self.assertIn("already held", self.refused("repair", "--qid", "a", "--hold", "--reason", self.REASON))
+        # A hold is not a repair: two more questions can still be repaired.
+        g2 = {"kind": "scalar", "value": {"n": 1}, "rubric": "new"}
+        self.R(*self.repair("b", g2))
+        self.assertEqual(self.R(*self.repair("c", g2))[0], 0)
+        self.R("end", "--status", "done")
+        self.assertIn("Incomplete: needs a person: a", self.err)
+        ended = [r for r in self.rows("opt_step__") if r["event"] == "ended"]
+        self.assertEqual(ended[-1]["reason"], "needs_person")
+
+    def test_only_a_held_question_is_decided_by_an_agent(self):
+        self.assertIn("not held for a person",
+                      self.refused("repair", "--qid", "a", "--retire", "--decide", "--reason", self.REASON))
+        self.assertIn("a person's call", self.refused("repair", "--qid", "a", "--retire", "--reason", self.REASON))
+        self.R("repair", "--qid", "a", "--hold", "--reason", self.REASON)
+        self.assertEqual(self.R("repair", "--qid", "a", "--retire", "--decide", "--reason", self.REASON)[0], 0)
+        retired = [r for r in self.rows("opt_case__") if r["qid"] == "a"]
+        self.assertEqual(retired[-1]["state"], "retired")
+        self.assertEqual(json.loads(retired[-1]["extra_json"])["repair"]["decidedBy"], "agent")
+        self.assertNotIn("a", self.cases())
+        self.assertIn('"qid": "a"', (self.set / "not_selected.jsonl").read_text())
+        self.assertEqual(self.state().get("held"), [])
+
+    def test_one_thing_at_a_time(self):
+        self.assertIn("together", self.refused("repair", "--qid", "a", "--hold", "--question", "Some new wording?",
+                                               "--reason", self.REASON))
+        self.assertIn("nothing to store", self.refused("repair", "--qid", "a", "--reason", self.REASON))
 
     def test_a_run_repairs_at_most_two_keys_and_each_once(self):
         g = {"kind": "scalar", "value": {"n": 1}, "rubric": "new"}
@@ -2831,12 +2889,14 @@ class StoredTextTest(Base):
                              "num_turns": 5, "wall_seconds": 15.5, "host_tool_uses": 4, "cost_usd": 0.2,
                              "input_tokens": 224, "cache_read_tokens": 90000, "cache_write_tokens": 10000,
                              "output_tokens": 1500}
-        self.fake.score = {"reason": "The answer states 42,\n  as the rows do.", "judge_cost_usd": 0.1}
+        self.fake.score = {"reason": "The answer states 42,\n  as the rows do.", "judge_cost_usd": 0.1,
+                           "model_gap": ["summer, on orders", "active user, on users"]}
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.R("measure")
         a = self.rows("opt_answer__")[0]
         self.assertEqual(a["final_query"], "run: s -> { aggregate: total }")
         self.assertEqual(a["judge_reason"], "The answer states 42, as the rows do.")  # one line
+        self.assertEqual(a["model_gap"], "summer, on orders; active user, on users")
         self.assertLessEqual(len(a["answer_text"]), 2000)                            # cut, and says so
         self.assertTrue(a["answer_text"].endswith(record.CUT))
         self.assertEqual((a["seconds"], a["turns"], a["tool_calls"]), ("15.5", "5", "4"))
@@ -2855,7 +2915,7 @@ class StoredTextTest(Base):
         self.R("measure")
         a = self.rows("opt_answer__")[0]
         for c in ("final_query", "answer_text", "judge_reason", "seconds", "turns", "tool_calls", "cost_usd",
-                  "entities_required", "entities_delivered"):
+                  "entities_required", "entities_delivered", "model_gap"):
             self.assertEqual(a[c], "", c)
 
     def test_every_step_says_what_it_did(self):

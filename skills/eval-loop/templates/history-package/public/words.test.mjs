@@ -106,6 +106,10 @@ test('a question that is not scored says why, and what to do', () => {
   assert.equal(notScored({ key_status: 'verified' }), null)
   assert.match(notScored({ key_status: 'provisional' }, { agree: false }).why, /disagreed/)
   assert.match(notScored({ key_status: 'needs_review' }, { agree: null }).todo, /R review --accept/)
+  const held = notScored({ key_status: 'needs_review' }, { golden_json: JSON.stringify({ repair: { held: true, reason: 'two fair readings' } }) })
+  assert.match(held.why, /could not settle it/)
+  assert.match(held.todo, /R repair --decide/)
+  assert.match(held.todo, /two fair readings/)
   assert.match(notScored({ key_status: 'no_key' }).why, /no key/)
 })
 test('a measurement says which questions it answered, and why focus fell back', () => {

@@ -522,6 +522,20 @@ class VerdictObject(unittest.TestCase):
         v = rb.parse_verdict('{"note": "no verdict here"}')
         self.assertEqual(v["reason"], "judge_unparseable")
 
+    def test_model_gap_keeps_a_few_short_distinct_terms(self):
+        text = ('{"why": "a", "verdict": "match", "confidence": 9, "model_gap": '
+                '["summer, on orders", "summer, on orders", 7, "", "' + "x" * 200 + '",'
+                ' "b", "c", "d", "e"]}')
+        gaps = rb.parse_verdict(text)["model_gap"]
+        self.assertEqual(gaps[0], "summer, on orders")
+        self.assertEqual(len(gaps), rb.MODEL_GAP_MAX)
+        self.assertEqual(len(gaps[1]), rb.MODEL_GAP_CHARS)
+
+    def test_no_model_gap_writes_no_field(self):
+        self.assertNotIn("model_gap", rb.parse_verdict(self.GOOD))
+        self.assertNotIn("model_gap", rb.parse_verdict(
+            '{"why": "a", "verdict": "match", "confidence": 9, "model_gap": "summer"}'))
+
     def test_the_retry_predicate_agrees_with_the_parser(self):
         # `judge_unusable` reuses `parse_verdict` rather than re-deciding what
         # parseable means, so a reply this now reads must not be re-rolled.

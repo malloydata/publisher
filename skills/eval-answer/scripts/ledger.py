@@ -150,7 +150,11 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      "judge_cost_usd", "at",
                      # Which earlier messages of the conversation the question
                      # needs (1-based), when the case carried any.
-                     "depends_on"},
+                     "depends_on",
+                     # Terms the answer depended on that the model does not
+                     # define, or defines in competing versions (eval-judge
+                     # rule 15). Names only, never a golden's value.
+                     "model_gap"},
     },
     "retrieval_score": {
         "required": {"intentId", "term"},

@@ -5,7 +5,7 @@ description: 'Decide whether ONE answer matches its golden, and say whether you 
 
 # The judge
 
-JUDGE_VERSION: 6
+JUDGE_VERSION: 7
 
 This skill IS the judge. One fresh judge subagent is spawned per attempt, with
 this skill installed in its workspace and the case materials in its prompt. It
@@ -88,7 +88,8 @@ Output, exactly this shape:
   "column_pairing": { "gold_col": "pred_col", ... },
   "gold_status": "verified | verified_benign | suspect | verified_wrong",
   "gold_note": "why, when not verified",
-  "depends_on": []
+  "depends_on": [],
+  "model_gap": []
 }
 ```
 
@@ -197,6 +198,37 @@ Output, exactly this shape:
    every number right, was once scored down for not showing the campaign
    total; the question had never asked for one. A rubric that means "campaign
    total only" must say so as `REQUIRED`, and the question should say so too.
+
+12. **A term the model does not define.** This applies when the question turns
+   on a term ("summer", "active user") that neither the question nor the model
+   definitions you were given define. The answering skill tells the answerer
+   to pick a sensible definition and say both what it used and that the model
+   lacks one.
+   - It says both, and its figures are right at its definition: `match`, even
+     when the golden used another definition. Then also set `gold_status`
+     `suspect`, with a `gold_note` saying the key uses a definition neither the
+     question nor the model states. The set or the model must fix that, not the
+     answerer.
+   - It picks a definition silently: `near_match` when its figures equal the
+     golden's (the caveat was buried), else `no_match`.
+   A term the question or the model does define is not covered here. The
+   company-season example in rule 7 is that case: `no_match`.
+13. **Competing versions.** This applies when the model names more than one
+   version of a term, or its docs disagree with the data (a doc says a filter
+   changes nothing, and the answer's rows show it does). The answer passes
+   (`match`) when it gives each version, labelled, and the golden's version is
+   right among them. Reporting one version silently is `near_match` when it is
+   the golden's version, else `no_match`.
+14. **Hedging a clear question.** When the question or the model defines the
+   term, an answer that still gives several readings instead of one is
+   `near_match` at best, even when one of them is right. Otherwise the cheapest
+   way to pass every question is to hedge every answer.
+15. **`model_gap`.** List each term the model does not define, or defines in
+   competing versions, that the answer depended on (rules 12 and 13). Name the
+   term and the source in a few words ("summer, on orders"), never a value from
+   the golden. `[]` when there is none. Diagnose turns each into an issue for
+   the model, so the loop defines the term and the question then has one
+   reading.
 
 ### Rubric markers
 
