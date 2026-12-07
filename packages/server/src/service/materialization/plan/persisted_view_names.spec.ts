@@ -144,7 +144,7 @@ describe("a persisted view whose name holds `__`", () => {
       const parts =
          await collect(`${FLAGS}source: v is duckdb.table('t.csv') extend {
   measure: total is amount.sum()
-  #@ persist name="nosuch.by_id_t"
+  #(materialize) name="nosuch.by_id_t"
   view: by__id is { group_by: id; aggregate: total }
 }
 `);
@@ -162,7 +162,7 @@ describe("a persisted view whose name holds `__`", () => {
       ).toEqual([["v__by__id__view", "container_not_found"]]);
       expect(Object.values(p.refusalNotices)).toEqual([
          expect.objectContaining({
-            code: "persist-view-not-built",
+            code: "materialize-view-not-built",
             subject: "v -> by__id",
          }),
       ]);

@@ -35,11 +35,11 @@ describe("a persisted view or query compiled over its upstream's table", () => {
 source: a is raw -> { select: cat, amt }
 
 source: s is a extend {
-  #@ persist name="os_v"
+  #(materialize) name="os_v"
   view: by_cat is { group_by: cat; aggregate: total is amt.sum() }
 }
 
-#@ persist name="os_q"
+#(materialize) name="os_q"
 query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
 `,
       });
@@ -91,13 +91,13 @@ query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
 source: a is raw extend { dimension: cat2 is cat }
 
 source: s is a extend {
-  #@ persist name="os_v"
+  #(materialize) name="os_v"
   view: by_cat is { group_by: cat; aggregate: total is amt.sum() }
 }
 
 source: z is a extend {
   timezone: 'America/New_York'
-  #@ persist name="os_z"
+  #(materialize) name="os_z"
   view: by_cat is { group_by: cat; aggregate: total is amt.sum() }
 }
 `,
@@ -141,7 +141,7 @@ source: a is raw extend {
 }
 
 source: s is a extend {
-  #@ persist name="os_v"
+  #(materialize) name="os_v"
   view: by_cat is {
     group_by: cat
     aggregate: total is amt.sum(), picks is p.count(), w is p.w.sum()
@@ -216,10 +216,10 @@ source: s is a extend {
   view: by_cat is { group_by: cat; aggregate: total is amt.sum() }
 }
 
-#@ persist name="os_q1"
+#(materialize) name="os_q1"
 query: q1 is s -> by_cat
 
-#@ persist name="os_q2"
+#(materialize) name="os_q2"
 query: q2 is s -> { timezone: 'America/New_York'; group_by: cat; aggregate: total is amt.sum() }
 `,
       });
@@ -251,9 +251,9 @@ query: q2 is s -> { timezone: 'America/New_York'; group_by: cat; aggregate: tota
 source: a is raw extend { dimension: cat2 is cat }
 
 source: s is a extend {
-  #@ persist name="os_first"
+  #(materialize) name="os_first"
   view: a_first is { group_by: cat; aggregate: total is amt.sum() }
-  #@ persist name="os_db"
+  #(materialize) name="os_db"
   view: b_second is { group_by: cat; aggregate: n is count() }
 }
 `,

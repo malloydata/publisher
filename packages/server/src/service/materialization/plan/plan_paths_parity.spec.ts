@@ -72,7 +72,7 @@ source: v is raw extend {
       `${RAW}#@ persist name="p"
 source: p is raw -> { group_by: c }
 source: d is raw extend {
-  #@ persist name="by_c"
+  #(materialize) name="by_c"
   view: by_c is { group_by: c }
 }
 `,
@@ -107,7 +107,7 @@ source: r is pb extend {
   join_one: pa on pa.id = id
   #(rollup) grain=["e"]
   measure: n is count()
-  #@ persist name="vv"
+  #(materialize) name="vv"
   view: by_c is { group_by: pa.c, aggregate: n2 is count() }
 }
 `,
@@ -253,7 +253,7 @@ source: b is raw extend { where: id > 0 }
 #@ persist name="Plain_T"
 source: c is raw -> { group_by: id }
 source: d is raw extend {
-  #@ persist name="by__c"
+  #(materialize) name="by__c"
   view: by_c is { group_by: c }
 }
 `;
@@ -280,7 +280,9 @@ source: d is raw extend {
          ["persist-invalid", "a"],
          ["persist-view-invalid", "d -> by_c"],
       ]);
-      const [a] = main.annotationFindings.filter((f) => f.subject === "a");
+      const [a] = main.annotationFindings.filter(
+         (f) => f.subject === "a" && f.outcome === "malformed",
+      );
       expect(a.message).toContain('would write "My-Table" as "my_table"');
       expect(
          Object.values(main.plan?.sources ?? {}).map((s) => s.name),

@@ -302,7 +302,7 @@ source: plain is duckdb.sql("select 1 as a") extend {
    it("a persisted-view companion that fails reports its views as persisted_view_companion_failed", async () => {
       const text = `source: ops is duckdb.sql("select 1 as id, 'aa' as carrier") extend {
   measure: n is count()
-  #@ persist name="ops_by_carrier"
+  #(materialize) name="ops_by_carrier"
   view: by_carrier is { group_by: carrier; aggregate: n }
 }
 `;
@@ -535,7 +535,7 @@ source: plain is duckdb.sql("select 1 as a") extend {
       persisted_view: {
          text: `source: ops is duckdb.sql("select 1 as id, 'aa' as carrier") extend {
   measure: n is count()
-  #@ persist name="ops_by_carrier"
+  #(materialize) name="ops_by_carrier"
   view: by_carrier is { group_by: carrier; aggregate: n }
 }
 `,
