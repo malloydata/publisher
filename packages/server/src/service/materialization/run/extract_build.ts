@@ -50,22 +50,27 @@ import type { BuildEnvironment } from "./build_upstreams";
 import {
    ExtractBuildRefusedError,
    ExtractReseedError,
-   ExtractUnconfirmedError,
    extractFailureOf,
 } from "./extract_build_errors";
 import {
    afterCommitFailed,
    claimGeneration,
-   confirmedWithFacts,
+   confirmedApart,
    ensureAddressHead,
    settleCommit,
    quoted,
    refuseWrittenGeneration,
+   rowCountOf,
    rowsOf,
    siteOf,
    type Site,
 } from "./extract_catalog";
-import { commitDelta, type GenerationWritten } from "./extract_delta";
+import {
+   commitDelta,
+   confirmDelta,
+   type CommittedDelta,
+   type GenerationWritten,
+} from "./extract_delta";
 import { reportSourceBuilt, reportSourceFailed } from "./run_telemetry";
 import {
    addedColumns,
@@ -494,7 +499,7 @@ async function buildFromOrigin(
       deps: { ...context.deps, read: readThrough },
    };
    if (order.mode === "incremental") {
-      let applied: GenerationWritten | undefined;
+      let applied: CommittedDelta | undefined;
       await buildGeneration({
          ...common,
          delta: async ({ session, sourceType, handle }) => {
@@ -516,11 +521,11 @@ async function buildFromOrigin(
             );
          },
       }).catch((error: unknown) => {
-         // The delta committed and was confirmed; a step after it failed.
+         // The delta committed; a step after it failed.
          if (applied === undefined) throw error;
          afterCommitFailed(order, error);
       });
-      return applied!;
+      return confirmDelta(site, order, applied!);
    }
    let claimed = false;
    let committed = false;
@@ -560,15 +565,7 @@ async function buildFromOrigin(
       return undefined;
    });
    const checks = new Set(addedColumns(read));
-   const confirmed = await withDestinationSession(
-      site,
-      { purpose: "extract_check", readOnly: true, signal: context.signal },
-      (session) => confirmedWithFacts(session, site, order),
-   ).catch((error: unknown) => {
-      throw error instanceof ExtractUnconfirmedError
-         ? error
-         : new ExtractUnconfirmedError(planned.address, order.generation);
-   });
+   const confirmed = await confirmedApart(site, order, async () => ({}));
    return {
       ...confirmed,
       schema: (built?.schema ?? []).flatMap((c) =>
@@ -617,7 +614,8 @@ async function buildChained(
          "its query reads a table of the managed database besides the package's own extracts, which a chained build does not read",
       );
    }
-   return withDestinationSession(
+   const state = { claimed: false, committed: false };
+   const written = await withDestinationSession(
       site,
       { purpose: "extract_build", build: true, signal: context.signal },
       async (session) => {
@@ -657,29 +655,34 @@ async function buildChained(
          const target = quoted(site.destinationName, site.schema, order.table);
          const schema = await createTableAndDescribe(session, target, sql, {
             writeOnce: true,
-            beforeCommit: () =>
-               claimGeneration(
+            beforeCommit: async () => {
+               await claimGeneration(
                   session,
                   site,
                   planned.address,
                   order.generation,
                   nonce,
                   planned.decision,
-               ),
+               );
+               state.claimed = true;
+            },
+            afterCommit: () => {
+               state.committed = true;
+            },
          });
-         const [counted] = await rowsOf(
-            session,
-            `SELECT count(*) AS n FROM ${target}`,
-         ).catch(() => []);
-         return {
-            ...(await confirmedWithFacts(session, site, order)),
-            schema: schema.flatMap((c) =>
-               c.name && c.type ? [{ name: c.name, type: c.type }] : [],
-            ),
-            rowCount: Number.isFinite(Number(counted?.n))
-               ? Number(counted?.n)
-               : null,
-         };
+         return schema.flatMap((c) =>
+            c.name && c.type ? [{ name: c.name, type: c.type }] : [],
+         );
       },
-   );
+   ).catch(async (error: unknown) => {
+      await settleCommit(error, order, site, nonce, state);
+      return [];
+   });
+   if (!Array.isArray(written)) return confirmDelta(site, order, written);
+   return {
+      ...(await confirmedApart(site, order, (session, snapshot) =>
+         rowCountOf(session, site, order, snapshot),
+      )),
+      schema: written,
+   };
 }
