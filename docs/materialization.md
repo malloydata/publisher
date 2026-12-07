@@ -946,7 +946,7 @@ Fix the annotation each line names, then publish or reload. What fails the load:
 
 - A `#@` line that does not parse (`persist-unparseable`), and a `#(materialize)` or `#(rollup)` line that does not parse (`materialize-unparseable`, `rollup-unparseable`).
 - A key the route does not read: every route's key set is closed (`persist-unknown-key`, `materialize-unknown-key`, `rollup-unknown-key`). A retired key, `partition=`, `sharing=` or `schedule=` (`persist-retired-key`, `materialize-retired-key`).
-- A value that is wrong as written (`persist-invalid`, `materialize-invalid`, `rollup-invalid`, `persist-view-invalid`, `persist-query-invalid`): an empty or non-text `storage=`, an `@env.` reference, an unsafe `name=` or one that ends the way Publisher names its own tables, `#(materialize)` beside the source's own `#@ persist`, an `inline=` that is not a list of joins of the source, a carried key of the wrong shape, a list `watermark=` anywhere but an incremental pair table, an incremental key on a persisted view or query, and an invalid [incremental declaration](#incremental-refresh).
+- A value that is wrong as written (`persist-invalid`, `materialize-invalid`, `rollup-invalid`, `persist-view-invalid`, `persist-query-invalid`, `materialize-view-invalid`, `materialize-query-invalid`): an empty or non-text `storage=`, an `@env.` reference, an unsafe `name=` or one that ends the way Publisher names its own tables, `#(materialize)` beside the source's own `#@ persist`, an `inline=` that is not a list of joins of the source, a carried key of the wrong shape, a list `watermark=` anywhere but an incremental pair table, an incremental key on a persisted view or query, and an invalid [incremental declaration](#incremental-refresh).
 - Legacy (v1): `#@ persist` on a source shape Malloy does not plan, such as a filtered pass-through, a table with only added fields (`duckdb.table('x') extend { measure: … }`), or an unbound parameterized source (`persist-not-materializable`). `#(materialize)` stores a source as written, so a filtered pass-through or a table with added fields is fine there.
 - A rollup that cannot be what it says (`rollup-not-a-measure`, `rollup-unknown-grain`, `rollup-not-mergeable`), on every rollup ([preaggregation.md](preaggregation.md)).
 - Two different sources on one table, by their `name=` ([`materialization-table-collision`](#whose-table-it-is)).
@@ -961,7 +961,7 @@ The code says which outcome it is:
 | Outcome                                                                       | Codes                                                                                                                                                                                                                                |
 | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Fails the load, never a warning                                               | `*-invalid`, `*-unknown-key`, `*-retired-key`, `*-unparseable`, `persist-not-materializable`, `rollup-not-a-measure`, `rollup-unknown-grain`, `rollup-not-mergeable`, `materialization-table-collision`, `materialization-near-miss` |
-| Refused alone, severity `warn`, and a `refusedSources` record with its reason | `persist-not-built`, `materialize-not-built`, `rollup-not-built`, `persist-view-not-built`, `persist-query-not-built`                                                                                                                |
+| Refused alone, severity `warn`, and a `refusedSources` record with its reason | `persist-not-built`, `materialize-not-built`, `rollup-not-built`, `persist-view-not-built`, `persist-query-not-built`, `materialize-view-not-built`, `materialize-query-not-built` |
 
 **A source with an unbound parameter is never stored.** A source that declares a parameter with no value (`source: s(x::number) is …`) is refused `free_parameter` on every mechanism (`#@ persist`, `#(materialize)`, a `#(rollup)` of it), whether or not its rows read the parameter, and its queries are answered live. A source whose parameters are all bound (`source: east is s(x is 1) -> { select: * }`) is an ordinary source.
 
@@ -1894,6 +1894,26 @@ source: top_carriers_result is top_carriers
 ```
 
 A misspelled key on the query's `#@` line fails the load as on a source (`persist-unknown-key`). A persisted query that loads never refuses a build run.
+
+### `#(materialize)` on a view or named query
+
+`#(materialize)` on a view or a top-level `query:` declares the same stored result `#@ persist` declares there. What a note does is decided by where it sits, not by which route spells it, so everything in the two sections above holds for it: what it answers, where it is stored, its table name, gates, the path report and the build plan's generated source.
+
+```malloy
+source: flights is duckdb.table('flights') extend {
+  measure: flight_count is count()
+  #(materialize) name="flights_by_carrier"
+  view: by_carrier is { group_by: carrier; aggregate: flight_count }
+}
+
+#(materialize) freshness.window="6h"
+query: top_carriers is flights -> { group_by: carrier; aggregate: flight_count; order_by: flight_count desc; limit: 10 }
+```
+
+- **Keys.** `name=`, `freshness.window=`, `freshness.fallback=` and `queryMetadata.*`, as on a source. An unknown key is `materialize-unknown-key`, and a retired one (`partition=`, `sharing=`, `schedule=`) is `materialize-retired-key`.
+- **Fails the publish and the load** (`materialize-view-invalid`, `materialize-query-invalid`): `inline=`, which lays a source's joins into its table; an incremental key (`refresh="incremental"`, `watermark=`, `merge_key=`, `lookback=`), since a result is rebuilt whole; an `@env.` reference; a value of the wrong shape; a `name=` that ends the way Publisher's own names do; and `#(materialize)` beside `#@ persist` on the same view or query. A note that does not parse is `materialize-view-unparseable` or `materialize-query-unparseable`.
+- **`storage=` is refused** (`materialize-retired-key`): it is never rewritten into an extract here. To copy a view's or query's result into a managed database, write `#(extract) into="<connection>.<table>"` on it instead ([extracts.md](extracts.md)).
+- **Not built, with a warning** (`materialize-view-not-built`, `materialize-query-not-built`, severity `warn`): the same cases as `persist-view-not-built` and `persist-query-not-built`, with the same reasons on the `refusedSources` record.
 
 ## Simulated materialization
 
