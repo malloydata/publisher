@@ -196,7 +196,7 @@ describe("when the file is read again", () => {
       try {
          const mine = (spy: typeof warn) =>
             spy.mock.calls.filter((args) =>
-               JSON.stringify(args).includes(file),
+               JSON.stringify(args).includes(JSON.stringify(file).slice(1, -1)),
             );
          credentialStatus(file, "embedding");
          credentialStatus(file, "embedding");
