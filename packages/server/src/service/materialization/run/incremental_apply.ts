@@ -757,19 +757,13 @@ function windowDeleteStatements(
 
 /**
  * What a merge matches a row by: the merge keys, then any scope columns not
- * already among them, each passed through `column` (a field's stored name;
- * the name itself when absent).
+ * already among them.
  */
-export function lineageMatchColumns(
-   lineage: {
-      readonly mergeKeys: readonly string[];
-      readonly scopeColumns?: readonly string[];
-   },
-   column: (name: string) => string = (name) => name,
-): string[] {
-   return [
-      ...new Set([...lineage.mergeKeys, ...(lineage.scopeColumns ?? [])]),
-   ].map(column);
+export function lineageMatchColumns(lineage: {
+   readonly mergeKeys: readonly string[];
+   readonly scopeColumns?: readonly string[];
+}): string[] {
+   return [...new Set([...lineage.mergeKeys, ...(lineage.scopeColumns ?? [])])];
 }
 
 /** The text a merge's key guard fails with; {@link isMergeKeyGuardFailure} reads it. */
@@ -1359,8 +1353,7 @@ async function ownDeltaStart(
       runner: target.runner,
       dialect: target.dialect,
       quotedTablePath: target.quotedTablePath,
-      column:
-         target.storedColumn?.(lineage.watermarkName) ?? lineage.watermarkName,
+      column: lineage.watermarkName,
       atOrBelow: recorded,
    });
    if (stored.error !== undefined) {
@@ -1452,18 +1445,9 @@ export interface DeltaTarget {
    abortSignal?: AbortSignal;
    /** The table as the CREATE quoted it, for the DML and the emptiness probe. */
    quotedTablePath: string;
-   /**
-    * The same table as a LOGICAL (unquoted) path, for the column metadata read.
-    * Not taken from the lineage, whose `physicalTableName` omits a stored table's
-    * destination catalog.
-    */
+   /** The same table as a LOGICAL (unquoted) path, for the column metadata read. */
    logicalTablePath: string;
-   /**
-    * The rows-yielding SELECT for one bounded range, executable on the TARGET.
-    * Async because
-    * producing it can issue the source read (a stored table's rows arrive
-    * through a query passthrough).
-    */
+   /** The rows-yielding SELECT for one bounded range, executable on the TARGET. */
    deltaRows(start: WatermarkBound, end: WatermarkBound): Promise<string>;
    /**
     * The SOURCE's rows in `[start, end)`, only `columns` of them (stored
@@ -1497,52 +1481,6 @@ export interface DeltaTarget {
     * resolveDeltaEnd).
     */
    probeSourceFrontier(): Promise<{ bound?: WatermarkBound; error?: string }>;
-   /**
-    * The column the table and the source's SQL hold a field under, where it
-    * is not the field's name (a renamed field's column keeps its own name in
-    * its table). The DML names the watermark, merge keys, scope and
-    * rolling-window columns through it. Absent: every field is its column.
-    */
-   storedColumn?(field: string): string;
-}
-
-/**
- * What every delta target whose rows are one SQL statement shares: that SQL
- * with a range predicate on `watermarkName` for the delta and the late-row
- * window, and its watermark frontier, all run by `runner` in `dialect`.
- */
-export function sqlDeltaTarget(params: {
-   dialect: string;
-   runner: SqlRunner;
-   quotedTablePath: string;
-   logicalTablePath: string;
-   /** The rows-yielding SELECT, executable on the target. */
-   sourceSQL: string;
-   /** The watermark's column in `sourceSQL`. */
-   watermarkName: string;
-   watermarkType: IncrementalLineage["watermarkType"];
-}): DeltaTarget {
-   const { dialect, runner, sourceSQL, watermarkName } = params;
-   const range = (start: WatermarkBound, end: WatermarkBound) =>
-      deltaSelect({ dialect, sourceSQL, watermarkName, start, end });
-   return {
-      dialect,
-      runner,
-      quotedTablePath: params.quotedTablePath,
-      logicalTablePath: params.logicalTablePath,
-      deltaRows: async (start, end) => range(start, end),
-      windowRows: async (start, end, columns) =>
-         `SELECT ${columns.map((c) => quoteIdentifier(c, dialect)).join(", ")} ` +
-         `FROM (${range(start, end)}) AS __c`,
-      probeSourceFrontier: () =>
-         probeMaxWatermark(
-            runner,
-            dialect,
-            sourceSQL,
-            watermarkName,
-            params.watermarkType,
-         ),
-   };
 }
 
 /**
@@ -1563,16 +1501,26 @@ export function warehouseDeltaTarget(params: {
    abortSignal?: AbortSignal;
 }): DeltaTarget {
    const { dialect, runner, lineage, sourceSQL } = params;
+   const { watermarkName } = lineage;
+   const range = (start: WatermarkBound, end: WatermarkBound) =>
+      deltaSelect({ dialect, sourceSQL, watermarkName, start, end });
    return {
-      ...sqlDeltaTarget({
-         dialect,
-         runner,
-         quotedTablePath: params.quotedTablePath,
-         logicalTablePath: lineage.physicalTableName,
-         sourceSQL,
-         watermarkName: lineage.watermarkName,
-         watermarkType: lineage.watermarkType,
-      }),
+      dialect,
+      runner,
+      quotedTablePath: params.quotedTablePath,
+      logicalTablePath: lineage.physicalTableName,
+      deltaRows: async (start, end) => range(start, end),
+      windowRows: async (start, end, columns) =>
+         `SELECT ${columns.map((c) => quoteIdentifier(c, dialect)).join(", ")} ` +
+         `FROM (${range(start, end)}) AS __c`,
+      probeSourceFrontier: () =>
+         probeMaxWatermark(
+            runner,
+            dialect,
+            sourceSQL,
+            watermarkName,
+            lineage.watermarkType,
+         ),
       ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
       deltaColumnTypes: async (deltaSQL, columns) => {
          const read = deltaColumnTypesSql(dialect, deltaSQL, columns);
@@ -1788,19 +1736,18 @@ export async function planIncrementalStep(inputs: {
    );
    if (narrower)
       return { mode: "seed", reasonCode: "shape_mismatch", ...narrower };
-   const column = (field: string) => target.storedColumn?.(field) ?? field;
    const statements = deltaStatements({
       dialect,
       quotedTablePath: target.quotedTablePath,
       deltaSQL,
       columns: inputs.columns,
-      mergeKeys: (lineage.mergeKeys ?? []).map(column),
-      scopeColumns: lineage.scopeColumns?.map(column),
-      watermarkName: column(lineage.watermarkName),
+      mergeKeys: lineage.mergeKeys ?? [],
+      scopeColumns: lineage.scopeColumns,
+      watermarkName: lineage.watermarkName,
       start,
       end: end.bound,
       windowDeletes: (lineage.rollingWindow ?? []).map((window) => ({
-         column: column(window.field),
+         column: window.field,
          before: canonicalBoundValue(
             "timestamp",
             windowDeleteBefore(window, inputs.now),
@@ -1877,11 +1824,8 @@ export async function seedCoveredThrough(
    lineage: IncrementalLineage,
    quotedTablePath: string,
    now: Date,
-   /** The column the table holds the watermark under (DeltaTarget.storedColumn). */
-   storedColumn?: (field: string) => string,
 ): Promise<{ bound?: WatermarkBound; error?: string; errorCode?: string }> {
-   const watermark =
-      storedColumn?.(lineage.watermarkName) ?? lineage.watermarkName;
+   const watermark = lineage.watermarkName;
    const frontier = await probeMaxWatermark(
       runner,
       dialect,
@@ -2091,10 +2035,9 @@ export async function countLateRows(params: {
       if (compareBounds(from, start) >= 0) return kept;
    }
    const windowFrom = from;
-   const column = (field: string) => target.storedColumn?.(field) ?? field;
-   const watermark = column(lineage.watermarkName);
+   const watermark = lineage.watermarkName;
    const matchColumns =
-      lineage.mergeKeys.length > 0 ? lineageMatchColumns(lineage, column) : [];
+      lineage.mergeKeys.length > 0 ? lineageMatchColumns(lineage) : [];
    const timeoutMs = params.timeoutMs ?? LATE_ROWS_CHECK_TIMEOUT_MS;
    const abort = new AbortController();
    const check = (async () => {

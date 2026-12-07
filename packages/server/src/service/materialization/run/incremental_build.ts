@@ -862,7 +862,6 @@ async function seededKeyIsUnique(params: {
    quotedTablePath: string;
    runner: SqlRunner;
    dialect: string;
-   storedColumn?: (field: string) => string;
 }): Promise<boolean> {
    const { context, lineage } = params;
    if (lineage.strategy !== "merge") return true;
@@ -870,7 +869,7 @@ async function seededKeyIsUnique(params: {
       params.runner,
       params.dialect,
       params.quotedTablePath,
-      lineageMatchColumns(lineage, params.storedColumn),
+      lineageMatchColumns(lineage),
    );
    return judgeMergeKey(found, { context, lineage, phase: "rebuild" });
 }
@@ -895,13 +894,12 @@ async function mergedKeyIsUnique(params: {
    ) {
       return true;
    }
-   const stored = (field: string) => target.storedColumn?.(field) ?? field;
    const found = await probeRepeatedKeyInRange({
       runner: target.runner,
       dialect: target.dialect,
       quotedTablePath: target.quotedTablePath,
-      matchNames: lineageMatchColumns(lineage, stored),
-      watermark: stored(lineage.watermarkName),
+      matchNames: lineageMatchColumns(lineage),
+      watermark: lineage.watermarkName,
       start: step.start,
       end: step.end,
    });
@@ -929,8 +927,6 @@ export async function advanceLedgerAfterSeed(params: {
    quotedTablePath: string;
    runner: SqlRunner;
    dialect: string;
-   /** The column the table holds the watermark under, when renamed. */
-   storedColumn?: (field: string) => string;
 }): Promise<WatermarkBound | undefined> {
    if (!(await seededKeyIsUnique(params))) return undefined;
    const boundary = await seedCoveredThrough(
@@ -939,7 +935,6 @@ export async function advanceLedgerAfterSeed(params: {
       params.lineage,
       params.quotedTablePath,
       params.context.now,
-      params.storedColumn,
    );
    if (!boundary.bound) {
       if (boundary.error) {
