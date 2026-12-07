@@ -310,8 +310,11 @@ serving, and keep the writing role on the destination.
 
 - Only the credentials are the destination's: its `postgresConnection` and its
   `storage` keys. Where the table lands is decided by the connection, never by the
-  destination's `destinationSchema`, and the connection's own data path is kept
-  when it states one.
+  destination's `destinationSchema`. The data path is the connection's too: its
+  `bucketUrl` when it states one, else the path the catalog recorded, never the
+  destination's, so the files land where the catalog's own cleanup looks. A
+  failed build's recorded reason is redacted against the destination's secrets
+  as well as the connection's.
 - With **no** destination over the catalog, the connection's own credentials are
   used, as in 0.19.0. A read-only role then fails the build (`permission denied
   for table ducklake_snapshot`), and the source answers live.

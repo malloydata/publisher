@@ -83,8 +83,9 @@ function dataPathOf(connection: ApiConnection): string {
  * ({@link isSameCatalog}) when exactly one is, else when exactly one of
  * them also states the connection's data path (an unstated one on both
  * counts). The rest of the config is the connection's: its name, its
- * `readableSchemas`, its data path when it states one, and never the
- * destination's `destinationSchema`. With no destination over the catalog,
+ * `readableSchemas`, its data path (stated, or the catalog's recorded one
+ * when it states none), and never the destination's data path or
+ * `destinationSchema`. With no destination over the catalog,
  * the connection's own config.
  *
  * @throws {MaterializationEligibilityError} `managed_build_destination_ambiguous`
@@ -117,6 +118,10 @@ export function managedWriteConnection(
    const theirs = chosen?.ducklakeConnection;
    if (!own || !theirs) return connection;
    const ownPath = own.storage?.bucketUrl;
+   // The connection's data path, never the destination's: with none stated,
+   // the attach uses the path the catalog recorded, as it does for the
+   // connection itself, so its files land where the catalog's cleanup looks.
+   const { bucketUrl: _theirPath, ...credentials } = theirs.storage ?? {};
    return {
       ...connection,
       ducklakeConnection: {
@@ -126,11 +131,29 @@ export function managedWriteConnection(
             postgresConnection: theirs.catalog.postgresConnection,
          },
          storage: {
-            ...theirs.storage,
+            ...credentials,
             ...(ownPath ? { bucketUrl: ownPath } : {}),
          },
       },
    };
+}
+
+/**
+ * Every config whose secrets a managed connection's write session may hold:
+ * the connection's own and each storage destination over its catalog, which
+ * {@link managedWriteConnection} may take credentials from. What a failed
+ * write records is redacted against all of them. A connection that is not
+ * managed holds only its own.
+ */
+export function managedWriteConfigs(
+   connection: ApiConnection,
+   destinations: readonly ApiConnection[],
+): ApiConnection[] {
+   if (!isManagedCatalog(connection)) return [connection];
+   return [
+      connection,
+      ...destinations.filter((d) => isSameCatalog(connection, d)),
+   ];
 }
 
 /**

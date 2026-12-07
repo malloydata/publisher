@@ -11,7 +11,9 @@
  * `main`, and the table is served through the reader. Two destinations over
  * the catalog refuse the managed source alone; with none, the connection's
  * own credentials are used, as before. An instruction naming a destination
- * is accepted and ignored, with a warning, for one release.
+ * is accepted and ignored, with a warning, for one release. A connection
+ * that states no data path writes where the catalog recorded it, never under
+ * the destination's, and stays bound across a restart.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres server the test may
  * create and drop databases and roles on.
@@ -88,6 +90,9 @@ describe.skipIf(!url)(
       const cleanups: (() => void)[] = [];
       let dataPath: string;
       let server: SpawnedServer;
+      let spawnOptions: Parameters<typeof spawnServer>[0];
+      /** A data path only the `nopath` environment's destination states. */
+      let otherPath: string;
 
       const api = (env: string) =>
          `${server.baseUrl}/api/v0/environments/${env}/packages/${PKG}`;
@@ -247,6 +252,9 @@ describe.skipIf(!url)(
          const data = tempDir("managed-creds-data-");
          cleanups.push(data.cleanup);
          dataPath = data.dir + "/";
+         const other = tempDir("managed-creds-other-");
+         cleanups.push(other.cleanup);
+         otherPath = other.dir + "/";
          // The writer creates the catalog, its origin table and the schema
          // the destination builds extracts into.
          await withLake(writer, async (w) => {
@@ -298,7 +306,14 @@ describe.skipIf(!url)(
             storage: { bucketUrl: dataPath },
             ...extra,
          });
-         const environment = (name: string, destinations: string[]) => ({
+         const environment = (
+            name: string,
+            destinations: string[],
+            paths: { connection?: string; destination?: string } = {
+               connection: dataPath,
+               destination: dataPath,
+            },
+         ) => ({
             name,
             packages: [{ name: PKG, location: dir.dir }],
             connections: [
@@ -306,7 +321,11 @@ describe.skipIf(!url)(
                   name: "credible",
                   type: "ducklake",
                   managed: true,
-                  ducklakeConnection: ducklake(reader),
+                  ducklakeConnection: ducklake(reader, {
+                     storage: paths.connection
+                        ? { bucketUrl: paths.connection }
+                        : {},
+                  }),
                },
             ],
             storageDestinations: destinations.map((d) => ({
@@ -314,12 +333,13 @@ describe.skipIf(!url)(
                type: "ducklake",
                ducklakeConnection: ducklake(writer, {
                   destinationSchema: "extracts",
+                  storage: { bucketUrl: paths.destination },
                }),
             })),
          });
          const root = tempDir("managed-creds-root-");
          cleanups.push(root.cleanup);
-         server = await spawnServer({
+         spawnOptions = {
             serverRoot: root.dir,
             config: {
                frozenConfig: false,
@@ -327,9 +347,13 @@ describe.skipIf(!url)(
                   environment("one", ["lake"]),
                   environment("two", ["lake_a", "lake_b"]),
                   environment("none", []),
+                  environment("nopath", ["lake"], {
+                     destination: otherPath,
+                  }),
                ],
             },
-         });
+         };
+         server = await spawnServer(spawnOptions);
          await server.waitUntilServing(150_000);
       });
 
@@ -426,8 +450,16 @@ describe.skipIf(!url)(
             null,
          ]);
          destRun = built;
+         // The entry names no destination, so it binds as a database
+         // table: neither the ignored destination nor any other is echoed.
          const entry = built.manifest!.entries![ids.amounts];
-         expect(entry.storageDestinationName).toBeUndefined();
+         expect(entry).not.toHaveProperty("storageDestinationName");
+         expect(entry).not.toHaveProperty("destination");
+         expect(entry).not.toHaveProperty("extract");
+         expect(entry).toMatchObject({
+            physicalTableName: table,
+            connectionName: "credible",
+         });
          expect(Object.keys(await tablesIn("main", [table]))).toEqual([table]);
          expect(await tablesIn("extracts", [table])).toEqual({});
          expect(server.output()).toContain(
@@ -514,6 +546,59 @@ describe.skipIf(!url)(
          expect(String(failure.reason)).toMatch(/permission denied/);
          expect(failure.refused).toBeUndefined();
          expect(await tablesIn("main", [table])).toEqual({});
+      });
+
+      it("writes where the catalog records its data path when the connection states none, and stays bound across a restart", async () => {
+         const ids = await planned("nopath");
+         const table = `amounts_nopath_${token}`;
+         const built = await run(
+            "nopath",
+            instructed([{ id: ids.amounts, table }]),
+         );
+         expect([built.status, built.error ?? null]).toEqual([
+            "MANIFEST_FILE_READY",
+            null,
+         ]);
+         const filesUnder = (root: string): string[] =>
+            fs
+               .readdirSync(root, { recursive: true })
+               .map(String)
+               .filter((f) => f.endsWith(".parquet") && f.includes(table));
+         expect(filesUnder(dataPath).length).toBeGreaterThan(0);
+         expect(filesUnder(otherPath)).toEqual([]);
+
+         const manifestDir = tempDir("managed-creds-nopath-manifest-");
+         cleanups.push(manifestDir.cleanup);
+         const file = path.join(manifestDir.dir, "m.json");
+         fs.writeFileSync(
+            file,
+            JSON.stringify({
+               builtAt: new Date().toISOString(),
+               strict: false,
+               entries: built.manifest!.entries,
+            }),
+         );
+         const bind = () =>
+            call("PATCH", api("nopath"), {
+               name: PKG,
+               manifestLocation: file,
+            });
+         expect((await bind()).status).toBe(200);
+         const served = async () =>
+            (await query("nopath", "run: amounts -> { aggregate: n }"))
+               .servedBy;
+         expect(await served()).toBe("materialized");
+
+         // Bound again after a restart, as a host re-binds.
+         await server.stop();
+         server = await spawnServer(spawnOptions);
+         await server.waitUntilServing(150_000);
+         const rebound = await bind();
+         expect([rebound.status, rebound.body.message ?? null]).toEqual([
+            200,
+            null,
+         ]);
+         expect(await served()).toBe("materialized");
       });
    },
 );

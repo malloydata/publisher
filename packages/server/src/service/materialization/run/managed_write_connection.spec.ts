@@ -101,13 +101,13 @@ describe("managedWriteConnection", () => {
       ).toBe("reader");
    });
 
-   it("takes the destination's data path when the connection states none", () => {
+   it("never takes the destination's data path: with none stated, the catalog's recorded one", () => {
       const pathless = lake("credible", "reader", { managed: true });
-      const dest = lake("lake", "writer", { bucketUrl: "s3://b/lake" });
-      expect(
-         managedWriteConnection(pathless, [dest]).ducklakeConnection?.storage
-            ?.bucketUrl,
-      ).toBe("s3://b/lake");
+      const dest = lake("lake", "writer", { bucketUrl: "s3://b/other" });
+      const storage = managedWriteConnection(pathless, [dest])
+         .ducklakeConnection?.storage;
+      expect(storage?.bucketUrl).toBeUndefined();
+      expect(storage?.s3Connection?.accessKeyId).toBe("writer-key");
    });
 
    it("refuses two destinations over the catalog, naming both", () => {
