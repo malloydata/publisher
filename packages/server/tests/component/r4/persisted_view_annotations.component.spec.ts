@@ -94,7 +94,7 @@ const authorNotes = (f: Field) =>
       .map((a) => a.value.trim())
       .filter((v) => !v.startsWith("#(malloy)"));
 
-const persist = (v: string): string => `#@ persist name="orders_${v}"`;
+const persist = (v: string): string => `#(materialize) name="orders_${v}"`;
 
 describe("R4: a persisted view answers with live's annotations", () => {
    let fixture: R4Fixture;

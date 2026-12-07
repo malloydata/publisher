@@ -149,7 +149,7 @@ source: orders is warehouse.table('__T__pv_orders') extend {
 }
 
 source: s is orders extend {
-  #@ persist name="__T__pv_v2"
+  #(materialize) name="__T__pv_v2"
   view: by_cust is {
     group_by: cust
     aggregate:
@@ -193,7 +193,7 @@ const MECHANISMS: Mechanism[] = [
       label: "persisted view through one join",
       model: `${ONE_LEVEL}
 source: s is orders extend {
-  #@ persist name="__T__pv_v"
+  #(materialize) name="__T__pv_v"
   view: by_cust is {
     ${ONE_LEVEL_AGGREGATES}
   }
@@ -207,7 +207,7 @@ source: s is orders extend {
    {
       label: "persisted query through one join",
       model: `${ONE_LEVEL}
-#@ persist name="__T__pv_q"
+#(materialize) name="__T__pv_q"
 query: q is orders -> {
     ${ONE_LEVEL_AGGREGATES}
 }
@@ -670,7 +670,7 @@ source: orders is warehouse.table('__T__pv_orders') extend {
 }
 
 source: s is orders extend {
-  #@ persist name="__T__pv_vm"
+  #(materialize) name="__T__pv_vm"
   view: by_cust is { group_by: cust; aggregate: item_total is items.item_total }
 }
 `;
