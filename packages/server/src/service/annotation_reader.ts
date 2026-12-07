@@ -27,7 +27,7 @@ import {
    type DocumentLocation,
    type LogMessage,
 } from "@malloydata/malloy";
-import { parseAnnotation, type Tag } from "@malloydata/malloy-tag";
+import { parseAnnotation, Tag } from "@malloydata/malloy-tag";
 import { parseBounded, parseRouteTag } from "./motly";
 import type { components } from "../api";
 
@@ -987,22 +987,95 @@ export function persistAnnotationFindings(
       subjectKind = "source",
    }: { incremental?: boolean; subjectKind?: "source" | "query" } = {},
 ): PackageAnnotationFinding[] {
-   return readRouteTag(annotations, "@", RECOGNIZED_PERSIST_KEYS).findings.map(
-      (finding) => {
-         // On an incremental source a typo'd `merge_key=` has a quiet cost:
-         // the delta is applied by range replace instead of by row identity.
-         const consequence =
-            incremental && finding.code === "persist-unknown-key"
-               ? "; on this incremental source a misspelled merge_key= leaves its delta applied by range replace instead of by row identity"
-               : "";
-         return {
-            ...finding,
-            message: `#@ persist ${subjectKind} "${subject}": ${finding.message}${consequence}`,
-            subject,
-            ...(model ? { model } : {}),
-         };
+   return [
+      ...readRouteTag(annotations, "@", RECOGNIZED_PERSIST_KEYS).findings,
+      ...persistKeysRetiredFindings(annotations),
+   ].map((finding) => {
+      // On an incremental source a typo'd `merge_key=` has a quiet cost:
+      // the delta is applied by range replace instead of by row identity.
+      const consequence =
+         incremental && finding.code === "persist-unknown-key"
+            ? "; on this incremental source a misspelled merge_key= leaves its delta applied by range replace instead of by row identity"
+            : "";
+      return {
+         ...finding,
+         message: `#@ persist ${subjectKind} "${subject}": ${finding.message}${consequence}`,
+         subject,
+         ...(model ? { model } : {}),
+      };
+   });
+}
+
+/** The keys `#@ persist` carried for Publisher, now read on `#(materialize)` only. */
+const PERSIST_PUBLISHER_KEYS: ReadonlySet<string> = new Set(
+   [...PERSIST_KEYS].filter((k) => k !== "persist" && k !== "storage"),
+);
+
+/** One MOTLY value as an author writes it: a quoted string, a bare number, `@true`. */
+function motlyScalar(value: unknown): string {
+   if (typeof value === "number") return String(value);
+   if (typeof value === "boolean") return value ? "@true" : "@false";
+   if (value instanceof Date) return JSON.stringify(value.toISOString());
+   return JSON.stringify(String(value));
+}
+
+/** `tag`'s properties as `key="value"` assignments, a group's as `group.key="value"`. */
+function motlyAssignments(tag: Tag, prefix = ""): string[] {
+   const out: string[] = [];
+   for (const [key, value] of tag.entries()) {
+      const path = prefix ? `${prefix}.${key}` : key;
+      const eq = value.getEq();
+      if (Array.isArray(eq)) {
+         out.push(
+            `${path}=[${eq.map((i) => motlyScalar(i.getEq())).join(", ")}]`,
+         );
+      } else if (eq !== undefined) {
+         out.push(`${path}=${motlyScalar(eq)}`);
+      }
+      if (value.hasProperties()) out.push(...motlyAssignments(value, path));
+   }
+   return out;
+}
+
+/**
+ * A `#@ persist` line that writes a Publisher key (`name=`, `refresh=`,
+ * `freshness.*`, the incremental keys, `queryMetadata`), beside `persist` or
+ * inside `persist { … }`: one `persist-retired-key` finding whose rewrite is
+ * the `#(materialize)` line carrying the same keys. A bare `#@ persist` stays
+ * valid, and so does every `#@ persist` line Publisher generates itself: only
+ * an author's notes are read here. `storage=` has its own finding.
+ */
+export function persistKeysRetiredFindings(
+   annotations: Annotations,
+): AnnotationFinding[] {
+   let tag: Tag;
+   try {
+      tag = parseRouteTag(annotations, "@").tag;
+   } catch {
+      return [];
+   }
+   if (!tag.has("persist")) return [];
+   const nested = tag.tag("persist");
+   const carried = new Tag({});
+   for (const from of [tag, nested]) {
+      for (const [key, value] of from?.entries() ?? []) {
+         if (PERSIST_PUBLISHER_KEYS.has(key)) {
+            carried.properties = { ...carried.properties, [key]: value };
+         }
+      }
+   }
+   const keys = Object.keys(carried.properties ?? {});
+   if (keys.length === 0) return [];
+   return [
+      {
+         route: "@",
+         outcome: "malformed",
+         code: "persist-retired-key",
+         message: `\`#@ persist\` no longer reads ${keys.map((k) => `\`${k}\``).join(", ")}: Publisher's keys are written on \`#(materialize)\``,
+         rewrite: `write \`#(materialize) ${motlyAssignments(carried).join(" ")}\` in place of the \`#@ persist\` line (a bare \`#@ persist\` stays valid)`,
+         key: keys[0],
       },
-   );
+   ];
 }
 
 /**

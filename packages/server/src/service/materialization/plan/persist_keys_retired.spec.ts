@@ -1,0 +1,96 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * `#@ persist` with a Publisher key, on a source, a view or a named query,
+ * fails the load (`persist-retired-key`) with the `#(materialize)` line that
+ * carries the same keys. A bare `#@ persist` stays valid, and so do the
+ * `#@ persist` lines Publisher generates for its own builds.
+ */
+
+import { describe, expect, it } from "bun:test";
+import { planPackages } from "../../../test_helpers/materialization_fixture";
+import { sourcesIn } from "../../../test_helpers/materialization_test_fixtures";
+
+const packages = planPackages({});
+const compiled = async (text: string) =>
+   (await packages.plan({ "m.malloy": text })).c;
+
+const RAW = `##! experimental.persistence
+source: raw is duckdb.sql("select 1 as id, 'a' as c")
+`;
+
+const retired = (c: Awaited<ReturnType<typeof compiled>>) =>
+   (c.annotationFindings ?? [])
+      .filter((f) => f.code === "persist-retired-key")
+      .map((f) => [f.subject, f.outcome, f.rewrite ?? f.message]);
+
+describe("#@ persist with a Publisher key", () => {
+   it("fails on a source, with the #(materialize) line carrying every key", async () => {
+      const c =
+         await compiled(`${RAW}#@ persist name="x" freshness.window="1d" merge_key=["id"] queryMetadata.team="ops"
+source: s is raw -> { group_by: id, c }
+`);
+      expect(retired(c)).toEqual([
+         [
+            "s",
+            "malformed",
+            'write `#(materialize) name="x" freshness.window="1d" merge_key=["id"] queryMetadata.team="ops"` in place of the `#@ persist` line (a bare `#@ persist` stays valid)',
+         ],
+      ]);
+   });
+
+   it("fails a key written inside persist { … } the same way", async () => {
+      const c = await compiled(`${RAW}#@ persist { name="x" }
+source: s is raw -> { group_by: id, c }
+`);
+      expect(retired(c).map(([, , r]) => r)).toEqual([
+         'write `#(materialize) name="x"` in place of the `#@ persist` line (a bare `#@ persist` stays valid)',
+      ]);
+   });
+
+   it("fails on a view and a named query", async () => {
+      const c = await compiled(`${RAW}source: t is raw extend {
+  #@ persist name="v"
+  view: v is { group_by: c }
+}
+#@ persist refresh="full"
+query: q is raw -> { group_by: c }
+`);
+      const got = retired(c);
+      expect(got.map(([subject]) => subject).sort()).toEqual(["q", "t -> v"]);
+      expect(got.every(([, outcome]) => outcome === "malformed")).toBe(true);
+      expect(String(got.find(([s]) => s === "q")?.[2])).toContain(
+         '`#(materialize) refresh="full"`',
+      );
+      expect(String(got.find(([s]) => s === "t -> v")?.[2])).toContain(
+         '`#(materialize) name="v"`',
+      );
+   });
+
+   it("keeps a bare #@ persist valid, and plans it", async () => {
+      const c = await compiled(`${RAW}#@ persist
+source: s is raw -> { group_by: id, c }
+source: t is raw extend {
+  #@ persist
+  view: v is { group_by: c }
+}
+#@ persist
+query: q is raw -> { group_by: c }
+`);
+      expect(retired(c)).toEqual([]);
+      expect(
+         Object.values(sourcesIn(c))
+            .map((s) => s.name)
+            .sort(),
+      ).toEqual(["q__query", "s", "t__v__view"]);
+   });
+
+   it("never reads the #@ persist lines Publisher generates for #(materialize)", async () => {
+      const c =
+         await compiled(`${RAW}#(materialize) name="x" freshness.window="1d"
+source: s is raw -> { group_by: id, c }
+`);
+      expect(c.annotationFindings ?? []).toEqual([]);
+   });
+});

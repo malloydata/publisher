@@ -91,6 +91,7 @@ import {
    MATERIALIZE_VIEW_NOT_BUILT_CODE,
    PERSIST_VIEW_INVALID_CODE,
    PERSIST_VIEW_UNPARSEABLE_CODE,
+   persistKeysRetiredFindings,
    RECOGNIZED_PERSIST_KEYS,
    readRouteTag,
    routeOfNote,
@@ -272,11 +273,10 @@ function planSourcePersistedViews(
       if (!tag?.has("persist")) continue;
       // The key set is closed, as on a source: an unknown or retired key
       // (`partition=`) is invalid.
-      const keyFindings = readRouteTag(
-         annotations,
-         "@",
-         RECOGNIZED_PERSIST_KEYS,
-      ).findings;
+      const keyFindings = [
+         ...readRouteTag(annotations, "@", RECOGNIZED_PERSIST_KEYS).findings,
+         ...persistKeysRetiredFindings(annotations),
+      ];
       if (keyFindings.length > 0) {
          for (const finding of keyFindings) {
             refuse(
