@@ -53,7 +53,7 @@ source: ext is pa extend {
   dimension: c2 is upper(c)
   #(rollup) grain=["c2"]
   measure: n is count()
-  #@ persist name="ev"
+  #(materialize) name="ev"
   view: by_c2 is { group_by: c2, aggregate: n2 is count() }
 }
 `,
