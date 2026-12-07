@@ -325,7 +325,9 @@ refused as `reads_given` whatever its default, as every given there is. A clock 
 Publisher does not parse is not detected: `now()` or `current_timestamp` written inside a
 `conn.sql("...")` string, or a raw SQL function call (`current_timestamp!timestamp()`). Such a
 relation is treated as reading no clock, so it is built and carried forward like any other; write
-the window in Malloy (`now`, or a filter string) for it to be recognised.
+the window in Malloy (`now`, or a filter string) for it to be recognised. Never let an access decision
+read such a relation: it is not refused as an access input, so a gate over it reads the rows as of
+its build, and a grant can outlive its time.
 
 A `#(materialize)` source's own `where:` follows its own rule, below; the rest of its relation,
 the query of a query-shaped source above all, follows this one. For a

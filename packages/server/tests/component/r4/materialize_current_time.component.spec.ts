@@ -19,6 +19,7 @@ import {
    loadFixture,
    type LoadedFixture,
    type Outcome,
+   updateStoredRows,
 } from "../../../src/test_helpers/conformance/package_runner";
 
 /** The moving grant's expiry before the clock passes it. */
@@ -55,7 +56,7 @@ source: extends_visible is visible extend {}
 #(materialize) name="gated_window"
 source: gated_window is draw extend { join_one: g is graw on g.doc_id = id } -> {
   select: id, user_id is g.user_id, expires_at is g.expires_at
-} extend { where: expires_at >= now - 1 day }
+} extend { where: expires_at > now }
 
 #(materialize) name="incremental" refresh="incremental" watermark="expires_at"
 source: incremental is graw -> { where: expires_at > now; select: doc_id, expires_at }
@@ -69,9 +70,12 @@ source: gated_own is draw extend { join_one: g is graw on g.doc_id = id } -> {
 `,
 };
 
-const QUERIES = ["joins_grants", "extends_visible", "gated_own"].map(
-   (s) => `run: ${s} -> { group_by: id; order_by: id }`,
-);
+const QUERIES = [
+   "joins_grants",
+   "extends_visible",
+   "gated_own",
+   "gated_window",
+].map((s) => `run: ${s} -> { group_by: id; order_by: id }`);
 
 function ids(o: Outcome): number[] | string {
    if ("error" in o) return `ERROR ${o.error.slice(0, 200)}`;
@@ -134,12 +138,29 @@ describe("a #(materialize) source whose query reads the current time, under an a
             .readFileSync(csv, "utf8")
             .replace(`20,1,${AHEAD}`, `20,1,${passed}`),
       );
+      // The rolling window's table stores the grant's expiry; time passing
+      // moves it there too. No refused relation holds it.
+      expect(
+         await updateStoredRows(loader, {
+            set: `expires_at = TIMESTAMP '${passed}'`,
+            where: "id = 20",
+            columns: ["id", "user_id", "expires_at"],
+         }),
+      ).toHaveLength(1);
       for (const q of QUERIES) {
          expect({
             q,
             ids: ids(await fixture.run("m.malloy", q, { USER: 1 })),
          }).toEqual({ q, ids: [10] });
       }
+      // The rolling window is still answered from its table, applied again
+      // at the read's own clock.
+      const window = await fixture.run(
+         "m.malloy",
+         "run: gated_window -> { group_by: id; order_by: id }",
+         { USER: 1 },
+      );
+      expect("answer" in window && window.answer.servedBy).toBe("materialized");
    });
 });
 
