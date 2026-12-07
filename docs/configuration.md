@@ -1206,7 +1206,7 @@ PUBLISHER_CHECK_FAILED environments=1 packages=1 load_errors=1 errors=2 warnings
   with severity `error` fails the check; one with severity `warn` is printed as `warning:` and fails it
   only with `--check-fail-on-warnings` (`PUBLISHER_CHECK_FAIL_ON_WARNINGS=true`). They carry a model,
   not a position.
-- **A note per materialized item.** Each `#(materialize)` or `#@ persist` source, `#@ persist` view or
+- **A note per materialized item.** Each `#(materialize)` or `#@ persist` source, persisted view or
   named query, and `#(rollup)` of a package that loaded gets one `note:` line, the
   [materialization summary](materialization.md#the-materialization-summary) row for it:
   `<model>: note: <kind> <name> (<tier> on <destination>): <state>; <serving>[, reason <code>]

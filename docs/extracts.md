@@ -198,7 +198,7 @@ never from the upstream's origin, with `extract.upstreams` and the upstream gene
 `dataAsOf`, and is not a stored table over a reader, so the stored-source refusal (`extract_reader_stored`) does not apply to it.
 
 **An extract over a stored source.** An extract whose query reads a `#(materialize)` or `#@ persist`
-source, the base of a `#(rollup)`, a `#@ persist` named query, or a `#@ persist` view it calls is
+source, the base of a `#(rollup)`, a persisted named query, or a persisted view it calls is
 built over that stored table, never from the origin's raw rows: the strict upstream rule
 ([docs/materialization.md](materialization.md#every-build-is-strict)). Its build routes the
 extract's own query through the serve router, pinned to the stored tables of the run (those it

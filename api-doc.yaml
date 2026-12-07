@@ -5981,7 +5981,7 @@ components:
       type: object
       description: >-
         One thing a package materializes (a `#(materialize)` or `#@ persist`
-        source, a `#@ persist` view or named query, or a `#(rollup)`), and
+        source, a persisted view or named query, or a `#(rollup)`), and
         its fate: the one row the build plan's refusals, the last build's
         failures and the serve verdicts are joined into.
       required: [name, kind, sourceID, tier, mode, state, serves]
@@ -6194,8 +6194,8 @@ components:
           description: >-
             The mechanism that declared the stored source: `persist` for
             `#@ persist` on a source, `materialize` for `#(materialize)`,
-            `view` for `#@ persist` on a view, `query` for `#@ persist` on a
-            named `query:`, and `rollup` for a rollup the publisher
+            `view` for `#(materialize)` (or a bare `#@ persist`) on a view,
+            `query` for the same on a named `query:`, and `rollup` for a rollup the publisher
             synthesized (`#(rollup)`, or v1's `#@ preaggregate`). A string,
             not an enum, so a new kind of variant needs no client change.
             `preaggregate` is retained, no longer produced: releases before
@@ -7537,7 +7537,12 @@ components:
             closed, a `freshness.` group's included);
             `persist-retired-key` and `materialize-retired-key`
             (`sharing=`, `schedule=`, `partition=`, and on `#@ persist`
-            `realization=`); `persist-unparseable`,
+            `realization=`, and on a persisted view or named query every
+            key Publisher reads, `name=`, `refresh=`, `freshness.*`,
+            `watermark=`, `merge_key=`, `lookback=` and `queryMetadata`,
+            whose rewrite is the `#(materialize)` line carrying them; on a
+            `#@ persist` source those keys warn `deprecated-persist-keys`
+            for one release instead); `persist-unparseable`,
             `materialize-unparseable`, `rollup-unparseable`,
             `persist-view-unparseable` and `persist-query-unparseable`; `persist-not-materializable` (a
             `#@ persist` on a shape Malloy does not plan);
@@ -10611,7 +10616,7 @@ components:
       enum: [view, query, rollup, materialized, extract, live]
       description: >-
         What kind of answer: `view`, a persisted view's table; `query`, a
-        persisted named query's table (`#@ persist` on a top-level `query:`);
+        persisted named query's table (`#(materialize)` on a top-level `query:`);
         `rollup`, a pre-aggregation; `materialized`, a materialized source's
         table (`origin` `persist` or `materialize`; this kind is not
         extended); `extract`: the query read one or more extracts (`#(extract) into=`), each from its own table, never live; `extracts` names them. `live`, the source's own warehouse. A client treats a kind it

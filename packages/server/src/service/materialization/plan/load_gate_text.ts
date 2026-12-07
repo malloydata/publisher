@@ -183,10 +183,10 @@ export function planCollisions(
          subject: colliding.map((m) => m.name).sort()[0],
          message:
             `${what}none is built or served from it and queries on them are ` +
-            `answered live. Give each a distinct #@ persist name=.`,
+            `answered live. Give each a distinct #(materialize) name=.`,
          enforced:
             `${what}the package does not load until each has a distinct ` +
-            `#@ persist name=.`,
+            `#(materialize) name=.`,
       });
    }
    return out;
