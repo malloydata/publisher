@@ -2448,7 +2448,9 @@ export function watermarkLiteralSql(
          if (!MARK_NUMBER.test(text)) {
             throw new Error(`not a number mark: ${text}`);
          }
-         return text;
+         // Exact in the dialect: a BigQuery mark past INT64, or one a
+         // FLOAT64 does not hold exactly, is a NUMERIC literal.
+         return numberLiteralSql(text, dialect);
       default:
          return sqlString(text, dialect);
    }
