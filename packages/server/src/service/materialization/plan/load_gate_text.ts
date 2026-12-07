@@ -383,7 +383,7 @@ export function nearMissGateLines(
       .filter((f) => f.outcome === "malformed")
       .map((f) =>
          codedLine(
-            `${modelPath}: ${f.message}${f.at ? ` (line ${f.at.range.start.line + 1})` : ""}; ${f.rewrite}`,
+            `${modelPath}${f.at ? ` line ${f.at.range.start.line + 1}` : ""}: ${f.message}; ${f.rewrite}`,
             f.code,
          ),
       );
