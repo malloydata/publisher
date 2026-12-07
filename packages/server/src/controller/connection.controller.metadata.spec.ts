@@ -46,6 +46,7 @@ function controllerOn(
          storageManager: {
             getRepository: () => ({
                getEnvironmentByName: async () => ({ id: "env-id" }),
+               environmentMaterializationsState: async () => "0:",
                listEnvironmentMaterializations: async () => [],
             }),
          } as unknown as ConnectionAdmin["storageManager"],

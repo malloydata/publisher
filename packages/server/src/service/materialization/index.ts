@@ -34,6 +34,7 @@ export {
    storedTableMessage,
    storedTableNamedIn,
    type StoredTables,
+   UNREADABLE_SQL,
 } from "./run/managed_stored_tables";
 export { packageOwner } from "./run/table_mark_sql";
 // The extract binding confirms a generation's snapshot as its build does.

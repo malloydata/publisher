@@ -385,3 +385,52 @@ describe("MaterializationRepository edges (real DuckDB)", () => {
       );
    });
 });
+
+// A reader keeps what it read of an environment's runs while this digest
+// stands (the managed connection's stored tables): every write must move it.
+describe("MaterializationRepository.environmentState (real DuckDB)", () => {
+   const dbs: DuckDBConnection[] = [];
+   afterEach(async () => {
+      while (dbs.length) await dbs.pop()!.close();
+   });
+
+   it("moves on every run created, updated or deleted, and only for its environment", async () => {
+      const db = new DuckDBConnection(":memory:");
+      dbs.push(db);
+      await db.initialize();
+      await initializeSchema(db);
+      for (const id of ["env-a", "env-b"]) {
+         await db.run(
+            `INSERT INTO environments (id, name, path, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?)`,
+            [
+               id,
+               id,
+               `/tmp/${id}`,
+               "2026-01-01T00:00:00.000Z",
+               "2026-01-01T00:00:00.000Z",
+            ],
+         );
+      }
+      const repo = new MaterializationRepository(db);
+      const seen = [await repo.environmentState("env-a")];
+      const run = await repo.create("env-a", "pkg", "PENDING");
+      seen.push(await repo.environmentState("env-a"));
+      await repo.update(run.id, { status: "MANIFEST_ROWS_READY" });
+      seen.push(await repo.environmentState("env-a"));
+      await repo.update(run.id, {
+         status: "MANIFEST_FILE_READY",
+         manifest: { entries: {} } as never,
+      });
+      seen.push(await repo.environmentState("env-a"));
+      const other = await repo.environmentState("env-b");
+      await repo.create("env-b", "pkg", "PENDING");
+      expect(await repo.environmentState("env-a")).toBe(seen[3]);
+      expect(await repo.environmentState("env-b")).not.toBe(other);
+      await repo.deleteById(run.id);
+      seen.push(await repo.environmentState("env-a"));
+      expect(new Set(seen.slice(0, 4)).size).toBe(4);
+      // Back to no runs: the digest of none, as at the start.
+      expect(seen[4]).toBe(seen[0]);
+   });
+});

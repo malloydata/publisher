@@ -222,6 +222,7 @@ const ENTRY_EXPORTS = [
    "./reads/gate_reads:queryFilterReadsOfQuery",
    "./run/extract_catalog:snapshotsChanging",
    "./run/managed_stored_tables:StoredTables",
+   "./run/managed_stored_tables:UNREADABLE_SQL",
    "./run/managed_stored_tables:catalogSnapshot",
    "./run/managed_stored_tables:managedStoredTables",
    "./run/managed_stored_tables:storedTableMessage",

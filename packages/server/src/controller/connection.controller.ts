@@ -105,6 +105,7 @@ import {
    statsCountRows,
    storedTableNamedIn,
    type StoredTables,
+   UNREADABLE_SQL,
 } from "../service/materialization";
 import { resolveEnvironmentId } from "../service/resolve_environment";
 import type { ForwardedCollations } from "../service/dialects/types";
@@ -749,7 +750,7 @@ export interface TableMetadataOptions {
 export class ConnectionController {
    private environmentStore: ConnectionAdmin;
    private connectionService: ConnectionService;
-   /** {@link storedTablesOf}'s sets, by environment and connection, each with the catalog snapshot it was read at. */
+   /** {@link storedTablesOf}'s sets, by environment and connection, each with the catalog snapshot and run-store state it was read at. */
    private readonly storedTablesKept = new Map<
       string,
       { snapshot: string; stored: StoredTables }
@@ -928,9 +929,11 @@ export class ConnectionController {
     * The tables Publisher stores on managed connection `connectionName`
     * (materialization/run/managed_stored_tables.ts), which its raw SQL,
     * listing and table reads never reach; empty for any other connection.
-    * Kept per environment and connection while the catalog's snapshot
-    * stands (a build, drop or reclaim commits a new one), so a read costs
-    * one snapshot read. 503 when the snapshot, the catalog or the run store
+    * Kept per environment and connection while the catalog's snapshot and
+    * the run store's state (`environmentMaterializationsState`) both stand:
+    * a build, drop or reclaim commits a new snapshot, and a run's commit
+    * moves the state (so a table whose mark could not be written is hidden
+    * once its run records it). A read costs those two reads. 503 when the snapshot, the catalog or the run store
     * cannot be read: unread is never "none stored".
     */
    private async storedTablesOf(
@@ -947,14 +950,19 @@ export class ConnectionController {
       );
       const key = `${environmentName}\u0000${connectionName}`;
       try {
-         const snapshot = await catalogSnapshot(connection, connectionName);
-         const kept = this.storedTablesKept.get(key);
-         if (kept?.snapshot === snapshot) return kept.stored;
          const repository =
             this.environmentStore.storageManager.getRepository();
-         const runs = await repository.listEnvironmentMaterializations(
-            await resolveEnvironmentId(repository, environmentName),
+         const environmentId = await resolveEnvironmentId(
+            repository,
+            environmentName,
          );
+         // Both halves of the evidence: a catalog commit, or a run's, moves
+         // one, whichever instance made it.
+         const snapshot = `${await catalogSnapshot(connection, connectionName)}\u0000${await repository.environmentMaterializationsState(environmentId)}`;
+         const kept = this.storedTablesKept.get(key);
+         if (kept?.snapshot === snapshot) return kept.stored;
+         const runs =
+            await repository.listEnvironmentMaterializations(environmentId);
          const stored = await managedStoredTables({
             connection,
             connectionName,
@@ -987,6 +995,11 @@ export class ConnectionController {
             connectionName,
          ),
       );
+      if (refused === UNREADABLE_SQL) {
+         throw new BadRequestError(
+            `Raw SQL on managed connection '${connectionName}' could not be read as one SELECT, so the tables it names could not be checked.`,
+         );
+      }
       if (refused) {
          throw new BadRequestError(
             `Raw SQL on managed connection '${connectionName}' names a table this connection does not expose to raw SQL.`,

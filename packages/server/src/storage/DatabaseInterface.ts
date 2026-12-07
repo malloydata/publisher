@@ -229,6 +229,13 @@ export interface ResourceRepository {
    listEnvironmentMaterializations(
       environmentId: string,
    ): Promise<Materialization[]>;
+   /**
+    * A digest of an environment's runs as they stand (each run, its status,
+    * its last update and the size of its records): it changes whenever a
+    * run is created, updated or deleted, so a reader may keep what it read of
+    * {@link listEnvironmentMaterializations} while it stands.
+    */
+   environmentMaterializationsState(environmentId: string): Promise<string>;
    getLatestScheduledFireAt(
       environmentId: string,
       packageName: string,

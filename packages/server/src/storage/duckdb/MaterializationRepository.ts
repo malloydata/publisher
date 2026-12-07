@@ -101,6 +101,21 @@ export class MaterializationRepository {
       return rows.map(mapRow);
    }
 
+   /** `ResourceRepository.environmentMaterializationsState`: one row, read in the store. */
+   async environmentState(environmentId: string): Promise<string> {
+      const row = await this.db.get<{ n: unknown; digest: unknown }>(
+         `SELECT count(*) AS n,
+                 md5(coalesce(string_agg(
+                    id || ':' || status || ':' || CAST(updated_at AS VARCHAR) || ':' ||
+                    length(coalesce(CAST(manifest AS VARCHAR), '')) || ':' ||
+                    length(coalesce(CAST(metadata AS VARCHAR), '')),
+                    ',' ORDER BY id), '')) AS digest
+            FROM materializations WHERE environment_id = ?`,
+         [environmentId],
+      );
+      return `${String(row?.n ?? 0)}:${String(row?.digest ?? "")}`;
+   }
+
    /**
     * `created_at` of the newest scheduler-fired (metadata.trigger `scheduler`)
     * materialization for (env, package), or null if none. The standalone

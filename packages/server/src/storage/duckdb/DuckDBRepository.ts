@@ -141,6 +141,8 @@ export function createDuckDBRepository(
          materializations.list(environmentId, packageName, options),
       listEnvironmentMaterializations: (environmentId) =>
          materializations.listByEnvironment(environmentId),
+      environmentMaterializationsState: (environmentId) =>
+         materializations.environmentState(environmentId),
       getLatestScheduledFireAt: (environmentId, packageName, version) =>
          materializations.getLatestScheduledFireAt(
             environmentId,

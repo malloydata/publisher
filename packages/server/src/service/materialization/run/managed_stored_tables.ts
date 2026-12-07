@@ -139,6 +139,9 @@ export async function managedStoredTables(args: {
    return stored;
 }
 
+/** What {@link storedTableNamedIn} answers for SQL it cannot read as SELECT statements. */
+export const UNREADABLE_SQL = "SQL it cannot read as a SELECT";
+
 /**
  * The first table `sql` names on managed connection `alias` that is one of
  * `stored`, as `schema.table`, and not `owner`'s alone (with no `owner`,
@@ -154,7 +157,7 @@ export async function storedTableNamedIn(
 ): Promise<string | undefined> {
    if (stored.size === 0) return undefined;
    const names = await namesReadIn(sql, alias);
-   if (!names) return "SQL it cannot read as a SELECT";
+   if (!names) return UNREADABLE_SQL;
    for (const [schema, table] of names) {
       const key = `${schema}.${table}`;
       const owners = stored.get(key);

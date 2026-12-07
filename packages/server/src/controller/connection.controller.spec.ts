@@ -2713,8 +2713,9 @@ describe("the stored tables a managed connection's routes hide, kept per catalog
    afterEach(() => sinon.restore());
 
    function controllerOver() {
-      const state = { snapshot: "1" as string | Error };
+      const state = { snapshot: "1" as string | Error, runs: "0:" };
       const listRuns = sinon.stub().resolves([]);
+      const runState = sinon.stub().callsFake(async () => state.runs);
       const catalogReads: string[] = [];
       const runSQL = sinon.stub().callsFake(async (sql: string) => {
          if (sql.includes("current_snapshot()")) {
@@ -2745,6 +2746,7 @@ describe("the stored tables a managed connection's routes hide, kept per catalog
             storageManager: {
                getRepository: () => ({
                   getEnvironmentByName: async () => ({ id: "env-id" }),
+                  environmentMaterializationsState: runState,
                   listEnvironmentMaterializations: listRuns,
                }),
             } as unknown as ConnectionAdmin["storageManager"],
@@ -2785,6 +2787,35 @@ describe("the stored tables a managed connection's routes hide, kept per catalog
       c.state.snapshot = "2";
       await c.query("SELECT * FROM main.orders");
       expect([c.listRuns.callCount, c.catalogReads]).toEqual([2, ["1", "2"]]);
+   });
+
+   it("reads them again when a run commits, though the catalog did not move", async () => {
+      // A table whose mark could not be written is known only by its run's
+      // record, which may commit after the table, with no catalog commit.
+      const c = controllerOver();
+      c.listRuns.resolves([]);
+      await c.query("SELECT * FROM unmarked__p2");
+      c.state.runs = "1:abc";
+      c.listRuns.resolves([
+         {
+            packageName: "pkg",
+            status: "MANIFEST_FILE_READY",
+            metadata: null,
+            manifest: {
+               entries: {
+                  e: {
+                     sourceEntityId: "0123456789abcdef",
+                     physicalTableName: "unmarked__p2",
+                     connectionName: "sales",
+                  },
+               },
+            },
+         },
+      ]);
+      await expect(c.query("SELECT * FROM unmarked__p2")).rejects.toThrow(
+         "does not expose to raw SQL",
+      );
+      expect([c.listRuns.callCount, c.catalogReads]).toEqual([2, ["1", "1"]]);
    });
 
    it("refuses with a 503 when the snapshot cannot be read, whatever it kept", async () => {
