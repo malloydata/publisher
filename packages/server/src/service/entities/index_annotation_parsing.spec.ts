@@ -9,21 +9,21 @@ import { findForbiddenIndexPolicyKeys } from "./index_annotation_parsing";
 describe("findForbiddenIndexPolicyKeys", () => {
    test("detects sharing=", () => {
       assert.deepStrictEqual(
-         findForbiddenIndexPolicyKeys(["#(index sharing=private)"]),
+         findForbiddenIndexPolicyKeys(["#(index) sharing=private"]),
          ["sharing"],
       );
    });
 
    test("detects schedule=", () => {
       assert.deepStrictEqual(
-         findForbiddenIndexPolicyKeys(['#(index schedule="0 * * * *")']),
+         findForbiddenIndexPolicyKeys(['#(index) schedule="0 * * * *"']),
          ["schedule"],
       );
    });
 
    test("detects both sharing and schedule", () => {
       const found = findForbiddenIndexPolicyKeys([
-         '#(index sharing=private schedule="0 * * * *")',
+         '#(index) sharing=private schedule="0 * * * *"',
       ]);
       assert.ok(found.includes("sharing") && found.includes("schedule"));
    });
@@ -31,7 +31,7 @@ describe("findForbiddenIndexPolicyKeys", () => {
    test("returns empty for a policy with only freshness/refresh", () => {
       assert.deepStrictEqual(
          findForbiddenIndexPolicyKeys([
-            '#(index freshness.window="1h" refresh=full)',
+            '#(index) freshness.window="1h" refresh=full',
          ]),
          [],
       );
@@ -42,33 +42,29 @@ describe("findForbiddenIndexPolicyKeys", () => {
    });
 });
 
-// Pins which taglines are read and what each reports. The accepted shapes are
-// the ones `hasIndexTag` opts a field in by: `#(` (or `# (`) and the word
-// `index` / `index_values`, at the object level, with the payload inside the
-// parens (`#(index <body>)`, which Malloy calls a malformed route), after
-// them (`#(index) <body>`), or glued to them (`#(index)<body>`).
+// Pins which taglines are read and what each reports: `#(index)`, spelled
+// exactly, and no other spelling, each of which fails the load
+// (index_note.ts) instead.
 describe("findForbiddenIndexPolicyKeys: accepted shapes", () => {
    const cases: Array<[string, string[]]> = [
-      ["#(index sharing=private)", ["sharing"]],
       ["#(index) sharing=private", ["sharing"]],
-      ["#( index_values n=200 sharing=x )", ["sharing"]],
-      ['#(index_values) schedule="0 * * * *"', ["schedule"]],
-      ["#(index n=5) schedule=x", ["schedule"]],
-      ["#(index)sharing=x", ["sharing"]],
-      ["# (index) sharing=x", ["sharing"]],
       ["  #(index) sharing=x  ", ["sharing"]],
       ["#(index) Sharing=x", ["sharing"]],
       ["#(index) sharing=@env.X", ["sharing"]],
       ["#(index) sharing='a b'", ["sharing"]],
       ["#(index) sharing=private n=", ["sharing"]],
       ["#(index) sharing=x sharing=y schedule=z", ["sharing", "schedule"]],
-      ["#(index) n=200 refresh=full", []],
-      // Not an index tagline: another bracket, a block, the model level, another word.
+      ["#(index) refresh=full", []],
+      // Not `#(index)`: another spelling, bracket, level or word.
+      ["#(index sharing=private)", []],
+      ["#( index_values n=200 sharing=x )", []],
+      ['#(index_values) schedule="0 * * * *"', []],
+      ["#(index)sharing=x", []],
+      ["# (index) sharing=x", []],
       ["#|(index) sharing=x", []],
       ["#[index] sharing=x", []],
       ["##(index) sharing=x", []],
       ["#(indexer) sharing=x", []],
-      // An unclosed paren is no tagline at all.
       ["#(index sharing=x", []],
    ];
    for (const [tagline, expected] of cases) {
@@ -128,7 +124,6 @@ describe("findForbiddenIndexPolicyKeys: a word that does not parse", () => {
       ["#(index) sharing==x", ["sharing"]],
       ["#(index) 'sharing'=x", ["sharing"]],
       ["#(index) n=200 sharing=x)", ["sharing"]],
-      ["#( index n=(1) sharing=x)", ["sharing"]],
       ['#(index) sharing="a b" n=', ["sharing"]],
       ["#(index) n= -sharing", []],
    ];

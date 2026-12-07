@@ -986,9 +986,9 @@ describe("one served-copy outcome per source per compile", () => {
 const CODE_FAMILY =
    "(?:persist|materialize|rollup|preaggregate|annotation|materialization|deprecated|column)";
 
-/** The producers of the findings the metric counts: the readers, the `#(column)` check and the planners. */
+/** The producers of the findings the metric counts: the readers, the `#(column)` and index checks and the planners. */
 const COUNTED_PRODUCER =
-   /^service\/(?:annotation_reader|annotation_near_miss|column_note)\.ts$|^service\/materialization\/plan\//;
+   /^service\/(?:annotation_reader|annotation_near_miss|column_note|index_note)\.ts$|^service\/materialization\/plan\//;
 
 const SET_ASIDE =
    "a counted producer writes it, and Package.annotationFindingWarnings leaves it out";

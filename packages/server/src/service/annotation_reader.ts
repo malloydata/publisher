@@ -225,41 +225,57 @@ export function tagPayloadKeys(payload: string): string[] {
 }
 
 /**
- * An `#(index)` / `#(index_values)` tagline: `#(` (or `# (`) and the word, at
- * the object level. Parenthesis-only, and a block note (`#|(index)`) is not
- * one: see `hasIndexTag` in `dim_index_discovery.ts` for why widening it is a
- * change of its own.
+ * `#(index)`'s keys, as dotted paths: the ones the hosted indexer reads. A
+ * closed set: any other key is `index-unknown-key`, which fails the load
+ * (service/index_note.ts).
  */
-const INDEX_NOTE = /^#\s*\(\s*index(?:_values)?\b/;
-/** A tagline Malloy does not route to `index`: the bracket's body and what follows it. */
-const INDEX_NOTE_PARTS = /^#\s*\(\s*index(?:_values)?\b([^)]*)\)(.*)$/;
+export const INDEX_KEY_PATHS: readonly string[] = [
+   "refresh",
+   "freshness.window",
+   "freshness.fallback",
+];
 
-/** Whether a tagline opts its field into the dimension index. */
+/** `#(index)`'s top-level keys, from {@link INDEX_KEY_PATHS}. */
+const INDEX_KEYS: ReadonlySet<string> = new Set(
+   INDEX_KEY_PATHS.map((path) => path.split(".")[0] ?? path),
+);
+
+/** The one spelling the index reads: `#(index)`, then a space or the end. */
+const INDEX_NOTE = /^#\(index\)(?=\s|$)/;
+
+/**
+ * Every spelling an index tag was ever read in: `#(index)` and
+ * `#(index_values)`, spaced inside or before the parens, or glued to a
+ * payload. Each one that is not {@link INDEX_NOTE} fails the load
+ * (service/index_note.ts), so no note that was read goes quietly unread.
+ */
+const INDEX_FAMILY_NOTE = /^#\s*\(\s*index(?:_values)?\b/;
+
+/** Whether a tagline opts its field into the dimension index: `#(index)`, exactly. */
 export function isIndexNote(text: string): boolean {
-   return INDEX_NOTE.test(text);
+   return INDEX_NOTE.test(text.trimStart());
 }
 
 /**
- * An index tagline's payload, or `undefined` when `text` is none. Malloy's
- * own payload when it routes the note (`#(index) n=200`); otherwise the
- * shapes authors write that Malloy calls malformed or reads as a MOTLY tag,
- * which have always been read: the payload inside the parens
- * (`#( index_values n=200 )`), glued to them (`#(index)n=200`), or after a
- * spaced prefix (`# (index) n=200`). An unclosed paren is no payload.
+ * Whether a field note reaches for the index in any spelling: an
+ * {@link INDEX_FAMILY_NOTE}, or a note on the `index` or `index_values`
+ * route (`#[index]`, `#|(index) … |#`). A model-level `##` note is not one:
+ * the placement check refuses it.
  */
+export function isIndexFamilyNote(text: string): boolean {
+   const trimmed = text.trimStart();
+   if (trimmed.startsWith("##")) return false;
+   const route = publisherRouteOf(trimmed);
+   return (
+      INDEX_FAMILY_NOTE.test(trimmed) ||
+      route === "index" ||
+      route === "index_values"
+   );
+}
+
+/** An `#(index)` tagline's payload, or `undefined` when `text` is none. */
 export function indexNotePayload(text: string): string | undefined {
-   const trimmed = text.trim();
-   if (!isIndexNote(trimmed)) return undefined;
-   const route = routeOfNote(trimmed);
-   if (route === "index" || route === "index_values") {
-      return payloadOfNote(trimmed);
-   }
-   const parts = INDEX_NOTE_PARTS.exec(trimmed);
-   if (!parts) return undefined;
-   return [parts[1], parts[2]]
-      .map((part) => (part ?? "").trim())
-      .filter(Boolean)
-      .join(" ");
+   return isIndexNote(text) ? payloadOfNote(text.trimStart()) : undefined;
 }
 
 /** The mark that keeps a source out of agent retrieval. Deprecated, still read. */
@@ -375,6 +391,11 @@ export interface RouteSpec {
     * never suggests an alias, and a note spelled as one is no near miss.
     */
    aliasOf?: string;
+   /**
+    * With {@link aliasOf}: the older spelling is no longer read, and every
+    * note on it fails the load, with the rewrite to the route it aliases.
+    */
+   retired?: true;
 }
 
 /**
@@ -583,13 +604,23 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "tag",
       attachesTo: ["dimension"],
       grammar:
-         "MOTLY tag properties. The keys are open, but for the retired ones below.",
-      // Package-level knobs a dimension may not set: refused at load
-      // (`findForbiddenIndexPolicyKeys`). The route's other keys are open.
+         "MOTLY tag properties, written `#(index)` exactly, on a line of its own. `refresh` as the hosted indexer reads it; `freshness.window` and `freshness.fallback` as on `#(materialize)`. A bare word (`#(index) primary_key`) or another note on the same line fails the load as `index-invalid`.",
+      keys: INDEX_KEYS,
+      // Package-level knobs a dimension may not set.
       retiredKeys: {
          sharing: "set materialization.scope in publisher.json",
          schedule: "set materialization.schedule in publisher.json",
       },
+   },
+   // `#(index)`'s retired spelling, registered so every note on it fails
+   // the load (service/index_note.ts) with the rewrite to `#(index)`.
+   index_values: {
+      payload: "tag",
+      attachesTo: ["dimension"],
+      grammar: "Retired: write `#(index)`.",
+      keys: INDEX_KEYS,
+      aliasOf: "index",
+      retired: true,
    },
    dbmeta: {
       payload: "tag",

@@ -322,25 +322,11 @@ export function assertNoForbiddenIndexPolicyKeys(
 }
 
 // Which taglines opt a field into the index is `isIndexNote` in
-// annotation_reader.ts, the one shape `findForbiddenIndexPolicyKeys` reads
-// too. A host that recognizes index tags itself must accept the same set.
-//
-// Parenthesis-only on purpose, unlike the gate and agent-hidden matchers, which
-// cover all four bracket pairs Malloy routes. `#[index]` routes there too, so
-// this misses it — but the two failures point opposite ways. Missing a gate or
-// an agent-hidden tag exposes something the author meant to withhold; missing
-// an index tag leaves a dimension UNindexed, so its values stay out of value
-// search and the author sees their own index not working. Widening it is also
-// a coordinated edit with hosts, and it changes which dimension values get
-// indexed — a data-surface change that belongs in its own change.
+// annotation_reader.ts: `#(index)`, spelled exactly. Every other spelling
+// fails the load (service/index_note.ts), so a host that recognizes index
+// tags itself must accept that one spelling only.
 
-/**
- * Returns true iff one of the field's taglines opts the field into
- * the dimension index (``#(index)`` or ``#(index_values) n=...``).
- *
- * Robust to whitespace inside the parens — Malloy authors write both
- * ``#(index)`` and ``#( index_values n=200 )`` in the wild.
- */
+/** Returns true iff one of the field's taglines is `#(index)`. */
 function hasIndexTag(tags: string[]): boolean {
    return tags.some((t) => isIndexNote(t));
 }

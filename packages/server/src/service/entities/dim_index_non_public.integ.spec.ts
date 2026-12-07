@@ -12,9 +12,9 @@
  *  - a child source that internalizes an inherited indexed dimension via
  *    ``include { internal: ... }`` (the tag can't be stripped in Malloy)
  *    gets no fingerprint on the child while the load still succeeds;
- *  - an ``#(index)`` tag on an *internal measure* is skipped too, and still
- *    warned about as ``not_a_dimension``, as on a public one, without
- *    failing the load (the tag is inert on any non-public field).
+ *  - an ``#(index)`` tag on an *internal measure* is skipped by the entity
+ *    extraction too, which reports it as ``not_a_dimension``. A package load
+ *    refuses it before then, as ``index-invalid`` (annotation_placement.ts).
  *
  * No external services — DuckDB runs in-process over a CSV written to a tmpdir.
  */
@@ -57,9 +57,8 @@ source: orders_discovery is orders include {
 }
 `;
 
-// An #(index) tag on an INTERNAL measure: a skip (inert tag) that still warns
-// not_a_dimension — \`internal: *\` over an inherited tagged measure must never
-// fail a publish.
+// An #(index) tag on an INTERNAL measure: the extraction skips it and reports
+// not_a_dimension. A package load fails on it first (index-invalid).
 const INTERNAL_INDEXED_MEASURE_MODEL = `source: orders is duckdb.table('orders.csv') extend {
   internal measure:
     #(index)

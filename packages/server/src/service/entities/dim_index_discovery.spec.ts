@@ -190,7 +190,7 @@ describe("assertNoForbiddenIndexPolicyKeys", () => {
          () =>
             assertNoForbiddenIndexPolicyKeys(
                candidate(),
-               ['#(index schedule="0 */6 * * *")'],
+               ['#(index) schedule="0 */6 * * *"'],
                "orders.malloy",
             ),
          /schedule.*package-level|Remove schedule= from #\(index\)/i,
@@ -202,7 +202,7 @@ describe("assertNoForbiddenIndexPolicyKeys", () => {
          () =>
             assertNoForbiddenIndexPolicyKeys(
                candidate(),
-               ["#(index sharing=private)"],
+               ["#(index) sharing=private"],
                "orders.malloy",
             ),
          /scope is a package-level mode|Remove sharing= from #\(index\)/i,
@@ -213,7 +213,7 @@ describe("assertNoForbiddenIndexPolicyKeys", () => {
       assert.doesNotThrow(() =>
          assertNoForbiddenIndexPolicyKeys(
             candidate(),
-            ['#(index freshness.window="24h" refresh=full)'],
+            ['#(index) freshness.window="24h" refresh=full'],
             "orders.malloy",
          ),
       );

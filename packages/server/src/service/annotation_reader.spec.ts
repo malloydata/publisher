@@ -8,6 +8,7 @@ import {
    codesOfLines,
    findingSeverity,
    indexNotePayload,
+   isIndexFamilyNote,
    isIndexNote,
    isOnRoute,
    marksAgentHidden,
@@ -500,17 +501,20 @@ describe("marksAgentHidden", () => {
 });
 
 describe("index notes", () => {
-   it("reads the index shapes, parenthesis-only, at the object level", () => {
+   it("reads `#(index)`, spelled exactly, and no other spelling", () => {
       for (const text of [
          "#(index)",
-         "#(index_values) n=200",
-         "#( index_values n=200 )",
-         "# (index) n=1",
-         "#(index)n=1",
+         "#(index) refresh=full",
+         '  #(index) freshness.window="6h"',
       ]) {
          expect([text, isIndexNote(text)]).toEqual([text, true]);
       }
       for (const text of [
+         "#(index_values) n=200",
+         "#( index_values n=200 )",
+         "# (index) n=1",
+         "#(index)n=1",
+         "#(index n=5)",
          "#|(index)\n",
          "#[index]",
          "##(index)",
@@ -521,19 +525,35 @@ describe("index notes", () => {
       }
    });
 
-   it("takes the payload Malloy routes, or the one inside, glued to or after the parens", () => {
-      expect(indexNotePayload("#(index) n=200")).toBe("n=200");
-      expect(indexNotePayload("#(index_values) n=200 refresh=full")).toBe(
-         "n=200 refresh=full",
-      );
-      expect(indexNotePayload("#( index_values n=200 )")).toBe("n=200");
-      expect(indexNotePayload("#(index n=5) schedule=x")).toBe(
-         "n=5 schedule=x",
-      );
-      expect(indexNotePayload("#(index)n=1")).toBe("n=1");
-      expect(indexNotePayload("# (index) n=1")).toBe("n=1");
-      expect(indexNotePayload("#(index")).toBeUndefined();
-      expect(indexNotePayload("#|(index) n=1")).toBeUndefined();
+   it("counts every spelling that reaches for the index as one of the family", () => {
+      for (const text of [
+         "#(index)",
+         "#(index_values) n=200",
+         "#( index_values n=200 )",
+         "# (index) n=1",
+         "#(index)n=1",
+         "#(index n=5)",
+         "#[index]",
+         "#|(index) |#",
+      ]) {
+         expect([text, isIndexFamilyNote(text)]).toEqual([text, true]);
+      }
+      for (const text of [
+         "##(index)",
+         "#(indexer)",
+         "#(doc) index",
+         "# index",
+      ]) {
+         expect([text, isIndexFamilyNote(text)]).toEqual([text, false]);
+      }
+   });
+
+   it("takes the payload of `#(index)` only", () => {
+      expect(indexNotePayload("#(index) refresh=full")).toBe("refresh=full");
+      expect(indexNotePayload("#(index)")).toBe("");
+      expect(indexNotePayload("#(index_values) n=200")).toBeUndefined();
+      expect(indexNotePayload("#( index_values n=200 )")).toBeUndefined();
+      expect(indexNotePayload("#(index)n=1")).toBeUndefined();
       expect(indexNotePayload("#(doc) hello")).toBeUndefined();
    });
 });

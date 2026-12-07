@@ -100,6 +100,8 @@ export const ANNOTATION_FINDING_CODES = [
    "dbmeta-unparseable",
    "index-invalid",
    "index-unparseable",
+   "index-unknown-key",
+   "index-retired-key",
    "markdown-invalid",
    "secure-invalid",
    "annotation-walk-incomplete",

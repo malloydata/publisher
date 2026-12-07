@@ -22,6 +22,10 @@
  * `compare=`, or sets another value fails the load. On a query's or view's
  * output field only `#(column)` and its near misses are checked.
  *
+ * A note that reaches for the dimension index is held to the index rule
+ * (service/index_note.ts): only `#(index)`, with its own keys, is read, and
+ * anything else fails the load.
+ *
  * A note whose prefix Malloy cannot route at all (`#percent`) is reported too
  * (`annotation-malformed-route`): Malloy warns at compile, but nothing carried
  * that warning to the package until now.
@@ -45,6 +49,7 @@ import { expressionIsAggregate, isSourceDef } from "@malloydata/malloy";
 import {
    editDistance,
    foldRouteName,
+   isIndexFamilyNote,
    MATERIALIZATION_NEAR_MISS_CODE,
    MATERIALIZE_V2_ROUTES,
    payloadOfNote,
@@ -69,6 +74,7 @@ import {
 } from "./annotations";
 import { collectAuthorizeNearMissesAllRoutes } from "./authorize";
 import { readColumnNote } from "./column_note";
+import { indexNoteFindings } from "./index_note";
 
 /** The code of a finding for an annotation that was reaching for one of Publisher's routes. */
 export const ANNOTATION_NEAR_MISS_CODE = "annotation-near-miss";
@@ -336,6 +342,15 @@ export function annotationNearMisses(
       if (routeOfNote(note.text.trimStart()) === "column") {
          findings.push(
             ...readColumnNote(note.text, note.at).findings.map((f) => ({
+               ...f,
+               ...where,
+            })),
+         );
+         continue;
+      }
+      if (!note.output && isIndexFamilyNote(note.text)) {
+         findings.push(
+            ...indexNoteFindings(note.text, note.at).map((f) => ({
                ...f,
                ...where,
             })),
