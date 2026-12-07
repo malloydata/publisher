@@ -1718,6 +1718,24 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES"),
       },
    ],
+   "duckdb.storageReadStats": [
+      { name: "unset", expect: value(true) },
+      {
+         name: "PUBLISHER_DUCKDB_STORAGE_READ_STATS",
+         env: { PUBLISHER_DUCKDB_STORAGE_READ_STATS: "false" },
+         expect: value(false),
+      },
+      {
+         name: "--no-duckdb-storage-read-stats",
+         argv: ["--no-duckdb-storage-read-stats"],
+         expect: value(false),
+      },
+      {
+         name: "not a boolean",
+         env: { PUBLISHER_DUCKDB_STORAGE_READ_STATS: "sometimes" },
+         expect: fails("PUBLISHER_DUCKDB_STORAGE_READ_STATS"),
+      },
+   ],
    "materialize.simulate": [
       { name: "unset", expect: value(false) },
       {
@@ -2459,6 +2477,56 @@ export const CONTRACT: Record<string, Case[]> = {
             location: "l",
          }),
          expect: value("l"),
+      },
+   ],
+   "retrieval.embedding.credentialFile": [
+      { name: "unset", expect: value(null) },
+      {
+         name: "the file",
+         file: EMBEDDING({ credentialFile: "/run/secrets/retrieval.json" }),
+         expect: value("/run/secrets/retrieval.json"),
+      },
+      {
+         name: "PUBLISHER_RETRIEVAL_EMBEDDING_CREDENTIAL_FILE over the file",
+         env: {
+            PUBLISHER_RETRIEVAL_EMBEDDING_CREDENTIAL_FILE:
+               "/run/secrets/b.json",
+         },
+         file: EMBEDDING({ credentialFile: "/run/secrets/a.json" }),
+         expect: value("/run/secrets/b.json"),
+      },
+      {
+         name: "the flag",
+         argv: ["--retrieval-embedding-credential-file", "/run/secrets/c.json"],
+         expect: value("/run/secrets/c.json"),
+      },
+      {
+         name: "an empty one in the file fails",
+         file: EMBEDDING({ credentialFile: "" }),
+         expect: fails("retrieval.embedding.credentialFile"),
+      },
+   ],
+   "retrieval.llm.credentialFile": [
+      { name: "unset", file: LLM(), expect: value(null) },
+      {
+         name: "the file",
+         file: LLM({ credentialFile: "/run/secrets/retrieval.json" }),
+         expect: value("/run/secrets/retrieval.json"),
+      },
+      {
+         name: "PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE over the file",
+         env: {
+            PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE: "/run/secrets/b.json",
+         },
+         file: LLM({ credentialFile: "/run/secrets/a.json" }),
+         expect: value("/run/secrets/b.json"),
+      },
+      {
+         name: "without a provider fails",
+         env: {
+            PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE: "/run/secrets/b.json",
+         },
+         expect: fails("retrieval.llm.provider"),
       },
    ],
    "retrieval.embedding.queryPrefix": [

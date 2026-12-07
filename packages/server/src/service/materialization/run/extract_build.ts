@@ -56,7 +56,7 @@ import {
 import {
    afterCommitFailed,
    claimGeneration,
-   confirmedSnapshot,
+   confirmedWithFacts,
    ensureAddressHead,
    settleCommit,
    quoted,
@@ -223,10 +223,14 @@ export async function buildExtracts(
          }
          const entry = extractManifestEntry(outcome);
          entries[planned.sourceEntityId] = entry;
-         reportSourceBuilt(source, {
-            ...entry,
-            refresh: order.mode === "incremental" ? "delta" : "full",
-         });
+         reportSourceBuilt(
+            source,
+            {
+               ...entry,
+               refresh: order.mode === "incremental" ? "delta" : "full",
+            },
+            outcome.storedTable,
+         );
          written.set(target, {
             target: planned.target,
             address: planned.address,
@@ -316,6 +320,7 @@ async function buildOne(
       dataAsOf,
       builtAt: now().toISOString(),
       snapshot: result.snapshot,
+      ...(result.storedTable ? { storedTable: result.storedTable } : {}),
       ...(result.watermark !== undefined
          ? { watermark: result.watermark }
          : {}),
@@ -555,17 +560,17 @@ async function buildFromOrigin(
       return undefined;
    });
    const checks = new Set(addedColumns(read));
-   const snapshot = await withDestinationSession(
+   const confirmed = await withDestinationSession(
       site,
       { purpose: "extract_check", readOnly: true, signal: context.signal },
-      (session) => confirmedSnapshot(session, site, order),
+      (session) => confirmedWithFacts(session, site, order),
    ).catch((error: unknown) => {
       throw error instanceof ExtractUnconfirmedError
          ? error
          : new ExtractUnconfirmedError(planned.address, order.generation);
    });
    return {
-      snapshot,
+      ...confirmed,
       schema: (built?.schema ?? []).flatMap((c) =>
          c.name && c.type && !checks.has(c.name)
             ? [{ name: c.name, type: c.type }]
@@ -667,7 +672,7 @@ async function buildChained(
             `SELECT count(*) AS n FROM ${target}`,
          ).catch(() => []);
          return {
-            snapshot: await confirmedSnapshot(session, site, order),
+            ...(await confirmedWithFacts(session, site, order)),
             schema: schema.flatMap((c) =>
                c.name && c.type ? [{ name: c.name, type: c.type }] : [],
             ),
