@@ -1,5 +1,5 @@
 ---
-"@malloy-publisher/server": patch
+"@malloy-publisher/server": minor
 ---
 
 A bare tag named for a route Publisher owns fails the load

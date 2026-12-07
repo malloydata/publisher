@@ -171,6 +171,8 @@ export interface StorageRewritten {
    destination: string;
    /** The `into=` value: `<managed connection>.<table>`. */
    into: string;
+   /** The `#(extract)` note it is rewritten to: what its author writes in its place. */
+   note: string;
    generatedFrom: GeneratedFrom;
    /** What it declared that the extract does not apply, each a warning part. */
    notApplied: string[];
@@ -209,6 +211,9 @@ export interface StorageRewriteResult {
 
 /** Cheap: whether a file's text could hold a `storage=` declaration at all. */
 export const MAY_DECLARE_STORAGE = /\bstorage\s*=/;
+
+/** What every `storage-rewritten` warning ends its own text with. */
+const FAILS_NEXT_RELEASE = "This fails the load in the next release.";
 
 /** The keys an extract carries over as written. */
 const CARRIED = ["refresh", "watermark", "merge_key", "lookback"] as const;
@@ -776,6 +781,7 @@ export function rewriteStorage(
             subject,
             destination: decl.destination,
             into,
+            note: note.note,
             generatedFrom: {
                modelPath: file.modelPath,
                annotation: decl.annotation,
@@ -838,7 +844,7 @@ export function rewriteStorage(
                code: "storage-rewritten",
                modelPath: file.modelPath,
                subject: def.name,
-               message: `${file.modelPath}:${n.line + 1}: [storage-rewritten] a rollup on ${def.name} declares storage=, which is retired: it is built in ${def.name}'s own warehouse instead`,
+               message: `${file.modelPath}:${n.line + 1}: [storage-rewritten] a rollup on ${def.name}: \`storage="${found[0].replace(/^\s*storage\s*=\s*/, "").replace(/^(["'])(.*)\1$/, "$2")}"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. ${FAILS_NEXT_RELEASE}`,
             });
          }
       }
@@ -941,9 +947,9 @@ export function inferFromDescribe(
 
 /**
  * A rewritten declaration's `storage-rewritten` warning: `<file>:<line>:
- * [storage-rewritten] <subject>'s storage="<dest>" is retired: it is read
- * only from its extract into <managed>.<target>, never live.`, then each
- * part that applies.
+ * [storage-rewritten] <subject>: \`storage="<dest>"\` is retired: write
+ * \`<the #(extract) note>\`. It is served as that extract now, …`, then
+ * each part that applies.
  */
 export function storageRewrittenWarning(
    rewritten: StorageRewritten,
@@ -955,7 +961,7 @@ export function storageRewrittenWarning(
    },
 ): string {
    const parts = [
-      `${rewritten.modelPath}:${rewritten.line + 1}: [storage-rewritten] ${rewritten.subject}'s storage="${rewritten.destination}" is retired: it is read only from its extract into ${rewritten.into}, never live.`,
+      `${rewritten.modelPath}:${rewritten.line + 1}: [storage-rewritten] ${rewritten.subject}: \`storage="${rewritten.destination}"\` is retired: write \`${rewritten.note}\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. ${FAILS_NEXT_RELEASE}`,
    ];
    if (inferred.exact.length > 0) {
       parts.push(

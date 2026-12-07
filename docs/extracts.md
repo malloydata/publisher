@@ -474,6 +474,9 @@ It takes a query slot (503 when none is free).
 `storage=` on a source, a view or a named query (`#(materialize) storage=`, `#@ persist storage=`)
 is retired. At load each one is rewritten into a generated extract and a target re-rooted on its
 copy, so it is never answered live. The rewrite is never written to disk; a dry run shows it.
+**In the next release `storage=` fails the load**: each `storage-rewritten` warning names the
+`#(extract)` to write in its place. (`#(materialize) storage=` on a view or a named query already
+fails the load, as `materialize-retired-key`.)
 
 - **The target.** `into=` names the managed DuckLake connection over the `storage=` destination's
   catalog, and the name is `<file>__<target>__<4 hex of the model path>`, or `name=`'s leaf when one
@@ -534,8 +537,10 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   names none); and a cast on an unconstrained numeric, at the widest scale read. A hand-written
   `#(extract)` infers none of these: it still requires the declaration.
 - **The warning,** one per rewritten declaration, a package load warning in the notice's line form
-  (code `storage-rewritten`, severity `warn`): `<file>:<line>: [storage-rewritten] <source>'s
-  storage="<dest>" is retired: it is read only from its extract into <managed>.<target>, never live.`,
+  (code `storage-rewritten`, severity `warn`): `` <file>:<line>: [storage-rewritten] <source>:
+  `storage="<dest>"` is retired: write `#(extract) into="<managed>.<target>" …`. It is served as
+  that extract now, so it never answers live and answers only once its extract is built; on a host
+  that does not build extracts yet it will not answer. This fails the load in the next release. ``,
   followed, each part only when it applies, by the columns given `compare="exact"`, the ordering
   that changed, the outputs whose annotations (`#(doc)` and the like) the copy does not carry, and
   what was not applied (`freshness.fallback`, `#@ -persist` on a reader).
@@ -651,8 +656,11 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
     load line): `<q> stores a table over <q>, which reads the extract into <target>: an extract's
     refresh would not rebuild it. Drop the rollup, or drop storage= from <q>`.
 
-  The `storage-rewritten` warning is `<file>:<line>: [storage-rewritten] <q>'s storage="<dest>" is
-  retired: it is read only from its extract into <target>, never live.`, then each part that applies,
+  The `storage-rewritten` warning is `` <file>:<line>: [storage-rewritten] <q>: `storage="<dest>"` is
+  retired: write `<the #(extract) note>`. It is served as that extract now, so it never answers live
+  and answers only once its extract is built; on a host that does not build extracts yet it will
+  not answer. This fails the load in the next release. ``, the note `#(extract) into="<target>"`
+  with the declaration's `freshness.window=` and incremental keys, then each part that applies,
   in this order: `compare="exact" is inferred on <columns>: each compares case-insensitively at the
   origin, or its comparison could not be read, and the copy compares it exactly.`; `<columns>
   order(s) by code point in the copy, not by the origin's collation.`; per cast `<column> is cast to
@@ -660,9 +668,10 @@ copy, so it is never answered live. The rewrite is never written to disk; a dry 
   <project>, the connection's default.`; then `freshness.fallback="<value>" is not applied: an
   extract is never answered live.`, `queryMetadata= is not applied: an extract's build carries
   none.` and, per reader, `#@ -persist on <reader> is not applied: <reader> reads the copy.` A
-  `#(rollup) storage=` or `#@ preaggregate storage=` over a source that is not rewritten raises
-  `<file>:<line>: [storage-rewritten] a rollup on <source> declares storage=, which is retired: it
-  is built in <source>'s own warehouse instead`. Any other key on a `storage=` declaration is
+  `#(rollup) storage=` or `#@ preaggregate storage=` over a source that is not rewritten is not an
+  extract: its `storage=` is dropped, and it raises `` <file>:<line>: [storage-rewritten] a rollup on
+  <source>: `storage="<dest>"` on a rollup is retired and is dropped: the rollup is built in its
+  base's own warehouse. Remove it. This fails the load in the next release. `` Any other key on a `storage=` declaration is
   carried onto `#(extract)` as written, so a key it does not read fails as `extract-unknown-key`.
   A generated extract on an origin with no describer (every dialect but Postgres, BigQuery,
   Snowflake, DuckDB, SQL Server and a `publisher` proxy) fails its load (`extract-origin-unsupported`).

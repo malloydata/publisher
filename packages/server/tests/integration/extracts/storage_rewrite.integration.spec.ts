@@ -674,8 +674,8 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       const pkg = (await (await fetch(api("spellings"))).json()) as {
          warnings?: { code?: string; message: string }[];
       };
-      const dropped = (subject: string, line: number) =>
-         `spellings.malloy:${line}: [storage-rewritten] a rollup on ${subject} declares storage=, which is retired: it is built in ${subject}'s own warehouse instead`;
+      const dropped = (subject: string, line: number, dest: string) =>
+         `spellings.malloy:${line}: [storage-rewritten] a rollup on ${subject}: \`storage="${dest}"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This fails the load in the next release.`;
       expect(
          (pkg.warnings ?? [])
             .filter(
@@ -684,15 +684,17 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
                   (w.code === "rollup-not-built" &&
                      w.message.includes("reads the extract into")),
             )
-            .map((w) => [w.code, w.message.split(", never live.")[0]]),
+            .map((w) => [w.code, w.message.split(". It is served")[0]]),
       ).toEqual([
          [
             "storage-rewritten",
-            `spellings.malloy:2: [storage-rewritten] base's storage="lake" is retired: it is read only from its extract into ${into}`,
+            expect.stringContaining(
+               `spellings.malloy:2: [storage-rewritten] base: \`storage="lake"\` is retired: write \`#(extract) into="${into}"`,
+            ),
          ],
-         ["storage-rewritten", dropped("named", 10)],
-         ["storage-rewritten", dropped("split", 16)],
-         ["storage-rewritten", dropped("split", 18)],
+         ["storage-rewritten", dropped("named", 10, "lake")],
+         ["storage-rewritten", dropped("split", 16, "lake")],
+         ["storage-rewritten", dropped("split", 18, "other")],
          [
             "rollup-not-built",
             `spellings.malloy:2: [rollup-not-built] base stores a table over base, which reads the extract into ${into}: an extract's refresh would not rebuild it. Drop the rollup, or drop storage= from base`,
@@ -719,10 +721,14 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       expect(
          (body.warnings ?? [])
             .filter((w) => w.code === "storage-rewritten")
-            .map((w) => w.message.split(" never live.")[0]),
+            .map((w) => w.message.split(". It is served")[0]),
       ).toEqual([
-         `retired.malloy:2: [storage-rewritten] order_rows's storage="lake" is retired: it is read only from its extract into credible.${table("retired", "order_rows")},`,
-         `retired.malloy:5: [storage-rewritten] orders's storage="lake" is retired: it is read only from its extract into credible.${table("retired", "orders")},`,
+         expect.stringContaining(
+            `retired.malloy:2: [storage-rewritten] order_rows: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("retired", "order_rows")}"`,
+         ),
+         expect.stringContaining(
+            `retired.malloy:5: [storage-rewritten] orders: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("retired", "orders")}"`,
+         ),
       ]);
    });
 
