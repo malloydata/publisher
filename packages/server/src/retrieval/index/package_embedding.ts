@@ -34,8 +34,9 @@ import type { RetrievalRegistry } from "../registry";
  * already resolved; without it, the served package's.
  *
  * It says what a `get_context` search would do now:
- * - `lexical` with no embedding provider, or while the embedding credential
- *   file says there is no key for now;
+ * - `lexical` with no embedding provider; `lexical` with
+ *   `reason: "credential-withheld"` while the embedding credential file says
+ *   there is no key for now;
  * - `error` while that file is missing, unreadable or holds no key;
  * - `indexing`, with the rebuild's progress, while an index built without a
  *   key is built again with one (it answers lexically meanwhile);
@@ -126,7 +127,7 @@ export async function getPackageEmbeddingStatus(
       credential?.state === "withheld" &&
       fcjStateOf(registry, pkgIndex.pkg)?.status === "ready"
    ) {
-      return { status: "lexical", ...empty };
+      return { status: "lexical", reason: "credential-withheld", ...empty };
    }
    const fcj = fcjStatusOf(registry, pkgIndex.pkg);
    const lastSyncedAt = fcjLastSyncedAtOf(registry, pkgIndex.pkg);

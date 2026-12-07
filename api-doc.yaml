@@ -8319,11 +8319,15 @@ components:
           enum:
             - cooldown
             - too-many-entities
+            - credential-withheld
           description: >-
             Present when `status` is `error` for one of two reasons that earlier
             versions reported as the `status` itself, and as `cooldown` with
             `status: lexical` for an index built before its credential file held
-            a key, while a failed build of its vectors waits to be tried again. `cooldown` = the provider
+            a key, while a failed build of its vectors waits to be tried again.
+            `credential-withheld` comes with `status: lexical` while the
+            embedding credential file says there is no key for now; a `lexical`
+            with no `reason` means no embedding provider is configured. `cooldown` = the provider
             failed (after retries) and the package is waiting out a window
             before the next try; `lastError.retryAt` says when. `too-many-entities`
             = the package has more entities than the embedding cap, which no

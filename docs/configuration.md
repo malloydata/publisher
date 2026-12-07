@@ -585,7 +585,7 @@ What `get_context` answers with an embedding credential file configured:
 | holds a key, and the provider call fails (401 and 403 included) | `error`                                          | `provider-error`      |
 
 `retrieval_reason` is always one of these server codes. `GET …/packages/{pkg}/embedding-index`
-agrees: `lexical` while the file withholds the key, `error` while it is missing, `indexing`, with
+agrees: `lexical` with `reason: "credential-withheld"` while the file withholds the key, `error` while it is missing, `indexing`, with
 the counts rising, while the vectors are built, and `lexical` with `reason: "cooldown"` while a
 failed build waits to be tried again (`lastError.retryAt` says when).
 

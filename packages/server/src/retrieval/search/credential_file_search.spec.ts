@@ -991,10 +991,13 @@ describe("get_context with the embedding key in a credential file", () => {
       const missing = await status();
       expect(missing.status).toBe("error");
       expect(missing.lastError?.message).toContain("credentialFile");
-      // No key for now: lexical, as a search answers.
+      // No key for now: lexical, as a search answers, with a reason that
+      // tells it from a server with no embedding provider.
       writeCredential({ apiKey: null, reason: "rotating" });
       await untilBuilt(harness.handlerFor(pkg), "status");
-      expect((await status()).status).toBe("lexical");
+      const withheld = await status();
+      expect(withheld.status).toBe("lexical");
+      expect(withheld.reason).toBe("credential-withheld");
       // A key: the read starts the rebuild, then the index is ready.
       writeCredential(live("key-one"));
       expect((await status()).status).toBe("indexing");
