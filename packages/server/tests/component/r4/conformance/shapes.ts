@@ -137,7 +137,7 @@ export function renderFiles(
          .replace(/@PVIEW\(([^)]*)\)/g, (_m, name: string) =>
             variant === "storage"
                ? `#@ persist name="${name}" storage="lake"`
-               : `#@ persist name="${name}"`,
+               : `#(materialize) name="${name}"`,
          )
          .replace(/@PERSIST_SPLIT\(([^)]*)\)/g, (_m, name: string) =>
             variant === "storage"

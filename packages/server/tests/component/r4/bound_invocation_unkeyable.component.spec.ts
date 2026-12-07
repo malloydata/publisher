@@ -56,11 +56,11 @@ source: r_mid is e_mid extend {
 // A persisted view on such an extend, and a persisted named query over it.
 source: pv is reads_x(x is 50) extend {
   dimension: kv is 1
-  #@ persist name="bi_view"
+  #(materialize) name="bi_view"
   view: by_status is { group_by: status; aggregate: c is count() }
 }
 
-#@ persist name="bi_query"
+#(materialize) name="bi_query"
 query: pq is pv -> { group_by: status; aggregate: c is count() }
 
 // What works, unchanged: a query source over the invocation, an extension
@@ -240,15 +240,16 @@ describe("an extension of a bound invocation that cannot be keyed", () => {
          .filter(
             (w) =>
                (w.message ?? "").includes("bound invocation") &&
-               ["persist-view-not-built", "persist-query-not-built"].includes(
-                  w.code ?? "",
-               ),
+               [
+                  "materialize-view-not-built",
+                  "materialize-query-not-built",
+               ].includes(w.code ?? ""),
          )
          .map((w) => w.code)
          .sort();
       expect(legs).toEqual([
-         "persist-query-not-built",
-         "persist-view-not-built",
+         "materialize-query-not-built",
+         "materialize-view-not-built",
       ]);
    });
 
