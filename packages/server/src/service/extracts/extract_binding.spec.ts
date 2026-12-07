@@ -727,6 +727,21 @@ describe("a package's declarations an environment cannot place", () => {
       );
    });
 
+   it("fails the load when an extract reads a connection no configuration names", async () => {
+      const binder = binderFor(
+         "noorigin",
+         writePackage("noorigin", {
+            "o.malloy": `#(extract) into="credible.orders"
+query: orders_extract is nope.table('main.src_orders') -> { select: id }
+`,
+         }),
+      );
+      expect(await loadErrorOf(binder)).toBe(
+         "The package's #(extract) declarations cannot be bound:\n" +
+            "o.malloy:2: [extract-origin-unconfigured] orders_extract reads nope, which is not a connection this environment configures: configure nope, or read the extract's origin through one that is",
+      );
+   });
+
    it("fails the load when into= names a connection that is not a managed database", async () => {
       const binder = binderFor(
          "notmanaged",
@@ -1896,9 +1911,17 @@ source: x_orders is pg.table('main.src_orders') -> {
 }
 `;
       const addressOf = async (text: string) => {
-         const binder = binderFor(
-            "xjoin",
-            writePackage("xjoin", { "x.malloy": text }),
+         const binder = new ExtractBinder(
+            {
+               packageName: "xjoin",
+               packagePath: writePackage("xjoin", { "x.malloy": text }),
+            },
+            env,
+            async (n) => {
+               if (n === "credible") return managed;
+               if (n === "pg") return origin;
+               throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
+            },
          );
          const scan = await binder.scan();
          const orders = scan.declarations.find((d) => d.target === "x_orders")!;
@@ -3005,7 +3028,7 @@ query: p_plain is pg.table('main.src_orders') -> { select: id }
       }
    });
 
-   it("computes an extract's address from its connection's configuration: an outage holds what is bound there, a connection the environment lacks is refused alone, and one whose configuration names no dataset fails the load", async () => {
+   it("computes an extract's address from its connection's configuration: an outage holds what is bound there, a connection the environment lacks or whose configuration names no dataset fails the load", async () => {
       const dir = writePackage("parity_outage", {
          "p.malloy": `#(extract) into="credible.p_down"
 query: p_down is pg.table('main.src_orders') -> { select: id }
@@ -3084,7 +3107,7 @@ query: p_down is pg.table('main.src_orders') -> { select: id }
             bound,
             "unconfigured",
             [],
-            "refused extract-origin-unreachable",
+            "fails_load extract-origin-unconfigured",
          ],
          [
             "its configuration names no dataset, a generation bound",

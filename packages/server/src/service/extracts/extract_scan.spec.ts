@@ -1203,6 +1203,8 @@ source: parens_join is credible.table('customers') extend {
 }
 #(materialize) storage="credible"
 source: composed is compose(st_reader, plain)
+#@ name="named_t" persist
+source: named_persist is st_reader extend { primary_key: id }
 #(materialize) storage="credible"
 source: joined_many is credible.table('customers') extend {
   primary_key: id
@@ -1230,6 +1232,8 @@ source: joined_many is credible.table('customers') extend {
          // read of it; a join's source is, second in its list included.
          ["b.malloy", message("parens_join", "st_reader")],
          ["b.malloy", message("composed", "st_reader")],
+         // persist anywhere among the line's keys, not only first.
+         ["b.malloy", message("named_persist", "st_reader")],
          ["b.malloy", message("joined_many", "st_reader")],
       ]);
    });

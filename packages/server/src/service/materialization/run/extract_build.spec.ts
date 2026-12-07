@@ -725,6 +725,116 @@ describe("a commit whose reply was lost", () => {
    });
 });
 
+describe("a chained full generation, and a cancel after COMMIT", () => {
+   const DOWN = "daily__x0123456789abcdef";
+
+   /** `orders`, and `daily`, chained on it: built together, upstream first. */
+   async function buildChain(
+      ctx: ExtractBuildContext,
+   ): Promise<Awaited<ReturnType<typeof build>>> {
+      const up = planned();
+      const down = planned({
+         sourceEntityId: DOWN,
+         sourceID: "daily_extract@a.malloy",
+         target: "credible.daily",
+         address: DOWN,
+         queryName: "daily_extract",
+         originConnection: "credible",
+         originDialect: "duckdb",
+         sql: `SELECT base."id" AS "id" FROM "lake"."main"."${ADDRESS}" AS base`,
+         columns: [{ name: "id", type: "number" }],
+         upstreams: ["credible.orders"],
+         upstreamAddresses: { "credible.orders": ADDRESS },
+      });
+      const checked = checkExtractInstructions(
+         [up, down].map((p) => ({
+            sourceEntityId: p.sourceEntityId,
+            materializedTableId: `m-${p.address}`,
+            physicalTableName: `${p.address}__g1`,
+            destination: "lake",
+            extract: { generation: 1 },
+         })),
+         [up, down],
+      );
+      expect(checked.problems).toEqual([]);
+      // The extract schema is `main` here, so no other schema is managed.
+      const result = await buildExtracts(checked.extracts, {
+         ...ctx,
+         managedSchemas: async () => new Set(),
+      });
+      return {
+         entry: result.entries[DOWN],
+         failure: result.failures[DOWN],
+      };
+   }
+
+   /** Make `address`'s tagged COMMIT do `then` instead of answering. */
+   function onCommitOf(
+      address: string,
+      then: (commit: () => Promise<unknown>) => Promise<unknown>,
+   ) {
+      const original = DuckDBConnection.prototype.runSQL;
+      let tagged = false;
+      return spyOn(DuckDBConnection.prototype, "runSQL").mockImplementation(
+         async function (
+            this: DuckDBConnection,
+            sql: string,
+            ...rest: never[]
+         ) {
+            if (sql.includes("set_commit_message") && sql.includes(address)) {
+               tagged = true;
+            }
+            if (tagged && sql === "COMMIT") {
+               tagged = false;
+               return then(() => original.call(this, sql, ...rest));
+            }
+            return original.call(this, sql, ...rest);
+         } as typeof original,
+      );
+   }
+
+   it("reports a chained generation whose own commit landed though its reply was lost", async () => {
+      const spy = onCommitOf(DOWN, async (commit) => {
+         await commit();
+         throw new Error("server closed the connection unexpectedly");
+      });
+      try {
+         const built = await buildChain(context(() => ROWS));
+         expect(built.failure).toBeUndefined();
+         expect(typeof built.entry?.extract?.snapshot).toBe("number");
+      } finally {
+         spy.mockRestore();
+      }
+   });
+
+   it("reports a generation whose run was cancelled just after its COMMIT returned", async () => {
+      for (const which of ["origin", "chained"] as const) {
+         lake.restore();
+         lake = await fileLake();
+         const cancel = new AbortController();
+         const spy = onCommitOf(
+            which === "origin" ? ADDRESS : DOWN,
+            async (commit) => {
+               const answered = await commit();
+               cancel.abort();
+               return answered;
+            },
+         );
+         try {
+            const ctx = context(() => ROWS, { signal: cancel.signal });
+            const built =
+               which === "origin"
+                  ? await build(planned(), 1, ctx)
+                  : await buildChain(ctx);
+            expect([which, built.failure === undefined]).toEqual([which, true]);
+            expect(typeof built.entry?.extract?.snapshot).toBe("number");
+         } finally {
+            spy.mockRestore();
+         }
+      }
+   });
+});
+
 describe("a destination's configured metadata schema", () => {
    const configured = async (attached: string, named: string) => {
       lake.restore();

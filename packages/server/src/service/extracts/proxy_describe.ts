@@ -52,6 +52,7 @@ import { type DuckdbType, parseDuckdbType } from "./duckdb_type";
 import {
    type CastFamily,
    castHead,
+   columnCode,
    duckdbTypeOf as serializedType,
 } from "./extract_types";
 import {
@@ -602,7 +603,7 @@ export function matchingRequest(
             if (cast !== undefined) {
                throw new BadAnswer("a fix that sets a query column twice");
             }
-            const found = castOf(e.expression, col.code ?? col.name, table);
+            const found = castOf(e.expression, columnCode(col), table);
             if (found === undefined) {
                throw new BadAnswer(
                   `an edit's expression is not this server's cast of ${clipped(e.column)}`,

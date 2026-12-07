@@ -330,6 +330,54 @@ export async function confirmedSnapshot(
    return found[0];
 }
 
+/** `order`'s table's row count at `snapshot`, best-effort: null when unread. */
+export async function rowCountOf(
+   session: DuckDBConnection,
+   site: Site,
+   order: ExtractBuildOrder,
+   snapshot: number,
+): Promise<{ rowCount: number | null }> {
+   const target = quoted(site.destinationName, site.schema, order.table);
+   const [counted] = await rowsOf(
+      session,
+      `SELECT count(*) AS n FROM ${target} AT (VERSION => ${snapshot})`,
+   ).catch(() => [] as Record<string, unknown>[]);
+   return {
+      rowCount: Number.isFinite(Number(counted?.n)) ? Number(counted?.n) : null,
+   };
+}
+
+/**
+ * {@link confirmedWithFacts} for a generation whose commit returned or
+ * landed, and `reach(session, snapshot)`, what it reached, read in a session
+ * of its own on the landed probe's bound: never the run's cancel signal, nor
+ * the build's session, which a lost reply may have closed. A cancel after
+ * COMMIT must not burn a generation that landed. A confirmation that fails
+ * is {@link ExtractUnconfirmedError}.
+ */
+export async function confirmedApart<T extends object>(
+   site: Site,
+   order: ExtractBuildOrder,
+   reach: (session: DuckDBConnection, snapshot: number) => Promise<T>,
+): Promise<{ snapshot: number; storedTable?: StoredTableFacts } & T> {
+   return withDestinationSession(
+      site,
+      {
+         purpose: "extract_check",
+         readOnly: true,
+         signal: AbortSignal.timeout(LANDED_PROBE_TIMEOUT_MS),
+      },
+      async (session) => {
+         const confirmed = await confirmedWithFacts(session, site, order);
+         return { ...confirmed, ...(await reach(session, confirmed.snapshot)) };
+      },
+   ).catch((error: unknown) => {
+      throw error instanceof ExtractUnconfirmedError
+         ? error
+         : new ExtractUnconfirmedError(order.planned.address, order.generation);
+   });
+}
+
 /**
  * {@link confirmedSnapshot}, and the table's files and bytes after it, read
  * on the same session (stored_table_facts.ts): absent when unread, never a

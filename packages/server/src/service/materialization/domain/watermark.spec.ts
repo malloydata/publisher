@@ -100,6 +100,21 @@ describe("the mark and the delta", () => {
       ).toThrow();
    });
 
+   it("writes a number mark exactly in the dialect: a BigQuery NUMERIC past INT64 or a float's precision", () => {
+      for (const [text, bigquery] of [
+         ["12345678901234567890", "NUMERIC '12345678901234567890'"],
+         [
+            "12345678901234567.123456789",
+            "NUMERIC '12345678901234567.123456789'",
+         ],
+         ["42", "42"],
+         ["1.5", "1.5"],
+      ]) {
+         expect(watermarkLiteral("number", text, "standardsql")).toBe(bigquery);
+         expect(watermarkLiteral("number", text, "postgres")).toBe(text);
+      }
+   });
+
    it("keeps every NULL watermark in the delta", () => {
       expect(deltaSql("SELECT 1", '"wm"', "5")).toBe(
          'SELECT * FROM (\nSELECT 1\n) AS __d WHERE "wm" IS NULL OR "wm" >= 5',

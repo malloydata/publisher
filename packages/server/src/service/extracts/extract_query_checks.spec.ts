@@ -32,6 +32,7 @@ import {
    internalErrorToHttpError,
 } from "../../errors";
 import {
+   assertNoCallerRerootMarker,
    assertRefinementWhere,
    assertTimezoneReads,
    type ExtractQueryTarget,
@@ -83,6 +84,10 @@ source: joined is credible.table('qc_base_copy') extend {
 query: q_alias is q
 query: v_alias is __publisher_x_by_name
 source: zoned is z extend { timezone: 'America/New_York' }
+source: zoned_stage is z -> { timezone: 'America/New_York'; group_by: d_month }
+source: joins_zoned_stage is credible.table('qc_base_copy') extend {
+  join_cross: zs is zoned_stage
+}
 `;
 
 let runtime: Runtime;
@@ -414,6 +419,9 @@ describe("a timezone: query over a stored truncation", () => {
          // A source built on the copy that sets its own zone: a storage=
          // source over a head, rewritten, reads the head's truncations so.
          ["run: zoned -> { group_by: d_month }", "d_month"],
+         // A source built on a stage that sets its own zone, and a join of it.
+         ["run: zoned_stage -> { group_by: d_month }", "d_month"],
+         ["run: joins_zoned_stage -> { group_by: zs.d_month }", "d_month"],
       ] as const) {
          const refusal = await refusalOf(query, assertTimezoneReads);
          expect([query, refusal?.constructor]).toEqual([
@@ -704,5 +712,37 @@ describe("a call of a view or named query target, answered from its copy", () =>
       ).toEqual(live);
       // Without live's metadata, no drill is offered.
       expect(await drillRows(served, "run: __publisher_x_big")).toBeUndefined();
+   });
+});
+
+describe("a caller's re-root marker", () => {
+   it("is refused however the string spells it, and nothing else is", () => {
+      for (const literal of [
+         "'publisher-extract-reroot credible.qc_q_copy'",
+         '"publisher-extract-reroot credible.qc_q_copy"',
+         "'publisher-e\\xtract-reroot credible.qc_q_copy'",
+         "'publisher\\u002Dextract-reroot credible.qc_q_copy'",
+         "'Publisher-Extract-Reroot credible.qc_q_copy'",
+         '"""publisher-extract-reroot credible.qc_q_copy"""',
+      ]) {
+         expect(() =>
+            assertNoCallerRerootMarker(
+               `run: base -> { where: ${literal} = ${literal}; select: id }`,
+            ),
+         ).toThrow(ExtractRefinementRefusedError);
+      }
+      // Unbalanced text is read whole.
+      expect(() =>
+         assertNoCallerRerootMarker(
+            "run: base -> { where: 'publisher-extract-reroot",
+         ),
+      ).toThrow(ExtractRefinementRefusedError);
+      for (const query of [
+         "run: q",
+         "run: q + { where: name = 'publisher' }",
+         "run: base -> { select: id } // publisher-extract-reroot in a comment",
+      ]) {
+         expect(() => assertNoCallerRerootMarker(query)).not.toThrow();
+      }
    });
 });

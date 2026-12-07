@@ -18,6 +18,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { variantsOf } from "../../query_serving";
 import { type Binding, pin, type Snapshot } from "../domain/binding";
 import { explanationOfDecline, LegDecline } from "../domain/leg_decline";
+import type { LegAnswer } from "./leg";
 import { readsLapsedAt } from "./served_copy_lanes";
 import { ServedCopyServe } from "./served_copy_serve";
 
@@ -318,10 +319,11 @@ describe("a served answer that reads a withdrawn table", () => {
             {
                kind: "served",
                applies: () => true,
-               attempt: async () => ({
-                  runnable: {} as never,
-                  tablesRead: [read],
-               }),
+               attempt: async () =>
+                  ({
+                     runnable: {} as never,
+                     tablesRead: [read],
+                  }) as unknown as LegAnswer,
             },
          ],
          { givens: undefined } as never,
