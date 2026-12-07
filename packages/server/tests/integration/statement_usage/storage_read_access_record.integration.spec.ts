@@ -68,9 +68,11 @@ source: orders is pg.table('public.orders')
 `;
 
 /**
- * The live data files of every table in the lake, as DuckLake's own catalog
- * lists them. The data path also holds files no table reads any more (a
- * staged build's, before cleanup), so the directory alone is not the answer.
+ * The live data files of the extract's table, as DuckLake's own catalog
+ * lists them. The data path also holds files no table reads any more, and
+ * the lake can hold other tables, so neither the directory nor every table
+ * is the answer. Fails, naming every table, when the extract's is not the
+ * one live table named after it.
  */
 async function liveDataFiles(attach: string): Promise<string[]> {
    const instance = await DuckDBInstance.create(":memory:");
@@ -83,16 +85,27 @@ async function liveDataFiles(attach: string): Promise<string[]> {
             "SELECT schema_name, table_name FROM duckdb_tables() WHERE database_name = 'lake'",
          )
       ).getRowObjects() as { schema_name: string; table_name: string }[];
-      const files: string[] = [];
+      const byTable = new Map<string, string[]>();
       for (const t of tables) {
          const rows = (
             await c.runAndReadAll(
                `SELECT data_file FROM ducklake_list_files('lake', '${t.table_name}', schema => '${t.schema_name}')`,
             )
          ).getRowObjects() as { data_file: string }[];
-         files.push(...rows.map((r) => r.data_file));
+         byTable.set(
+            `${t.schema_name}.${t.table_name}`,
+            rows.map((r) => r.data_file),
+         );
       }
-      return files;
+      const ours = [...byTable].filter(
+         ([name, files]) => name.includes("stored_totals") && files.length > 0,
+      );
+      if (ours.length !== 1) {
+         throw new Error(
+            `expected one live stored_totals table, got: ${JSON.stringify(Object.fromEntries(byTable))}`,
+         );
+      }
+      return ours[0][1];
    } finally {
       c.closeSync();
       instance.closeSync();
