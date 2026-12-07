@@ -7794,11 +7794,8 @@ components:
             docs/materialization.md). Its former name,
             `stored-native-schema-missing`, is retained, no longer
             produced.
-            `entities-…` (`entities-not-a-dimension`,
-            `entities-parameterized-source`,
+            `entities-…` (`entities-parameterized-source`,
             `entities-multiple-required-filters`,
-            `entities-sharing-not-allowed-on-dimension`,
-            `entities-schedule-not-allowed-on-dimension`,
             `entities-required-filter-missing-dimension`,
             `entities-required-filter-non-public-dimension`): an
             `#(index)` or required `#(filter)` an index cannot honor, left

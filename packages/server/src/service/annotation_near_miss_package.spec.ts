@@ -88,7 +88,7 @@ source: orders is raw extend {
          expect(warnings[0]?.message).toContain(
             "did you mean `#(classification)`?",
          );
-         expect(warnings[0]?.message).toContain("(line 5)");
+         expect(warnings[0]?.message).toStartWith("line 5: ");
          // A warning, never a refusal.
          expect(formatPublishRejections(pkg)).toBeFalsy();
          expect(
@@ -119,9 +119,8 @@ source: daily is raw -> { group_by: category; aggregate: total is amount.sum() }
          }
          expect(error).toBeInstanceOf(BadRequestError);
          const message = (error as Error).message;
-         expect(message).toContain("model.malloy: ");
+         expect(message).toContain("model.malloy line 4: ");
          expect(message).toContain("did you mean `#@ persist`?");
-         expect(message).toContain("(line 4)");
          expect(message).toContain(`[${MATERIALIZATION_NEAR_MISS_CODE}]`);
       },
       { timeout: 30000 },
@@ -147,9 +146,8 @@ source: orders is raw extend {
          expect(error).toBeInstanceOf(BadRequestError);
          const message = (error as Error).message;
          expect(message).toContain(
-            "model.malloy: `#(secure)` is misplaced: it is on a source",
+            "model.malloy line 4: `#(secure)` is misplaced: it is on a source",
          );
-         expect(message).toContain("(line 4)");
          expect(message).toContain("[secure-invalid]");
          expect(message).toContain("[dbmeta-unparseable]");
       },
@@ -178,9 +176,8 @@ source: orders is raw
          expect(error).toBeInstanceOf(BadRequestError);
          const message = (error as Error).message;
          expect(message).toContain(
-            "book.malloynb: `#(secure)` is misplaced: it is on a source",
+            "book.malloynb line 6: `#(secure)` is misplaced: it is on a source",
          );
-         expect(message).toContain("(line 6)");
       },
       { timeout: 30000 },
    );
