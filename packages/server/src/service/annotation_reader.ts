@@ -1077,6 +1077,7 @@ export function persistKeysRetiredFindings(
    }
    const keys = Object.keys(carried.properties ?? {});
    if (keys.length === 0) return [];
+   // malloy-text: key names and a rewrite shown in a finding's message, never compiled
    const named = keys.map((k) => `\`${k}\``).join(", ");
    const line = `#(materialize) ${motlyAssignments(carried).join(" ")}`;
    if (position === "source") {
