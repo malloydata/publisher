@@ -25,7 +25,10 @@
  *     from a dimension, so the aggregate check reads the QUERY DEFINITION.
  */
 
-import { sourceDefOf } from "../../governance/ir/compiled_model";
+import {
+   sourceDefOf,
+   upstreamQueryStages,
+} from "../../governance/ir/compiled_model";
 import type { PersistSource } from "@malloydata/malloy";
 import {
    OLD_FORM_KEYS,
@@ -56,6 +59,18 @@ function safeTag(source: PersistSource): Tag | undefined {
    }
 }
 
+/** A query field's output column name, or undefined when it has none. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function outputName(field: any): string | undefined {
+   const name =
+      field?.type === "fieldref"
+         ? // A path's output column takes the LAST segment's name
+           // (`group_by: joined.region` outputs `region`).
+           field.path?.[field.path.length - 1]
+         : field?.name;
+   return typeof name === "string" && name.length > 0 ? name : undefined;
+}
+
 /**
  * Field kinds read from the QUERY DEFINITION (contract fact 3). `aggregates`
  * covers the FINAL segment — the output columns. `analytics` covers EVERY
@@ -72,19 +87,29 @@ function queryDefinitionFieldKinds(source: PersistSource): {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const def = sourceDefOf(source) as any;
       const pipeline: unknown[] = def?.query?.pipeline ?? [];
+      // The window fields of each query-shaped source the query reads, at
+      // any depth: a `#(materialize)` build is a select over the author's
+      // source, whose own query holds them.
+      for (const segment of upstreamQueryStages(def)) {
+         // eslint-disable-next-line @typescript-eslint/no-explicit-any
+         for (const field of (segment as any)?.queryFields ?? []) {
+            const name = outputName(field);
+            if (
+               name !== undefined &&
+               String(field?.expressionType ?? "").includes("analytic")
+            ) {
+               analytics.push(name);
+            }
+         }
+      }
       pipeline.forEach((rawSegment, index) => {
          // eslint-disable-next-line @typescript-eslint/no-explicit-any
          const segment = rawSegment as any;
          const isFinalSegment = index === pipeline.length - 1;
          for (const field of segment?.queryFields ?? []) {
             const expressionType = String(field?.expressionType ?? "");
-            const name =
-               field?.type === "fieldref"
-                  ? // A path's output column takes the LAST segment's name
-                    // (`group_by: joined.region` outputs `region`).
-                    field.path?.[field.path.length - 1]
-                  : field?.name;
-            if (typeof name !== "string" || name.length === 0) continue;
+            const name = outputName(field);
+            if (name === undefined) continue;
             if (expressionType.includes("analytic")) {
                analytics.push(name);
             } else if (expressionType === "aggregate" && isFinalSegment) {
