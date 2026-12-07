@@ -43,6 +43,7 @@
  * destination.
  */
 
+import { freshnessFallbackProblem } from "../materialization/domain/freshness";
 import { createHash } from "crypto";
 import { Annotations } from "@malloydata/malloy";
 import type { Tag } from "@malloydata/malloy-tag";
@@ -628,6 +629,20 @@ export function rewriteStorage(
                message,
             });
          const retired = `${subject}'s storage="${decl.destination}" is retired`;
+         // A fallback the grammar refuses fails the load on its own route,
+         // whatever the rewrite would make of the rest.
+         const fallback = decl.at("freshness", "fallback");
+         const fallbackProblem =
+            fallback !== undefined || decl.has("freshness", "fallback")
+               ? freshnessFallbackProblem(fallback)
+               : undefined;
+         if (fallbackProblem !== undefined) {
+            fail(
+               `${decl.annotation}-invalid`,
+               `#${decl.annotation === "persist" ? "@ persist" : "(materialize)"} on ${subject}: ${fallbackProblem}`,
+            );
+            continue;
+         }
          const declaring = storageAnnotations(def);
          if (declaring.length > 1) {
             fail(

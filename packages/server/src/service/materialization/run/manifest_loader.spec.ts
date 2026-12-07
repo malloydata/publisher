@@ -163,7 +163,28 @@ describe("fetchManifestEntries", () => {
       expect(refused).toBeInstanceOf(ManifestUnusableError);
       expect((refused as ManifestUnusableError).problem).toBe("invalid");
       expect((refused as Error).message).toContain(
-         '(retired) whose freshnessFallback is "fail", which is no longer supported',
+         '(retired) whose freshnessFallback is "fail", which is not one of "live", "stale_ok" ("fail" is no longer supported)',
+      );
+   });
+
+   it("refuses a manifest whose entry carries any other freshnessFallback outside live and stale_ok", async () => {
+      const file = await writeManifest({
+         entries: {
+            odd: {
+               sourceEntityId: "odd",
+               physicalTableName: "schema.odd_mz",
+               freshnessFallback: "bogus",
+            },
+         },
+      });
+      const refused = await fetchManifestEntries(file).then(
+         () => undefined,
+         (error: unknown) => error,
+      );
+      expect(refused).toBeInstanceOf(ManifestUnusableError);
+      expect((refused as ManifestUnusableError).problem).toBe("invalid");
+      expect((refused as Error).message).toContain(
+         '(odd) whose freshnessFallback is "bogus", which is not one of "live", "stale_ok"',
       );
    });
 

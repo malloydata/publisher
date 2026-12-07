@@ -13,6 +13,7 @@
  * which the serve path does per query.
  */
 
+import { isFreshnessFallback } from "../domain/freshness";
 import { boundNativeSchemaOf, boundSchemaOf } from "../stored_column_types";
 import { isUsableTableName as quotingIsUsableTableName } from "../../quoting";
 import { GetObjectCommand, S3 } from "@aws-sdk/client-s3";
@@ -223,17 +224,22 @@ export async function fetchManifestEntries(
          `The build manifest at ${uri} has an "entries" that is not an object`,
       );
    }
-   // The retired fallback is refused, never read as another one.
-   const retired = Object.keys(entries ?? {}).find(
-      (id) =>
-         (entries![id] as { freshnessFallback?: unknown } | null)
-            ?.freshnessFallback === "fail",
-   );
-   if (retired !== undefined) {
-      throw new ManifestUnusableError(
-         "invalid",
-         `The build manifest at ${uri} has an entry (${retired}) whose freshnessFallback is "fail", which is no longer supported: use "live" or "stale_ok"`,
-      );
+   // A fallback outside live and stale_ok (the retired `fail` included) is
+   // refused, never dropped or read as another one.
+   for (const [id, entry] of Object.entries(entries ?? {})) {
+      const fallback = (entry as { freshnessFallback?: unknown } | null)
+         ?.freshnessFallback;
+      if (
+         fallback !== undefined &&
+         fallback !== null &&
+         !isFreshnessFallback(fallback)
+      ) {
+         throw new ManifestUnusableError(
+            "invalid",
+            `The build manifest at ${uri} has an entry (${id}) whose freshnessFallback is ${JSON.stringify(fallback)}, which is not one of "live", "stale_ok"` +
+               (fallback === "fail" ? ' ("fail" is no longer supported)' : ""),
+         );
+      }
    }
 
    return {

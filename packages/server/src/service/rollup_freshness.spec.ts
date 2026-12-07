@@ -347,6 +347,16 @@ query: by_category is q -> { group_by: category; aggregate: total is amount.sum(
          "persist-invalid",
       ],
       [
+         "a source served through its persisted base, as #@ freshness",
+         `${HEAD}
+#@ persist freshness.window="1h"
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+#@ freshness.fallback="fail"
+source: ext is daily extend { dimension: z is 1 }
+`,
+         "persist-invalid",
+      ],
+      [
          "the model file's ## freshness.fallback",
          `${HEAD}
 ## freshness.fallback="fail"
@@ -406,6 +416,74 @@ source: m is ${ROWS} extend {
          );
          expect(fallbacks.length).toBeGreaterThanOrEqual(3);
          expect(new Set(fallbacks)).toEqual(new Set([fallback]));
+      }
+   });
+});
+
+describe("any other freshness.fallback value fails the load in the places that once dropped it", () => {
+   const BOGUS = "has a freshness.fallback= that is not one of live, stale_ok";
+   const cases: [string, string, string][] = [
+      [
+         "the model file's ## freshness.fallback",
+         `${HEAD}
+## freshness.fallback="bogus"
+#(materialize)
+source: m is ${ROWS} extend { dimension: big is amount > 0 }
+`,
+         "materialize-invalid",
+      ],
+      [
+         "the model file's ## materialization.freshness.fallback",
+         `${HEAD}
+## materialization.freshness.fallback="bogus"
+#@ persist
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+`,
+         "materialize-invalid",
+      ],
+      [
+         "a source served through its persisted base, as #@ freshness",
+         `${HEAD}
+#@ persist freshness.window="1h"
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+#@ freshness.fallback="bogus"
+source: ext is daily extend { dimension: z is 1 }
+`,
+         "persist-invalid",
+      ],
+   ];
+   for (const [where, model, code] of cases) {
+      it(`on ${where}, with [${code}]`, async () => {
+         const loaded = load(model);
+         await expect(loaded).rejects.toThrow(`[${code}]`);
+         await expect(loaded).rejects.toThrow(BOGUS);
+      });
+   }
+
+   it("in publisher.json's materialization.freshness", async () => {
+      await expect(
+         load(
+            `${HEAD}
+#@ persist
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+`,
+            { freshness: { window: "1h", fallback: "bogus" } },
+         ),
+      ).rejects.toThrow(BOGUS);
+   });
+
+   it("leaves a served-through source's own live and stale_ok folding as before", async () => {
+      for (const fallback of ["live", "stale_ok"] as const) {
+         const pkg = await load(`${HEAD}
+#@ persist freshness.window="1h" freshness.fallback="stale_ok"
+source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
+#@ freshness.fallback="${fallback}"
+source: ext is daily extend { dimension: z is 1 }
+`);
+         const daily = Object.values(pkg.getBuildPlan()?.sources ?? {}).find(
+            (s) => s.name === "daily",
+         );
+         expect(daily?.freshness?.fallback).toBe(fallback);
       }
    });
 });

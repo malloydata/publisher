@@ -232,6 +232,32 @@ source: fresh is orders extend { dimension: two is id * 2 }
       ]);
    });
 
+   it("fails the load, on its own route, for a fallback outside live and stale_ok, before the rewrite", async () => {
+      const s = await scan({
+         "m.malloy": `#@ persist storage="lake" freshness.fallback="fail"
+query: retired_rows is pg.table('public.orders') -> { select: id }
+
+#(materialize) storage="lake" freshness.fallback="bogus"
+source: bogus_rows is pg.table('public.orders') -> { select: id }
+
+#(materialize) storage="lake" freshness.fallback="stale_ok"
+source: kept is pg.table('public.orders') -> { select: id }
+`,
+      });
+      expect(s.findings.map((f) => [f.code, f.line, f.message])).toEqual([
+         [
+            "persist-invalid",
+            1,
+            '#@ persist on retired_rows: `freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "stale_ok"',
+         ],
+         [
+            "materialize-invalid",
+            4,
+            "#(materialize) on bogus_rows: has a freshness.fallback= that is not one of live, stale_ok",
+         ],
+      ]);
+   });
+
    it("fails the load for what it cannot convert, one line per declaration", async () => {
       const s = await scan(
          {

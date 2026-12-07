@@ -63,6 +63,7 @@ import {
    MATERIALIZE_INVALID_CODE,
    MATERIALIZE_NOT_BUILT_CODE,
    PERSIST_INVALID_CODE,
+   freshnessValueProblem,
    PERSIST_NOT_BUILT_CODE,
    PERSIST_VIEW_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
@@ -235,7 +236,7 @@ import {
    isFreshnessFallback,
    narrowestFreshness,
    type DeclaredFreshness,
-   FRESHNESS_FALLBACK_FAIL_RETIRED,
+   freshnessFallbackProblem,
 } from "../domain/freshness";
 import {
    databaseRefusalsByAddress,
@@ -1361,8 +1362,9 @@ export async function collectModelBuildPlan(
 type CollectArgs = Parameters<typeof collectModelBuildPlan>[1];
 
 /**
- * The model file's own retired `## freshness.fallback="fail"` (or
- * `## materialization.freshness.fallback="fail"`), as a `materialize-invalid`
+ * The model file's own `## freshness.fallback` (or
+ * `## materialization.freshness.fallback`) with a value other than `live`
+ * or `stale_ok` (the retired `fail` included), as a `materialize-invalid`
  * finding: it fails the publish and the load, as on every source route.
  */
 function addModelFreshnessFindings(
@@ -1376,12 +1378,14 @@ function addModelFreshnessFindings(
       ["freshness", "fallback"],
       ["materialization", "freshness", "fallback"],
    ]) {
-      if (tag.text(...path) !== "fail") continue;
+      if (!tag.has(...path)) continue;
+      const problem = freshnessFallbackProblem(tag.text(...path));
+      if (problem === undefined) continue;
       addAnnotationFinding(parts, {
          route: "materialize",
          outcome: "malformed",
          code: MATERIALIZE_INVALID_CODE,
-         message: `## ${path.slice(0, -1).join(".")}: ${FRESHNESS_FALLBACK_FAIL_RETIRED}`,
+         message: `## ${path.slice(0, -1).join(".")}: ${problem}`,
          model: modelPath,
       });
    }
@@ -1661,10 +1665,49 @@ function recordServedThroughFreshness(
       if (owner === undefined || owner === sourceID) continue;
       const source = persistSourceOf(file.model, sourceID);
       if (!source) continue;
+      addOwnFreshnessFindings(parts, def.annotations, name, file.modelPath);
       parts.servedThroughFreshness[sourceID] = {
          owner,
          freshness: resolveFreshness(source, null),
       };
+   }
+}
+
+/**
+ * A source served through its base's table writes its own `#@ freshness`
+ * group, which no route reads as a declaration of its own: a value in it the
+ * grammar refuses (`freshnessValueProblem`) is a `persist-invalid` finding,
+ * so it fails the publish and the load as on the base. Its own notes only:
+ * the base's line is checked where the base is planned.
+ */
+function addOwnFreshnessFindings(
+   parts: BuildPlanParts,
+   annotations: unknown,
+   name: string,
+   modelPath: string,
+): void {
+   const { notes = [], blockNotes = [] } = (annotations ?? {}) as {
+      notes?: readonly unknown[];
+      blockNotes?: readonly unknown[];
+   };
+   const own = [...blockNotes, ...notes];
+   const tag = own.length > 0 ? readNotesIfAny(own, "@") : undefined;
+   if (!tag) return;
+   for (const group of [
+      tag.tag("freshness"),
+      tag.tag("persist", "freshness"),
+   ]) {
+      if (!group) continue;
+      const problem = freshnessValueProblem(group);
+      if (problem === undefined) continue;
+      addAnnotationFinding(parts, {
+         route: "@",
+         outcome: "malformed",
+         code: PERSIST_INVALID_CODE,
+         message: `#@ persist source "${name}" is invalid: \`#@\` ${problem}`,
+         subject: name,
+         model: modelPath,
+      });
    }
 }
 

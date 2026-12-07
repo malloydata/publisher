@@ -13,7 +13,7 @@ import {
 } from "../constants";
 import { PackageManifestError } from "../errors";
 import {
-   FRESHNESS_FALLBACK_FAIL_RETIRED,
+   freshnessFallbackProblem,
    type FreshnessFallback,
    isFreshnessFallback,
 } from "./materialization/domain/freshness";
@@ -219,9 +219,9 @@ export interface PackageMaterializationConfig {
 }
 
 /**
- * The manifest's `materialization.freshness`, keeping only recognized
- * values. The retired `fallback: "fail"` throws, which fails the load: it is
- * refused, never read as another fallback.
+ * The manifest's `materialization.freshness`. A `fallback` other than `live`
+ * or `stale_ok` (the retired `fail` included) throws, which fails the load:
+ * it is refused, never dropped or read as another fallback.
  */
 function parseFreshness(raw: unknown): PackageFreshnessConfig | null {
    if (!raw || typeof raw !== "object") {
@@ -232,12 +232,14 @@ function parseFreshness(raw: unknown): PackageFreshnessConfig | null {
    if (typeof window === "string") {
       freshness.window = window;
    }
-   if (fallback === "fail") {
-      throw new PackageManifestError(
-         `materialization.freshness in ${PACKAGE_MANIFEST_NAME}: ${FRESHNESS_FALLBACK_FAIL_RETIRED}`,
-      );
+   if (fallback !== undefined && fallback !== null) {
+      if (!isFreshnessFallback(fallback)) {
+         throw new PackageManifestError(
+            `materialization.freshness in ${PACKAGE_MANIFEST_NAME}: ${freshnessFallbackProblem(fallback)}`,
+         );
+      }
+      freshness.fallback = fallback;
    }
-   if (isFreshnessFallback(fallback)) freshness.fallback = fallback;
    return freshness;
 }
 
