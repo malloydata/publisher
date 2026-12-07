@@ -307,7 +307,7 @@ function viewDeclarationLine(
 /** `# drill { to=… given=… }`, one line, as the reader spells it back. */
 function drillTagLine(drill: DashboardDrill): string {
    // Every value is a quoted string, with `"` and `\` escaped as the tag
-   // parser reads them: a bare `to=self` or `given=CATEGORY` is an old form.
+   // parser reads them; the quoted form is the preferred spelling.
    const to =
       drill.to.length === 1
          ? quoted(drill.to[0])

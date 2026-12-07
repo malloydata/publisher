@@ -13,7 +13,7 @@ Old annotation key spellings fail the load, each with its exact rewrite
 | `queryMetadata.<name>=` (on `#@`, `#(materialize)`, `##`), `## materialization.queryMetadata.<name>=` | `query_metadata.<name>=` |
 | `#@ preaggregate grain="a, b"` | `#(rollup) grain=["a","b"]` |
 | `#@ persist { name="t" }` (any key inside `persist`) | `#(materialize) name="t"` |
-| a number written as a string: an `#(extract)` `lookback="100"`, `columns="12"`, `colspan="6"`, a given's `range_min="0"` | `lookback=100`, `columns=12`, `colspan=6`, `range_min=0` |
+| a number written as a string: an `#(extract)` `lookback="100"`, `columns="12"`, `colspan="6"`, a tile entry's `rowspan="2"`, `row="1"` or `col="1"`, a given's `range_min="0"` or `range_max="100"` | the number unquoted: `lookback=100`, `columns=12`, `colspan=6`, `rowspan=2`, `range_min=0` |
 | `lookback="2 days"` (word units) | `lookback="2d"` (`s`, `m`, `h`, `d`, `w`) |
 
 An old form written on `#@ persist` is rewritten to `#(materialize)`, where Publisher's keys go: `#@ persist merge_key="a,b"` prints `#(materialize) merge_key=["a","b"]`.
