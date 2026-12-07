@@ -17,11 +17,13 @@ import { Annotations } from "@malloydata/malloy";
 import { annotationNearMisses } from "../../annotation_near_miss";
 import { persistKeysRetiredFindings } from "../../annotation_reader";
 
+import { loadVerdictOfPlan } from "../package_warnings";
+import { testFileURL } from "../../../test_helpers/test_file_url";
+
 const AT = {
-   url: "file:///m.malloy",
+   url: testFileURL("m.malloy"),
    range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
 };
-import { loadVerdictOfPlan } from "../package_warnings";
 
 const packages = planPackages({});
 const compiled = async (text: string) =>
