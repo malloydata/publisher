@@ -1777,6 +1777,11 @@ export class ModelServing {
       // No report at all (it could not be assembled), as against a report
       // that says live with nothing considered, which records no `path`.
       if (!path) audit.pathUnavailable = true;
+      // Only a run that read an extract ran on a storage destination's
+      // sessions, whose read log is on.
+      if (ran.run.storageRead && readExtracts) {
+         audit.storageRead = ran.run.storageRead;
+      }
       ran.run.usage?.emit(servedBytes);
       return {
          result: wrappedResult,
