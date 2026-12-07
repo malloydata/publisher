@@ -32,7 +32,9 @@ import type { AnnotationFinding } from "./annotation_reader";
 import { Model } from "./model";
 import {
    annotationFindingsCacheStats,
+   atFileLine,
    modelAnnotationFindings,
+   type FindingCell,
 } from "./model_annotation_findings";
 import { ModelPolicy } from "./model_policy";
 import { Package } from "./package";
@@ -115,13 +117,11 @@ function bothWays(dir: string, sm: SerializedModel) {
    const shipped = hydrate(dir, sm).annotationNearMisses();
    const withoutModel = hydrate(dir, { ...sm, annotationFindings: undefined });
    // The main thread's own scan, placed as it always placed it.
-   const atFileLine = (
-      withoutModel as unknown as {
-         atFileLine(f: AnnotationFinding): AnnotationFinding;
-      }
-   ).atFileLine.bind(withoutModel);
+   const cells = (
+      withoutModel as unknown as { runnableNotebookCells?: FindingCell[] }
+   ).runnableNotebookCells;
    const recomputed = sm.modelDef
-      ? mainThreadScan(sm.modelDef as ModelDef).map(atFileLine)
+      ? mainThreadScan(sm.modelDef as ModelDef).map((f) => atFileLine(f, cells))
       : [];
    return {
       shipped,

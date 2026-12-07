@@ -73,6 +73,7 @@ import {
    isIntrospectionCall,
    isIntrospectionName,
 } from "./duckdb_introspection";
+import { collectAuthorSql, type AuthorSql } from "./author_sql";
 import type { BoundCatalogScope } from "./connection_type";
 import { extractRawSqlMessage } from "./extracts/extract_scan";
 import {
@@ -1443,6 +1444,30 @@ export async function assertStatementAllowed(
    }
 }
 
+/** How {@link judgeAuthorSql} reads the connections author SQL runs on. */
+export interface AuthorSqlOptions {
+   /**
+    * The schemas author SQL on the connection of that name may name when
+    * it is configured `managed`, undefined when it is not
+    * (managed_catalog_scope.ts).
+    */
+   managedSchemas?: (
+      connectionName: string,
+   ) => Promise<ReadonlySet<string> | undefined>;
+   /**
+    * What SQL on the connection of that name may name when it is a
+    * package's extract-bound connection (extracts/extract_binding.ts),
+    * undefined when it is not. Author SQL on one is refused outright: a
+    * `.sql()` source or a `sql_*` expression would run on the storage
+    * destination's session, which reads every package's tables.
+    */
+   extractScope?: (
+      connectionName: string,
+   ) => Promise<BoundCatalogScope | undefined>;
+   /** The package-relative path of a model file URL, when it is the package's. */
+   modelPathOf?: (url: string) => string | undefined;
+}
+
 /**
  * Why author SQL in a compiled model would not run read-only on a DuckDB
  * connection, one line per refusal: a `.sql()` source that is not one SELECT,
@@ -1459,126 +1484,17 @@ export async function assertStatementAllowed(
 export async function authorSqlRefusals(
    modelPath: string,
    modelDef: unknown,
-   options: {
-      /**
-       * The schemas author SQL on the connection of that name may name when
-       * it is configured `managed`, undefined when it is not
-       * (managed_catalog_scope.ts).
-       */
-      managedSchemas?: (
-         connectionName: string,
-      ) => Promise<ReadonlySet<string> | undefined>;
-      /**
-       * What SQL on the connection of that name may name when it is a
-       * package's extract-bound connection (extracts/extract_binding.ts),
-       * undefined when it is not. Author SQL on one is refused outright: a
-       * `.sql()` source or a `sql_*` expression would run on the storage
-       * destination's session, which reads every package's tables.
-       */
-      extractScope?: (
-         connectionName: string,
-      ) => Promise<BoundCatalogScope | undefined>;
-      /** The package-relative path of a model file URL, when it is the package's. */
-      modelPathOf?: (url: string) => string | undefined;
-   } = {},
+   options: AuthorSqlOptions = {},
 ): Promise<string[]> {
-   const checks = new Map<string, string>();
-   /** Table paths named by `.table()` sources. */
-   const tablePaths = new Set<string>();
-   /** Raw SQL expressions, by their fragments and how many arguments each places. */
-   const expressions: { fragments: string[]; argCount: number }[] = [];
-   /** Author SQL by the connection it runs on, for the managed scope. */
-   const byConnection: {
-      connection: string;
-      what: string;
-      sql: string;
-      /** The nearest enclosing definition's place: its file URL and zero-based line. */
-      at?: { url: string; line: number };
-   }[] = [];
-   const seen = new Set<object>();
-   const walk = (
-      node: unknown,
-      dialect: string | undefined,
-      connection: string | undefined,
-      depth: number,
-      at?: { url: string; line: number },
-   ) => {
-      if (depth > 400 || node === null || typeof node !== "object") return;
-      if (seen.has(node)) return;
-      seen.add(node);
-      if (Array.isArray(node)) {
-         for (const child of node) {
-            walk(child, dialect, connection, depth + 1, at);
-         }
-         return;
-      }
-      const record = node as Record<string, unknown>;
-      const here =
-         typeof record.dialect === "string" ? record.dialect : dialect;
-      const on =
-         typeof record.connection === "string" ? record.connection : connection;
-      const location = record.location as
-         | { url?: unknown; range?: { start?: { line?: unknown } } }
-         | undefined;
-      const placed =
-         typeof location?.url === "string" &&
-         typeof location.range?.start?.line === "number"
-            ? { url: location.url, line: location.range.start.line }
-            : at;
-      if (here === "duckdb") {
-         if (
-            record.type === "sql_select" &&
-            typeof record.selectStr === "string"
-         ) {
-            checks.set(record.selectStr, `a .sql() source`);
-            if (on) {
-               byConnection.push({
-                  connection: on,
-                  what: "A .sql() source",
-                  sql: record.selectStr,
-                  ...(placed ? { at: placed } : {}),
-               });
-            }
-         }
-         if (record.type === "table" && typeof record.tablePath === "string") {
-            tablePaths.add(record.tablePath);
-            if (on) {
-               byConnection.push({
-                  connection: on,
-                  what: "A .table() source",
-                  sql: `SELECT * FROM ${record.tablePath}`,
-               });
-            }
-         }
-         if (record.node === "genericSQLExpr" && Array.isArray(record.src)) {
-            // Each argument stands as its own column reference, placed where
-            // Malloy places it (between, or after, the fragments). The parse
-            // must read every one back as a column reference: an argument a
-            // fragment leaves inside a string, a dollar quote or a comment
-            // fails, since its value could end the statement at run time.
-            const args = (record.kids as { args?: unknown[] } | undefined)
-               ?.args;
-            const fragments = (record.src as unknown[]).map(String);
-            expressions.push({
-               fragments,
-               argCount: Array.isArray(args) ? args.length : 0,
-            });
-            if (on) {
-               byConnection.push({
-                  connection: on,
-                  what: "A raw SQL expression",
-                  sql: `SELECT ${fragments.join(" NULL ")}`,
-                  ...(placed ? { at: placed } : {}),
-               });
-            }
-         }
-      }
-      for (const [key, child] of Object.entries(record)) {
-         if (record.node === "function_call" && key === "overload") continue;
-         walk(child, here, on, depth + 1, placed);
-      }
-   };
-   walk(modelDef, undefined, undefined, 0);
+   return judgeAuthorSql(modelPath, collectAuthorSql(modelDef), options);
+}
+
+/** {@link authorSqlRefusals} over SQL {@link collectAuthorSql} already read off a model. */
+export async function judgeAuthorSql(
+   modelPath: string,
+   { checks, tablePaths, expressions, byConnection }: AuthorSql,
+   options: AuthorSqlOptions = {},
+): Promise<string[]> {
    const refusals: string[] = [];
    const bound = new Map<string, BoundCatalogScope | undefined>();
    if (options.extractScope) {

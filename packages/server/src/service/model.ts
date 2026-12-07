@@ -201,7 +201,10 @@ import {
    type QueryBoundaryPolicy,
 } from "./model_policy";
 import { QueryPrivileges, type QueryRequest } from "./model_query_request";
-import { modelAnnotationFindings } from "./model_annotation_findings";
+import {
+   atFileLine,
+   modelAnnotationFindings,
+} from "./model_annotation_findings";
 import { extractBinderOf } from "./extracts/extract_binding";
 import { GENERATED_PREFIX } from "./extracts/extract_scan";
 import {
@@ -1411,35 +1414,10 @@ export class Model {
             this.workerAnnotationFindings ??
             (this.modelDef ? modelAnnotationFindings(this.modelDef) : []);
          this.nearMissFindings = findings.map((finding) =>
-            this.atFileLine(finding),
+            atFileLine(finding, this.runnableNotebookCells),
          );
       }
       return this.nearMissFindings;
-   }
-
-   /**
-    * A finding's position in the file: a `.malloynb` cell compiles as a
-    * document of its own, so a note in one is placed at its cell's line.
-    */
-   private atFileLine(finding: AnnotationFinding): AnnotationFinding {
-      const at = finding.at;
-      const cell = at
-         ? this.runnableNotebookCells?.find(
-              (c) => c.line !== undefined && c.modelDef?.modelID === at.url,
-           )
-         : undefined;
-      if (!at || cell?.line === undefined) return finding;
-      const shift = (p: { line: number; character: number }) => ({
-         ...p,
-         line: p.line + cell.line!,
-      });
-      return {
-         ...finding,
-         at: {
-            ...at,
-            range: { start: shift(at.range.start), end: shift(at.range.end) },
-         },
-      };
    }
 
    /** The compiled query of each notebook cell that runs one, with the model state its query compiled in. */

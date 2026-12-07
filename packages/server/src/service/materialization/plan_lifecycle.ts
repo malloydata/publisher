@@ -898,3 +898,19 @@ function withoutChangedConnections(
       refused,
    };
 }
+
+/**
+ * Report a plan the load worker derived for a load it refused
+ * (`LoadPackageOutcome.refused`), as {@link PlanLifecycle.load} reports one a
+ * load adopts: its refusals, findings, omissions and duration.
+ */
+export function reportRefusedLoadPlan(
+   workerPlan: LoadPackageOutcome["buildPlan"],
+   packageName: string,
+): void {
+   if (!workerPlan?.ok) return;
+   recordEligibilityRefusals(workerPlan.packagePlan.eligibilityRefused);
+   reportPlanDiagnostics(workerPlan.diagnostics, packageName);
+   recordOmissions(workerPlan.packagePlan.plan);
+   recordBuildPlanComputeDuration(workerPlan.durationMs, "worker");
+}

@@ -353,6 +353,19 @@ export function checkLoadPackageResult(raw: unknown): LoadPackageResult {
          `a load-package-result has a workflowsRead that is not a walk`,
       );
    }
+   if (
+      raw.refused !== undefined &&
+      !(
+         isRecord(raw.refused) &&
+         typeof raw.refused.gateText === "string" &&
+         raw.refused.gateText !== "" &&
+         Array.isArray(raw.refused.authorSql)
+      )
+   ) {
+      throw new PackageLoadProtocolError(
+         `a load-package-result has a refused that is not a refusal`,
+      );
+   }
    for (const model of raw.models) decodeSerializedModel(model);
    return raw as unknown as LoadPackageResult;
 }

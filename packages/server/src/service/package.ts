@@ -30,6 +30,7 @@ import {
 import {
    readTargetContainers,
    readUpstreamSchemas,
+   reportRefusedLoadPlan,
    type UpstreamReadFailure,
    withNameProblems,
    withheldKeysOf,
@@ -124,9 +125,10 @@ import {
    type WorkflowNotFoundReason,
 } from "../errors";
 import { applyExtensionSessionSettings } from "./duckdb_session_setup";
+import { collectAuthorSql, type AuthorSql } from "./author_sql";
 import {
-   authorSqlRefusals,
    duckDBInstanceId,
+   judgeAuthorSql,
    sandboxedDuckDBOptions,
 } from "./duckdb_lockdown";
 import {
@@ -327,6 +329,8 @@ import {
    assertOutcomeStagesAvailable,
    assertServingIdentityShipped,
    loadOutcomeOrThrow,
+   refuseAuthorSql,
+   refuseInvalidAnnotations,
    warnInvalidExplores,
    type LoadGatedPackage,
 } from "./package_load_gates";
@@ -1895,6 +1899,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             malloyConfig,
             defaultConnectionName: "duckdb",
             computeBuildPlan: true,
+            refuseInvalidAnnotations: true,
             withEntities: true,
             readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
             ...(versionId !== undefined ? { publishedVersion: true } : {}),
@@ -1909,6 +1914,16 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          database?.catch(() => undefined),
       ]);
       assertOutcomeStagesAvailable(outcome);
+      if (outcome.refused) {
+         await Package.refuseLoad(
+            packageName,
+            packagePath,
+            malloyConfig,
+            outcome,
+            outcome.refused,
+            dryRun,
+         );
+      }
       assertServingIdentityShipped(outcome);
       const workerDoneTime = performance.now();
       // The worker compiled without them: a build manifest changes the SQL
@@ -2146,6 +2161,42 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          total: performance.now() - startTime,
       });
       return pkg;
+   }
+
+   /**
+    * Fails a load the worker refused (`LoadPackageOutcome.refused`) as the
+    * load gates fail it (package_load_gates.ts): its author SQL first, then
+    * its invalid annotations. Nothing is hydrated.
+    */
+   private static async refuseLoad(
+      packageName: string,
+      packagePath: string,
+      malloyConfig: MalloyConfig,
+      outcome: LoadPackageOutcome,
+      refused: NonNullable<LoadPackageOutcome["refused"]>,
+      dryRun: boolean,
+   ): Promise<void> {
+      reportRefusedLoadPlan(outcome.buildPlan, packageName);
+      try {
+         refuseAuthorSql(
+            packageName,
+            await Package.authorSqlRefusalText(
+               packagePath,
+               malloyConfig,
+               refused.authorSql,
+            ),
+            [],
+         );
+         refuseInvalidAnnotations(packageName, refused.gateText);
+      } catch (err) {
+         if (!dryRun) {
+            recordPackageLoadPhases(
+               outcome.timings,
+               packageLoadFailureStatus(err),
+            );
+         }
+         throw err;
+      }
    }
 
    /** The published version this package is, or undefined for a package with none. */
@@ -3245,19 +3296,40 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * Author SQL in this package's models that would not run read-only on a
     * DuckDB connection, one line per refusal (duckdb_lockdown.ts).
     */
-   public async formatAuthorSqlRefusals(): Promise<string> {
+   public formatAuthorSqlRefusals(): Promise<string> {
+      return Package.authorSqlRefusalText(
+         this.packagePath,
+         this.malloyConfig,
+         [...this.models].map(([modelPath, model]) => [
+            modelPath,
+            collectAuthorSql(model.getModelDef()),
+         ]),
+      );
+   }
+
+   /**
+    * {@link formatAuthorSqlRefusals} over each model's author SQL, read off
+    * its IR by {@link collectAuthorSql} here or in the load worker.
+    */
+   private static async authorSqlRefusalText(
+      packagePath: string,
+      malloyConfig: MalloyConfig,
+      authorSql: readonly (readonly [string, AuthorSql])[],
+   ): Promise<string> {
       const lines: string[] = [];
+      const connectionOf = (connectionName: string) =>
+         malloyConfig.connections.lookupConnection(connectionName);
       // A connection the model compiled against resolves; one that no longer
       // does is held to the narrowest managed scope, failing closed.
       const schemasOf = (connectionName: string) =>
-         this.getMalloyConnection(connectionName).then(
+         connectionOf(connectionName).then(
             (connection) => managedSchemasOf(connection),
             () => managedSchemas(),
          );
       // A connection bound to this package's extracts holds its SQL to its
       // own scope, and refuses author SQL outright.
       const extractScope = (connectionName: string) =>
-         this.getMalloyConnection(connectionName).then(
+         connectionOf(connectionName).then(
             (connection) => extractScopeOf(connection),
             () => undefined,
          );
@@ -3265,7 +3337,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const modelPathOf = (url: string): string | undefined => {
          try {
             const relative = path.relative(
-               path.resolve(this.packagePath),
+               path.resolve(packagePath),
                fileURLToPath(url),
             );
             return relative.startsWith("..") || path.isAbsolute(relative)
@@ -3275,9 +3347,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             return undefined;
          }
       };
-      for (const [modelPath, model] of this.models) {
+      for (const [modelPath, sql] of authorSql) {
          lines.push(
-            ...(await authorSqlRefusals(modelPath, model.getModelDef(), {
+            ...(await judgeAuthorSql(modelPath, sql, {
                managedSchemas: schemasOf,
                extractScope,
                modelPathOf,

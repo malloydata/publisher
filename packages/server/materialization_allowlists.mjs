@@ -40,6 +40,11 @@ export const MATERIALIZATION_IMPORT_ALLOWLIST = {
    // The same: the index reach the worker computes (BuildPlan.indexes).
    "package_load/package_load_worker.ts -> service/materialization/plan/index_upstreams":
       "2n",
+   // The same: the load gate's text of a load the worker refuses.
+   "package_load/load_refusal.ts -> service/materialization/plan/load_gate_text":
+      "2n",
+   "package_load/load_refusal.ts -> service/materialization/plan/persist_annotation_validation":
+      "2n",
    "service/catalog_admin.ts -> service/materialization/run/materialization_build_session":
       "2n",
    "service/catalog_admin.ts -> service/materialization/run/storage_admin":
