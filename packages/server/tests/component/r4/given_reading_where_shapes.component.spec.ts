@@ -136,19 +136,19 @@ ${root("vs_own_query")}
 ${root("vs_join")}
 ${base("vs_joined")}
 
-#@ persist name="vs_own"
+#(materialize) name="vs_own"
 source: vs_own is ev_vs_own extend {
   where: org = $ORG
   measure: total is amt.sum()
 }
 
-#@ persist name="vs_one"
+#(materialize) name="vs_one"
 source: vs_one is base_vs_one extend { measure: total is amt.sum() }
 
-#@ persist name="vs_query"
+#(materialize) name="vs_query"
 source: vs_query is base_vs_query -> { group_by: id, org, amt }
 
-#@ persist name="vs_own_query"
+#(materialize) name="vs_own_query"
 source: vs_own_query is ev_vs_own_query -> { group_by: id, org, amt } extend {
   where: org = $ORG
 }
@@ -166,7 +166,7 @@ source: vs_inherits is vs_parent extend { dimension: amt2 is amt * 2 }
 #@ persist name="vs_child"
 source: vs_child is vs_parent extend { dimension: amt3 is amt * 3 }
 
-#@ persist name="vs_join"
+#(materialize) name="vs_join"
 source: vs_join is ev_vs_join extend {
   join_one: b is base_vs_joined on b.id = id
   measure: total is amt.sum()
@@ -175,7 +175,7 @@ source: vs_join is ev_vs_join extend {
    "v1_import.malloy": `${HEAD}
 import "base.malloy"
 
-#@ persist name="vi_one"
+#(materialize) name="vi_one"
 source: vi_one is base_vi_one extend { measure: total is amt.sum() }
 `,
 };
@@ -520,7 +520,7 @@ const reviewFiles: Record<string, string> = {
    "v1a.malloy": `${HEAD}
 given: ORG :: string
 ${root("pb")}
-#@ persist name="pb"
+#(materialize) name="pb"
 source: pb is ev_pb extend { measure: total is amt.sum() }
 source: pbmid is pb extend { where: org = $ORG }
 source: pbchild is pbmid extend { dimension: a2 is amt * 2 }

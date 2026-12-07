@@ -58,7 +58,7 @@ source: mm_ext is mm extend { measure: k is count() }
 
 source: plain is duckdb.table('ev.csv') extend { measure: n is count() }
 
-#@ persist name="p_t"
+#(materialize) name="p_t"
 source: p is duckdb.table('ev.csv') -> { group_by: kind; aggregate: c is count() }
 
 #(materialize)

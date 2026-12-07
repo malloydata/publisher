@@ -156,7 +156,7 @@ source: gated_src is orders_raw extend {}
 
 #(materialize) name="gmx_mz_derived"
 source: mz_derived is gated_src -> { select: id, region, status }
-${storedPair("v1", (t) => `#@ persist name="${t}"`)}
+${storedPair("v1", () => "#@ persist")}
 ${storedPair("mz", (t) => `#(materialize) name="${t}"`)}
 `;
 

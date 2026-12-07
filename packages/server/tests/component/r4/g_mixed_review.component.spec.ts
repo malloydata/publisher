@@ -83,7 +83,7 @@ source: u_big is accounts -> { where: id > -2; select: id, acct_i, region, amoun
 source: g_big is u_big extend {}
 
 // C: a stage computed in an inline base's zone; gated extension; no query zone.
-#@ persist name="u_srctz"
+#@ persist
 source: u_srctz is ev extend { timezone: 'America/Los_Angeles' } -> { where: id > -7; select: id, tenant, amount, ts, dday is ts.day }
 #(access_filter) dday = $ON_DAY
 source: g_srctz is u_srctz extend {}
@@ -96,7 +96,7 @@ source: u_day_mz is ev -> { where: id > -10; select: id, tenant, amount, ts, dda
 #(access_filter) dday = $ON_DAY
 source: g_day_mz is u_day_mz extend {}
 // C2: plain stage day, gated extension (zoned query covered by interim).
-#@ persist name="u_day"
+#@ persist
 source: u_day is ev -> { where: id > -8; select: id, tenant, amount, ts, dday is ts.day }
 #(access_filter) dday = $ON_DAY
 source: g_day is u_day extend {}

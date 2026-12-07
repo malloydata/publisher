@@ -81,7 +81,7 @@ source: s is ${FLIGHTS} extend { dimension: loud is lower(region) }`,
       persist: true,
       text: `source: f is ${FLIGHTS}
 #(access_filter) region in $REGIONS
-#@ persist name="t_persist_query"
+#@ persist
 source: s is f -> { select: id, region } extend {
   measure: flight_count is count()
 }`,
