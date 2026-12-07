@@ -583,7 +583,8 @@ fails the load, as `materialize-retired-key`.)
   note, which its address does not cover.
 - **A timezone over the copy.** A source built on the copy (the target's own extension, or a
   reader) that sets `timezone:`, over a truncation the copy holds in the build's zone, is refused
-  at query time, as for any extract (`EXTRACT_TIMEZONE_REFUSED`, below).
+  at query time, as for any extract (`EXTRACT_TIMEZONE_REFUSED`, below), unless the zone it sets
+  is the build's own.
 - **Failure scope.** A declaration the rewrite cannot convert **fails the whole package's load**,
   one `<file>:<line>: [<code>] <message>` line per declaration, each naming a fix that edits the
   source (a generated extract has no text of its own to edit). That covers a gate or a given the
@@ -1243,7 +1244,10 @@ A reader that cannot be answered fails 409 with `reason` `EXTRACT_AWAITING_BUILD
 `EXTRACT_EXPIRED`; a refinement of a target that its copy cannot answer fails 400
 `EXTRACT_REFINEMENT_REFUSED` ([above](#targets-and-running-them)); and a query that sets `timezone:`
 (its own, on any stage, or its head source's) and reads a stored zone-dependent truncation fails 400
-`EXTRACT_TIMEZONE_REFUSED`, its message and `extract.field` naming the field. A stored
+`EXTRACT_TIMEZONE_REFUSED`, its message and `extract.field` naming the field. A query whose every
+`timezone:` is the zone the copy was built in (the extract query's own, `'UTC'` when it sets
+none, spelled the same way) is answered from the copy: each truncation it reads was computed
+there. A stored
 zone-dependent truncation is any output the copy holds computed in the build's zone: a truncation
 or an extraction of a timestamp (`d is ts.day`, `hour(ts)`, aggregated or not, a date's excepted),
 a cast of one to another type, or a function over one, read directly or through any dimension,
