@@ -379,9 +379,9 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       );
       expect(warnings.map((w) => w.message)).toEqual([
          expect.stringContaining(
-            `retired.malloy:2: [storage-rewritten] order_rows's storage="lake" is retired: it is read only from its extract into credible.${table("retired", "order_rows")}, never live. compare="exact" is inferred on code`,
+            `retired.malloy:2: [storage-rewritten] order_rows: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("retired", "order_rows")}" freshness.window="1h"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release. compare="exact" is inferred on code`,
          ),
-         `retired.malloy:5: [storage-rewritten] orders's storage="lake" is retired: it is read only from its extract into credible.${table("retired", "orders")}, never live. freshness.fallback="live" is not applied: an extract is never answered live.`,
+         `retired.malloy:5: [storage-rewritten] orders: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("retired", "orders")}"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release. freshness.fallback="live" is not applied: an extract is never answered live.`,
       ]);
       expect(warnings[0].message).toContain("total is cast to numeric(38,");
    });
