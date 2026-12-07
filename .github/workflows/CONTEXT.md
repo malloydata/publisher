@@ -59,12 +59,13 @@ Raise a shard count (the matrix and the `/M` in the same job) when a group's slo
 about ten minutes of tests; the build in front of it is about two more.
 
 The Postgres-gated server specs (`PUBLISHER_TEST_POSTGRES_URL` and the rest) skip in these jobs and
-run against real services in `connection-integration-tests.yml`. That workflow runs as three
-parallel jobs, each with its own services, setup and 15-minute limit, because one job kept hitting
-its limit on slow runners: the connection and warehouse specs (Postgres, MySQL, Trino, BigQuery), the
-admin catalog specs, and the Postgres-gated materialization specs, each on a Postgres of its own. A
-final `Connection Integration Tests` job passes only when all three passed (or all were skipped, on a
-fork PR). Every spec runs in exactly one job; a new Postgres-gated spec goes in the job whose step it
+run against real services in `connection-integration-tests.yml`. That workflow runs as parallel
+jobs, each with its own services, setup and 15-minute limit, because one job kept hitting its limit
+on slow runners: the connection and warehouse specs (Postgres, MySQL, Trino, BigQuery), the admin
+catalog specs, the Postgres-gated materialization, component and integration specs, and the
+conformance fixture's extract variant, each on a Postgres of its own. A final `Connection Integration
+Tests` job passes only when all of them passed (or all were skipped, on a fork PR). Every spec runs
+in exactly one job; a new Postgres-gated spec goes in the job whose step it
 fits, and a part that again nears 15 minutes is split the same way.
 
 A nightly failure is reported the way every scheduled run is today, by GitHub's own notification of

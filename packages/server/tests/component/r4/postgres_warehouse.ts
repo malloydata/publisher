@@ -22,7 +22,10 @@ import type { Package } from "../../../src/service/package";
 import type { ResourceRepository } from "../../../src/storage/DatabaseInterface";
 import type { DuckDBConnection } from "../../../src/storage/duckdb/DuckDBConnection";
 import { freshLoadPool } from "../../../src/test_helpers/conformance/package_runner";
-import { serviceOverEnvironment } from "../../../src/test_helpers/materialization_service_harness";
+import {
+   runToSettled,
+   serviceOverEnvironment,
+} from "../../../src/test_helpers/materialization_service_harness";
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import { writePackageFiles } from "../../../src/test_helpers/temp_package";
 import { openTempStorage } from "../../../src/test_helpers/temp_storage";
@@ -159,32 +162,8 @@ export async function openPostgresWarehouse(
          };
       },
       async build() {
-         const created = await service.createMaterialization(ENV, PKG, {});
-         const running = (
-            service as unknown as {
-               runningAbortControllers: Map<string, unknown>;
-            }
-         ).runningAbortControllers;
-         const deadline = Date.now() + 120_000;
-         for (;;) {
-            const m = await repo.getMaterializationById(created.id);
-            if (
-               m &&
-               ["MANIFEST_FILE_READY", "FAILED", "CANCELLED"].includes(m.status)
-            ) {
-               while (running.has(created.id)) {
-                  await new Promise((r) => setTimeout(r, 10));
-               }
-               const run = (await repo.getMaterializationById(created.id)) ?? m;
-               expect([run.status, run.error]).toEqual([
-                  "MANIFEST_FILE_READY",
-                  null,
-               ]);
-               break;
-            }
-            if (Date.now() > deadline) throw new Error("run never settled");
-            await new Promise((r) => setTimeout(r, 20));
-         }
+         const run = await runToSettled(service, repo, ENV, PKG, 120_000);
+         expect([run.status, run.error]).toEqual(["MANIFEST_FILE_READY", null]);
          pkg = await env.getPackage(parsePackageName(PKG), false);
       },
       async close() {
