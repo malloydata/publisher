@@ -678,6 +678,18 @@ function recordedErrorText(error: unknown, answered: string): string {
  */
 export const STORAGE_READ_RECORD_WAIT_MS = 2_000;
 
+/**
+ * Records still waiting for their storage read. Shutdown awaits them before
+ * it closes the logger, so a query answered just before SIGTERM still gets
+ * its record. Each one settles within {@link STORAGE_READ_RECORD_WAIT_MS}.
+ */
+const pendingRecords = new Set<Promise<void>>();
+
+/** Wait for every record still waiting for its storage read to be written. */
+export async function flushPendingAccessRecords(): Promise<void> {
+   await Promise.allSettled([...pendingRecords]);
+}
+
 /** Emit a record such that a failure to build or write it never replaces the query's own answer. */
 function emitBestEffort(
    build: () => AccessRecord,
@@ -770,7 +782,7 @@ export async function withAccessRecord<T>(
          );
          timer.unref?.();
       });
-      void Promise.race([pending, timedOut]).then(
+      const written = Promise.race([pending, timedOut]).then(
          (outcome) => {
             clearTimeout(timer);
             emitBestEffort(() => okRecord(outcome), logAccessRecord);
@@ -780,6 +792,8 @@ export async function withAccessRecord<T>(
             emitBestEffort(() => okRecord(), logAccessRecord);
          },
       );
+      pendingRecords.add(written);
+      void written.finally(() => pendingRecords.delete(written));
    } else {
       emitBestEffort(() => okRecord());
    }
