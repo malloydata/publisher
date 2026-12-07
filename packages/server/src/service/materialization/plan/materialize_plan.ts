@@ -318,8 +318,11 @@ function unknownKeyRefusal(
  * otherwise be dropped silently). Unknown keys are refused first
  * ({@link unknownKeyRefusal}).
  */
-function carriedPersistKeys(
-   declaration: NonNullable<ReturnType<typeof readMaterializeDeclaration>>,
+export function carriedPersistKeys(
+   declaration: Pick<
+      NonNullable<ReturnType<typeof readMaterializeDeclaration>>,
+      "tag" | "keys"
+   >,
 ):
    | { persist: Record<string, string>; watermarks?: string[] }
    | { reason: string; code?: string } {
