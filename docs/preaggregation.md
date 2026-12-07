@@ -368,7 +368,7 @@ source: orders is duckdb.table('orders.parquet') extend {
 }
 ```
 
-Each key resolves on its own: the rollup's own declaration, then its base's own `#(materialize)` declaration, then the model file's, then the package's. Undeclared, a rollup goes stale with its base. Measures stored in one rollup (one grain and placement) share one table, so they share one freshness: a measure that says nothing takes the others', and two that disagree fail the load (`rollup-invalid`; windows compare as durations, so `24h` and `1d` agree). A key in the group other than `window` and `fallback` fails the load with `rollup-unknown-key`, and a window that is not a whole number and a unit (`s`, `m`, `h`, `d`, `w`), or a fallback other than `live`, `stale_ok` or `fail`, with `rollup-invalid`.
+Each key resolves on its own: the rollup's own declaration, then its base's own `#(materialize)` declaration, then the model file's, then the package's. Undeclared, a rollup goes stale with its base. Measures stored in one rollup (one grain and placement) share one table, so they share one freshness: a measure that says nothing takes the others', and two that disagree fail the load (`rollup-invalid`; windows compare as durations, so `24h` and `1d` agree). A key in the group other than `window` and `fallback` fails the load with `rollup-unknown-key`, and a window that is not a whole number and a unit (`s`, `m`, `h`, `d`, `w`), or a fallback other than `live` or `stale_ok` (the retired `fail` included), with `rollup-invalid`.
 
 ## What it costs
 

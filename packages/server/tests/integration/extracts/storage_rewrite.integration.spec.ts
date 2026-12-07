@@ -125,6 +125,14 @@ const ORPHANED = `#(materialize) storage="elsewhere"
 source: orders is pg.table('public.orders') -> { select: id }
 `;
 
+/** storage= declarations with fallbacks the grammar refuses, over a configured destination. */
+const BAD_FALLBACK = `#@ persist storage="lake" freshness.fallback="fail"
+query: retired_rows is pg.table('public.orders') -> { select: id }
+
+#(materialize) storage="lake" freshness.fallback="bogus"
+source: bogus_rows is pg.table('public.amounts') -> { select: id }
+`;
+
 interface Run {
    id: string;
    status: string;
@@ -265,6 +273,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
          ["retired", RETIRED],
          ["chained", CHAINED],
          ["orphaned", ORPHANED],
+         ["bad_fallback", BAD_FALLBACK],
          ["spellings", SPELLINGS],
          ["standalone", STANDALONE],
          ["rolled", ROLLED],
@@ -606,6 +615,19 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       const failed = errors.find((e) => e.package === "orphaned");
       expect(JSON.stringify(failed)).toContain(
          "orphaned.malloy:2: [extract-destination-unconfigured] elsewhere has no managed DuckLake connection over its catalog: add one",
+      );
+   });
+
+   it("fails the load of a storage= declaration whose freshness.fallback is fail or any other value outside live and stale_ok, before the rewrite", async () => {
+      const errors = (await status()).loadErrors ?? [];
+      const failed = JSON.stringify(
+         errors.find((e) => e.package === "bad_fallback"),
+      );
+      expect(failed).toContain(
+         'bad_fallback.malloy:2: [persist-invalid] #@ persist on retired_rows: `freshness.fallback=\\"fail\\"` is no longer supported',
+      );
+      expect(failed).toContain(
+         "bad_fallback.malloy:5: [materialize-invalid] #(materialize) on bogus_rows: has a freshness.fallback= that is not one of live, stale_ok",
       );
    });
 

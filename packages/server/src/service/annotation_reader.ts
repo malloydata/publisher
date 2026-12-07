@@ -18,7 +18,7 @@
 import {
    FRESHNESS_WINDOW_PROBLEM,
    freshnessWindowSeconds,
-   isFreshnessFallback,
+   freshnessFallbackProblem,
 } from "./materialization/domain/freshness";
 import {
    payloadOf,
@@ -400,7 +400,7 @@ const FRESHNESS_KEYS: ReadonlySet<string> = new Set(["window", "fallback"]);
  * Why a `freshness` group's values cannot be read, or undefined: a window
  * that is not a whole number greater than zero and a unit (`s`, `m`, `h`,
  * `d`, `w`), or a
- * fallback other than `live`, `stale_ok`, `fail`. The one grammar every
+ * fallback other than `live` or `stale_ok` (the retired `fail` named as such). The one grammar every
  * mechanism reads (materialization/domain/freshness.ts).
  */
 export function freshnessValueProblem(group: {
@@ -416,8 +416,9 @@ export function freshnessValueProblem(group: {
          return FRESHNESS_WINDOW_PROBLEM;
       }
    }
-   if (group.has("fallback") && !isFreshnessFallback(group.text("fallback"))) {
-      return "has a freshness.fallback= that is not one of live, stale_ok, fail";
+   if (group.has("fallback")) {
+      const problem = freshnessFallbackProblem(group.text("fallback"));
+      if (problem !== undefined) return problem;
    }
    return undefined;
 }
@@ -640,7 +641,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       payload: "tag",
       attachesTo: ["source", "query", "view"],
       grammar:
-         'MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2 days"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.fallback` `live`, `stale_ok` or `fail`; `inline` a list of the source\'s joins; `storage` a destination name, rewritten to an extract. On a view or a named query it stores the result, as `#@ persist` there does: `name`, `freshness` and `queryMetadata` are read; `inline=` and the incremental keys are `materialize-view-invalid` or `materialize-query-invalid`, and `storage=` is `materialize-retired-key`.',
+         'MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2 days"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.fallback` `live` or `stale_ok`; `inline` a list of the source\'s joins; `storage` a destination name, rewritten to an extract. On a view or a named query it stores the result, as `#@ persist` there does: `name`, `freshness` and `queryMetadata` are read; `inline=` and the incremental keys are `materialize-view-invalid` or `materialize-query-invalid`, and `storage=` is `materialize-retired-key`.',
       keys: MATERIALIZE_KEYS,
       retiredKeys: {
          sharing: SHARING_RETIRED,
