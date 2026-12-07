@@ -273,11 +273,6 @@ export function isIndexFamilyNote(text: string): boolean {
    );
 }
 
-/** An `#(index)` tagline's payload, or `undefined` when `text` is none. */
-export function indexNotePayload(text: string): string | undefined {
-   return isIndexNote(text) ? payloadOfNote(text.trimStart()) : undefined;
-}
-
 /** The mark that keeps a source out of agent retrieval. Deprecated, still read. */
 export const AGENT_HIDDEN_ROUTE = "agent-hidden";
 

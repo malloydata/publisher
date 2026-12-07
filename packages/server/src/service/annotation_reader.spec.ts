@@ -7,7 +7,6 @@ import {
    codedLine,
    codesOfLines,
    findingSeverity,
-   indexNotePayload,
    isIndexFamilyNote,
    isIndexNote,
    isOnRoute,
@@ -546,15 +545,6 @@ describe("index notes", () => {
       ]) {
          expect([text, isIndexFamilyNote(text)]).toEqual([text, false]);
       }
-   });
-
-   it("takes the payload of `#(index)` only", () => {
-      expect(indexNotePayload("#(index) refresh=full")).toBe("refresh=full");
-      expect(indexNotePayload("#(index)")).toBe("");
-      expect(indexNotePayload("#(index_values) n=200")).toBeUndefined();
-      expect(indexNotePayload("#( index_values n=200 )")).toBeUndefined();
-      expect(indexNotePayload("#(index)n=1")).toBeUndefined();
-      expect(indexNotePayload("#(doc) hello")).toBeUndefined();
    });
 });
 

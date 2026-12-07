@@ -12,9 +12,11 @@ Only `#(index)` is read, with its own keys; every other index spelling fails the
 - Another note on the same line, `#(index) #(doc) "…"` (`index-invalid`): the tag parser reads the rest of the line as a comment, so the doc was never read. Move `#(doc)` to its own line.
 - A bare word or a value list, `#(index) primary_key` or `#(index) ["a", "b"]` (`index-invalid`). For `primary_key` or `primary`: remove it; a primary key is declared with `primary_key:` on the source.
 - A payload that does not parse (`index-unparseable`).
-- A key outside the three, such as `n=` (`index-unknown-key`), and `sharing=` or `schedule=` (`index-retired-key`), which before were package warnings.
+- A key outside the three, such as `n=` (`index-unknown-key`), and `sharing=` or `schedule=` (`index-retired-key`).
 
 **[breaking] `#(index)` on a measure, a view or a join, public or not, fails the load as `index-invalid`.** Before, it was the `entities-not-a-dimension` warning. `#(index)` attaches to dimensions only.
+
+**[breaking] The package warnings `entities-not-a-dimension`, `entities-sharing-not-allowed-on-dimension` and `entities-schedule-not-allowed-on-dimension` are removed,** with their `publisher_package_entities_findings_total` reasons (`not_a_dimension`, `sharing_not_allowed_on_dimension`, `schedule_not_allowed_on_dimension`): what they warned about now fails the load as above. A client that matched on them should match on `index-invalid` and `index-retired-key`.
 
 The Console's model viewer offers sample values only for a dimension tagged `#(index)` exactly, as the server reads it.
 
