@@ -211,7 +211,10 @@ import {
    type AuthorSqlInventory,
 } from "./author_sql_inventory";
 import { extractBinderOf } from "./extracts/extract_binding";
-import { GENERATED_PREFIX } from "./extracts/extract_scan";
+import {
+   GENERATED_PREFIX,
+   isGeneratedExtractName,
+} from "./extracts/extract_scan";
 import {
    compiledLiveCall,
    LiveCallCache,
@@ -4437,11 +4440,6 @@ function malloynbRunQuery(
    cell: Pick<RunnableNotebookCell, "type" | "text"> | undefined,
 ): string | undefined {
    return cell?.type === "code" ? lastRunStatementText(cell.text) : undefined;
-}
-
-/** Whether `name` is one the extracts compile generates (never discovered). */
-function isGeneratedExtractName(name: string | undefined): boolean {
-   return !!name && name.toLowerCase().startsWith(GENERATED_PREFIX);
 }
 
 /** `info` without the entries the extracts compile generates. */

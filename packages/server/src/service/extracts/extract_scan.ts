@@ -2197,6 +2197,11 @@ function targetOf(
 /** The prefix of every name a compile generates for an extract; no author's definition may use it. */
 export const GENERATED_PREFIX = "__publisher_extract";
 
+/** Whether `name` is one the extracts compile generates, in any case. */
+export function isGeneratedExtractName(name: string | undefined): boolean {
+   return !!name && name.toLowerCase().startsWith(GENERATED_PREFIX);
+}
+
 /**
  * The named query a view target's calls are re-rooted on, defined after its
  * source's statement over its target's table, and never written to disk
@@ -2422,7 +2427,7 @@ function declarationsOf(
    // No author's definition may take a generated name.
    for (const file of files) {
       for (const def of file.definitions) {
-         if (!def.name.toLowerCase().startsWith(GENERATED_PREFIX)) continue;
+         if (!isGeneratedExtractName(def.name)) continue;
          findings.push({
             code: "extract-invalid",
             modelPath: file.file.modelPath,

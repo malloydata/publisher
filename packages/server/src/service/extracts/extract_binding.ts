@@ -114,6 +114,9 @@ import {
 } from "../managed_catalog_scope";
 import { destinationTablePath } from "../materialization/domain/destination_table_path";
 import {
+   EXTRACT_TABLE_NAME,
+   generationPrefix,
+   generationTable,
    tableGeneration,
    type PlannedExtract,
 } from "../materialization/domain/extract_generation";
@@ -1055,7 +1058,7 @@ export function generationOf(
          problem: `its entry's snapshot ${String(snapshot)} is not a DuckLake snapshot id, an integer of 0 or more`,
       };
    }
-   let table = `${target.address}__g${generation}`;
+   let table = generationTable(target.address, generation);
    if (entry.extract?.base === undefined) {
       if (entry.physicalTableName !== table) {
          return {
@@ -2031,7 +2034,7 @@ export class ExtractBoundConnection implements Connection {
       return (
          shown
             .replace(
-               /(?:[A-Za-z0-9_]+\.){0,2}[A-Za-z0-9_]+__x[0-9a-f]{16}(?:__g[0-9]+)?\b/g,
+               EXTRACT_TABLE_NAME,
                "a table that is not one of this package's extracts",
             )
             // A name cut short anywhere else still names no physical table.
@@ -2157,7 +2160,7 @@ export class ExtractBoundConnection implements Connection {
    /** The bound target whose generation `table` is, this binding's. */
    private targetByGeneration(table: string): BoundTarget | undefined {
       for (const t of this.args.targets.values()) {
-         if (table.startsWith(`${t.address}__g`)) return t;
+         if (table.startsWith(generationPrefix(t.address))) return t;
       }
       return undefined;
    }

@@ -26,6 +26,7 @@
  */
 
 import { commitMessageSql, duckdbString } from "./duckdb_sql";
+import { generationTable } from "./extract_generation";
 
 /** The author every build's commit names. */
 export const SNAPSHOT_AUTHOR = "malloy-publisher";
@@ -103,7 +104,7 @@ export function tagCommitSql(
    return commitMessageSql(
       catalog,
       SNAPSHOT_AUTHOR,
-      `extract ${address}__g${generation}${nonce ? ` build ${nonce}` : ""}`,
+      `extract ${generationTable(address, generation)}${nonce ? ` build ${nonce}` : ""}`,
       snapshotTag(address, generation, decision),
    );
 }
