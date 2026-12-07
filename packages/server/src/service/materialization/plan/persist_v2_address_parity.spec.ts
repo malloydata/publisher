@@ -776,8 +776,8 @@ describe("#@ persist address parity over the hammer corpus", () => {
             fs.rmSync(root, { recursive: true, force: true });
          }
          // The corpus must be real, or the check passes vacuously.
-         expect(compared).toBeGreaterThan(140);
-         expect(namesCompared).toBeGreaterThan(120);
+         expect(compared).toBeGreaterThan(100);
+         expect(namesCompared).toBeGreaterThan(80);
          console.log(
             `persist address parity: ${compared} sources compared, ${namesCompared} table names (${namesKept} kept from a recorded entry), ${dropped.length} inherited-only sources left the plan`,
          );

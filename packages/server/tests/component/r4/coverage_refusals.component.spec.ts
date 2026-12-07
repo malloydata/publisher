@@ -402,7 +402,10 @@ source: stored_base is orders_raw -> { select: id, region, status, amount } exte
                         `${v.origin}:${v.verdict}${v.reason ? `:${v.reason}` : ""}`,
                   )
                   .sort();
-               expect(verdicts).toEqual(["materialize:serves", "rollup:serves"]);
+               expect(verdicts).toEqual([
+                  "materialize:serves",
+                  "rollup:serves",
+               ]);
                expect(l.fixture.built.map((b) => b.tier)).toEqual([
                   "database",
                   "database",
