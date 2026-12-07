@@ -41,7 +41,7 @@ rows: 1350.
 
 source: t is orders_pg.table('public.frp_deals')
 
-#@ persist name="frp_deals_t"
+#(materialize) name="frp_deals_t"
 source: deals is t -> { select: * } extend {
   where: not is_deleted
 }
@@ -50,16 +50,16 @@ source: pipeline_now is deals extend { where: is_open }
 source: deals_alias is deals
 source: deals_wide is deals -> { select: * }
 
-#@ persist name="frp_x"
+#(materialize) name="frp_x"
 source: x is pipeline_now -> { aggregate: total is amount.sum() }
 
-#@ persist name="frp_y"
+#(materialize) name="frp_y"
 source: y is deals_alias -> { aggregate: total is amount.sum() }
 
-#@ persist name="frp_z"
+#(materialize) name="frp_z"
 source: z is deals -> { aggregate: total is amount.sum(), n is count() }
 
-#@ persist name="frp_w"
+#(materialize) name="frp_w"
 source: w is deals_wide -> { aggregate: total is amount.sum() }
 ```
 

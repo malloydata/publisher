@@ -31,7 +31,7 @@ unload stops *serving* — it is not a garbage-collect of the stored data.)
 
 source: orders is orders_pg.table('public.puw_orders')
 
-#@ persist name="puw_daily"
+#(materialize) name="puw_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

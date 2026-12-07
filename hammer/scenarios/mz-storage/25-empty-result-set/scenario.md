@@ -32,7 +32,7 @@ it reads the empty snapshot rather than recomputing live.
 
 source: orders is orders_pg.table('public.es_orders')
 
-#@ persist name="es_big"
+#(materialize) name="es_big"
 source: big_orders is orders -> {
   where: amount > 1000000
   group_by: order_date

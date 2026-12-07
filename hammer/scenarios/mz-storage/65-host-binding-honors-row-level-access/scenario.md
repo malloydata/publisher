@@ -84,7 +84,7 @@ given: REGION :: filter<string> is f'US'
 source: base is orders_pg.table('public.hbi_orders')
 
 // Eligible: no given anywhere in its lineage. This one really materializes.
-#@ persist name="hbi_all"
+#(materialize) name="hbi_all"
 source: all_rollup is base -> {
   group_by: region
   aggregate: t is amount.sum()
@@ -100,7 +100,7 @@ source: scoped is base extend {
   where: region ~ $REGION
 }
 
-#@ persist name="hbi_scoped"
+#(materialize) name="hbi_scoped"
 source: scoped_rollup is scoped -> {
   group_by: region
   aggregate: t is amount.sum()

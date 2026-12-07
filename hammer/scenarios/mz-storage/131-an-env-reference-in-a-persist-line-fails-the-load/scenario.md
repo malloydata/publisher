@@ -33,7 +33,7 @@ invalid: `persist-invalid`, which fails the load.
 
 source: orders is orders_pg.table('public.per_orders')
 
-#@ persist name=@env.PER_TABLE_NAME
+#(materialize) name=@env.PER_TABLE_NAME
 source: by_region is orders -> { group_by: region }
 ```
 

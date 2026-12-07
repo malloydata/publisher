@@ -119,10 +119,10 @@ describe("a dry-run publish", () => {
    it("previews what the package would build and serve, and the status of a published one agrees", async () => {
       const files = {
          "orders.malloy": `##! experimental.persistence
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders is ${ROWS} -> { select: * }
 
-#@ persist name="staging_t"
+#(materialize) name="staging_t"
 source: staging is ${ROWS} -> { group_by: channel }
 
 source: orders_public is orders extend { measure: n is count() }

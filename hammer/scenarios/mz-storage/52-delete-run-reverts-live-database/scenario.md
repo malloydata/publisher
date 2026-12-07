@@ -42,7 +42,7 @@ A plain database `#@ persist`.
 
 source: orders is orders_pg.table('public.rrc_orders')
 
-#@ persist name="rrc_daily"
+#(materialize) name="rrc_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

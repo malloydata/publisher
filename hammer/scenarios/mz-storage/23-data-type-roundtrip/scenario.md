@@ -38,7 +38,7 @@ from the materialized snapshot, not a live recompute.
 
 source: raw is orders_pg.table('public.dt_rows')
 
-#@ persist name="dt_all"
+#(materialize) name="dt_all"
 source: all_rows is raw -> {
   select: id, d, amt, flag, label
   order_by: id

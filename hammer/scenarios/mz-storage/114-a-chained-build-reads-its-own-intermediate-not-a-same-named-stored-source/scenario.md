@@ -29,7 +29,7 @@ The model queries read.
 
 source: orders is orders_pg.table('public.chsh_orders')
 
-#@ persist name="chsh_daily"
+#(materialize) name="chsh_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -40,7 +40,7 @@ source: mid is daily -> {
   aggregate: v is total_amount.sum()
 }
 
-#@ persist name="chsh_rollup"
+#(materialize) name="chsh_rollup"
 source: rollup is mid -> {
   aggregate: grand_total is v.sum()
 }
@@ -55,7 +55,7 @@ An unrelated `mid` with the same columns, stored in the same warehouse.
 
 source: orders is orders_pg.table('public.chsh_orders')
 
-#@ persist name="chsh_other_mid"
+#(materialize) name="chsh_other_mid"
 source: mid is orders -> {
   group_by: order_date
   aggregate: v is amount.max()
