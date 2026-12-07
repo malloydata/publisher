@@ -666,6 +666,33 @@ author SQL (an `.sql()` source, a `sql_*` expression, or a file or URL read as a
 load with reason `managed_author_sql`: it is not built, its queries are answered live, and a
 run builds the rest of the package.
 
+A managed connection's build, ownership marks and drops write with the catalog and storage
+credentials of the storage destination over the same catalog, so the connection itself may carry
+a catalog role that only reads. With none, the connection's own credentials are used. With more
+than one, and no single one that also states the connection's data path, the source is refused at
+build time with `refusalReason: managed_build_destination_ambiguous`, naming the destinations; only
+that source, never the run. The table still lands in the connection's `main` or a `readableSchemas`
+schema, never the destination's `destinationSchema`. See
+[connections.md](connections.md#a-managed-connection-writes-with-its-destinations-credentials).
+
+**For one release only**, a `BuildInstruction.destination` on an instruction for such a source is
+accepted and ignored, with a server warning (`Ignoring BuildInstruction.destination on a stored
+table of a managed connection`) and a `publisher_deprecated_usage_total{feature="build_instruction_destination"}`
+count, so a fleet mixing releases can send one instruction. A destination on any other stored
+table's instruction is still refused with 400 `BUILD_INSTRUCTIONS_INVALID`. The tolerance is
+removed in the release after next: omit `destination` for a stored table.
+
+**Tables an earlier release built in a destination's schema.** A release that placed a managed
+connection's stored table in a storage destination recorded the destination on the run's manifest
+entry (`storageDestinationName`). Such a table is dropped through
+`DELETE …/packages/{pkg}/storageDestinations/{destination}/materializedTables/{table}?materializationId=<that run>`,
+with the destination's own credentials, while the run record that names it still exists; the
+route's guards apply (409 `TABLE_IN_USE` while a committed run of a loaded version other than the
+named one records it, or while the named run is the newest one served). Archiving or deleting the
+version that ran it reclaims it the same way. Once no run record names the table, Publisher cannot
+prove it is the package's (404 `TABLE_NOT_FOUND`), and the host drops it through its own catalog
+access.
+
 ### Stored column types follow the model, not the warehouse
 
 A database table is built by the source's own warehouse, in the types the warehouse returns. The

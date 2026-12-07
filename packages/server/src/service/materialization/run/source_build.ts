@@ -816,7 +816,8 @@ export async function buildSource(
       ...(signal ? { signal } : {}),
    };
    // A managed DuckLake catalog's serve attach is read-only: its build runs
-   // on a session of its own that holds the catalog read-write.
+   // on a session of its own that holds the catalog read-write, with the
+   // credentials of the storage destination over the catalog, if any.
    const apiConnection = managedConnectionOf(environment, persistSource);
    const built = apiConnection
       ? await withManagedBuildSession(
@@ -826,6 +827,7 @@ export async function buildSource(
               sourceName: presentedName ?? persistSource.name,
               physicalTableName,
               buildSQL,
+              destinations: environment.listStorageDestinations?.() ?? [],
               ...(environment.managedStorageScope
                  ? {
                       managedScope: () =>
