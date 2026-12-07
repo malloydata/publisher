@@ -83,6 +83,10 @@ export const ANNOTATION_FINDING_CODES = [
    "materialize-unparseable",
    "materialize-unknown-key",
    "materialize-retired-key",
+   "materialize-view-invalid",
+   "materialize-view-unparseable",
+   "materialize-query-invalid",
+   "materialize-query-unparseable",
    "rollup-invalid",
    "rollup-unparseable",
    "rollup-unknown-key",
@@ -100,6 +104,8 @@ export const ANNOTATION_FINDING_CODES = [
    "dbmeta-unparseable",
    "index-invalid",
    "index-unparseable",
+   "index-unknown-key",
+   "index-retired-key",
    "markdown-invalid",
    "secure-invalid",
    "annotation-walk-incomplete",
@@ -111,6 +117,8 @@ export const ANNOTATION_FINDING_CODES = [
    "persist-view-not-built",
    "persist-query-not-built",
    "materialize-not-built",
+   "materialize-view-not-built",
+   "materialize-query-not-built",
    "rollup-not-built",
    "materialization-table-collision",
    // Advisories, which build.
@@ -124,6 +132,7 @@ export const ANNOTATION_FINDING_CODES = [
    "annotation-near-miss",
    "annotation-malformed-route",
    "annotation-gate-near-miss",
+   "annotation-old-key-form",
 ] as const;
 
 /**

@@ -109,7 +109,7 @@ function writePackage(
             "",
          ].join("\n"),
          "report.malloy":
-            '## artifact { layout=grid title="Report" tiles=["summary -> { select: answer }"] }\n' +
+            '## artifact { layout="grid" title="Report" tiles=["summary -> { select: answer }"] }\n' +
             "import { summary } from 'model.malloy'\n",
       },
       { manifest },

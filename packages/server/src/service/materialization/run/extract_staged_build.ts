@@ -41,7 +41,7 @@ import type { OriginDescribe } from "../host";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
 import {
    claimGeneration,
-   confirmedSnapshot,
+   confirmedWithFacts,
    quoted,
    rowsOf,
    settleCommit,
@@ -186,7 +186,7 @@ async function writeFull(
       `SELECT count(*) AS n FROM ${target}`,
    ).catch(() => []);
    return {
-      snapshot: await confirmedSnapshot(session, site, order),
+      ...(await confirmedWithFacts(session, site, order)),
       schema: schema.flatMap((c) =>
          c.name && c.type && !checks.has(c.name)
             ? [{ name: c.name, type: c.type }]

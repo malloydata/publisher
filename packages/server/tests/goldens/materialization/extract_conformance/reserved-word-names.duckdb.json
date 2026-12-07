@@ -1,0 +1,152 @@
+{
+  "extracts": [
+    {
+      "target": "credible.month",
+      "targetKind": "source",
+      "queryName": "month",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "month",
+          "type": "number"
+        },
+        {
+          "name": "group",
+          "type": "string"
+        },
+        {
+          "name": "total",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    },
+    {
+      "target": "credible.order",
+      "targetKind": "source",
+      "queryName": "order",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "order",
+          "type": "number"
+        },
+        {
+          "name": "select",
+          "type": "string"
+        },
+        {
+          "name": "count",
+          "type": "number"
+        },
+        {
+          "name": "amt",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "reserved-word fields",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "select": "placed",
+            "order": "1n",
+            "c": "16n",
+            "group": 1658.25
+          },
+          {
+            "select": "returned",
+            "order": "3n",
+            "c": "16n",
+            "group": 1347.5
+          },
+          {
+            "select": "shipped",
+            "order": "2n",
+            "c": "16n",
+            "group": 1636.75
+          }
+        ]
+      },
+      {
+        "query": "stored columns named month and group",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "month": "11n",
+            "group": "north",
+            "t": 1316
+          },
+          {
+            "month": "11n",
+            "group": null,
+            "t": 28
+          },
+          {
+            "month": "12n",
+            "group": "west",
+            "t": 1112.5
+          },
+          {
+            "month": "12n",
+            "group": null,
+            "t": 21.25
+          },
+          {
+            "month": "1n",
+            "group": "east",
+            "t": 885
+          },
+          {
+            "month": "1n",
+            "group": null,
+            "t": 14.5
+          },
+          {
+            "month": "2n",
+            "group": "south",
+            "t": 1257.5
+          },
+          {
+            "month": "2n",
+            "group": null,
+            "t": 7.75
+          }
+        ]
+      },
+      {
+        "query": "a filter on the stored month and group columns",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "group": "east",
+            "t": 885
+          },
+          {
+            "group": "north",
+            "t": 1316
+          },
+          {
+            "group": "south",
+            "t": 1257.5
+          },
+          {
+            "group": "west",
+            "t": 1112.5
+          },
+          {
+            "group": null,
+            "t": 71.5
+          }
+        ]
+      }
+    ]
+  ]
+}

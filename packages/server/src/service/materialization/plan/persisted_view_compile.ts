@@ -572,6 +572,7 @@ function queryRefusalOf(
       queryName: plan.queryName,
       ...refusal,
       declaringURL: plan.declaringURL,
+      ...(plan.spelling ? { spelling: plan.spelling } : {}),
    };
 }
 

@@ -314,7 +314,7 @@ describe("annotationNearMisses", () => {
          '#(carries)["none"]',
          '#"Orders',
          "#(secure)",
-         "#(index) weight=2",
+         '#(index) refresh="full"',
          "#(authorize) org_id = $ORG",
          '#@ persist name="t"',
          '#@ name="t" storage="lake"',

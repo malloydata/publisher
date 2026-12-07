@@ -4,7 +4,10 @@
 import { afterEach, beforeEach } from "bun:test";
 import * as sinon from "sinon";
 import { ConnectionNotFoundError, DestinationNotFoundError } from "../errors";
-import type { ResourceRepository } from "../storage/DatabaseInterface";
+import type {
+   Materialization,
+   ResourceRepository,
+} from "../storage/DatabaseInterface";
 import type { Environment } from "../service/environment";
 import type { EnvironmentStore } from "../service/environment_store";
 import {
@@ -142,6 +145,42 @@ export function serviceOverEnvironment(
       getLoadedEnvironments: () => [environment()],
    } as unknown as EnvironmentStore;
    return new MaterializationService(store, collaborators);
+}
+
+/**
+ * Start a standalone run of `packageName` on `service` and wait until it has
+ * settled and released its slot; returns its record as it ended.
+ */
+export async function runToSettled(
+   service: MaterializationService,
+   repository: ResourceRepository,
+   environmentName: string,
+   packageName: string,
+   timeoutMs = 240_000,
+): Promise<Materialization> {
+   const created = await service.createMaterialization(
+      environmentName,
+      packageName,
+      {},
+   );
+   const running = (
+      service as unknown as { runningAbortControllers: Map<string, unknown> }
+   ).runningAbortControllers;
+   const deadline = Date.now() + timeoutMs;
+   for (;;) {
+      const m = await repository.getMaterializationById(created.id);
+      if (
+         m &&
+         ["MANIFEST_FILE_READY", "FAILED", "CANCELLED"].includes(m.status)
+      ) {
+         while (running.has(created.id)) {
+            await new Promise((r) => setTimeout(r, 10));
+         }
+         return (await repository.getMaterializationById(created.id)) ?? m;
+      }
+      if (Date.now() > deadline) throw new Error("run never settled");
+      await new Promise((r) => setTimeout(r, 20));
+   }
 }
 
 /**

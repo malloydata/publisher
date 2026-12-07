@@ -309,22 +309,55 @@ describe("QuerySlots.middleware", () => {
 });
 
 describe("LoadSlots", () => {
-   it("hands out its capacity and then refuses without queueing", () => {
-      const pool = new LoadSlots(1);
-      const first = pool.tryAcquire();
+   it("hands out its capacity, and the next acquire waits for a release", async () => {
+      const pool = new LoadSlots(1, 1_000);
+      const first = (await pool.acquire())!;
       expect(first).toBeDefined();
       expect(pool.active).toBe(1);
-      expect(pool.tryAcquire()).toBeUndefined();
+      let ran = false;
+      const second = pool.acquire().then((slot) => {
+         ran = true;
+         return slot;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(ran).toBe(false);
+      first.release();
+      const waited = (await second)!;
+      expect(ran).toBe(true);
       expect(pool.active).toBe(1);
+      waited.release();
+      expect(pool.active).toBe(0);
    });
 
-   it("frees the slot on release, once however often release is called", () => {
-      const pool = new LoadSlots(1);
-      const first = pool.tryAcquire()!;
+   it("serves a larger pool's capacity at once", async () => {
+      const pool = new LoadSlots(2, 1_000);
+      const slots = [await pool.acquire(), await pool.acquire()];
+      expect(slots.every((slot) => slot !== undefined)).toBe(true);
+      expect(pool.active).toBe(2);
+   });
+
+   it("answers undefined once no slot frees within its wait, and a later release is not lost", async () => {
+      const pool = new LoadSlots(1, 30);
+      const first = (await pool.acquire())!;
+      expect(await pool.acquire()).toBeUndefined();
+      first.release();
+      // The abandoned waiter takes the slot and hands it back at once.
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(pool.active).toBe(0);
+      const next = await pool.acquire();
+      expect(next).toBeDefined();
+      expect(pool.active).toBe(1);
+      next!.release();
+      expect(pool.active).toBe(0);
+   });
+
+   it("frees the slot on release, once however often release is called", async () => {
+      const pool = new LoadSlots(1, 30);
+      const first = (await pool.acquire())!;
       first.release();
       first.release();
       expect(pool.active).toBe(0);
-      const second = pool.tryAcquire();
+      const second = await pool.acquire();
       expect(second).toBeDefined();
       first.release();
       expect(pool.active).toBe(1);

@@ -218,7 +218,7 @@ describe("ownModelNotes", () => {
                inheritsFrom: ["internal://loadModel/1"],
             },
             "internal://loadModel/1": {
-               ownNotes: { notes: ["## autorun=false", '## title="Orders"'] },
+               ownNotes: { notes: ["## autorun=@false", '## title="Orders"'] },
                inheritsFrom: ["file:///pkg/orders.malloy"],
             },
             "file:///pkg/orders.malloy": {
@@ -227,7 +227,7 @@ describe("ownModelNotes", () => {
             },
          });
          expect(ownModelNotes(def)).toEqual([
-            "## autorun=false",
+            "## autorun=@false",
             '## title="Orders"',
          ]);
       });
