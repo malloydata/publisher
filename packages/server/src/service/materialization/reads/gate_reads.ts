@@ -233,7 +233,7 @@ interface FilterContext {
 }
 
 /** The path `e` names when it is only a field reference, else undefined. */
-function bareFieldPath(e: unknown): string[] | undefined {
+export function bareFieldPath(e: unknown): string[] | undefined {
    const n = e as { node?: unknown; path?: unknown } | undefined;
    return n?.node === "field" &&
       Array.isArray(n.path) &&

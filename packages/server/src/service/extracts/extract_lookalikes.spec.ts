@@ -133,8 +133,8 @@ describe("a package with no extract, and text that looks like one", () => {
          "m.malloy": `${MODEL}source: u is t extend {\n  #(column) type="int"\n  dimension: b is a + 1\n  view: v is {\n    group_by:\n      #(column) compare="nocase"\n      b\n  }\n}\nquery: q is u -> {\n  select:\n    #(colum) compare="exact"\n    a\n}\n`,
       });
       expect(message.split("\n")).toEqual([
-         'm.malloy: `#(colum) compare="exact"` is not read as `#(column)`, so it does nothing (did you mean `#(column)`?) (line 13); write `#(column)`. [materialization-near-miss]',
          'm.malloy: `#(column) type="int"`: `type=` is not a key `#(column)` reads, so it does nothing (line 3); remove it: #(column) reads only compare=. [column-unknown-key]',
+         'm.malloy: `#(colum) compare="exact"` is not read as `#(column)`, so it does nothing (did you mean `#(column)`?) (line 13); write `#(column)`. [materialization-near-miss]',
          'm.malloy: `#(column) compare="nocase"`: compare="nocase" is not read (line 7); write compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved), or remove the #(column) note. [column-invalid]',
       ]);
    });

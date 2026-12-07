@@ -488,11 +488,12 @@ source: s is t -> {
             (f.at?.range.start.line ?? -1) + 1,
          ]),
       ).toEqual([
-         ["column-unparseable", "q.b", 20],
+         // Declared fields first, then the outputs of queries and views.
          ["column-unknown-key", "t.n", 4],
+         [MATERIALIZATION_NEAR_MISS_CODE, "s.a", 27],
+         ["column-unparseable", "q.b", 20],
          ["column-invalid", "t.v.a", 8],
          [MATERIALIZATION_NEAR_MISS_CODE, "t.v.deeper.m", 12],
-         [MATERIALIZATION_NEAR_MISS_CODE, "s.a", 27],
       ]);
       // The editor sees each as the error the load makes it.
       expect(

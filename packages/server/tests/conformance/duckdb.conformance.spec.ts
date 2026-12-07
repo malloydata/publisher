@@ -234,6 +234,17 @@ describe("DuckDB conformance", () => {
       expect(CAN.driverKeepsBigIntegers).toBe(true);
    });
 
+   it("caseBlindColumnNames: a table renames a column named like another but for case", async () => {
+      // A table cannot hold both names: DuckDB keeps the second as `a_1`,
+      // so reading `a` reads the first column's value.
+      await duck.runSQL(
+         `CREATE TABLE cb AS SELECT 'upper' AS "A", 'lower' AS a`,
+      );
+      expect(await rows(`SELECT a AS got FROM cb`)).toEqual([{ got: "upper" }]);
+      expect(CAN.caseBlindColumnNames).toBe(true);
+      expect(CAN.renamesCaseFoldedColumn).toBe(true);
+   });
+
    it("castsToIntegerType: CAST AS BIGINT", async () => {
       const [row] = await rows(`SELECT CAST(41.9 AS BIGINT) AS i`);
       expect(String(row?.["i"])).toBe("42");

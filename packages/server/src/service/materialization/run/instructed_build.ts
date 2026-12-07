@@ -42,6 +42,7 @@ import {
    type UniquenessLedger,
 } from "./inline_uniqueness";
 import { movedSinceBuild } from "./database_column_read";
+import { assertManagedWriteResolvable } from "./managed_build";
 import type {
    GrainJoinKeyCheck,
    ParentKeyCheck,
@@ -1124,6 +1125,9 @@ export class InstructedBuild {
          if (!run.clearedTiers?.has(persistSource.sourceID)) {
             assertTierEligible(persistSource, tierGateInputs(compiled));
          }
+         // Read from the configuration now: a destination added since the
+         // plan can make a managed connection's write credentials ambiguous.
+         assertManagedWriteResolvable(run.environment, persistSource);
       } catch (err) {
          if (!(err instanceof MaterializationEligibilityError)) throw err;
          // Keyed by the caller's address: a refused source may have no
@@ -1261,6 +1265,8 @@ export function tableSiteContext(
       },
       environmentPath: run.environment.getEnvironmentPath(),
       apiConnectionFor: (name) => run.environment.getApiConnection(name),
+      storageDestinations: () =>
+         run.environment.listStorageDestinations?.() ?? [],
    };
 }
 

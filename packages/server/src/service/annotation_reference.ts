@@ -1,0 +1,179 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The annotation reference, generated from the route registry
+ * (`PUBLISHER_ROUTES`): each route, where it attaches, its keys, what its
+ * payload holds, and the codes the registry's checks write. It is the part
+ * of docs/annotation-reference.md between its markers;
+ * `annotation_reference.spec.ts` fails while that part is stale, and
+ * `bun run generate-annotation-reference` rewrites it.
+ */
+
+import {
+   EVERY_PLACEMENT,
+   PUBLISHER_ROUTES,
+   routeCodeWord,
+   routeSpelling,
+   type RouteSpec,
+} from "./annotation_reader";
+import {
+   invalidCode,
+   listed,
+   OWN_PARSE_CHECKS,
+   OWN_PLACEMENT_CHECKS,
+   parseCodes,
+   placementCodes,
+   unparseableCode,
+} from "./annotation_placement";
+
+export const ANNOTATION_REFERENCE_START =
+   "<!-- annotation-reference:start (generated from PUBLISHER_ROUTES in packages/server/src/service/annotation_reader.ts; run `bun run generate-annotation-reference`) -->";
+export const ANNOTATION_REFERENCE_END = "<!-- annotation-reference:end -->";
+
+/** The order routes are listed in: app routes by name, then Malloy's sigil routes. */
+function orderedRoutes(): [string, RouteSpec][] {
+   const sigil = (route: string) => /^[^A-Za-z]*$/.test(route);
+   return Object.entries(PUBLISHER_ROUTES).sort(([a], [b]) =>
+      sigil(a) !== sigil(b) ? (sigil(a) ? 1 : -1) : a < b ? -1 : a > b ? 1 : 0,
+   );
+}
+
+/** How a route is named in the reference: `#@`, `#` for MOTLY tags. */
+function heading(route: string): string {
+   return route === "" ? "`#` (a MOTLY tag)" : code(routeSpelling(route));
+}
+
+/** A Markdown code span. */
+function code(text: string): string {
+   // malloy-text: a Markdown code span in the reference page, not Malloy.
+   return `\`${text}\``;
+}
+
+/** Where the route attaches, and what a note anywhere else gets. */
+function attachesLine(route: string, spec: RouteSpec): string {
+   if (spec.reserved) return "Nothing yet: the route is reserved, not read.";
+   if (EVERY_PLACEMENT.every((p) => spec.attachesTo.includes(p))) {
+      return "Anywhere.";
+   }
+   const directives = Object.entries(spec.directives ?? {}).map(
+      ([directive, placements]) =>
+         `${code(`${routeSpelling(route)} ${directive}`)} attaches to ${listed(placements)}`,
+   );
+   const where =
+      directives.length > 0
+         ? `${capitalize(directives.join("; "))}.`
+         : `${capitalize(listed(spec.attachesTo))}.`;
+   const own = OWN_PLACEMENT_CHECKS[route];
+   const generic = placementCodes().includes(invalidCode(route));
+   const ownWhere = own
+      ? `${capitalize(listed(own.covers))}${own.topLevel ? ", among a source's own fields" : ""}`
+      : "";
+   const elsewhere = [
+      ...(own ? [`${ownWhere}: ${own.reports}`] : []),
+      ...(generic
+         ? [`Anywhere else: ${code(invalidCode(route))}, which fails the load`]
+         : []),
+   ];
+   return elsewhere.length > 0 ? `${where} ${elsewhere.join(". ")}.` : where;
+}
+
+function capitalize(text: string): string {
+   return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** The keys line: closed, open, or none. */
+function keysLine(route: string, spec: RouteSpec): string {
+   if (spec.payload !== "tag") return "None: the payload is not a tag.";
+   if (spec.reserved) return "None yet.";
+   if (!spec.keys) return "Open: any key is read as written.";
+   const keys = [...spec.keys].sort().map(code).join(", ");
+   return `${keys}. Closed: any other key is ${code(`${routeCodeWord(route)}-unknown-key`)}, which fails the load.`;
+}
+
+/** The retired keys, each with its rewrite, or undefined. */
+function retiredLines(route: string, spec: RouteSpec): string[] {
+   const retired = Object.entries(spec.retiredKeys ?? {});
+   if (retired.length === 0) return [];
+   const reported =
+      route === "index"
+         ? "`entities-sharing-not-allowed-on-dimension` or `entities-schedule-not-allowed-on-dimension`, a warning"
+         : `${code(`${routeCodeWord(route)}-retired-key`)}, which fails the load`;
+   return [
+      `- **Retired keys** (${reported}):`,
+      ...retired.map(([key, rewrite]) => `  - ${code(`${key}=`)}: ${rewrite}.`),
+   ];
+}
+
+/** What a payload that does not parse gets, or undefined. */
+function parseLine(route: string, spec: RouteSpec): string | undefined {
+   if (spec.payload !== "tag" || spec.reserved) return undefined;
+   if (route === "" || route === "!") return "Malloy's own compile warning.";
+   const own = OWN_PARSE_CHECKS[route];
+   if (own) return `${own.reports}, which fails the load.`;
+   const generic = unparseableCode(route);
+   return parseCodes().includes(generic)
+      ? `${code(generic)}, which fails the load.`
+      : undefined;
+}
+
+/** One route's section. */
+function routeSection(route: string, spec: RouteSpec): string {
+   const lines = [`### ${heading(route)}`, ""];
+   if (spec.aliasOf) {
+      lines.push(
+         `An older spelling of \`#(${spec.aliasOf})\`, read as it is. Its codes are spelled \`${routeCodeWord(route)}-\`, and the near-miss scan never suggests it.`,
+         "",
+      );
+   }
+   lines.push(
+      `- **Attaches to:** ${attachesLine(route, spec)}`,
+      `- **Payload:** ${spec.grammar}`,
+      `- **Keys:** ${keysLine(route, spec)}`,
+      ...retiredLines(route, spec),
+   );
+   const parse = parseLine(route, spec);
+   if (parse) lines.push(`- **Does not parse:** ${parse}`);
+   return lines.join("\n");
+}
+
+/** The generated part of the reference. */
+export function annotationReference(): string {
+   const routes = orderedRoutes();
+   const summary = [
+      "| Route | Attaches to | Payload | Keys |",
+      "| --- | --- | --- | --- |",
+      ...routes.map(([route, spec]) => {
+         const where = spec.reserved
+            ? "reserved"
+            : EVERY_PLACEMENT.every((p) => spec.attachesTo.includes(p))
+              ? "anywhere"
+              : spec.attachesTo.join(", ");
+         const keys =
+            spec.payload !== "tag" || spec.reserved
+               ? "none"
+               : spec.keys
+                 ? "closed"
+                 : "open";
+         return `| ${heading(route)} | ${where} | ${spec.payload} | ${keys} |`;
+      }),
+   ].join("\n");
+   return [
+      summary,
+      ...routes.map(([route, spec]) => routeSection(route, spec)),
+   ].join("\n\n");
+}
+
+/** `doc` with its generated part rewritten from the registry. */
+export function withAnnotationReference(doc: string): string {
+   const start = doc.indexOf(ANNOTATION_REFERENCE_START);
+   const end = doc.indexOf(ANNOTATION_REFERENCE_END);
+   if (start < 0 || end < start) return doc;
+   return (
+      doc.slice(0, start + ANNOTATION_REFERENCE_START.length) +
+      "\n\n" +
+      annotationReference() +
+      "\n\n" +
+      doc.slice(end)
+   );
+}
