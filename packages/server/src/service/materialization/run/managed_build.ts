@@ -366,7 +366,7 @@ export async function onWritableConnection<T>(
  * too, which only widens the check. Undefined when DuckDB does not parse it
  * as SELECT statements.
  */
-async function namesReadIn(
+export async function namesReadIn(
    selectSQL: string,
    alias: string,
 ): Promise<[string, string][] | undefined> {

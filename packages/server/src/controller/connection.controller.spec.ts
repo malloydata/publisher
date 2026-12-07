@@ -30,6 +30,7 @@ import {
    InvalidArgumentError,
    PackageNotFoundError,
    PayloadTooLargeError,
+   ServiceUnavailableError,
    TableNotFoundError,
    UnconfiguredConnectionError,
 } from "../errors";
@@ -42,6 +43,19 @@ import { installSettings } from "../test_helpers/settings_env";
 import { fakeOf } from "../test_helpers/store_fakes";
 import { driverValue, fakeSnowflake } from "../test_helpers/fake_snowflake";
 import type { ConnectionAdmin } from "../service/environment_ports";
+import type { StoredTables } from "../service/materialization";
+
+/** Stub the stored tables a managed connection's routes hide to none. */
+function noStoredTables(controller: ConnectionController): void {
+   sinon
+      .stub(
+         controller as unknown as {
+            storedTablesOf: (...args: unknown[]) => Promise<StoredTables>;
+         },
+         "storedTablesOf",
+      )
+      .resolves(new Map());
+}
 
 /**
  * The variables the current test has set; the settings are re-installed from
@@ -2698,7 +2712,10 @@ describe("ConnectionController getTable DuckLake paths", () => {
 describe("raw SQL on a managed database", () => {
    afterEach(() => sinon.restore());
 
-   function controllerOn(apiConnection: Record<string, unknown> | Error) {
+   function controllerOn(
+      apiConnection: Record<string, unknown> | Error,
+      stored: StoredTables | Error = new Map(),
+   ) {
       const runSQL = sinon.stub().resolves({ rows: [{ n: 1 }], totalRows: 1 });
       const manifestTemporaryTable = sinon.stub().resolves("tmp_1");
       const fetchSelectSchema = sinon.stub().resolves({ fields: [] });
@@ -2712,7 +2729,11 @@ describe("raw SQL on a managed database", () => {
       const internals = controller as unknown as {
          getMalloyConnection: (...args: unknown[]) => Promise<Connection>;
          getApiConnectionForLookup: (...args: unknown[]) => unknown;
+         storedTablesOf: (...args: unknown[]) => Promise<StoredTables>;
       };
+      const storedTables = sinon.stub(internals, "storedTablesOf");
+      if (stored instanceof Error) storedTables.rejects(stored);
+      else storedTables.resolves(stored);
       sinon.stub(internals, "getMalloyConnection").resolves({
          runSQL,
          manifestTemporaryTable,
@@ -2725,6 +2746,84 @@ describe("raw SQL on a managed database", () => {
    }
 
    const managed = { name: "sales", type: "ducklake", managed: true };
+
+   // A table Publisher stores on the connection (a gated source's copy) is
+   // read only through its model (managed_stored_tables.ts).
+   const stored: StoredTables = new Map([
+      ["main.gated__p1", new Set(["env/pkg"])],
+   ]);
+
+   it.each([
+      ["bare", "SELECT * FROM gated__p1"],
+      ["main-qualified", "SELECT count(*) FROM main.gated__p1"],
+      ["catalog-qualified", "SELECT * FROM sales.main.GATED__P1"],
+      ["alias-qualified", 'SELECT * FROM "sales"."gated__p1"'],
+      [
+         "in a subquery",
+         "SELECT * FROM orders WHERE id IN (SELECT id FROM gated__p1)",
+      ],
+   ])(
+      "refuses a %s read of a stored table with a 400 on the query and schema routes, before anything runs",
+      async (_label, sql) => {
+         const { controller, runSQL, fetchSelectSchema } = controllerOn(
+            managed,
+            stored,
+         );
+         const refused = controller.getConnectionQueryData(
+            "env",
+            "sales",
+            sql,
+            "",
+            undefined,
+            undefined,
+            undefined,
+            {},
+         );
+         await expect(refused).rejects.toBeInstanceOf(BadRequestError);
+         await expect(refused).rejects.toThrow(
+            "a table Publisher stores for a model",
+         );
+         await expect(
+            controller.getConnectionSqlSource("env", "sales", sql),
+         ).rejects.toThrow("a table Publisher stores for a model");
+         expect(runSQL.called).toBe(false);
+         expect(fetchSelectSchema.called).toBe(false);
+      },
+   );
+
+   it("runs a read of the connection's own tables beside stored ones", async () => {
+      const { controller, runSQL } = controllerOn(managed, stored);
+      await controller.getConnectionQueryData(
+         "env",
+         "sales",
+         "SELECT * FROM main.orders",
+         "",
+         undefined,
+         undefined,
+         undefined,
+         {},
+      );
+      expect(runSQL.calledOnce).toBe(true);
+   });
+
+   it("refuses raw SQL with a 503 when the stored tables cannot be read", async () => {
+      const { controller, runSQL } = controllerOn(
+         managed,
+         new ServiceUnavailableError("unread"),
+      );
+      const refused = controller.getConnectionQueryData(
+         "env",
+         "sales",
+         "SELECT * FROM main.orders",
+         "",
+         undefined,
+         undefined,
+         undefined,
+         {},
+      );
+      await expect(refused).rejects.toBeInstanceOf(ServiceUnavailableError);
+      expect(runSQL.called).toBe(false);
+   });
 
    it("runs a single SELECT", async () => {
       const { controller, runSQL } = controllerOn(managed);
@@ -3081,6 +3180,7 @@ describe("ConnectionController: the DuckDB connector's statement separator canno
             manifestTemporaryTable,
             fetchSelectSchema,
          } as unknown as Connection);
+      noStoredTables(controller);
       return { controller, runSQL, manifestTemporaryTable, fetchSelectSchema };
    }
 
@@ -3194,6 +3294,7 @@ describe("ConnectionController.getConnectionQueryData statement usage", () => {
             "getMalloyConnection",
          )
          .resolves(connection);
+      noStoredTables(controller);
       return controller;
    }
 

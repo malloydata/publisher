@@ -1471,6 +1471,17 @@ export async function authorSqlRefusals(
       ) => Promise<BoundCatalogScope | undefined>;
       /** The package-relative path of a model file URL, when it is the package's. */
       modelPathOf?: (url: string) => string | undefined;
+      /**
+       * Why author SQL (`what`, `sql`) on the managed connection of that
+       * name may not run because it names a table Publisher stores for
+       * another package's model, undefined when it names none
+       * (materialization/run/managed_stored_tables.ts).
+       */
+      storedTableRefusal?: (
+         connectionName: string,
+         what: string,
+         sql: string,
+      ) => Promise<string | undefined>;
    } = {},
 ): Promise<string[]> {
    const checks = new Map<string, string>();
@@ -1612,7 +1623,14 @@ export async function authorSqlRefusals(
             refusals.push(
                `${modelPath}: ${managedCatalogMessage(what, connection, refused)}`,
             );
+            continue;
          }
+         const stored = await options.storedTableRefusal?.(
+            connection,
+            what,
+            sql,
+         );
+         if (stored) refusals.push(`${modelPath}: ${stored}`);
       }
    }
    const refuse = (what: string, sql: string) => {

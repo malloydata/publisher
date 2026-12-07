@@ -294,7 +294,7 @@ async function expireDroppedGenerations(
  * without them the reclaim would delete the run's record and leave its tables
  * with nothing that names them.
  */
-function reclaimableEntries(m: Materialization): ManifestEntry[] {
+export function reclaimableEntries(m: Materialization): ManifestEntry[] {
    const entries = Object.values(m.manifest?.entries ?? {});
    const named = new Set(entries.map((e) => recordedTableKey(e)));
    for (const target of writeTargetsIn(m.metadata ?? null)) {

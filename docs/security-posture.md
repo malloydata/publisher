@@ -290,6 +290,16 @@ Concretely:
   offer no attach option that hides a schema, the metadata, file statistics or inlined rows from a
   read-only attach, so this check is the control. A storage destination's own session still reads
   every schema.
+- **A table Publisher stores on a `managed` connection is read only through the model that stores
+  it.** A database-tier build there writes into `main` or a `readableSchemas` schema, so its table
+  is in scope by name, and it may hold rows of a gated source, or rows its base has since deleted,
+  until its next rebuild. The connection's raw SQL routes refuse SQL that names one, its table
+  listing leaves it out and its table, collation and stats reads answer 404, and a package whose
+  `.table()` or `.sql()` source names another package's stored table does not load. A table is
+  known as stored by its ownership mark or, on the routes, by a run record that names it; when
+  those cannot be read the route answers 503 and the load fails, never "none stored"
+  (`packages/server/src/service/materialization/run/managed_stored_tables.ts`). Publisher's own
+  reads (serving, a build, a drop, a reclaim) are not held to this.
 - **Governance is mostly a modeling concern.** `#(authorize)`, `#(access_filter)`, given-scoped
   row-level access, and a package's `index.malloy` surface constrain what a _model_ exposes. They are
   real, and they are the right place to put data policy. They are not end-user authentication:

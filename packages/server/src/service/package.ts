@@ -37,6 +37,11 @@ import {
    connectionsByAddress,
    withoutWithheldKeys,
    unfinalizedPostgresSQL,
+   managedStoredTables,
+   packageOwner,
+   storedTableMessage,
+   storedTableNamedIn,
+   type StoredTables,
 } from "./materialization";
 import {
    type UpstreamSchemaReadings,
@@ -3261,6 +3266,48 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             (connection) => extractScopeOf(connection),
             () => undefined,
          );
+      // A table Publisher stores for another package's model is read only
+      // through that model (managed_stored_tables.ts). A table this package
+      // compiled against exists, and every build marks the table it writes,
+      // so its ownership mark is what names whose it is.
+      const owner = packageOwner(this.environmentName, this.packageName);
+      const storedOn = new Map<string, Promise<StoredTables>>();
+      const storedTableRefusal = async (
+         connectionName: string,
+         what: string,
+         sql: string,
+      ): Promise<string | undefined> => {
+         let read = storedOn.get(connectionName);
+         if (!read) {
+            read = this.getMalloyConnection(connectionName).then((connection) =>
+               managedStoredTables({
+                  connection,
+                  connectionName,
+                  environmentName: this.environmentName,
+                  runs: [],
+               }),
+            );
+            storedOn.set(connectionName, read);
+         }
+         let stored: StoredTables;
+         try {
+            stored = await read;
+         } catch (error) {
+            throw new ServiceUnavailableError(
+               `The tables Publisher stores on managed connection '${connectionName}' could not be read, so package ${this.packageName}, which reads it, does not load until they can be.`,
+               { cause: error },
+            );
+         }
+         const refused = await storedTableNamedIn(
+            sql,
+            connectionName,
+            stored,
+            owner,
+         );
+         return refused
+            ? storedTableMessage(what, connectionName, refused)
+            : undefined;
+      };
       // A refusal names the package file and line of the definition it is in.
       const modelPathOf = (url: string): string | undefined => {
          try {
@@ -3281,6 +3328,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                managedSchemas: schemasOf,
                extractScope,
                modelPathOf,
+               storedTableRefusal,
             })),
          );
       }

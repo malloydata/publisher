@@ -32,6 +32,7 @@ import {
    isRaisedRefusal,
    PackageNotFoundError,
    PayloadTooLargeError,
+   ServiceUnavailableError,
    TableNotFoundError,
    UnconfiguredConnectionError,
 } from "../errors";
@@ -96,11 +97,16 @@ import { ConnectionService } from "../service/connection_service";
 import {
    type ColumnCollations,
    driverStatements,
+   managedStoredTables,
    wrappedRows,
    readColumnCollations,
    readTableStats,
    statsCountRows,
+   storedTableMessage,
+   storedTableNamedIn,
+   type StoredTables,
 } from "../service/materialization";
+import { resolveEnvironmentId } from "../service/resolve_environment";
 import type { ForwardedCollations } from "../service/dialects/types";
 import {
    foldedTablePathParts,
@@ -413,6 +419,32 @@ async function assertManagedTableScope(
          managedCatalogMessage("A table read", connectionName, refused),
       );
    }
+}
+
+/**
+ * `tables`, a listing of schema `schema` on a managed connection, less
+ * every table Publisher stores there (`stored`): a bare resource is read
+ * under `schema` (its last part), a qualified one by its last two parts.
+ */
+function withoutStoredTables<T extends { resource?: string }>(
+   tables: readonly T[],
+   schema: string,
+   stored: StoredTables,
+): T[] {
+   if (stored.size === 0) return [...tables];
+   return tables.filter((t) => {
+      const parts = foldedTablePathParts(
+         t.resource ?? "",
+         MANAGED_DIALECT,
+      )?.map((p) => p.toLowerCase());
+      // Fails closed: a resource it cannot place is left out.
+      if (!parts || parts.length === 0) return false;
+      const key =
+         parts.length === 1
+            ? `${(schema.split(".").pop() ?? "").toLowerCase()}.${parts[0]}`
+            : parts.slice(-2).join(".");
+      return !stored.has(key);
+   });
 }
 
 /**
@@ -886,6 +918,97 @@ export class ConnectionController {
       }
    }
 
+   /**
+    * The tables Publisher stores on managed connection `connectionName`
+    * (materialization/run/managed_stored_tables.ts), which its raw SQL,
+    * listing and table reads never reach; empty for any other connection.
+    * 503 when its catalog or the run store cannot be read: unread is never
+    * "none stored".
+    */
+   private async storedTablesOf(
+      environment: Environment,
+      environmentName: string,
+      connectionName: string,
+   ): Promise<StoredTables> {
+      if (!this.isManagedConnection(environment, connectionName)) {
+         return new Map();
+      }
+      const connection = await this.getMalloyConnection(
+         environmentName,
+         connectionName,
+      );
+      try {
+         const repository =
+            this.environmentStore.storageManager.getRepository();
+         const runs = await repository.listEnvironmentMaterializations(
+            await resolveEnvironmentId(repository, environmentName),
+         );
+         return await managedStoredTables({
+            connection,
+            connectionName,
+            environmentName,
+            runs,
+         });
+      } catch (error) {
+         throw new ServiceUnavailableError(
+            `The tables Publisher stores on managed connection '${connectionName}' could not be read, so this read of it is refused until they can be.`,
+            { cause: error },
+         );
+      }
+   }
+
+   /** Refuse raw SQL on a managed connection that names a table Publisher stores, before it runs. */
+   private async assertNoStoredTableSql(
+      environment: Environment,
+      environmentName: string,
+      connectionName: string,
+      sqlStatement: string,
+   ): Promise<void> {
+      const refused = await storedTableNamedIn(
+         sqlStatement,
+         connectionName,
+         await this.storedTablesOf(
+            environment,
+            environmentName,
+            connectionName,
+         ),
+      );
+      if (refused) {
+         throw new BadRequestError(
+            storedTableMessage("Raw SQL", connectionName, refused),
+         );
+      }
+   }
+
+   /**
+    * On a managed connection, answer a read of a table Publisher stores
+    * (`tablePath`, as the read resolves it) as a table that is not there,
+    * as its listing leaves it out.
+    */
+   private async assertNotStoredTable(
+      environment: Environment,
+      environmentName: string,
+      connectionName: string,
+      tablePath: string,
+   ): Promise<void> {
+      const stored = await this.storedTablesOf(
+         environment,
+         environmentName,
+         connectionName,
+      );
+      const parts = foldedTablePathParts(tablePath, MANAGED_DIALECT);
+      const read = parts ? quotePathParts(parts, MANAGED_DIALECT) : tablePath;
+      if (
+         await storedTableNamedIn(
+            `SELECT * FROM ${read}`,
+            connectionName,
+            stored,
+         )
+      ) {
+         throw new TableNotFoundError(`Table ${tablePath} not found`);
+      }
+   }
+
    /** The schemas raw SQL on a managed connection may name (managed_catalog_scope.ts). */
    private configuredManagedSchemas(
       environment: Environment,
@@ -1220,12 +1343,17 @@ export class ConnectionController {
             tableNames,
          ),
       );
-      // A declared extract target is not one of this package's tables here.
-      return withoutDeclaredTargets(
-         tables,
-         schemaName,
+      const stored = await this.storedTablesOf(
+         environment,
+         environmentName,
          connectionName,
-         targets,
+      );
+      // A declared extract target is not one of this package's tables here,
+      // and a table Publisher stores is no table of the connection's.
+      return withoutStoredTables(
+         withoutDeclaredTargets(tables, schemaName, connectionName, targets),
+         schemaName,
+         stored,
       );
    }
 
@@ -1256,6 +1384,12 @@ export class ConnectionController {
             connectionName,
             sqlStatement,
             this.configuredManagedSchemas(environment, connectionName),
+         );
+         await this.assertNoStoredTableSql(
+            environment,
+            environmentName,
+            connectionName,
+            sqlStatement,
          );
       }
 
@@ -1325,6 +1459,12 @@ export class ConnectionController {
             connectionName,
             request.sql,
             this.configuredManagedSchemas(environment, connectionName),
+         );
+         await this.assertNoStoredTableSql(
+            environment,
+            environmentName,
+            connectionName,
+            request.sql,
          );
       }
       const malloyConnection = await this.getMalloyConnection(
@@ -1459,6 +1599,12 @@ export class ConnectionController {
          tablePath,
          malloyConnection.dialectName,
       );
+      await this.assertNotStoredTable(
+         environment,
+         environmentName,
+         connectionName,
+         tablePath,
+      );
 
       if (connection.type === "duckdb") {
          const attachedDbs =
@@ -1589,6 +1735,12 @@ export class ConnectionController {
             connectionName,
             resolved,
             dialect,
+         );
+         await this.assertNotStoredTable(
+            environment,
+            environmentName,
+            connectionName,
+            resolved,
          );
          const read = () =>
             runWithQueryTimeout(
@@ -1817,6 +1969,12 @@ export class ConnectionController {
                environmentForAdmission,
                connectionName,
             ),
+         );
+         await this.assertNoStoredTableSql(
+            environmentForAdmission,
+            environmentName,
+            connectionName,
+            sqlStatement,
          );
       }
       // A managed connection is metered (statement_usage.ts): the statement

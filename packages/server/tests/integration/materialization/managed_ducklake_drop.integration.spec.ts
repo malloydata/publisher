@@ -6,8 +6,11 @@
  * Postgres), on a real server: the serve connection attaches the catalog
  * read-only, so each write after the build runs, as the build does, on a
  * session that holds it read-write. Every built table carries the package's
- * ownership mark; a caller's drop of a table a newer run replaced drops it;
- * and archiving a `scope: "version"` version drops its auto-run's tables.
+ * ownership mark; the gated source serves from its table, which the
+ * connection's raw SQL, table listing and table reads, and another
+ * package's `.table()`, never reach; a caller's drop of a table a newer run
+ * replaced drops it; and archiving a `scope: "version"` version drops its
+ * auto-run's tables.
  *
  * Opt-in: set PUBLISHER_TEST_POSTGRES_URL to a Postgres server the test may
  * create and drop databases on.
@@ -38,8 +41,12 @@ const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
 const ENV = "e";
 const PKG = "lakedrop";
 
-const MODEL = `#(materialize)
-source: amounts is credible.table('amounts') -> { select: id, amount } extend {
+const MODEL = `##! experimental.givens
+given: TENANT :: string
+
+#(access_filter) tenant = $TENANT
+#(materialize)
+source: amounts is credible.table('amounts') -> { select: id, tenant, amount } extend {
   measure: n is count()
 }
 `;
@@ -195,10 +202,10 @@ describe.skipIf(!url)(
          dataPath = data.dir + "/";
          await withLake(async (w) => {
             await w.run(
-               "CREATE TABLE lake.main.amounts (id BIGINT, amount DECIMAL(12,2))",
+               "CREATE TABLE lake.main.amounts (id BIGINT, tenant VARCHAR, amount DECIMAL(12,2))",
             );
             await w.run(
-               "INSERT INTO lake.main.amounts VALUES (1, 1.10), (2, 2.20)",
+               "INSERT INTO lake.main.amounts VALUES (1, 'a', 1.10), (2, 'b', 2.20)",
             );
          });
          const root = tempDir("managed-drop-root-");
@@ -243,6 +250,22 @@ describe.skipIf(!url)(
          for (const cleanup of cleanups) cleanup();
       });
 
+      /** What the gated source counts for tenant `a`, and what served it. */
+      async function gatedCount() {
+         const res = await call("POST", `${api()}/models/${PKG}.malloy/query`, {
+            query: "run: amounts -> { aggregate: n }",
+            givens: { TENANT: "a" },
+            compactJson: true,
+         });
+         expect([res.status, res.body.message ?? null]).toEqual([200, null]);
+         const [row] = JSON.parse(String(res.body.result)) as { n: number }[];
+         return {
+            servedBy: (res.body.path as { servedBy?: { kind?: string } })
+               .servedBy?.kind,
+            n: row.n,
+         };
+      }
+
       let autoTables: string[] = [];
       const g1 = `amounts_g1_${token}`;
       const g2 = `amounts_g2_${token}`;
@@ -252,6 +275,8 @@ describe.skipIf(!url)(
          const auto = await run({});
          autoTables = tablesOf(auto);
          expect(autoTables.length).toBe(1);
+         // The auto-run's table serves the gated source, under its gate.
+         expect(await gatedCount()).toEqual({ servedBy: "materialized", n: 1 });
 
          const plan = (await call("GET", `${api()}/build-plan`))
             .body as unknown as {
@@ -281,6 +306,80 @@ describe.skipIf(!url)(
          for (const comment of Object.values(found)) {
             expect(comment).toContain("malloy-publisher:table owner=");
          }
+      });
+
+      const conn = () =>
+         `${server.baseUrl}/api/v0/environments/${ENV}/connections/credible`;
+
+      it("refuses raw SQL that names a stored table, and runs the rest", async () => {
+         for (const table of [...autoTables, g1, g2]) {
+            for (const sql of [
+               `SELECT count(*) AS n FROM ${table}`,
+               `SELECT * FROM credible.main.${table}`,
+            ]) {
+               for (const route of ["sqlQuery", "sqlSource"]) {
+                  const refused = await call("POST", `${conn()}/${route}`, {
+                     sqlStatement: sql,
+                  });
+                  expect([
+                     refused.status,
+                     String(refused.body.message),
+                  ]).toEqual([
+                     400,
+                     expect.stringContaining(
+                        "a table Publisher stores for a model",
+                     ),
+                  ]);
+               }
+            }
+         }
+         const base = await call("POST", `${conn()}/sqlQuery`, {
+            sqlStatement: "SELECT count(*)::INTEGER AS n FROM amounts",
+         });
+         expect([base.status, base.body.message ?? null]).toEqual([200, null]);
+      });
+
+      it("leaves stored tables out of the listing, and reads them as absent", async () => {
+         const listed = await call("GET", `${conn()}/schemas/main/tables`);
+         expect(listed.status).toBe(200);
+         const names = (listed.body as unknown as { resource: string }[]).map(
+            (t) => t.resource.split(".").pop(),
+         );
+         expect(names).toContain("amounts");
+         for (const table of [...autoTables, g1, g2]) {
+            expect(names).not.toContain(table);
+            for (const suffix of ["", "/stats"]) {
+               const read = await call(
+                  "GET",
+                  `${conn()}/schemas/main/tables/${table}${suffix}`,
+               );
+               expect(read.status).toBe(404);
+            }
+         }
+         const own = await call("GET", `${conn()}/schemas/main/tables/amounts`);
+         expect(own.status).toBe(200);
+      });
+
+      it("refuses another package's .table() read of a stored table", async () => {
+         const dir = tempDir("managed-drop-reader-");
+         cleanups.push(dir.cleanup);
+         fs.writeFileSync(
+            path.join(dir.dir, "reader.malloy"),
+            `source: copy is credible.table('main.${autoTables[0]}')\n`,
+         );
+         fs.writeFileSync(
+            path.join(dir.dir, "publisher.json"),
+            JSON.stringify({ name: "reader", version: "0.0.1" }),
+         );
+         const published = await call(
+            "POST",
+            `${server.baseUrl}/api/v0/environments/${ENV}/packages`,
+            { name: "reader", location: dir.dir },
+         );
+         expect([published.status, String(published.body.message)]).toEqual([
+            400,
+            expect.stringContaining("a table Publisher stores for a model"),
+         ]);
       });
 
       it("drops a table a newer run replaced at a caller's request", async () => {

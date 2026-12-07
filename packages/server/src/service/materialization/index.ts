@@ -27,6 +27,14 @@ export {
 export { removeStaleBuildDirs } from "./run/materialization_build_session";
 export { MaterializationService } from "./run/materialization_service";
 export { keptTablesResolverFor, Reclaimer } from "./run/reclaimer";
+// A managed connection's routes and a package's load hide Publisher's stored tables.
+export {
+   managedStoredTables,
+   storedTableMessage,
+   storedTableNamedIn,
+   type StoredTables,
+} from "./run/managed_stored_tables";
+export { packageOwner } from "./run/table_mark_sql";
 // The extract binding confirms a generation's snapshot as its build does.
 export { snapshotsChanging } from "./run/extract_catalog";
 // A generated extract refuses an inferred-exact column its readers' gates read.
