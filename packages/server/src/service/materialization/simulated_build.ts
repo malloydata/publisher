@@ -49,7 +49,12 @@ import {
    describedNativeTypes,
    liveCollationsOf,
 } from "./run/column_contract_capture";
-import { capabilitiesOf } from "./domain/dialect";
+import { capabilitiesOf, readsCollationsPerDataset } from "./domain/dialect";
+import {
+   containerOfTableName,
+   type TargetContainerReading,
+} from "./domain/target_containers";
+import { readTargetContainer } from "./run/target_container_read";
 import { connectionConfigOf } from "../connection_type";
 import { PUBLISHER } from "../dialects/publisher";
 import { BigQueryCatalog, columnKey } from "./serve/collation/bigquery";
@@ -113,6 +118,11 @@ interface SimulatedTable {
    method: PredictionMethod;
    /** Each string column's live collation, when the build SQL's were read. */
    liveCollations?: ReadonlyMap<string, Collation>;
+   /**
+    * BigQuery: each string column's collation as a build's contract would
+    * record it, from a dry run; a column absent is unknown.
+    */
+   recordedCollations?: ReadonlyMap<string, string>;
    /** The key checks a build would record, predicted. */
    keys: readonly PredictedKey[];
    /** What simulation states of the table, each with its basis. */
@@ -218,7 +228,7 @@ interface SimulateBuildRequest {
 }
 
 /** One instruction's table in the compiled plan. */
-interface PlannedInstruction {
+export interface PlannedInstruction {
    address: string;
    sourceID: string;
    source: PersistSource;
@@ -408,36 +418,41 @@ async function noted<T>(
 }
 
 /**
- * Whether a simulated build reads its strings' collations from a dry run of
- * the build SQL ({@link dryRunCollations}) rather than from statements
- * (`liveCollationReads`, in `run/warehouse_sql.ts`): BigQuery, whose
- * collations are read per dataset.
+ * One run's BigQuery reads, by key, shared by every table the run simulates
+ * so a canary dry run, a dataset's catalog and a destination dataset are
+ * each read once per run. Never kept between runs: a read that failed stays
+ * failed in the map, and the next save asks again.
  */
-function readsCollationsByDryRun(dialect: string): boolean {
-   return capabilitiesOf(dialect).stringCollation === "dataset";
-}
+export type RunReads = Map<string, Promise<unknown>>;
 
 /**
- * BigQuery: the collation each of `columns` of `sql` would hold in a table
- * a build wrote from it, named as a build's contract records it (`binary`,
- * or `bigquery:<name>`), read without running it from one dry run of `sql`.
- * It is the query-time check's own read (`BigQueryCatalog.resultCollations`):
- * a `CREATE TABLE AS` keeps each column's collation, which the dry run's
- * result schema names. A column reads `binary` only when the result schema
- * names no collation for it and every table the dry run references lists no
- * collated column in its dataset's catalog. A column the dry run leaves
- * unproved is absent, which the caller reads as unknown, never as binary.
+ * BigQuery: the collation each of `columns` of `sql` would hold in the table
+ * a build writes at `tableName`, named as a build's contract records it
+ * (`binary`, or `bigquery:<name>`), read without running `sql`, from one dry
+ * run of it. It is the query-time check's own read
+ * (`BigQueryCatalog.resultCollations`): a `CREATE TABLE AS` keeps each
+ * column's collation, which the dry run's result schema names. A column
+ * reads `binary` only when the result schema names no collation for it,
+ * every table the dry run references lists no collated column in its
+ * dataset's catalog, and the destination dataset sets no default collation
+ * (which a column created with none takes). A column left unproved is
+ * absent, which the caller reads as unknown, never as binary.
  *
- * Throws when the dry run itself failed (a rate limit, the network, a
- * refused job), so the caller notes it and reads again. A `publisher` proxy
- * runs no dry run here (the host holds the warehouse connection), so every
- * column is absent.
+ * Throws when a read a later save may answer failed: the dry run itself (a
+ * rate limit, the network, a refused job), a referenced dataset's catalog,
+ * or the destination dataset's metadata. The caller notes it and reads
+ * again. A `publisher` proxy runs no dry run here (the host holds the
+ * warehouse connection), so every column is absent.
  */
-export async function dryRunCollations(
-   connection: MalloyConnection,
-   sql: string,
-   columns: readonly string[],
-): Promise<Map<string, string>> {
+export async function dryRunCollations(args: {
+   connection: MalloyConnection;
+   sql: string;
+   columns: readonly string[];
+   /** The table a build writes, unquoted: its container is the destination dataset. */
+   tableName: string;
+   reads: RunReads;
+}): Promise<Map<string, string>> {
+   const { connection, columns, reads } = args;
    const config = connectionConfigOf(connection) as
       | { type?: unknown }
       | undefined;
@@ -445,22 +460,57 @@ export async function dryRunCollations(
       return new Map();
    }
    const read = await new BigQueryCatalog(
-      new Map(),
+      reads,
       catalogIO(connection),
       connection.name,
    ).resultCollations(
-      sql,
+      args.sql,
       columns.map((c) => [c]),
    );
    if (read.gap === "dry_run_failed") {
       throw new Error("the build SQL's dry run failed");
    }
-   return new Map(
+   if (read.gap === "referenced_table_unread") {
+      throw new Error("a dataset the build SQL reads could not be read");
+   }
+   const out = new Map(
       columns.flatMap((c) => {
          const identity = read.identities.get(columnKey([c]));
          return identity === undefined ? [] : [[c, identity] as const];
       }),
    );
+   const binary = [...out].filter(([, id]) => id === BINARY_COLLATION);
+   if (
+      binary.length > 0 &&
+      !(await createsBinaryStrings(connection, args.tableName, reads))
+   ) {
+      for (const [c] of binary) out.delete(c);
+   }
+   return out;
+}
+
+/**
+ * Whether a string column a build creates with no collation at `tableName`
+ * is byte-wise: its dataset was read and sets no default collation. Read
+ * once per run and dataset. False for a name with no dataset, and for a
+ * dataset not found or not read; throws when the read fails.
+ */
+async function createsBinaryStrings(
+   connection: MalloyConnection,
+   tableName: string,
+   reads: RunReads,
+): Promise<boolean> {
+   const container = containerOfTableName(tableName);
+   if (container === undefined) return false;
+   const key = JSON.stringify([connection.name, "destination", container]);
+   let reading = reads.get(key) as Promise<TargetContainerReading> | undefined;
+   if (!reading) {
+      reading = readTargetContainer(connection, container);
+      reading.catch(() => undefined);
+      reads.set(key, reading);
+   }
+   const found = await reading;
+   return "found" in found && found.defaultCollation === undefined;
 }
 
 /** What one table's metadata reads found, from the cache or read now. */
@@ -472,6 +522,7 @@ async function tableReads(
       cache: SimulationCache;
       note: (note: SimulationNote) => void;
       budget: ReadBudget;
+      bigqueryReads: RunReads;
    },
 ): Promise<CachedRead> {
    const cached = context.cache.read(planned.address, readSQL);
@@ -510,11 +561,18 @@ async function tableReads(
             retry,
          );
       }
-      if (readsCollationsByDryRun(connection.dialectName)) {
+      if (readsCollationsPerDataset(connection.dialectName)) {
          recorded = await noted(
             context.budget,
             noteOf("collations"),
-            () => dryRunCollations(connection, readSQL, names.strings),
+            () =>
+               dryRunCollations({
+                  connection,
+                  sql: readSQL,
+                  columns: names.strings,
+                  tableName: planned.physicalTableName,
+                  reads: context.bigqueryReads,
+               }),
             retry,
          );
          // Every string is judged, the ones the dry run left unproved (or
@@ -567,8 +625,8 @@ async function tableReads(
    return read;
 }
 
-/** One table's prediction, entry included. */
-async function simulateTable(
+/** One table's prediction, entry included. Exported for its spec. */
+export async function simulateTable(
    planned: PlannedInstruction,
    context: {
       runPlan: RunPlan;
@@ -580,6 +638,7 @@ async function simulateTable(
       packagePath: string;
       note: (note: SimulationNote) => void;
       budget: ReadBudget;
+      bigqueryReads: RunReads;
    },
 ): Promise<SimulatedTable> {
    const { runPlan, sql, builtAt } = context;
@@ -648,6 +707,7 @@ async function simulateTable(
       }),
       method,
       ...(reads.live ? { liveCollations: reads.live } : {}),
+      ...(reads.recorded ? { recordedCollations: reads.recorded } : {}),
    };
    const keys = await predictKeys(base, runPlan, context);
    const facts = await simulationFacts(base, source, keys, context);
@@ -961,6 +1021,7 @@ async function simulateBuildUnmetered(
    const notes: SimulationNote[] = [];
    const note = (n: SimulationNote) => notes.push(n);
    const budget = new ReadBudget(READ_BUDGET_MS, READ_TIMEOUT_MS);
+   const bigqueryReads: RunReads = new Map();
    const relation = upstreamRelationOf(planned, runPlan);
    for (const p of planned) {
       let sql: string;
@@ -996,6 +1057,7 @@ async function simulateBuildUnmetered(
          packagePath: request.packagePath,
          note,
          budget,
+         bigqueryReads,
       });
       tables.set(p.address, table);
       entries[p.address] = table.entry;

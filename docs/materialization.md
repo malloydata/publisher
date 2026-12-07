@@ -1945,13 +1945,15 @@ had its full 15 seconds and ran out of time is cached as unread until
 `reload_package`: asking again on every save would issue the same too-slow scan each time. When its
 time is up a key count, a stats read or a native-type read is aborted where its driver takes the
 signal (BigQuery); on Postgres and DuckDB the driver does not, so the statement is abandoned and
-keeps running in the warehouse until it finishes. A describe and a collation read (one catalog
-statement each) are abandoned on every connector.
+keeps running in the warehouse until it finishes. A describe and a collation read are abandoned on
+every connector.
 What did not read never reaches the contract as if it had: a database string column whose collation
 read failed (it errored, ran out of time, or answered no judgment for that column) is recorded
 `compare: none, compareFrom: unread`, as a build whose catalog read failed records it, and when the
 native-type read fails after a describe the types are Malloy's guesses, said `method: declared`, and
-never recorded gate-exact.
+never recorded gate-exact. BigQuery is the exception: a string recorded with no collation would read
+as byte-wise there, so a string whose collation read failed is predicted `unknown`, which answers
+live, and the read is asked again on the next save.
 Which connectors are described is decided per dialect (`describesWithoutRunning`), never inferred
 from another capability.
 
@@ -1961,7 +1963,7 @@ What is read, by connector:
 | --- | --- | --- | --- |
 | DuckDB (and MotherDuck) | `DESCRIBE` of the SELECT, planned, never run | the same `DESCRIBE` | the instance's `default_collation` and `COLLATE` definitions |
 | Postgres | the row descriptor of a `LIMIT 0` | `pg_typeof` of each column of an all-NULL row joined to the SELECT `WHERE false` (no modifier: `numeric`, not `numeric(10,2)`, unless the column is a plain copy) | `pg_collation_for` under `WHERE false` |
-| BigQuery | a dry run | the dry run's schema, as Malloy reads it | a dry run of the build SQL: each column's collation as its result schema names it (`binary` only when every table it reads lists no collated column in its dataset's `INFORMATION_SCHEMA`), as a build records it; a column the dry run does not settle, and every column through a `publisher` proxy, is unknown |
+| BigQuery | a dry run | the dry run's schema, as Malloy reads it | a dry run of the build SQL: each column's collation as its result schema names it, as a build records it. A column reads `binary` only when every table the SQL reads lists no collated column in its dataset's `INFORMATION_SCHEMA`, and the destination dataset sets no default collation, which a build's column would take. A column the dry run does not settle, and every column through a `publisher` proxy, is unknown. The dry run bills nothing, but each `INFORMATION_SCHEMA` read is billed (10 MB minimum for each catalog view it reads); each dataset is read once per simulation |
 | MySQL, Snowflake, Databricks, Trino, SQL Server, others | not described: their connector may run the statement (MySQL's `CREATE TEMPORARY TABLE … AS`) or create an object (a temporary view), so the declared output is used | the declared output's | not read: `not_knowable_locally` |
 
 **Binding and serving.** The simulated entries bind as a run's manifest does. Every read of a
