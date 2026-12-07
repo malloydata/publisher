@@ -518,9 +518,9 @@ source: v2 is raw extend { where: amount > 0 }
             const message =
                await loadError(`${RAW}source: orders is raw extend {
   measure: n is count()
-  #@ persist name="t5"
+  #(materialize) name="t5"
   view: by_a is { group_by: category; aggregate: n }
-  #@ persist name="t5"
+  #(materialize) name="t5"
   view: by_b is { group_by: amount; aggregate: n }
 }
 `);
