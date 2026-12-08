@@ -70,7 +70,6 @@ import {
 } from "../service/managed_catalog_scope";
 import { assertSingleSelect } from "../service/single_select";
 import {
-   assertNoRawSqlOnBoundConnection,
    assertNotDeclaredTarget,
    MANAGED_DIALECT,
    routeExtractTargets,
@@ -818,26 +817,6 @@ export class ConnectionController {
       return routeExtractTargets(pkg.getMalloyConfig(), connectionName);
    }
 
-   /** Refuse raw SQL at package scope on a connection the package extracts into, before any SQL is read. */
-   private async assertNoPackageExtractRawSql(
-      environment: Environment,
-      connectionName: string,
-      packageName: string | undefined,
-      versionId: VersionRef,
-   ): Promise<void> {
-      if (!packageName) return;
-      assertNoRawSqlOnBoundConnection(
-         await this.packageExtractTargets(
-            environment,
-            connectionName,
-            packageName,
-            versionId,
-         ),
-         connectionName,
-         packageName,
-      );
-   }
-
    /** Refuse a package-scoped read of a declared extract target's table, before anything is read. */
    private async assertNoPackageExtractTarget(
       environment: Environment,
@@ -1240,12 +1219,6 @@ export class ConnectionController {
       const environment = await this.environmentStore.getEnvironment(
          parseEnvironmentName(environmentName),
          false,
-      );
-      await this.assertNoPackageExtractRawSql(
-         environment,
-         connectionName,
-         packageName,
-         versionId,
       );
       const singleSelect = this.singleSelectKind(environment, connectionName);
       if (singleSelect) {
@@ -1790,12 +1763,6 @@ export class ConnectionController {
             false,
          );
       environmentForAdmission.assertCanAdmitQuery();
-      await this.assertNoPackageExtractRawSql(
-         environmentForAdmission,
-         connectionName,
-         packageName,
-         versionId,
-      );
 
       // A managed database or a locked-down DuckDB connection runs one SELECT
       // and nothing else (single_select.ts).
@@ -2076,12 +2043,6 @@ export class ConnectionController {
             false,
          );
       environmentForAdmission.assertCanAdmitQuery();
-      await this.assertNoPackageExtractRawSql(
-         environmentForAdmission,
-         connectionName,
-         packageName,
-         versionId,
-      );
 
       // A CREATE is not a SELECT: refused on a managed database outright.
       if (this.isManagedConnection(environmentForAdmission, connectionName)) {

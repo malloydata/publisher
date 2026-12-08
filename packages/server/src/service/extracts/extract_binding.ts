@@ -21,15 +21,17 @@
  * - every other `credible` table moves to the destination's name for it, as
  *   the served copy's same-catalog move does (`destinationTablePath`), held
  *   to the managed connection's own scope;
- * - `.sql()` on it is refused, and a `sql_*` expression is refused at load
- *   (duckdb_lockdown.ts reads {@link extractScopeOf}).
+ * - a `.sql()` source's tables move the same way, each in place in its text;
+ *   one naming a declared target is refused, since a target is read through
+ *   its `.table()`.
  *
  * Its SQL runs on the destination's session, which reads the whole catalog,
- * so it is the security boundary between packages, and each statement it
- * runs is checked first: every table named in full, in a schema the managed
- * connection may read (each a base table made only of files its storage
- * scope reaches, same_catalog_tables.ts) or one of this package's own
- * extract tables, never a declared target's name in `main`. An extract it
+ * so each statement it runs is held to what the managed connection reads,
+ * plus the tables Publisher writes in the extract schema: every table named
+ * in full, in a schema the managed connection may read (each a base table
+ * made only of files its storage scope reaches, same_catalog_tables.ts), or
+ * a base table of the extract schema (this package's own extracts, and any
+ * other read by name), never a declared target's name in `main`. An extract it
  * reads must not have been refused at load (`EXTRACT_REFUSED`), must have a
  * generation its manifest entry names and the destination holds
  * (`EXTRACT_AWAITING_BUILD`), and that entry's `dataAsOf` must be within its
@@ -67,6 +69,7 @@ import {
    type QueryRecord,
    type QueryRunStats,
    type RunSQLOptions,
+   type SQLSchemaRequest,
    type SQLSourceDef,
    type StreamingConnection,
    type TableSourceDef,
@@ -89,7 +92,6 @@ import type { components } from "../../api";
 import {
    BadRequestError,
    ConnectionNotFoundError,
-   ExtractSqlRefusedError,
    ExtractUnavailableError,
    type ExtractTargetForm,
    type ExtractUnavailableReason,
@@ -109,8 +111,11 @@ import { runInternalSQL } from "../duckdb_lockdown";
 import {
    type BoundReads,
    boundCatalogReads,
+   isPlainTableName,
    managedCatalogMessage,
    managedTablePathRefusal,
+   moveTableReferences,
+   type TableMove,
 } from "../managed_catalog_scope";
 import { destinationTablePath } from "../materialization/domain/destination_table_path";
 import {
@@ -201,7 +206,6 @@ import {
    EXTRACT_DECLARATIONS_HEADER,
    boundExtractFiles,
    declaresExtract,
-   extractRawSqlMessage,
    extractTargetTableOf,
    persistNoteSpans,
    formatExtractFindings,
@@ -1510,6 +1514,18 @@ export class ExtractBoundConnection implements Connection {
       }
       const destination = await this.destinationConnection();
       for (const [key, path] of Object.entries(pending)) {
+         const published = this.publishedPath(path.split("."));
+         if (published) {
+            const read = await this.publishedSchema(
+               key,
+               published,
+               destination,
+               options,
+            );
+            if ("error" in read) errors[key] = read.error;
+            else schemas[key] = read.schema;
+            continue;
+         }
          const moved = this.moved(path);
          if (typeof moved !== "string") {
             errors[key] = moved.error;
@@ -1555,6 +1571,56 @@ export class ExtractBoundConnection implements Connection {
          }
       }
       return { schemas, errors };
+   }
+
+   /**
+    * The table `parts` name in the destination's extract schema, named in
+    * full (`<destination>.<schema>.<table>`), as the destination writes it;
+    * undefined for any other path. Publisher writes extracts there, and a
+    * model reads one by its physical name as any reader of the database may.
+    */
+   private publishedPath(parts: readonly string[]): string | undefined {
+      const d = this.args.destination!;
+      const [catalog, schema, table] = parts.map((p) =>
+         p.replace(/^"|"$/g, "").toLowerCase(),
+      );
+      return parts.length === 3 &&
+         catalog === d.name.toLowerCase() &&
+         schema === d.schema.toLowerCase() &&
+         isPlainTableName(table)
+         ? `${d.name}.${d.schema}.${table}`
+         : undefined;
+   }
+
+   /** The schema of a table of the extract schema read by name, when it is a base table. */
+   private async publishedSchema(
+      key: string,
+      published: string,
+      destination: Connection,
+      options: FetchSchemaOptions,
+   ): Promise<{ schema: TableSourceDef } | { error: string }> {
+      const table = published.split(".")[2];
+      const facts = await this.extractFacts([table], destination);
+      if (!facts.get(table)?.baseTable) {
+         return {
+            error: `${published} is not a base table of the storage destination's extract schema`,
+         };
+      }
+      const fetched = await destination.fetchSchemaForTables(
+         { [key]: published },
+         options,
+      );
+      const schemaOf = fetched.schemas[key];
+      if (!schemaOf) {
+         return { error: fetched.errors[key] ?? `no schema for ${published}` };
+      }
+      return {
+         schema: {
+            ...schemaOf,
+            connection: this.args.name,
+            tablePath: published,
+         },
+      };
    }
 
    /** Where a non-target path moves on the destination, or why it may not. */
@@ -1744,10 +1810,82 @@ export class ExtractBoundConnection implements Connection {
          : { columns: prediction.columns };
    }
 
-   async fetchSchemaForSQLStruct(): Promise<{ error: string }> {
+   /**
+    * A `.sql()` source's schema, its text moved as a `.table()` path is
+    * ({@link moveSql}) and admitted as a statement is; its compiled source
+    * runs the moved text.
+    */
+   async fetchSchemaForSQLStruct(
+      sqlRef: SQLSchemaRequest,
+      options: FetchSchemaOptions,
+   ): Promise<
+      | { structDef: SQLSourceDef; error?: undefined }
+      | { error: string; structDef?: undefined }
+   > {
+      const destinationOf = this.args.destination;
+      if (!destinationOf) {
+         return this.args.managed.fetchSchemaForSQLStruct(sqlRef, options);
+      }
+      const moved = await this.moveSql(sqlRef.selectStr);
+      if ("refused" in moved) return { error: moved.refused };
+      const destination = await this.destinationConnection();
+      try {
+         await this.admit(moved.sql, destination);
+      } catch (error) {
+         return {
+            error: this.asWritten(
+               error instanceof Error ? error.message : String(error),
+            ),
+         };
+      }
+      const fetched = await destination.fetchSchemaForSQLStruct(
+         { ...sqlRef, connection: destinationOf.name, selectStr: moved.sql },
+         options,
+      );
+      if (!fetched.structDef) {
+         return { error: this.asWritten(fetched.error ?? "no schema") };
+      }
       return {
-         error: `extract-raw-sql: ${extractRawSqlMessage("A .sql() source", this.args.name)}`,
+         structDef: {
+            ...fetched.structDef,
+            connection: this.args.name,
+            selectStr: moved.sql,
+         },
       };
+   }
+
+   /**
+    * `sql` with each table moved to the destination as a `.table()` path of
+    * it moves: a managed table to the destination's name for it, a table of
+    * the extract schema named in full as it is. A declared target, or
+    * anything else, is refused.
+    */
+   private moveSql(
+      sql: string,
+   ): Promise<{ sql: string } | { refused: string }> {
+      const d = this.args.destination!;
+      const what = "A .sql() source";
+      return moveTableReferences(sql, (parts): TableMove => {
+         const path = parts.join(".");
+         const shown = `'${path}'`;
+         const target = this.targetOf(path);
+         if (target) {
+            return {
+               refused: `${what} on '${this.args.name}' names ${shown}, the extract target ${target.declared}: read an extract through its target's .table()`,
+            };
+         }
+         const placed = destinationTablePath(path, {
+            connection: this.args.name,
+            destination: d.name,
+            schemas: this.readable(),
+         });
+         if (placed) return { to: placed };
+         const published = this.publishedPath(parts);
+         if (published) return { to: published };
+         return {
+            refused: managedCatalogMessage(what, this.args.name, shown),
+         };
+      });
    }
 
    /**
@@ -1828,8 +1966,8 @@ export class ExtractBoundConnection implements Connection {
       const read = await boundCatalogReads(renamed, scope);
       if ("refused" in read) {
          const name = this.args.name;
-         throw new ExtractSqlRefusedError(
-            `A statement on '${name}' reads ${this.asWritten(read.refused)}, which it may not: in a package that declares extracts into '${name}', SQL on it reads only one SELECT over the package's own extracts and the tables of ${name}'s main schema or one its readableSchemas lists`,
+         throw new BadRequestError(
+            `A statement on '${name}' reads ${this.asWritten(read.refused)}, which it may not: SQL on '${name}' reads one SELECT over tables named in full, in ${name}'s main schema or one its readableSchemas lists, or in the storage destination's extract schema`,
          );
       }
       // A declared target's name in `main` is never read in its place.
@@ -2100,20 +2238,21 @@ export class ExtractBoundConnection implements Connection {
       return String(rows[0]?.id);
    }
 
-   /** Every table `reads` names: a generation that is a base table, a moved table in scope. */
+   /** Every table `reads` names: a base table of the extract schema, a moved table in scope. */
    private async checkTables(
       reads: BoundReads,
       destination: Connection,
       scope: BoundCatalogScope,
    ): Promise<void> {
-      if (reads.extracts.length > 0) {
-         const facts = await this.extractFacts(reads.extracts, destination);
-         for (const table of new Set(reads.extracts)) {
+      const published = [...reads.extracts, ...reads.published];
+      if (published.length > 0) {
+         const facts = await this.extractFacts(published, destination);
+         for (const table of new Set(published)) {
             if (facts.get(table)?.baseTable) continue;
             const target = this.targetByGeneration(table);
-            if (!target) {
-               throw new ExtractSqlRefusedError(
-                  `A statement on ${this.args.name} reads a table that is not one of this package's extracts`,
+            if (!target || !reads.extracts.includes(table)) {
+               throw new BadRequestError(
+                  `A statement on ${this.args.name} reads a table of the storage destination's extract schema that is not a base table`,
                );
             }
             throw this.unavailable(
@@ -2135,7 +2274,7 @@ export class ExtractBoundConnection implements Connection {
             },
          ).catch(() => false);
          if (!ok) {
-            throw new ExtractSqlRefusedError(
+            throw new BadRequestError(
                `A statement on ${this.args.name} reads a table that is not a base table made only of files ${this.args.name} may read`,
             );
          }
@@ -2535,7 +2674,8 @@ function isUnknownConnection(error: unknown): boolean {
  * The managed DuckLake connection a generated extract's query reads as its
  * origin, if any: a connection configured `managed` that the package does not
  * extract into, or one it does that the query reads outside a chain (a
- * `.table()` naming none of its extracts' targets). A chained extract reads
+ * `.table()` naming none of its extracts' targets, a `.sql()` or a
+ * `.virtual()`). A chained extract reads
  * an upstream's copy there, and is not refused. A `storage=` on such a source
  * has no extract form: the source builds in that connection itself.
  */
@@ -2872,6 +3012,19 @@ export class ExtractBinder {
          text,
          [...(byName?.values() ?? [])].flatMap(({ bound }) =>
             bound instanceof ExtractBoundConnection ? bound.targetNames : [],
+         ),
+      );
+   }
+
+   /**
+    * The addresses this package's extracts are bound at, as the served scan
+    * bound them, lower case: what its readers compile to.
+    */
+   ownAddresses(): ReadonlySet<string> {
+      const byName = this.adopted ? this.resolved.get(this.adopted) : undefined;
+      return new Set(
+         [...(byName?.values() ?? [])].flatMap(({ bound }) =>
+            bound instanceof ExtractBoundConnection ? [...bound.addresses] : [],
          ),
       );
    }
@@ -4349,8 +4502,7 @@ export class ExtractBinder {
                   config?.config?.type === "ducklake" && !extractedInto.has(c),
             );
             const read = d.unchainedRead
-               ? // malloy-text: a refusal's message, naming the read as its author wrote it
-                 `${d.unchainedRead.connection}.table('${d.unchainedRead.path}'), a managed destination catalog`
+               ? `${d.unchainedRead.shown}, a managed destination catalog`
                : outside
                  ? `${outside[0]}, a DuckLake catalog`
                  : undefined;

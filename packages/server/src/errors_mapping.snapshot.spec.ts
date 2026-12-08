@@ -51,7 +51,6 @@ import {
    MaterializationConflictError,
    IndexSourceUnbuiltError,
    ExtractRefinementRefusedError,
-   ExtractSqlRefusedError,
    ExtractTargetRefusedError,
    ExtractTimezoneRefusedError,
    ExtractUnavailableError,
@@ -654,20 +653,6 @@ const CASES: Array<[string, () => unknown]> = [
                modelPath: "sales.malloy",
             },
             "day",
-         ),
-   ],
-   [
-      "ExtractSqlRefusedError",
-      () =>
-         new ExtractSqlRefusedError(
-            "A statement on 'credible' reads 'credible.crm.secret', which it may not: in a package that declares extracts into 'credible', SQL on it reads only one SELECT over the package's own extracts and the tables of credible's main schema or one its readableSchemas lists",
-         ),
-   ],
-   [
-      "ExtractSqlRefusedError package route",
-      () =>
-         new ExtractSqlRefusedError(
-            "extract-raw-sql: raw SQL on credible is refused in package sales, which declares extracts into it (credible.orders): an extract is read only through the package's models, and credible's own tables of those names are not the extract. Query it through a model, or run raw SQL on the environment's credible connection, which reads the database as it is.",
          ),
    ],
    [

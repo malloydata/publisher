@@ -48,7 +48,12 @@ stands in front of Publisher and does all of the following:
      model gate applies. On a connection whose driver accepts more than one statement, or anything
      but a SELECT, that SQL can modify data or the schema as far as those credentials allow; only a
      DuckDB-backed connection and a managed database hold it to a single SELECT (below). Restrict
-     these routes to callers you would give the connection's credentials;
+     these routes to callers you would give the connection's credentials. These routes, and the
+     table and listing routes below, read whatever the connection's credentials reach (a managed
+     DuckLake connection reaches its `main` schema and the schemas its `readableSchemas` lists),
+     and Publisher's own stored tables and extracts are no exception: Publisher hides none of its
+     own tables from them, at environment or package scope, and time travel (`AT (VERSION => n)`)
+     is allowed. Restricting who may call them is the gateway's job;
    - a connection's table stats route (`…/connections/{connectionName}/schemas/{schemaName}/tables/{tablePath}/stats`,
      on every prefix, from the release that adds it). It returns no row value, but it describes
      the size of any table the connection can read, the model's gates aside. On DuckDB and
@@ -372,7 +377,8 @@ a source that should not answer schema questions to outsiders wants a lock as we
   ([materialization.md](materialization.md#the-served-copy-materialization-v2)). An extract's copy
   in a storage destination holds the rows of a query read for no caller, and its gates are enforced
   per caller over the copy ([extracts.md](extracts.md)). Tables are named predictably, by package
-  and source. So **never configure a storage
+  and source. A model that reads one by its physical name loads with a
+  `physical-table-read-by-name` warning, since the name changes on a rebuild. So **never configure a storage
   destination's catalog, schema, data path or DuckDB file as an environment connection that models
   can name**: through it, any package could read another package's gated rows by table name.
   Publisher warns at environment load when a DuckLake connection names the same catalog and

@@ -213,6 +213,10 @@ import {
 import { extractBinderOf } from "./extracts/extract_binding";
 import { scrubPhysicalNames } from "./extracts/extract_name";
 import {
+   physicalTableReads,
+   type PhysicalTableRead,
+} from "./physical_table_reads";
+import {
    GENERATED_PREFIX,
    isGeneratedExtractName,
 } from "./extracts/extract_scan";
@@ -1437,6 +1441,15 @@ export class Model {
    public authorSqlInventory(): AuthorSqlInventory {
       this.authorSql ??= authorSqlInventory(this.modelDef ?? {});
       return this.authorSql;
+   }
+
+   /** {@link physicalTableReads}'s memo; a model's IR never changes. */
+   private physicalReads: PhysicalTableRead[] | undefined;
+
+   /** The reads this model makes of a Publisher-written table by its physical name; none when it did not compile. */
+   public physicalTableReads(): PhysicalTableRead[] {
+      this.physicalReads ??= physicalTableReads(this.modelDef ?? {});
+      return this.physicalReads;
    }
 
    /** The compiled query of each notebook cell that runs one, with the model state its query compiled in. */

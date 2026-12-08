@@ -185,6 +185,11 @@ export interface BoundReads {
    moved: [string, string][];
    /** The package's own extract tables. */
    extracts: string[];
+   /**
+    * Other tables of the extract schema, read by name: Publisher's own
+    * (another package's extract, a generation no binding names).
+    */
+   published: string[];
 }
 
 /** The names a node's own `WITH` declares (its `cte_map`), lower case. */
@@ -221,11 +226,13 @@ export const SESSION_DISCLOSING_FUNCTIONS: ReadonlySet<string> = new Set([
 /**
  * Why a statement on a package's extract-bound connection may not run (the
  * first reference it may not make, described as written), or what it reads.
- * Stricter than a managed connection's own check: the statement runs on a
- * destination's session, which reads the whole catalog with a credential no
- * scope narrows, so every table must be named in full, in `scope.catalog`,
- * and be either in a schema the managed connection may read or one of this
- * package's own extracts; an unqualified name only as a CTE in scope where
+ * Held to what the managed connection reads, plus the destination's extract
+ * schema: the statement runs on a destination's session, which reads the
+ * whole catalog with a credential no scope narrows, so every table must be
+ * named in full, in `scope.catalog`, and be in a schema the managed
+ * connection may read or in the extract schema, where Publisher writes its
+ * extracts (this package's own, read at the snapshot its binding names, and
+ * any other, read by name); an unqualified name only as a CTE in scope where
  * it is named (one its own `SELECT` or an enclosing one declares), since
  * DuckDB reads any other unqualified name as a table of the session's own.
  * Functions and table functions are held as on a managed connection, and a
@@ -236,7 +243,7 @@ export function boundCatalogReadsInParse(
    statements: unknown,
    scope: BoundCatalogScope,
 ): { refused: string } | { reads: BoundReads } {
-   const reads: BoundReads = { moved: [], extracts: [] };
+   const reads: BoundReads = { moved: [], extracts: [], published: [] };
    let refused: string | undefined;
    const walk = (node: unknown, ctes: ReadonlySet<string>): void => {
       if (refused || node === null || typeof node !== "object") return;
@@ -255,35 +262,35 @@ export function boundCatalogReadsInParse(
             str(record.table_name),
          ];
          const shown = `'${[c, s, t].filter(Boolean).join(".")}'`;
-         // Time travel: only an extract generation, at exactly the snapshot
-         // its binding names; nothing else is read at another version.
+         // A generation this package's readers compile to is read at
+         // exactly the snapshot its binding names (as the rename writes it),
+         // or with none bound, at no version; any other read of a table of
+         // the extract schema is a read of it by name, at any version. A
+         // table of the managed connection's is read at no version, since
+         // the destination's credential reaches files its scope does not.
          const at = record.at_clause as
             | { unit?: unknown; expr?: { value?: { value?: unknown } } }
             | null
             | undefined;
-         const isExtract =
-            c === scope.catalog &&
-            s === scope.extractSchema &&
-            scope.extracts.has(t);
-         const bound = isExtract ? scope.snapshots?.get(t) : undefined;
+         const inExtractSchema =
+            c === scope.catalog && s === scope.extractSchema;
+         const bound = scope.snapshots?.get(t);
          const version =
             at && at.unit === "VERSION" ? Number(at.expr?.value?.value) : NaN;
-         if (at) {
-            if (!isExtract || bound === undefined || version !== bound) {
-               refused = `${shown} at another version`;
-            }
-         } else if (bound !== undefined) {
-            refused = `${shown} not at the snapshot its binding names`;
-         }
+         const isExtract =
+            inExtractSchema &&
+            scope.extracts.has(t) &&
+            (bound === undefined ? !at : version === bound);
+         if (at && !inExtractSchema) refused = `${shown} at another version`;
          if (refused) return;
          if (!isPlainTableName(t)) refused = shown;
          else if (!c && !s) {
             if (!inScope.has(t)) refused = shown;
          } else if (c !== scope.catalog) refused = shown;
          else if (scope.schemas.has(s)) reads.moved.push([s, t]);
-         else if (s === scope.extractSchema && scope.extracts.has(t)) {
-            reads.extracts.push(t);
-         } else refused = shown;
+         else if (isExtract) reads.extracts.push(t);
+         else if (inExtractSchema) reads.published.push(t);
+         else refused = shown;
       } else if (
          record.class === "FUNCTION" &&
          SESSION_DISCLOSING_FUNCTIONS.has(str(record.function_name))
@@ -326,6 +333,122 @@ export async function boundCatalogReads(
       };
    }
    return boundCatalogReadsInParse(parsed.statements, scope);
+}
+
+/** Where one table reference moves, or why it may not. */
+export type TableMove = { to: string } | { refused: string };
+
+/**
+ * `sql`, one SELECT, with each table it names rewritten where `place` puts
+ * it, or the first reference `place` refuses. `place` takes a reference's
+ * parts as written, lower case (`[t]`, `[s, t]` or `[c, s, t]`). A name a
+ * `WITH` in scope declares is left as written, and so is every character
+ * outside a table's path. SQL DuckDB's parser does not serialize as one
+ * SELECT, or a reference it cannot place in the text, is refused.
+ */
+export async function moveTableReferences(
+   sql: string,
+   place: (parts: string[]) => TableMove,
+): Promise<{ sql: string } | { refused: string }> {
+   const parsed = await serializeSQL(sql);
+   if (parsed.error || !Array.isArray(parsed.statements)) {
+      return { refused: "SQL it cannot read as a SELECT" };
+   }
+   if (parsed.statements.length !== 1) {
+      return {
+         refused: `${parsed.statements.length} statements, where it may run one SELECT`,
+      };
+   }
+   // DuckDB places a reference by its byte in the UTF-8 text.
+   const bytes = Buffer.from(sql, "utf8");
+   const charOffset = (byte: number) =>
+      Number.isInteger(byte) && byte >= 0 && byte < bytes.length
+         ? bytes.subarray(0, byte).toString("utf8").length
+         : -1;
+   const edits = new Map<number, { end: number; to: string }>();
+   let refused: string | undefined;
+   const walk = (node: unknown, ctes: ReadonlySet<string>): void => {
+      if (refused || node === null || typeof node !== "object") return;
+      if (Array.isArray(node)) {
+         for (const child of node) walk(child, ctes);
+         return;
+      }
+      const record = node as Record<string, unknown>;
+      const declared = cteNamesOf(record);
+      const inScope =
+         declared.length > 0 ? new Set([...ctes, ...declared]) : ctes;
+      if (record.type === "BASE_TABLE") {
+         const parts = [
+            str(record.catalog_name),
+            str(record.schema_name),
+            str(record.table_name),
+         ].filter(Boolean);
+         const shown = `'${parts.join(".")}'`;
+         if (!(parts.length === 1 && inScope.has(parts[0]))) {
+            const start = charOffset(Number(record.query_location));
+            const end = pathEnd(sql, start, parts);
+            const move = place(parts);
+            if (end === undefined) refused = shown;
+            else if ("refused" in move) refused = move.refused;
+            else edits.set(start, { end, to: move.to });
+         }
+      }
+      if (refused) return;
+      for (const child of Object.values(record)) walk(child, inScope);
+   };
+   walk(parsed.statements, new Set());
+   if (refused !== undefined) return { refused };
+   let out = sql;
+   for (const [start, { end, to }] of [...edits].sort((a, b) => b[0] - a[0])) {
+      out = out.slice(0, start) + to + out.slice(end);
+   }
+   return { sql: out };
+}
+
+/**
+ * Where the table path that starts at `start` in `sql` ends, when it is
+ * written there as `parts` (each bare or double-quoted, dot-separated,
+ * matched case-insensitively); undefined when it is not.
+ */
+function pathEnd(
+   sql: string,
+   start: number,
+   parts: readonly string[],
+): number | undefined {
+   if (!Number.isInteger(start) || start < 0 || start >= sql.length) {
+      return undefined;
+   }
+   let i = start;
+   for (let k = 0; k < parts.length; k++) {
+      if (k > 0) {
+         while (/\s/.test(sql[i] ?? "")) i++;
+         if (sql[i] !== ".") return undefined;
+         i++;
+         while (/\s/.test(sql[i] ?? "")) i++;
+      }
+      let name: string;
+      if (sql[i] === '"') {
+         let j = i + 1;
+         name = "";
+         for (;;) {
+            if (j >= sql.length) return undefined;
+            if (sql[j] === '"') {
+               if (sql[j + 1] !== '"') break;
+               j++;
+            }
+            name += sql[j];
+            j++;
+         }
+         i = j + 1;
+      } else {
+         const bare = /^[A-Za-z_][A-Za-z0-9_$]*/.exec(sql.slice(i));
+         if (!bare) return undefined;
+         name = bare[0];
+         i += name.length;
+      }
+      if (name.toLowerCase() !== parts[k]) return undefined;
+   }
+   return i;
 }
 
 /**
