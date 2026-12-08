@@ -291,8 +291,8 @@ cannot build or serve. The exposure is left out of the manifest, the package loa
 the package carries a warning (sketch: `expose-not-served`, with a reason naming the cause). Only
 what is wrong in the author's text fails the load: a malformed `expose=` (`expose-invalid`) and two
 exposures that take one view name (`expose-name-collision`). An exposure that was served and later
-fails a check is withdrawn the same way, with the same warning; the withdrawal takes effect at once,
-without waiting for a credential's pin ([Consistency](#consistency)).
+fails a check is withdrawn the same way, with the same warning; the withdrawal takes effect after one
+manifest poll, without waiting for a credential's pin ([Consistency](#consistency)).
 
 An exposure is served only when all of these hold:
 
@@ -447,8 +447,9 @@ one view name fail the load (sketch code: `expose-name-collision`).
   not bound ([open question 6](#10-open-questions)).
 - **Columns** are the target's output fields under their Malloy names, which are already plain
   identifiers.
-- **A removed exposure** drops the view at the next manifest version. A report built on it fails
-  with "relation does not exist", which is the honest answer.
+- **A removed exposure** is a withdrawal: the author's removal does not wait for a credential's
+  pin, and the view is gone after one manifest poll ([Consistency](#consistency)). A report built
+  on it fails with "relation does not exist", which is the honest answer.
 
 ### Consistency
 
@@ -475,9 +476,12 @@ one view name fail the load (sketch code: `expose-name-collision`).
   freshness, by at most one poll plus the pin's hold, and never a query.
 - **Withdrawal does not wait for a pin.** Only additive changes (a new generation, a new column, a
   new view) wait for the next pin. A withdrawal for security (a gate added that overlaps the
-  exposure, a grant or credential revoked, a check that now fails) takes effect at once: the sidecar
-  drops the view from every pin and refuses any statement that names it, mid-session and
-  mid-refresh. A broken refresh is the right outcome there. A statement already running finishes,
+  exposure, a grant or credential revoked, a check that now fails, the author removing the exposure)
+  takes effect after one manifest poll: the sidecar drops the view from every pin and refuses any
+  statement that names it, mid-session and mid-refresh. A long-poll returns as soon as a new
+  version exists, so the bound is the time to reconnect after a dropped poll (sketch: 5 s); a
+  sidecar that has not heard from Publisher for longer than a maximum (sketch: 30 s) refuses every
+  statement until it has, so a lost connection never extends the bound. A broken refresh is the right outcome there. A statement already running finishes,
   bounded by the statement timeout.
 - **Columns are a contract.** An Import model, a Tableau extract and a Looker explore all fix the
   columns they read. The manifest records each view's columns and types. A change that adds a column
@@ -485,7 +489,8 @@ one view name fail the load (sketch code: `expose-name-collision`).
   (reason `contract_changed`, naming the column) and keeps the package loading. The view is
   withdrawn until the author either restores the column or changes the exposed name, which
   publishes a new view and drops the old one, on purpose. The contract is checked at load, and
-  again at bind, because an upstream type change surfaces only when a build reads it ([open question 11](#10-open-questions)).
+  again at bind, because an upstream type change surfaces only when a build reads it
+  ([open question 11](#10-open-questions)).
 
 ## 8. Open source and the managed offering
 
