@@ -19,7 +19,7 @@ import { givenReadingFilterTerms } from "../plan/persist_dynamic_terms";
 import { SourceMap } from "../text/source_map";
 import { buildServedCopy } from "./served_copy";
 import { failingReroots, rerootKey } from "./served_copy_containment";
-import type { AuthorReroot } from "./served_copy_serve";
+import type { AuthorReroot } from "./served_copy_columns";
 import type { Compiled, ServedCopyProblem } from "./served_copy_types";
 import type { ModelMaterializer } from "@malloydata/malloy";
 

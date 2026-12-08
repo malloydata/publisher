@@ -11,6 +11,8 @@
  * re-emitted verbatim where marked.
  */
 
+import type { ColumnCast } from "./stored_typed_source";
+import type { JoinRollupBranch } from "./join_rollup";
 import { routeOfNote } from "../../annotation_reader";
 import { ownModelNoteObjects } from "../../annotations";
 import { doubleQuotedString, identifier } from "../../malloy_text";
@@ -26,7 +28,6 @@ import { TIMEFRAMES } from "../text/inlined_join_text";
 import { emitMeasureExpr } from "../text/read_text";
 import { SourceMap } from "../text/source_map";
 import { authorNameImports, type AuthorImportOptions } from "./author_imports";
-import type { StoredRollupReads, VariantUse } from "./rollup_variants";
 import { storedTypedSource } from "./stored_typed_source";
 
 /**
@@ -321,4 +322,78 @@ export function flagLine(modelDef: unknown): string {
       .sort()
       .map((f) => identifier(f))
       .join(" ")} }`;
+}
+
+/**
+ * How a variant model declares the query's source: as the rollup itself
+ * (`base`, the source's own rollup), or as the author's source with one join
+ * re-pointed at a joined source's rollup (`join`).
+ */
+export type VariantUse =
+   | ({ kind: "base" } & VariantTarget)
+   | {
+        kind: "join";
+        localName: string;
+        branch: JoinRollupBranch;
+        /**
+         * Set past an entry-point gate: the query source's `sourceID`, whose
+         * declaring file the variant redeclares it in, so it keeps the
+         * author's `sourceID` and gates (`compileJoinGated`).
+         */
+        gated?: { sourceID: string };
+     };
+
+/** An extension's dimension, re-declared on the variant. */
+export interface ExtensionDimension {
+   name: string;
+   /** The compiler's record of the author's expression. */
+   code: string;
+   notes: string[];
+}
+
+/**
+ * A measure the run target declares over the rollup's stored measures alone
+ * (`avg is total / nullif(n, 0)`), re-declared on the variant
+ * ({@link derivedMeasures}).
+ */
+export interface DerivedMeasure {
+   name: string;
+   /** The compiler's record of the author's expression. */
+   code: string;
+   notes: string[];
+   /** The derived measures it reads by name. */
+   derived: string[];
+   /** The stored measures it reads, through any derived measure it reads. */
+   stored: string[];
+}
+
+/** What a variant declares for the queried source beyond the rollup's fields. */
+export interface VariantTarget {
+   localName: string;
+   /** The run target's `sourceID`: the variant redeclares it in its declaring file. */
+   sourceID: string;
+   struct: object;
+   views: readonly string[];
+   dimensions: readonly ExtensionDimension[];
+   /** The derived measures the query reads, each after those it reads. */
+   measures: readonly DerivedMeasure[];
+}
+
+/** A held rollup's stored columns, as {@link storedTypedSource} reads them. */
+export interface StoredRollupReads {
+   columns: {
+      name: string;
+      timeframe?: string;
+      notes: string[];
+      kind: "measure" | "dimension";
+      timestamptz?: true;
+   }[];
+   casts: Map<string, ColumnCast>;
+   /**
+    * Each stored column no read gives live's values (`refusal` says why of
+    * the first): left out, with every merged measure over it, so only a
+    * query that reads one answers live.
+    */
+   leftOut: string[];
+   refusal?: string;
 }

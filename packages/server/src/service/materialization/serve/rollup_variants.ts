@@ -88,6 +88,14 @@
  * `#(rollup)` and its synonym `#@ preaggregate` alike.
  */
 
+import type { RollupQuery } from "./rollup_gates";
+import type {
+   DerivedMeasure,
+   ExtensionDimension,
+   StoredRollupReads,
+   VariantTarget,
+   VariantUse,
+} from "./rollup_variant_text";
 import { ROLLUP_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
 import { requireUnique, verdictOf, type KeyVerdict } from "../domain/key_check";
@@ -286,25 +294,6 @@ interface RollupAnswer {
    graftScope?: GraftScope;
 }
 
-/**
- * How a variant model declares the query's source: as the rollup itself
- * (`base`, the source's own rollup), or as the author's source with one join
- * re-pointed at a joined source's rollup (`join`).
- */
-export type VariantUse =
-   | ({ kind: "base" } & VariantTarget)
-   | {
-        kind: "join";
-        localName: string;
-        branch: JoinRollupBranch;
-        /**
-         * Set past an entry-point gate: the query source's `sourceID`, whose
-         * declaring file the variant redeclares it in, so it keeps the
-         * author's `sourceID` and gates (`compileJoinGated`).
-         */
-        gated?: { sourceID: string };
-     };
-
 /** A join branch that does not apply to this query: it reads nothing through the join. */
 class JoinNotRead extends Error {}
 
@@ -327,83 +316,6 @@ interface CompiledVariant {
     * stored columns it leaves out, which no read gives live's values.
     */
    unreadDetail?: string;
-}
-
-/** One query, as every rollup it is offered to reads it. */
-export interface RollupQuery {
-   /** The run target's name in the author's model. */
-   localName: string;
-   /** The run target's `sourceID`. */
-   sourceID: string;
-   /**
-    * The live entry point's gates (the governor's walk), when it has any:
-    * the router let the rollup leg past them, so a rollup answers only
-    * when the same gates are written on its variant and each field they read
-    * is a grain column (`proveGates`).
-    */
-   gates?: EnforcedGates;
-   /** The run target's compiled definition. */
-   struct: object;
-   shape: ReturnType<typeof queryShapeOf>;
-   /** The views of the run target the query reads by name. */
-   views: string[];
-   /**
-    * Whether the query, its views expanded, holds raw SQL (`sql_*`): its text
-    * names columns the compiler does not record, which a rollup may lack.
-    */
-   rawSql: boolean;
-   /**
-    * Whether the run target sets its own `timezone:`, which the rollup's
-    * stored times are not read in ({@link RollupStatics}).
-    */
-   timeZoned?: boolean;
-   /**
-    * Set when the run target extends or renames the source the rollups
-    * aggregate: that base's definition, and what the run target
-    * adds to it.
-    */
-   extension?: { baseDef: unknown; delta?: SourceDelta };
-   /**
-    * Set when the query sets its own `timezone:`: every field path it reads,
-    * expanded (undefined when one could not be read), for `zoneDecline`.
-    */
-   zoned?: { usage: string[][] | undefined };
-}
-
-/** An extension's dimension, re-declared on the variant. */
-interface ExtensionDimension {
-   name: string;
-   /** The compiler's record of the author's expression. */
-   code: string;
-   notes: string[];
-}
-
-/**
- * A measure the run target declares over the rollup's stored measures alone
- * (`avg is total / nullif(n, 0)`), re-declared on the variant
- * ({@link derivedMeasures}).
- */
-interface DerivedMeasure {
-   name: string;
-   /** The compiler's record of the author's expression. */
-   code: string;
-   notes: string[];
-   /** The derived measures it reads by name. */
-   derived: string[];
-   /** The stored measures it reads, through any derived measure it reads. */
-   stored: string[];
-}
-
-/** What a variant declares for the queried source beyond the rollup's fields. */
-interface VariantTarget {
-   localName: string;
-   /** The run target's `sourceID`: the variant redeclares it in its declaring file. */
-   sourceID: string;
-   struct: object;
-   views: readonly string[];
-   dimensions: readonly ExtensionDimension[];
-   /** The derived measures the query reads, each after those it reads. */
-   measures: readonly DerivedMeasure[];
 }
 
 /** One model's rollup variants. */
@@ -2693,25 +2605,6 @@ function rollupSourceID(plan: RollupVariantPlan): string | undefined {
    const declared = splitSourceID(plan.baseSourceID);
    const companion = declared ? rollupCompanionURLOf(declared.url) : undefined;
    return companion ? `${plan.rollupSourceName}@${companion.href}` : undefined;
-}
-
-/** A held rollup's stored columns, as {@link storedTypedSource} reads them. */
-export interface StoredRollupReads {
-   columns: {
-      name: string;
-      timeframe?: string;
-      notes: string[];
-      kind: "measure" | "dimension";
-      timestamptz?: true;
-   }[];
-   casts: Map<string, ColumnCast>;
-   /**
-    * Each stored column no read gives live's values (`refusal` says why of
-    * the first): left out, with every merged measure over it, so only a
-    * query that reads one answers live.
-    */
-   leftOut: string[];
-   refusal?: string;
 }
 
 /**

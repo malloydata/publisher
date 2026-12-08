@@ -11,6 +11,8 @@
  * table.
  */
 
+import type { SourceDelta } from "../../governance/ir/source_graph";
+import type { queryShapeOf } from "./query_path";
 import { enforcedGatesOf, type EnforcedGates } from "../../access_record";
 import { givenWhereCodes } from "../../governance/ir/compiled_model";
 import {
@@ -22,7 +24,6 @@ import { malloyIdentifiers } from "../../query_text";
 import { LegDecline } from "../domain/leg_decline";
 import type { RollupVariantPlan } from "../domain/table_plans";
 import { entryGates, gateIdentifiers } from "../reads/gate_reads";
-import type { RollupQuery } from "./rollup_variants";
 import type { ModelDef } from "@malloydata/malloy";
 
 /**
@@ -194,4 +195,45 @@ export function proveGivenTerms(
    if (!live || !written || live.join("\u0000") !== written.join("\u0000")) {
       throw contractSkip();
    }
+}
+
+/** One query, as every rollup it is offered to reads it. */
+export interface RollupQuery {
+   /** The run target's name in the author's model. */
+   localName: string;
+   /** The run target's `sourceID`. */
+   sourceID: string;
+   /**
+    * The live entry point's gates (the governor's walk), when it has any:
+    * the router let the rollup leg past them, so a rollup answers only
+    * when the same gates are written on its variant and each field they read
+    * is a grain column (`proveGates`).
+    */
+   gates?: EnforcedGates;
+   /** The run target's compiled definition. */
+   struct: object;
+   shape: ReturnType<typeof queryShapeOf>;
+   /** The views of the run target the query reads by name. */
+   views: string[];
+   /**
+    * Whether the query, its views expanded, holds raw SQL (`sql_*`): its text
+    * names columns the compiler does not record, which a rollup may lack.
+    */
+   rawSql: boolean;
+   /**
+    * Whether the run target sets its own `timezone:`, which the rollup's
+    * stored times are not read in ({@link RollupStatics}).
+    */
+   timeZoned?: boolean;
+   /**
+    * Set when the run target extends or renames the source the rollups
+    * aggregate: that base's definition, and what the run target
+    * adds to it.
+    */
+   extension?: { baseDef: unknown; delta?: SourceDelta };
+   /**
+    * Set when the query sets its own `timezone:`: every field path it reads,
+    * expanded (undefined when one could not be read), for `zoneDecline`.
+    */
+   zoned?: { usage: string[][] | undefined };
 }

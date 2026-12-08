@@ -14,6 +14,7 @@
  * reported as a coded package warning.
  */
 
+import type { AuthorReroot } from "./served_copy_columns";
 import { isDuckLakeCatalogUnavailable } from "../../ducklake_catalog_unavailable";
 import { CompiledCopyLanes } from "./served_copy_lanes";
 import { createHash } from "crypto";
@@ -311,63 +312,6 @@ interface ServedCopyHost {
       virtualMap: VirtualMap;
    }): Promise<Awaited<ReturnType<CopyLoad>> | undefined>;
 }
-
-/**
- * A re-root with the author's declaration it was made from: the guards compare
- * the served copy's compile of it against this definition, which is the
- * declaring model's when this model reaches the source only through a join.
- */
-export type AuthorReroot = Reroot & {
-   sourceID: string;
-   authorDef: unknown;
-   /**
-    * Reached only as the declared base of a source this model names, in a
-    * file it does not import ({@link ServedCopyServe.authorNode}):
-    * the model holds no node for it, yet these named sources read it.
-    */
-   declaredAncestor?: readonly string[];
-   /**
-    * For a `#(materialize)` re-root: its rows depend on the zone it was built
-    * in, which the probe compiler did not clear: a `where:` term or base
-    * relation whose SQL moves with the zone. Any read in another zone is
-    * declined.
-    */
-   zonedRows?: true;
-   /**
-    * For a `#(materialize)` re-root: the stored computed dimensions the probe
-    * compiler did not clear of the zone, each as the build evaluated it
-    * in the re-root's zone. Only a read of one in another zone is declined.
-    */
-   zonedDimensions?: string[];
-   /**
-    * The timestamp truncations its `type:` restates over the stored value,
-    * which truncate it again in the reading query's zone
-    * ({@link zonedTruncations}).
-    */
-   restatedTruncations?: string[];
-   /** The timestamp truncations it leaves out, stored in another zone than any read's. */
-   zonedLeftOut?: string[];
-   /**
-    * For a query-shaped re-root whose query computed in a zone: its
-    * timestamp truncations, restated over the stored value, and the one
-    * zone its query's stages truncated them in ({@link zonedTruncations}).
-    */
-   stageZonedTruncations?: { zone: string | undefined; names: string[] };
-   /**
-    * The stored columns left out of the `type:`, so only a query reading
-    * one fails to compile here and answers live; their absence is not a lost
-    * field. For a v1 re-root, the columns no cast reads as their declared
-    * type; on any re-root, the big-integer columns no native cast reads
-    * exactly (one stored as a float, a warehouse whose
-    * bigint type Malloy does not read back as one).
-    */
-   columnsLeftOut?: readonly string[];
-   /**
-    * Why each of {@link columnsLeftOut} is left out, as a caller-safe phrase
-    * (`leftOutPhrase`), for the decline of a query that reads one.
-    */
-   leftOutWhy?: ReadonlyMap<string, string>;
-};
 
 /** How many declined queries one compiled copy remembers before starting over. */
 const DECLINED_LIMIT = 1000;
