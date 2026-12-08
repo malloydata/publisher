@@ -29,8 +29,11 @@ async function writeBody(
    body: { transformToWebStream(): ReadableStream<Uint8Array> },
    filePath: string,
 ): Promise<void> {
-   const out = await fs.promises.open(filePath, "w");
    const reader = body.transformToWebStream().getReader();
+   const out = await fs.promises.open(filePath, "w").catch(async (error) => {
+      await reader.cancel(error).catch(() => undefined);
+      throw error;
+   });
    try {
       for (
          let chunk = await reader.read();
