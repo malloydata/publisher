@@ -267,8 +267,7 @@ describe("R4: a served-copy table is read in the zone it was built in, or answer
             )
             .map((c) =>
                String(
-                  ((c as unknown[])[1] as { code?: string } | undefined)
-                     ?.code,
+                  ((c as unknown[])[1] as { code?: string } | undefined)?.code,
                ),
             )[0];
       } finally {
