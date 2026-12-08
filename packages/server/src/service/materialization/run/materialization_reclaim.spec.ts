@@ -1929,13 +1929,17 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
       // The run asks for its swept runs' tables once it has recorded, as
       // every auto-run does before it builds, where each of its own lives.
       const recorded: string[][] = [];
+      // And keeps its own tables, recorded or not (an orchestrated run's
+      // record names none).
+      const ownWrites: string[] = [];
       const reclaimSwept = spyOn(
          server.service,
          "reclaimSweptRunTables",
-      ).mockImplementation(async (_environmentName, _packageName, runId) => {
+      ).mockImplementation(async (_environmentName, _packageName, ownRun) => {
          const own = await server.store.storageManager
             .getRepository()
-            .getMaterializationById(runId!);
+            .getMaterializationById(ownRun!.id);
+         ownWrites.push(...ownRun!.writes);
          recorded.push(
             ...writeTargetsIn(own?.metadata ?? null).map((t) => [
                t.connectionName,
@@ -1953,6 +1957,7 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
       expect(run.status).toBe("MANIFEST_FILE_READY");
       expect(await tables(server)).toEqual(["summary"]);
       expect(recorded).toEqual([["warehouse", "summary"]]);
+      expect(ownWrites).toEqual(["summary"]);
 
       await new PackageController(
          server.store,

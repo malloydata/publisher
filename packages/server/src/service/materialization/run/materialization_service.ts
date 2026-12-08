@@ -1395,7 +1395,10 @@ export class MaterializationService {
          await this.claimRunTables(run, target, instructions, state);
          // This run derived the package's plan again, and has recorded what
          // it writes: what the package's swept runs owe goes now.
-         await this.reclaimSweptRunTables(environmentName, packageName, id);
+         await this.reclaimSweptRunTables(environmentName, packageName, {
+            id,
+            writes: instructions.map((i) => i.physicalTableName),
+         });
 
          telemetry.started(
             runTriggerOf({
@@ -1513,26 +1516,29 @@ export class MaterializationService {
     * Give back the tables the package's swept runs wrote
     * (Reclaimer.reclaimSweptRunTables), keeping the ones this process's runs
     * of it are writing. Called each time the package's build plan is
-    * derived: by its load (main_server.ts) and by each of its runs, `runId`.
-    * Never throws.
+    * derived: by its load (main_server.ts) and by each of its runs, `run`,
+    * whose own tables are kept whether or not its record names them (an
+    * orchestrated run's records none). Never throws.
     */
    reclaimSweptRunTables(
       environmentName: string,
       packageName: string,
-      runId?: string,
+      run?: { id: string; writes: readonly string[] },
    ): Promise<void> {
       return this.reclaimer.reclaimSweptRunTables({
          environmentName,
          packageName,
-         ...(runId !== undefined ? { runId } : {}),
-         inFlight: () =>
-            [...this.buildsInFlight.values()]
+         ...(run ? { runId: run.id } : {}),
+         inFlight: () => [
+            ...(run?.writes ?? []),
+            ...[...this.buildsInFlight.values()]
                .filter(
                   (other) =>
                      other.environmentName === environmentName &&
                      other.packageName === packageName,
                )
                .flatMap((other) => other.tables),
+         ],
       });
    }
 
