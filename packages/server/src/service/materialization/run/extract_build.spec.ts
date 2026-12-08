@@ -900,7 +900,7 @@ describe("an extract build's origin reads", () => {
       expect(bags).toEqual([{ ...expected, team: "growth" }]);
    });
 
-   it("carry their file's ## query_metadata as a query against it does: over the package's, under a generated extract's own, the enforced layer still winning", async () => {
+   it("carry their file's ## and source's #@ query_metadata as a query against that source does: package, file, source, then a generated extract's own, the enforced layer still winning", async () => {
       const bags: unknown[] = [];
       const built = await build(
          planned({
@@ -908,16 +908,28 @@ describe("an extract build's origin reads", () => {
                team: "ops",
                surface: "marts",
                tier: "model",
+               zone: "model",
                billing: "model",
             },
-            queryMetadata: { tier: "source" },
+            sourceQueryMetadata: {
+               tier: "source",
+               zone: "source",
+               billing: "source",
+            },
+            queryMetadata: { zone: "declaration" },
          }),
          1,
          tagged(bags),
       );
       expect(built.failure).toBeUndefined();
       expect(bags).toEqual([
-         { ...expected, team: "ops", surface: "marts", tier: "source" },
+         {
+            ...expected,
+            team: "ops",
+            surface: "marts",
+            tier: "source",
+            zone: "declaration",
+         },
       ]);
    });
 

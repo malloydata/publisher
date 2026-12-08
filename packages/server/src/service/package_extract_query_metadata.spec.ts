@@ -12,13 +12,26 @@ import type { PlannedExtract } from "./materialization/domain/extract_generation
 import { registerExtractRerooter } from "./extracts/extract_rerooter";
 import { Package } from "./package";
 
-function plannedIn(modelPath: string, queryName: string): PlannedExtract {
-   return { modelPath, queryName } as PlannedExtract;
+function plannedIn(
+   modelPath: string,
+   queryName: string,
+   sourceName?: string,
+): PlannedExtract {
+   return {
+      modelPath,
+      queryName,
+      ...(sourceName ? { sourceName } : {}),
+   } as PlannedExtract;
+}
+
+interface Declared {
+   model: Record<string, string> | null;
+   sources?: Record<string, Record<string, string>>;
 }
 
 /** The plan `refreshExtracts` makes over these files' declarations. */
 async function planOver(
-   declared: Record<string, Record<string, string> | null>,
+   declared: Record<string, Declared>,
    planned: PlannedExtract[],
 ): Promise<readonly PlannedExtract[]> {
    const config = {};
@@ -30,9 +43,18 @@ async function planOver(
    Object.assign(pkg, {
       malloyConfig: config,
       models: new Map(
-         Object.entries(declared).map(([modelPath, queryMetadata]) => [
+         Object.entries(declared).map(([modelPath, d]) => [
             modelPath,
-            { getDeclaredQueryMetadata: () => queryMetadata },
+            {
+               getDeclaredQueryMetadata: () => d.model,
+               getDeclaredSourceQueryMetadata: () =>
+                  Object.entries(d.sources ?? {}).map(
+                     ([sourceName, queryMetadata]) => ({
+                        sourceName,
+                        queryMetadata,
+                     }),
+                  ),
+            },
          ]),
       ),
       mz: {
@@ -52,9 +74,9 @@ describe("a package's extract plan", () => {
    it("carries each extract's own file's ## query_metadata, and no other file's", async () => {
       const plan = await planOver(
          {
-            "a.malloy": { team: "a", surface: "marts" },
-            "b.malloy": { team: "b" },
-            "c.malloy": null,
+            "a.malloy": { model: { team: "a", surface: "marts" } },
+            "b.malloy": { model: { team: "b" } },
+            "c.malloy": { model: null },
          },
          [
             plannedIn("a.malloy", "a_extract"),
@@ -71,8 +93,34 @@ describe("a package's extract plan", () => {
       ]);
    });
 
+   it("carries the #@ query_metadata of the source it reads, and no other source's", async () => {
+      const plan = await planOver(
+         {
+            "a.malloy": {
+               model: null,
+               sources: { orders: { tier: "gold" }, users: { tier: "pii" } },
+            },
+            "b.malloy": { model: null, sources: { orders: { tier: "b" } } },
+         },
+         [
+            plannedIn("a.malloy", "orders", "orders"),
+            plannedIn("a.malloy", "orders.by_day", "orders"),
+            plannedIn("a.malloy", "named_query"),
+            plannedIn("b.malloy", "events", "events"),
+         ],
+      );
+      expect(
+         plan.map((p) => [p.queryName, p.sourceQueryMetadata ?? null]),
+      ).toEqual([
+         ["orders", { tier: "gold" }],
+         ["orders.by_day", { tier: "gold" }],
+         ["named_query", null],
+         ["events", null],
+      ]);
+   });
+
    it("carries none for an extract whose file serves no model", async () => {
-      const plan = await planOver({ "a.malloy": { team: "a" } }, [
+      const plan = await planOver({ "a.malloy": { model: { team: "a" } } }, [
          plannedIn("gone.malloy", "orphan"),
       ]);
       expect(plan[0].modelQueryMetadata).toBeUndefined();

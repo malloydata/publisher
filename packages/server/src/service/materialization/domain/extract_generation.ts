@@ -86,6 +86,13 @@ export interface PlannedExtract {
     * origin reads carry it over the package's. Never on the wire.
     */
    modelQueryMetadata?: Record<string, string>;
+   /**
+    * The `#@ query_metadata` of the source it reads by name (a view's or a
+    * query-shaped source's `sourceName`), as a query against that source
+    * reads it (`Model.getDeclaredSourceQueryMetadata`): over its file's.
+    * Never on the wire.
+    */
+   sourceQueryMetadata?: Record<string, string>;
    /** 0-based line of its declaration. */
    line: number;
    /** The storage destination over its connection's catalog, when one is configured. */

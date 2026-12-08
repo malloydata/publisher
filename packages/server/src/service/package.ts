@@ -2423,14 +2423,21 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       if (!binder) return;
       await this.mz.refreshExtractPlan(async () =>
          (await binder.planExtracts()).map((planned) => {
-            // Its own file's, never another's: a query against that file
-            // carries the same layer.
-            const modelQueryMetadata = this.getModel(
-               planned.modelPath,
-            )?.getDeclaredQueryMetadata();
-            return modelQueryMetadata
-               ? { ...planned, modelQueryMetadata }
-               : planned;
+            // Its own file's and source's, never another's: a query against
+            // that source carries the same layers.
+            const model = this.getModel(planned.modelPath);
+            const modelQueryMetadata = model?.getDeclaredQueryMetadata();
+            const sourceQueryMetadata = planned.sourceName
+               ? model
+                    ?.getDeclaredSourceQueryMetadata()
+                    .find((s) => s.sourceName === planned.sourceName)
+                    ?.queryMetadata
+               : undefined;
+            return {
+               ...planned,
+               ...(modelQueryMetadata ? { modelQueryMetadata } : {}),
+               ...(sourceQueryMetadata ? { sourceQueryMetadata } : {}),
+            };
          }),
       );
       await this.refreshExtractStatuses();
