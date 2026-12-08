@@ -16,7 +16,9 @@ import { linesMentioning } from "../test_helpers/log_lines";
 import { API_PREFIX, buildRouteApp } from "../test_helpers/route_app";
 import {
    coalescedReloads,
+   type CoalescedReloadOptions,
    ignoredByWatch,
+   WATCH_RELOAD_DEBOUNCE_MS,
    WatchModeController,
    watchedPackageOf,
 } from "./watch-mode.controller";
@@ -188,10 +190,12 @@ describe("live reload of what a package's workflows serve", () => {
     * A watcher over a real directory: the package names the environment is asked to recompile, and the files the controller then announced.
     * `onReload` stands in for the package adopting a manifest on a reload: it may change the paths the package reports as watched, and the reload waits for what it returns.
     * `before` writes into the package directory before the watcher starts.
+    * `reloadTimers` replaces the reload window's timers, so a spec owns its clock.
     */
    async function watchPackage(
       onReload: (watched: string[]) => void | Promise<void> = () => undefined,
       before: (pkgDir: string) => void = () => undefined,
+      reloadTimers?: CoalescedReloadOptions,
    ) {
       envDir = fs.mkdtempSync(path.join(root, "env-"));
       resaves = 0;
@@ -229,6 +233,7 @@ describe("live reload of what a package's workflows serve", () => {
             serverRootPath: root,
             getEnvironment: async () => environment,
          }),
+         reloadTimers,
       );
       controller.events.on(
          "env/pkg",
@@ -527,6 +532,55 @@ describe("live reload of what a package's workflows serve", () => {
       );
    }, 15_000);
 
+   it("announces a saved asset at once: it opens no reload window and recompiles nothing", async () => {
+      // The clock never moves, so an asset that waited on a window would never be announced.
+      const clock = manualClock();
+      const { reloaded, save } = await watchPackage(
+         undefined,
+         undefined,
+         clock,
+      );
+      await save(path.join(envDir, "pkg", "scripts", "style.css"), "a {}");
+      expect(reloaded).toEqual([]);
+      expect(clock.pending()).toBe(0);
+   }, 15_000);
+
+   /** Saves a model and resolves once its event has opened a reload window on `clock`. */
+   const windowOpened = async (clock: ReturnType<typeof manualClock>) => {
+      const model = path.join(envDir, "pkg", "scripts", "pending.malloy");
+      resaves +=
+         (await writeUntil(
+            model,
+            "source: s is duckdb.sql('select 1')",
+            () => clock.pending() > 0,
+         )) - 1;
+   };
+
+   it("drops a reload window still open when the watch stops: the package never recompiles", async () => {
+      const clock = manualClock();
+      const { reloaded, announced } = await watchPackage(
+         undefined,
+         undefined,
+         clock,
+      );
+      await windowOpened(clock);
+      await controller!.unwatch();
+      expect(clock.pending()).toBe(0);
+      await clock.advance(WATCH_RELOAD_DEBOUNCE_MS * 2);
+      expect(reloaded).toEqual([]);
+      expect(announced).toEqual([]);
+   }, 15_000);
+
+   it("drops a reload window still open when the watch moves to another environment", async () => {
+      const clock = manualClock();
+      const { reloaded } = await watchPackage(undefined, undefined, clock);
+      await windowOpened(clock);
+      await controller!.ensureWatching("other");
+      expect(controller!.isWatching("other")).toBe(true);
+      expect(clock.pending()).toBe(0);
+      expect(reloaded).toEqual([]);
+   }, 15_000);
+
    it("leaves a file the skill never serves alone, and recompiles for the .skillignore that decides it and for the instructions", async () => {
       const { reloaded, announced, save } = await watchPackage();
       const skill = path.join(envDir, "pkg", SET, "skill");
@@ -748,6 +802,25 @@ describe("coalescedReloads debounce", () => {
       expect(log).toEqual([`start pkg @${WINDOW}`, `end pkg @${2 * WINDOW}`]);
       expect(await first).toBe(true);
       expect(await second).toBe(true);
+   });
+
+   it("answers false for a reload that throws, and logs the error, since its callers see only false", async () => {
+      const clock = manualClock();
+      const error = spyOn(logger, "error").mockImplementation(() => logger);
+      try {
+         const schedule = coalescedReloads(
+            async () => {
+               throw new Error("boom");
+            },
+            { debounceMs: WINDOW, ...clock },
+         );
+         const done = schedule("pkg");
+         await clock.advance(WINDOW);
+         expect(await done).toBe(false);
+         expect(linesMentioning(error, "boom")).toHaveLength(1);
+      } finally {
+         error.mockRestore();
+      }
    });
 
    it("runs one reload after the window for a single event", async () => {

@@ -30,7 +30,8 @@ export async function scopedRunByGeneratedNameSelectsNothing(
       sourceNames: ["mzn_orders__mat"],
    });
    const rec = await rest.pollMaterialization(PKG, run.id);
-   const entries = await rest.latestManifestEntries(PKG).catch(() => ({}));
+   const entries =
+      (rec.manifest as { entries?: object } | undefined)?.entries ?? {};
    assert.eq(
       "a run scoped by the generated name builds no table",
       Object.keys(entries).length,

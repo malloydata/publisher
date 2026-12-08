@@ -96,7 +96,9 @@ export function coalescedReloads<K>(
             slot.dirty = false;
             ok = await reload(key);
          } while (slot.dirty);
-      } catch {
+      } catch (error) {
+         // Its callers see only false, so the error is logged here.
+         logger.error("Watch: a reload threw", { error });
          ok = false;
       }
       slot.running = false;
@@ -201,6 +203,8 @@ export class WatchModeController {
       private environmentStore: PackageLookup & {
          readonly serverRootPath: string;
       },
+      /** The reload window's timers: a test replaces them to own the clock. */
+      private readonly reloadTimers: CoalescedReloadOptions = {},
    ) {
       this.watchingPath = null;
       this.watchingEnvironmentName = null;
@@ -360,7 +364,7 @@ export class WatchModeController {
             );
             return false;
          }
-      });
+      }, this.reloadTimers);
       this.reloads = reloadPackage;
       const onEvent =
          (kind: "add" | "change" | "unlink") => async (filePath: string) => {

@@ -383,18 +383,25 @@ export class Rest {
     * (MANIFEST_FILE_READY). This is the manifest the orchestrator would stamp
     * and distribute; the harness re-serves it via `writeManifest` + a
     * `manifestLocation` PATCH to exercise the orchestrator bind path.
+    *
+    * The run list is newest first, and its rows carry no manifest on a server
+    * that pages it, so each ready run's manifest is read by its id, which every
+    * server version answers. Throws when no successful run has one: a capture
+    * that came back empty would let a bind scenario pass on nothing.
     */
    async latestManifestEntries(pkg: string): Promise<Record<string, unknown>> {
       const runs = await this.listMaterializations(pkg);
-      const latest = runs.find(
-         (m) =>
-            (m.status as string) === "MANIFEST_FILE_READY" &&
-            (m.manifest as { entries?: unknown } | undefined)?.entries,
+      for (const run of runs) {
+         if (run.status !== "MANIFEST_FILE_READY") continue;
+         const rec = await this.getMaterialization(pkg, String(run.id));
+         const entries = (
+            rec.manifest as { entries?: Record<string, unknown> } | undefined
+         )?.entries;
+         if (entries) return entries;
+      }
+      throw new Error(
+         `latestManifestEntries ${pkg}: no successful materialization has a manifest`,
       );
-      const entries = (
-         latest?.manifest as { entries?: Record<string, unknown> } | undefined
-      )?.entries;
-      return entries ?? {};
    }
 
    /** Kick off a materialization. Empty body = auto-run; pass buildInstructions for orchestrated. */

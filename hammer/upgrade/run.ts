@@ -496,6 +496,21 @@ async function main(): Promise<void> {
          runsBefore.some((r) => r.id === firstBuild.id),
          `runs: ${JSON.stringify(runsBefore.map((r) => r.id))}`,
       );
+      // Each ready run's manifest, read by id: a list row carries none on a
+      // release that pages the run list.
+      const entriesBefore = new Map<string, number>();
+      for (const r of runsBefore) {
+         if (r.status !== "MANIFEST_FILE_READY") continue;
+         const rec = await before.rest.getMaterialization(
+            PACKAGE,
+            String(r.id),
+         );
+         const manifest = rec.manifest as { entries?: object } | undefined;
+         entriesBefore.set(
+            String(r.id),
+            Object.keys(manifest?.entries ?? {}).length,
+         );
+      }
       await before.server.stop();
       ports.release(before.ports);
 
@@ -562,15 +577,12 @@ async function main(): Promise<void> {
          );
          const entries = (rec as { manifest?: { entries?: object } }).manifest
             ?.entries;
-         const entriesBefore = (r as { manifest?: { entries?: object } })
-            .manifest?.entries;
          if (r.status === "MANIFEST_FILE_READY")
             check(
                phase2,
                `run ${id}: manifest reads, with every entry`,
                !!entries &&
-                  Object.keys(entries).length ===
-                     Object.keys(entriesBefore ?? {}).length,
+                  Object.keys(entries).length === entriesBefore.get(id),
                `entries ${JSON.stringify(entries && Object.keys(entries))}`,
             );
       }
