@@ -25,6 +25,7 @@ import {
    routeOfNote,
    sigilLineNames,
    tagPayloadKeys,
+   persistKeysRetiredFindings,
 } from "./annotation_reader";
 import { GENERATOR_KEYS } from "./materialization/plan/materialize_plan";
 
@@ -136,11 +137,12 @@ describe("the #@ route's keys", () => {
       expect(findings).toEqual([]);
    });
 
-   it("finds an unknown key written inside persist, or in a freshness group", () => {
+   it("finds an unknown key in a freshness group, and leaves persist { … } to persistKeysRetiredFindings", () => {
+      const annotations = annotationsOf([
+         `#@ persist { nmae="t" } freshness.windw="1h"`,
+      ]);
       const { findings } = readRouteTag(
-         annotationsOf([
-            `#@ persist { nmae="t" storage="lake" } freshness.windw="1h"`,
-         ]),
+         annotations,
          "@",
          RECOGNIZED_PERSIST_KEYS,
       );
@@ -148,14 +150,24 @@ describe("the #@ route's keys", () => {
          [
             "persist-unknown-key",
             "malformed",
-            "`nmae=` is not a key `#@ persist { … }` reads, so it does nothing (did you mean `name=`?)",
-         ],
-         [
-            "persist-unknown-key",
-            "malformed",
             "`freshness.windw=` is not a key `#@` reads, so it does nothing (did you mean `freshness.window=`?)",
          ],
       ]);
+      // On a view or a named query; on a source it is an old key form
+      // (old_key_forms.ts).
+      const nested = annotationsOf([`#@ persist { nmae="t" }`]);
+      expect(
+         persistKeysRetiredFindings(nested, "view").map((f) => [
+            f.code,
+            f.message,
+         ]),
+      ).toEqual([
+         [
+            "persist-unknown-key",
+            "`nmae=` is not a key `#@ persist { … }` reads, so it does nothing (did you mean `name=`?)",
+         ],
+      ]);
+      expect(persistKeysRetiredFindings(nested, "source")).toEqual([]);
    });
 
    it("finds an unknown key and a retired one, both malformed, and nothing else", () => {
@@ -219,14 +231,16 @@ describe("the retired partition= key", () => {
       );
    });
 
-   it("is malformed written inside the persist key too", () => {
-      const { findings } = readRouteTag(
+   it("is malformed written inside the persist key on a view too", () => {
+      const findings = persistKeysRetiredFindings(
          annotationsOf([`#@ persist { name="orders" partition="day" }`]),
-         "@",
-         RECOGNIZED_PERSIST_KEYS,
+         "view",
       );
       expect(findings.map((f) => [f.code, f.outcome, f.key, f.nested])).toEqual(
-         [["persist-retired-key", "malformed", "partition", true]],
+         [
+            ["persist-retired-key", "malformed", "partition", true],
+            ["persist-retired-key", "malformed", "name", undefined],
+         ],
       );
    });
 

@@ -33,7 +33,7 @@ export function basePersistNamespace(
       const annotations = new Annotations(source.annotations as any);
       const persist = readRouteIfAny(annotations, "@");
       const declared = persist?.has("persist")
-         ? placementOf(persist, "persist")
+         ? placementOf(persist)
          : options.materialize
            ? (() => {
                 const tag = readRouteIfAny(annotations, "materialize");
