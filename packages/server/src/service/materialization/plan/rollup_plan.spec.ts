@@ -994,7 +994,7 @@ describe("v1 #@ preaggregate read as the rollup leg's declarations (the v1 cutov
 source: orders is ${ROWS} extend {
   dimension: order_day is order_time.day
   #@ preaggregate grain="category"
-  #@ preaggregate grain="order_day, category"
+  #@ preaggregate grain=["order_day", "category"]
   measure: total is amount.sum()
   #@ preaggregate grain="category"
   #@ -preaggregate
@@ -1030,10 +1030,10 @@ source: orders is ${ROWS} extend {
 });
 
 describe("a v1 rollup's container under the v1 cutover", () => {
-   it("inherits its base's #@ persist name= container when its line names none, as v1 places it", async () => {
+   it("inherits its base's #(materialize) name= container when its line names none, as v1 places it", async () => {
       const modelDef = await mz.compile({
          "orders.malloy": `##! experimental.persistence
-#@ persist name="analytics.orders_tbl"
+#(materialize) name="analytics.orders_tbl"
 source: orders is ${ROWS} -> {
   select: category, region, amount
 } extend {
@@ -1044,7 +1044,7 @@ source: orders is ${ROWS} -> {
     #@ preaggregate grain="category"
     total is amount.sum()
   measure:
-    #@ preaggregate grain="category, region"
+    #@ preaggregate grain=["category", "region"]
     both is amount.sum()
 }`,
       });

@@ -59,12 +59,13 @@ Raise a shard count (the matrix and the `/M` in the same job) when a group's slo
 about ten minutes of tests; the build in front of it is about two more.
 
 The Postgres-gated server specs (`PUBLISHER_TEST_POSTGRES_URL` and the rest) skip in these jobs and
-run against real services in `connection-integration-tests.yml`. That workflow runs as three
-parallel jobs, each with its own services, setup and 15-minute limit, because one job kept hitting
-its limit on slow runners: the connection and warehouse specs (Postgres, MySQL, Trino, BigQuery), the
-admin catalog specs, and the Postgres-gated materialization specs, each on a Postgres of its own. A
-final `Connection Integration Tests` job passes only when all three passed (or all were skipped, on a
-fork PR). Every spec runs in exactly one job; a new Postgres-gated spec goes in the job whose step it
+run against real services in `connection-integration-tests.yml`. That workflow runs as parallel
+jobs, each with its own services, setup and 15-minute limit, because one job kept hitting its limit
+on slow runners: the connection and warehouse specs (Postgres, MySQL, Trino, BigQuery), the admin
+catalog specs, the Postgres-gated materialization, component and integration specs, and the
+conformance fixture's extract variant, each on a Postgres of its own. A final `Connection Integration
+Tests` job passes only when all of them passed (or all were skipped, on a fork PR). Every spec runs
+in exactly one job; a new Postgres-gated spec goes in the job whose step it
 fits, and a part that again nears 15 minutes is split the same way.
 
 A nightly failure is reported the way every scheduled run is today, by GitHub's own notification of
@@ -378,7 +379,9 @@ No branch ruleset requires a mark, so a gate never holds up a merge.
 
 - **The release App** (`vars.RELEASE_APP_CLIENT_ID`, `secrets.RELEASE_APP_PRIVATE_KEY`, in the
   `release` environment) writes the tags, the GitHub Releases and the release-status comments. It
-  needs Contents and Pull requests, read and write.
+  needs Contents, Pull requests and Workflows, read and write. Only `stage-draft` and `tag` ask for
+  Workflows: GitHub refuses an App a draft release or a tag ref at a commit whose `.github/workflows/`
+  differ from `main`'s without it, and the commit a release takes is often behind `main`.
 - **The CI evidence App** (`vars.CI_EVIDENCE_CLIENT_ID`, `secrets.CI_EVIDENCE_PRIVATE_KEY`, in the
   `ci-evidence` environment) posts the marks. It needs Commit statuses, read and write, and nothing
   else. Both Apps are installed on this repository only.

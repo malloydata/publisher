@@ -188,6 +188,8 @@
         "@malloydata/malloy-filter": "^0.0.442",
         "@malloydata/malloy-sql": "^0.0.442",
         "@malloydata/malloy-tag": "^0.0.442",
+        "@malloydata/motly-ts-parser": "0.9.1",
+        "@malloydata/render": "^0.0.442",
         "@malloydata/render-validator": "^0.0.442",
         "@modelcontextprotocol/sdk": "^1.32.2",
         "@opentelemetry/api": "^1.9.0",

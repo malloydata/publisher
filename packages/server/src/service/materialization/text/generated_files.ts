@@ -49,15 +49,18 @@ import {
    type Omission,
    type OmittedSourceReason,
 } from "../domain/omitted_sources";
-import { keyedOverlay } from "../../overlay_key";
+import { keyedOverlay, overlayKey } from "../../overlay_key";
 import { persistBlankedFiles } from "./persist_blanking";
 
 /**
  * A runtime over the author's package with `overlay`'s files served in place
- * of (or beside) the package's own, by URL.
+ * of (or beside) the package's own, by URL. The overlay keys in `written`
+ * are read as written, never re-rooted (createModelRuntime's `written`): a
+ * factory whose reader does not re-root reads every file as written anyway.
  */
 export type SynthesizedRuntimeFactory = (
    overlay: ReadonlyMap<string, string>,
+   written?: ReadonlySet<string>,
 ) => Promise<{ runtime: Runtime; importBaseURL: URL }>;
 
 /** A factory's runtime, with the package model's own URL when it knows it. */
@@ -91,6 +94,7 @@ export class GeneratedFiles {
    private constructor(
       private readonly runtimeFor: (
          overlay: ReadonlyMap<string, string>,
+         written?: ReadonlySet<string>,
       ) => Promise<PackageRuntime>,
    ) {}
 
@@ -102,6 +106,7 @@ export class GeneratedFiles {
    static over(
       factory: (
          overlay: ReadonlyMap<string, string>,
+         written?: ReadonlySet<string>,
       ) => Promise<PackageRuntime>,
    ): GeneratedFiles {
       return new GeneratedFiles(factory);
@@ -128,11 +133,12 @@ export class GeneratedFiles {
       return { runtime, importBaseURL, materializer };
    }
 
-   /** A runtime over the author files and `overlay`. */
+   /** A runtime over the author files and `overlay`, `written` read as written. */
    runtime(
       overlay: ReadonlyMap<string, string> = new Map(),
+      written?: ReadonlySet<string>,
    ): Promise<{ runtime: Runtime; importBaseURL: URL }> {
-      return this.runtimeFor(overlay);
+      return this.runtimeFor(overlay, written);
    }
 
    /** The reader author files are read through, made on the first read. */
@@ -180,12 +186,23 @@ export class GeneratedFiles {
       return persistBlankedFiles(modelDef, (url) => this.readIfAny(url), keep);
    }
 
-   /** Load `entry` over the author files and `overlay`; nothing compiled yet. */
+   /**
+    * Load `entry` over the author files and `overlay`; nothing compiled yet.
+    * The files in `written` (by URL) are read as written, never re-rooted:
+    * each must be an overlay file generated from text read through this
+    * compiler, at an author file's URL, never author or request text.
+    */
    async load(
       entry: URL,
       overlay: ReadonlyMap<string, string> = new Map(),
+      written?: Iterable<string>,
    ): Promise<LoadedFiles> {
-      const { runtime } = await this.runtimeFor(keyedOverlay(overlay));
+      const { runtime } = await this.runtimeFor(
+         keyedOverlay(overlay),
+         written
+            ? new Set([...written].map((url) => overlayKey(url)))
+            : undefined,
+      );
       // The entry's own folder, not the runtime's: Malloy resolves the
       // entry's relative imports against `importBaseURL`, and the runtime's is
       // the folder of the model it was made for. A generated file is written
@@ -198,12 +215,13 @@ export class GeneratedFiles {
       return { runtime, importBaseURL: entryBase, materializer };
    }
 
-   /** Compile `entry` over the author files and `overlay`. Throws on a Malloy error. */
+   /** Compile `entry` over the author files and `overlay` ({@link load}). Throws on a Malloy error. */
    async compile(
       entry: URL,
       overlay: ReadonlyMap<string, string> = new Map(),
+      written?: Iterable<string>,
    ): Promise<CompiledFiles> {
-      const loaded = await this.load(entry, overlay);
+      const loaded = await this.load(entry, overlay, written);
       return { ...loaded, model: await loaded.materializer.getModel() };
    }
 }

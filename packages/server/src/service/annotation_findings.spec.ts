@@ -131,8 +131,7 @@ describe("an invalid #@ persist annotation fails the load", () => {
          const message = await loadError(
             `${RAW}#@ persist name="t\n${ROLLUP}\n`,
          );
-         expect(message).toContain("model.malloy: ");
-         expect(message).toContain("does not parse");
+         expect(message).toMatch(/model\.malloy line \d+: .*does not parse/);
          expect(message).toContain("[persist-unparseable]");
       },
       { timeout: 30000 },
@@ -518,9 +517,9 @@ source: v2 is raw extend { where: amount > 0 }
             const message =
                await loadError(`${RAW}source: orders is raw extend {
   measure: n is count()
-  #@ persist name="t5"
+  #(materialize) name="t5"
   view: by_a is { group_by: category; aggregate: n }
-  #@ persist name="t5"
+  #(materialize) name="t5"
   view: by_b is { group_by: amount; aggregate: n }
 }
 `);

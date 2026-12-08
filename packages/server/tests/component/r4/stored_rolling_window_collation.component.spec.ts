@@ -56,12 +56,12 @@ source: raw is ${connection}.sql("""
   ) AS t(id, region, created_at)
 """)
 
-#@ persist name="rw_read"
+#(materialize) name="rw_read"
 source: recent_read is raw -> { select: id, region, created_at } extend {
   where: created_at >= now - 3650 days
 }
 
-#@ persist name="rw_plain"
+#(materialize) name="rw_plain"
 source: plain is raw -> { select: id, region, created_at }
 
 source: ext_window is plain extend { where: created_at >= now - 3650 days }

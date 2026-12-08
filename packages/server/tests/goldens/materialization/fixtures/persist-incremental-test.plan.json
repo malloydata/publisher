@@ -13,9 +13,61 @@
       }
     ],
     "kinds": {
-      "daily_orders@<pkg>/persist_incremental_test.malloy": "persist"
+      "daily_orders@<pkg>/persist_incremental_test.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily_orders@<pkg>/persist_incremental_test.malloy": {
+        "buildSourceName": "daily_orders__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "category",
+            "computed": false,
+            "dimension": "category"
+          },
+          {
+            "column": "total_orders",
+            "computed": false,
+            "dimension": "total_orders"
+          },
+          {
+            "column": "total_revenue",
+            "computed": false,
+            "dimension": "total_revenue"
+          }
+        ],
+        "persist": {
+          "name": "daily_orders",
+          "refresh": "incremental",
+          "watermark": "order_date"
+        },
+        "sourceID": "daily_orders@<pkg>/persist_incremental_test.malloy",
+        "sourceName": "daily_orders",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "category",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "total_orders",
+            "type": "BIGINT"
+          },
+          {
+            "name": "total_revenue",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily_orders@<pkg>/persist_incremental_test.malloy": {
@@ -83,7 +135,7 @@
         "freshness": null,
         "modelPath": "persist_incremental_test.malloy",
         "name": "daily_orders",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -93,9 +145,9 @@
           }
         ],
         "refresh": "incremental",
-        "sourceEntityId": "d75fd9173d5819472406f7a4a3e4ccaebd5fab2239bb66fd3230bb54cd328966",
+        "sourceEntityId": "6cd3f84e267911e8786dd5c6096d29018e7170ed5a6e96c7ac35b0bbdc1c2fd2",
         "sourceID": "daily_orders@<pkg>/persist_incremental_test.malloy",
-        "sql": "sha256:f28da3fb459b7a8d",
+        "sql": "sha256:7a126041728f53c7",
         "upstreamSchemas": [
           {
             "columns": [

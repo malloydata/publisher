@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT
 
 # Deleting a run reverts to live IN PLACE (database) — no restart
 
-After deleting a **database** (`#@ persist`) materialization, serving must
+After deleting a **database** (`#(materialize)`) materialization, serving must
 revert to live immediately, WITHOUT a restart, so a deleted run's database table
 is not left routed.
 
@@ -35,14 +35,14 @@ rebind cleared the database binding and serving fell back to live.
 
 ## Model rrc.malloy
 
-A plain database `#@ persist`.
+A plain database `#(materialize)`.
 
 ```malloy
 ##! experimental.persistence
 
 source: orders is orders_pg.table('public.rrc_orders')
 
-#@ persist name="rrc_daily"
+#(materialize) name="rrc_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

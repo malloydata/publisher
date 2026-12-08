@@ -20,7 +20,7 @@ const CANNOT_HOLD_TABLE = "materialization-connection-cannot-hold-table";
 const MODEL = `##! experimental.persistence
 source: orders is duckdb.sql("SELECT 1 AS id, 'east' AS region")
 
-#@ persist name="database"
+#(materialize) name="database"
 source: database is orders -> { group_by: region }
 `;
 

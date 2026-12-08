@@ -35,7 +35,13 @@ const model = (
 ) => `##! experimental.access_modifiers
 source: orders is duckdb.table('orders_raw') include {
   #(classification) "none"
-  public: id, amount, region, order_time
+  public: id
+  #(classification) "none"
+  public: amount
+  #(classification) "none"
+  public: region
+  #(classification) "none"
+  public: order_time
   #(classification) "pii"
   # label="Buyer"
   public: buyer
@@ -94,7 +100,7 @@ const authorNotes = (f: Field) =>
       .map((a) => a.value.trim())
       .filter((v) => !v.startsWith("#(malloy)"));
 
-const persist = (v: string): string => `#@ persist name="orders_${v}"`;
+const persist = (v: string): string => `#(materialize) name="orders_${v}"`;
 
 describe("R4: a persisted view answers with live's annotations", () => {
    let fixture: R4Fixture;

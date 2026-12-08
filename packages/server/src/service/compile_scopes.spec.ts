@@ -308,7 +308,7 @@ source: q(p::number is ${def}) is base_source -> { group_by: id }
       const persisted = `##! experimental.persistence
 ${BASE_MODEL}
 source: ev is duckdb.sql("select 1 as id, TIMESTAMP '2026-01-01 00:00:00' as loaded_at")
-#@ persist name="evs" refresh="incremental" watermark="loaded_at" lookback="2 days"
+#(materialize) name="evs" refresh="incremental" watermark="loaded_at" lookback="2d"
 source: events is ev -> { select: id, loaded_at }
 `;
       const { problems } = await compile("base.malloy", persisted, "package");
@@ -318,15 +318,12 @@ source: events is ev -> { select: id, loaded_at }
             p.message.includes("lookback= without merge_key="),
       );
       expect(lookback).toHaveLength(1);
-      expect(lookback[0]).toMatchObject({ code: "persist-invalid" });
+      expect(lookback[0]).toMatchObject({ code: "materialize-invalid" });
       // With the merge key it names, the declaration is valid (the dialect
       // cannot refresh it incrementally, which refuses it alone: a warning).
       const valid = await compile(
          "base.malloy",
-         persisted.replace(
-            'lookback="2 days"',
-            'merge_key="id" lookback="2 days"',
-         ),
+         persisted.replace('lookback="2d"', 'merge_key="id" lookback="2d"'),
          "package",
       );
       expect(
@@ -339,7 +336,7 @@ source: events is ev -> { select: id, loaded_at }
    it("package: lists each materialized item the draft plans, judging no serving", async () => {
       const persisted = `##! experimental.persistence
 ${BASE_MODEL}
-#@ persist name="evs_t"
+#(materialize) name="evs_t"
 source: events is duckdb.sql("select 1 as id") -> { select: id }
 `;
       const { materializationSummary } = await compile(
@@ -360,7 +357,7 @@ source: events is duckdb.sql("select 1 as id") -> { select: id }
       expect(materializationSummary?.items).toEqual([
          {
             name: "events",
-            kind: "persist",
+            kind: "materialize",
             // Package-relative, as every compile answer names a file.
             sourceID: "events@base.malloy",
             sourceEntityId: expect.any(String),
@@ -501,7 +498,7 @@ source: broken is duckdb.sql("select 1 as id") extend {
    const BROKEN_DASHBOARD = `##! experimental.givens
 import { base_source } from '../base.malloy'
 
-# label="Department" control=select suggest { source=sales dimension="products.department" }
+# label="Department" control="select" suggest { source="sales" dimension="products.department" }
 # placeholder=Pick one!
 given: DEPARTMENT :: filter<string> is f''
 
@@ -515,13 +512,13 @@ source: sales is base_source extend {
   }
 }
 
-## artifact { layout=grid title="X" tiles=["x"] }
+## artifact { layout="grid" title="X" tiles=["x"] }
 # label="X"
 query: x is sales -> by_n
 `;
    const CLEAN_DASHBOARD = BROKEN_DASHBOARD.replace(
       'dimension="products.department"',
-      "dimension=dept",
+      'dimension="dept"',
    )
       .replace("# placeholder=Pick one!\n", "")
       .replace("    # hidden\n", "");
@@ -632,8 +629,8 @@ query: x is sales -> by_n
       // A valid notebook tag after the broken one makes the file a notebook,
       // so the dashboard lint reports nothing. A reload keeps it too.
       await writeDashboard(
-         `## artifact { layout=linear title=Monthly sales! }\n` +
-            `## artifact { layout=linear tiles=[] }\n` +
+         `## artifact { layout="linear" title=Monthly sales! }\n` +
+            `## artifact { layout="linear" tiles=[] }\n` +
             `source: a is duckdb.sql("select 1 as x")\n`,
       );
       const result = await compilePackage();

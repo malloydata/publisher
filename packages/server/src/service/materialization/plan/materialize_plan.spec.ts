@@ -531,6 +531,7 @@ source: orders is orders_raw extend {
             for (const key of ["refresh", "watermark", "merge_key"]) {
                expect(plan.persist[key]).toBeUndefined();
             }
+            expect(plan.mergeKeys).toBeUndefined();
             const findings = (c.annotationFindings ?? []).filter((f) =>
                f.code.startsWith("materialize-"),
             );
@@ -1119,6 +1120,56 @@ source:
    );
 });
 
+describe("#(materialize) merge_key=", () => {
+   it(
+      "carries a list of columns, and a scalar as a one-item list, onto the build",
+      async () => {
+         const c = await compiled(`${BASE}
+#(materialize) refresh="incremental" watermark="order_date" merge_key=["id", "region"]
+source: orders is orders_raw extend { primary_key: id }
+
+#(materialize) refresh="incremental" watermark="order_date" merge_key="id"
+source: orders_one is orders_raw extend { primary_key: id }
+`);
+         const plans = Object.fromEntries(
+            generatedPlans(c).map((p) => [p.sourceName, p]),
+         );
+         expect(plans.orders.mergeKeys).toEqual(["id", "region"]);
+         expect(plans.orders_one.mergeKeys).toEqual(["id"]);
+         expect(plans.orders.persist).not.toHaveProperty("merge_key");
+         expect(
+            (c.annotationFindings ?? []).filter(
+               (f) => f.code === "materialize-invalid",
+            ),
+         ).toEqual([]);
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "reads query_metadata as a carried group, and leaves the camelCase key to the old-form check",
+      async () => {
+         const c = await compiled(`${BASE}
+#(materialize) query_metadata.team="ops"
+source: orders is orders_raw extend { primary_key: id }
+
+#(materialize) queryMetadata.team="ops"
+source: orders_old is orders_raw extend { primary_key: id }
+`);
+         const plans = Object.fromEntries(
+            generatedPlans(c).map((p) => [p.sourceName, p]),
+         );
+         expect(plans.orders.persist["query_metadata.team"]).toBe("ops");
+         expect(
+            (c.annotationFindings ?? []).filter(
+               (f) => f.code === "materialize-unknown-key",
+            ),
+         ).toEqual([]);
+      },
+      { timeout: 30000 },
+   );
+});
+
 describe("a database incremental pair table", () => {
    it(
       "plans an incremental pair table as a full rebuild in every warehouse, saying why",
@@ -1216,7 +1267,7 @@ source: orders is orders_raw
 given: GROUPS :: string[]
 ${BASE}
 #(access_filter) region in $GROUPS
-#@ persist name="o_all"
+#@ persist
 source: orders is orders_raw -> { select: * }
 `,
          );

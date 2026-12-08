@@ -30,10 +30,10 @@ source: raw is duckdb.sql("""
   SELECT * FROM (VALUES ('a', 1.0), ('a', 2.0), ('b', 4.0)) AS t(cat, amt)
 """)
 
-#@ persist name="db_live" freshness.window="1h" freshness.fallback="live"
+#(materialize) name="db_live" freshness.window="1h" freshness.fallback="live"
 source: db_live is raw -> { group_by: cat; aggregate: total is amt.sum() }
 
-#@ persist name="db_ok" freshness.window="1h" freshness.fallback="stale_ok"
+#(materialize) name="db_ok" freshness.window="1h" freshness.fallback="stale_ok"
 source: db_ok is raw -> { group_by: cat; aggregate: total is amt.sum() }
 
 #(materialize) name="mz_live" freshness.window="1h" freshness.fallback="live"
@@ -42,7 +42,7 @@ source: mz_live is raw -> {
   aggregate: total is amt.sum(), n is count()
 }
 
-#@ persist name="plain"
+#(materialize) name="plain"
 source: plain is raw -> { group_by: cat; aggregate: total is amt.sum() }
 `;
 

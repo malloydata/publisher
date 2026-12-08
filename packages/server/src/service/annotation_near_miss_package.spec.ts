@@ -28,6 +28,7 @@ import type { Package } from "./package";
 import { formatPublishRejections } from "./publish_checks";
 import { MATERIALIZATION_NEAR_MISS_CODE } from "./annotation_reader";
 import { BadRequestError } from "../errors";
+import { ANNOTATION_OLD_KEY_FORM_CODE } from "./old_key_forms";
 
 let rootDir: string;
 let envPath: string;
@@ -88,7 +89,7 @@ source: orders is raw extend {
          expect(warnings[0]?.message).toContain(
             "did you mean `#(classification)`?",
          );
-         expect(warnings[0]?.message).toContain("(line 5)");
+         expect(warnings[0]?.message).toStartWith("line 5: ");
          // A warning, never a refusal.
          expect(formatPublishRejections(pkg)).toBeFalsy();
          expect(
@@ -99,6 +100,31 @@ source: orders is raw extend {
                },
             ),
          ).toBe(1);
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "fails the load on a bare tag named for an owned route, with the #(route) rewrite",
+      async () => {
+         let error: unknown;
+         try {
+            await loadPackage({
+               "model.malloy": `${BASE}
+source: orders is raw extend {
+  # doc The category
+  dimension: cat is category
+}
+`,
+            });
+         } catch (e) {
+            error = e;
+         }
+         expect(error).toBeInstanceOf(BadRequestError);
+         const message = (error as Error).message;
+         expect(message).toContain("write `#(doc) The category`");
+         expect(message).toContain("model.malloy line 5: ");
+         expect(message).toContain("[doc-invalid]");
       },
       { timeout: 30000 },
    );
@@ -119,9 +145,8 @@ source: daily is raw -> { group_by: category; aggregate: total is amount.sum() }
          }
          expect(error).toBeInstanceOf(BadRequestError);
          const message = (error as Error).message;
-         expect(message).toContain("model.malloy: ");
+         expect(message).toContain("model.malloy line 4: ");
          expect(message).toContain("did you mean `#@ persist`?");
-         expect(message).toContain("(line 4)");
          expect(message).toContain(`[${MATERIALIZATION_NEAR_MISS_CODE}]`);
       },
       { timeout: 30000 },
@@ -147,11 +172,57 @@ source: orders is raw extend {
          expect(error).toBeInstanceOf(BadRequestError);
          const message = (error as Error).message;
          expect(message).toContain(
-            "model.malloy: `#(secure)` is misplaced: it is on a source",
+            "model.malloy line 4: `#(secure)` is misplaced: it is on a source",
          );
-         expect(message).toContain("(line 4)");
          expect(message).toContain("[secure-invalid]");
          expect(message).toContain("[dbmeta-unparseable]");
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "fails the load on an old key form, with its rewrite and line",
+      async () => {
+         let error: unknown;
+         try {
+            await loadPackage({
+               "model.malloy": `${BASE}
+source: orders is raw extend {
+  dimension: cat is category
+  # colspan="6"
+  view: by_cat is { group_by: cat }
+}
+`,
+            });
+         } catch (e) {
+            error = e;
+         }
+         expect(error).toBeInstanceOf(BadRequestError);
+         const message = (error as Error).message;
+         expect(message).toContain(
+            'model.malloy line 6: `colspan="6"` is an old key form, which no longer loads; write `colspan=6`.',
+         );
+         expect(message).toContain(`[${ANNOTATION_OLD_KEY_FORM_CODE}]`);
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "loads the unquoted report, given and drill forms, and a break that means off",
+      async () => {
+         const pkg = await loadPackage({
+            "model.malloy": `${BASE}
+source: orders is raw extend {
+  # drill { to=self given=CATEGORY }
+  dimension: cat is category
+  # break=@false
+  view: by_cat is { group_by: cat }
+  # break=false
+  view: by_cat2 is { group_by: cat }
+}
+`,
+         });
+         expect(coded(pkg, ANNOTATION_OLD_KEY_FORM_CODE)).toEqual([]);
       },
       { timeout: 30000 },
    );
@@ -178,9 +249,8 @@ source: orders is raw
          expect(error).toBeInstanceOf(BadRequestError);
          const message = (error as Error).message;
          expect(message).toContain(
-            "book.malloynb: `#(secure)` is misplaced: it is on a source",
+            "book.malloynb line 6: `#(secure)` is misplaced: it is on a source",
          );
-         expect(message).toContain("(line 6)");
       },
       { timeout: 30000 },
    );
@@ -262,7 +332,7 @@ source: base is raw
          const pkg = await loadPackage({
             "model.malloy": `${BASE}
 #(doc) Daily totals
-#@ persist name="daily"
+#(materialize) name="daily"
 source: daily is raw -> { group_by: category; aggregate: total is amount.sum() }
 
 source: orders is raw extend {

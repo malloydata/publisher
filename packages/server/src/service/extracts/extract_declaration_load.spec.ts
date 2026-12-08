@@ -65,6 +65,9 @@ describe("a package whose extract declarations cannot be bound", () => {
    it("records a configured package's failed load under /status loadErrors with the declaration's message, not as transient", async () => {
       writePackageFiles(path.join(envPath, "pkg"), FILES);
       env.registerConfiguredPackage("pkg");
+      // The boot loads configured packages; a listing only reports them, and
+      // leaves out one whose load failed.
+      await env.loadRegisteredPackages();
       expect(await env.listPackages()).toEqual([]);
       const [entry, ...rest] = packageLoadProblems("e", env);
       expect(rest).toEqual([]);

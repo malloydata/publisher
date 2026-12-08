@@ -39,7 +39,7 @@ const seedSql = [
 
 const model = `##! experimental { persistence access_modifiers }
 
-#@ persist name="events_curated"
+#@ persist
 source: events_curated is duckdb.sql("""
   SELECT id, event_name, visitor, engagement_msec FROM events
 """) include {
@@ -111,7 +111,7 @@ const ORDERS_SQL = `duckdb.sql("""
 const hiddenFiles = {
    "m.malloy": `##! experimental { persistence access_modifiers }
 
-#@ persist name="raw_hidden"
+#@ persist
 source: raw_hidden is ${ORDERS_SQL} include {
   public: region, amount
   private: id
@@ -119,7 +119,7 @@ source: raw_hidden is ${ORDERS_SQL} include {
   measure: total is amount.sum()
 }
 
-#@ persist name="raw_hidden_used"
+#@ persist
 source: raw_hidden_used is ${ORDERS_SQL} include {
   public: region, amount
   private: id
@@ -128,7 +128,7 @@ source: raw_hidden_used is ${ORDERS_SQL} include {
   measure: total is amount.sum()
 }
 
-#@ persist name="query_hidden_used"
+#@ persist
 source: query_hidden_used is ${ORDERS_SQL} -> { select: * } include {
   public: region, amount
   private: id
@@ -137,7 +137,7 @@ source: query_hidden_used is ${ORDERS_SQL} -> { select: * } include {
   measure: total is amount.sum()
 }
 
-#@ persist name="raw_hidden_filtered"
+#@ persist
 source: raw_hidden_filtered is ${ORDERS_SQL} include {
   public: region, amount
   private: id
@@ -146,7 +146,7 @@ source: raw_hidden_filtered is ${ORDERS_SQL} include {
   measure: total is amount.sum()
 }
 
-#@ persist name="query_hidden"
+#@ persist
 source: query_hidden is ${ORDERS_SQL} -> { select: * } include {
   public: region, amount
   internal: id

@@ -66,8 +66,8 @@ describe("a note where its route does not attach", () => {
 #(secure)
 source: s is raw extend {
   #(materialize) name="t"
-  view: v is { group_by: a }
-  #(index) n=1
+  dimension: m is a
+  #(index) refresh="full"
   dimension: d is a
 }
 #(index)
@@ -86,7 +86,7 @@ given: OTHER :: string
          ["rollup-invalid", "q"],
          ["secure-invalid", "s"],
          ["markdown-invalid", "s2"],
-         ["materialize-invalid", "s.v"],
+         ["materialize-invalid", "s.m"],
       ]);
    });
 
@@ -118,14 +118,18 @@ source: s is raw extend {
   #(rollup) grain=[a]
   #(classification) "none"
   measure: total is b.sum()
-  #(index) n=1
+  #(index) refresh="full"
   #(dbmeta) description="a column"
   dimension: d is a
-  #@ persist name="v"
+  #@ persist
   view: v is { group_by: a }
+  #(materialize) name="v2"
+  view: v2 is { group_by: a }
 }
-#@ persist name="q"
+#@ persist
 query: q is raw -> { group_by: a }
+#(materialize) name="q2"
+query: q2 is raw -> { group_by: a }
 ##(text) old prose
 ##(markdown) prose
 #(markdown) prose
@@ -326,8 +330,9 @@ query: q is raw -> {
 }
 `,
       });
-      // raw's and s's own fields fit; j's extension does not.
-      const notes = authoredNotes(modelDef, 6);
+      // s's own fields fit; j's extension does not. raw carries none of this
+      // file's notes, so it is not read and takes none of the budget.
+      const notes = authoredNotes(modelDef, 5);
       expect(
          annotationNearMisses(notes)
             .filter((f) => f.outcome === "malformed")
@@ -342,6 +347,24 @@ query: q is raw -> {
             .filter((f) => f.outcome === "malformed")
             .map((f) => f.code),
       ).toEqual(["column-invalid", "secure-invalid"]);
+   });
+
+   it("fails the load when the budget runs out exactly at the end of a level with a list still to read", async () => {
+      const modelDef = await compile({
+         "m.malloy": `${HEAD}source: s is raw extend {
+  join_one: j is raw extend {
+    #(secure)
+    dimension: d is a
+  } on a = j.a
+}
+`,
+      });
+      // s's three fields use the whole budget; j, still to read, is unread.
+      expect(
+         annotationNearMisses(authoredNotes(modelDef, 3))
+            .filter((f) => f.outcome === "malformed")
+            .map((f) => [f.code, f.subject]),
+      ).toEqual([[ANNOTATION_WALK_INCOMPLETE_CODE, "s.j"]]);
    });
 
    it("places #(column) on a field, and fails it on a source or the model as column-invalid", async () => {
@@ -387,9 +410,18 @@ source: s is raw extend {
          { text: "#(rollup) grain=[a]", placement: "dimension" },
          { text: "#(authorize) $ORG = 'x'", placement: "measure" },
          { text: '#(extract) into="t"', placement: "dimension" },
-         { text: "#(index) n=1", placement: "measure" },
       ] as const;
       expect(misplacedRouteFindings(notes)).toEqual([]);
+      // `#(index)` has no reader of its own for placement: off a dimension,
+      // public or not, it is index-invalid here.
+      expect(
+         misplacedRouteFindings(
+            (["measure", "view", "join"] as const).map((placement) => ({
+               text: "#(index)",
+               placement,
+            })),
+         ).map((f) => f.code),
+      ).toEqual(["index-invalid", "index-invalid", "index-invalid"]);
       // A `#@ persist` on a dimension is no rollup: nothing else reads it.
       expect(
          misplacedRouteFindings([
@@ -418,7 +450,6 @@ describe("a tag that does not parse on an owned route", () => {
       expect(scan('#(dbmeta) description="raw rows')).toEqual([
          "dbmeta-unparseable",
       ]);
-      expect(scan("#(index) values=[a, b")).toEqual(["index-unparseable"]);
       expect(
          unparseableRouteFindings([{ text: '#(dbmeta) description="x' }])[0]
             ?.message,
@@ -431,6 +462,7 @@ describe("a tag that does not parse on an owned route", () => {
       expect(scan('#(dbmeta) description="raw rows"')).toEqual([]);
       expect(scan("#(index) n=-1")).toEqual([]);
       expect(scan("#(index) primary_key")).toEqual([]);
+      expect(scan("#(index) values=[a, b")).toEqual([]);
       expect(scan('#(materialize) name="t')).toEqual([]);
       expect(scan('#@ persist name="t')).toEqual([]);
       expect(scan('#(extract) into="t')).toEqual([]);

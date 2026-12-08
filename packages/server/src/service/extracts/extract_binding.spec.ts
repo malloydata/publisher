@@ -12,6 +12,7 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
+   Annotations,
    FixedConnectionMap,
    MalloyConfig,
    Runtime,
@@ -24,6 +25,7 @@ import * as os from "os";
 import * as path from "path";
 import { pathToFileURL } from "url";
 import { classifyToolError } from "../../mcp/handler_utils";
+import { classificationFindingsBySource } from "../classification_findings";
 import { isTransientDatabaseError } from "../../transient_database_errors";
 import { createModelRuntime } from "../model_runtime";
 import { describeExtractColumns } from "./describe_extract";
@@ -847,7 +849,7 @@ query: stale_extract is pg.table('main.src_orders') -> { select: id }
 
    it("fails the load for a column that maps to no DuckDB type with no generation bound; with one bound, it keeps serving it, warned", async () => {
       await origin.runSQL(
-         "CREATE OR REPLACE TABLE src_tags AS SELECT 1::BIGINT AS id, ['a', 'b'] AS tags",
+         "CREATE OR REPLACE TABLE src_tags AS SELECT 1::BIGINT AS id, MAP {'a': 'b'} AS tags",
       );
       const dir = writePackage("refused", {
          "r.malloy": `#(extract) into="credible.tagged" freshness.window="1h"
@@ -856,7 +858,7 @@ query: tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
       });
       // A finding of the origin's state, with no generation bound.
       expect(await loadErrorOf(binderFor("refused", dir))).toContain(
-         "r.malloy:2: [extract-type-unmapped] tagged_extract.tags is array on pg; no DuckDB type holds it exactly",
+         "r.malloy:2: [extract-type-unmapped] tagged_extract.tags is sql native on pg; no DuckDB type holds it exactly",
       );
       const t = [
          ...(
@@ -881,7 +883,7 @@ query: tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
             modelPath: "r.malloy",
             subject: "tagged_extract",
             message:
-               "r.malloy:2: [extract-type-unmapped] tagged_extract.tags is array on pg; no DuckDB type holds it exactly: it keeps serving the generation it has, and its next build fails until this is fixed",
+               "r.malloy:2: [extract-type-unmapped] tagged_extract.tags is sql native on pg; no DuckDB type holds it exactly: it keeps serving the generation it has, and its next build fails until this is fixed",
          },
       ]);
    });
@@ -1236,6 +1238,186 @@ source: after is pg.table('main.src_orders')
       expect(one.source).toContain(
          "compact_extract is credible.table('compact') -> { select: name, n order_by: name desc; where: 'publisher-extract-reroot credible.compact' = 'publisher-extract-reroot credible.compact' }",
       );
+   });
+
+   it("re-roots a query-shaped source and a view target onto their copies as live outputs them: in order, with their notes, classes and timeframes", async () => {
+      await origin.runSQL(
+         "CREATE OR REPLACE TABLE src_sales AS SELECT 1::BIGINT AS id, 'Acme' AS name, 2.5::DOUBLE AS amount, TIMESTAMP '2024-03-05 10:30:00' AS ts, DATE '2024-03-05' AS d",
+      );
+      const text = `source: sales is pg.table('main.src_sales') extend {
+  # currency
+  #(doc) "Revenue"
+  measure: total is amount.sum()
+  #(extract) into="credible.by_name"
+  view: by_name is { group_by: name; aggregate: total, n is count() }
+}
+
+#(carries) ["pii", "none"]
+#(extract) into="credible.sales_copy"
+source: sales_copy is pg.table('main.src_sales') -> {
+  group_by:
+    #(classification) "pii"
+    # label="Name"
+    name
+    #(classification) "none"
+    d_month is d.month
+    #(classification) "none"
+    ts_hour is ts.hour
+  aggregate:
+    #(classification) "none"
+    # percent
+    share is amount.sum()
+} extend {
+  measure: shares is share.sum()
+}
+`;
+      const dir = writePackage("carried", { "c.malloy": text });
+      const binder = mappingBinderFor("carried", dir);
+      const [file] = await binder.rerootedFiles(await binder.scan());
+      // Every line keeps its number: the view's generated query, with its
+      // notes, is added past the file's end.
+      const lines = file.source.split("\n");
+      const written = text.split("\n");
+      expect(lines.slice(0, 10)).toEqual(written.slice(0, 10));
+      expect(lines[24]).toBe(written[24]);
+      expect(lines.slice(written.length - 1).join("\n")).toStartWith(
+         "query: __publisher_extract__credible__by_name is credible.table('by_name') -> { select:",
+      );
+
+      // The copies, each with its columns in the order a build writes them.
+      const copies = session("carried_copies");
+      await copies.runSQL(
+         "CREATE TABLE by_name AS SELECT 1::BIGINT AS n, 'Acme' AS name, 2.5::DOUBLE AS total",
+      );
+      await copies.runSQL(
+         "CREATE TABLE sales_copy AS SELECT 'Acme' AS name, 2.5::DOUBLE AS share, DATE '2024-03-01' AS d_month, TIMESTAMP '2024-03-05 10:00:00' AS ts_hour",
+      );
+      const url = pathToFileURL(path.join(dir, "c.malloy"));
+      const runtime = new Runtime({
+         urlReader: { readURL: async () => file.source },
+         connections: {
+            lookupConnection: async (n) => (n === "credible" ? copies : origin),
+         },
+      });
+      const outputs = async (query: string) => {
+         const prepared = await runtime
+            .loadModel(url)
+            .loadQuery(query)
+            .getPreparedResult();
+         return (
+            prepared.resultExplore.structDef as {
+               fields: {
+                  name: string;
+                  timeframe?: string;
+                  annotations?: never;
+               }[];
+            }
+         ).fields.map((f) => ({
+            name: f.name,
+            ...(f.timeframe ? { timeframe: f.timeframe } : {}),
+            notes: new Annotations(f.annotations).texts().map((t) => t.trim()),
+         }));
+      };
+      try {
+         expect(
+            await outputs("run: __publisher_extract__credible__by_name"),
+         ).toEqual([
+            { name: "name", notes: [] },
+            { name: "total", notes: ["# currency", '#(doc) "Revenue"'] },
+            { name: "n", notes: [] },
+         ]);
+         expect(
+            await outputs(
+               "run: sales_copy -> { select: name, d_month, ts_hour, share }",
+            ),
+         ).toEqual([
+            {
+               name: "name",
+               notes: ['#(classification) "pii"', '# label="Name"'],
+            },
+            {
+               name: "d_month",
+               timeframe: "month",
+               notes: ['#(classification) "none"'],
+            },
+            {
+               name: "ts_hour",
+               timeframe: "hour",
+               notes: ['#(classification) "none"'],
+            },
+            {
+               name: "share",
+               notes: ['#(classification) "none"', "# percent"],
+            },
+         ]);
+         // Its #(carries) finds every field it exposes classified.
+         const model = await runtime.loadModel(url).getModel();
+         expect(
+            classificationFindingsBySource("c.malloy", model._modelDef).get(
+               "sales_copy",
+            )?.leaks,
+         ).toEqual([]);
+      } finally {
+         await copies.close();
+      }
+   });
+
+   it("reads a truncation made under a timezone: back as live answers it, set on the query, on its head source or on the target's extension", async () => {
+      await origin.runSQL(
+         "CREATE OR REPLACE TABLE src_ts AS SELECT * FROM (VALUES (1::BIGINT, TIMESTAMP '2024-03-01 03:30:00'), (2, TIMESTAMP '2024-03-05 23:30:00')) t(id, ts)",
+      );
+      const text = `source: zoned is pg.table('main.src_ts') extend { timezone: 'America/New_York' }
+
+#(extract) into="credible.by_query_zone"
+source: by_query_zone is pg.table('main.src_ts') -> {
+  timezone: 'America/New_York'
+  group_by: d is ts.day, m is ts.month, h is ts.hour
+}
+
+#(extract) into="credible.by_head_zone"
+source: by_head_zone is zoned -> {
+  group_by: d is ts.day, m is ts.month
+}
+
+#(extract) into="credible.by_extension_zone"
+source: by_extension_zone is pg.table('main.src_ts') -> {
+  group_by: d is ts.day, m is ts.month
+} extend {
+  timezone: 'America/New_York'
+}
+`;
+      const dir = writePackage("zoned_truncations", { "z.malloy": text });
+      const binder = mappingBinderFor("zoned_truncations", dir);
+      const scan = await binder.scan();
+      await binder.adopt(scan);
+      // Each copy, built as its build builds it: its query's SQL, at its origin.
+      for (const p of await binder.planExtracts()) {
+         await origin.runSQL(
+            `CREATE OR REPLACE TABLE ${p.target.split(".")[1]} AS ${p.sql}`,
+         );
+      }
+      const [file] = await binder.rerootedFiles(scan);
+      const rowsOf = async (source: string, query: string) => {
+         const runtime = new Runtime({
+            urlReader: { readURL: async () => source },
+            connections: { lookupConnection: async () => origin },
+         });
+         const result = await runtime
+            .loadModel(pathToFileURL(path.join(dir, "z.malloy")))
+            .loadQuery(query)
+            .run();
+         return result.data.toObject();
+      };
+      for (const query of [
+         "run: by_query_zone -> { select: d, m, h; order_by: d }",
+         "run: by_head_zone -> { select: d, m; order_by: d }",
+         "run: by_extension_zone -> { select: d, m; order_by: d }",
+      ]) {
+         expect([query, await rowsOf(file.source, query)]).toEqual([
+            query,
+            await rowsOf(text, query),
+         ]);
+      }
    });
 
    it("places a view target's and its source's names as Malloy's IR does, in code points, past an astral character", async () => {
@@ -2625,7 +2807,7 @@ describe("the extract outcome rule, standalone and hosted alike", () => {
 
    it("gives one package the same outcome in every row, standalone and hosted", async () => {
       await origin.runSQL(
-         "CREATE OR REPLACE TABLE src_tags AS SELECT 1::BIGINT AS id, ['a', 'b'] AS tags",
+         "CREATE OR REPLACE TABLE src_tags AS SELECT 1::BIGINT AS id, MAP {'a': 'b'} AS tags",
       );
       const packages = {
          author: `#(extract) into="credible.p_author"

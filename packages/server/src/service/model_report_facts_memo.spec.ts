@@ -37,7 +37,7 @@ describe("report facts are derived once per Model", () => {
   view: by_one is { group_by: one; aggregate: total }
 }
 `,
-            "board.malloy": `## artifact { title="Board" layout=grid tiles=[{ query="nums -> by_one" }] }
+            "board.malloy": `## artifact { title="Board" layout="grid" tiles=[{ query="nums -> by_one" }] }
 import "m.malloy"
 `,
          },

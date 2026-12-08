@@ -54,7 +54,7 @@ Batches 1 and 2, as an upstream that loads in batches would deliver them.
 
 source: orders is orders_pg.table('public.iv_orders')
 
-#@ persist name="iv_batches" refresh="incremental" watermark="batch"
+#(materialize) name="iv_batches" refresh="incremental" watermark="batch"
 source: batch_totals is orders -> {
   group_by: batch
   aggregate:

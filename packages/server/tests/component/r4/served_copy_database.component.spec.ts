@@ -465,7 +465,7 @@ source: gated is orders_raw extend {
          "m.malloy": `##! experimental { persistence }
 import "raw.malloy"
 
-#@ persist name="v1_tbl"
+#@ persist
 source: v1 is orders_raw -> {
   group_by: region
   aggregate: total is amount.sum()

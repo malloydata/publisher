@@ -917,7 +917,9 @@ describe("the extracts contract", () => {
          expect(text).not.toContain("add_bytewise");
       }
       const d = flat(docs);
-      expect(d).toContain('#(column) compare="exact" select: name');
+      // Written before the field it applies to, never before a statement.
+      expect(d).toContain('#(column) compare="exact" name }');
+      expect(d).not.toContain('#(column) compare="exact" select:');
       expect(d).toContain(
          "| `exact` | the only value read today: case-, accent- and padding-sensitive, in codepoint order |",
       );
@@ -977,7 +979,8 @@ describe("the extracts contract", () => {
          '`compare="exact"` on every column that compares case-insensitively at the origin, or whose comparison cannot be read',
          "the connection's default project on a BigQuery table that names none (refused when the connection names none)",
          "a cast on an unconstrained numeric, at the widest scale read",
-         '`<file>:<line>: [storage-rewritten] <source>\'s storage="<dest>" is retired: it is read only from its extract into <managed>.<target>, never live.`',
+         '`` <file>:<line>: [storage-rewritten] <source>: `storage="<dest>"` is retired: write `#(extract) into="<managed>.<target>" …`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release. ``',
+         "**In the next release `storage=` fails the load**",
          "A declaration the rewrite cannot convert **fails the whole package's load**",
          "A hand-written `#(extract)` follows the same outcome rule for the findings both can raise",
          "the extract stays `bound` and keeps serving that generation, with a package warning naming the finding, and the next build fails without changing what serves. With no bound generation it fails the load, except an origin that cannot be reached (`extract-origin-unreachable`), which never fails the load: that extract is refused alone and its readers answer 409. Findings from the text alone always fail the load.",

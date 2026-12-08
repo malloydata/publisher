@@ -23,8 +23,8 @@ is still pointing at.
 This builds a source, binds it with `fallback=live`, proves it serves from the
 snapshot, then drops the physical table out-of-band and queries again. The answer
 must come back live and correct, not as an error. A table that is gone answers
-live whatever the binding's `freshnessFallback` says, `fail` included, so
-rebinding with `fail` changes nothing.
+live whatever the binding's `freshnessFallback` says, `stale_ok` included, so
+rebinding with `stale_ok` changes nothing.
 
 ## Publisher
 
@@ -42,7 +42,7 @@ rebinding with `fail` changes nothing.
 
 source: orders is orders_pg.table('public.rtf_orders')
 
-#@ persist name="rtf_daily"
+#(materialize) name="rtf_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total is amount.sum()
@@ -114,17 +114,18 @@ Expect:
 | ---------- | ----- |
 | 2026-01-01 | 1150  |
 
-## Bind rtf (fallback=fail)
+## Bind rtf (fallback=stale_ok)
 
-The other half. The same broken store, but the host now declares the tier
-mandatory for this source.
+The other half. The same broken store, but the host now declares a fallback
+under which a stored read that fails at run time returns its error rather than
+answering live.
 
 ## Query daily (again)
 
 A bind reads every bound table against the column contract its build recorded,
 and a table it cannot read is not served from; its sources answer live,
 whatever their `freshnessFallback`. A table that is gone is therefore answered
-live under `fail` too, rather than failing: 1150 is the correct live answer.
+live under `stale_ok` too, rather than failing: 1150 is the correct live answer.
 
 Expect:
 

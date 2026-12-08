@@ -62,6 +62,86 @@ describe("annotationNearMisses", () => {
       });
    }
 
+   it("fails a bare tag that opens with an owned route's name, with the #(route) rewrite", () => {
+      const cases: [string, string, string | null][] = [
+         [
+            "# doc Revenue, net of refunds",
+            "doc-invalid",
+            "#(doc) Revenue, net of refunds",
+         ],
+         [
+            '# materialize name="t"',
+            "materialize-invalid",
+            '#(materialize) name="t"',
+         ],
+         [
+            '## materialize name="t"',
+            "materialize-invalid",
+            '##(materialize) name="t"',
+         ],
+         [
+            '# extract into="credible.t"',
+            "extract-invalid",
+            '#(extract) into="credible.t"',
+         ],
+         ["# rollup grain=[a]", "rollup-invalid", "#(rollup) grain=[a]"],
+         [
+            '# classification "phi.x"',
+            "classification-invalid",
+            '#(classification) "phi.x"',
+         ],
+         ["# index", "index-invalid", "#(index)"],
+         ["# secure", "secure-invalid", "#(secure)"],
+         ["## markdown prose", "markdown-invalid", "##(markdown) prose"],
+         ["## text prose", "markdown-invalid", "##(text) prose"],
+         ["# index=false", "index-invalid", null],
+         ['# doc="Revenue, net"', "doc-invalid", '#(doc) "Revenue, net"'],
+         [
+            '# materialize { name="t" }',
+            "materialize-invalid",
+            '#(materialize) name="t"',
+         ],
+         ["# index.n=1", "index-invalid", "#(index) n=1"],
+      ];
+      for (const [text, code, rewrite] of cases) {
+         const findings = scan(text);
+         expect(findings).toHaveLength(1);
+         expect(findings[0]).toMatchObject({ code, outcome: "malformed" });
+         expect(findings[0]?.rewrite).toBe(
+            rewrite === null
+               ? `write the route as \`${text.startsWith("##") ? "##" : "#"}(${code.replace(/-invalid$/, "")})\` on its own line`
+               : `write \`${rewrite}\``,
+         );
+      }
+   });
+
+   it("fails a bare tag opening with a reserved route word, saying the route is reserved", () => {
+      for (const word of ["test", "dbt", "ingest", "contract"]) {
+         const [finding, ...rest] = scan(`# ${word} unique`);
+         expect(rest).toEqual([]);
+         expect(finding).toMatchObject({
+            code: `${word}-invalid`,
+            outcome: "malformed",
+            message: `\`# ${word} unique\` uses the reserved route word \`${word}\``,
+            rewrite: `write \`#(${word})\` (reserved: Publisher does not read it yet) or rename your tag`,
+         });
+      }
+   });
+
+   it("leaves a bare tag the renderer reads, or one opening with another word, alone", () => {
+      for (const text of [
+         "# column { width=3 }",
+         '# label="Revenue"',
+         "# documentation",
+         "##| markdown\nProse under a mistyped opener.\n|##",
+         "# Doc",
+         "# bar_chart",
+         '## artifact layout="grid"',
+      ]) {
+         expect(scan(text)).toEqual([]);
+      }
+   });
+
    it("leaves a misspelled gate to the load's refusal, which sees it", () => {
       for (const [text, route] of [
          ["#(authorise) org_id = $ORG", "authorize"],
@@ -314,7 +394,7 @@ describe("annotationNearMisses", () => {
          '#(carries)["none"]',
          '#"Orders',
          "#(secure)",
-         "#(index) weight=2",
+         '#(index) refresh="full"',
          "#(authorize) org_id = $ORG",
          '#@ persist name="t"',
          '#@ name="t" storage="lake"',
@@ -422,6 +502,97 @@ query: q is orders -> by_b
       const messages = nearMissLogMessages(modelDef);
       expect(messages).toHaveLength(5);
       expect(messages.every((m) => m.severity === "warn" && m.at)).toBe(true);
+   });
+
+   // An imported file's notes are that file's to report, but a note this file
+   // writes can sit on an imported source's fields: through `extend`,
+   // `include`, and a join of either.
+   const IMPORTED = `#(doc) the base
+source: base is duckdb.sql("SELECT 1 AS a, 2 AS b, 3 AS c, 4 AS d, 5 AS e") extend {
+  primary_key: a
+  #(doc) a count
+  measure: n is count()
+  #(doc) a view
+  view: v is { group_by: a; aggregate: n }
+}
+source: other is duckdb.sql("SELECT 1 AS a") extend {
+  join_one: base with a
+}
+`;
+
+   it("reads a note this file wrote on an imported source's fields, through extend, include and joins", async () => {
+      const modelDef = await compile(
+         {
+            "base.malloy": IMPORTED,
+            "m.malloy": `##! experimental.access_modifiers
+import "base.malloy"
+source: inc is base include {
+  #(secrue)
+  public: a
+  public: b, n
+}
+source: joiner is other extend {
+  join_one: inc on a = inc.a
+  join_one: ext is base extend {
+    #(scure)
+    dimension: f is a
+    view: w is {
+      group_by:
+        #(colum) compare="exact"
+        b
+    }
+  } on a = ext.a
+  join_one: hidden is base include {
+    public: a
+    #(secrue)
+    public: c
+  } on a = hidden.a
+}
+`,
+         },
+         "m.malloy",
+      );
+      const notes = authoredNotes(modelDef);
+      expect(
+         notes.map((n) => [n.subject, n.text.trim(), n.nested ?? false]),
+      ).toEqual([
+         [undefined, "##! experimental.access_modifiers", false],
+         ["inc.a", "#(secrue)", false],
+         ["joiner.ext.f", "#(scure)", true],
+         ["joiner.hidden.c", "#(secrue)", true],
+         ["joiner.ext.w.b", '#(colum) compare="exact"', false],
+      ]);
+      expect(
+         annotationNearMisses(notes).map((f) => [f.code, f.subject]),
+      ).toEqual([
+         [ANNOTATION_NEAR_MISS_CODE, "inc.a"],
+         [ANNOTATION_NEAR_MISS_CODE, "joiner.ext.f"],
+         [ANNOTATION_NEAR_MISS_CODE, "joiner.hidden.c"],
+         [MATERIALIZATION_NEAR_MISS_CODE, "joiner.ext.w.b"],
+      ]);
+   });
+
+   it("does not read a field list that carries none of this file's notes", async () => {
+      const modelDef = await compile(
+         {
+            "base.malloy": IMPORTED,
+            "m.malloy": `import "base.malloy"
+source: s is duckdb.sql("SELECT 1 AS a") extend {
+  join_one: base with a
+  #(scure)
+  dimension: z is a
+}
+`,
+         },
+         "m.malloy",
+      );
+      // s's three fields fit the budget; the imported base and other, and
+      // the join to base, are not read, so they take none of it.
+      const notes = authoredNotes(modelDef, 3);
+      expect(notes.some((n) => n.unread)).toBe(false);
+      expect(notes.map((n) => [n.subject, n.text.trim()])).toEqual([
+         ["s.z", "#(scure)"],
+      ]);
    });
 
    it("tells the editor a misspelled materialization directive is an error, the load's outcome", async () => {

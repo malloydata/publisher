@@ -32,7 +32,7 @@ source: anchor is orders_pg.sql("SELECT 0 as n")
 
 source: base is orders_pg.sql("SELECT 1 as n")
 
-#@ persist name="summary"
+#(materialize) name="summary"
 source: summary is base -> { group_by: n }
 ```
 
@@ -43,7 +43,7 @@ source: summary is base -> { group_by: n }
 
 source: base is orders_pg.sql("SELECT 2 as n")
 
-#@ persist name="summary"
+#(materialize) name="summary"
 source: summary is base -> { group_by: n }
 ```
 

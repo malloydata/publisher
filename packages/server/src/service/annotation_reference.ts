@@ -18,6 +18,7 @@ import {
    type RouteSpec,
 } from "./annotation_reader";
 import {
+   checksStatementNotes,
    invalidCode,
    listed,
    OWN_PARSE_CHECKS,
@@ -95,12 +96,8 @@ function keysLine(route: string, spec: RouteSpec): string {
 function retiredLines(route: string, spec: RouteSpec): string[] {
    const retired = Object.entries(spec.retiredKeys ?? {});
    if (retired.length === 0) return [];
-   const reported =
-      route === "index"
-         ? "`entities-sharing-not-allowed-on-dimension` or `entities-schedule-not-allowed-on-dimension`, a warning"
-         : `${code(`${routeCodeWord(route)}-retired-key`)}, which fails the load`;
    return [
-      `- **Retired keys** (${reported}):`,
+      `- **Retired keys** (${code(`${routeCodeWord(route)}-retired-key`)}, which fails the load):`,
       ...retired.map(([key, rewrite]) => `  - ${code(`${key}=`)}: ${rewrite}.`),
    ];
 }
@@ -120,6 +117,12 @@ function parseLine(route: string, spec: RouteSpec): string | undefined {
 /** One route's section. */
 function routeSection(route: string, spec: RouteSpec): string {
    const lines = [`### ${heading(route)}`, ""];
+   if (spec.aliasOf && spec.retired) {
+      lines.push(
+         `A retired spelling of \`#(${spec.aliasOf})\`, no longer read: any note on it fails the load as \`${routeCodeWord(route)}-invalid\`, with the rewrite to \`#(${spec.aliasOf})\`.`,
+      );
+      return lines.join("\n");
+   }
    if (spec.aliasOf) {
       lines.push(
          `An older spelling of \`#(${spec.aliasOf})\`, read as it is. Its codes are spelled \`${routeCodeWord(route)}-\`, and the near-miss scan never suggests it.`,
@@ -134,6 +137,11 @@ function routeSection(route: string, spec: RouteSpec): string {
    );
    const parse = parseLine(route, spec);
    if (parse) lines.push(`- **Does not parse:** ${parse}`);
+   if (checksStatementNotes(route)) {
+      lines.push(
+         `- **Before a statement that declares two or more fields:** ${code(invalidCode(route))}, which fails the load.`,
+      );
+   }
    return lines.join("\n");
 }
 
@@ -146,11 +154,13 @@ export function annotationReference(): string {
       ...routes.map(([route, spec]) => {
          const where = spec.reserved
             ? "reserved"
-            : EVERY_PLACEMENT.every((p) => spec.attachesTo.includes(p))
-              ? "anywhere"
-              : spec.attachesTo.join(", ");
+            : spec.retired
+              ? "retired"
+              : EVERY_PLACEMENT.every((p) => spec.attachesTo.includes(p))
+                ? "anywhere"
+                : spec.attachesTo.join(", ");
          const keys =
-            spec.payload !== "tag" || spec.reserved
+            spec.payload !== "tag" || spec.reserved || spec.retired
                ? "none"
                : spec.keys
                  ? "closed"

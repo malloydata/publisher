@@ -11,6 +11,7 @@ import { PackageController } from "../../../controller/package.controller";
 import { VersionController } from "../../../controller/version.controller";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
+import { createDuckDBRepository } from "../../../storage/duckdb/DuckDBRepository";
 import type { ResourceRepository } from "../../../storage/DatabaseInterface";
 import {
    failInterruptedMaterializations,
@@ -37,6 +38,8 @@ import {
    VersionRef,
 } from "../../identity";
 import { startedStore } from "../../../test_helpers/started_store";
+import { failNthWrite } from "../../../test_helpers/write_failure";
+import { RetrievalService } from "../../../retrieval/service";
 import { testRetrieval } from "../../../test_helpers/test_retrieval";
 import {
    openTempStorage,
@@ -45,6 +48,10 @@ import {
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
 import { startMetricsHarness } from "../../../test_helpers/metrics_harness";
 import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
+import {
+   createRunLeasePolicy,
+   ownerOf,
+} from "../../../storage/duckdb/run_lease";
 
 // What archiving a version reclaims, and what it must leave alone: the keep
 // rules of MaterializationService.reclaimVersionTables (a table another
@@ -97,11 +104,11 @@ function writePackage(
          "model.malloy": [
             "##! experimental.persistence",
             `source: base is warehouse.sql("SELECT ${answer} AS answer")`,
-            '#@ persist name="summary"',
+            '#(materialize) name="summary"',
             "source: summary is base -> { group_by: answer }",
             ...(detail
                ? [
-                    '#@ persist name="detail"',
+                    '#(materialize) name="detail"',
                     "source: detail is base -> { group_by: doubled is answer * 2 }",
                  ]
                : []),
@@ -264,6 +271,9 @@ describe("reclaiming an archived version's tables", () => {
 
    /** A restart: a fresh Environment and service over the same store. */
    async function restart(): Promise<void> {
+      // A new process opens its own store object, with no history kept: the
+      // one this test wrote around (raw SQL, the startup sweep) is not reused.
+      repo = createDuckDBRepository(db);
       env = await newEnvironment();
       service = newService(env);
    }
@@ -504,10 +514,17 @@ describe("reclaiming an archived version's tables", () => {
       service = newService(env, failingFirstCommit);
       const built = await build({ versionId: VersionRef.parse("1.0.0") });
       // As the process died mid-run: the record still says it is running and
-      // holds its version's slot. Nothing in this process tracks it.
+      // holds its version's slot, under the lease of an earlier boot.
+      // Nothing in this process tracks it.
+      const earlierBoot = createRunLeasePolicy({ bootId: "an-earlier-boot" });
       await db.run(
-         "UPDATE materializations SET status = 'MANIFEST_ROWS_READY', active_key = ?, completed_at = NULL, error = NULL WHERE id = ?",
-         [`${ENV_ID}|${PKG}@1.0.0`, built.id],
+         "UPDATE materializations SET status = 'MANIFEST_ROWS_READY', active_key = ?, completed_at = NULL, error = NULL, lease_owner = ?, lease_expires_at = ? WHERE id = ?",
+         [
+            `${ENV_ID}|${PKG}@1.0.0`,
+            ownerOf(earlierBoot),
+            new Date(Date.now() + 60_000).toISOString(),
+            built.id,
+         ],
       );
       const active = await service
          .createMaterialization(ENV, PKG, {
@@ -1291,7 +1308,55 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
       expect(await statusOf(server, v2.id)).toBe("MANIFEST_FILE_READY");
    });
 
-   it("removing a package with its last version drops its cached embeddings in the store, not only through the controller", async () => {
+   /** A warehouse-value row retrieval keeps for `PKG`, and the hook main_server installs to purge it. */
+   async function retrievalRowsFor(server: Server) {
+      const db = server.store.storageManager.getDuckDbConnection();
+      await db.run(
+         `INSERT INTO dimension_values (environment_name, package_name, dimension_key, value, normalized, count, origin, updated_at)
+          VALUES (?, ?, 'k', 'a warehouse value', 'a warehouse value', 1, 'index', ?)`,
+         [ENV, PKG, new Date().toISOString()],
+      );
+      const retrieval = new RetrievalService(
+         server.store,
+         server.store.storageManager,
+      );
+      const hookTxs: unknown[] = [];
+      server.store.setPackageDeletedHook((environmentName, packageName, tx) => {
+         hookTxs.push(tx);
+         return retrieval.purge(environmentName, packageName, tx);
+      });
+      const rows = async () =>
+         Number(
+            (
+               await db.get<{ n: number }>(
+                  "SELECT count(*) AS n FROM dimension_values WHERE package_name = ?",
+                  [PKG],
+               )
+            )?.n,
+         );
+      const packageRows = async () =>
+         Number(
+            (
+               await db.get<{ n: number }>(
+                  "SELECT count(*) AS n FROM packages WHERE name = ?",
+                  [PKG],
+               )
+            )?.n,
+         );
+      return { db, rows, packageRows, hookTxs };
+   }
+
+   async function removeLastVersion(server: Server) {
+      const environment = await server.store.getEnvironment(
+         parseEnvironmentName(ENV),
+         false,
+      );
+      // Straight through the version rules, as a publish the delete waited
+      // for removes the package, with no controller in between.
+      return environment.getVersionService()!.deleteVersion(PKG, "1.0.0");
+   }
+
+   it("removing a package with its last version purges its retrieval rows in the transaction that deletes the package row", async () => {
       const server = await openServer();
       await server.sweep;
       await server.store.addEnvironment({
@@ -1299,20 +1364,85 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
          connections: [WAREHOUSE],
       } as never);
       await publish(server, "1.0.0", 1);
-      const cleanup = spyOn(server.store, "cleanupPackageEmbeddings");
-      // Straight through the version rules, as a publish the delete waited
-      // for removes the package, with no controller in between.
-      const environment = await server.store.getEnvironment(
-         parseEnvironmentName(ENV),
-         false,
-      );
-      const deleted = await environment
-         .getVersionService()!
-         .deleteVersion(PKG, "1.0.0");
+      const { rows, packageRows, hookTxs } = await retrievalRowsFor(server);
+      expect(await rows()).toBe(1);
+
+      const deleted = await removeLastVersion(server);
+
       expect(deleted.packageRemoved).toBe(true);
-      expect(cleanup).toHaveBeenCalledWith(ENV, PKG);
-      cleanup.mockRestore();
+      // Awaited and on the row's own transaction, not fired afterwards.
+      expect(hookTxs).toHaveLength(1);
+      expect(hookTxs[0]).toBeDefined();
+      expect(await packageRows()).toBe(0);
+      expect(await rows()).toBe(0);
    });
+
+   it("leaves the retrieval rows, and runs no purge, when the package row's delete fails", async () => {
+      const server = await openServer();
+      await server.sweep;
+      await server.store.addEnvironment({
+         name: ENV,
+         connections: [WAREHOUSE],
+      } as never);
+      await publish(server, "1.0.0", 1);
+      const { db, rows, packageRows, hookTxs } = await retrievalRowsFor(server);
+
+      const failing = failNthWrite(db, 1, /^\s*DELETE FROM packages\b/i);
+      await expect(removeLastVersion(server)).rejects.toThrow(
+         "injected failure",
+      );
+      failing.restore();
+
+      // Neither the package row nor what is keyed by it went, and nothing
+      // purged on its own: the rows are still owned, and a retry removes both.
+      expect(hookTxs).toEqual([]);
+      expect(await packageRows()).toBe(1);
+      expect(await rows()).toBe(1);
+   });
+
+   it.skipIf(process.platform === "win32")(
+      "a failure between removing a package's last version row and its package row leaves both rows, and the boot after it reports no load error for the package",
+      async () => {
+         const server = await openServer();
+         await server.sweep;
+         await server.store.addEnvironment({
+            name: ENV,
+            connections: [WAREHOUSE],
+         } as never);
+         await publish(server, "1.0.0", 1);
+         const db = server.store.storageManager.getDuckDbConnection();
+         const rows = async (table: "versions" | "packages") =>
+            Number(
+               (
+                  await db.get<{ n: number }>(
+                     `SELECT count(*) AS n FROM ${table} WHERE ${table === "packages" ? "name" : "package_name"} = ?`,
+                     [PKG],
+                  )
+               )?.n,
+            );
+         expect([await rows("versions"), await rows("packages")]).toEqual([
+            1, 1,
+         ]);
+
+         // The package-row delete is the write after the version row's.
+         const failing = failNthWrite(db, 1, /^\s*DELETE FROM packages\b/i);
+         await expect(removeLastVersion(server)).rejects.toThrow(
+            "injected failure",
+         );
+         failing.restore();
+
+         // Both rows or neither: never a package row with no versions.
+         expect([await rows("versions"), await rows("packages")]).toEqual([
+            1, 1,
+         ]);
+         await closeServer(server);
+
+         const after = await openServer();
+         await after.sweep;
+         const status = await after.store.getStatus();
+         expect(JSON.stringify(status.loadErrors ?? [])).not.toContain(PKG);
+      },
+   );
 
    it("deleting a version through the controller drops its own tables and frees its id", async () => {
       const server = await openServer();

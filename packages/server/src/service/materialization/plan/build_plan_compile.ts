@@ -225,7 +225,8 @@ async function collectPackageParts(
                materializer,
                malloyModel,
                runtime,
-               getRuntime: (overlay) => authorFiles.runtime(overlay),
+               getRuntime: (overlay, written) =>
+                  authorFiles.runtime(overlay, written),
             },
             pkg,
             {

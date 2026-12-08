@@ -182,6 +182,8 @@
           "total_available": 7,
           "returned": 7,
           "retrieval": "semantic",
+          "retrieval_model": "replay-bag-of-words@64",
+          "judge_model": "openai-compatible/replay-rules",
           "engine": "fcj",
           "clusters": [
             {
@@ -651,6 +653,8 @@
           "total_available": 7,
           "returned": 7,
           "retrieval": "semantic",
+          "retrieval_model": "replay-bag-of-words@64",
+          "judge_model": "openai-compatible/replay-rules",
           "engine": "fcj",
           "clusters": [
             {

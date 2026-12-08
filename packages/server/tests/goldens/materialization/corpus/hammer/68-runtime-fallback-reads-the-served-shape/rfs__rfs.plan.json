@@ -15,10 +15,73 @@
       }
     ],
     "kinds": {
-      "daily@<hammer>/rfs/rfs.malloy": "persist",
-      "weekly@<hammer>/rfs/rfs.malloy": "persist"
+      "daily@<hammer>/rfs/rfs.malloy": "materialize",
+      "weekly@<hammer>/rfs/rfs.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/rfs/rfs.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total",
+            "computed": false,
+            "dimension": "total"
+          }
+        ],
+        "persist": {
+          "name": "rfs_daily"
+        },
+        "sourceID": "daily@<hammer>/rfs/rfs.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "weekly@<hammer>/rfs/rfs.malloy": {
+        "buildSourceName": "weekly__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "orders_count",
+            "computed": false,
+            "dimension": "orders_count"
+          }
+        ],
+        "persist": {
+          "name": "rfs_weekly"
+        },
+        "sourceID": "weekly@<hammer>/rfs/rfs.malloy",
+        "sourceName": "weekly",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "orders_count",
+            "type": "BIGINT"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/rfs/rfs.malloy": {
@@ -77,7 +140,7 @@
         "freshness": null,
         "modelPath": "rfs.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -87,9 +150,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "9e5e51436de410d2744df57f04a2f660aaebe9725a0d8bd9449f763a168c3f50",
+        "sourceEntityId": "63eb6f138def5a8cec8822721ecfcaf8283ab8c37d6c3f908ae852f806e0b582",
         "sourceID": "daily@<hammer>/rfs/rfs.malloy",
-        "sql": "sha256:b12f6349f1abbe0b"
+        "sql": "sha256:687c070c488281b3"
       },
       "weekly@<hammer>/rfs/rfs.malloy": {
         "annotationFields": {
@@ -110,7 +173,7 @@
         "freshness": null,
         "modelPath": "rfs.malloy",
         "name": "weekly",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -120,9 +183,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "5b1498387954654e207f8792e17e1bda2336913eda8007641eb0a025a713db6e",
+        "sourceEntityId": "e0ed5e3dbe1b187a1a8c4eff065bfd44dcab5c94161cae2973de802ef7571f21",
         "sourceID": "weekly@<hammer>/rfs/rfs.malloy",
-        "sql": "sha256:c75026f470eaeeca"
+        "sql": "sha256:ceabbfd65ef2d686"
       }
     }
   }

@@ -111,7 +111,7 @@ source: by_category is orders -> { group_by: category; aggregate: n is count() }
 const ONE_PERSIST_SOURCE = `##! experimental.persistence
 source: orders is duckdb.sql("select 1 as id, 'a' as category")
 
-#@ persist name="by_category"
+#(materialize) name="by_category"
 source: by_category is orders -> { group_by: category; aggregate: n is count() }
 `;
 

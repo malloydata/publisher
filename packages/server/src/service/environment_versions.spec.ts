@@ -235,6 +235,21 @@ describe("Environment loading of published versions", () => {
       expect(fs.existsSync(path.join(envPath, PKG, "1.0.0"))).toBe(false);
    });
 
+   it("leaves a versioned package whose latest failed to load out of the listing, which reports it by its error", async () => {
+      const location = source("1.0.0", 1);
+      await publish(await newEnvironment(), location);
+      fs.rmSync(path.join(envPath, PKG, "1.0.0"), { recursive: true });
+      writePackage(location, { version: "1.0.0" }, 99);
+
+      const restarted = await newEnvironment();
+      restarted.registerConfiguredPackage(PKG);
+      await restarted.loadRegisteredPackages();
+      expect(restarted.getFailedPackages().has(PKG)).toBe(true);
+
+      const listed = (await restarted.listPackages()).map((p) => p.name);
+      expect(listed).not.toContain(PKG);
+   });
+
    it("refuses an unknown, an archived and a malformed version", async () => {
       const env = await newEnvironment();
       await publish(env, source("1.0.0", 1));

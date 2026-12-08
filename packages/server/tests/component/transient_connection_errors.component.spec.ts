@@ -113,7 +113,7 @@ const SEED = [
 ];
 
 const MODEL = `##! experimental.persistence
-#@ persist name="public.t_deals"
+#(materialize) name="public.t_deals"
 source: deals is warehouse.table('public.deals') -> { select: * } extend {
   measure: n is count()
   measure: total is amt.sum()
@@ -284,7 +284,7 @@ function tooManyClients(): Error {
 const VERSION_MODEL = `##! experimental.persistence
 source: base is warehouse.table('public.t')
 
-#@ persist name="summary"
+#(materialize) name="summary"
 source: summary is base -> {
   group_by: a
   aggregate: n is count()
@@ -644,7 +644,8 @@ describe.skipIf(!POSTGRES_URL)("a first load", () => {
       });
       try {
          const started = Date.now();
-         await fixture.env.listPackages();
+         // The boot's load: a listing no longer loads a configured package.
+         await fixture.env.loadRegisteredPackages();
          expect(Date.now() - started).toBeLessThan(10_000);
          const problems = fixture.problems();
          expect(problems).toHaveLength(1);
@@ -667,7 +668,8 @@ describe.skipIf(!POSTGRES_URL)("a first load", () => {
       // restarting gives too.
       const fixture = await openConfigured("tce_badport", { port: 1 });
       try {
-         await fixture.env.listPackages();
+         // The boot's load: a listing no longer loads a configured package.
+         await fixture.env.loadRegisteredPackages();
          expect(fixture.problems()).toEqual([]);
          await eventually(
             "the retries run out",

@@ -55,21 +55,30 @@ import {
    incrementalUnbuildableReason,
 } from "./incremental_policy";
 import { nearMissGateLines } from "./load_gate_text";
-import {
-   annotationNearMisses,
-   authoredNotes,
-} from "../../annotation_near_miss";
+import { modelAnnotationFindings } from "../../model_annotation_findings";
 import {
    MATERIALIZE_INVALID_CODE,
    MATERIALIZE_NOT_BUILT_CODE,
    PERSIST_INVALID_CODE,
+   freshnessValueProblem,
    PERSIST_NOT_BUILT_CODE,
    PERSIST_VIEW_INVALID_CODE,
+   MATERIALIZE_VIEW_INVALID_CODE,
+   PERSIST_QUERY_INVALID_CODE,
+   MATERIALIZE_QUERY_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
    persistAnnotationFindings,
    type PackageAnnotationFinding,
+   sigilLineOpens,
 } from "../../annotation_reader";
-import { declares, tableOwnerOf } from "./declaration";
+import {
+   declares,
+   readNotesIfAny,
+   readRouteIfAny,
+   tableOwnerOf,
+} from "./declaration";
+import type { AnnotationFields } from "../domain/types";
+import { ownModelNoteObjects } from "../../annotations";
 import {
    persistDeclarationProblems,
    persistNameProblems,
@@ -165,6 +174,7 @@ import {
 } from "./rollup_compile";
 import { companionTargets, type PersistLegSource } from "./persist_compile";
 import {
+   materializeOwnerAlongChain,
    nearestPersistUpstreams,
    persistOwnerAlongChain,
    selectPersistSources,
@@ -258,7 +268,13 @@ import {
    type RefusedRollup,
    type TablePlanData,
 } from "../domain/package_plan";
-import { resolveFreshness, resolveQueryMetadata } from "./plan_layers";
+import {
+   modelFreshnessLayer,
+   resolveFreshness,
+   resolveQueryMetadata,
+   tagFreshnessLayer,
+   type ReadableTag,
+} from "./plan_layers";
 import {
    finalizeOmissions,
    omittedByID,
@@ -1067,12 +1083,14 @@ async function collectGeneratedPersistedViews(
       name(persistedViewRefusalSourceID(r), {
          sourceName: r.sourceName,
          viewName: r.viewName,
+         ...(r.spelling ? { spelling: r.spelling } : {}),
       });
    }
    for (const plan of generated?.plans ?? []) {
       name(plan.buildSourceID, {
          sourceName: plan.sourceName,
          viewName: plan.viewName,
+         ...(plan.spelling ? { spelling: plan.spelling } : {}),
       });
    }
    for (const [sourceID, view] of names) {
@@ -1178,9 +1196,11 @@ async function collectGeneratedPersistedViews(
          source.sourceID,
          overStoredBase !== undefined,
       );
+      const spelling = (query ?? plan)?.spelling;
       parts.tables[source.sourceID] = {
          kind: "view",
          ...plannedFacts(source, args.modelPath),
+         ...(spelling ? { spelling } : {}),
          ...(overStoredBase ? { overStoredBase } : {}),
          ...(unusableUpstream ? { unusableUpstream } : {}),
          gate: query
@@ -1327,6 +1347,7 @@ export async function collectModelBuildPlan(
    },
 ): Promise<void> {
    addAccessReads(parts, args.malloyModel);
+   addModelFreshnessFindings(parts, args.malloyModel, args.modelPath);
    await collectGeneratedTables(parts, args);
    // Contained like every other leg: a throw costs this file's `#@ persist`
    // sources, never the package's plan.
@@ -1356,6 +1377,35 @@ export async function collectModelBuildPlan(
 }
 
 type CollectArgs = Parameters<typeof collectModelBuildPlan>[1];
+
+/**
+ * The model file's own `## freshness` group (or
+ * `## materialization.freshness`) with a value the grammar refuses (a
+ * window that is not a positive duration, or a fallback other than `live`
+ * or `stale_ok`, the retired `fail` included), as a `materialize-invalid`
+ * finding: it fails the publish and the load, as on every source route.
+ */
+function addModelFreshnessFindings(
+   parts: BuildPlanParts,
+   model: MalloyModel,
+   modelPath: string,
+): void {
+   const tag = readNotesIfAny(ownModelNoteObjects(modelDefOf(model)), "");
+   if (!tag) return;
+   for (const path of [["freshness"], ["materialization", "freshness"]]) {
+      const group = tag.tag(...path);
+      if (!group) continue;
+      const problem = freshnessValueProblem(group);
+      if (problem === undefined) continue;
+      addAnnotationFinding(parts, {
+         route: "materialize",
+         outcome: "malformed",
+         code: MATERIALIZE_INVALID_CODE,
+         message: `## ${path.join(".")}: ${problem}`,
+         model: modelPath,
+      });
+   }
+}
 
 /**
  * One model's arguments to {@link collectModelBuildPlan}: its compile, the
@@ -1441,9 +1491,16 @@ function invalidIncrementalFindings(
    const declarations = collectIncrementalDeclarations(tables);
    return Object.entries(declarations).flatMap(([sourceID, declaration]) => {
       const table = tables[sourceID];
+      const query = isPersistedQuerySourceID(sourceID);
       const code =
          table.kind === "view"
-            ? PERSIST_VIEW_INVALID_CODE
+            ? table.spelling === "materialize"
+               ? query
+                  ? MATERIALIZE_QUERY_INVALID_CODE
+                  : MATERIALIZE_VIEW_INVALID_CODE
+               : query
+                 ? PERSIST_QUERY_INVALID_CODE
+                 : PERSIST_VIEW_INVALID_CODE
             : table.materialize
               ? MATERIALIZE_INVALID_CODE
               : PERSIST_INVALID_CODE;
@@ -1593,11 +1650,15 @@ interface PersistFile {
 
 /**
  * Record each source `file` declares that is served through another's
- * `#@ persist` table rather than planned: its chain declares `persist`
- * (Malloy's parse, so `#@ -persist` opts out), it owns no table
- * (`tableOwnerOf` is `none`), and a source the persist leg owns is reached
- * along its chain. Its effective freshness, short of the package layer, is
- * folded into that table's at projection ({@link foldServedThroughFreshness}).
+ * table rather than planned: it owns no table (`tableOwnerOf` is `none`),
+ * and either its chain declares `persist` (Malloy's parse, so `#@ -persist`
+ * opts out) and a source the persist leg owns is reached along it, or a
+ * source the materialize leg owns is (an own `#@ -persist` opts out). Its
+ * effective freshness, short of the package layer, is folded into that
+ * table's at projection ({@link foldServedThroughFreshness}). Over a
+ * `#(materialize)` table only its own `#@ freshness` keys are recorded,
+ * since its base's freshness is on `#(materialize)`, which no `#@` chain
+ * inherits: one that writes none folds nothing.
  */
 function recordServedThroughFreshness(
    parts: BuildPlanParts,
@@ -1616,6 +1677,7 @@ function recordServedThroughFreshness(
       if (!at || at.name !== name || !sameFile(at.url, file.href)) continue;
       if (file.only && !file.only.has(sourceID)) continue;
       let owner: string | undefined;
+      let overMaterialize = false;
       try {
          if (tableOwnerOf(def as never, contents) !== "none") continue;
          const notes = new Annotations(
@@ -1623,19 +1685,155 @@ function recordServedThroughFreshness(
                typeof Annotations
             >[0],
          );
-         if (!declares(notes, "@", "persist")) continue;
-         owner = persistOwnerAlongChain(authorDef, sourceID);
+         if (declares(notes, "@", "persist")) {
+            owner = persistOwnerAlongChain(authorDef, sourceID);
+         } else if (!ownNotesOptOut(def.annotations)) {
+            owner = materializeOwnerAlongChain(authorDef, sourceID);
+            overMaterialize = true;
+         }
       } catch {
          continue;
       }
       if (owner === undefined || owner === sourceID) continue;
+      if (overMaterialize) {
+         addOwnFreshnessFindings(
+            parts,
+            def.annotations,
+            `Source "${name}"`,
+            name,
+            file.modelPath,
+         );
+         parts.servedThroughFreshness[sourceID] = {
+            owner,
+            freshness: servedThroughMaterializeFreshness(
+               def.annotations,
+               ownerMaterializeTag(authorDef, owner),
+               file.model,
+            ),
+         };
+         continue;
+      }
       const source = persistSourceOf(file.model, sourceID);
       if (!source) continue;
+      addOwnFreshnessFindings(
+         parts,
+         def.annotations,
+         `#@ persist source "${name}"`,
+         name,
+         file.modelPath,
+      );
       parts.servedThroughFreshness[sourceID] = {
          owner,
          freshness: resolveFreshness(source, null),
       };
    }
+}
+
+/**
+ * A source served through its base's table writes its own `#@ freshness`
+ * group, which no route reads as a declaration of its own: a value in it the
+ * grammar refuses (`freshnessValueProblem`) is a `persist-invalid` finding,
+ * so it fails the publish and the load as on the base. Its own notes only:
+ * the base's line is checked where the base is planned.
+ */
+function addOwnFreshnessFindings(
+   parts: BuildPlanParts,
+   annotations: unknown,
+   /** The source as the message names it. */
+   what: string,
+   name: string,
+   modelPath: string,
+): void {
+   const tag = ownAtTag(annotations);
+   if (!tag) return;
+   for (const group of [
+      tag.tag("freshness"),
+      tag.tag("persist", "freshness"),
+   ]) {
+      if (!group) continue;
+      const problem = freshnessValueProblem(group);
+      if (problem === undefined) continue;
+      addAnnotationFinding(parts, {
+         route: "@",
+         outcome: "malformed",
+         code: PERSIST_INVALID_CODE,
+         message: `${what} is invalid: \`#@\` ${problem}`,
+         subject: name,
+         model: modelPath,
+      });
+   }
+}
+
+/**
+ * The effective freshness, short of the package layer, of a source served
+ * through a `#(materialize)` table, by {@link resolveFreshness}'s layers
+ * with its base's declaration where a `#@` chain would carry it: its `#@`
+ * chain, then the `#(materialize)` declaration of the source it is a chain
+ * over (which no `#@` chain inherits), then its model file's `##` layer.
+ */
+function servedThroughMaterializeFreshness(
+   annotations: unknown,
+   base: ReturnType<typeof readNotesIfAny>,
+   model: MalloyModel,
+): DeclaredFreshness | null {
+   const chain = readRouteIfAny(
+      new Annotations(
+         (annotations ?? {}) as ConstructorParameters<typeof Annotations>[0],
+      ),
+      "@",
+   );
+   const layers = [
+      tagFreshnessLayer(chain as ReadableTag | undefined),
+      tagFreshnessLayer(base as ReadableTag | undefined),
+      modelFreshnessLayer(
+         readNotesIfAny(ownModelNoteObjects(modelDefOf(model)), "") as
+            | ReadableTag
+            | undefined,
+      ),
+   ];
+   const window = layers.map((l) => l.window).find((v) => v !== undefined);
+   const fallback = layers.map((l) => l.fallback).find((v) => v !== undefined);
+   if (window === undefined && fallback === undefined) return null;
+   return {
+      ...(window !== undefined ? { window } : {}),
+      ...(fallback !== undefined ? { fallback } : {}),
+   };
+}
+
+/** The `#(materialize)` tag `owner`'s own notes write, in the compile of `modelDef`. */
+function ownerMaterializeTag(
+   modelDef: unknown,
+   owner: string,
+): ReturnType<typeof readNotesIfAny> {
+   const def = SourceMap.of(modelDef).node(owner)?.def as
+      | { annotations?: unknown }
+      | undefined;
+   const own = ownNotes(def?.annotations);
+   return own.length > 0 ? readNotesIfAny(own, "materialize") : undefined;
+}
+
+/** The `#@` tag a source's own notes write, or undefined when they write none. */
+function ownAtTag(annotations: unknown): ReturnType<typeof readNotesIfAny> {
+   const own = ownNotes(annotations);
+   return own.length > 0 ? readNotesIfAny(own, "@") : undefined;
+}
+
+/** Whether a source's own notes opt it out of a stored table (`#@ -persist`). */
+function ownNotesOptOut(annotations: unknown): boolean {
+   return ownNotes(annotations).some(
+      (note) =>
+         typeof (note as { text?: unknown })?.text === "string" &&
+         sigilLineOpens((note as { text: string }).text, "@", "-persist"),
+   );
+}
+
+/** A source's own notes: its block notes and its line notes. */
+function ownNotes(annotations: unknown): readonly unknown[] {
+   const { notes = [], blockNotes = [] } = (annotations ?? {}) as {
+      notes?: readonly unknown[];
+      blockNotes?: readonly unknown[];
+   };
+   return [...blockNotes, ...notes];
 }
 
 /**
@@ -1939,14 +2137,11 @@ async function collectGeneratedTables(
       crossFileCompanions,
    } = args;
    // The model's own load-failure lines, read off the author's model as the
-   // load reads them (annotationNearMisses).
+   // load reads them (modelAnnotationFindings).
    {
       const authorDef = modelDefOf(malloyModel);
       parts.modelGateLines.nearMiss.push(
-         ...nearMissGateLines(
-            modelPath,
-            annotationNearMisses(authoredNotes(authorDef)),
-         ),
+         ...nearMissGateLines(modelPath, modelAnnotationFindings(authorDef)),
       );
       // An unquoted or unsafe `#@ persist name=`, read from the raw text, the
       // ground truth for quoting, as the load reads it. A text that cannot be
@@ -2172,7 +2367,7 @@ export function deriveBuildPlan(
  */
 function wireSourceOf(
    table: TablePlan,
-   annotationFields: Record<string, string>,
+   annotationFields: AnnotationFields,
    sourceEntityId: string,
    packageMaterialization: WirePackageMaterialization | null | undefined,
    upstreamSchemaReadings: UpstreamSchemaReadings | undefined,
@@ -2980,11 +3175,15 @@ function asOfBuildOf(
    const out: Record<string, AsOfBuildSource> = {};
    for (const [sourceID, table] of Object.entries(tables)) {
       if (!plan?.sources?.[sourceID]) continue;
-      if (!storedAsOfBuild(table.source, table.kind)) continue;
+      const asOf = table.materialize
+         ? table.materialize.buildReadsCurrentTime === true
+         : storedAsOfBuild(table.source, table.kind);
+      if (!asOf) continue;
       out[sourceID] = {
          name: table.source.name,
          ...(table.modelPath ? { modelPath: table.modelPath } : {}),
          reads: currentTimeReadsOf(table.source),
+         ...(table.materialize ? { materialize: true as const } : {}),
       };
    }
    return out;

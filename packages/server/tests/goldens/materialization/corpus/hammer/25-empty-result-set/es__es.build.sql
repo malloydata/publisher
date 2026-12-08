@@ -5,31 +5,32 @@
 -- ==== source big_orders
 -- sourceID: big_orders@<hammer>/es/es.malloy
 -- connection: orders_pg
--- sourceEntityId: 48be0a249f141f3ba8022ac68c80dc938a5f49947369199c21a9e27b015db1e0
--- compiler key: 48be0a249f141f3ba8022ac68c80dc938a5f49947369199c21a9e27b015db1e0 (the sourceEntityId)
+-- sourceEntityId: 4f55b2a704a21a8324db057f4798f6c999b92698b1b8993bb7a18fbbc6df567a
+-- compiler key: 4f55b2a704a21a8324db057f4798f6c999b92698b1b8993bb7a18fbbc6df567a (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total_amount"
+  FROM public.es_orders as base
+  WHERE base."amount">1000000
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total_amount"
-FROM public.es_orders as base
-WHERE base."amount">1000000
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."total_amount" as "total_amount"
+FROM __stage0 as base
 
 -- generated files
 
--- ==== <hammer>/es/es.malloy
+-- ==== <hammer>/es/es.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.es_orders')
-
-                        
-source: big_orders is orders -> {
-  where: amount > 1000000
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-}
+import { big_orders__mat__base is big_orders } from 'es.malloy'
 
 #@ persist name="es_big"
-source: big_orders__persist is big_orders
+source: big_orders__mat is big_orders__mat__base -> {
+  select:
+    order_date,
+    total_amount
+}

@@ -119,9 +119,10 @@ async function standIn(
    session.runSQL = (async (sql: string, ...rest: unknown[]) => {
       statements.push(normalize(sql));
       // The DuckLake settings the stand-in has no extension for.
-      if (/^SET ducklake_/.test(sql) || /ducklake_/.test(sql)) {
+      if (/ducklake_|\.set_commit_message\(/.test(sql)) {
          return { rows: [] };
       }
+      if (/\.current_snapshot\(\)/.test(sql)) return { rows: [{ id: 1 }] };
       return (real as (...a: unknown[]) => Promise<unknown>)(sql, ...rest);
    }) as typeof session.runSQL;
 }
@@ -229,6 +230,13 @@ const load = (dest: ApiConnection) =>
          uri: `${DATA_PATH}in.csv`,
          format: "csv",
          mode: "create",
+         record: {
+            publisherTable: 1,
+            kind: "copy",
+            requestDigest: "d",
+            created: true,
+         },
+         assertLockHeld: async () => undefined,
       }),
    );
 /** A build from a stubbed Postgres warehouse; the session's opening SETs too. */
@@ -347,7 +355,11 @@ describe("a storage destination is handled by its type", () => {
          attaches: ["read-write lake"],
          statements: [
             "SET ducklake_default_data_inlining_row_limit = 0",
+            "BEGIN TRANSACTION",
             `CREATE TABLE "lake"."main"."t" AS SELECT * FROM read_csv('<data>/in.csv', hive_partitioning = false)`,
+            `CALL "lake".set_commit_message('publisher-admin', 'put main.t', extra_info => '{"publisherTable":1,"kind":"copy","requestDigest":"d","created":true}')`,
+            'SELECT id FROM "lake".current_snapshot()',
+            "COMMIT",
             "CALL ducklake_flush_inlined_data('lake', schema_name => 'main', table_name => 't')",
             'SELECT count(*) AS n FROM "lake"."main"."t"',
             'DESCRIBE "lake"."main"."t"',

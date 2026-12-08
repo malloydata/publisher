@@ -8,7 +8,7 @@ Copyright (c) Credible Data Inc.
 SPDX-License-Identifier: MIT
 -->
 
-# A mixed-case or reserved-word `#@ persist name=` builds and serves, unquoted
+# A mixed-case or reserved-word `#(materialize) name=` builds and serves, unquoted
 
 Persist names are plain identifier paths, and Publisher quotes every segment for the
 target warehouse itself (`a-quoted-persist-name-is-refused-database`). So an author never needs
@@ -34,13 +34,13 @@ serve side found that table.
 
 source: orders is orders_pg.table('public.pn_orders')
 
-#@ persist name="OrdersDaily"
+#(materialize) name="OrdersDaily"
 source: mixed is orders -> {
   group_by: order_date
   aggregate: total is amount.sum()
 }
 
-#@ persist name="order"
+#(materialize) name="order"
 source: reserved is orders -> {
   group_by: order_date
   aggregate: total is amount.sum(), n is count()

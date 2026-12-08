@@ -90,6 +90,8 @@ const OPTIONAL_MODEL_FIELDS: ReadonlyArray<[keyof SerializedModel, Expect]> = [
    ["renderTagResultsDigest", "string"],
    ["entities", "object"],
    ["governsAccess", "boolean"],
+   ["annotationFindings", "array"],
+   ["authorSql", "object"],
 ];
 
 /** The arrays a planned `SerializedModel.entities` carries. */
@@ -350,6 +352,19 @@ export function checkLoadPackageResult(raw: unknown): LoadPackageResult {
    ) {
       throw new PackageLoadProtocolError(
          `a load-package-result has a workflowsRead that is not a walk`,
+      );
+   }
+   if (
+      raw.refused !== undefined &&
+      !(
+         isRecord(raw.refused) &&
+         typeof raw.refused.gateText === "string" &&
+         raw.refused.gateText !== "" &&
+         Array.isArray(raw.refused.authorSql)
+      )
+   ) {
+      throw new PackageLoadProtocolError(
+         `a load-package-result has a refused that is not a refusal`,
       );
    }
    for (const model of raw.models) decodeSerializedModel(model);

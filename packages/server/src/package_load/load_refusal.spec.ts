@@ -1,0 +1,239 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * A load its invalid annotations refuse fails in the load worker
+ * (load_refusal.ts), before the main thread hydrates it, with the error the
+ * main thread's load gates fail it with: the same class, HTTP answer and
+ * message, and the same `/status` `loadErrors` entry.
+ *
+ * The main thread's path is the one a load takes when the worker leaves the
+ * build plan to it (`mainThreadWorkBudgetMs: 0`): it hydrates the package and
+ * runs the load gates, as every refused load did before.
+ */
+
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import * as fs from "fs/promises";
+import * as os from "os";
+import * as path from "path";
+import { internalErrorToHttpError } from "../errors";
+import { Environment } from "../service/environment";
+import { parsePackageName } from "../service/identity";
+import { packageLoadProblems } from "../service/environment_store";
+import { Package } from "../service/package";
+import { writePackageFiles } from "../test_helpers/temp_package";
+import {
+   PackageLoadPool,
+   __setPackageLoadPoolForTests,
+   getPackageLoadPool,
+} from "./package_load_pool";
+
+const RAW = `source: orders is duckdb.sql("""
+  SELECT * FROM read_csv('orders.csv', header=true)
+""") extend { primary_key: id }
+`;
+const ORDERS_CSV =
+   "id,category,region,amount\n1,books,emea,10\n2,toys,apac,20\n";
+
+/** Each refused package, as its files. */
+const REFUSED: Record<string, Record<string, string>> = {
+   "an old key form on #@ preaggregate": {
+      "raw.malloy": RAW,
+      "m.malloy": `##! experimental.persistence
+import "raw.malloy"
+
+source: rolled is orders extend {
+  #@ preaggregate grain="category"
+  measure: total is amount.sum()
+  #@ preaggregate grain="category, region"
+  measure: order_count is count()
+}
+`,
+   },
+   "a materialization near miss in a notebook cell": {
+      "raw.malloy": RAW,
+      "book.malloynb": `>>>markdown
+# Orders
+>>>malloy
+import "raw.malloy"
+>>>malloy
+#@ persits
+source: nb_orders is orders -> { group_by: category }
+`,
+   },
+   "an unquoted name=, a near miss and a plan finding in two files": {
+      "raw.malloy": RAW,
+      "a.malloy": `##! experimental.persistence
+import "raw.malloy"
+
+#@ persist name=bare_name
+source: by_category is orders -> { group_by: category }
+`,
+      "b.malloy": `import "raw.malloy"
+
+#(materialise)
+source: by_region is orders -> { group_by: region }
+
+#(materialize) refresh=sometimes
+source: by_amount is orders -> { group_by: amount }
+`,
+   },
+   "refused author SQL, ahead of an invalid annotation": {
+      "raw.malloy": RAW,
+      "m.malloy": `##! experimental.sql_functions
+import "raw.malloy"
+
+#@ persits
+source: by_category is orders extend {
+  dimension: settings is sql_number("(SELECT count(*) FROM duckdb_settings())")
+} -> { group_by: category }
+`,
+   },
+};
+
+let root: string;
+
+beforeEach(async () => {
+   root = await fs.mkdtemp(path.join(os.tmpdir(), "publisher-load-refusal-"));
+});
+
+afterEach(async () => {
+   await __setPackageLoadPoolForTests(null);
+   await fs.rm(root, { recursive: true, force: true }).catch(() => {});
+});
+
+/** Serve the loads that follow from a fresh pool, noting whether each worker refused its load. */
+async function usePool(mainThreadWorkBudgetMs?: number): Promise<boolean[]> {
+   await __setPackageLoadPoolForTests(
+      new PackageLoadPool(
+         1,
+         undefined,
+         mainThreadWorkBudgetMs === undefined ? {} : { mainThreadWorkBudgetMs },
+      ),
+   );
+   const pool = getPackageLoadPool();
+   const loadPackage = pool.loadPackage.bind(pool);
+   const refused: boolean[] = [];
+   pool.loadPackage = async (request) => {
+      const outcome = await loadPackage(request);
+      refused.push(outcome.refused !== undefined);
+      return outcome;
+   };
+   return refused;
+}
+
+/** How a load of `files` fails, as a caller and `/status` see it. */
+async function refusalOf(
+   files: Record<string, string>,
+   envName: string,
+): Promise<unknown> {
+   const envPath = path.join(root, envName);
+   writePackageFiles(path.join(envPath, "pkg"), {
+      ...files,
+      "orders.csv": ORDERS_CSV,
+   });
+   const env = await Environment.create(envName, envPath, []);
+   try {
+      env.registerConfiguredPackage("pkg");
+      const error = await env.getPackage(parsePackageName("pkg")).then(
+         () => undefined,
+         (e: unknown) => e as Error,
+      );
+      expect(error).toBeInstanceOf(Error);
+      const answer = internalErrorToHttpError(error!, { log: false });
+      return {
+         errorClass: error!.constructor.name,
+         message: error!.message,
+         answer,
+         loadErrors: packageLoadProblems("env", env),
+      };
+   } finally {
+      await env.closeAllConnections();
+   }
+}
+
+describe("a load its invalid annotations refuse", () => {
+   for (const [name, files] of Object.entries(REFUSED)) {
+      it(`fails in the worker with the main thread's error: ${name}`, async () => {
+         const mainThread = await usePool(0);
+         const before = await refusalOf(files, "before");
+         expect(mainThread).toEqual([false]);
+
+         const worker = await usePool();
+         const after = await refusalOf(files, "after");
+         expect(worker).toEqual([true]);
+
+         expect(after).toEqual(before);
+         expect((after as { message: string }).message).not.toBe("");
+      }, 60000);
+   }
+
+   it("places a notebook's finding at its line in the file, and keeps author SQL first", async () => {
+      await usePool();
+      const notebook = (await refusalOf(
+         REFUSED["a materialization near miss in a notebook cell"],
+         "notebook",
+      )) as { message: string };
+      expect(notebook.message).toStartWith(
+         "book.malloynb line 6: `#@ persits`",
+      );
+      const authorSql = (await refusalOf(
+         REFUSED["refused author SQL, ahead of an invalid annotation"],
+         "author-sql",
+      )) as { message: string };
+      expect(authorSql.message).toContain("which author SQL may not use");
+      expect(authorSql.message).not.toContain("persits");
+   }, 60000);
+
+   it("costs the main thread a small part of what hydrating the package costs", async () => {
+      await usePool();
+      const storefront = path.resolve(
+         import.meta.dir,
+         "../../../../examples/storefront",
+      );
+      const dirs = {
+         refused: path.join(root, "refused"),
+         valid: path.join(root, "valid"),
+      };
+      await fs.cp(storefront, dirs.refused, { recursive: true });
+      await fs.cp(storefront, dirs.valid, { recursive: true });
+      await fs.writeFile(
+         path.join(dirs.refused, "zz_refused.malloy"),
+         '#@ persits\nsource: zz is duckdb.sql("SELECT 1 AS a")\n',
+      );
+      // Main-thread CPU from the worker's answer to the load's end: what a
+      // refused load hydrates, discovers and judges there.
+      const pool = getPackageLoadPool();
+      const loadPackage = pool.loadPackage.bind(pool);
+      let answered: NodeJS.CpuUsage | undefined;
+      pool.loadPackage = async (request) => {
+         const outcome = await loadPackage(request);
+         answered = process.threadCpuUsage();
+         return outcome;
+      };
+      const cpuMs = { refused: [] as number[], valid: [] as number[] };
+      for (let run = 0; run < 9; run++) {
+         for (const kind of ["refused", "valid"] as const) {
+            answered = undefined;
+            const pkg = await Package.create(
+               "env",
+               "storefront",
+               dirs[kind],
+               new Map(),
+            ).catch(() => undefined);
+            const used = process.threadCpuUsage(answered);
+            await pkg?.releaseConnections();
+            expect(pkg === undefined).toBe(kind === "refused");
+            if (run >= 2) cpuMs[kind].push((used.user + used.system) / 1000);
+         }
+      }
+      const median = (values: number[]) =>
+         [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
+      const refused = median(cpuMs.refused);
+      const valid = median(cpuMs.valid);
+      expect(
+         refused * 3,
+         `main-thread CPU after the worker answered: refused ${refused.toFixed(1)} ms, valid ${valid.toFixed(1)} ms`,
+      ).toBeLessThan(valid);
+   }, 120000);
+});

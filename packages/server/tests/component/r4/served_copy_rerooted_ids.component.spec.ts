@@ -22,15 +22,15 @@ const seedSql = [
 ];
 
 const model = `##! experimental { persistence }
-#@ persist name="j_t"
+#@ persist
 source: j is duckdb.table('ev') -> { where: region != 'x'; select: * }
 
-#@ persist name="p_t"
+#@ persist
 source: p is duckdb.table('ev') -> { where: region != 'y'; select: * }
 
 source: c is p extend { measure: n is count() }
 
-#@ persist name="k_t"
+#@ persist
 source: k is duckdb.table('ev') -> { select: id, amt } extend {
   join_one: j on id = j.id
   join_one: c on id = c.id

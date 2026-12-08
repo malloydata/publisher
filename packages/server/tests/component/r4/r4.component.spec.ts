@@ -72,7 +72,7 @@ for (const mode of ["cutover"] as const) {
                   "m.malloy": `##! experimental.persistence
 source: orders is duckdb.table('orders') extend { primary_key: id }
 
-#@ persist name="daily"
+#@ persist
 source: daily is orders -> {
   group_by: order_date, region
   aggregate: total is amount.sum(), order_count is count()
@@ -150,13 +150,13 @@ source: daily_ext is daily extend {
        ) AS t(seg_id, flight_id, miles)`,
          ];
          const model = `##! experimental.persistence
-#@ persist name="segs"
+#@ persist
 source: segs is duckdb.table('segments') -> { select: * } extend {
   primary_key: seg_id
   measure: seg_count is count()
 }
 
-#@ persist name="flight_rows"
+#@ persist
 source: flights is duckdb.table('flights') -> { select: * } extend {
   primary_key: id
   join_many: segs on segs.flight_id = id
@@ -443,7 +443,7 @@ source: account_usage is accounts extend { join_many: u is usage on u.account_id
          const model = `##! experimental { persistence sql_functions }
 source: ev is duckdb.table('ev')
 
-#@ persist name="typed"
+#@ persist
 source: typed is ev -> {
   select:
     id, amt, ts, tz, d,
@@ -569,7 +569,7 @@ source: typed is ev -> {
 source: ev is duckdb.table('ev')
 `;
          const other = `
-#@ persist name="other"
+#@ persist
 source: other is ev -> { select: id, amt } extend { measure: total is amt.sum() }
 `;
 
@@ -581,7 +581,7 @@ source: other is ev -> { select: id, amt } extend { measure: total is amt.sum() 
                      "m.malloy":
                         header +
                         `
-#@ persist name="typed2"
+#@ persist
 source: typed2 is ev -> {
   select: id, d, d_next is d + 1 month, amount_text is sql_number("CAST(\${amt} AS VARCHAR)")
 } extend {
@@ -620,7 +620,7 @@ source: typed2 is ev -> {
                      "m.malloy":
                         header +
                         `
-#@ persist name="typed3"
+#@ persist
 source: typed3 is ev -> { select: id, amt, d, d_next is d + 1 month } extend {
   dimension: next_month is d_next.month
 }
@@ -655,7 +655,7 @@ source: typed3 is ev -> { select: id, amt, d, d_next is d + 1 month } extend {
                      "m.malloy":
                         header +
                         `
-#@ persist name="tok"
+#@ persist
 source: tok is ev -> {
   timezone: 'Asia/Tokyo'
   select: id, amt, day_of is sql_date("\${tz}")
@@ -706,12 +706,12 @@ source: tok is ev -> {
          const header = `##! experimental { persistence sql_functions }
 source: ev is duckdb.table('ev')
 
-#@ persist name="other"
+#@ persist
 source: other is ev -> { select: id, amt } extend { measure: total is amt.sum() }
 source: other_ext is other extend { dimension: big is amt > 10 }
 `;
          const typed = (extra: string) => `
-#@ persist name="typed"
+#@ persist
 source: typed is ev -> {
   select: id, amt, d, d_next is d + 1 month, flag is sql_boolean("CASE WHEN \${id} > 1 THEN 1 ELSE 0 END")${extra}
 }

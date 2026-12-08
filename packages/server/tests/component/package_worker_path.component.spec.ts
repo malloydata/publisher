@@ -1184,14 +1184,14 @@ source: base is duckdb.sql("select 1 as org_id, 10 as amount, 'A' as category")
 
 import "base.malloy"
 
-#@ persist name="by_category"
+#(materialize) name="by_category"
 source: by_category is base -> { group_by: category; aggregate: total is amount.sum() }
 
-#@ persist name="stored"
+#(materialize) name="stored"
 source: stored is base -> { where: org_id = $ORG; group_by: org_id; aggregate: n is count() }
 
 #(access_filter) org_id = $ORG
-#@ persist name="gated"
+#(materialize) name="gated"
 source: gated is base -> { select: org_id } extend {}
 `,
          );
@@ -1252,8 +1252,8 @@ source: orders is duckdb.sql("""
                   .map((source) => `${source.origin}:${source.name}`)
                   .sort(),
             ).toEqual([
-               "persist:by_category",
-               "persist:gated",
+               "materialize:by_category",
+               "materialize:gated",
                // The rollup leg's name for the v1 rollup (the v1 cutover, G4).
                "rollup:orders__rollup__category__81e09214",
             ]);

@@ -12,7 +12,7 @@ SPDX-License-Identifier: MIT
 
 The database (in-warehouse) reading of one persisted table by its extensions.
 
-`daily_with_avg` extends the persisted `daily` and has no `#@ persist` of its own. Under
+`daily_with_avg` extends the persisted `daily` and has no `#(materialize)` of its own. Under
 the persist flip (rule E1, `docs/persist-v2-native-design.md` §3.3, "An extension with no
 annotation of its own … leaves the plan"), such an extension is not a build target: it is
 served through its base's table, with its own refinements (the query-time average) applied
@@ -35,14 +35,14 @@ rows. `extend-routes-to-the-base-table` proves the routing by mutating the wareh
 
 ## Model esc.malloy
 
-A plain database `#@ persist`.
+A plain database `#(materialize)`.
 
 ```malloy
 ##! experimental.persistence
 
 source: orders is orders_pg.table('public.esc_orders')
 
-#@ persist name="esc_daily"
+#(materialize) name="esc_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate:

@@ -20,16 +20,16 @@ import { compilePackageBuildPlan } from "./build_plan_compile";
 const MODEL = `##! experimental.persistence
 source: t is duckdb.sql("SELECT 'a' AS cat, 1 AS amt")
 
-#@ persist name="analytics.by_cat"
+#(materialize) name="analytics.by_cat"
 source: by_cat is t -> { group_by: cat; aggregate: s is amt.sum() }
 
-#@ persist name="analytics.by_amt"
+#(materialize) name="analytics.by_amt"
 source: by_amt is t -> { group_by: amt }
 
-#@ persist name="other_proj.reports.totals"
+#(materialize) name="other_proj.reports.totals"
 source: totals is t -> { aggregate: s is amt.sum() }
 
-#@ persist name="bare"
+#(materialize) name="bare"
 source: bare is t -> { group_by: cat }
 `;
 
@@ -92,8 +92,8 @@ describe("F-03: a database table's container is checked at plan", () => {
       expect(names(plan)).toContain("bare");
       const found = refusals(plan);
       expect(found.map((f) => [f.code, f.subject]).sort()).toEqual([
-         ["persist-not-built", "by_amt"],
-         ["persist-not-built", "by_cat"],
+         ["materialize-not-built", "by_amt"],
+         ["materialize-not-built", "by_cat"],
       ]);
       expect(found[0].message).toContain('schema "analytics"');
       expect(found[0].message).toContain('connection "duckdb" does not hold');
