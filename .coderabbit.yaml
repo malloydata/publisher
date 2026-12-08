@@ -11,7 +11,6 @@ reviews:
 
   # The PR description is the author's: the title and body drive the release, so the
   # summary goes in CodeRabbit's walkthrough comment instead of being appended to it.
-  # An author who wants it in the description writes `@coderabbitai summary` there.
   high_level_summary: false
   high_level_summary_in_walkthrough: true
 
