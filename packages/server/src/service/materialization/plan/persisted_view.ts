@@ -265,9 +265,13 @@ function planSourcePersistedViews(
       // Every key problem on the line, as on a named query: an unknown key,
       // and a retired one (`storage=` on a view among them, named or empty,
       // never read as a placement it cannot have).
+      // Read as Malloy reads them: `persist`, not `-persist`.
+      const tag = readNotesIfAny(notes, "@");
       const retired = persistKeysRetiredFindings(annotations, "view");
       const keyFindings = [
-         ...readRouteTag(annotations, "@", RECOGNIZED_PERSIST_KEYS).findings,
+         ...(tag?.has("persist")
+            ? readRouteTag(annotations, "@", RECOGNIZED_PERSIST_KEYS).findings
+            : []),
          ...retired,
       ];
       for (const finding of keyFindings) {
@@ -285,8 +289,6 @@ function planSourcePersistedViews(
          refuse(problems.join("; "), { malformed: PERSIST_VIEW_INVALID_CODE });
       }
       if (keyFindings.length > 0 || problems.length > 0) continue;
-      // Read as Malloy reads them: `persist`, not `-persist`.
-      const tag = readNotesIfAny(notes, "@");
       if (!tag?.has("persist")) continue;
       const incremental = INCREMENTAL_KEYS.filter((k) => tag.has(k));
       if (incremental.length > 0) {
