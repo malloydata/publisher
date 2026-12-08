@@ -103,7 +103,9 @@ export function destinationThreadsOf(connection: unknown): number | undefined {
  *
  * Failures are not swallowed: a rejected value is an operator error in a
  * resource bound, and continuing would run unbounded while config says
- * otherwise.
+ * otherwise. The one exception is the allocator's flush threshold, which
+ * bounds nothing DuckDB enforces: a session that refuses it is warned about
+ * once and opens with DuckDB's default.
  */
 export async function applySessionResourceLimits(
    connection: DuckDBConnection,

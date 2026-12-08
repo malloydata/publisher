@@ -334,10 +334,13 @@ describe("applySessionResourceLimits", () => {
       const store = new MetadataStoreConnection(":memory:");
       try {
          await store.initialize();
-         const rows = await store.all<{ m: string }>(
-            "SELECT current_setting('memory_limit') AS m",
+         const rows = await store.all<{ m: string; f: string }>(
+            "SELECT current_setting('memory_limit') AS m, " +
+               "current_setting('allocator_bulk_deallocation_flush_threshold') AS f",
          );
          expect(rows[0].m).toBe("488.2 MiB");
+         // The flush threshold too, as an instance option: 64MB as DuckDB reports it.
+         expect(rows[0].f).toBe("61.0 MiB");
       } finally {
          await store.close();
       }

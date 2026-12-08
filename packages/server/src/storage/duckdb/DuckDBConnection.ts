@@ -14,6 +14,7 @@ import { logger } from "../../logger";
 import { markStoreUnrecoverable } from "../../liveness";
 import { DUCKDB_FATAL_ERROR, fatalErrorType } from "../../service/duckdb_fatal";
 import {
+   getDuckDBBulkDeallocationFlushThreshold,
    getDuckDBMemoryLimit,
    getDuckDBTempDirectory,
    getDuckDBThreads,
@@ -21,10 +22,16 @@ import {
 
 /**
  * The `memory_limit` / `temp_directory` / `threads` instance options, when
- * configured; each one unset leaves DuckDB's default.
+ * configured, each one unset leaving DuckDB's default; and the allocator's
+ * flush threshold, which the session funnel sets on every other session and
+ * this store, opened outside it and held open for the server's lifetime, takes
+ * here (see docs/performance.md).
  */
 function duckDBInstanceResourceOptions(): Record<string, string> {
-   const options: Record<string, string> = {};
+   const options: Record<string, string> = {
+      allocator_bulk_deallocation_flush_threshold:
+         getDuckDBBulkDeallocationFlushThreshold(),
+   };
    const threads = getDuckDBThreads();
    if (threads !== undefined) {
       options["threads"] = threads;

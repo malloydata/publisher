@@ -452,8 +452,10 @@ A session that runs with one thread, as an admin table load does, has no worker 
 never happens, and DuckDB's default threshold of 512 MiB is rarely crossed by one release. Each
 statement's hash tables are freed after it and stay resident, so the process grows statement by
 statement while DuckDB's own accounting stays under the limit, until the kernel kills it.
-`duckdb.bulkDeallocationFlushThreshold` sets the threshold on every session Publisher owns (64MB by
-default). macOS and Windows use the system allocator, so the effect, and the run below, are Linux's.
+`duckdb.bulkDeallocationFlushThreshold` sets the threshold (64MB by default) on every session Publisher
+opens through its session setup and on the metadata store. Package sandboxes, locked as they open with
+only the options `@malloydata/db-duckdb` passes, keep DuckDB's default; they run with the general thread
+pool, whose idle worker threads flush. macOS and Windows use the system allocator, so the effect, and the run below, are Linux's.
 
 ### Run it
 
