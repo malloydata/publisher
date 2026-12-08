@@ -94,10 +94,11 @@ python3 skills/eval-answer/scripts/init_truth_package.py \
     --package <model package> --out <outside it>/<set>-truth --name <set>-truth
 ```
 
-It writes one source per raw table and links the model's data directory in, so
-file paths still resolve once Publisher serves its copy of the package. The link
-holds this machine's path; to commit the truth package, copy the data in
-instead, as `examples/storefront-tour-truth/` does. Add the package's scope
+It writes one source per raw table and copies the model's data directory in
+(each file hard-linked where the disk allows), so file paths still resolve once
+Publisher serves its copy of the package. It is never a symlink: Publisher's
+DuckDB sandbox refuses a file reached through a link that leads outside the
+package. Copy it again when the model's data changes. Add the package's scope
 filters by hand, as its header says, and nothing else. Then set
 `"truthPackage": "<set>-truth"` in `set.json`.
 

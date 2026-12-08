@@ -99,13 +99,19 @@ class RefsWorkOnceServed(unittest.TestCase):
                                        "analytics.public.orders"),
                          ("analytics.public.orders", None))
 
-    def test_main_links_the_data_dir(self):
+    def test_main_copies_the_data_dir_and_never_symlinks_it(self):
+        """Publisher's DuckDB sandbox refuses a file reached through a symlink
+        that leads outside the package, so a linked data/ loaded nothing."""
         (self.pkg / "m.malloy").write_text(
             "source: u is duckdb.table('data/u.parquet')\n")
         out = self.root / "truth"
         itp.main(["--package", str(self.pkg), "--out", str(out), "--name", "t"])
-        self.assertTrue((out / "data").is_symlink())
-        self.assertEqual((out / "data").resolve(), self.pkg / "data")
+        self.assertFalse((out / "data").is_symlink())
+        self.assertTrue((out / "data").is_dir())
+        for f in (self.pkg / "data").rglob("*"):
+            copied = out / "data" / f.relative_to(self.pkg / "data")
+            self.assertFalse(copied.is_symlink())
+            self.assertEqual(copied.exists(), True)
         self.assertIn("duckdb.table('data/u.parquet')", (out / "truth.malloy").read_text())
 
 

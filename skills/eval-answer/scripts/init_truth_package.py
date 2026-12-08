@@ -35,9 +35,12 @@ WHAT IT PRODUCES
                      ... }` -- joined from an `extend` in the canonical query.
                      A raw aggregate by key is not semantics, and the
                      Publisher refuses a join declared inline in a query.
-  data/ (a link)     a relative file ref resolves against the SERVED copy of
-                     this package, so the model's data directory is linked in
-                     and the ref keeps its relative form. A ref outside the
+  data/ (a copy)     a relative file ref resolves against the SERVED copy of
+                     this package, so the model's data directory is copied in
+                     (each file hard-linked where the disk allows) and the ref
+                     keeps its relative form. Never a symlink: Publisher's
+                     DuckDB sandbox refuses a file reached through a symlink
+                     that leads outside the package. A ref outside the
                      package becomes an absolute path.
   publisher.json     the truth package, named, with the standard description.
   publisher.config.json  (--publisher-config) a Publisher server config
@@ -58,7 +61,9 @@ import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts
 
 import argparse
 import json
+import os
 import pathlib
+import shutil
 import re
 import sys
 
@@ -199,6 +204,24 @@ def table_refs(package: pathlib.Path) -> list[tuple[str, str, pathlib.Path]]:
     return [(conn, ref, f) for (conn, ref), f in seen.items()]
 
 
+def copy_data_dir(src: pathlib.Path, dst: pathlib.Path) -> None:
+    """Copy a model's data directory into the truth package, hard-linking each
+    file where the disk allows and copying it where it does not.
+
+    Not a symlink: Publisher confines a package's DuckDB to its own directory
+    (`allowed_directories`), and DuckDB refuses a file reached through a
+    symlinked directory whose target is outside it, so every truth source
+    failed to load with "file system operations are disabled by
+    configuration". A hard link is the file itself, so the check passes and
+    no data is duplicated."""
+    def link_or_copy(s: str, d: str) -> None:
+        try:
+            os.link(s, d)
+        except OSError:
+            shutil.copy2(s, d)
+    shutil.copytree(src, dst, copy_function=link_or_copy, symlinks=False)
+
+
 def place_ref(package: pathlib.Path, src: pathlib.Path,
               ref: str) -> tuple[str, str | None]:
     """The ref the truth package should use, and the directory to link for it.
@@ -207,8 +230,8 @@ def place_ref(package: pathlib.Path, src: pathlib.Path,
     (Publisher serves a copy under publisher_data/), not against where the
     model's file sits, so copied verbatim it finds nothing, and `../` out of
     the package finds nothing either. A ref under a data directory of the
-    model package keeps its relative form and that directory is linked in; a
-    symlink with an absolute target survives the copy. Anything else becomes
+    model package keeps its relative form and that directory is copied in
+    (`copy_data_dir`). Anything else becomes
     an absolute path. A directory holding .malloy files is never linked: the
     truth server would load those models too.
     """
@@ -400,9 +423,8 @@ def main(argv: list[str] | None = None) -> int:
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / "truth.malloy").write_text("\n".join(lines) + "\n")
     for name in sorted(links):
-        link = a.out / name
-        if not link.exists():
-            link.symlink_to(a.package.resolve() / name, target_is_directory=True)
+        if not (a.out / name).exists():
+            copy_data_dir(a.package.resolve() / name, a.out / name)
 
     # No "explores" and no index.malloy: the package has one model file, so
     # there is nothing to curate, and goldens address truth.malloy directly
@@ -474,10 +496,10 @@ re-derives them before each run.
         print(f"{a.publisher_config}  (serve with: eval-loop/scripts/serve.py "
               f"--server-root <root> --port 4881 --mcp-port 4882 --allow-proxy)")
     for name in sorted(links):
-        print(f"  {a.out / name} -> {(a.package / name).resolve()}  (linked: a "
+        print(f"  {a.out / name}  copied from {(a.package / name).resolve()} (a "
               f"relative ref resolves against the served copy, so the data "
-              f"has to be inside the package. The link is this machine's "
-              f"path; to commit the package, copy the data in instead)")
+              f"has to be inside the package; files are hard-linked where the "
+              f"disk allows. Copy it again when the model's data changes)")
     print(f"\nNext: add scope filters and raw dimensions by hand (see the header), "
           f"then set `\"truthPackage\": \"{a.name}\"` in set.json and "
           f"`[truth] package_dir = \"{a.out.resolve()}\"` in the set's eval.toml.")
