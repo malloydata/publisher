@@ -311,6 +311,17 @@ export const getDuckDBDestinationCacheValidation = ():
    | undefined => settings.get("duckdb.destinationCacheValidation");
 
 /**
+ * DuckDB's `allocator_bulk_deallocation_flush_threshold` for every Publisher-owned
+ * session: a release of DuckDB memory larger than this is handed back to the
+ * operating system at once. `memory_limit` bounds what DuckDB holds, not what its
+ * allocator keeps after a free, and a one-thread session has no worker threads
+ * to flush it, so without this the process grows past the limit statement by
+ * statement. See docs/performance.md.
+ */
+export const getDuckDBBulkDeallocationFlushThreshold = (): string =>
+   settings.get("duckdb.bulkDeallocationFlushThreshold");
+
+/**
  * Bytes DuckLake buffers per column before flushing a Parquet row group
  * (`PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES`, e.g. `16MB`); unset issues
  * nothing on attach. Write memory scales with table WIDTH and sits outside
@@ -393,6 +404,10 @@ export function assertDuckDBResourceConfig(): void {
    for (const [key, variable] of [
       ["admin.memoryLimit", "PUBLISHER_ADMIN_MEMORY_LIMIT"],
       ["admin.maxTempDirectorySize", "PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE"],
+      [
+         "duckdb.bulkDeallocationFlushThreshold",
+         "PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD",
+      ],
    ] as const) {
       const size = settings.get(key);
       if (!DUCKDB_BYTE_SIZE.test(size)) {

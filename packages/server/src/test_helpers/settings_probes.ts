@@ -9,6 +9,7 @@ import {
 import {
    assertDuckDBResourceConfig,
    getDefaultQueryRowLimit,
+   getDuckDBBulkDeallocationFlushThreshold,
    getDuckDBDestinationCacheValidation,
    getDuckDBDestinationMemoryLimit,
    getDuckDBDestinationThreads,
@@ -169,6 +170,10 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "duckdb.destinationThreads": () => getDuckDBDestinationThreads(),
    "duckdb.destinationCacheValidation": () =>
       getDuckDBDestinationCacheValidation(),
+   "duckdb.bulkDeallocationFlushThreshold": () => {
+      assertDuckDBResourceConfig();
+      return getDuckDBBulkDeallocationFlushThreshold();
+   },
    "duckdb.tempDirectory": () => {
       assertDuckDBResourceConfig();
       return getDuckDBTempDirectory();

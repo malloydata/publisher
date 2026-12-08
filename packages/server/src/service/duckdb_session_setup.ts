@@ -14,6 +14,7 @@
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { Connection } from "@malloydata/malloy";
 import {
+   getDuckDBBulkDeallocationFlushThreshold,
    getDuckDBDestinationCacheValidation,
    getDuckDBDestinationMemoryLimit,
    getDuckDBDestinationThreads,
@@ -54,6 +55,9 @@ const sessionLimitsApplied = new WeakMap<
  * nothing itself, reads the one value.
  */
 const destinationThreadsOn = new WeakMap<object, number>();
+
+/** Whether a refused `allocator_bulk_deallocation_flush_threshold` has been warned about: once a process. */
+let flushThresholdRefusalWarned = false;
 
 /**
  * The thread count {@link applySessionResourceLimits} set on the instance
@@ -140,6 +144,26 @@ export async function applySessionResourceLimits(
    }
    if (memoryLimit !== undefined) {
       await connection.runSQL(`SET memory_limit = '${escapeSQL(memoryLimit)}'`);
+   }
+   // memory_limit bounds what DuckDB holds, not what its allocator keeps after
+   // a free. On Linux that memory goes back to the system only when a worker
+   // thread idles (a one-thread session has none) or one release passes this
+   // threshold, so without it the process grows statement by statement past
+   // the limit until the kernel kills it (see docs/performance.md). Unlike
+   // memory_limit it bounds nothing DuckDB enforces, so a session that refuses
+   // it still opens, as it did before the setting existed.
+   try {
+      await connection.runSQL(
+         `SET allocator_bulk_deallocation_flush_threshold = '${escapeSQL(getDuckDBBulkDeallocationFlushThreshold())}'`,
+      );
+   } catch (error) {
+      if (!flushThresholdRefusalWarned) {
+         flushThresholdRefusalWarned = true;
+         logger.warn(
+            "A DuckDB session refused allocator_bulk_deallocation_flush_threshold; it returns freed memory only at DuckDB's default, and this is not logged again",
+            duckDBErrorLogFields(error),
+         );
+      }
    }
    const threads = destination ? getDuckDBDestinationThreads() : undefined;
    const cacheValidation = destination
