@@ -1036,18 +1036,40 @@ export function isStorageDestinationConnection(connection: unknown): boolean {
    return scope !== undefined && describeScope(scope).owner === "destination";
 }
 
+/** Every owner {@link openDuckDBInstancesByOwner} reports, so each has a series even at 0. */
+const INSTANCE_OWNERS: readonly (
+   | DuckDBIsolationScope["owner"]
+   | typeof UNSCOPED
+)[] = ["environment", "destination", "package", "session", UNSCOPED];
+
 /**
- * The open DuckDB instances, each counted once whatever aliases it is cached
- * under, by the owner of the isolation scope it was opened for (`unscoped`
- * for one opened outside any). Publisher's own metadata store is not a
- * db-duckdb instance and is not counted.
+ * The open DuckDB instances of this thread, each counted once whatever
+ * aliases it is cached under, by the owner of the isolation scope it was
+ * opened for (`unscoped` for one opened outside any). Every owner is in the
+ * map, at 0 when it has none. Package loads run in worker threads, each with
+ * its own instance cache, so their sandboxes are not counted; a storage
+ * destination's instances live in the main thread and all are. Publisher's
+ * own metadata store is not a db-duckdb instance and is not counted.
+ *
+ * Read at every metrics scrape, so it never throws: when db-duckdb's
+ * instance cache is not where this module expects it, every owner reads 0.
  */
 export function openDuckDBInstancesByOwner(): Map<string, number> {
-   const counts = new Map<string, number>();
-   for (const activeDB of new Set(Object.values(DuckDBConnection.activeDBs))) {
-      const scope = instanceScopes.get(activeDB);
-      const owner = scope === undefined ? UNSCOPED : describeScope(scope).owner;
-      counts.set(owner, (counts.get(owner) ?? 0) + 1);
+   const counts = new Map<string, number>(
+      INSTANCE_OWNERS.map((owner) => [owner, 0]),
+   );
+   if (!hasActiveDBs()) return counts;
+   try {
+      for (const activeDB of new Set(
+         Object.values(DuckDBConnection.activeDBs),
+      )) {
+         const scope = instanceScopes.get(activeDB);
+         const owner =
+            scope === undefined ? UNSCOPED : describeScope(scope).owner;
+         counts.set(owner, (counts.get(owner) ?? 0) + 1);
+      }
+   } catch {
+      return new Map(INSTANCE_OWNERS.map((owner) => [owner, 0]));
    }
    return counts;
 }

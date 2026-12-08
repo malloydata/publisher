@@ -60,12 +60,20 @@ const destinationThreadsOn = new WeakMap<object, number>();
  * `connection` is on, when it is a storage destination's and
  * `duckdb.destinationThreads` is set; undefined otherwise, where the
  * instance runs the pool it opened with.
+ *
+ * Never throws: the statement gate calls it while it holds a session, where
+ * a throw would leave the session locked, and the instance lookup reads
+ * db-duckdb internals that a release can reshape. Undefined then.
  */
 export function destinationThreadsOf(connection: unknown): number | undefined {
-   const instance = duckDBInstanceOf(connection);
-   return instance === undefined
-      ? undefined
-      : destinationThreadsOn.get(instance);
+   try {
+      const instance = duckDBInstanceOf(connection);
+      return instance === undefined
+         ? undefined
+         : destinationThreadsOn.get(instance);
+   } catch {
+      return undefined;
+   }
 }
 
 /**

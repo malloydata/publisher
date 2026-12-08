@@ -73,7 +73,10 @@ import {
    observeDuckDBAbandonedInstances,
    observeDuckDBInstances,
 } from "./duckdb_instance_metrics";
-import { openDuckDBInstancesByOwner } from "./service/duckdb_instance_sharing";
+import {
+   dbDuckDBInternalsMatch,
+   openDuckDBInstancesByOwner,
+} from "./service/duckdb_instance_sharing";
 import { abandonedDuckDBInstanceCount } from "./service/duckdb_hard_close";
 import { removeRetiredSharedSecretDirectory } from "./service/duckdb_lockdown";
 import { EnvironmentStore } from "./service/environment_store";
@@ -296,9 +299,18 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          : undefined,
    ].filter((part) => part !== undefined);
    if (destinationLimits.length > 0) {
-      logger.info(
-         `DuckDB storage destination limits: ${destinationLimits.join(" ")}`,
-      );
+      // A destination's instance is told apart by the isolation scope
+      // duckdb_instance_sharing.ts records, which it skips when db-duckdb's
+      // internals changed shape: destinations then take the general limits.
+      if (dbDuckDBInternalsMatch()) {
+         logger.info(
+            `DuckDB storage destination limits: ${destinationLimits.join(" ")}`,
+         );
+      } else {
+         logger.warn(
+            `DuckDB storage destination limits are set but not applied: @malloydata/db-duckdb's internals changed shape, so a storage destination's instance cannot be told apart and takes the general limits (${destinationLimits.join(" ")} ignored)`,
+         );
+      }
    }
    // Every blocking DuckDB call waits on this one process-wide pool, so it
    // caps how many statements run at once across every instance.

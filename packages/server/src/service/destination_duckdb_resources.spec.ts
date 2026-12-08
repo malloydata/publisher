@@ -22,6 +22,7 @@ import {
    applySessionResourceLimits,
    destinationThreadsOf,
 } from "./duckdb_session_setup";
+import { gateRequested, withStatementTiming } from "./statement_timing";
 
 installDuckDBInstanceSharing();
 
@@ -173,5 +174,87 @@ describe("a storage destination's DuckDB instance", () => {
       expect(
          (after.get("environment") ?? 0) - (before.get("environment") ?? 0),
       ).toBe(1);
+   });
+
+   it("reports every owner, at 0 when it has none", () => {
+      const counts = openDuckDBInstancesByOwner();
+      expect([...counts.keys()].sort()).toEqual([
+         "destination",
+         "environment",
+         "package",
+         "session",
+         "unscoped",
+      ]);
+      for (const count of counts.values()) {
+         expect(count).toBeGreaterThanOrEqual(0);
+      }
+   });
+
+   it("records the destination's thread count for a statement abandoned while it waits for the session", async () => {
+      settingsFrom(BOTH);
+      const destination = openIn("destination");
+      await applySessionResourceLimits(destination);
+
+      const { timing, result } = withStatementTiming(async () => {
+         // Its wait ends unrun (a cancel): no grant.
+         gateRequested(destination).abandoned();
+      });
+      await result;
+
+      expect(timing.session).toBeUndefined();
+      expect(timing.threads).toBe(16);
+   });
+
+   describe("when db-duckdb's instance cache breaks", () => {
+      const statics = DuckDBConnection as unknown as { activeDBs: unknown };
+      let original: unknown;
+
+      beforeEach(() => {
+         original = statics.activeDBs;
+      });
+
+      afterEach(() => {
+         statics.activeDBs = original;
+      });
+
+      it("reads no destination thread count rather than throwing", async () => {
+         settingsFrom(BOTH);
+         const destination = openIn("destination");
+         await applySessionResourceLimits(destination);
+         statics.activeDBs = new Proxy(
+            {},
+            {
+               get() {
+                  throw new Error("activeDBs reshaped");
+               },
+            },
+         );
+
+         expect(destinationThreadsOf(destination)).toBeUndefined();
+         // The gate's grant reads it while it holds the session: it must not throw.
+         const { result } = withStatementTiming(async () => {
+            const ticket = gateRequested(destination);
+            ticket.granted();
+            ticket.released();
+         });
+         await expect(result).resolves.toBeUndefined();
+      });
+
+      it("counts every owner at 0 rather than failing the scrape", () => {
+         const zeros = (counts: Map<string, number>) =>
+            [...counts.values()].every((count) => count === 0) &&
+            counts.size === 5;
+         statics.activeDBs = undefined;
+         expect(zeros(openDuckDBInstancesByOwner())).toBe(true);
+         statics.activeDBs = new Proxy(
+            {},
+            {
+               ownKeys() {
+                  throw new Error("activeDBs reshaped");
+               },
+            },
+         );
+         expect(zeros(openDuckDBInstancesByOwner())).toBe(true);
+      });
    });
 });

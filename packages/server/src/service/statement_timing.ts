@@ -42,8 +42,10 @@ export interface StatementTiming {
    /** The native instance of the first session granted. */
    instance?: number;
    /**
-    * The thread count of that instance when it is a storage destination's
-    * with its own (`duckdb.destinationThreads`); undefined otherwise.
+    * The thread count of the instance of the first session asked for, when
+    * it is a storage destination's with its own (`duckdb.destinationThreads`);
+    * undefined otherwise. Read at request, so a run cancelled while it waits
+    * for that session has it too.
     */
    threads?: number;
    /** The first session granted. */
@@ -277,6 +279,11 @@ export function gateRequested(connection: object): GateTicket {
    if (timing) {
       timing.firstRequestAt ??= requestedAt;
       timing.sessionInFlight = maxOf(timing.sessionInFlight, ahead);
+      // Read at request, not grant, so a statement cancelled while it waits
+      // for a destination's session still reports the destination's pool.
+      if (timing.session === undefined && timing.threads === undefined) {
+         timing.threads = destinationThreadsOf(connection);
+      }
    }
    let done = false;
    let hold: SessionHold | undefined;
@@ -299,7 +306,6 @@ export function gateRequested(connection: object): GateTicket {
          if (timing.session === undefined) {
             timing.session = sessionId(connection);
             timing.instance = instanceOf(connection);
-            timing.threads = destinationThreadsOf(connection);
          }
          // Only a run that reads its holds back records them: the clock
          // they are timed by costs a sync now and then.

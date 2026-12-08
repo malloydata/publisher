@@ -83,11 +83,18 @@ const instancesGauge = lazyInstrument(() => {
       "publisher_duckdb_instances",
       {
          description:
-            "Open DuckDB instances, each with its own memory_limit and thread pool. Label: owner ('environment'|'destination'|'package'|'session'|'unscoped'). A storage destination's instance is one per destination per environment, whatever its session pool.",
+            "Open DuckDB instances of the server's main thread, each with its own memory_limit and thread pool. Label: owner ('environment'|'destination'|'package'|'session'|'unscoped'), every owner reported, 0 when it has none. A storage destination's instance is one per destination per environment, whatever its session pool, and all of them are in the main thread; package-load worker threads hold their own sandboxes, which are not counted.",
       },
    );
    gauge.addCallback((result) => {
-      for (const [owner, count] of observedInstances?.() ?? []) {
+      let counts: Map<string, number>;
+      try {
+         counts = observedInstances?.() ?? new Map();
+      } catch {
+         // A scrape must not fail on this gauge; it reports nothing this time.
+         return;
+      }
+      for (const [owner, count] of counts) {
          result.observe(count, { owner });
       }
    });

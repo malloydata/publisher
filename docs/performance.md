@@ -395,32 +395,33 @@ is not involved. It writes a Parquet file shaped like a stored table (`--rows` r
 group, the shape 32MB row groups give a narrow table) and serves it over HTTP with `--delay-ms` before
 every request, standing in for an object store's round trip. It reads the file on a fresh DuckDB
 instance per configuration, so each starts with an empty cache: a distinct count over a 2M-value
-column, one over the unique column, then both again. Each output line is one statement, with its
-time, the HEAD and GET requests it made, and the most spill seen in its temp directory. It needs
+column, one over the unique column, then both again. Each output line is one statement, a JSON
+object with its `config` and `statement` labels, its time in `seconds`, the `get` and `head` requests it
+made, and `peakSpillMB`, the most spill seen in its temp directory; the table below uses those labels. It needs
 about 1 GB of free disk for the file and the spill.
 
 ### Result
 
 DuckDB 1.5.5, Apple M-series host (18 CPUs), 45M rows in 489 row groups (645 MB), 100 ms a request.
 
-| memory_limit | threads | validation | statement | s | GET | HEAD | peak spill MB |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 768MB | 4 | default | distinct sub_id, first | 14.23 | 490 | 1 | 154 |
-| 768MB | 4 | default | distinct obs_id, first | 14.53 | 490 | 1 | 150 |
-| 768MB | 4 | default | distinct sub_id, again | 14.82 | 490 | 1 | 155 |
-| 768MB | 4 | default | distinct obs_id, again | 14.42 | 490 | 1 | 147 |
-| 768MB | 16 | default | distinct sub_id, first | 4.24 | 490 | 1 | 122 |
-| 768MB | 16 | default | distinct obs_id, first | 5.46 | 490 | 1 | 262 |
-| 768MB | 16 | default | distinct sub_id, again | 4.49 | 490 | 1 | 133 |
-| 768MB | 16 | default | distinct obs_id, again | 6.28 | 490 | 1 | 283 |
-| 2GB | 16 | default | distinct sub_id, first | 3.75 | 490 | 1 | 0 |
-| 2GB | 16 | default | distinct obs_id, first | 3.77 | 489 | 1 | 0 |
-| 2GB | 16 | default | distinct sub_id, again | 0.38 | 0 | 1 | 0 |
-| 2GB | 16 | default | distinct obs_id, again | 0.49 | 0 | 1 | 0 |
-| 2GB | 16 | `NO_VALIDATION` | distinct sub_id, first | 3.62 | 490 | 1 | 0 |
-| 2GB | 16 | `NO_VALIDATION` | distinct obs_id, first | 3.72 | 489 | 16 | 0 |
-| 2GB | 16 | `NO_VALIDATION` | distinct sub_id, again | 0.27 | 0 | 0 | 0 |
-| 2GB | 16 | `NO_VALIDATION` | distinct obs_id, again | 0.32 | 0 | 0 | 0 |
+| config | statement | seconds | get | head | peakSpillMB |
+| --- | --- | --- | --- | --- | --- |
+| 768MB, 4 threads | distinct sub_id (2M values), first | 14.23 | 490 | 1 | 154 |
+| 768MB, 4 threads | distinct obs_id (every row), first | 14.53 | 490 | 1 | 150 |
+| 768MB, 4 threads | distinct sub_id, again | 14.82 | 490 | 1 | 155 |
+| 768MB, 4 threads | distinct obs_id, again | 14.42 | 490 | 1 | 147 |
+| 768MB, 16 threads | distinct sub_id (2M values), first | 4.24 | 490 | 1 | 122 |
+| 768MB, 16 threads | distinct obs_id (every row), first | 5.46 | 490 | 1 | 262 |
+| 768MB, 16 threads | distinct sub_id, again | 4.49 | 490 | 1 | 133 |
+| 768MB, 16 threads | distinct obs_id, again | 6.28 | 490 | 1 | 283 |
+| 2GB, 16 threads | distinct sub_id (2M values), first | 3.75 | 490 | 1 | 0 |
+| 2GB, 16 threads | distinct obs_id (every row), first | 3.77 | 489 | 1 | 0 |
+| 2GB, 16 threads | distinct sub_id, again | 0.38 | 0 | 1 | 0 |
+| 2GB, 16 threads | distinct obs_id, again | 0.49 | 0 | 1 | 0 |
+| 2GB, 16 threads, NO_VALIDATION | distinct sub_id (2M values), first | 3.62 | 490 | 1 | 0 |
+| 2GB, 16 threads, NO_VALIDATION | distinct obs_id (every row), first | 3.72 | 489 | 16 | 0 |
+| 2GB, 16 threads, NO_VALIDATION | distinct sub_id, again | 0.27 | 0 | 0 | 0 |
+| 2GB, 16 threads, NO_VALIDATION | distinct obs_id, again | 0.32 | 0 | 0 | 0 |
 
 - **At 768MB nothing stays cached.** Even the 2M-value distinct count spills, and every repeat read
   fetches all 490 ranges again, so a repeat costs what a first read does. A table read this way is slow
