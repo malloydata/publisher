@@ -498,14 +498,16 @@ class EndToEnd(unittest.TestCase):
     def test_retrieval_that_stops_ranking_mid_run_is_an_error_not_a_miss(self):
         StubMcp.first = [payload(SALES), payload(SALES)]        # the two gate probes
         StubMcp.body = {"retrieval": "indexing", "sources": []}
-        self.assertEqual(self.run_main("--only", "q1"), 0)
+        # Its only case errored, so the replay measured nothing: aborted, exit 1.
+        self.assertEqual(self.run_main("--only", "q1"), 1)
         out = self.d / "work" / "runs" / "r1"
         row = ledger.read_jsonl(out / "results.jsonl")[0]
         self.assertEqual(row["error"], "retrieval indexing mid-run (no reason given)")
         self.assertIsNone(row["recall"])
         s = json.loads((out / "summary.json").read_text())
         self.assertEqual((s["errors"], s["scored"], s["recall_exact"]), (1, 0, None))
-        self.assertEqual(json.loads((out / "run.json").read_text())["retrievalMode"], "unavailable")
+        run = json.loads((out / "run.json").read_text())
+        self.assertEqual((run["retrievalMode"], run["status"]), ("unavailable", "aborted"))
 
     def test_a_slice_runs_only_its_cases_and_run_json_records_what_it_resolved_to(self):
         (self.d / "slices.json").write_text('{"one": {"qids": ["q2"]}}')

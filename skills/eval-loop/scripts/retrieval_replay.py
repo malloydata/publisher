@@ -653,10 +653,14 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     moved = rb.version_moved(a, version)
     mode, calls = rb.retrieval_summary([{"calls": events}])
     summary = summarize(rows, skipped)
+    # A replay in which every request errored measured nothing (query_replay's
+    # rule). Marked complete, it could become the record the next replay
+    # compares with.
+    aborted = bool(rows) and summary["errors"] == summary["cases"]
     pins: dict[str, Any] = {
         "runId": a.out.name, "label": a.label, "target": a.target, "answererModel": None,
         "phase": PHASE, "mode": "retrieval", "started": started,
-        "status": "incomplete" if moved else "complete",
+        "status": "aborted" if aborted else "incomplete" if moved else "complete",
         "packageVersion": version, "targetVersion": a.target_version,
         "setName": a.set_meta.get("name") or cfg.set_name,
         "datasetVersion": a.set_meta.get("datasetVersion"),
@@ -687,6 +691,10 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     if moved:
         print(f"\n! latest moved from {version['id']} to {moved} during this replay, so its "
               "results mix two package versions. Re-run with nothing publishing.")
+        return 1
+    if aborted:
+        print("! every request errored, so nothing was measured. The run is marked aborted: it is "
+              "not a record and is not shared. Fix the first error above and replay again.")
         return 1
     if mode in ("mixed", "unavailable"):
         print(f"WARNING: retrieval was {mode} during this run ({calls}); its means mix "

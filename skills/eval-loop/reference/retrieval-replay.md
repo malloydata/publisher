@@ -84,7 +84,9 @@ python3 skills/eval-loop/scripts/eval.py replay --set examples/storefront-evals/
 Start the server with `PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY` set, or every ranking is lexical
 (the run records `retrievalMode`). Before the first case the replay waits for
 two semantic answers in a row, as an answer run does; a call answered
-`indexing` or `error` mid-run is counted as an error, not scored as a miss.
+`indexing` or `error` mid-run is counted as an error, not scored as a miss. A
+replay in which every request errored is marked `aborted` and exits 1: it
+measured nothing, so it is never a record.
 
 Another MCP server works too: pass `--mcp-url`, and `--target platform` with
 `--environment` and `--package` when its names are not the ones in
