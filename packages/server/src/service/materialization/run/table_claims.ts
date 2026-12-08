@@ -164,6 +164,36 @@ export class TableClaims {
    }
 
    /**
+    * Record the tables run `id` writes (WRITES_TABLES_KEY) and where each
+    * lives (WRITES_TARGETS_KEY),
+    * under the package's table lock, which a reclaim of swept runs decides
+    * under: the reclaim reads either no record, and decides nothing, or this
+    * one, and keeps these tables.
+    */
+   async recordTargets(
+      environmentId: string,
+      packageName: string,
+      id: string,
+      instructions: BuildInstruction[],
+      targets: WriteTarget[],
+   ): Promise<void> {
+      await this.withTableLock(environmentId, packageName, async () => {
+         const run = await this.repository().getMaterializationById(id);
+         await this.repository().updateMaterialization(id, {
+            metadata: {
+               ...(run?.metadata ?? {}),
+               // Every table, by name: a target is recorded only for a
+               // source the package's plan knows, and the run's may differ.
+               [WRITES_TABLES_KEY]: [
+                  ...new Set(instructions.map((i) => i.physicalTableName)),
+               ],
+               [WRITES_TARGETS_KEY]: targets,
+            },
+         });
+      });
+   }
+
+   /**
     * Mark, on every other run of the package, the entries a run about to
     * write `instructions` makes stale: an entry naming one of those tables
     * built from another definition (another content address) no longer says

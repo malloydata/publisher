@@ -114,9 +114,9 @@ interface IncrementalLedgerStore {
  * One build's incremental context, assembled once per run; every field is
  * constant for the run.
  *
- * `now` is captured ONCE: it is the range end for every time-watermarked source,
- * so taking it per source would let a downstream source record coverage its
- * upstream does not have.
+ * `now` is captured ONCE: it caps every date or timestamp mark, and every
+ * rolling window's delete is measured from it, so a downstream source never
+ * records coverage its upstream does not have.
  */
 export interface IncrementalRunContext {
    environmentId: string;

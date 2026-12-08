@@ -125,7 +125,7 @@ export function persistDeclarationProblems(annotations: Annotations): string[] {
    if (routeReadsEnv(annotations, "@")) return [ENV_REFERENCE_REASON];
    const tag = readRouteIfAny(annotations, "@");
    if (!tag?.has("persist")) return [];
-   const placed = placementOf(tag, "persist");
+   const placed = placementOf(tag);
    if ("refused" in placed) return [EMPTY_STORAGE_REASON];
    const name = placed.placement.name?.trim();
    const problem = name ? tableNameProblem(name) : undefined;

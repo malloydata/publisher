@@ -57,7 +57,6 @@ const FACADE_SURFACE = [
    "annotationFindingWarnings",
    "applyLoadBuildPlan",
    "applySimulation",
-   "bind",
    "bindCompiled",
    "incompatibleTables",
    "holdCarriedToContracts",

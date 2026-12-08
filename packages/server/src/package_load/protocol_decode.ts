@@ -252,6 +252,19 @@ function checkProtocolVersion(raw: Record<string, unknown>): void {
    }
 }
 
+/** One model's entry in a refusal's author SQL: its path and its inventory. */
+function isAuthorSqlEntry(entry: unknown): boolean {
+   if (!Array.isArray(entry) || entry.length !== 2) return false;
+   const [modelPath, inventory] = entry;
+   return (
+      typeof modelPath === "string" &&
+      isRecord(inventory) &&
+      ["sqlSources", "tablePaths", "expressions", "byConnection"].every((key) =>
+         Array.isArray(inventory[key]),
+      )
+   );
+}
+
 /**
  * Check a served-copy compile's result envelope: its protocol version, and
  * exactly one of a `modelDef` object or an `error`.
@@ -360,7 +373,8 @@ export function checkLoadPackageResult(raw: unknown): LoadPackageResult {
          isRecord(raw.refused) &&
          typeof raw.refused.gateText === "string" &&
          raw.refused.gateText !== "" &&
-         Array.isArray(raw.refused.authorSql)
+         Array.isArray(raw.refused.authorSql) &&
+         raw.refused.authorSql.every(isAuthorSqlEntry)
       )
    ) {
       throw new PackageLoadProtocolError(

@@ -16,7 +16,11 @@ import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import type { ManifestEntry } from "../domain/types";
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import * as connection from "../../connection";
+import { tagCommitSql } from "../domain/extract_snapshots";
 import { buildExtracts, type ExtractBuildContext } from "./extract_build";
+import { previousMark } from "./extract_delta";
 
 const ADDRESS = "events__x0123456789abcdef";
 const G1_TABLE = `${ADDRESS}__g1`;
@@ -175,7 +179,7 @@ describe("an incremental commit's range replace", () => {
       // A full generation echoes no watermark; only a delta does.
       expect(g1.entry.extract?.watermark).toBeUndefined();
       // Row 1 changed below the mark: the delta never reads it. Row 2 is
-      // gone at the origin: the range at the mark is replaced whole.
+      // gone at the origin: the range from the mark is replaced whole.
       rows = origin("TIMESTAMP", [
          [1, "'2026-01-01 12:00:00'"],
          [3, "'2026-01-03 00:00:00'"],
@@ -189,7 +193,7 @@ describe("an incremental commit's range replace", () => {
       });
       expect(g2.entry.extract?.watermark).toBe("2026-01-03 00:00:00");
       expect(reads[1]).toContain(
-         `WHERE "w" IS NULL OR NOT isfinite("w") OR "w" >= TIMESTAMP '2026-01-02 00:00:00.000000'`,
+         `WHERE ("w" IS NULL OR NOT isfinite("w") OR "w" >= TIMESTAMP '2026-01-02 00:00:00.000000')`,
       );
       expect(await copyAt(g2.entry.extract!.snapshot!)).toEqual([
          "1:2026-01-01 00:00:00",
@@ -207,20 +211,17 @@ describe("an incremental commit's range replace", () => {
          watermark: "w",
          lookbackSeconds: 86_400,
       });
-      let rows = origin("TIMESTAMP", [
-         [1, "'2026-01-01 00:00:00'"],
-         [2, "'2026-01-02 00:00:00'"],
-         [3, "'2026-01-03 00:00:00'"],
-      ]);
-      const reads: string[] = [];
-      const ctx = context(() => rows, reads);
-      const g1 = (await build(p, 1, ctx)).entry;
-      // Row 2 sits inside the day of lookback: its late change is read.
-      rows = origin("TIMESTAMP", [
+      const g1Rows: [number, string][] = [
          [1, "'2026-01-01 00:00:00'"],
          [2, "'2026-01-02 06:00:00'"],
          [3, "'2026-01-03 00:00:00'"],
-      ]);
+      ];
+      let rows = origin("TIMESTAMP", g1Rows);
+      const reads: string[] = [];
+      const ctx = context(() => rows, reads);
+      const g1 = (await build(p, 1, ctx)).entry;
+      // Row 4 lands late inside the day of lookback: it is read.
+      rows = origin("TIMESTAMP", [...g1Rows, [4, "'2026-01-02 12:00:00'"]]);
       const g2 = await build(p, 2, ctx, g1);
       expect(g2.failure).toBeUndefined();
       expect(reads[1]).toContain(
@@ -230,6 +231,7 @@ describe("an incremental commit's range replace", () => {
          "1:2026-01-01 00:00:00",
          "2:2026-01-02 06:00:00",
          "3:2026-01-03 00:00:00",
+         "4:2026-01-02 12:00:00",
       ]);
       // The echoed watermark is the data's maximum, not the lookback mark.
       expect(g2.entry.extract?.watermark).toBe("2026-01-03 00:00:00");
@@ -309,8 +311,8 @@ describe("an incremental commit's range replace", () => {
          context(() => rows, reads),
       );
       expect(g1.failure).toBeUndefined();
-      // The stub answers this delta as is; the bound it was asked for
-      // carries the origin dialect's non-finite test.
+      // The stub answers this delta as is, with the rows its bound reads;
+      // the bound carries the origin dialect's non-finite test.
       rows = origin("DOUBLE", [
          [1, "1.5"],
          [5, "'-Infinity'"],
@@ -331,7 +333,7 @@ describe("an incremental commit's range replace", () => {
       );
       expect(g2.failure).toBeUndefined();
       expect(reads[1]).toContain(
-         `WHERE "w" IS NULL OR "w"::text IN ('NaN', 'Infinity', '-Infinity') OR "w" >= 1.5`,
+         `WHERE ("w" IS NULL OR "w"::text IN ('NaN', 'Infinity', '-Infinity') OR "w" >= 1.5)`,
       );
       // NaN row 2 and infinite row 3 are replaced as a NULL would be.
       expect(await copyAt(g2.entry.extract!.snapshot!)).toEqual([
@@ -478,5 +480,50 @@ describe("an incremental commit that must reseed", () => {
       expect(g2.failure?.reason).toBe(
          `extract credible.events generation 2: events_extract.note reads as no column where ${G1_TABLE} holds VARCHAR: a delta would change its values to fit, so reseed with a full generation`,
       );
+   });
+});
+
+describe("the mark of a generation an earlier release built", () => {
+   it("is the copy's newest value at or below the time its snapshot was committed, however late the build", async () => {
+      const session = new DuckDBConnection("old_gen", ":memory:");
+      try {
+         await connection.attachDuckLakeReadWrite(
+            session as never,
+            "lake",
+            {} as never,
+         );
+         // Built as an earlier release did: a tag with no boundary. Row 2 is
+         // stamped in the future of its commit.
+         await session.runSQL("BEGIN TRANSACTION");
+         await session.runSQL(
+            `CREATE TABLE lake.main.${G1_TABLE} AS SELECT * FROM (VALUES (1::BIGINT, (now() - INTERVAL 1 DAY)::TIMESTAMP), (2::BIGINT, TIMESTAMP '2099-01-01')) t(id, w)`,
+         );
+         await session.runSQL(tagCommitSql("lake", ADDRESS, 1));
+         await session.runSQL("COMMIT");
+         const [snap] = (
+            await session.runSQL(
+               `SELECT max(snapshot_id)::INTEGER AS s FROM ducklake_snapshots('lake')`,
+            )
+         ).rows as { s: number }[];
+         const [first] = (
+            await session.runSQL(
+               `SELECT strftime(w, '%Y-%m-%d %H:%M:%S.%f') AS w1 FROM lake.main.${G1_TABLE} WHERE id = 1`,
+            )
+         ).rows as { w1: string }[];
+         const row = { s: snap.s, w1: first.w1 };
+         // This build runs after row 2's time has come.
+         const mark = await previousMark(
+            session as never,
+            { destinationName: "lake", schema: "main" } as never,
+            `lake.main.${G1_TABLE}`,
+            { column: '"w"', kind: "timestamp", cap: "2100-01-01 00:00:00" },
+            row.s,
+            {},
+         );
+         expect(mark).toBe(row.w1);
+      } finally {
+         await session.runSQL('DETACH "lake"').catch(() => undefined);
+         await session.close();
+      }
    });
 });

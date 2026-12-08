@@ -471,7 +471,7 @@ describe.skipIf(!url)("extract builds", () => {
       expect(amounts[0].a).toEqual(["1.10", "9.99", "3.30"]);
       // Generation 1, at the snapshot that created it, is as it was.
       const created = await lake([
-         `SELECT snapshot_id FROM credible.snapshots() WHERE commit_extra_info LIKE '%"generation":1}}' AND commit_extra_info LIKE '%${p.address}%'`,
+         `SELECT snapshot_id FROM credible.snapshots() WHERE json_extract(commit_extra_info, '$.publisherExtract.generation')::INTEGER = 1 AND commit_extra_info LIKE '%${p.address}%'`,
       ]);
       expect(
          await idsAt(`${p.address}__g1`, Number(created[0].snapshot_id)),

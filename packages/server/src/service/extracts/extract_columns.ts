@@ -146,10 +146,10 @@ export const malloyTypePredictor: ExtractColumnPredictor = {
       const columns: ExtractColumn[] = [];
       const unmapped: { name: string; type: string }[] = [];
       for (const field of query.fields) {
-         const duckdbType = isNestResult(field)
-            ? undefined
-            : duckdbTypeOf(field as unknown as TypeDef);
-         if (duckdbType === undefined) {
+         const duckdbType = duckdbTypeOf(field as unknown as TypeDef);
+         // A nest: result is refused, but its stand-in keeps its record
+         // type, so a reader through its rows compiles and is refused.
+         if (duckdbType === undefined || isNestResult(field)) {
             unmapped.push({ name: field.name, type: String(field.type) });
          }
          columns.push({

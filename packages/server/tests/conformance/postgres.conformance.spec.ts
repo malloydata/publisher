@@ -195,7 +195,7 @@ describe.skipIf(!url)("Postgres conformance", () => {
             columns: ["w", "v"],
             mergeKeys: [],
             watermarkName: "w",
-            start: { malloyType: "number", value: "5" },
+            start: { malloyType: "number", value: "4" },
             end: { malloyType: "number", value: "10" },
          });
       const runner = (sql: string) => pg.runSQL(sql);

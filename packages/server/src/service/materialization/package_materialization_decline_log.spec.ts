@@ -67,8 +67,8 @@ describe("a refused serve binding's log", () => {
    it("warns once per plan, by its code, then logs at debug; a new plan warns again", async () => {
       const m = facade();
       await loadPlan(m);
-      m.bind({ database: stranger() });
-      m.bind({ database: stranger() });
+      await m.bindCompiled({ database: stranger() });
+      await m.bindCompiled({ database: stranger() });
       expect(declines(warn)).toHaveLength(1);
       expect(declines(debug)).toHaveLength(1);
       // Its reason is a code, never text that can name the host's table.
@@ -77,7 +77,7 @@ describe("a refused serve binding's log", () => {
       expect(JSON.stringify(fields)).not.toContain("secret_host_table");
 
       await loadPlan(m);
-      m.bind({ database: stranger() });
+      await m.bindCompiled({ database: stranger() });
       expect(declines(warn)).toHaveLength(2);
    });
 });

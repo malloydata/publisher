@@ -506,6 +506,27 @@ export interface Materialization {
    leaseExpiresAt?: Date | null;
 }
 
+/** The error a run the store's open sweep settles is FAILED with. */
+export const INTERRUPTED_RUN_ERROR =
+   "Interrupted: the server restarted during this run";
+
+/** The error a run the lease sweep settles is FAILED with. */
+export const LEASE_EXPIRED_RUN_ERROR =
+   "Interrupted: the run stopped renewing its lease and was failed so its slot is free";
+
+/**
+ * Whether a sweep settled `m`: the open sweep (its process died mid-run) or
+ * the lease sweep (it stopped renewing its lease). Its tables are reclaimed
+ * the next time its package's build plan is derived
+ * (Reclaimer.reclaimSweptRunTables), never by the sweep.
+ */
+export function isSweptRun(m: Materialization): boolean {
+   return (
+      m.status === "FAILED" &&
+      (m.error === INTERRUPTED_RUN_ERROR || m.error === LEASE_EXPIRED_RUN_ERROR)
+   );
+}
+
 /** Narrows a materialization listing to one version's runs. */
 export interface MaterializationListOptions {
    limit?: number;

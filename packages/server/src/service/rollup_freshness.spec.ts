@@ -220,9 +220,10 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
          "persist-invalid",
       ],
       [
+         // Every key inside `persist { … }` is an old key form.
          "a fallback outside the two on #@ persist { … }",
          persisted('#@ persist { freshness.fallback="serve_stale" }'),
-         "persist-invalid",
+         "annotation-old-key-form",
       ],
       [
          "a window that is not a duration on #(materialize)",
@@ -292,11 +293,6 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
       [
          "#@ persist",
          persisted('#@ persist freshness.fallback="fail"'),
-         "persist-invalid",
-      ],
-      [
-         "#@ persist { … }",
-         persisted('#@ persist { freshness.fallback="fail" }'),
          "persist-invalid",
       ],
       [
