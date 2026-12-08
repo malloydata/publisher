@@ -286,7 +286,16 @@ describe("checkLoadPackageResult", () => {
    });
 
    describe("the refusal a load ships", () => {
-      const refusal = { gateText: "m.malloy: invalid. [code]", authorSql: [] };
+      const inventory = {
+         sqlSources: [],
+         tablePaths: [],
+         expressions: [],
+         byConnection: [],
+      };
+      const refusal = {
+         gateText: "m.malloy: invalid. [code]",
+         authorSql: [["m.malloy", inventory]],
+      };
 
       it("accepts a refusal with its gate text and author SQL", () => {
          const msg = result({ refused: refusal });
@@ -301,6 +310,13 @@ describe("checkLoadPackageResult", () => {
             { ...refusal, gateText: 1 },
             { gateText: refusal.gateText },
             { ...refusal, authorSql: {} },
+            // Each entry is a model's path and its author SQL inventory.
+            { ...refusal, authorSql: ["m.malloy"] },
+            { ...refusal, authorSql: [["m.malloy"]] },
+            { ...refusal, authorSql: [[1, inventory]] },
+            { ...refusal, authorSql: [["m.malloy", null]] },
+            { ...refusal, authorSql: [["m.malloy", { sqlSources: [] }]] },
+            { ...refusal, authorSql: [["m.malloy", inventory, "extra"]] },
          ]) {
             expect(() => checkLoadPackageResult(result({ refused }))).toThrow(
                /refused that is not a refusal/,
