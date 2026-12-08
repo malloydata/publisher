@@ -1238,7 +1238,7 @@ describe("the extracts contract", () => {
       }
       const d = flat(docs);
       expect(d).toContain(
-         "| the origin's state: `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported`, `extract-origin-incompatible` | the package's load fails |",
+         "| the origin's state: `extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported` | that extract alone is refused",
       );
       const row = (begin: string) =>
          flat(docs.split("\n").find((l) => l.startsWith(begin)));
@@ -1296,7 +1296,7 @@ describe("the extracts contract", () => {
       for (const phrase of [
          "a column that compares punctuation-insensitively (`extract-collation-unsupported`), which no inferred `compare=` can acknowledge",
          "a hand-written extract over such a column, and a rewritten declaration, is refused alone (`extract-collation-unsupported`)",
-         "and any column recollated punctuation-insensitively (`-pi`)",
+         "That covers an unmappable column; a column that compares punctuation-insensitively (`extract-collation-unsupported`)",
       ]) {
          expect(d).toContain(phrase);
       }
