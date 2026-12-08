@@ -931,7 +931,11 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
   late at that instant arrives. For a `date` or `timestamp` watermark the read and a range
   replace end at the build's clock. So a row stamped in the future, whether the origin holds it
   or a full generation copied it, never becomes a mark: a row stamped before it still arrives,
-  and it is read once its time does. This is the stored-table range ([Incremental
+  and it is read once its time does. The clock is Publisher's, in UTC: a `timestamptz` watermark
+  is compared as the instant it is, and a zone-less `timestamp` or `date` one as written, so a
+  source writing local wall time west of UTC can hold a row stamped up to its offset in its own
+  future that the cap does not catch ([the clock and its
+  zone](materialization.md#incremental-refresh)). This is the stored-table range ([Incremental
   refresh](materialization.md#incremental-refresh)). A chained extract's delta works the same way:
   the mark is the base generation's, and the delta reads the upstream's rows at or past it, less
   `lookback=`. No echoed upstream snapshot decides where it starts; the upstream
