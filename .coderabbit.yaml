@@ -30,13 +30,9 @@ reviews:
     drafts: false # comment `@coderabbitai review` on a draft to review it early
     auto_incremental_review: true
 
-  pre_merge_checks:
-    title:
-      mode: warning
-      requirements: >-
-        A conventional-commit title, `type(scope): summary` (for example `fix(server): …`
-        or `feat(sdk): …`), because the title sets how the PR releases. A `!` after the
-        type or scope (`feat!: …`) is only for a change RELEASING.md calls breaking.
+  # No `pre_merge_checks` block: on per-review (consumption) billing CodeRabbit refuses
+  # the whole review with "Consumption pre-merge execution is not available yet". The
+  # title rule it would have checked is in CLAUDE.md, which is read as a guideline below.
 
   # Excluded from review. These are also left out of CodeRabbit's sparse checkout, so
   # list only files nobody edits by hand: dependencies, build output, lockfiles,
