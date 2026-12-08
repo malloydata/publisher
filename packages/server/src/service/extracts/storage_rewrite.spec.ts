@@ -750,11 +750,6 @@ describe("the keys a storage= declaration carries onto its extract", () => {
             "extract-invalid",
             `#@ persist storage="lake" on orders (m.malloy:1): lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column's own units for a numeric one, such as lookback=100`,
          ],
-         [
-            '#@ persist storage="lake" nmae="t"',
-            "extract-unknown-key",
-            '#@ persist storage="lake" on orders (m.malloy:1): nmae= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key= and lookback=',
-         ],
       ];
       for (const [note, code, message] of cases) {
          const r = await rewrite(note);
@@ -767,7 +762,7 @@ describe("the keys a storage= declaration carries onto its extract", () => {
          [
             "extract-invalid",
             0,
-            `#@ persist storage="lake" on orders (m.malloy:1): it declares both query_metadata and queryMetadata, so which labels its extract's reads carry cannot be decided: keep query_metadata`,
+            `#@ persist storage="lake" on orders (m.malloy:1): it declares both query_metadata (line 1) and queryMetadata (line 1), so which labels its extract's reads carry cannot be decided: keep query_metadata`,
          ],
       ]);
    });
@@ -793,7 +788,7 @@ describe("the keys a storage= declaration carries onto its extract", () => {
             `${at}, freshness.fallback="live" is dropped: an extract is never answered live, so remove it.`,
             `${at}, freshness.ttl="2h" is dropped: an extract takes only freshness.window= and freshness.max=, so remove it.`,
             `${at}, query_metadata="x" is dropped: an extract's query metadata holds only name="value" properties, so write it as one.`,
-            `${at}, query_metadata.deep is dropped: an extract's query metadata holds only name="value" properties, so write it as one.`,
+            `${at}, query_metadata.deep { … } is dropped: an extract's query metadata holds only name="value" properties, so write it as one.`,
          ]);
       }
    });
@@ -821,59 +816,152 @@ source: other is pg.table('public.orders') -> { select: id, seq }
       ]);
    });
 
-   it("carries or warns for every key its own route takes, on #@ persist and #(materialize): none is dropped silently", async () => {
-      /** A value each key takes; any other key, one a future release adds, gets "x". */
-      const sample: Record<string, string> = {
-         name: '"analytics.kept"',
-         refresh: '"incremental" watermark="seq"',
-         watermark: '"seq" refresh="incremental"',
-         merge_key: '"id" refresh="incremental" watermark="seq"',
-         lookback:
-            '"2d" refresh="incremental" watermark="seq" merge_key=["id"]',
-         inline: '["c"]',
+   it("cites a key's own note, never one where its name only appears in a value", async () => {
+      const s = await scan({
+         "m.malloy": `#@ persist storage="lake" watermark="refresh"
+#@ refresh="sometimes"
+${rows}
+`,
+      });
+      expect(s.findings.map((f) => [f.line, f.message])).toEqual([
+         [
+            1,
+            '#@ persist storage="lake" on orders (m.malloy:2): refresh= is incremental or full, as refresh="incremental" watermark="updated_at"',
+         ],
+      ]);
+   });
+
+   it("decides every path its route can write, at any depth: carried, dropped with a warning at its line, or refused", async () => {
+      type Outcome = {
+         /** What the rewritten note holds, in order. */
+         note?: string;
+         queryMetadata?: Record<string, string>;
+         /** Each dropped or translated path, as its warning shows it. */
+         warned?: string[];
+         /** The code the load fails with. */
+         fails?: string;
       };
-      const routes: [string, ReadonlySet<string>][] = [
-         ["#@ persist", PERSIST_KEYS],
-         ["#(materialize)", MATERIALIZE_KEYS],
+      const inc = 'refresh="incremental" watermark="seq"';
+      /** Every key the cases below cover; each route's key set must be in it. */
+      const covered = new Set<string>();
+      const cases: [keys: string, outcome: Outcome][] = [
+         ['name="analytics.kept"', { note: "" }],
+         ['refresh="full"', { note: 'refresh="full"' }],
+         [inc, { note: inc }],
+         ['watermark="seq"', { fails: "extract-invalid" }],
+         [`${inc} merge_key=["id"]`, { note: `${inc} merge_key=["id"]` }],
+         [
+            `${inc} merge_key="id"`,
+            { note: `${inc} merge_key=["id"]`, warned: ['merge_key="id"'] },
+         ],
+         [
+            `${inc} merge_key=["id"] lookback="2d"`,
+            { note: `${inc} merge_key=["id"] lookback="2d"` },
+         ],
+         ['freshness.window="1h"', { note: 'freshness.window="1h"' }],
+         ['freshness.max="1d"', { note: 'freshness.max="1d"' }],
+         [
+            'freshness.fallback="live"',
+            { warned: ['freshness.fallback="live"'] },
+         ],
+         ['freshness.zz="1h"', { warned: ['freshness.zz="1h"'] }],
+         ['freshness="1h"', { warned: ['freshness="1h"'] }],
+         ['freshness.max.a="1"', { warned: ['freshness.max.a="1"'] }],
+         [
+            'freshness.window="1h" freshness.window.extra="1"',
+            {
+               note: 'freshness.window="1h"',
+               warned: ['freshness.window.extra="1"'],
+            },
+         ],
+         ['query_metadata.team="a"', { queryMetadata: { team: "a" } }],
+         [
+            'queryMetadata.team="a"',
+            { queryMetadata: { team: "a" }, warned: ["queryMetadata"] },
+         ],
+         ['query_metadata="x"', { warned: ['query_metadata="x"'] }],
+         [
+            'query_metadata.deep.leaf="b"',
+            { warned: ["query_metadata.deep { … }"] },
+         ],
+         ['inline=["c"]', { fails: "extract-invalid" }],
+         ["lookback", { warned: ["lookback"] }],
+         ["refresh", { warned: ["refresh"] }],
+         [
+            'refresh="full" refresh.extra="1"',
+            { note: 'refresh="full"', warned: ['refresh.extra="1"'] },
+         ],
+         [
+            `${inc} merge_key=["id"] merge_key.x="1"`,
+            { note: `${inc} merge_key=["id"]`, warned: ['merge_key.x="1"'] },
+         ],
+         ['name="kept" name.x="1"', { note: "", warned: ['name.x="1"'] }],
+         ['storage.x="1"', { warned: ['storage.x="1"'] }],
+         ['bogus="1"', { warned: ['bogus="1"'] }],
+         ['bogus { a="1" }', { warned: ["bogus { … }"] }],
       ];
-      for (const [route, keys] of routes) {
-         const written = [...keys]
-            .filter(
-               (k) =>
-                  ![
-                     "persist",
-                     "storage",
-                     "freshness",
-                     "query_metadata",
-                  ].includes(k),
-            )
-            .map((k) => `${k}=${sample[k] ?? '"x"'}`)
-            .concat(
-               [...FRESHNESS_KEYS, "max", "unknown"].map(
-                  (k) =>
-                     `freshness.${k}=${k === "fallback" ? '"live"' : '"1h"'}`,
-               ),
-               ['query_metadata.team="a"', 'queryMetadata.tier="b"'],
-            );
-         for (const key of written) {
-            const r = await rewrite(`${route} storage="lake" ${key}`);
-            const name = key.split("=")[0];
-            const carried =
-               (r.note ?? "").includes(name) ||
-               (name === "name" && (r.note ?? "").includes(".kept")) ||
-               (name.startsWith("query") &&
-                  Object.keys(r.declarations[0]?.queryMetadata ?? {}).length >
-                     0);
-            const warned = r.warnings.some((w) => w.includes(name));
-            const failed = r.findings.some((f) =>
-               String(f[2]).includes(name.split(".")[0]),
-            );
-            expect([route, key, carried || warned || failed]).toEqual([
-               route,
-               key,
-               true,
-            ]);
+      const persistOnly: [string, Outcome][] = [
+         ['persist { refresh="full" }', { note: 'refresh="full"' }],
+         [
+            'persist { refresh.extra="1" refresh="full" }',
+            { note: 'refresh="full"', warned: ['persist.refresh.extra="1"'] },
+         ],
+         [
+            'persist { refresh="full" } refresh="full"',
+            { fails: "extract-invalid" },
+         ],
+         [
+            'persist { query_metadata.team="a" } query_metadata.extra="b"',
+            { queryMetadata: { team: "a", extra: "b" } },
+         ],
+         ['persist { bogus="1" }', { warned: ['persist.bogus="1"'] }],
+      ];
+      for (const [route, extra] of [
+         ["#@ persist", persistOnly],
+         ["#(materialize)", []],
+      ] as const) {
+         for (const [keys, outcome] of [...cases, ...extra]) {
+            for (const m of keys.matchAll(
+               /(?<![\w.])([a-z_A-Z]+)(?=[.=\s{]|$)/g,
+            )) {
+               covered.add(m[1]);
+            }
+            for (const m of keys.matchAll(/freshness\.([a-z]+)/g)) {
+               covered.add(`freshness.${m[1]}`);
+            }
+            const r = await rewrite(`${route} storage="lake" ${keys}`);
+            const got: Outcome = {};
+            if (r.findings.length > 0) {
+               got.fails = r.findings.map((f) => f[0]).join(",");
+            } else {
+               const rest = (r.note ?? "").replace(
+                  /^#\(extract\) into="[^"]*" ?/,
+                  "",
+               );
+               if (outcome.note !== undefined || rest) got.note = rest;
+               if (r.declarations[0]?.queryMetadata) {
+                  got.queryMetadata = r.declarations[0].queryMetadata;
+               }
+               if (r.warnings.length > 0) {
+                  got.warned = r.warnings.map((w) => {
+                     expect(w).toStartWith(
+                        `m.malloy:1: [storage-rewritten-key] orders: on ${route} storage="lake", `,
+                     );
+                     return w
+                        .slice(w.indexOf('storage="lake", ') + 16)
+                        .split(/ is (?:dropped|carried|read)/)[0];
+                  });
+               }
+            }
+            expect([route, keys, got]).toEqual([route, keys, outcome]);
          }
+      }
+      for (const key of [...PERSIST_KEYS, ...MATERIALIZE_KEYS]) {
+         if (key !== "persist")
+            expect([key, covered.has(key)]).toEqual([key, true]);
+      }
+      for (const key of FRESHNESS_KEYS) {
+         expect([key, covered.has(`freshness.${key}`)]).toEqual([key, true]);
       }
    });
 
@@ -905,7 +993,7 @@ describe("the storage-rewritten warning", () => {
       note: '#(extract) into="credible.m__orders__abcd" freshness.window="1h"',
       authored: '#(materialize) storage="lake"',
       annotationLine: 2,
-      notes: [],
+      keyLines: {},
       generatedFrom: {
          modelPath: "m.malloy",
          annotation: "materialize",

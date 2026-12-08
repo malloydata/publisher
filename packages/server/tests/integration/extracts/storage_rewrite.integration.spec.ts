@@ -672,8 +672,8 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
             .filter((w) => w.code === "storage-rewritten-key")
             .map((w) => w.message),
       ).toEqual([
-         'keys.malloy:1: [storage-rewritten-key] keyed: on #@ persist storage="lake", merge_key="id" is carried onto its extract as merge_key=["id"], the list form #(extract) takes: write it so.',
          'keys.malloy:1: [storage-rewritten-key] keyed: on #@ persist storage="lake", queryMetadata is read as query_metadata, its spelling now, and its labels ride its extract\'s origin reads: write query_metadata.',
+         'keys.malloy:1: [storage-rewritten-key] keyed: on #@ persist storage="lake", merge_key="id" is carried onto its extract as merge_key=["id"], the list form #(extract) takes: write it so.',
       ]);
       const rewritten = (pkg.warnings ?? []).find(
          (w) => w.code === "storage-rewritten",
