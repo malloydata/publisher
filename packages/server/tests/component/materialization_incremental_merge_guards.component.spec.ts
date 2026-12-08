@@ -104,12 +104,13 @@ source: events_json is evj -> { select: payload, loaded_at, amt }
 `;
 
          async function build(
-            options: { reseed?: boolean } = {},
+            options: { reseed?: boolean; failing?: boolean } = {},
          ): Promise<Materialization> {
+            const { failing, ...runOptions } = options;
             const created = await service.createMaterialization(
                ENV,
                PKG,
-               options as never,
+               runOptions as never,
             );
             const running = (
                service as unknown as {
@@ -131,6 +132,7 @@ source: events_json is evj -> { select: payload, loaded_at, amt }
                   const settled = (await repo.getMaterializationById(
                      created.id,
                   ))!;
+                  if (failing) return settled;
                   expect([settled.status, settled.error]).toEqual([
                      "MANIFEST_FILE_READY",
                      null,
@@ -360,24 +362,30 @@ source: events_json is evj -> { select: payload, loaded_at, amt }
             expect((await warned()).length).toBe(1);
          });
 
-         it("rebuilds a delta that repeats a NULL key, as the merge matches NULL to NULL", async () => {
-            await insert([
-               [null, 25, 60],
-               [null, 15, 61],
-            ]);
-            expect(refreshOf(await build())).toBe("full");
-            await expectEqualsLive();
-            expect((await warned()).length).toBe(1);
-         });
-
-         it("merges a NULL key beside distinct keys as a delta", async () => {
-            await insert([
-               [null, 25, 60],
-               [6, 15, 61],
-            ]);
-            expect(refreshOf(await build())).toBe("delta");
-            await expectEqualsLive();
-            expect(await warned()).toEqual([]);
+         it("fails a delta that holds a NULL key, alone or beside distinct keys, and writes nothing", async () => {
+            for (const rows of [
+               [
+                  [null, 25, 60],
+                  [null, 15, 61],
+               ],
+               [
+                  [null, 25, 60],
+                  [6, 15, 61],
+               ],
+            ] as const) {
+               await insert(rows as never);
+               const failed = await build({ failing: true });
+               const failures = Object.values(
+                  (
+                     failed.manifest as {
+                        failures?: Record<string, { code?: string }>;
+                     }
+                  ).failures ?? {},
+               );
+               expect(failures.map((f) => f.code)).toEqual([
+                  "incremental-merge-key-null",
+               ]);
+            }
          });
       });
    },
@@ -432,12 +440,13 @@ source: order_rows is orders -> {
    }
 
    async function build(
-      options: { reseed?: boolean } = {},
+      options: { reseed?: boolean; failing?: boolean } = {},
    ): Promise<Materialization> {
+      const { failing, ...runOptions } = options;
       const created = await service.createMaterialization(
          ENV,
          PKG,
-         options as never,
+         runOptions as never,
       );
       const running = (
          service as unknown as {
@@ -455,6 +464,7 @@ source: order_rows is orders -> {
                await new Promise((resolve) => setTimeout(resolve, 10));
             }
             const settled = (await repo.getMaterializationById(created.id))!;
+            if (failing) return settled;
             expect([settled.status, settled.error]).toEqual([
                "MANIFEST_FILE_READY",
                null,
@@ -628,24 +638,30 @@ source: order_rows is orders -> {
       expect((await warned()).length).toBe(1);
    });
 
-   it("rebuilds a delta that repeats a NULL key, as the merge matches NULL to NULL", async () => {
-      await insert([
-         [null, 25, 60],
-         [null, 15, 61],
-      ]);
-      expect(refreshOf(await build())).toBe("full");
-      await expectEqualsLive();
-      expect((await warned()).length).toBe(1);
-   });
-
-   it("merges a NULL key beside distinct keys as a delta", async () => {
-      await insert([
-         [null, 25, 60],
-         [6, 15, 61],
-      ]);
-      expect(refreshOf(await build())).toBe("delta");
-      await expectEqualsLive();
-      expect(await warned()).toEqual([]);
+   it("fails a delta that holds a NULL key, alone or beside distinct keys, and writes nothing", async () => {
+      for (const rows of [
+         [
+            [null, 25, 60],
+            [null, 15, 61],
+         ],
+         [
+            [null, 25, 60],
+            [6, 15, 61],
+         ],
+      ] as const) {
+         await insert(rows as never);
+         const failed = await build({ failing: true });
+         const failures = Object.values(
+            (
+               failed.manifest as {
+                  failures?: Record<string, { code?: string }>;
+               }
+            ).failures ?? {},
+         );
+         expect(failures.map((f) => f.code)).toEqual([
+            "incremental-merge-key-null",
+         ]);
+      }
    });
 
    it("warns, naming the source and the failure, and records no boundary when the repeated-key check cannot run", async () => {
