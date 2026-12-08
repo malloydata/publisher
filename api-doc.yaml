@@ -14787,8 +14787,13 @@ components:
             with a full generation). `extract-generation-unconfirmed` (in
             development: the build's transaction committed but its snapshot
             could not be confirmed; not `retryable`, since the generation may
-            exist: the host builds the next generation). `extract-build-conflict` (a concurrent build of the address committed first, so nothing was written; `retryable`, its `reason` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`). None of the three carries `extractFinding`. An open set; absent for a failure that has
-            none.
+            exist: the host builds the next generation). `extract-build-conflict` (a concurrent build of the address committed first, so nothing was written; `retryable`, its `reason` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`). None of the three carries `extractFinding`.
+            `incremental-merge-key-null` (a stored incremental build's delta
+            held a NULL merge key, which no merge can match to a stored row,
+            so nothing was written and the table keeps serving what it held;
+            not `retryable`, and never rebuilt in full: filter NULL keys out
+            of the source, or merge on a key that is never null). An open
+            set; absent for a failure that has none.
         staleUpstreams:
           type: array
           items:
