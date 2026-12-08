@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { assertNotBuiltinEnvironment } from "./logs/builtin_environment";
 import { components } from "../api";
 import { ConnectionNotFoundError, FrozenConfigError } from "../errors";
 import { logger } from "../logger";
@@ -104,6 +105,7 @@ export class ConnectionService {
       const connection: ApiConnection = { ...payload, name: connectionName };
       await this.environmentStore.finishedInitialization;
 
+      assertNotBuiltinEnvironment(environmentName, "adding a connection");
       if (this.environmentStore.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }
@@ -171,6 +173,7 @@ export class ConnectionService {
    ): Promise<void> {
       await this.environmentStore.finishedInitialization;
 
+      assertNotBuiltinEnvironment(environmentName, "updating a connection");
       if (this.environmentStore.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }
@@ -239,6 +242,7 @@ export class ConnectionService {
    ): Promise<void> {
       await this.environmentStore.finishedInitialization;
 
+      assertNotBuiltinEnvironment(environmentName, "deleting a connection");
       if (this.environmentStore.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }

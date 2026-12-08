@@ -33,6 +33,9 @@ it serves, so nothing here is deleted under a running server.
       .legacy/<package>-<uuid>/         an unversioned tree held during a first versioned publish
       .install-records/<package>.json   where a package was installed from
       .storage-destinations/<name>.duckdb   a DuckLake destination's local DuckDB file
+    logs/                               the built-in logs environment (see below)
+      logs.duckdb                       the logs store
+      logs/                             the bundled logs package, copied at each boot
 ```
 
 ## What each one is
@@ -50,6 +53,41 @@ it serves, so nothing here is deleted under a running server.
 | `.storage-destinations/<name>.duckdb`                                                | A storage destination of type DuckLake: the local DuckDB instance that attaches the lake's catalog and data.                                                                | A local session over remote state. The catalog (Postgres) and the data files (object storage) are the truth.                                                                                                             | Yes, when the destination's catalog and data are intact: it is re-attached on use.                                                                                                                        | Opened on first use.                                                                                                                                                                                                                                                                                                                                                  | No; back up the catalog database and the data bucket.                                                                                                    |
 | DuckDB spill (`duckdb.tempDirectory`; `.tmp` under the working directory when unset) | DuckDB, per instance. A build uses its own directory, removed with the build.                                                                                               | None.                                                                                                                                                                                                                    | Yes.                                                                                                                                                                                                      | Not read.                                                                                                                                                                                                                                                                                                                                                             | No.                                                                                                                                                      |
 | A package's own `duckdb` connection                                                  | The package. In memory: it lives in the process.                                                                                                                            | None.                                                                                                                                                                                                                    | Not applicable.                                                                                                                                                                                           | Gone. A table built into it is rebuilt by the next build, and a binding to it is not served until it is.                                                                                                                                                                                                                                                              | No.                                                                                                                                                      |
+
+## The logs store
+
+`publisher_data/logs/logs.duckdb` holds this server's own events, one row each, written within a
+few seconds of the event. Publisher owns the file; nothing else should write to it.
+
+| Table               | One row per                                                                                                                                                       |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `server.query`      | Query: the [access record](access-record.md), without `#(secure)` given values and with the error's quoted literals and numbers replaced by `?`.                    |
+| `server.tool_call`  | MCP tool call: the tool, its outcome and duration, the caller, and its arguments. Arguments hold what a user searched for and the queries an agent wrote; given and filter values are replaced by `?`. |
+| `server.build`      | Source a materialization run built, failed, cancelled or refused.                                                                                                 |
+| `server.build_run`  | Materialization run start and finish, and each simulated build.                                                                                                  |
+
+Every row carries `event_id`, `recorded_at`, the OpenTelemetry `trace_id` and `span_id` of the span
+it was written in, `server_id`, and `origin` (`local`). A query an MCP tool ran has its tool call's
+`span_id`. The built-in `logs` environment serves the file through its `logs` connection, with the
+bundled `logs` package (`queries`, `tool_calls`, `builds` and `build_runs`) on top. Raw SQL on that
+connection is refused, and the environment cannot be created, changed or deleted through the API.
+A `publisher.config.json` that declares its own environment named `logs` keeps it: the built-in
+environment is then off, nothing is stored, and a startup warning says so.
+
+- **Retention.** Rows older than `PUBLISHER_LOGS_RETENTION_DAYS` (30) are deleted at startup and
+  every six hours. Only the `server.*` tables are pruned; a table in another schema of the file is
+  left alone.
+- **Turning it off.** `PUBLISHER_LOGS_ENABLED=false` writes nothing and serves no `logs`
+  environment; the file stays. `PUBLISHER_LOGS_PACKAGE_ENABLED=false` keeps the store and drops the
+  package. `PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED=false` keeps tool calls without their arguments.
+  The Docker image turns the store off.
+- **On restart.** The environment and its package are set up again on every boot; the file is
+  opened and kept. A boot with `--init` deletes it, with the rest of `publisher_data/`.
+- **Upgrades.** A newer server adds the columns it needs. An older server refuses a store a newer
+  one wrote, names both versions, and leaves the file alone; the environment is reported as a load
+  error and the server still serves.
+- **Safe to delete.** Yes, with the server stopped. It is recreated empty.
+- **In a backup.** Only if you want the history.
 
 ## The recovery contract
 

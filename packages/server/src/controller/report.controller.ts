@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { assertNotBuiltinEnvironment } from "../service/logs/builtin_environment";
 import { createHash } from "node:crypto";
 import { components } from "../api";
 import {
@@ -230,6 +231,7 @@ export class ReportController {
       body: ApiModelSourceWrite,
       versionId: VersionRef = VersionRef.LATEST,
    ): Promise<ApiModelSourceWriteResult> {
+      assertNotBuiltinEnvironment(environmentName, "writing a report");
       if (this.environmentStore.publisherConfigIsFrozen) {
          throw new FrozenConfigError(
             'Cannot write a report: publisher.config.json has "frozenConfig": true.',

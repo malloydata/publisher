@@ -622,6 +622,16 @@ until it is archived, and moving `latest` back rolls the rules back too. The MCP
 `latest` only. Archive a version whose rules must no longer apply
 ([package-versions.md](package-versions.md#limits-worth-knowing)).
 
+**8. The logs store is readable by anyone who can reach the port.** By default Publisher keeps
+its own events in `publisher_data/logs/logs.duckdb` and serves them through the built-in `logs`
+environment ([local-state.md](local-state.md#the-logs-store)). That includes every caller's
+identity, the queries they ran, and each MCP tool call's arguments, which hold what users
+searched for. `#(secure)` given values and given and filter values in arguments are not stored,
+and error literals are replaced by `?`, but the rest is there. The environment has no gate of its
+own: behind a gateway, route `/api/v0/environments/logs` only to operators. A deployment that
+does not want the history set `PUBLISHER_LOGS_ENABLED=false` (the Docker image does), or
+`PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED=false` to drop arguments only.
+
 ## If isolation gets built
 
 The mechanism to reuse already exists, preserved out of tree from the cut custom-JSX sandbox

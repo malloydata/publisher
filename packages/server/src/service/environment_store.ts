@@ -69,6 +69,13 @@ import {
    STAGING_DIR_NAME,
    type PackageListingOptions,
 } from "./environment";
+import {
+   assertNotBuiltinEnvironment,
+   builtinNameTakenWarning,
+   isBuiltinEnvironment,
+   LOGS_ENVIRONMENT,
+   setUpLogsEnvironment,
+} from "./logs/builtin_environment";
 import { formatPublishRejections } from "./publish_checks";
 import type { TransientFailure } from "./transient_retry";
 import type { Package } from "./package";
@@ -608,6 +615,8 @@ export class EnvironmentStore
     * `getStatus`.
     */
    private failedEnvironments = new Map<string, string>();
+   /** Whether the config declares an environment with the built-in one's name; the config's wins. */
+   private configTakesBuiltinName = false;
    /**
     * Why this server booted empty because no config was found (set by
     * logUnconfiguredNotice). Reported as `emptyReason` only while no
@@ -1142,6 +1151,15 @@ export class EnvironmentStore
       environmentManifest: ProcessedPublisherConfig,
       repository: ResourceRepository,
    ) {
+      // Set up afresh on every boot instead (setUpBuiltinEnvironment),
+      // unless the config declares an environment of that name.
+      if (
+         dbEnvironment.name === LOGS_ENVIRONMENT &&
+         settings.get("logs.enabled") &&
+         !this.configTakesBuiltinName
+      ) {
+         return;
+      }
       try {
          const environmentExists = await fs.promises
             .access(dbEnvironment.path)
@@ -1272,6 +1290,9 @@ export class EnvironmentStore
             await EnvironmentStore.reloadEnvironmentManifest(
                this.serverRootPath,
             );
+         this.configTakesBuiltinName = environmentManifest.environments.some(
+            (e) => e.name === LOGS_ENVIRONMENT,
+         );
 
          await this.cleanupAndCreatePublisherPath();
          if (reInit) {
@@ -1315,6 +1336,8 @@ export class EnvironmentStore
             );
          }
 
+         await this.setUpBuiltinEnvironment();
+
          // Before anything reports ready, so a gate that refuses the boot
          // prints PUBLISHER_INIT_FAILED in place of PUBLISHER_READY.
          await this.readyGate?.(this.environments);
@@ -1356,6 +1379,27 @@ export class EnvironmentStore
          } catch {
             // A failed stderr write must not mask the logged error above.
          }
+      }
+   }
+
+   /**
+    * The built-in `logs` environment, set up after the configured ones and
+    * before the store reports ready (logs/builtin_environment.ts). A failure
+    * unloads it and is reported as its load error; the server still serves.
+    */
+   private async setUpBuiltinEnvironment(): Promise<void> {
+      if (!settings.get("logs.enabled") || settings.get("check")) return;
+      if (this.configTakesBuiltinName) {
+         logger.warn(builtinNameTakenWarning());
+         return;
+      }
+      try {
+         await setUpLogsEnvironment(this, this.serverRootPath);
+      } catch (error) {
+         const environment = this.environments.get(LOGS_ENVIRONMENT);
+         this.environments.delete(LOGS_ENVIRONMENT);
+         await environment?.closeAllConnections().catch(() => {});
+         this.recordEnvironmentInitializationFailure(LOGS_ENVIRONMENT, error);
       }
    }
 
@@ -2509,7 +2553,12 @@ export class EnvironmentStore
       assertSafePackageName(environmentName);
 
       const environment = this.environments.get(environmentName);
-      if (environment !== undefined && !reload) {
+      // The built-in environment is not in the config to reload from: a
+      // reload answers it as it is.
+      if (
+         environment !== undefined &&
+         (!reload || isBuiltinEnvironment(environmentName))
+      ) {
          return environment;
       }
 
@@ -2610,6 +2659,12 @@ export class EnvironmentStore
    ) {
       if (!skipInitialization) {
          await this.finishedInitialization;
+      }
+      if (!skipInitialization) {
+         assertNotBuiltinEnvironment(
+            environment.name,
+            "creating or changing it",
+         );
       }
       if (!skipInitialization && this.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
@@ -2742,6 +2797,7 @@ export class EnvironmentStore
       assertSafePackageName(environmentName);
       assertBodyNamesPath("environment", environmentName, payload);
       const environment: ApiEnvironment = { ...payload, name: environmentName };
+      assertNotBuiltinEnvironment(environmentName, "updating it");
       await this.finishedInitialization;
       if (this.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
@@ -2766,6 +2822,7 @@ export class EnvironmentStore
    public async deleteEnvironment(
       environmentName: string,
    ): Promise<Environment | undefined> {
+      assertNotBuiltinEnvironment(environmentName, "deleting it");
       await this.finishedInitialization;
       if (this.publisherConfigIsFrozen) {
          throw new FrozenConfigError();

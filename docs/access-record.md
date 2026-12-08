@@ -213,8 +213,12 @@ out are one shape. `complete` is `false` when a field could not be placed as a d
 measure, and `nested` is `true` when the stage nests a query, inline or a named view; the nest is
 not in the shape, and a nested view is not counted as a dimension.
 
-The records go to the log and nowhere else: a workload analysis reads them from wherever the log is
-shipped. Publisher keeps no local copy of them.
+Each record goes to the log, and, unless `PUBLISHER_LOGS_ENABLED=false`, to the logs store as one
+`server.query` row, readable through the built-in `logs` environment
+([local-state.md](local-state.md#the-logs-store)). The stored copy drops the `#(secure)` given values
+and replaces the error's quoted literals and numbers with `?`; the log line keeps both, for audit.
+The same row is an OpenTelemetry log record (`publisher.query`), so a collector set with
+`OTEL_EXPORTER_OTLP_ENDPOINT` receives it too.
 
 Materialization v2's path report (which stored variants the router considered for a query, and why
 each was skipped) will attach to the record as `path` when it lands; the store keeps whatever the

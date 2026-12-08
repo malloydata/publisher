@@ -1,0 +1,428 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// The logs store end to end, on a real server process: a query over REST and
+// one over MCP are written to the store by the OpenTelemetry exporter, read
+// back through the bundled `logs` package, and read again with SQL from the
+// DuckDB file once the server has stopped (which also proves the shutdown
+// flush). The oracle is the stored row, never a mock.
+
+import { DuckDBInstance } from "@duckdb/node-api";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { afterEach, describe, expect, it } from "bun:test";
+import fs from "fs";
+import path from "path";
+import {
+   pollUntil,
+   type SpawnedServer,
+   spawnServer,
+   tempDir,
+   writeSourcePackage,
+} from "../harness/spawn_server";
+
+const ENV = "shop";
+const PKG = "nums";
+const REST_CALLER = "rest-caller";
+const MCP_CALLER = "mcp-caller";
+
+const cleanups: Array<() => void | Promise<void>> = [];
+afterEach(async () => {
+   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+function source() {
+   const pkg = writeSourcePackage(PKG, {
+      "nums.malloy": [
+         "##! experimental.givens",
+         "given: REGION :: string is 'any'",
+         'source: nums is duckdb.sql("SELECT 1 AS n UNION ALL SELECT 2") extend {',
+         "  measure: c is count()",
+         "}",
+         "",
+      ].join("\n"),
+   });
+   cleanups.push(pkg.cleanup);
+   return pkg.dir;
+}
+
+function config(location: string, extraEnvironments: unknown[] = []) {
+   return {
+      frozenConfig: false,
+      environments: [
+         { name: ENV, packages: [{ name: PKG, location }], connections: [] },
+         ...extraEnvironments,
+      ],
+   };
+}
+
+async function start(
+   root: string,
+   options: { config?: unknown; env?: Record<string, string> } = {},
+): Promise<SpawnedServer> {
+   const server = await spawnServer({
+      serverRoot: root,
+      config: options.config,
+      env: { PUBLISHER_MCP_CONFIG_FILE_ENABLED: "false", ...options.env },
+   });
+   cleanups.push(() => server.stop());
+   await server.waitUntilServing(120_000);
+   return server;
+}
+
+/** SIGTERM, as an operator stops it: the graceful shutdown flushes the queue. */
+async function stopGracefully(server: SpawnedServer): Promise<void> {
+   server.proc.kill("SIGTERM");
+   await server.waitForExit(60_000);
+}
+
+async function restQuery(
+   server: SpawnedServer,
+   env: string,
+   pkg: string,
+   model: string,
+   query: string,
+   headers: Record<string, string> = {},
+) {
+   const response = await fetch(
+      `${server.baseUrl}/api/v0/environments/${env}/packages/${pkg}/models/${model}/query`,
+      {
+         method: "POST",
+         headers: { "content-type": "application/json", ...headers },
+         body: JSON.stringify({ query, compactJson: true }),
+      },
+   );
+   const body = (await response.json()) as { result?: string };
+   return {
+      status: response.status,
+      body,
+      rows: body.result
+         ? (JSON.parse(body.result) as Record<string, unknown>[])
+         : [],
+   };
+}
+
+/** Rows of `server.<table>`, read with SQL from the store's file. The server must be stopped. */
+async function storedRows(root: string, sql: string) {
+   const file = path.join(root, "publisher_data", "logs", "logs.duckdb");
+   const instance = await DuckDBInstance.create(file, {
+      access_mode: "READ_ONLY",
+   });
+   try {
+      const connection = await instance.connect();
+      const reader = await connection.runAndReadAll(sql);
+      const rows = reader.getRowObjectsJson();
+      connection.closeSync();
+      return rows as Record<string, unknown>[];
+   } finally {
+      instance.closeSync();
+   }
+}
+
+describe("logs store", () => {
+   it("writes a REST and an MCP query and the tool call, reads them through logs.malloy, and keeps them through a graceful stop", async () => {
+      const { dir: root, cleanup } = tempDir("logs-component-");
+      cleanups.push(cleanup);
+      const server = await start(root, { config: config(source()) });
+
+      // The built-in environment and its package are served.
+      const packages = await fetch(
+         `${server.baseUrl}/api/v0/environments/logs/packages`,
+      ).then((r) => r.json() as Promise<{ name: string }[]>);
+      expect(packages.map((p) => p.name)).toEqual(["logs"]);
+
+      const rest = await restQuery(
+         server,
+         ENV,
+         PKG,
+         "nums.malloy",
+         "run: nums -> { aggregate: c }",
+         { "x-publisher-caller": REST_CALLER },
+      );
+      expect(rest.status).toBe(200);
+
+      const client = new Client({ name: "logs-component", version: "1.0" });
+      await client.connect(
+         new StreamableHTTPClientTransport(
+            new URL(`http://127.0.0.1:${server.mcpPort}/mcp`),
+            {
+               requestInit: { headers: { "x-publisher-caller": MCP_CALLER } },
+            },
+         ),
+      );
+      cleanups.push(() => client.close());
+      const answer = (await client.callTool({
+         name: "execute_query",
+         arguments: {
+            environmentName: ENV,
+            packageName: PKG,
+            modelPath: "nums.malloy",
+            query: "run: nums -> { aggregate: c }",
+            givens: { REGION: "west" },
+         },
+         _meta: { "claudecode/toolUseId": "toolu_test_1" },
+      })) as { isError?: boolean; content?: unknown };
+      if (answer.isError)
+         throw new Error(JSON.stringify(answer.content).slice(0, 3000));
+
+      // Read back through the package. The exporter writes within ~2 s.
+      const viaView = async () =>
+         (
+            await restQuery(
+               server,
+               "logs",
+               "logs",
+               "logs.malloy",
+               `run: queries -> {
+                  where: caller = '${REST_CALLER}' | '${MCP_CALLER}'
+                  select: caller, environment, \`package\`, source_name, outcome, status, span_id, tool_call.tool, tool_call.client_tool_use_id
+                  order_by: caller
+               }`,
+            )
+         ).rows;
+      let rows: Record<string, unknown>[] = [];
+      const landed = await pollUntil(
+         async () => (rows = await viaView()).length === 2,
+         20_000,
+         250,
+      );
+      expect(landed).toBe(true);
+      const [mcpRow, restRow] = rows;
+      expect(restRow).toMatchObject({
+         caller: REST_CALLER,
+         environment: ENV,
+         package: PKG,
+         source_name: "nums",
+         outcome: "ok",
+         status: 200,
+         tool: null,
+      });
+      // The MCP query's row joins its tool call's row on span_id: the event
+      // was written inside the tool's span.
+      expect(mcpRow).toMatchObject({
+         caller: MCP_CALLER,
+         outcome: "ok",
+         tool: "execute_query",
+         client_tool_use_id: "toolu_test_1",
+      });
+      expect(typeof mcpRow.span_id).toBe("string");
+
+      // A view of the package answers too.
+      const byTool = await restQuery(
+         server,
+         "logs",
+         "logs",
+         "logs.malloy",
+         "run: tool_calls -> by_tool",
+      );
+      expect(byTool.status).toBe(200);
+      expect(byTool.rows.map((r) => r.tool)).toContain("execute_query");
+
+      // Raw SQL on the logs connection is refused, at both scopes.
+      for (const url of [
+         `${server.baseUrl}/api/v0/environments/logs/connections/logs/sqlQuery`,
+         `${server.baseUrl}/api/v0/environments/logs/packages/logs/connections/logs/sqlQuery`,
+      ]) {
+         const refused = await fetch(url, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ sqlStatement: "SELECT 1" }),
+         });
+         expect(refused.status).toBe(403);
+      }
+
+      await stopGracefully(server);
+
+      const queryRows = await storedRows(
+         root,
+         `SELECT caller, outcome, status, given_names, record, span_id, trace_id, server_id, origin
+          FROM server.query WHERE caller IN ('${REST_CALLER}', '${MCP_CALLER}') ORDER BY caller`,
+      );
+      expect(queryRows.map((r) => r.caller)).toEqual([MCP_CALLER, REST_CALLER]);
+      for (const row of queryRows) {
+         expect(row.origin).toBe("local");
+         expect(typeof row.server_id).toBe("string");
+      }
+      // An MCP query runs inside the tool's span. A REST query has a trace
+      // id only when an HTTP span is active (instrumented start), so this
+      // process's REST row is not checked for one.
+      expect(String(queryRows[0].trace_id)).toMatch(/^[0-9a-f]{32}$/);
+      const toolRows = await storedRows(
+         root,
+         `SELECT tool, outcome, caller, client_tool_use_id, arguments, arguments_clipped, span_id
+          FROM server.tool_call WHERE caller = '${MCP_CALLER}'`,
+      );
+      expect(toolRows).toHaveLength(1);
+      expect(toolRows[0]).toMatchObject({
+         tool: "execute_query",
+         outcome: "ok",
+         client_tool_use_id: "toolu_test_1",
+         arguments_clipped: false,
+         span_id: queryRows[0].span_id,
+      });
+      // The given's value is not stored; its name is.
+      const args = JSON.parse(String(toolRows[0].arguments));
+      expect(args.givens).toEqual({ REGION: "?" });
+      expect(args.query).toBe("run: nums -> { aggregate: c }");
+   }, 300_000);
+
+   it("sets the environment up again on the next boot without a second row, and keeps the store", async () => {
+      const { dir: root, cleanup } = tempDir("logs-component-reboot-");
+      cleanups.push(cleanup);
+      const location = source();
+      const first = await start(root, { config: config(location) });
+      expect(
+         (
+            await restQuery(
+               first,
+               ENV,
+               PKG,
+               "nums.malloy",
+               "run: nums -> { aggregate: c }",
+               {
+                  "x-publisher-caller": REST_CALLER,
+               },
+            )
+         ).status,
+      ).toBe(200);
+      await stopGracefully(first);
+
+      const second = await start(root, { config: config(location) });
+      const environments = await fetch(
+         `${second.baseUrl}/api/v0/environments`,
+      ).then((r) => r.json() as Promise<{ name: string }[]>);
+      expect(environments.map((e) => e.name).sort()).toEqual(["logs", ENV]);
+      const kept = await restQuery(
+         second,
+         "logs",
+         "logs",
+         "logs.malloy",
+         `run: queries -> { where: caller = '${REST_CALLER}'; aggregate: query_count }`,
+      );
+      expect(kept.rows).toEqual([{ query_count: 1 }]);
+      await stopGracefully(second);
+
+      const stored = await storedRows(
+         root,
+         "SELECT count(*)::INTEGER AS n FROM server.query WHERE caller IS NOT NULL",
+      );
+      expect(stored).toEqual([{ n: 1 }]);
+      const meta = await storedRows(
+         root,
+         "SELECT key FROM main.logs_meta ORDER BY key",
+      );
+      expect(meta.map((r) => r.key)).toEqual(["schema_version", "server_id"]);
+   }, 300_000);
+
+   it("with the package off, serves no logs package and still writes the rows", async () => {
+      const { dir: root, cleanup } = tempDir("logs-component-off-");
+      cleanups.push(cleanup);
+      const server = await start(root, {
+         config: config(source()),
+         env: { PUBLISHER_LOGS_PACKAGE_ENABLED: "false" },
+      });
+      const packages = await fetch(
+         `${server.baseUrl}/api/v0/environments/logs/packages`,
+      ).then((r) => r.json() as Promise<{ name: string }[]>);
+      expect(packages).toEqual([]);
+      const model = await fetch(
+         `${server.baseUrl}/api/v0/environments/logs/packages/logs/models/logs.malloy`,
+      );
+      expect(model.status).toBe(404);
+      expect(
+         (
+            await restQuery(
+               server,
+               ENV,
+               PKG,
+               "nums.malloy",
+               "run: nums -> { aggregate: c }",
+               {
+                  "x-publisher-caller": REST_CALLER,
+               },
+            )
+         ).status,
+      ).toBe(200);
+      await stopGracefully(server);
+      const stored = await storedRows(
+         root,
+         `SELECT count(*)::INTEGER AS n FROM server.query WHERE caller = '${REST_CALLER}'`,
+      );
+      expect(stored).toEqual([{ n: 1 }]);
+   }, 300_000);
+
+   it("with logs off, has no logs environment and no store", async () => {
+      const { dir: root, cleanup } = tempDir("logs-component-disabled-");
+      cleanups.push(cleanup);
+      const server = await start(root, {
+         config: config(source()),
+         env: { PUBLISHER_LOGS_ENABLED: "false" },
+      });
+      const environments = await fetch(
+         `${server.baseUrl}/api/v0/environments`,
+      ).then((r) => r.json() as Promise<{ name: string }[]>);
+      expect(environments.map((e) => e.name)).toEqual([ENV]);
+      await stopGracefully(server);
+      expect(
+         fs.existsSync(
+            path.join(root, "publisher_data", "logs", "logs.duckdb"),
+         ),
+      ).toBe(false);
+   }, 300_000);
+
+   it("lets a configured environment named logs win, stores nothing, and warns", async () => {
+      const { dir: root, cleanup } = tempDir("logs-component-reserved-");
+      cleanups.push(cleanup);
+      const server = await start(root, {
+         config: config(source(), [
+            {
+               name: "logs",
+               packages: [{ name: PKG, location: source() }],
+               connections: [],
+            },
+         ]),
+      });
+      const packages = await fetch(
+         `${server.baseUrl}/api/v0/environments/logs/packages`,
+      ).then((r) => r.json() as Promise<{ name: string }[]>);
+      expect(packages.map((p) => p.name)).toEqual([PKG]);
+      expect(server.output()).toContain(
+         "publisher.config.json declares an environment named 'logs', so the built-in logs environment is off and no events are stored.",
+      );
+      // The configured environment is the user's: its connections are not refused.
+      const sql = await fetch(
+         `${server.baseUrl}/api/v0/environments/logs/packages/${PKG}/connections/duckdb/sqlQuery`,
+         {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ sqlStatement: "SELECT 1 AS n" }),
+         },
+      );
+      expect(sql.status).toBe(200);
+      await stopGracefully(server);
+      expect(
+         fs.existsSync(
+            path.join(root, "publisher_data", "logs", "logs.duckdb"),
+         ),
+      ).toBe(false);
+   }, 300_000);
+
+   it("rejects creating an environment named logs over the API", async () => {
+      const { dir: root, cleanup } = tempDir("logs-component-api-");
+      cleanups.push(cleanup);
+      const server = await start(root, { config: config(source()) });
+      const created = await fetch(`${server.baseUrl}/api/v0/environments`, {
+         method: "POST",
+         headers: { "content-type": "application/json" },
+         body: JSON.stringify({ name: "logs" }),
+      });
+      expect(created.status).toBe(403);
+      const deleted = await fetch(
+         `${server.baseUrl}/api/v0/environments/logs`,
+         {
+            method: "DELETE",
+         },
+      );
+      expect(deleted.status).toBe(403);
+   }, 300_000);
+});

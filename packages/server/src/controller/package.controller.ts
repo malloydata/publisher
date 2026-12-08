@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { assertNotBuiltinEnvironment } from "../service/logs/builtin_environment";
 import {
    recordPackageReload,
    type ReloadTrigger,
@@ -548,6 +549,7 @@ export class PackageController {
       environmentName: string,
       body: ApiPackage,
    ): Promise<ApiPackage> {
+      assertNotBuiltinEnvironment(environmentName, "publishing a package");
       if (this.environmentStore.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }
@@ -624,6 +626,7 @@ export class PackageController {
    }
 
    async addPackage(environmentName: string, body: ApiPackage) {
+      assertNotBuiltinEnvironment(environmentName, "adding a package");
       if (this.environmentStore.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }
@@ -766,6 +769,7 @@ export class PackageController {
    }
 
    public async deletePackage(environmentName: string, packageName: string) {
+      assertNotBuiltinEnvironment(environmentName, "deleting a package");
       if (this.environmentStore.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }
@@ -806,6 +810,7 @@ export class PackageController {
       // Deprecated, and kept working for callers that predate versions: count
       // every request, whatever it answers.
       recordDeprecatedUsage("package_patch");
+      assertNotBuiltinEnvironment(environmentName, "updating a package");
       if (this.environmentStore.publisherConfigIsFrozen) {
          throw new FrozenConfigError();
       }
