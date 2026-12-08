@@ -10,7 +10,6 @@ SPDX-License-Identifier: MIT
 
 # `lookback=` re-reads a window below the stored boundary
 
-
 A delta of a `timestamp` watermark starts at the newest watermark its table
 holds at or below the recorded boundary (`incremental-delta-reads-late-rows`), so
 a row stamped below that point and loaded later is out of its reach.

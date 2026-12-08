@@ -10,7 +10,6 @@ SPDX-License-Identifier: MIT
 
 # A delta writes a row that lands late, and counts one it cannot reach
 
-
 A `timestamp` watermark's delta starts at the newest watermark the TABLE holds
 at or below the boundary the previous run recorded, and reads through the
 source's newest value. A row stamped before the previous run but loaded after
