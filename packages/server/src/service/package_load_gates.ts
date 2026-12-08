@@ -152,26 +152,21 @@ export async function applyLoadGates(
 
 /**
  * Fails the load when `refusals` (the package's author SQL refusals, one per
- * line) or `extractRefined` (its extract-refined lines) holds one. Author SQL
- * on a connection the package extracts into is a declaration finding of its
- * extracts (docs/extracts.md, "Findings"), listed under their heading, as is a
- * model-level refinement of an extract's target its copy cannot answer.
+ * line) or `extractRefined` (its extract-refined lines) holds one. A
+ * model-level refinement of an extract's target its copy cannot answer is a
+ * declaration finding of its extracts (docs/extracts.md, "Findings"), listed
+ * under their heading.
  */
 export function refuseAuthorSql(
    packageName: string,
    refusals: string,
    extractRefined: readonly string[],
 ): void {
-   const lines = refusals ? refusals.split("\n") : [];
-   const extractLines = [
-      ...lines.filter((l) => / \[extract-raw-sql\] /.test(l)),
-      ...extractRefined,
-   ];
    const authorSql = [
-      ...(extractLines.length > 0
-         ? [EXTRACT_DECLARATIONS_HEADER, ...extractLines]
+      ...(extractRefined.length > 0
+         ? [EXTRACT_DECLARATIONS_HEADER, ...extractRefined]
          : []),
-      ...lines.filter((l) => !extractLines.includes(l)),
+      ...(refusals ? [refusals] : []),
    ].join("\n");
    if (authorSql) {
       logger.error(

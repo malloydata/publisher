@@ -728,6 +728,7 @@ describe("service/package", () => {
             persistedViewBuilds: () => [],
             servedCopyProblems: () => [],
             gateLoadWarnings: () => [],
+            physicalTableReads: () => [],
             storedColumnTypeMismatches: () => [],
             getModelDef: () => undefined,
          }) as unknown as Model;

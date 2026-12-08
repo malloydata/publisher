@@ -69,8 +69,11 @@ Two consequences for models:
   through a `duckdb` connection whose `attachedDatabases` entry holds a credential for it; those secrets
   are not scoped.
 - A `managed: true` connection attached read-only is scoped narrower, to the recorded paths of its `main`
-  schema and of the schemas its `ducklakeConnection.readableSchemas` lists (bare lowercase names; `main`
-  is always readable): its storage secret, or on a local data path its file allowlist. A listed schema
+  schema, of the schemas its `ducklakeConnection.readableSchemas` lists (bare lowercase names; `main`
+  is always readable), and of the schema each storage destination of its environment over the same
+  catalog writes into (its `destinationSchema`, which holds Publisher's stored tables and extracts,
+  hidden from no reader): its storage secret, or on a local data path its file allowlist. Its SQL,
+  table routes and listings reach the same schemas, read-only. A listed schema
   the catalog does not record, or whose path is not under the data path, is left out and logged. A
   listed schema's directory that also holds an unlisted schema's files (its path begins with the
   listed one's) refuses the attach, naming both, since the scope would reach those files; only a `main` that
@@ -591,8 +594,8 @@ the marker. Until then the check is only as complete as the memory of the proces
 
 A connection's `readableSchemas` may not list a schema a storage destination of its environment builds
 into, when both name the same catalog (database and metadata schema; a connection that only shares a data
-path with the destination is warned about, not refused): that would make the destination's stored copies, gated sources' rows among them, readable by name
-without their gate. Saving such a connection (`POST` or `PUT` of a connection, or an environment create or
+path with the destination is warned about, not refused): a managed connection reads that schema already,
+read-only, as the schema its destinations write into, so the entry is refused rather than kept. Saving such a connection (`POST` or `PUT` of a connection, or an environment create or
 update that brings one, a config reload included) is refused with `400`, and the same pair in the
 config at startup fails the environment's load. `main` is not refused, since a managed connection always
 reads it: a destination that shares a catalog with such a connection must set `destinationSchema`. The

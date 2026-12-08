@@ -166,9 +166,9 @@ export type ErrorReason =
    // source, a table named twice, a ledger entry that does not fit); the
    // message says which. Retrying unchanged fails the same way.
    | "BUILD_INSTRUCTIONS_INVALID"
-   // 400: SQL a query runs on a connection the package extracts into reads
-   // past what that connection's extracts may read; the query itself is
-   // wrong, and is not retried (docs/extracts.md).
+   // No longer returned: SQL on a managed connection a package extracts
+   // into reads its main, readableSchemas and the destinations'
+   // destinationSchema. Kept for clients generated against it.
    | "EXTRACT_SQL_REFUSED"
    // 400: a package-scoped read of a connection's table that the package
    // declares an extract target (`extract-target-introspection`): the
@@ -730,20 +730,6 @@ export class ExtractDescribeOriginRefusedError extends BadRequestError {
  * `reason` `TABLE_OWNED_ELSEWHERE` or `TABLE_OWNERSHIP_UNVERIFIED`. `code` is
  * the kebab-case code a run's failure record carries (an open string).
  */
-/**
- * A statement a query runs on a connection the package extracts into,
- * refused before it ran: it reads past what that connection's extracts may
- * read (another package's extract, the catalog, a schema the managed
- * connection does not read, a session-disclosing function, anything but one
- * SELECT). 400 with `reason` `EXTRACT_SQL_REFUSED`; the message names what
- * it read. The package still loads; only the query is refused.
- */
-export class ExtractSqlRefusedError extends BadRequestError {
-   override get kind(): "extract_sql_refused" {
-      return "extract_sql_refused";
-   }
-}
-
 /**
  * A package-scoped read of a table's columns, collations or stats on a
  * connection the package extracts into, refused because the table is one of
@@ -2712,7 +2698,6 @@ type BadRequestKind =
    | "bad_request"
    | "table_ownership"
    | "build_instructions_invalid"
-   | "extract_sql_refused"
    | "extract_target_refused"
    | "extract_refinement_refused"
    | "extract_timezone_refused"
@@ -2752,7 +2737,6 @@ interface ErrorByKind {
    bad_request: BadRequestError;
    table_ownership: TableOwnershipError;
    build_instructions_invalid: BuildInstructionsInvalidError;
-   extract_sql_refused: ExtractSqlRefusedError;
    extract_target_refused: ExtractTargetRefusedError;
    extract_refinement_refused: ExtractRefinementRefusedError;
    extract_timezone_refused: ExtractTimezoneRefusedError;
@@ -2863,7 +2847,6 @@ const ERROR_CLASSES: {
    bad_request: BadRequestError,
    table_ownership: TableOwnershipError,
    build_instructions_invalid: BuildInstructionsInvalidError,
-   extract_sql_refused: ExtractSqlRefusedError,
    extract_target_refused: ExtractTargetRefusedError,
    extract_refinement_refused: ExtractRefinementRefusedError,
    extract_timezone_refused: ExtractTimezoneRefusedError,
@@ -3144,18 +3127,6 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "This is not transient. The request's build instructions or body fail the same way until they change; the message names what is wrong.",
-         ],
-      },
-   },
-   extract_sql_refused: {
-      status: 400,
-      reason: "EXTRACT_SQL_REFUSED",
-      // Raised as a query runs or by a route, never while a model is set up.
-      mcpSetup: "resource",
-      mcp: {
-         advice: "fixed",
-         suggestions: [
-            "This is not transient. SQL on a connection the package extracts into is refused when a query's statement reads past what its extracts may read, and on a package-scoped raw-SQL route whatever it names; the message says which. Query the package's sources instead, read an extract through its target's .table(), or run raw SQL on the environment's connection, which reads the database as it is.",
          ],
       },
    },

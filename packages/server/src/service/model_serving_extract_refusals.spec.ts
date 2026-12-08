@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
    BadRequestError,
    ExtractRefinementRefusedError,
-   ExtractSqlRefusedError,
    ExtractTimezoneRefusedError,
    ExtractUnavailableError,
 } from "../errors";
@@ -64,7 +63,6 @@ describe("a query an extract refuses at serve time", () => {
       ],
       ["refinement", new ExtractRefinementRefusedError("x", declaredBy)],
       ["timezone", new ExtractTimezoneRefusedError(declaredBy, "d_month")],
-      ["sql", new ExtractSqlRefusedError("x")],
    ];
 
    for (const [reason, error] of ROWS) {
