@@ -113,33 +113,22 @@ function datePrecision(value: string): string {
  * `pinSessionToUTC`). Otherwise the range would silently land on the wrong rows.
  */
 export function renderSqlBound(bound: WatermarkBound, dialect: string): string {
-   switch (bound.malloyType) {
-      case "date":
-         return watermarkLiteralSql(
-            "date",
-            datePrecision(bound.value),
-            dialect,
-         );
-      case "timestamp":
-         return watermarkLiteralSql(
-            "timestamp",
-            timestampText(bound.value),
-            dialect,
-         );
-      case "number":
-         return watermarkLiteralSql(
-            "number",
-            renderNumber(bound.value),
-            dialect,
-         );
-      case "string":
-         return watermarkLiteralSql("string", bound.value, dialect);
-      default:
-         throw new Error(
-            `watermark type '${bound.malloyType}' has no literal rendering`,
-         );
+   const text = BOUND_TEXT.get(bound.malloyType);
+   if (!text) {
+      throw new Error(
+         `watermark type '${bound.malloyType}' has no literal rendering`,
+      );
    }
+   return watermarkLiteralSql(bound.malloyType, text(bound.value), dialect);
 }
+
+/** A bound's canonical text, by watermark type, as its literal is written. */
+const BOUND_TEXT: ReadonlyMap<string, (value: string) => string> = new Map([
+   ["date", datePrecision],
+   ["timestamp", timestampText],
+   ["number", renderNumber],
+   ["string", (value: string) => value],
+]);
 
 /**
  * A number bound's text: a finite decimal (an exponent allowed), kept
@@ -407,11 +396,10 @@ export function deltaSelect(params: {
 }
 
 /**
- * The rows one delta recomputes: the half-open range, plus every row whose
- * watermark is NULL. A NULL watermark falls in no range, so without the
- * second term a new NULL row would never arrive, a range replace would never
- * delete a NULL row the source dropped, and a merge would keep the old values
- * of a row whose watermark became NULL.
+ * The rows one delta recomputes (domain/watermark.ts, deltaPredicate): its
+ * range, and every row whose watermark is NULL, so a new NULL row arrives, a
+ * range replace deletes one the source dropped, and a merge updates a row
+ * whose watermark became NULL.
  */
 function deltaRange(params: {
    dialect: string;
@@ -1408,19 +1396,6 @@ export type IncrementalStep =
      };
 
 /**
- * The upper bound of a delta's range, the new mark: the SOURCE's newest
- * watermark, read before the delta (the target stops at the last boundary),
- * one extra pass over the source query per refresh.
- */
-async function resolveDeltaEnd(
-   target: DeltaTarget,
-   /** An extension's parent's coverage ({@link UpstreamBounds}). */
-   atMost?: WatermarkBound,
-): Promise<{ bound?: WatermarkBound; error?: string }> {
-   return cappedEnd(await target.probeSourceFrontier(), atMost);
-}
-
-/**
  * The lower bound of a delta's range, the previous mark less `lookback=`. A
  * DATE or TIMESTAMP watermark starts at the newest watermark the table holds
  * at or below the recorded boundary ({@link deltaLowerBound}): one aggregate
@@ -1513,20 +1488,14 @@ export interface UpstreamBounds {
    };
 }
 
-/** A time watermark's range end, capped at `atMost` when it is earlier. */
+/** A range end, capped at `atMost` (a time watermark's) when it is earlier. */
 function cappedEnd(
    end: { bound?: WatermarkBound; error?: string },
    atMost: WatermarkBound | undefined,
 ): { bound?: WatermarkBound; error?: string } {
-   if (
-      !end.bound ||
-      atMost === undefined ||
-      !isTimeWatermark(end.bound.malloyType) ||
-      compareBounds(atMost, end.bound) >= 0
-   ) {
-      return end;
-   }
-   return { bound: atMost };
+   return end.bound && atMost && compareBounds(atMost, end.bound) < 0
+      ? { bound: atMost }
+      : end;
 }
 
 /**
@@ -1576,7 +1545,7 @@ export interface DeltaTarget {
       /** The error's code (errorCodeOf), for a warning. */
       errorCode?: string;
    }>;
-   /** The SOURCE's watermark frontier, the new mark (see resolveDeltaEnd). */
+   /** The SOURCE's watermark frontier, the new mark. */
    probeSourceFrontier(): Promise<{ bound?: WatermarkBound; error?: string }>;
 }
 
@@ -1782,7 +1751,12 @@ export async function planIncrementalStep(inputs: {
       };
    }
    const start = lower.bound;
-   const end = await resolveDeltaEnd(target, inputs.upstream?.endAtMost);
+   // The new mark: the source's newest watermark, one extra pass over the
+   // source query per refresh.
+   const end = cappedEnd(
+      await target.probeSourceFrontier(),
+      inputs.upstream?.endAtMost,
+   );
    if (!end.bound) {
       return {
          mode: "skip",
