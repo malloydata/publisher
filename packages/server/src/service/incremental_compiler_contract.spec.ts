@@ -393,20 +393,14 @@ source: mz is raw -> { group_by: order_date, ts, region, amount, flag }`,
       // predicate in SQL now, so this is the compiler standing in for warehouses
       // this suite cannot reach — a renderer that ignored the column's type would
       // fail every date-watermarked source, at build time.
-      const dateBound = renderSqlBound(
-         {
-            malloyType: "date",
-            value: "2024-06-01",
-         },
-         "duckdb",
-      );
-      const timestampBound = renderSqlBound(
-         {
-            malloyType: "timestamp",
-            value: "2024-06-01 00:00:00",
-         },
-         "duckdb",
-      );
+      const dateBound = renderSqlBound({
+         malloyType: "date",
+         value: "2024-06-01",
+      });
+      const timestampBound = renderSqlBound({
+         malloyType: "timestamp",
+         value: "2024-06-01 00:00:00",
+      });
       expect(dateBound).toBe("DATE '2024-06-01'");
       expect(timestampBound).toBe("TIMESTAMP '2024-06-01 00:00:00'");
    });

@@ -114,8 +114,9 @@ interface IncrementalLedgerStore {
  * One build's incremental context, assembled once per run; every field is
  * constant for the run.
  *
- * `now` is captured ONCE: every rolling window's delete is measured from it,
- * so each source's window ends at the same instant.
+ * `now` is captured ONCE: it is the range end for every time-watermarked source,
+ * so taking it per source would let a downstream source record coverage its
+ * upstream does not have.
  */
 export interface IncrementalRunContext {
    environmentId: string;
@@ -936,6 +937,7 @@ export async function advanceLedgerAfterSeed(params: {
       params.dialect,
       params.lineage,
       params.quotedTablePath,
+      params.context.now,
    );
    if (!boundary.bound) {
       if (boundary.error) {

@@ -5,11 +5,10 @@
  * An incremental generation's commit (docs/extracts.md, "Incremental
  * extracts"): one transaction on the base's table that checks the table's
  * head is the snapshot it extends, derives the high-water mark from the
- * data at that snapshot (less `lookback=`), reads the origin's rows past
- * it, NULL and non-finite watermarks included, replaces what they replace
- * (by `merge_key=`, else the range), and claims and tags its generation.
- * The read is one statement, so its own snapshot is the new mark: it needs
- * no upper bound.
+ * data at that snapshot (less `lookback=`), reads the origin's rows at or
+ * past it, NULL and non-finite watermarks included, replaces what they
+ * replace (by `merge_key=`, else the range), and claims and tags its
+ * generation.
  */
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -46,11 +45,6 @@ import {
    refuseOnFindings,
    type ExtractOriginRead,
 } from "./extract_origin_read";
-import {
-   isMergeKeyGuardFailure,
-   isMergeKeyNullFailure,
-   replaceStatements,
-} from "./incremental_apply";
 import {
    inTransaction,
    type IsolatedSessionConnection,
@@ -127,12 +121,12 @@ async function baseSnapshotOf(
 }
 
 /**
- * The columns of the table at `target`, once the delta staged at `staged`
- * is known to have them, by name and type, `added` (its checks) aside;
- * otherwise throws {@link ExtractReseedError} (`shape_mismatch`): an insert
- * would cast a widened origin column into the table's narrower type (a
- * DECIMAL(10,2) table storing 9.8765 as 9.88), or fill a missing one with
- * NULL.
+ * Throws {@link ExtractReseedError} (`shape_mismatch`) unless the delta
+ * staged at `staged` has the columns, by name, and the types of the table
+ * at `target` it is inserted into, `added` (its checks) aside: an insert
+ * by name would cast a widened origin column into the table's narrower
+ * type (a DECIMAL(10,2) table storing 9.8765 as 9.88), or fill a missing
+ * one with NULL.
  */
 async function refuseReshapedDelta(
    session: IsolatedSessionConnection,
@@ -140,20 +134,17 @@ async function refuseReshapedDelta(
    target: string,
    added: readonly string[],
    order: ExtractBuildOrder,
-): Promise<string[]> {
-   const describe = (relation: string) =>
-      rowsOf(session, `DESCRIBE ${relation}`);
-   const typesOf = (rows: Record<string, unknown>[]) =>
+): Promise<void> {
+   const typesOf = async (relation: string) =>
       new Map(
-         rows.map((r) => [
+         (await rowsOf(session, `DESCRIBE ${relation}`)).map((r) => [
             String(r.column_name).toLowerCase(),
             String(r.column_type),
          ]),
       );
    const skip = new Set(added.map((c) => c.toLowerCase()));
-   const delta = typesOf(await describe(staged));
-   const described = await describe(target);
-   const table = typesOf(described);
+   const delta = await typesOf(staged);
+   const table = await typesOf(target);
    const differs = [...new Set([...delta.keys(), ...table.keys()])]
       .filter((name) => !skip.has(name))
       .filter((name) => delta.get(name) !== table.get(name));
@@ -164,7 +155,6 @@ async function refuseReshapedDelta(
          "shape_mismatch",
       );
    }
-   return described.map((r) => String(r.column_name));
 }
 
 /**
@@ -234,9 +224,7 @@ export async function commitDelta(
             originColumn,
             text === undefined
                ? undefined
-               : {
-                    after: watermarkLiteralSql(kind, text, dialect, originType),
-                 },
+               : watermarkLiteralSql(kind, text, dialect, originType),
             boundOf(kind, originColumn, dialect),
             subselectFor(dialect),
          ),
@@ -260,37 +248,47 @@ export async function commitDelta(
       );
       try {
          await refuseOnFindings(session, staged, read);
-         const columns = await refuseReshapedDelta(
+         await refuseReshapedDelta(
             session,
             staged,
             target,
             addedColumns(read),
             order,
          );
-         // By merge_key=, its MERGE refusing a NULL or repeated key, else
-         // the range it read, NULL watermarks included: a row gone at the
-         // origin goes from the copy too.
-         const mergeKeys = incremental.mergeKey ? [incremental.mergeKey] : [];
-         const replaced =
-            text === undefined
-               ? undefined
-               : deltaPredicate(
-                    watermark,
-                    { after: watermarkLiteralSql(kind, text, STORAGE_DIALECT) },
-                    boundOf(kind, watermark, STORAGE_DIALECT),
-                 );
-         for (const statement of replaceStatements({
-            dialect: STORAGE_DIALECT,
-            quotedTablePath: target,
-            deltaSQL: `SELECT * FROM ${staged}`,
-            columns,
-            mergeKeys,
-            ...(replaced ? { replaced } : {}),
-         })) {
-            await session.runSQL(statement).catch((error: unknown) => {
-               throw mergeKeyRefusal(error, order) ?? error;
-            });
+         if (incremental.mergeKey !== undefined) {
+            const key = quoteIdentifier(incremental.mergeKey, STORAGE_DIALECT);
+            await refuseBadMergeKeys(
+               session,
+               staged,
+               key,
+               `${planned.label ?? planned.queryName}'s merge_key="${incremental.mergeKey}"`,
+               order.generation,
+            );
+            await session.runSQL(
+               `DELETE FROM ${target} WHERE ${key} IN (SELECT ${key} FROM ${staged})`,
+            );
+         } else if (text === undefined) {
+            await session.runSQL(`DELETE FROM ${target}`);
+         } else {
+            // The range it read is replaced whole, NULL watermarks
+            // included: a row gone at the origin goes from the copy too.
+            await session.runSQL(
+               `DELETE FROM ${target} WHERE ${deltaPredicate(
+                  watermark,
+                  watermarkLiteralSql(kind, text, STORAGE_DIALECT),
+                  boundOf(kind, watermark, STORAGE_DIALECT),
+               )}`,
+            );
          }
+         const without =
+            addedColumns(read).length > 0
+               ? ` EXCLUDE (${addedColumns(read)
+                    .map((c) => quoteIdentifier(c, STORAGE_DIALECT))
+                    .join(", ")})`
+               : "";
+         await session.runSQL(
+            `INSERT INTO ${target} BY NAME SELECT *${without} FROM ${staged}`,
+         );
       } finally {
          await session.runSQL(`DROP TABLE IF EXISTS ${staged}`).catch(() => {});
       }
@@ -378,20 +376,28 @@ async function reachedAt(
 }
 
 /**
- * The refusal (`extract-merge-key-invalid`) of a delta whose merge's guard
- * found a NULL or repeated key: replacing by such a key would drop or double
- * rows. Undefined for any other failure.
+ * Refuse a delta whose merge keys are NULL or repeated: replacing by such a
+ * key would drop or double rows (`extract-merge-key-invalid`).
  */
-function mergeKeyRefusal(
-   error: unknown,
-   order: ExtractBuildOrder,
-): ExtractReseedError | undefined {
-   const nullKey = isMergeKeyNullFailure(error);
-   if (!nullKey && !isMergeKeyGuardFailure(error)) return undefined;
-   const { planned, generation } = order;
-   return new ExtractReseedError(
-      `${planned.label ?? planned.queryName}'s merge_key="${planned.incremental!.mergeKey}" is ${nullKey ? "null" : "not unique"} in the delta of generation ${generation}: a merge needs a key that is non-null and unique within each delta, so ${generation} was not written`,
-      "merge_key_invalid",
-      "extract-merge-key-invalid",
+async function refuseBadMergeKeys(
+   session: DuckDBConnection,
+   staged: string,
+   key: string,
+   /** `<q>'s merge_key="<column>"`. */
+   named: string,
+   generation: number,
+): Promise<void> {
+   const [row] = await rowsOf(
+      session,
+      `SELECT count(*) FILTER (WHERE ${key} IS NULL) AS nulls, count(${key}) - count(DISTINCT ${key}) AS repeats FROM ${staged}`,
    );
+   const nulls = Number(row?.nulls ?? 0);
+   const repeats = Number(row?.repeats ?? 0);
+   if (nulls > 0 || repeats > 0) {
+      throw new ExtractReseedError(
+         `${named} is ${nulls > 0 ? "null" : "not unique"} in the delta of generation ${generation}: a merge needs a key that is non-null and unique within each delta, so ${generation} was not written`,
+         "merge_key_invalid",
+         "extract-merge-key-invalid",
+      );
+   }
 }

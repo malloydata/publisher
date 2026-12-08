@@ -187,18 +187,14 @@ describe("a stored timestamp read back as text", () => {
    it("reads a zero offset as UTC and refuses any other", () => {
       for (const text of [
          "2026-11-18 10:00:00+00",
+         "2026-11-18 10:00:00.537+00:00",
          "2026-11-18T10:00:00+0000",
          "2026-11-18 10:00:00",
-         "2026-11-18 10:00:00.000000",
       ]) {
          expect(canonicalBoundValue("timestamp", text)).toEqual(
             ts("2026-11-18 10:00:00"),
          );
       }
-      // A fraction of a second is kept, less its trailing zeros.
-      expect(
-         canonicalBoundValue("timestamp", "2026-11-18 10:00:00.537000+00:00"),
-      ).toEqual(ts("2026-11-18 10:00:00.537"));
       expect(() =>
          canonicalBoundValue("timestamp", "2026-11-18 10:00:00+01:00"),
       ).toThrow();
@@ -283,11 +279,11 @@ describe("probeStoredWatermark, on DuckDB", () => {
          atOrBelow,
       });
 
-   it("reads the newest watermark at or below the boundary, to its fraction of a second", async () => {
+   it("reads the newest watermark at or below the boundary, in whole seconds", async () => {
       // 13:00 is past the boundary (a seeded row stamped ahead of the clock),
-      // so 10:00:00.750 is the newest the boundary covers.
+      // so 10:00:00.750 is the newest the boundary covers, read down to 10:00:00.
       expect(await probe("ts", ts("2026-11-18T12:00:00"))).toEqual({
-         bound: ts("2026-11-18 10:00:00.75"),
+         bound: ts("2026-11-18 10:00:00"),
       });
       expect(await probe("tstz", ts("2026-11-18T12:00:00"))).toEqual({
          bound: ts("2026-11-18 10:00:00"),
@@ -304,7 +300,7 @@ describe("probeStoredWatermark, on DuckDB", () => {
    it("spells the text read for each incremental dialect", () => {
       // An explicit format: a cast would follow the session's DateStyle.
       expect(watermarkTextSql("postgres", "timestamp", "MAX(x)")).toBe(
-         "to_char(MAX(x), 'YYYY-MM-DD HH24:MI:SS.USOF')",
+         "to_char(MAX(x), 'YYYY-MM-DD HH24:MI:SSOF')",
       );
       // Transaction-local, and never looser than the session's own.
       expect(withStatementTimeout("postgres", "SELECT 1", 60_000)).toBe(
@@ -320,7 +316,7 @@ describe("probeStoredWatermark, on DuckDB", () => {
          "CAST(MAX(x) AS STRING)",
       );
       expect(watermarkTextSql("snowflake", "timestamp", "MAX(x)")).toBe(
-         "TO_CHAR(CONVERT_TIMEZONE('UTC', MAX(x))::TIMESTAMP_NTZ, 'YYYY-MM-DD HH24:MI:SS.FF9')",
+         "TO_CHAR(CONVERT_TIMEZONE('UTC', MAX(x))::TIMESTAMP_NTZ, 'YYYY-MM-DD HH24:MI:SS')",
       );
    });
 });
@@ -550,12 +546,6 @@ describe("planIncrementalStep starts a time-watermark delta at the stored bounda
                if (stored instanceof Error) throw stored;
                return { rows: [{ watermark_max: stored }] };
             }
-            // The source's newest value, the new mark.
-            if (sql.includes("watermark_max")) {
-               return {
-                  rows: [{ watermark_max: "2026-11-18 13:00:00+00" }],
-               };
-            }
             throw new Error(`unexpected probe: ${sql}`);
          },
       };
@@ -581,16 +571,16 @@ describe("planIncrementalStep starts a time-watermark delta at the stored bounda
       return { step, seen };
    }
 
-   it("reads past the newest stored row, and records the source's newest value", async () => {
+   it("reads from the newest stored row, and records the run's clock", async () => {
       const { step, seen } = await plan("2026-11-18 10:00:00+00");
       expect(step).toMatchObject({
          mode: "delta",
          start: ts("2026-11-18 10:00:00"),
-         coveredThrough: ts("2026-11-18 13:00:00"),
+         coveredThrough: ts("2026-11-18T13:00:00"),
       });
       if (step.mode !== "delta") return;
       expect(step.statements[0]).toContain(
-         `"loaded_at" > TIMESTAMP '2026-11-18 10:00:00'`,
+         `"loaded_at" >= TIMESTAMP '2026-11-18 10:00:00'`,
       );
       // One aggregate over the stored column, capped at the boundary.
       expect(seen.find((s) => / <= (DATE|TIMESTAMP) '/.test(s))).toContain(

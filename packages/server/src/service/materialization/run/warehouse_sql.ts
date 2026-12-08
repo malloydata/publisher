@@ -28,11 +28,7 @@ import { MOTHERDUCK } from "../../dialects/motherduck";
 import { sqlLiteral } from "../../introspection_sql";
 import { fromSubselect, plainSubselect, type SqlSubselect } from "../subselect";
 import { SQLSERVER } from "../../dialects/sqlserver";
-import {
-   deltaPredicate,
-   type DeltaBound,
-   type DeltaRange,
-} from "../domain/watermark";
+import { deltaPredicate, type DeltaBound } from "../domain/watermark";
 import { quoteIdentifier, quotePathParts, quoteTablePath } from "../../quoting";
 import {
    bigqueryColumnCollation,
@@ -651,7 +647,7 @@ export function watermarkTextSql(
          return malloyType === "date"
             ? `TO_CHAR(${expression}, 'YYYY-MM-DD')`
             : `TO_CHAR(CONVERT_TIMEZONE('UTC', ${expression})::TIMESTAMP_NTZ, ` +
-                 `'YYYY-MM-DD HH24:MI:SS.FF9')`;
+                 `'YYYY-MM-DD HH24:MI:SS')`;
       case "standardsql":
          return `CAST(${expression} AS STRING)`;
       case "postgres":
@@ -661,7 +657,7 @@ export function watermarkTextSql(
          // source is rebuilt rather than started an hour late.
          return malloyType === "date"
             ? `to_char(${expression}, 'YYYY-MM-DD')`
-            : `to_char(${expression}, 'YYYY-MM-DD HH24:MI:SS.USOF')`;
+            : `to_char(${expression}, 'YYYY-MM-DD HH24:MI:SSOF')`;
       case "duckdb":
       case "databricks":
       case "trino":
@@ -2543,22 +2539,22 @@ export function bytewiseWatermarkSql(
 
 /**
  * The rows of `selectSQL` (in `dialect`) an extract's delta reads: those
- * inside `range` on `column`, and every one whose watermark no range
- * bounds (domain/watermark.ts, `deltaPredicate`). With no range (every
- * stored watermark NULL), every row. Nested by the dialect's `subselect`
- * (subselect.ts), so a trailing `--` comment or `;` in the extract's SQL
- * cannot break it, and a dialect that hoists a WITH can.
+ * at or past `literal` on `column`, and every one whose watermark no mark
+ * bounds (domain/watermark.ts, `deltaPredicate`). With no mark
+ * (every stored watermark NULL), every row. Nested by the dialect's
+ * `subselect` (subselect.ts), so a trailing `--` comment or `;` in the
+ * extract's SQL cannot break it, and a dialect that hoists a WITH can.
  */
 export function extractDeltaSql(
    selectSQL: string,
    quotedColumn: string,
-   range: DeltaRange | undefined,
+   literal: string | undefined,
    bound: DeltaBound = {},
    subselect: SqlSubselect = plainSubselect,
 ): string {
-   if (range === undefined) return selectSQL;
+   if (literal === undefined) return selectSQL;
    const nested = subselect(selectSQL, "__d");
-   return `${nested.with}SELECT * ${nested.from} WHERE ${deltaPredicate(quotedColumn, range, bound)}`;
+   return `${nested.with}SELECT * ${nested.from} WHERE ${deltaPredicate(quotedColumn, literal, bound)}`;
 }
 
 /** {@link watermarkLiteralSql}'s timestamp: a UTC instant when `zoned`. */

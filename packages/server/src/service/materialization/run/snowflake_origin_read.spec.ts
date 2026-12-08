@@ -645,11 +645,11 @@ describe("a Snowflake extract built through the passthrough (recorded)", () => {
          p,
          2,
          context(
-            // The origin answers the range past the mark, which the delta
-            // replaces whole.
+            // The origin answers the range from the mark on, which the
+            // delta replaces whole.
             () =>
                delivered(
-                  `(2, 2, 1767312000000000, 0, NULL, NULL, NULL, 1, NULL)`,
+                  `(1, 1, 1767225600000000, 0, NULL, NULL, NULL, 1, NULL), (2, 2, 1767312000000000, 0, NULL, NULL, NULL, 1, NULL)`,
                ),
             sent,
          ),

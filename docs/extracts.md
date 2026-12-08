@@ -919,18 +919,14 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
   not exist on the table, or a failed merge-key check (below) ends the incremental build. In
   orchestrated mode the build fails in `failures`, and the host reseeds with a full generation. In `auto` mode Publisher reseeds: the run builds a full generation in the same run instead of failing. That reseed takes the same generation number N the incremental never committed; its entry is a full one, with no `base`, and the run logs a line saying the incremental build fell back to a full one, and why (a head mismatch, a missing base snapshot or a failed merge-key check). No finding code is reported for it. So the next build after a rollback is a full reseed. Two builds of one address never
   both commit ([Building a generation](#building-a-generation)).
-- The delta is the rows past a high-water mark Publisher derives from the data,
+- The delta is the rows at or past a high-water mark Publisher derives from the data,
   `max(<watermark column>)` read `AT (VERSION => <base snapshot>)`, less `lookback=`, on every
-  origin; the echoed `watermark` is informational and never read. A row stamped exactly at that
-  mark is not read again. The read is one statement, so the newest value it sees is its new mark:
-  it reads every row there is past the mark, a future-stamped one included, and the next delta
-  derives its mark from them. This is the stored-table range ([Incremental
-  refresh](materialization.md#incremental-refresh)). A chained extract's delta works the same way:
-  the mark is derived at the base snapshot, and the delta reads the upstream's rows past it, less
-  `lookback=`. No echoed upstream snapshot decides where it starts; the upstream
+  origin; the echoed `watermark` is informational and never read. A chained extract's delta works
+  the same way: the mark is derived at the base snapshot, and the delta reads the upstream's rows at
+  or past it, less `lookback=`. No echoed upstream snapshot decides where it starts; the upstream
   generation read is still recorded in `extract.upstreams` (`target`, `generation`).
 - **NULL watermarks.** A row whose watermark is NULL is in every delta. A non-finite value (NaN, `Infinity`, `-Infinity`) is treated like NULL: always in the delta, and never counted toward the high-water mark. A range replace deletes
-  `<wm> IS NULL OR <wm> > <start>` and inserts the rows matching the same predicate from the
+  `<wm> IS NULL OR <wm> >= <start>` and inserts the rows matching the same predicate from the
   origin; a merge replaces by key as usual. When the base's high-water mark is NULL (every row's
   watermark is NULL), the delta is the whole origin, a range replace deletes every row first, and the entry carries no `extract.watermark`.
 - **Watermark types.** A watermark is one of:

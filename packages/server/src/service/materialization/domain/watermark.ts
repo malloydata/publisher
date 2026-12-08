@@ -7,20 +7,17 @@
  * takes, and which rows a delta reads.
  *
  * The two mechanisms share the declaration (`refresh="incremental"`,
- * `watermark=`, `merge_key=`, `lookback=`), one range and one NULL rule. A
- * delta reads the rows past the previous mark less `lookback=` and through
- * the new mark, the data's newest value when the read starts
- * ({@link deltaPredicate}). A row whose watermark is NULL falls in no
- * range, so it is in every delta, and a range replace deletes the same.
- * They differ, by design, in what follows from a table's being stored
- * live-equal or being a write-once generation:
+ * `watermark=`, `merge_key=`, `lookback=`) and one NULL rule: a row whose
+ * watermark is NULL falls in no range, so it is in every delta, and a range
+ * replace deletes the same. They differ, by design, in what follows from a
+ * table's being stored live-equal or being a write-once generation:
  *
  * | | stored table | extract |
  * |---|---|---|
  * | watermark types | {@link STORED_WATERMARK_TYPES} | a date, timestamp or timestamptz, a number, or a `compare="exact"` string ({@link watermarkLookback}) |
  * | `lookback=` | a duration, on a date or timestamp watermark, with a `merge_key=` ({@link STORED_LOOKBACK_TYPES}, at most {@link MAX_LOOKBACK_SECONDS}; the planner's rule 13, plan/incremental_policy.ts) | a duration on a temporal watermark, a number in the column's own units on a numeric one, none on a string; no `merge_key=` needed |
- * | previous mark | the run store's recorded boundary, capped by the newest stored value (run/incremental_apply.ts) | the copy's newest value at the base snapshot ({@link markSql}) |
- * | new mark | the source's newest value, read before the delta and recorded once it commits; a non-finite one is refused | the read's own snapshot: no literal; NaN and ±Infinity rows are in every delta as NULL ones are |
+ * | delta range | half-open `[start, end)`, `end` the run's clock, recorded in the run store's ledger (run/incremental_apply.ts), plus the NULL rows | `wm IS NULL OR wm >= <mark>` with no upper bound ({@link deltaPredicate}); NaN and ±Infinity are in it as NULL is |
+ * | mark | the ledger's recorded boundary, capped by the newest stored value | derived from the data at the base snapshot, less `lookback=` ({@link markSql}) |
  *
  * For an extract:
  *
@@ -38,7 +35,7 @@ import { duckdbIdent } from "./duckdb_sql";
 import { freshnessWindowSeconds } from "./freshness";
 
 /**
- * The Malloy types a stored table's watermark may be: a `>`/`<=` range is
+ * The Malloy types a stored table's watermark may be: a `<`/`>=` range is
  * built over it and its bound rendered as a literal in every dialect.
  * Struct and array columns never reach the output schema, so they fail name
  * resolution instead.
@@ -192,36 +189,14 @@ export interface DeltaBound {
 }
 
 /**
- * The range a delta reads on its watermark, each end a literal in the
- * dialect it runs in: past `after` (the previous mark, less `lookback=`),
- * through `through` (the new mark). An end left out does not bound it; at
- * least one is given.
- */
-export type DeltaRange =
-   | { after: string; through?: string }
-   | { after?: string; through: string };
-
-/** `compared` (a column, as compared) inside `range`. */
-export function rangeSql(compared: string, range: DeltaRange): string {
-   return [
-      range.after !== undefined && `${compared} > ${range.after}`,
-      range.through !== undefined && `${compared} <= ${range.through}`,
-   ]
-      .filter(Boolean)
-      .join(" AND ");
-}
-
-/**
- * The rows a delta holds, and a range replace deletes: those inside
- * `range`, and every one whose watermark is NULL or (with `nonFinite`)
- * NaN or infinite, which no range bounds.
+ * The rows a delta holds, and a range replace deletes: at or past
+ * `literal`, and every one whose watermark is NULL or (with `nonFinite`)
+ * NaN or infinite, which no mark bounds.
  */
 export function deltaPredicate(
    quotedColumn: string,
-   range: DeltaRange,
+   literal: string,
    bound: DeltaBound = {},
 ): string {
-   const inRange = rangeSql(bound.compared ?? quotedColumn, range);
-   const both = range.after !== undefined && range.through !== undefined;
-   return `(${quotedColumn} IS NULL${bound.nonFinite ? ` OR ${bound.nonFinite}` : ""} OR ${both ? `(${inRange})` : inRange})`;
+   return `${quotedColumn} IS NULL${bound.nonFinite ? ` OR ${bound.nonFinite}` : ""} OR ${bound.compared ?? quotedColumn} >= ${literal}`;
 }

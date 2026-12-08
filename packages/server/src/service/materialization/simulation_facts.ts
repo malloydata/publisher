@@ -77,6 +77,12 @@ interface PredictedTable {
    method: PredictionMethod;
    /** Each string column's live collation, when the build SQL's were read. */
    liveCollations?: ReadonlyMap<string, Collation>;
+   /**
+    * BigQuery: each string column's collation as a build's contract would
+    * record it (`binary`, `bigquery:und:ci`), which names it where the live
+    * judgement says only `unknown`.
+    */
+   recordedCollations?: ReadonlyMap<string, string>;
 }
 
 /** Where predictions are kept until an explicit reload. */
@@ -684,7 +690,9 @@ function collationFacts(table: PredictedTable): Fact[] {
    const byVerdict = new Map<string, string[]>();
    const unread: string[] = [];
    for (const c of strings) {
-      const verdict = table.liveCollations.get(c.name);
+      const verdict =
+         table.recordedCollations?.get(c.name) ??
+         table.liveCollations.get(c.name);
       if (verdict === undefined) {
          unread.push(c.name);
          continue;

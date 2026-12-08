@@ -183,7 +183,8 @@ export function predictStoredColumns(args: {
  * string column holds the identity a read of that SQL names (Postgres), or,
  * where a dialect's identities are not read off a statement, the live
  * judgement of it (binary is `binary` on every engine, anything else named
- * as a prediction); one neither read answers has none, and compares `none`.
+ * as a prediction), or, on BigQuery, the collation a dry run of it names
+ * (`recorded`); one no read answers has none, and compares `none`.
  */
 export function predictedCollations(args: {
    columns: readonly PredictedColumn[];
@@ -191,6 +192,12 @@ export function predictedCollations(args: {
    live?: ReadonlyMap<string, Collation>;
    /** Each string column's Postgres collation identity, read off the build SQL. */
    identities?: ReadonlyMap<string, string | null>;
+   /**
+    * BigQuery: each string column's collation as a build's contract records
+    * it (`binary` or `bigquery:<name>`), from a dry run of the build SQL. A
+    * column absent falls back to its live judgement.
+    */
+   recorded?: ReadonlyMap<string, string>;
 }): TableCollations {
    const byColumn = new Map<string, string | null>();
    for (const c of args.columns) {
@@ -210,6 +217,11 @@ export function predictedCollations(args: {
                     args.live?.get(c.name) ?? "unknown",
                  ),
          );
+         continue;
+      }
+      const recorded = args.recorded?.get(c.name);
+      if (recorded !== undefined) {
+         byColumn.set(c.name, recorded);
          continue;
       }
       const judged = args.live?.get(c.name);

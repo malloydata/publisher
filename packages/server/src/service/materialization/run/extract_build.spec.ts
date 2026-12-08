@@ -926,10 +926,10 @@ describe("a destination's configured metadata schema", () => {
       );
       expect(g2.failure).toBeUndefined();
       expect(g2.entry.extract?.base).toEqual({ generation: 1 });
-      // The range past the mark (row 2's) is replaced by what the stubbed
-      // origin answers: row 3 alone.
+      // The range at or past the mark (row 2's) is replaced by what the
+      // stubbed origin answers: row 3 alone.
       expect(await ids(`${ADDRESS}__g1`, g2.entry.extract!.snapshot!)).toEqual([
-         1, 2, 3,
+         1, 3,
       ]);
    });
 

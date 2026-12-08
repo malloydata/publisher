@@ -6308,10 +6308,10 @@ components:
         starts from a high-water mark Publisher derives from the data,
         `max(<watermark column>)` read `AT (VERSION => <base snapshot>)`,
         never from the echoed `watermark`, which is informational; a
-        chained extract's delta likewise reads its upstream's rows past
+        chained extract's delta likewise reads its upstream's rows at or past
         that mark, less `lookback=`, and trusts no echoed upstream snapshot
         for where to start. A row whose watermark is NULL, or non-finite (NaN, `Infinity`, `-Infinity`), is in every delta, and a non-finite value never counts toward the high-water mark:
-        a range replace deletes `<wm> IS NULL OR <wm> > <start>` and inserts
+        a range replace deletes `<wm> IS NULL OR <wm> >= <start>` and inserts
         the same predicate's rows from the origin, and when the base's mark is
         NULL the delta is the whole origin and the entry carries no
         `watermark`.

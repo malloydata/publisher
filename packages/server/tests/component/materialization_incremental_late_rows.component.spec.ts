@@ -227,6 +227,8 @@ describe.skipIf(!POSTGRES_URL)(
          // stored row (2 hours ago), below the seed's start time.
          await sql(`INSERT INTO ${q("ev")} VALUES
            (3, LOCALTIMESTAMP(0) - INTERVAL '1 hour', 300.0)`);
+         // The boundary is whole seconds: let the next run's clock pass it.
+         await new Promise((resolve) => setTimeout(resolve, 1100));
 
          const delta = await build();
          expect(entryOf(delta).refresh).toBe("delta");
@@ -245,12 +247,11 @@ describe.skipIf(!POSTGRES_URL)(
 
       it("counts and warns of a row stamped below the newest stored row", async () => {
          await build();
-         // Row 4 is stamped between the two stored rows: below the delta's
-         // lower boundary (the newest stored row), so no delta reads it. Row
-         // 6, newer, moves the mark on, so a delta runs.
+         // Stamped between the two stored rows: below the delta's lower
+         // boundary (the newest stored row), so no delta reads it.
          await sql(`INSERT INTO ${q("ev")} VALUES
-           (4, LOCALTIMESTAMP(0) - INTERVAL '150 minutes', 400.0),
-           (6, LOCALTIMESTAMP(0) - INTERVAL '30 minutes', 0.0)`);
+           (4, LOCALTIMESTAMP(0) - INTERVAL '150 minutes', 400.0)`);
+         await new Promise((resolve) => setTimeout(resolve, 1100));
 
          const delta = await build();
          expect(entryOf(delta).refresh).toBe("delta");
@@ -266,8 +267,7 @@ describe.skipIf(!POSTGRES_URL)(
 
          // Delta 3, with row 4 still missing: the window has slid up past
          // it, but what delta 2 found is carried, so the warning stays.
-         await sql(`INSERT INTO ${q("ev")} VALUES
-           (7, LOCALTIMESTAMP(0) - INTERVAL '10 minutes', 0.0)`);
+         await new Promise((resolve) => setTimeout(resolve, 1100));
          const again = await build();
          expect(entryOf(again).refresh).toBe("delta");
          expect(entryOf(again).lateRows).toEqual(entryOf(delta).lateRows);
@@ -297,11 +297,7 @@ describe.skipIf(!POSTGRES_URL)(
       }
 
       for (const [label, mergeKey, expected] of [
-         [
-            "without a merge key, keeps the row at its start the source dropped",
-            "",
-            [1, 2, 5],
-         ],
+         ["without a merge key, replaces the range it re-reads", "", [1, 5]],
          [
             "with a merge key, keeps rows the source dropped",
             'merge_key="id"',
@@ -312,7 +308,7 @@ describe.skipIf(!POSTGRES_URL)(
             await writeModel("", mergeKey);
             await build();
             // Row 2, the newest stored, leaves the source; row 5 arrives
-            // above it. The delta reads past row 2's instant.
+            // above it. The delta reads from row 2's instant.
             await sql(`DELETE FROM ${q("ev")} WHERE id = 2`);
             await sql(`INSERT INTO ${q("ev")} VALUES
               (5, LOCALTIMESTAMP(0) - INTERVAL '1 hour', 500.0)`);

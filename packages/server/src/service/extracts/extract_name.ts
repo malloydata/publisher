@@ -93,8 +93,22 @@ export function scrubPhysicalNames(
          () => t.declared,
       );
    }
-   return out.replace(
-      EXTRACT_TABLE_NAME,
-      "a table that is not one of this package's extracts",
+   return (
+      out
+         .replace(EXTRACT_TABLE_NAME, OTHER_EXTRACT)
+         // An address run into more name (`…__x<hex>_tmp`, `…__x<hex>__g`,
+         // `…__g3_x`), which the whole-name match above stops short of,
+         // still names no physical table.
+         .replace(CUT_EXTRACT_NAME, OTHER_EXTRACT)
    );
 }
+
+/** What another package's extract table, or a cut one, is shown as. */
+const OTHER_EXTRACT = "a table that is not one of this package's extracts";
+
+/**
+ * An extract address wherever it appears, whatever follows it: its whole
+ * 16-hex hash (or `refused`), so a real name such as `tax__xfee` is not one.
+ */
+const CUT_EXTRACT_NAME =
+   /(?:[A-Za-z0-9_]+\.){0,2}[A-Za-z0-9_]+__x(?:[0-9a-f]{16}|refused)(?:__g[0-9]*)?[A-Za-z0-9_]*/g;

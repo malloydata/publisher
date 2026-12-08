@@ -47,6 +47,12 @@ import {
 } from "../source_capability";
 import type { DryRunFallbackTold } from "../source_capability";
 import recordedDryRuns from "../../../../test_helpers/bigquery_dry_run_fixtures.json";
+import { dryRunCollations } from "../../simulated_build";
+import {
+   predictedCollations,
+   predictStoredColumns,
+   simulatedContract,
+} from "../../simulated_columns";
 
 /** A dry-run job the stub's client answers with: its metadata, or its error. */
 type DryRunJob =
@@ -108,6 +114,8 @@ interface Catalog {
    noDigest?: true;
    /** The connection canary's dry run; absent, the recorded one. */
    canary?: DryRunJob;
+   /** Every dataset's default collation, as its metadata names it; absent, none. */
+   defaultCollation?: string;
 }
 
 /** Every table the model names, by project, then dataset. */
@@ -172,6 +180,16 @@ function stubBigQuery(catalog: Catalog): {
               },
            }
          : {}),
+      dataset: () => ({
+         getMetadata: async () => [
+            {
+               ...(catalog.location ? { location: catalog.location } : {}),
+               ...(catalog.defaultCollation
+                  ? { defaultCollation: catalog.defaultCollation }
+                  : {}),
+            },
+         ],
+      }),
       getDatasets: async () => {
          if (catalog.listed === undefined) throw new Error("no credentials");
          return [
@@ -1783,5 +1801,90 @@ source: scoped is words extend {
             null,
          ),
       ).toBeUndefined();
+   });
+
+   describe("a simulated copy, its strings' collations predicted from a dry run of its build SQL", () => {
+      const columns = predictStoredColumns({
+         dialect: "standardsql",
+         fields: SHAKESPEARE,
+         declared: new Map(SHAKESPEARE.map((f) => [f.name, f.type])),
+      });
+      const copy =
+         (collations: Parameters<typeof predictedCollations>[0]) => () =>
+            boundCopy(
+               simulatedContract({
+                  sourceDialect: "standardsql",
+                  columns,
+                  collations: predictedCollations(collations),
+                  producer: "spec",
+               }),
+            );
+      const query = "run: s1 -> { where: corpus = 'hamlet'; group_by: word }";
+      const read = (defaultCollation?: string) =>
+         dryRunCollations({
+            connection: stubBigQuery({
+               ...base(),
+               ...(defaultCollation ? { defaultCollation } : {}),
+            }).connection,
+            sql: DRY_RUNS.customerBuild.sql,
+            columns: ["corpus", "word"],
+            tableName: "ds.s1_copy",
+            reads: new Map(),
+         });
+
+      it("serves a string filter when the dry run reads each string binary", async () => {
+         const recorded = await read();
+         expect([...recorded]).toEqual([
+            ["corpus", "binary"],
+            ["word", "binary"],
+         ]);
+         const served = await judge(
+            base(),
+            query,
+            readsOf("corpus"),
+            copy({ columns, recorded }),
+         );
+         expect(served.why).toBeUndefined();
+      });
+
+      it("answers live when the copy stores a string under the collation the dry run names", async () => {
+         // The collation comes only from `recorded`: a column with no
+         // prediction would be stored under none, which compares as binary
+         // and serves.
+         const stored = await judge(
+            base(),
+            query,
+            readsOf("corpus"),
+            copy({
+               columns,
+               recorded: new Map([
+                  ["corpus", "bigquery:und:ci"],
+                  ["word", "binary"],
+               ]),
+            }),
+         );
+         expect(stored.why).toBe(
+            LIVE("`corpus` collated in the table, not so at its source"),
+         );
+      });
+
+      it("predicts nothing binary when the destination dataset sets a default collation, which a build's strings would take", async () => {
+         const recorded = await read("und:ci");
+         expect(recorded.size).toBe(0);
+         const unread = await judge(
+            base(),
+            query,
+            readsOf("corpus"),
+            copy({
+               columns,
+               recorded,
+               live: new Map([
+                  ["word", "unknown"],
+                  ["corpus", "unknown"],
+               ]),
+            }),
+         );
+         expect(unread.why).toBe(LIVE("`word` stored under predicted:unknown"));
+      });
    });
 });

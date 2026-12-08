@@ -50,6 +50,29 @@ export async function failInterruptedMaterializations(
 /** Told of each run a sweep settled: the run lifecycle (see StorageManager.onRunsSwept). */
 export type SweptRunsListener = (runs: readonly Materialization[]) => void;
 
+/**
+ * The most settled runs held for a listener not yet registered: a store
+ * no run layer listens to (a spec, a tool) holds no more than this.
+ */
+export const SWEPT_HELD_MAX = 1_000;
+
+/**
+ * Hand `runs` to `listener`. A listener that throws is logged on its own,
+ * never counted as a failed sweep: the sweep itself succeeded.
+ */
+function tellSwept(
+   listener: SweptRunsListener,
+   runs: readonly Materialization[],
+): void {
+   try {
+      listener(runs);
+   } catch (error) {
+      logger.warn("Could not record the runs a sweep settled", {
+         code: errorCodeOf(error),
+      });
+   }
+}
+
 /** The error a run whose lease lapsed is settled with. */
 export const LEASE_EXPIRED_RUN_ERROR =
    "Interrupted: the run stopped renewing its lease and was failed so its slot is free";
@@ -263,20 +286,25 @@ export class StorageManager {
    /**
     * Hand every run a sweep settles (FAILED by the open-time sweep or the
     * lease sweep) to `listener`, the run lifecycle, which records how each
-    * ended. Runs settled before a listener is registered are held and
-    * handed over on registration, so the open sweep's are not lost.
+    * ended. Runs settled before a listener is registered are held, up to
+    * {@link SWEPT_HELD_MAX}, and handed over on registration, so the open
+    * sweep's are not lost.
     */
    onRunsSwept(listener: SweptRunsListener): void {
       this.sweptListener = listener;
       const held = this.sweptUnheard;
       this.sweptUnheard = [];
-      if (held.length > 0) listener(held);
+      if (held.length > 0) tellSwept(listener, held);
    }
 
    private deliverSwept(settled: readonly Materialization[]): void {
       if (settled.length === 0) return;
-      if (this.sweptListener) this.sweptListener(settled);
-      else this.sweptUnheard.push(...settled);
+      if (this.sweptListener) {
+         tellSwept(this.sweptListener, settled);
+         return;
+      }
+      const room = SWEPT_HELD_MAX - this.sweptUnheard.length;
+      this.sweptUnheard.push(...settled.slice(0, Math.max(0, room)));
    }
 
    /** Set once `close` starts: a sweep tick it overtakes is not counted as failed. */

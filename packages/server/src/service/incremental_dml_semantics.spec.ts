@@ -81,7 +81,7 @@ async function contents(name: string): Promise<string[]> {
    });
 }
 
-/** Apply a delta of `rows` over the range past `start` and through `end`. */
+/** Apply a delta of `rows` over the range [start, end). */
 async function applyDelta(params: {
    table: string;
    rows: [number, string, number][];
@@ -109,14 +109,14 @@ describe.each(["postgres", "duckdb"])(
    (dialect) => {
       it("replaces exactly the half-open range and leaves the rest alone", async () => {
          const name = await seed([
-            [1, "2024-06-01", 10],
-            [2, "2024-07-01", 20],
-            [4, "2024-07-02", 40],
+            [1, "2024-05-01", 10],
+            [2, "2024-06-01", 20],
+            [4, "2024-07-01", 40],
          ]);
          await applyDelta({
             table: name,
             rows: [
-               [2, "2024-07-01", 25],
+               [2, "2024-06-01", 25],
                [3, "2024-06-15", 30],
             ],
             mergeKeys: [],
@@ -125,20 +125,20 @@ describe.each(["postgres", "duckdb"])(
             dialect,
          });
          expect(await contents(name)).toEqual([
-            "1|2024-06-01|10", // the excluded start: untouched
-            "2|2024-07-01|25", // the included end: recomputed, not duplicated
+            "1|2024-05-01|10", // below the range: untouched
+            "2|2024-06-01|25", // inside: recomputed, not duplicated
             "3|2024-06-15|30", // new
-            "4|2024-07-02|40", // past the range: untouched
+            "4|2024-07-01|40", // the excluded end: untouched
          ]);
       });
 
       it("converges when the SAME range is applied twice", async () => {
          // The retry-safety property: a crash between the DML and the ledger
          // advance costs a repeat, not a corruption.
-         const name = await seed([[1, "2024-06-15", 10]]);
+         const name = await seed([[1, "2024-06-01", 10]]);
          const delta = {
             table: name,
-            rows: [[1, "2024-06-15", 99]] as [number, string, number][],
+            rows: [[1, "2024-06-01", 99]] as [number, string, number][],
             mergeKeys: [],
             start: "2024-06-01",
             end: "2024-07-01",
@@ -148,7 +148,7 @@ describe.each(["postgres", "duckdb"])(
          const once = await contents(name);
          await applyDelta(delta);
          expect(await contents(name)).toEqual(once);
-         expect(once).toEqual(["1|2024-06-15|99"]);
+         expect(once).toEqual(["1|2024-06-01|99"]);
       });
 
       it("DUPLICATES a row restated with an advanced watermark", async () => {

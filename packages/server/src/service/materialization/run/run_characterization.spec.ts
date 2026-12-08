@@ -253,6 +253,29 @@ describe("a swept run", () => {
       expect(finishedEvents(logs)).toHaveLength(1);
    });
 
+   it("does not count a listener that throws as a failed sweep", async () => {
+      const clock = { ms: Date.parse("2030-01-01T00:00:00Z") };
+      const { manager, tick } = await open(policyAt(clock));
+      manager.onRunsSwept(() => {
+         throw new Error("listener broke");
+      });
+      const envId = await newEnvironment(manager);
+      await manager
+         .getRepository()
+         .createMaterialization(envId, "pkg", "PENDING", { mode: "auto" });
+      clock.ms += LEASE_VALIDITY_MS + 1_000;
+      await tick();
+      expect(
+         await harness.collectCounter(
+            "publisher_interrupted_run_sweep_failures_total",
+         ),
+      ).toBe(0);
+      const warned = (logs[1].mock.calls as unknown[][]).find(
+         (c) => c[0] === "Could not record the runs a sweep settled",
+      );
+      expect(warned?.[1]).toEqual({ code: expect.any(String) });
+   });
+
    it("counts nothing while no run layer listens, and hands the held runs over once one does", async () => {
       const clock = { ms: Date.parse("2030-01-01T00:00:00Z") };
       const manager = new StorageManager(
