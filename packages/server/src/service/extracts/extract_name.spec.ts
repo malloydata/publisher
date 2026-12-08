@@ -134,6 +134,19 @@ describe("a text scrubbed of physical extract names", () => {
       }
    });
 
+   it("names no table when an address runs into more name", () => {
+      for (const [table, own_] of [
+         [`orders__x0123456789abcdef__g`, [own]],
+         [`extracts.${theirs}_tmp`, [own]],
+         [`${theirs}__g3_x`, [own]],
+         [`${own.address}_tmp`, [own]],
+      ] as const) {
+         const shown = scrubPhysicalNames(`SELECT * FROM ${table}`, own_);
+         expect(shown, table).not.toMatch(/__x[0-9a-f]{16}/);
+         expect(shown, table).not.toContain("__g");
+      }
+   });
+
    it("leaves a name that is no extract's as it is", () => {
       const text = "SELECT tax__xfee, orders FROM credible.main.orders";
       expect(scrubPhysicalNames(text, [own])).toBe(text);
