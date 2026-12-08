@@ -16,9 +16,11 @@
  * The statements whose text differs by dialect (string literals, the probes'
  * wrapping, the transaction around a delta) are warehouse_sql.ts's.
  *
- * The range is HALF-OPEN, past `start` and through `end` (domain/watermark.ts),
- * which makes a run idempotent: a crash between the commit and the ledger
- * advance costs a repeat, not a corruption.
+ * The range is CLOSED, from `start` through `end` (domain/watermark.ts): a
+ * merge matches the rows at either end by key, and a range replace deletes
+ * exactly the range it reads, so neither writes a row twice, and a run is
+ * idempotent: a crash between the commit and the ledger advance costs a
+ * repeat, not a corruption.
  */
 
 import { BuildCancelledError } from "../domain/build_cancelled";
@@ -294,7 +296,8 @@ export function boundMinusSeconds(
 /**
  * Where a delta of a date or timestamp watermark starts reading: the newest
  * watermark the stored table holds at or below the recorded boundary, moved
- * back by `lookback=` when one is declared. The delta reads past it.
+ * back by `lookback=` when one is declared. The delta reads from it, so a
+ * row landing late at that very instant is read.
  *
  * The recorded boundary is the newest value the previous read found, which
  * the table holds; a boundary an earlier release recorded may be that run's
@@ -413,14 +416,14 @@ function deltaRange(params: {
    );
 }
 
-/** The range past `start` and through `end`, as literals in `dialect`. */
+/** The range from `start` through `end`, as literals in `dialect`. */
 function boundRange(
    start: WatermarkBound,
    end: WatermarkBound,
    dialect: string,
 ): DeltaRange {
    return {
-      after: renderSqlBound(start, dialect),
+      from: renderSqlBound(start, dialect),
       through: renderSqlBound(end, dialect),
    };
 }
@@ -1783,12 +1786,12 @@ export async function planIncrementalStep(inputs: {
          coveredThrough: recorded,
       };
    }
-   if (compareBounds(end.bound, start) <= 0) {
+   if (compareBounds(end.bound, start) < 0) {
       return {
          mode: "skip",
          reasonCode: "not_advanced",
          reason:
-            `the watermark has not advanced past ${start.value} ` +
+            `the watermark has not reached ${start.value} ` +
             `(frontier: ${end.bound.value})`,
          coveredThrough: recorded,
       };

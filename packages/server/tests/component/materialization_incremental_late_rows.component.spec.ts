@@ -297,11 +297,7 @@ describe.skipIf(!POSTGRES_URL)(
       }
 
       for (const [label, mergeKey, expected] of [
-         [
-            "without a merge key, keeps the row at its start the source dropped",
-            "",
-            [1, 2, 5],
-         ],
+         ["without a merge key, replaces the range it re-reads", "", [1, 5]],
          [
             "with a merge key, keeps rows the source dropped",
             'merge_key="id"',
@@ -312,7 +308,7 @@ describe.skipIf(!POSTGRES_URL)(
             await writeModel("", mergeKey);
             await build();
             // Row 2, the newest stored, leaves the source; row 5 arrives
-            // above it. The delta reads past row 2's instant.
+            // above it. The delta reads from row 2's instant.
             await sql(`DELETE FROM ${q("ev")} WHERE id = 2`);
             await sql(`INSERT INTO ${q("ev")} VALUES
               (5, LOCALTIMESTAMP(0) - INTERVAL '1 hour', 500.0)`);

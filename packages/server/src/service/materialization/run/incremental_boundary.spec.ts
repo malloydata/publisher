@@ -590,7 +590,7 @@ describe("planIncrementalStep starts a time-watermark delta at the stored bounda
       });
       if (step.mode !== "delta") return;
       expect(step.statements[0]).toContain(
-         `"loaded_at" > TIMESTAMP '2026-11-18 10:00:00'`,
+         `"loaded_at" >= TIMESTAMP '2026-11-18 10:00:00'`,
       );
       // One aggregate over the stored column, capped at the boundary.
       expect(seen.find((s) => / <= (DATE|TIMESTAMP) '/.test(s))).toContain(

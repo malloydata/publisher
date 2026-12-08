@@ -1181,7 +1181,7 @@ describe("the extracts contract", () => {
             "An incremental build always extends the table's head",
             "inside the commit's transaction the build checks that the base table's latest snapshot equals `base.entry.extract.snapshot` (every generation's entry carries one, a full base's the snapshot that created the table)",
             "So the next build after a rollback to an older generation is a full reseed. Two builds of one address never both commit.",
-            "a chained extract's delta likewise reads its upstream's rows past that mark, less `lookback=`, and trusts no echoed upstream snapshot for where to start",
+            "a chained extract's delta likewise reads its upstream's rows at or past that mark, less `lookback=`, and trusts no echoed upstream snapshot for where to start",
             "`max(<watermark column>)` read `AT (VERSION => <base snapshot>)`, never from the echoed `watermark`, which is informational",
             "A `400` (v0 `reason` `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its `InvalidRequestDetails` naming the field) answers: `base.entry` whose `extract.generation` is not `base.generation`, whose `extract.address` or `extract.target` is not this version's plan's",
             "an `upstreams` entry whose `extract.target` is not one this extract reads, whose `extract.address` is not that upstream's plan address in this version",
@@ -1208,7 +1208,7 @@ describe("the extracts contract", () => {
       expect(d).not.toContain("a URL, by ETag");
       expect(d).not.toContain("only the first commits");
       expect(d).toContain(
-         "the delta reads the upstream's rows past it, less `lookback=`. No echoed upstream snapshot decides where it starts",
+         "the delta reads the upstream's rows at or past it, less `lookback=`. No echoed upstream snapshot decides where it starts",
       );
       expect(d).toContain(
          "A 400 (v0 `reason` `BUILD_INSTRUCTIONS_INVALID`; v1 `INVALID_REQUEST`, its `InvalidRequestDetails` naming the field)",
@@ -1556,7 +1556,7 @@ describe("the extracts contract", () => {
          );
          // 7: NULL watermarks.
          expect(instruction).toContain(
-            "a range replace deletes `<wm> IS NULL OR <wm> > <start>`",
+            "a range replace deletes `<wm> IS NULL OR <wm> >= <start>`",
          );
          // 11: committed but unconfirmed.
          expect(instruction).toContain(

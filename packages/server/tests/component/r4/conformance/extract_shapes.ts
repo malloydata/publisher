@@ -141,7 +141,7 @@ const EVENTS_2 = [
    "1,2024-01-01 00:00:00,10",
    "2,2024-01-02 00:00:00,20",
    "3,,31",
-   "4,2024-01-04 00:00:00,40",
+   "4,2024-01-04 00:00:00,41",
    "5,2024-01-05 00:00:00,50",
    "6,,60",
 ];
@@ -149,10 +149,9 @@ const EVENTS_3 = [
    "1,2024-01-01 00:00:00,10",
    "2,2024-01-02 00:00:00,20",
    "3,,31",
-   "4,2024-01-04 00:00:00,40",
-   "5,2024-01-05 00:00:00,50",
+   "4,2024-01-04 00:00:00,41",
+   "5,2024-01-06 00:00:00,55",
    "6,,60",
-   "7,2024-01-06 00:00:00,70",
 ];
 const NULLS_1 = ["1,,1", "2,,2"];
 const NULLS_2 = ["1,,1", "2,,3", "3,,4"];
@@ -701,7 +700,7 @@ source: mine is orders_raw -> {
    },
    {
       name: "incremental generations",
-      about: "A range-replace incremental extract (NULL watermarks in every delta), a merge-key one with lookback=, and one whose every watermark is NULL: a full generation, then two deltas (rows added past the mark, a NULL-watermark row changed), each equal to live, each extending the first generation's table",
+      about: "A range-replace incremental extract (NULL watermarks in every delta), a merge-key one with lookback=, and one whose every watermark is NULL: a full generation, then two deltas (rows added, a NULL-watermark row and a row at the mark changed, a row's watermark moved forward), each equal to live, each extending the first generation's table",
       origins: ["duckdb", "postgres"],
       seed: [
          "CREATE TABLE public.events (id bigint, updated_at timestamp, amount double precision)",

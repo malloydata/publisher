@@ -162,7 +162,7 @@ async function copyAt(snapshot: number): Promise<string[]> {
 }
 
 describe("an incremental commit's range replace", () => {
-   it("replaces the rows past the mark, keeps those at or below it, and echoes the new mark", async () => {
+   it("replaces the rows at or past the mark, keeps those below, and echoes the new mark", async () => {
       const p = planned("timestamp", { watermark: "w" });
       let rows = origin("TIMESTAMP", [
          [1, "'2026-01-01 00:00:00'"],
@@ -174,8 +174,8 @@ describe("an incremental commit's range replace", () => {
       expect(g1.failure).toBeUndefined();
       // A full generation echoes no watermark; only a delta does.
       expect(g1.entry.extract?.watermark).toBeUndefined();
-      // Row 1 changed below the mark and row 2, at it, is gone at the
-      // origin: the delta reads neither, so the copy keeps both.
+      // Row 1 changed below the mark: the delta never reads it. Row 2 is
+      // gone at the origin: the range from the mark is replaced whole.
       rows = origin("TIMESTAMP", [
          [1, "'2026-01-01 12:00:00'"],
          [3, "'2026-01-03 00:00:00'"],
@@ -184,16 +184,15 @@ describe("an incremental commit's range replace", () => {
       expect(g2.failure).toBeUndefined();
       expect(g2.entry).toMatchObject({
          physicalTableName: G1_TABLE,
-         rowCount: 3,
+         rowCount: 2,
          extract: { generation: 2, base: { generation: 1 } },
       });
       expect(g2.entry.extract?.watermark).toBe("2026-01-03 00:00:00");
       expect(reads[1]).toContain(
-         `WHERE ("w" IS NULL OR NOT isfinite("w") OR ("w" > TIMESTAMP '2026-01-02 00:00:00.000000' AND "w" <= TIMESTAMP '`,
+         `WHERE ("w" IS NULL OR NOT isfinite("w") OR ("w" >= TIMESTAMP '2026-01-02 00:00:00.000000' AND "w" <= TIMESTAMP '`,
       );
       expect(await copyAt(g2.entry.extract!.snapshot!)).toEqual([
          "1:2026-01-01 00:00:00",
-         "2:2026-01-02 00:00:00",
          "3:2026-01-03 00:00:00",
       ]);
       // The base generation's snapshot still reads as it was.
@@ -222,7 +221,7 @@ describe("an incremental commit's range replace", () => {
       const g2 = await build(p, 2, ctx, g1);
       expect(g2.failure).toBeUndefined();
       expect(reads[1]).toContain(
-         `"w" > TIMESTAMP '2026-01-02 00:00:00.000000'`,
+         `"w" >= TIMESTAMP '2026-01-02 00:00:00.000000'`,
       );
       expect(await copyAt(g2.entry.extract!.snapshot!)).toEqual([
          "1:2026-01-01 00:00:00",
@@ -245,7 +244,7 @@ describe("an incremental commit's range replace", () => {
       const g1 = (await build(p, 1, ctx)).entry;
       const g2 = await build(p, 2, ctx, g1);
       expect(g2.failure).toBeUndefined();
-      expect(reads[1]).toContain(`"w" > 15`);
+      expect(reads[1]).toContain(`"w" >= 15`);
       expect(await copyAt(g2.entry.extract!.snapshot!)).toEqual([
          "1:10",
          "2:20",
@@ -286,7 +285,7 @@ describe("an incremental commit's range replace", () => {
       ]);
       const g2 = await build(p, 2, ctx, g1);
       expect(g2.failure).toBeUndefined();
-      // Row 1, at the mark, is kept; NULL row 2 is gone, NULL row 4 is new.
+      // Row 1 (at the mark) is read again; NULL row 2 is gone, NULL row 4 is new.
       expect(await copyAt(g2.entry.extract!.snapshot!)).toEqual([
          "1:2026-01-01 00:00:00",
          "4:null",
@@ -310,7 +309,10 @@ describe("an incremental commit's range replace", () => {
       expect(g1.failure).toBeUndefined();
       // The stub answers this delta as is, with the rows its bound reads;
       // the bound carries the origin dialect's non-finite test.
-      rows = origin("DOUBLE", [[5, "'-Infinity'"]]);
+      rows = origin("DOUBLE", [
+         [1, "1.5"],
+         [5, "'-Infinity'"],
+      ]);
       const g2 = await build(
          p,
          2,
@@ -327,7 +329,7 @@ describe("an incremental commit's range replace", () => {
       );
       expect(g2.failure).toBeUndefined();
       expect(reads[1]).toContain(
-         `WHERE ("w" IS NULL OR "w"::text IN ('NaN', 'Infinity', '-Infinity') OR "w" > 1.5)`,
+         `WHERE ("w" IS NULL OR "w"::text IN ('NaN', 'Infinity', '-Infinity') OR "w" >= 1.5)`,
       );
       // NaN row 2 and infinite row 3 are replaced as a NULL would be.
       expect(await copyAt(g2.entry.extract!.snapshot!)).toEqual([

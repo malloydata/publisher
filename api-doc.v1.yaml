@@ -6308,10 +6308,10 @@ components:
         starts from a high-water mark Publisher derives from the data,
         `max(<watermark column>)` read `AT (VERSION => <base snapshot>)`,
         never from the echoed `watermark`, which is informational; a
-        chained extract's delta likewise reads its upstream's rows past
+        chained extract's delta likewise reads its upstream's rows at or past
         that mark, less `lookback=`, and trusts no echoed upstream snapshot
         for where to start. A row whose watermark is NULL, or non-finite (NaN, `Infinity`, `-Infinity`), is in every delta, and a non-finite value never counts toward the high-water mark:
-        a range replace deletes `<wm> IS NULL OR <wm> > <start>` and inserts
+        a range replace deletes `<wm> IS NULL OR <wm> >= <start>` and inserts
         the same predicate's rows from the origin, and when the base's mark is
         NULL the delta is the whole origin and the entry carries no
         `watermark`.
@@ -7387,8 +7387,8 @@ components:
       properties:
         coveredThrough:
           type: string
-          description: The exclusive upper end of the watermark range the table holds, as canonical scalar text. The next delta
-            starts here.
+          description: The newest watermark the table holds, no later than the run's clock for a date or timestamp, as
+            canonical scalar text (`YYYY-MM-DD HH:MM:SS[.f]` for a timestamp). The next delta reads from here, inclusive.
         coveredThroughType:
           type: string
           enum:
@@ -7741,7 +7741,8 @@ components:
                     timestamp, decimal text for a number."
                 to:
                   type: string
-                  description: "Where it ends (exclusive): the delta's lower bound, spelled as `from` is."
+                  description: "Where it ends (inclusive): the delta's lower bound, spelled as `from` is. The delta reads that
+                    value itself, so no row at it is counted."
 
     MaterializationConfig:
       type: object

@@ -116,13 +116,13 @@ describe("the mark and the delta", () => {
    });
 
    it("keeps every NULL watermark in the delta", () => {
-      expect(deltaSql("SELECT 1", '"wm"', { after: "5" })).toBe(
-         'SELECT * FROM (\nSELECT 1\n) AS __d WHERE ("wm" IS NULL OR "wm" > 5)',
+      expect(deltaSql("SELECT 1", '"wm"', { from: "5" })).toBe(
+         'SELECT * FROM (\nSELECT 1\n) AS __d WHERE ("wm" IS NULL OR "wm" >= 5)',
       );
       expect(deltaSql("SELECT 1", '"wm"', undefined)).toBe("SELECT 1");
       // A trailing comment or terminator cannot swallow the closing paren.
-      expect(deltaSql("SELECT 1 -- note;\n;", '"wm"', { after: "5" })).toBe(
-         'SELECT * FROM (\nSELECT 1 -- note\n) AS __d WHERE ("wm" IS NULL OR "wm" > 5)',
+      expect(deltaSql("SELECT 1 -- note;\n;", '"wm"', { from: "5" })).toBe(
+         'SELECT * FROM (\nSELECT 1 -- note\n) AS __d WHERE ("wm" IS NULL OR "wm" >= 5)',
       );
    });
 
@@ -130,31 +130,25 @@ describe("the mark and the delta", () => {
       const staged =
          "WITH __stage0 AS (SELECT 1 AS wm)\nSELECT wm FROM __stage0";
       expect(
-         deltaSql(
-            staged,
-            '"wm"',
-            { after: "5" },
-            {},
-            subselectFor("sqlserver"),
-         ),
+         deltaSql(staged, '"wm"', { from: "5" }, {}, subselectFor("sqlserver")),
       ).toBe(
-         'WITH __stage0 AS (SELECT 1 AS wm),\n__d AS (\nSELECT wm FROM __stage0\n)\nSELECT * FROM __d WHERE ("wm" IS NULL OR "wm" > 5)',
+         'WITH __stage0 AS (SELECT 1 AS wm),\n__d AS (\nSELECT wm FROM __stage0\n)\nSELECT * FROM __d WHERE ("wm" IS NULL OR "wm" >= 5)',
       );
       expect(
          deltaSql(
             "SELECT 1",
             '"wm"',
-            { after: "5" },
+            { from: "5" },
             {},
             subselectFor("sqlserver"),
          ),
       ).toBe(
-         'SELECT * FROM (\nSELECT 1\n) AS __d WHERE ("wm" IS NULL OR "wm" > 5)',
+         'SELECT * FROM (\nSELECT 1\n) AS __d WHERE ("wm" IS NULL OR "wm" >= 5)',
       );
       expect(
-         deltaSql(staged, '"wm"', { after: "5" }, {}, subselectFor("postgres")),
+         deltaSql(staged, '"wm"', { from: "5" }, {}, subselectFor("postgres")),
       ).toBe(
-         `SELECT * FROM (\n${staged}\n) AS __d WHERE ("wm" IS NULL OR "wm" > 5)`,
+         `SELECT * FROM (\n${staged}\n) AS __d WHERE ("wm" IS NULL OR "wm" >= 5)`,
       );
    });
 
@@ -180,10 +174,10 @@ describe("the mark and the delta", () => {
       expect(
          deltaPredicate(
             '"wm"',
-            { after: "5" },
+            { from: "5" },
             { nonFinite: 'NOT isfinite("wm")' },
          ),
-      ).toBe('("wm" IS NULL OR NOT isfinite("wm") OR "wm" > 5)');
+      ).toBe('("wm" IS NULL OR NOT isfinite("wm") OR "wm" >= 5)');
    });
 
    it("compares a string watermark bytewise at the origin", () => {
@@ -197,9 +191,9 @@ describe("the mark and the delta", () => {
       expect(
          deltaPredicate(
             '"c"',
-            { after: "'a'" },
+            { from: "'a'" },
             { compared: '"c" COLLATE "C"' },
          ),
-      ).toBe(`("c" IS NULL OR "c" COLLATE "C" > 'a')`);
+      ).toBe(`("c" IS NULL OR "c" COLLATE "C" >= 'a')`);
    });
 });

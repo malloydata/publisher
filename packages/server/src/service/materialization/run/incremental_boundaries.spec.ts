@@ -117,11 +117,20 @@ const TS_INF = `CAST('infinity' AS TIMESTAMP)`;
 
 /** The column types of `(id, w, v)`. */
 interface Shape {
-   w: "TIMESTAMP" | "BIGINT" | "FLOAT8";
+   w: "TIMESTAMP" | "DATE" | "BIGINT" | "FLOAT8";
    v?: "BIGINT" | "FLOAT8";
 }
 
 let tableNo = 0;
+
+/** The watermark's Malloy type. */
+function malloyType(shape: Shape): string {
+   return shape.w === "TIMESTAMP"
+      ? "timestamp"
+      : shape.w === "DATE"
+        ? "date"
+        : "number";
+}
 
 /** (Re)create `name` as `(id BIGINT, w, v)` holding `rows`. */
 async function setTable(
@@ -209,7 +218,7 @@ async function storedRefresh(
       connectionName: "wh",
       sourceEntityId: "sid",
       watermarkName: "w",
-      watermarkType: c.shape.w === "TIMESTAMP" ? "timestamp" : "number",
+      watermarkType: malloyType(c.shape),
       mergeKeys,
       scopeColumns: [],
       strategy: mergeKeys.length > 0 ? "merge" : "range_replace",
@@ -318,6 +327,7 @@ interface ExtractOutcome {
 /** DuckDB's spelling of an origin column type, for the rows handed over. */
 const DUCK_TYPE: Record<string, string> = {
    TIMESTAMP: "TIMESTAMP",
+   DATE: "DATE",
    BIGINT: "BIGINT",
    FLOAT8: "DOUBLE",
 };
@@ -378,7 +388,7 @@ async function extractRefresh(
          { name: "id", type: "number" },
          {
             name: "w",
-            type: c.shape.w === "TIMESTAMP" ? "timestamp" : "number",
+            type: malloyType(c.shape),
          },
          { name: "v", type: "number" },
       ],
@@ -531,18 +541,19 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
          [3, ts("2026-01-01 12:00:00"), 1],
       ];
 
-      it("stored: not read, and with no newer row nothing is", async () => {
+      it("stored: read again, with no newer row too", async () => {
          const out = await storedRefresh(wh, { shape: TS, seed: SEED, origin });
          // The boundary is the seed's newest value, not its clock.
          expect(out.recorded?.value).toBe("2026-01-01 12:00:00");
          expect(stepOf(out.step)).toEqual({
-            mode: "skip",
-            reasonCode: "not_advanced",
+            mode: "delta",
+            start: "2026-01-01 12:00:00",
+            end: "2026-01-01 12:00:00",
          });
-         expect(out.rows).toEqual(["1:1", "2:1"]);
+         expect(out.rows).toEqual(["1:1", "2:2", "3:1"]);
       });
 
-      it("stored: not read when a newer row moves the mark on", async () => {
+      it("stored: read again when a newer row moves the mark on", async () => {
          const out = await storedRefresh(wh, {
             shape: TS,
             seed: SEED,
@@ -554,22 +565,63 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
             end: "2026-01-01 13:00:00",
          });
          expect(out.sql).toContain(
-            `("w" IS NULL OR ("w" > TIMESTAMP '2026-01-01 12:00:00' AND "w" <= TIMESTAMP '2026-01-01 13:00:00'))`,
+            `("w" IS NULL OR ("w" >= TIMESTAMP '2026-01-01 12:00:00' AND "w" <= TIMESTAMP '2026-01-01 13:00:00'))`,
          );
-         expect(out.rows).toEqual(["1:1", "2:1", "4:1"]);
+         expect(out.rows).toEqual(["1:1", "2:2", "3:1", "4:1"]);
       });
 
-      it("extract: not read, the mark being the copy's newest value", async () => {
+      it("extract: read again", async () => {
          const out = await extractRefresh(lake, wh, {
             shape: TS,
             seed: SEED,
             origin,
          });
          expect(out.read).toContain(
-            `("w" IS NULL OR NOT isfinite("w") OR ("w" > TIMESTAMP '2026-01-01 12:00:00.000000' AND "w" <= TIMESTAMP '`,
+            `("w" IS NULL OR NOT isfinite("w") OR ("w" >= TIMESTAMP '2026-01-01 12:00:00.000000' AND "w" <= TIMESTAMP '`,
          );
-         expect(out.rows).toEqual(["1:1", "2:1"]);
+         expect(out.rows).toEqual(["1:1", "2:2", "3:1"]);
       });
+   });
+
+   describe("a row landing late at the previous mark arrives once", () => {
+      const DATE: Shape = { w: "DATE" };
+      const dated: Row[] = [
+         [1, "DATE '2026-01-01'", 1],
+         [2, "DATE '2026-01-02'", 1],
+      ];
+      const BATCH: Shape = { w: "BIGINT" };
+      const batches: Row[] = [
+         [1, "10", 1],
+         [2, "20", 1],
+      ];
+      const cases: [string, Shape, Row[], string[]][] = [
+         ["a range replace on a date watermark", DATE, dated, []],
+         ["a range replace on a batch id", BATCH, batches, []],
+         ["a merge on a date watermark", DATE, dated, ["id"]],
+      ];
+      for (const [label, shape, seed, mergeKeys] of cases) {
+         const late = seed[1][1];
+         it(`stored, ${label}`, async () => {
+            const out = await storedRefresh(wh, {
+               shape,
+               seed,
+               origin: [...seed, [3, late, 1]],
+               mergeKeys,
+            });
+            expect(out.step?.mode).toBe("delta");
+            expect(out.rows).toEqual(["1:1", "2:1", "3:1"]);
+         });
+         it(`extract, ${label}`, async () => {
+            const out = await extractRefresh(lake, wh, {
+               shape,
+               seed,
+               origin: [...seed, [3, late, 1]],
+               ...(mergeKeys.length > 0 ? { mergeKey: mergeKeys[0] } : {}),
+            });
+            expect(out.failure).toBeUndefined();
+            expect(out.rows).toEqual(["1:1", "2:1", "3:1"]);
+         });
+      }
    });
 
    describe("a row exactly at the new mark", () => {
@@ -588,7 +640,9 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
             start: "20",
             end: "30",
          });
-         expect(out.sql).toContain(`("w" IS NULL OR ("w" > 20 AND "w" <= 30))`);
+         expect(out.sql).toContain(
+            `("w" IS NULL OR ("w" >= 20 AND "w" <= 30))`,
+         );
          expect(out.rows).toEqual(["1:1", "2:1", "3:1", "4:1"]);
       });
 
@@ -598,7 +652,7 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
             seed,
             origin,
          });
-         expect(out.read).toContain(`"w" > 20)`);
+         expect(out.read).toContain(`"w" >= 20)`);
          expect(out.read).not.toContain("<");
          expect(out.rows).toEqual(["1:1", "2:1", "3:1", "4:1"]);
          expect(out.watermark).toBe("30");
@@ -665,7 +719,7 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
             later,
          });
          expect(out.read).toContain(
-            `"w" > TIMESTAMP '2026-01-01 12:00:00.000000' AND "w" <= TIMESTAMP '2026-01-02 00:00:00.000'`,
+            `"w" >= TIMESTAMP '2026-01-01 12:00:00.000000' AND "w" <= TIMESTAMP '2026-01-02 00:00:00.000'`,
          );
          expect(out.rows).toEqual(["1:1", "2:1", "3:1", "4:1", "5:1"]);
       });
@@ -690,7 +744,7 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
          [5, ts("2026-01-01 11:30:00"), 1],
       ];
 
-      it("stored: reads past the newest stored value less lookback=", async () => {
+      it("stored: reads from the newest stored value less lookback=", async () => {
          const out = await storedRefresh(wh, {
             shape: TS,
             seed: SEED,
@@ -703,10 +757,10 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
             start: "2026-01-01T11:00:00",
             end: "2026-01-01 12:00:00",
          });
-         expect(out.rows).toEqual(["1:1", "2:2", "5:1"]);
+         expect(out.rows).toEqual(["1:1", "2:2", "4:2", "5:1"]);
       });
 
-      it("extract: reads past the mark less lookback=", async () => {
+      it("extract: reads from the mark less lookback=", async () => {
          const out = await extractRefresh(lake, wh, {
             shape: TS,
             seed: SEED,
@@ -714,9 +768,9 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
             lookbackSeconds: 3600,
          });
          expect(out.read).toContain(
-            `"w" > TIMESTAMP '2026-01-01 11:00:00.000000'`,
+            `"w" >= TIMESTAMP '2026-01-01 11:00:00.000000'`,
          );
-         expect(out.rows).toEqual(["1:1", "2:2", "5:1"]);
+         expect(out.rows).toEqual(["1:1", "2:2", "4:2", "5:1"]);
       });
    });
 
@@ -815,7 +869,7 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
                [6, "2.5", 1],
             ],
          });
-         expect(out.read).toMatch(/ OR "w" > 1\.5\)$/);
+         expect(out.read).toMatch(/ OR "w" >= 1\.5\)$/);
          expect(out.rows).toEqual(["1:1", "5:1", "6:1"]);
          expect(out.watermark).toBe("2.5");
       });
@@ -869,7 +923,7 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
          [3, ts("2026-01-01 14:00:00.75"), 1],
       ];
 
-      it("stored: each bound keeps its fraction of a second, so the row at the mark is not read again and the newest is", async () => {
+      it("stored: each bound keeps its fraction of a second", async () => {
          const out = await storedRefresh(wh, { shape: TS, seed, origin });
          expect(stepOf(out.step)).toEqual({
             mode: "delta",
@@ -877,9 +931,9 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
             end: "2026-01-01 14:00:00.75",
          });
          expect(out.sql).toContain(
-            `("w" IS NULL OR ("w" > TIMESTAMP '2026-01-01 12:00:00.25' AND "w" <= TIMESTAMP '2026-01-01 14:00:00.75'))`,
+            `("w" IS NULL OR ("w" >= TIMESTAMP '2026-01-01 12:00:00.25' AND "w" <= TIMESTAMP '2026-01-01 14:00:00.75'))`,
          );
-         expect(out.rows).toEqual(["1:1", "2:1", "3:1"]);
+         expect(out.rows).toEqual(["1:2", "2:1", "3:1"]);
       });
 
       it("extract: the bound keeps microseconds", async () => {
@@ -889,9 +943,9 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
             origin,
          });
          expect(out.read).toContain(
-            `"w" > TIMESTAMP '2026-01-01 12:00:00.250000'`,
+            `"w" >= TIMESTAMP '2026-01-01 12:00:00.250000'`,
          );
-         expect(out.rows).toEqual(["1:1", "2:1", "3:1"]);
+         expect(out.rows).toEqual(["1:2", "2:1", "3:1"]);
       });
    });
 });

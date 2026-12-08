@@ -8,7 +8,7 @@
  *
  * The two mechanisms share the declaration (`refresh="incremental"`,
  * `watermark=`, `merge_key=`, `lookback=`), one range and one NULL rule. A
- * delta reads the rows past the previous mark less `lookback=` and through
+ * delta reads the rows from the previous mark less `lookback=` through
  * the new mark, the data's newest value when the read starts
  * ({@link deltaPredicate}). A row whose watermark is NULL falls in no
  * range, so it is in every delta, and a range replace deletes the same.
@@ -221,18 +221,20 @@ export interface DeltaBound {
 
 /**
  * The range a delta reads on its watermark, each end a literal in the
- * dialect it runs in: past `after` (the previous mark, less `lookback=`),
- * through `through` (the new mark). An end left out does not bound it; at
+ * dialect it runs in: from `from` (the previous mark, less `lookback=`),
+ * inclusive, through `through` (the new mark). Both ends are read again
+ * safely: every incremental write replaces the range it reads, or merges by
+ * key. An end left out does not bound it; at
  * least one is given.
  */
 export type DeltaRange =
-   | { after: string; through?: string }
-   | { after?: string; through: string };
+   | { from: string; through?: string }
+   | { from?: string; through: string };
 
 /** `compared` (a column, as compared) inside `range`. */
 export function rangeSql(compared: string, range: DeltaRange): string {
    return [
-      range.after !== undefined && `${compared} > ${range.after}`,
+      range.from !== undefined && `${compared} >= ${range.from}`,
       range.through !== undefined && `${compared} <= ${range.through}`,
    ]
       .filter(Boolean)
@@ -250,6 +252,6 @@ export function deltaPredicate(
    bound: DeltaBound = {},
 ): string {
    const inRange = rangeSql(bound.compared ?? quotedColumn, range);
-   const both = range.after !== undefined && range.through !== undefined;
+   const both = range.from !== undefined && range.through !== undefined;
    return `(${quotedColumn} IS NULL${bound.nonFinite ? ` OR ${bound.nonFinite}` : ""} OR ${both ? `(${inRange})` : inRange})`;
 }

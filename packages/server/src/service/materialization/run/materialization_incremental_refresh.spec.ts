@@ -340,11 +340,11 @@ describe("buildOneSource: incremental refresh", () => {
    });
 
    it("skips when nothing advanced: no DML, no ledger write, entry still emitted", async () => {
-      // The boundary already sits at the source's newest value, so there is no range to
+      // The source's newest value is below the boundary, so there is no range to
       // compute. The table keeps serving as-is — but the manifest entry must
       // still appear, or a downstream source built later in this run would
       // recompute this upstream from raw.
-      const runSQL = probeAwareRunSQL();
+      const runSQL = probeAwareRunSQL(true, "2024-06-30");
       const { context, upsert, remove } = incrementalContext({
          ledgerEntry: { ...LEDGER_ROW, coveredThroughValue: "2024-07-01" },
       });
@@ -521,7 +521,7 @@ describe("buildOneSource: incremental refresh", () => {
       // A skip applied nothing and SAYS so, rather than leaving it to an absent
       // field: its unchanged boundary already says the table stands where it did.
       const skipped = await callBuildOneSource({
-         runSQL: probeAwareRunSQL(),
+         runSQL: probeAwareRunSQL(true, "2024-06-30"),
          context: incrementalContext({
             ledgerEntry: { ...LEDGER_ROW, coveredThroughValue: "2024-07-01" },
          }).context,
@@ -573,7 +573,7 @@ describe("buildOneSource: incremental refresh", () => {
             .getCalls()
             .map((c) => c.args[0] as string)
             .find((s) => s.startsWith("BEGIN;"));
-         expect(script).toContain(`> DATE '2024-06-20'`);
+         expect(script).toContain(`>= DATE '2024-06-20'`);
          expect(script).not.toContain("2024-06-01");
          expect(read.called).toBe(false);
          // Not written either, on either path: a row left behind here is a stale
@@ -616,7 +616,7 @@ describe("buildOneSource: incremental refresh", () => {
             .getCalls()
             .map((c) => c.args[0] as string)
             .find((s) => s.startsWith("BEGIN;"));
-         expect(script).toContain(`> DATE '2024-07-01'`);
+         expect(script).toContain(`>= DATE '2024-07-01'`);
          expect(script).toContain(`<= DATE '2024-07-02'`);
          expect(second.ledger!.coveredThrough).toBe("2024-07-02");
       });
@@ -637,7 +637,7 @@ describe("buildOneSource: incremental refresh", () => {
             .getCalls()
             .map((c) => c.args[0] as string)
             .find((s) => s.startsWith("BEGIN;"));
-         expect(script).toContain(`> DATE '2024-06-10'`);
+         expect(script).toContain(`>= DATE '2024-06-10'`);
       });
 
       // These still rebuild rather than erroring: none of them is a defect in

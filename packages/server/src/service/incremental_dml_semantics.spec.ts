@@ -81,7 +81,7 @@ async function contents(name: string): Promise<string[]> {
    });
 }
 
-/** Apply a delta of `rows` over the range past `start` and through `end`. */
+/** Apply a delta of `rows` over the range from `start` through `end`. */
 async function applyDelta(params: {
    table: string;
    rows: [number, string, number][];
@@ -107,17 +107,19 @@ async function applyDelta(params: {
 describe.each(["postgres", "duckdb"])(
    "range replace (no merge_key=), %s spelling",
    (dialect) => {
-      it("replaces exactly the half-open range and leaves the rest alone", async () => {
+      it("replaces exactly the closed range and leaves the rest alone", async () => {
          const name = await seed([
-            [1, "2024-06-01", 10],
-            [2, "2024-07-01", 20],
+            [1, "2024-05-31", 10],
+            [2, "2024-06-01", 20],
+            [5, "2024-07-01", 50],
             [4, "2024-07-02", 40],
          ]);
          await applyDelta({
             table: name,
             rows: [
-               [2, "2024-07-01", 25],
+               [2, "2024-06-01", 25],
                [3, "2024-06-15", 30],
+               [5, "2024-07-01", 55],
             ],
             mergeKeys: [],
             start: "2024-06-01",
@@ -125,10 +127,11 @@ describe.each(["postgres", "duckdb"])(
             dialect,
          });
          expect(await contents(name)).toEqual([
-            "1|2024-06-01|10", // the excluded start: untouched
-            "2|2024-07-01|25", // the included end: recomputed, not duplicated
+            "1|2024-05-31|10", // below the range: untouched
+            "2|2024-06-01|25", // the included start: recomputed, not duplicated
             "3|2024-06-15|30", // new
             "4|2024-07-02|40", // past the range: untouched
+            "5|2024-07-01|55", // the included end: recomputed, not duplicated
          ]);
       });
 

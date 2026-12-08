@@ -303,7 +303,7 @@ describe("deltaSelect", () => {
          }),
       ).toBe(
          `SELECT * FROM (\nSELECT 1 AS amount, DATE '2024-01-01' AS order_date\n) ` +
-            `AS __d WHERE ("order_date" IS NULL OR ("order_date" > DATE '2024-06-01' ` +
+            `AS __d WHERE ("order_date" IS NULL OR ("order_date" >= DATE '2024-06-01' ` +
             `AND "order_date" <= DATE '2024-07-01'))`,
       );
    });
@@ -319,8 +319,8 @@ describe("deltaSelect", () => {
             dialect: "duckdb",
             sourceSQL,
             watermarkName: "id",
-            start: { malloyType: "number", value: "1" },
-            end: { malloyType: "number", value: "2" },
+            start: { malloyType: "number", value: "2" },
+            end: { malloyType: "number", value: "3" },
          });
          const result = await duckdb.runSQL(sql);
          expect(result.rows).toEqual([{ id: 2, v: "b" }]);
@@ -337,7 +337,7 @@ describe("deltaSelect", () => {
                `SELECT ${big("9007199254740995")} UNION ALL ` +
                `SELECT ${big("9007199254740996")}`,
             watermarkName: "id",
-            start: canonicalBoundValue("number", "9007199254740994"),
+            start: canonicalBoundValue("number", "9007199254740995"),
             end: canonicalBoundValue("number", "9007199254740995"),
          }),
       );
@@ -355,7 +355,7 @@ describe("deltaSelect", () => {
                "('12345.67890123456789012'), ('12345.67890123456789013'), " +
                "('12345.67890123456789014')) AS t(x)",
             watermarkName: "k",
-            start: canonicalBoundValue("number", "12345.67890123456789012"),
+            start: canonicalBoundValue("number", "12345.67890123456789013"),
             end: canonicalBoundValue("number", "12345.67890123456789013"),
          }),
       );
@@ -815,7 +815,7 @@ describe("deltaStatements: range replace", () => {
       const [begin, del, ins, commit] = statements("postgres");
       expect(begin).toBe("BEGIN");
       expect(del).toBe(
-         `DELETE FROM "analytics"."daily" WHERE ("order_date" IS NULL OR ("order_date" > DATE '2024-06-01' AND "order_date" <= DATE '2024-07-01'))`,
+         `DELETE FROM "analytics"."daily" WHERE ("order_date" IS NULL OR ("order_date" >= DATE '2024-06-01' AND "order_date" <= DATE '2024-07-01'))`,
       );
       expect(ins).toContain(
          `INSERT INTO "analytics"."daily" ("order_date", "region", "revenue")`,
@@ -854,7 +854,7 @@ describe("deltaStatements: range replace", () => {
       expect(block.startsWith("EXECUTE IMMEDIATE $$")).toBe(true);
       expect(block).toContain("BEGIN TRANSACTION;");
       expect(block).toContain(
-         `DELETE FROM "analytics"."daily" WHERE ("order_date" IS NULL OR ("order_date" > DATE '2024-06-01' AND "order_date" <= DATE '2024-07-01'));`,
+         `DELETE FROM "analytics"."daily" WHERE ("order_date" IS NULL OR ("order_date" >= DATE '2024-06-01' AND "order_date" <= DATE '2024-07-01'));`,
       );
       expect(block).toContain(
          `INSERT INTO "analytics"."daily" ("order_date", "region", "revenue") SELECT "order_date", "region", "revenue" FROM (SELECT 1) AS __s;`,
@@ -1355,7 +1355,7 @@ describe("planIncrementalStep", () => {
          // A parent that covers no more than the extension: nothing to do.
          const behind = await plan({
             upstream: {
-               endAtMost: { malloyType: "date", value: "2024-06-01" },
+               endAtMost: { malloyType: "date", value: "2024-05-31" },
             },
          });
          expect(behind.mode).toBe("skip");
@@ -1472,14 +1472,15 @@ describe("planIncrementalStep", () => {
       expect(step.reason).toContain("Postgres 15");
    });
 
-   it("skips when the watermark has not advanced", async () => {
-      const step = await plan({
-         ledgerEntry: { ...LEDGER, coveredThroughValue: "2024-07-01" },
-      });
+   it("skips when the source's newest watermark is below where the range starts", async () => {
+      const step = await plan(
+         { ledgerEntry: { ...LEDGER, coveredThroughValue: "2024-07-01" } },
+         { maxWatermark: "2024-06-30" },
+      );
       expect(step.mode).toBe("skip");
       if (step.mode !== "skip") return;
       expect(step.reasonCode).toBe("not_advanced");
-      expect(step.reason).toContain("has not advanced");
+      expect(step.reason).toContain("has not reached");
    });
 
    it("reads the frontier from the SOURCE for a number watermark", async () => {

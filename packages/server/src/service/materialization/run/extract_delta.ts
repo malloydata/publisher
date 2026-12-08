@@ -5,7 +5,7 @@
  * An incremental generation's commit (docs/extracts.md, "Incremental
  * extracts"): one transaction on the base's table that checks the table's
  * head is the snapshot it extends, derives the high-water mark from the
- * data at that snapshot (less `lookback=`), reads the origin's rows past
+ * data at that snapshot (less `lookback=`), reads the origin's rows from
  * it, NULL and non-finite watermarks included, replaces what they replace
  * (by `merge_key=`, else the range), and claims and tags its generation.
  * Its new mark is the read's own snapshot, and for a date or timestamp
@@ -208,9 +208,9 @@ export async function commitDelta(
    // The run's clock, which caps a date or timestamp mark: a future-stamped
    // row moves no mark, and is read once its time arrives.
    const clock = clockText(kind, new Date());
-   /** The range past `mark` and through the clock, as literals in `inDialect`. */
+   /** The range from `mark` through the clock, as literals in `inDialect`. */
    const pastMark = (mark: string, inDialect: string, origin?: string) => ({
-      after: watermarkLiteralSql(kind, mark, inDialect, origin),
+      from: watermarkLiteralSql(kind, mark, inDialect, origin),
       ...(clock !== undefined
          ? { through: watermarkLiteralSql(kind, clock, inDialect, origin) }
          : {}),
