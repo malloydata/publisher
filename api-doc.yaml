@@ -15791,19 +15791,19 @@ components:
               or not tagged with this address and generation) with none bound
               before, or its entry was not accepted (`problem`). Readers fail 409
               `EXTRACT_AWAITING_BUILD`.
-            * `refused`: the extract's origin could not be reached when this
-              version loaded (`finding`, `extract-origin-unreachable`), with
-              no generation bound. Readers fail 409 `EXTRACT_REFUSED`; the
-              file's other sources still serve. Every other load finding
-              fails the package's load instead (`ExtractFindingCode`), except
-              a finding from the origin's state (`extract-origin-unreachable`,
-              `extract-origin-incompatible`, `extract-type-unmapped`,
-              `extract-numeric-unconstrained`,
+            * `refused`: a finding from the origin's state
+              (`extract-origin-unreachable`, `extract-origin-incompatible`,
+              `extract-type-unmapped`, `extract-numeric-unconstrained`,
               `extract-collation-unacknowledged`,
               `extract-collation-unsupported` and
-              `extract-watermark-unsupported`) on an extract with a generation
-              bound at its current address in the manifest bound at (re)load:
-              it stays `bound` and keeps serving that generation, with
+              `extract-watermark-unsupported`) when this version loaded
+              (`finding`), with no generation bound, or
+              `extract-upstream-refused`. Readers fail 409 `EXTRACT_REFUSED`;
+              the file's other sources still serve. A finding from the
+              author's text or the configuration fails the package's load
+              instead (`ExtractFindingCode`). With a generation bound at its
+              current address in the manifest bound at (re)load, an extract
+              carrying a finding from the origin's state stays `bound` and keeps serving that generation, with
               `finding` set and a package warning naming it, and the next
               build fails without changing what serves. Such an extract is
               not a `refusedSources` entry.
@@ -15895,16 +15895,15 @@ components:
         `extract-file-outside-package`,
         `extract-connection-identity-incomplete`,
         `extract-origin-unsupported`) fails the package's load. A finding of
-        the origin's state (`extract-type-unmapped`,
+        the origin's state (`extract-origin-unreachable`,
+        `extract-origin-incompatible`, `extract-type-unmapped`,
         `extract-numeric-unconstrained`, `extract-collation-unacknowledged`,
-        `extract-collation-unsupported`, `extract-watermark-unsupported`,
-        `extract-origin-incompatible`) fails the load with no generation
-        bound at the extract's address, and with one bound leaves it serving
-        that generation, warned, while its builds fail.
-        `extract-origin-unreachable` never fails the load: with nothing bound
-        the extract alone is refused (`error`), its readers failing
-        `EXTRACT_REFUSED` while the rest of the package serves; with a
-        generation bound it keeps serving. `extract-upstream-refused` never
+        `extract-collation-unsupported`, `extract-watermark-unsupported`)
+        never fails the load: with no generation bound at the extract's
+        address the extract alone is refused (`error`), its readers failing
+        `EXTRACT_REFUSED` while the rest of the package serves; with one
+        bound it keeps serving that generation, warned, while its builds
+        fail. `extract-upstream-refused` never
         fails the load either: the build plan refused a stored table the
         extract's query reads (a `#(materialize)` or `#@ persist` source, a
         rollup's base, a persisted view or query), and an extract is built

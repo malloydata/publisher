@@ -6,7 +6,7 @@
  * build, from Malloy's result types over a DuckDB origin: each column the
  * describe maps (duckdb_describe.ts) is predicted as the type the copy
  * stores, and a `nest:` result, which no extract stores, refuses the
- * extract.
+ * extract, its stand-in typed as the nested records.
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -83,7 +83,7 @@ describe("an extract's predicted columns", () => {
       await duckdb.runSQL(`SELECT ${select}`);
    });
 
-   it("refuses a nest: result, extract-type-unmapped", async () => {
+   it("refuses a nest: result, extract-type-unmapped, its stand-in keeping the nested record type", async () => {
       const prediction = await predict(
          `${ROWS} -> { group_by: id; nest: by_fine is { group_by: fine; aggregate: c is count() } }`,
       );
@@ -92,5 +92,14 @@ describe("an extract's predicted columns", () => {
          message:
             "t.by_fine is array on duckdb; no DuckDB type holds it exactly",
       });
+      // A reader through the nested rows compiles against the stand-in, so
+      // the refusal answers it, not a compile error.
+      expect("standIn" in prediction && prediction.standIn).toEqual([
+         { name: "id", duckdbType: "BIGINT" },
+         {
+            name: "by_fine",
+            duckdbType: 'STRUCT("fine" TIMESTAMP, "c" BIGINT)[]',
+         },
+      ]);
    });
 });

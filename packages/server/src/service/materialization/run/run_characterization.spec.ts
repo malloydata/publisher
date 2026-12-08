@@ -7,9 +7,11 @@ import * as os from "os";
 import * as path from "path";
 import { logger } from "../../../logger";
 import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
-import type {
-   Materialization,
-   ResourceRepository,
+import {
+   INTERRUPTED_RUN_ERROR,
+   LEASE_EXPIRED_RUN_ERROR,
+   type Materialization,
+   type ResourceRepository,
 } from "../../../storage/DatabaseInterface";
 import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
 import {
@@ -19,8 +21,6 @@ import {
 } from "../../../storage/duckdb/run_lease";
 import {
    failInterruptedMaterializations,
-   INTERRUPTED_RUN_ERROR,
-   LEASE_EXPIRED_RUN_ERROR,
    LEASE_SWEEP_INTERVAL_MS,
    StorageManager,
 } from "../../../storage/StorageManager";

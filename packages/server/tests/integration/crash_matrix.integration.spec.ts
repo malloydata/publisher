@@ -1021,8 +1021,9 @@ describe("crash matrix: run", () => {
    );
 
    // F10: a crash between MANIFEST_ROWS_READY and MANIFEST_FILE_READY fails
-   // the run at the next open, and the tables it wrote stay in a file-backed
-   // connection, owned by no run.
+   // the run at the next open. Its table sits at the author's `name=`, which
+   // the reclaim of swept runs keeps (Reclaimer.reclaimSweptRunTables), so it
+   // stays in a file-backed connection, owned by no run.
    knownFailure(
       "run-rows-ready-file-db (F10): the interrupted run's tables are reclaimed",
       () => {

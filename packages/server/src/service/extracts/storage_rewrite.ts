@@ -52,11 +52,7 @@ import {
    type SourceRoot,
    type Uncarried,
 } from "../governance/ir/source_root";
-import {
-   placedNameOf,
-   readRoute,
-   storageOf,
-} from "../materialization/plan/declaration";
+import { readRoute, storageOf } from "../materialization/plan/declaration";
 import { declaresRoute, sigilLineOpens } from "../annotation_reader";
 
 /** One note as the scan parsed it: its text, 0-based line and UTF-16 span (its line break excluded). */
@@ -340,10 +336,16 @@ function storageDeclaration(def: StorageDefinition):
       }
    }
    // `#@ persist storage=` on a view or named query fails the load
-   // (persist-retired-key, annotation_reader.ts): never rewritten.
+   // (persist-retired-key, annotation_reader.ts): never rewritten. On a
+   // source it is rewritten written inside `persist { … }` too, the form
+   // inside winning, even when it names nothing.
    const persist = def.kind === "source" ? routeTag(notes, "@") : undefined;
    if (persist?.has("persist")) {
-      const destination = storageOf(persist, "persist");
+      const destination = (
+         persist.has("persist", "storage")
+            ? persist.text("persist", "storage")
+            : persist.text("storage")
+      )?.trim();
       if (destination) {
          const at = (...path: string[]) =>
             persist.text("persist", ...path) ?? persist.text(...path);
@@ -781,12 +783,7 @@ export function rewriteStorage(
                headEnd = at;
             }
          }
-         const leaf = placedNameOf(
-            decl.tag,
-            decl.annotation === "persist" ? "persist" : undefined,
-         )
-            ?.split(".")
-            .pop();
+         const leaf = decl.at("name")?.split(".").pop();
          const into = `${managed}.${leaf || generatedTableName(file.modelPath, def)}`;
          const note = extractNote(decl, into);
          if ("problem" in note) {
@@ -903,7 +900,7 @@ export interface StorageInference {
    casts: { column: string; type: string }[];
    /** Columns whose ordering changes once extracted (`extract-collation-order`). */
    orderings: string[];
-   /** What still refuses it: each fails the load (or, from the origin's state, outlasts a bound generation). */
+   /** What still refuses it: from the text, each fails the load; from the origin's state, the outcome rule decides it (extract_origin_state.ts). */
    refusals: { code: string; message: string; why?: string }[];
 }
 

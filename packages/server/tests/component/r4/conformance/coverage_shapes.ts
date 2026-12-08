@@ -380,9 +380,10 @@ source: reader is orders_raw extend {
          refusal: {
             duckdb:
                "Cannot join 'l', which is on connection 'duckdb', into a source on connection 'credible'",
-            postgres: "[extract-numeric-unconstrained]",
+            postgres:
+               "Cannot join 'l', which is on connection 'pg', into a source on connection 'credible'",
          },
-         reason: `${CROSS_CONNECTION}; on Postgres the extract is refused first: Malloy sums through a join_cross as an unconstrained numeric, which no DECIMAL is sure to hold (docs/extracts.md, extract-numeric-unconstrained)`,
+         reason: CROSS_CONNECTION,
       },
       about: "A persisted query reading through a join_many and through a join_cross, and a persisted source that declares a join_many to a warehouse source",
       files: {
