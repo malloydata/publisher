@@ -45,6 +45,7 @@ import {
    refuseOnFindings,
    type ExtractOriginRead,
 } from "./extract_origin_read";
+import { replaceStatements } from "./incremental_apply";
 import {
    inTransaction,
    type IsolatedSessionConnection,
@@ -121,12 +122,12 @@ async function baseSnapshotOf(
 }
 
 /**
- * Throws {@link ExtractReseedError} (`shape_mismatch`) unless the delta
- * staged at `staged` has the columns, by name, and the types of the table
- * at `target` it is inserted into, `added` (its checks) aside: an insert
- * by name would cast a widened origin column into the table's narrower
- * type (a DECIMAL(10,2) table storing 9.8765 as 9.88), or fill a missing
- * one with NULL.
+ * The columns of the table at `target`, once the delta staged at `staged`
+ * is known to have them, by name and type, `added` (its checks) aside;
+ * otherwise throws {@link ExtractReseedError} (`shape_mismatch`): an insert
+ * would cast a widened origin column into the table's narrower type (a
+ * DECIMAL(10,2) table storing 9.8765 as 9.88), or fill a missing one with
+ * NULL.
  */
 async function refuseReshapedDelta(
    session: IsolatedSessionConnection,
@@ -134,17 +135,20 @@ async function refuseReshapedDelta(
    target: string,
    added: readonly string[],
    order: ExtractBuildOrder,
-): Promise<void> {
-   const typesOf = async (relation: string) =>
+): Promise<string[]> {
+   const describe = (relation: string) =>
+      rowsOf(session, `DESCRIBE ${relation}`);
+   const typesOf = (rows: Record<string, unknown>[]) =>
       new Map(
-         (await rowsOf(session, `DESCRIBE ${relation}`)).map((r) => [
+         rows.map((r) => [
             String(r.column_name).toLowerCase(),
             String(r.column_type),
          ]),
       );
    const skip = new Set(added.map((c) => c.toLowerCase()));
-   const delta = await typesOf(staged);
-   const table = await typesOf(target);
+   const delta = typesOf(await describe(staged));
+   const described = await describe(target);
+   const table = typesOf(described);
    const differs = [...new Set([...delta.keys(), ...table.keys()])]
       .filter((name) => !skip.has(name))
       .filter((name) => delta.get(name) !== table.get(name));
@@ -155,6 +159,7 @@ async function refuseReshapedDelta(
          "shape_mismatch",
       );
    }
+   return described.map((r) => String(r.column_name));
 }
 
 /**
@@ -224,7 +229,7 @@ export async function commitDelta(
             originColumn,
             text === undefined
                ? undefined
-               : watermarkLiteralSql(kind, text, dialect, originType),
+               : { from: watermarkLiteralSql(kind, text, dialect, originType) },
             boundOf(kind, originColumn, dialect),
             subselectFor(dialect),
          ),
@@ -248,7 +253,7 @@ export async function commitDelta(
       );
       try {
          await refuseOnFindings(session, staged, read);
-         await refuseReshapedDelta(
+         const columns = await refuseReshapedDelta(
             session,
             staged,
             target,
@@ -256,39 +261,41 @@ export async function commitDelta(
             order,
          );
          if (incremental.mergeKey !== undefined) {
-            const key = quoteIdentifier(incremental.mergeKey, STORAGE_DIALECT);
             await refuseBadMergeKeys(
                session,
                staged,
-               key,
+               quoteIdentifier(incremental.mergeKey, STORAGE_DIALECT),
                `${planned.label ?? planned.queryName}'s merge_key="${incremental.mergeKey}"`,
                order.generation,
             );
-            await session.runSQL(
-               `DELETE FROM ${target} WHERE ${key} IN (SELECT ${key} FROM ${staged})`,
-            );
-         } else if (text === undefined) {
-            await session.runSQL(`DELETE FROM ${target}`);
-         } else {
-            // The range it read is replaced whole, NULL watermarks
-            // included: a row gone at the origin goes from the copy too.
-            await session.runSQL(
-               `DELETE FROM ${target} WHERE ${deltaPredicate(
-                  watermark,
-                  watermarkLiteralSql(kind, text, STORAGE_DIALECT),
-                  boundOf(kind, watermark, STORAGE_DIALECT),
-               )}`,
-            );
          }
-         const without =
-            addedColumns(read).length > 0
-               ? ` EXCLUDE (${addedColumns(read)
-                    .map((c) => quoteIdentifier(c, STORAGE_DIALECT))
-                    .join(", ")})`
-               : "";
-         await session.runSQL(
-            `INSERT INTO ${target} BY NAME SELECT *${without} FROM ${staged}`,
-         );
+         // By merge_key=, else the range it read, NULL watermarks included:
+         // a row gone at the origin goes from the copy too.
+         for (const statement of replaceStatements({
+            dialect: STORAGE_DIALECT,
+            quotedTablePath: target,
+            deltaSQL: `SELECT * FROM ${staged}`,
+            columns,
+            mergeKeys:
+               incremental.mergeKey !== undefined ? [incremental.mergeKey] : [],
+            ...(text !== undefined
+               ? {
+                    replaced: deltaPredicate(
+                       watermark,
+                       {
+                          from: watermarkLiteralSql(
+                             kind,
+                             text,
+                             STORAGE_DIALECT,
+                          ),
+                       },
+                       boundOf(kind, watermark, STORAGE_DIALECT),
+                    ),
+                 }
+               : {}),
+         })) {
+            await session.runSQL(statement);
+         }
       } finally {
          await session.runSQL(`DROP TABLE IF EXISTS ${staged}`).catch(() => {});
       }

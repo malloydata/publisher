@@ -32,18 +32,18 @@ import { errMessage } from "../../../utils";
 import { foldedTablePathParts, quoteIdentifier } from "../../quoting";
 import {
    deltaColumnTypesSql,
-   escapeSqlString,
    inOneTransaction,
-   numberLiteralSql,
    numberTextSql,
    passesUnless,
    probeSelect,
    serverVersionSql,
    targetColumnsProbeSql,
    transactionKeywords,
+   watermarkLiteralSql,
    watermarkTextSql,
    withStatementTimeout,
 } from "./warehouse_sql";
+import { deltaPredicate, rangeSql, type DeltaRange } from "../domain/watermark";
 import { changedColumns, widenedColumns } from "../domain/lossless_widening";
 import { fromSubselect } from "../subselect";
 import type { LateRows } from "../domain/types";
@@ -111,19 +111,24 @@ function datePrecision(value: string): string {
  * Snowflake driver does it; for DuckDB see `pinSessionToUTC`). Otherwise the
  * range would silently land on the wrong rows.
  */
-export function renderSqlBound(
-   bound: WatermarkBound,
-   dialect?: string,
-): string {
+export function renderSqlBound(bound: WatermarkBound, dialect: string): string {
    switch (bound.malloyType) {
       case "date":
-         return `DATE '${datePrecision(bound.value)}'`;
+         return watermarkLiteralSql(
+            "date",
+            datePrecision(bound.value),
+            dialect,
+         );
       case "timestamp":
          return `TIMESTAMP '${secondsPrecision(bound.value)}'`;
       case "number":
-         return numberLiteralSql(renderNumber(bound.value), dialect);
+         return watermarkLiteralSql(
+            "number",
+            renderNumber(bound.value),
+            dialect,
+         );
       case "string":
-         return `'${escapeSqlString(bound.value, dialect)}'`;
+         return watermarkLiteralSql("string", bound.value, dialect);
       default:
          throw new Error(
             `watermark type '${bound.malloyType}' has no literal rendering`,
@@ -418,12 +423,22 @@ function deltaRange(params: {
    start: WatermarkBound;
    end: WatermarkBound;
 }): string {
-   const watermark = quoteIdentifier(params.watermarkName, params.dialect);
-   return (
-      `((${watermark} >= ${renderSqlBound(params.start, params.dialect)}` +
-      ` AND ${watermark} < ${renderSqlBound(params.end, params.dialect)})` +
-      ` OR ${watermark} IS NULL)`
+   return deltaPredicate(
+      quoteIdentifier(params.watermarkName, params.dialect),
+      boundRange(params.start, params.end, params.dialect),
    );
+}
+
+/** The range `[start, end)` as literals in `dialect`. */
+function boundRange(
+   start: WatermarkBound,
+   end: WatermarkBound,
+   dialect: string,
+): DeltaRange {
+   return {
+      from: renderSqlBound(start, dialect),
+      before: renderSqlBound(end, dialect),
+   };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -962,22 +977,42 @@ export function deltaStatements(params: {
     */
    windowDeletes?: readonly WindowDelete[];
 }): string[] {
-   const {
-      dialect,
-      quotedTablePath,
-      deltaSQL,
-      columns,
-      mergeKeys,
-      watermarkName,
-   } = params;
-   const q = (name: string) => quoteIdentifier(name, dialect);
-   const columnList = columns.map(q).join(", ");
+   const { dialect, quotedTablePath } = params;
+   const write = replaceStatements({
+      ...params,
+      replaced: deltaRange(params),
+   });
    const windowDeletes = windowDeleteStatements(
       dialect,
       quotedTablePath,
       params.windowDeletes,
    );
+   // A merge alone is one statement. Anything more commits together, so a
+   // reader never sees a range deleted without its rows, or the window's
+   // delete without the rows that replaced the window's edge.
+   if (write.length === 1 && windowDeletes.length === 0) return write;
+   return inOneTransaction(dialect, [...write, ...windowDeletes]);
+}
 
+/**
+ * The statements that write one delta's rows (`deltaSQL`) into a table, in
+ * both engines, with no transaction of their own: a MERGE on the identity
+ * columns with `mergeKeys`, else a DELETE of the rows `replaced` matches
+ * (every row when it is undefined) and an INSERT.
+ */
+export function replaceStatements(params: {
+   dialect: string;
+   quotedTablePath: string;
+   deltaSQL: string;
+   columns: readonly string[];
+   mergeKeys: readonly string[];
+   scopeColumns?: readonly string[];
+   /** The predicate a range replace deletes by. */
+   replaced?: string;
+}): string[] {
+   const { dialect, quotedTablePath, deltaSQL, columns, mergeKeys } = params;
+   const q = (name: string) => quoteIdentifier(name, dialect);
+   const columnList = columns.map(q).join(", ");
    if (mergeKeys.length > 0) {
       // `merge_key=` was chosen against the source AS WRITTEN, filtered to one
       // caller. The stored table is unfiltered, so a key value occurs once per
@@ -1011,25 +1046,14 @@ export function deltaStatements(params: {
          `WHEN NOT MATCHED THEN INSERT (${columnList}) ` +
             `VALUES (${columns.map((c) => `__s.${q(c)}`).join(", ")})`,
       );
-      if (windowDeletes.length === 0) return [clauses.join("\n")];
-      // The merge and the window's delete commit together, so a reader never
-      // sees the delete without the rows that replaced the window's edge.
-      return inOneTransaction(dialect, [clauses.join("\n"), ...windowDeletes]);
+      return [clauses.join("\n")];
    }
-
-   const range = deltaRange({
-      dialect,
-      watermarkName,
-      start: params.start,
-      end: params.end,
-   });
-   const body = [
-      `DELETE FROM ${quotedTablePath} WHERE ${range}`,
+   return [
+      `DELETE FROM ${quotedTablePath}` +
+         (params.replaced !== undefined ? ` WHERE ${params.replaced}` : ""),
       `INSERT INTO ${quotedTablePath} (${columnList}) ` +
          `SELECT ${columnList} FROM (${deltaSQL}) AS __s`,
-      ...windowDeletes,
    ];
-   return inOneTransaction(dialect, body);
 }
 
 /**
@@ -2043,9 +2067,7 @@ export function lateRowsSql(params: {
    const { dialect, quotedTablePath, windowSQL, matchColumns } = params;
    const q = (name: string) => quoteIdentifier(name, dialect);
    const w = q(params.watermark);
-   const inWindow =
-      `${w} >= ${renderSqlBound(params.from, dialect)} AND ` +
-      `${w} < ${renderSqlBound(params.to, dialect)}`;
+   const inWindow = rangeSql(w, boundRange(params.from, params.to, dialect));
    const alias = probeAlias("late_rows", dialect);
    if (matchColumns.length === 0) {
       return probeSelect(

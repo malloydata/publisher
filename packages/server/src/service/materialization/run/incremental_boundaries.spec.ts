@@ -501,7 +501,7 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
             end: "2026-01-02T00:00:00",
          });
          expect(out.sql).toContain(
-            `(("w" >= TIMESTAMP '2026-01-01 12:00:00' AND "w" < TIMESTAMP '2026-01-02 00:00:00') OR "w" IS NULL)`,
+            `("w" IS NULL OR ("w" >= TIMESTAMP '2026-01-01 12:00:00' AND "w" < TIMESTAMP '2026-01-02 00:00:00'))`,
          );
          expect(out.rows).toEqual(["1:1", "2:2", "3:1"]);
       });
@@ -535,7 +535,7 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
             start: "20",
             end: "30",
          });
-         expect(out.sql).toContain(`(("w" >= 20 AND "w" < 30) OR "w" IS NULL)`);
+         expect(out.sql).toContain(`("w" IS NULL OR ("w" >= 20 AND "w" < 30))`);
          expect(out.rows).toEqual(["1:1", "2:1", "4:1"]);
       });
 
@@ -710,7 +710,7 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
                [6, "2.5", 1],
             ],
          });
-         expect(out.read).toMatch(/ OR "w" >= 1\.5$/);
+         expect(out.read).toMatch(/ OR "w" >= 1\.5\)$/);
          expect(out.rows).toEqual(["1:1", "5:1", "6:1"]);
          expect(out.watermark).toBe("2.5");
       });

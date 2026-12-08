@@ -220,7 +220,7 @@ describe("buildOneSource: incremental refresh", () => {
       const script = statements.find((s) => s.startsWith("BEGIN;"));
       expect(script).toBeDefined();
       expect(script).toContain(
-         `DELETE FROM "orders_v1" WHERE (("order_date" >=`,
+         `DELETE FROM "orders_v1" WHERE ("order_date" IS NULL OR ("order_date" >=`,
       );
       expect(script).toContain(
          `INSERT INTO "orders_v1" ("order_date", "revenue")`,
@@ -325,7 +325,7 @@ describe("buildOneSource: incremental refresh", () => {
       );
       expect(block).toBeDefined();
       expect(block).toContain(
-         `DELETE FROM "orders_v1" WHERE (("order_date" >=`,
+         `DELETE FROM "orders_v1" WHERE ("order_date" IS NULL OR ("order_date" >=`,
       );
       expect(block).toContain(
          `INSERT INTO "orders_v1" ("order_date", "revenue")`,
