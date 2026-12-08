@@ -28,8 +28,8 @@ run, so it costs server time only. Per query it records:
   groups and filters by, its measures);
 - the source the query reads, from the path report, or from `run: <source> ->`
   on a server too old to send one;
-- a hash of the rows, which ignores row order and float noise in the last
-  digits.
+- a hash of the rows, which ignores row order and float noise past 12
+  significant digits.
 
 `--from` can also name an earlier query replay, which re-runs exactly that
 replay's queries. Use that for every later replay, so two replays time the same
@@ -205,11 +205,17 @@ python3 skills/eval-loop/scripts/flip_table.py --a <runs>/perf-01 --b <runs>/per
 
 Rows first. A query whose rows changed, or that ran before and now errors,
 **blocks**: the exit status is 1, and each one goes to the judge against its
-golden before anything is accepted. A query whose rows already moved between
-calls of one replay is marked unstable (a tie under a limit, say), and a
-changed hash on it is listed but does not block.
+golden before anything is accepted. Two floats within a relative 1e-9 are the
+same answer, checked on the rows each replay kept. A query the baseline ran and
+this replay did not also blocks, unless `--only` or a slice left it out on
+purpose. A query whose rows already moved between calls of one replay is marked
+unstable (a tie under a limit, say), and a changed hash on it is listed but does
+not block. A baseline replayed with another `--cold` or `--as-of` is refused:
+the difference would be the setting, not the edit.
 
-Then speed, only over queries whose rows held. A query is faster or slower when
+Then speed, only over queries whose rows held. A query no call timed is listed
+as not timed, never faster or slower: one the result cache answered on every
+call, on either side, or a table timed on live under simulation. A query is faster or slower when
 its median moved by more than the band AND by more than `--min-delta-ms`
 (default 10 ms). Below that floor, a 2 ms query doubling is jitter.
 

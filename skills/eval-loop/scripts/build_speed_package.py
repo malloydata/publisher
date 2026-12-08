@@ -32,7 +32,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 
 from build_run_package import read_json, read_jsonl, stamp_version, write_csv  # noqa: E402
-from query_replay import PHASE, compare  # noqa: E402
+from query_replay import PHASE, compare, load_rows  # noqa: E402
 from run_index import WORKING_COPY, version_label  # noqa: E402
 
 RUN_COLUMNS = ["run_id", "version", "started", "from_run", "repeats", "budget_ms",
@@ -64,12 +64,12 @@ def run_row(run: pathlib.Path) -> dict[str, Any]:
 
 def comparison_rows(base: pathlib.Path, run: pathlib.Path) -> list[dict[str, Any]]:
     """One row per query the two replays share, with the verdict `compare` gave it."""
-    A = read_jsonl(base / "results.jsonl")
-    B = read_jsonl(run / "results.jsonl")
+    A = load_rows(base, read_jsonl(base / "results.jsonl"))
+    B = load_rows(run, read_jsonl(run / "results.jsonl"))
     band = read_json(run / "run.json").get("latencyBand") or 0.2
     c = compare(A, B, band)
     verdict: dict[str, str] = {}
-    for k in ("rows_changed", "broke", "fixed", "query_changed", "unstable"):
+    for k in ("rows_changed", "broke", "fixed", "query_changed", "unstable", "rows_unverifiable"):
         verdict.update({q: k for q in c[k]})
     for k in ("faster", "slower"):
         verdict.update({e["qid"]: k for e in c[k]})

@@ -305,9 +305,10 @@ def versions(rows: list[dict[str, Any]],
 
 def speed(a: pathlib.Path, b: pathlib.Path) -> dict[str, Any]:
     """Query-by-query comparison of two query replays, as `query_replay.compare` makes it."""
-    from query_replay import compare
+    from query_replay import compare, load_rows
     band = json.loads((b / "run.json").read_text()).get("latencyBand") or 0.2
-    c = compare(read_jsonl(a / "results.jsonl"), read_jsonl(b / "results.jsonl"), band)
+    c = compare(load_rows(a, read_jsonl(a / "results.jsonl")),
+                load_rows(b, read_jsonl(b / "results.jsonl")), band)
     return {"faster": len(c["faster"]), "slower": len(c["slower"]),
             "rows_changed": len(c["rows_changed"]) + len(c["broke"]),
             "compared": c["compared"], "total_ratio": c["total_ratio"]}

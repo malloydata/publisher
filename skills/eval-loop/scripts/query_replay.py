@@ -46,8 +46,12 @@ what answered it from the path report (`served_by`: kind, table, `mode`,
 last digits. The rows themselves go in rows/<qid>.json (first 500).
 
 `--baseline <replay>` compares this replay with an earlier one, query by query:
-any query whose rows changed is listed first and makes the exit status 1,
-because a speed edit must not change an answer. Then each query is faster,
+any query whose rows changed, or that the baseline ran and this replay did not
+(unless --only or a slice left it out), is listed first and makes the exit
+status 1, because a speed edit must not change an answer. A baseline replayed
+with another --cold or --as-of is refused. A query the result cache answered
+on every call, on either side, is not timed, so it is neither faster nor
+slower. Then each query is faster,
 slower, or within the band (`latency_band` in eval.toml, default 20%; a change
 under `--min-delta-ms` is noise however large its ratio). `flip_table.py` prints
 the same comparison for any two replays.
@@ -276,6 +280,15 @@ def queries_from(run: pathlib.Path, default_model: str | None) -> list[dict[str,
 
 # --------------------------------------------------------------------------- rows
 
+# Significant digits a float keeps in `rows_sha`. It was 9, which hashed two
+# answers that differ in the 10th digit as the same rows, so compare() never
+# looked at them. A difference past 12 digits is summation-order noise; one
+# between 9 and 12 is decided by rows_close, which needs the rows. Recorded on
+# each replay row (`rows_sha_digits`): a hash made at another precision is not
+# compared with this one.
+ROWS_SHA_DIGITS = 12
+
+
 def canon(v: Any) -> Any:
     """A value with float noise in the last digits removed. A persisted table
     can sum in another order and differ in the fifteenth digit, which is not a
@@ -286,7 +299,7 @@ def canon(v: Any) -> Any:
         # A whole number as an int: a sum that lands on one arrives as 9212760
         # from one path and 9212760.0 from another, and the two hashed apart,
         # so every rollup over a float sum read as "rows changed".
-        r = float(f"{v:.9g}")
+        r = float(f"{v:.{ROWS_SHA_DIGITS}g}")
         return int(r) if r.is_integer() else r
     if isinstance(v, dict):
         return {str(k): canon(x) for k, x in v.items()}
@@ -606,6 +619,7 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
         correlation_ids=[c.get("queryCorrelationId") for c in timed],
         warmup_correlation_id=calls[0].get("queryCorrelationId"),
         rows_sha=rows_sha(calls[-1]["rows"]),
+        rows_sha_digits=ROWS_SHA_DIGITS,
         n_rows=len(calls[-1]["rows"]),
         # Different rows from the same query on the same model: the query is
         # not deterministic (a tie under a limit, an unordered nest), so a
@@ -966,15 +980,34 @@ def complete_rows(r: dict[str, Any]) -> bool:
     return isinstance(r.get("rows"), list) and r.get("n_rows") == len(r["rows"])
 
 
+def same_sha(a: dict[str, Any], b: dict[str, Any]) -> bool | None:
+    """Whether two replay rows hash to the same rows, or None when their hashes
+    cannot say: made at different precisions (a replay from before
+    ROWS_SHA_DIGITS) with the rows not both kept whole to hash again."""
+    if a.get("rows_sha_digits") == b.get("rows_sha_digits"):
+        return a["rows_sha"] == b["rows_sha"]
+    if complete_rows(a) and complete_rows(b):
+        return rows_sha(a["rows"]) == rows_sha(b["rows"])
+    return None
+
+
 def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
             min_delta_ms: float = DEFAULT_MIN_DELTA_MS,
-            moved: dict[str, list[int]] | None = None) -> dict[str, Any]:
+            moved: dict[str, list[int]] | None = None,
+            expected: set[str] | None = None) -> dict[str, Any]:
     """Query-by-query comparison of two replays.
 
     Only a query with the same text and givens in both is compared. Rows first:
-    a query whose rows changed, or that ran before and errors now, blocks. Speed
-    second, only over queries whose rows held: faster or slower when the median
-    moved by more than `band` of the old median AND by more than `min_delta_ms`.
+    a query whose rows changed, or that ran before and errors now, blocks. So
+    does a query the old replay ran and the new one did not (`missing`), unless
+    the new replay was narrowed on purpose: `expected` is then the qids it set
+    out to run, and only those count as missing. Rows are compared on `old`'s
+    rows as well as its hash, so load them (load_rows) for a stored replay.
+    Speed second, only over queries whose rows held and whose time is the
+    query's: faster or slower when the median moved by more than `band` of the
+    old median AND by more than `min_delta_ms`. A query no call timed (a table
+    timed on live under simulation, or a result cache that answered every
+    call, on either side) is `not_timed`.
 
     `moved` names the sources whose data differs between the two replays
     (data_moved). A stored table holds its source as of its build, so on such
@@ -986,6 +1019,8 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
     B = {r["qid"]: r for r in new}
     moved = moved or {}
     out: dict[str, Any] = {"compared": 0, "rows_changed": [], "broke": [], "fixed": [],
+                           "missing": sorted(q for q in set(A) - set(B) if expected is None or q in expected),
+                           "added": sorted(set(B) - set(A)), "rows_unverifiable": [],
                            "query_changed": [], "unstable": [], "not_timed": [],
                            "data_moved": [], "moved_sources": moved, "within_float_tolerance": [], "faster": [],
                            "slower": [],
@@ -1005,10 +1040,15 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
             out["fixed"].append(qid)
             continue
         out["compared"] += 1
-        if a["rows_sha"] != b["rows_sha"] and complete_rows(a) and complete_rows(b) \
+        same = same_sha(a, b)
+        if not same and complete_rows(a) and complete_rows(b) \
                 and rows_close(a["rows"], b["rows"]):
             out["within_float_tolerance"].append(qid)
-        elif a["rows_sha"] != b["rows_sha"]:
+        elif same is None:
+            # Hashed at another precision and too many rows kept to hash again.
+            out["rows_unverifiable"].append(qid)
+            continue
+        elif not same:
             if a.get("unstable_rows") or b.get("unstable_rows"):
                 out["unstable"].append(qid)
                 continue
@@ -1016,9 +1056,11 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
                 out["rows_changed"].append(qid)
                 continue
             out["data_moved"].append(qid)
-        if a.get("table_time") is False or b.get("table_time") is False:
-            # A table that was routed to but timed on live: its speed was
-            # never measured, so it is neither faster nor slower.
+        if a.get("table_time") is False or b.get("table_time") is False \
+                or "every call" in (a.get("result_cache"), b.get("result_cache")):
+            # A table that was routed to but timed on live, or a query the
+            # result cache answered on every call: its speed was never
+            # measured, so it is neither faster nor slower.
             out["not_timed"].append(qid)
             continue
         tot_a += a["median_ms"]
@@ -1038,8 +1080,23 @@ def compare(old: list[dict[str, Any]], new: list[dict[str, Any]], band: float,
     out["total_before_ms"] = round(tot_a, 1)
     out["total_after_ms"] = round(tot_b, 1)
     out["total_ratio"] = round(tot_b / tot_a, 3) if tot_a else None
-    out["blocked"] = bool(out["rows_changed"] or out["broke"])
+    out["blocked"] = bool(out["rows_changed"] or out["broke"] or out["missing"]
+                          or out["rows_unverifiable"])
     return out
+
+
+def load_rows(run: pathlib.Path, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A stored replay's rows put back on its result rows. results.jsonl holds
+    the hash and rows/<qid>.json the rows: without them compare() could only
+    read the hash, and the float tolerance check never ran against a baseline."""
+    for r in rows:
+        f = run / "rows" / f"{r.get('qid')}.json"
+        if "rows" not in r and f.is_file():
+            try:
+                r["rows"] = json.loads(f.read_text())
+            except ValueError:
+                pass
+    return rows
 
 
 def fmt_compare(c: dict[str, Any], before: str, after: str) -> list[str]:
@@ -1052,6 +1109,17 @@ def fmt_compare(c: dict[str, Any], before: str, after: str) -> list[str]:
         for q in c["broke"]:
             lines.append(f"    now errors    {q}")
         lines.append("  Judge each changed query against its golden before accepting anything.")
+    if c.get("missing"):
+        lines.append(f"  BLOCKED: {len(c['missing'])} queries {before} ran were not run here, so their "
+                     f"answers were never checked: {', '.join(c['missing'][:12])}. Fix: replay the same "
+                     f"queries (--from {before}), or narrow with --only or --slice to leave them out "
+                     f"on purpose")
+    if c.get("rows_unverifiable"):
+        lines.append(f"  BLOCKED: {before} hashed its rows at another precision and kept too few rows to "
+                     f"hash again, so these answers cannot be checked: {', '.join(c['rows_unverifiable'][:12])}. "
+                     f"Fix: replay the baseline again")
+    if c.get("added"):
+        lines.append(f"  not compared, new in this replay: {', '.join(c['added'][:12])}")
     for q in c["unstable"]:
         lines.append(f"  rows differ, but the query is not deterministic: {q}")
     if c.get("data_moved"):
@@ -1064,8 +1132,8 @@ def fmt_compare(c: dict[str, Any], before: str, after: str) -> list[str]:
     if c["query_changed"]:
         lines.append(f"  not compared, query text changed: {', '.join(c['query_changed'])}")
     if c.get("not_timed"):
-        lines.append(f"  speed not compared, the table was routed to but timed on live "
-                     f"(simulated): {', '.join(c['not_timed'])}")
+        lines.append(f"  speed not compared, no call timed the query (a table timed on live under "
+                     f"simulation, or the result cache answered every call): {', '.join(c['not_timed'])}")
     for label, xs in (("faster", c["faster"]), ("slower", c["slower"])):
         for e in xs:
             lines.append(f"  {label:7s} {e['qid'][:44]:44s} {e['before_ms']:>9.1f} -> "
@@ -1209,11 +1277,35 @@ def unauthorized(publisher: str) -> str:
     return f"401 from {host}: set EVAL_PUBLISHER_TOKEN to a token for that host{held}"
 
 
+def unlike_baseline(a: argparse.Namespace) -> str | None:
+    """Why this replay cannot be compared with `--baseline`, or None.
+
+    A cold replay times the warehouse and a warm one may time its cache; two
+    replays cut off at different `--as-of` times read different rows. Either
+    difference reads as a speed change, or a changed answer, that no edit made.
+    A setting the baseline never recorded is not counted as different."""
+    try:
+        was = json.loads((a.baseline / "run.json").read_text())
+    except (OSError, ValueError):
+        return None
+    now = {"cold": getattr(a, "cold", False) is True, "asOf": getattr(a, "as_of", None)}
+    flags = {"cold": "--cold", "asOf": "--as-of"}
+    moved = [f"{flags[k]} {was[k]!r} there and {v!r} here" for k, v in now.items()
+             if k in was and was[k] != v]
+    if not moved:
+        return None
+    return (f"Invalid --baseline {a.baseline.name}: it was replayed with other settings "
+            f"({'; '.join(moved)}), so a difference would be the setting, not the edit. "
+            f"Fix: replay with the baseline's settings, or replay the baseline again with these")
+
+
 def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     held = [f for f in ("run.json", "results.jsonl") if (a.out / f).exists()]
     if held:
         raise SystemExit(f"{a.out} already holds a run ({', '.join(held)}). "
                          "Fix: pass a new --label or --out.")
+    if a.baseline and unlike_baseline(a):
+        raise SystemExit(unlike_baseline(a))
     if a.queries:
         default_model = a.model_path or cfg.set_meta.get("targetModelPath")
         queries = workload(a.queries, default_model)
@@ -1296,7 +1388,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     summary["source_rows_calls"] = {}
     summary["source_rows"] = source_rows(a, rows, vid, summary["source_rows_calls"])
     if a.baseline:
-        base_rows = ledger.read_jsonl(a.baseline / "results.jsonl")
+        base_rows = load_rows(a.baseline, ledger.read_jsonl(a.baseline / "results.jsonl"))
         try:
             base_summary = json.loads((a.baseline / "summary.json").read_text())
         except (OSError, ValueError):
@@ -1304,7 +1396,8 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         summary["compare"] = {"baseline": a.baseline.name,
                               **compare(base_rows, rows, a.band, a.min_delta_ms,
                                         data_moved(base_summary.get("source_rows"),
-                                                   summary["source_rows"]))}
+                                                   summary["source_rows"]),
+                                        {q["qid"] for q in queries} if (picked or a.only) else None)}
         before = base_summary.get("build")
         summary["compare"]["build_before"] = before
         try:

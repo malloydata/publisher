@@ -401,10 +401,13 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     if replay is not None:
         s = json.loads((replay / "summary.json").read_text()) if (replay / "summary.json").exists() else {}
         c = s.get("compare")
-        rules["rows held"] = {"ok": bool(c) and not c.get("blocked"),
+        # A comparison over no query held nothing: every query errored, was
+        # missing, or changed its text.
+        rules["rows held"] = {"ok": bool(c) and not c.get("blocked") and c.get("compared", 0) > 0,
                               "detail": ("no comparison in that replay: run it with --baseline"
                                          if not c else f"{len(c['rows_changed'])} changed, "
-                                         f"{len(c['broke'])} broke, over {c['compared']}")}
+                                         f"{len(c['broke'])} broke, "
+                                         f"{len(c.get('missing') or [])} missing, over {c['compared']}")}
     if doubted or any(r["ok"] is False for r in rules.values()):
         decision = "rejected"
     elif any(r["ok"] is None for r in rules.values()):

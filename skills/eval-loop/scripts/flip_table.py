@@ -624,7 +624,7 @@ def retrieval_report(args: argparse.Namespace, la: str, lb: str, phases: list[An
 
 def speed_report(args: argparse.Namespace, la: str, lb: str, phases: list[Any]) -> int:
     """Two query replays, query by query: rows first, then speed."""
-    from query_replay import compare, fmt_compare
+    from query_replay import compare, fmt_compare, load_rows
     if phases != ["query-replay", "query-replay"]:
         print(f"one run is a query replay and the other is not ({phases[0]}, {phases[1]}): "
               "a speed comparison needs two query replays.")
@@ -634,8 +634,8 @@ def speed_report(args: argparse.Namespace, la: str, lb: str, phases: list[Any]) 
         if ca.get(k) != cb.get(k):
             print(f"note: {k} differs ({ca.get(k)} vs {cb.get(k)})")
     band = args.latency_band or cb.get("latencyBand") or 0.2
-    A = [json.loads(x) for x in (args.a / "results.jsonl").read_text().splitlines() if x.strip()]
-    B = [json.loads(x) for x in (args.b / "results.jsonl").read_text().splitlines() if x.strip()]
+    A = load_rows(args.a, [json.loads(x) for x in (args.a / "results.jsonl").read_text().splitlines() if x.strip()])
+    B = load_rows(args.b, [json.loads(x) for x in (args.b / "results.jsonl").read_text().splitlines() if x.strip()])
     if args.slice or args.tag:
         if not args.set_dir:
             print("--slice and --tag need --set, to read the set's slices.json and tags")

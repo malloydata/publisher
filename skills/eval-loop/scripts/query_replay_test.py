@@ -96,6 +96,11 @@ class Rows(unittest.TestCase):
         self.assertEqual(qr.rows_sha([{"s": 9212759.99999999}]), qr.rows_sha([{"s": 9212760}]))
         self.assertNotEqual(qr.rows_sha([{"s": 9212761}]), qr.rows_sha([{"s": 9212760}]))
 
+    def test_a_difference_in_the_tenth_digit_changes_the_hash(self):
+        # At 9 digits each pair hashed as the same rows, so compare() never looked.
+        for x, y in ((123456789.4, 123456789.0), (1e15, 1e15 + 4e5), (0.1234567891, 0.1234567894)):
+            self.assertNotEqual(qr.rows_sha([{"x": x}]), qr.rows_sha([{"x": y}]), (x, y))
+
 
 class Timing(unittest.TestCase):
     def a(self, repeats=3):
@@ -397,7 +402,8 @@ class Simulated(PathReport):
         self.assertEqual(c["not_timed"], ["a"])
         self.assertEqual([e["qid"] for e in c["faster"]], ["b"])
         self.assertEqual((c["total_before_ms"], c["total_after_ms"]), (1000, 200))
-        self.assertIn("speed not compared, the table was routed to but timed on live (simulated): a",
+        self.assertIn("speed not compared, no call timed the query (a table timed on live under "
+                      "simulation, or the result cache answered every call): a",
                       "\n".join(qr.fmt_compare(c, "x", "y")))
 
 
@@ -1156,6 +1162,65 @@ class SameAnswersOnAGrowingLog(unittest.TestCase):
         new = [{**old[0], "rows_sha": "2", "rows": b}]
         c = qr.compare(old, new, 0.2)
         self.assertEqual((c["rows_changed"], c["within_float_tolerance"], c["blocked"]), ([], ["q"], False))
+
+    def test_a_stored_baselines_rows_are_read_so_the_float_check_runs(self):
+        # results.jsonl keeps the hash; the rows are in rows/<qid>.json.
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        def row(v):
+            rows = [{"k": "a", "v": v}]
+            return {"qid": "q", "query": "run: s -> v", "givens": None, "error": None, "median_ms": 100.0,
+                    "rows_sha": qr.rows_sha(rows), "rows_sha_digits": qr.ROWS_SHA_DIGITS, "n_rows": 1,
+                    "rows": rows}
+        base = row(1000.000000001)   # 8e-12 apart: past 12 digits, inside rows_close
+        (d / "rows").mkdir()
+        (d / "rows" / "q.json").write_text(json.dumps(base.pop("rows")))
+        qr.ledger.write_events(d / "results.jsonl", [base])
+        stored = qr.load_rows(d, qr.ledger.read_jsonl(d / "results.jsonl"))
+        c = qr.compare(stored, [row(1000.000000009)], 0.2)
+        self.assertEqual((c["rows_changed"], c["within_float_tolerance"], c["blocked"]), ([], ["q"], False))
+
+    def test_a_hash_made_at_another_precision_is_hashed_again_or_blocks(self):
+        rows = [{"k": "a", "v": 0.1234567891}]
+        old = {"qid": "q", "query": "run: s -> v", "givens": None, "error": None, "median_ms": 100.0,
+               "rows_sha": "nine-digit-hash", "n_rows": 1, "rows": rows}
+        new = {**old, "rows_sha": qr.rows_sha(rows), "rows_sha_digits": qr.ROWS_SHA_DIGITS}
+        c = qr.compare([old], [new], 0.2)
+        self.assertEqual((c["rows_changed"], c["rows_unverifiable"], c["blocked"]), ([], [], False))
+        # Too many rows kept to hash again: it cannot be checked, so it blocks.
+        c = qr.compare([{**old, "n_rows": 900}], [new], 0.2)
+        self.assertEqual((c["rows_unverifiable"], c["blocked"]), (["q"], True))
+
+
+class CompareWhatWasNotMeasured(unittest.TestCase):
+    def test_a_query_the_cache_answered_on_every_call_is_not_timed(self):
+        for old, new in ((result("q", 3000, result_cache="repeats"), result("q", 200, result_cache="every call")),
+                         (result("q", 200, result_cache="every call"), result("q", 3000))):
+            c = qr.compare([old], [new], 0.2)
+            self.assertEqual((c["faster"], c["slower"], c["not_timed"]), ([], [], ["q"]))
+
+    def test_a_query_the_candidate_did_not_run_blocks_unless_it_was_narrowed_out(self):
+        c = qr.compare([result("q1", 100), result("q2", 5000)], [result("q1", 50)], 0.2)
+        self.assertEqual((c["missing"], c["blocked"]), (["q2"], True))
+        self.assertIn("BLOCKED: 1 queries x ran were not run here", "\n".join(qr.fmt_compare(c, "x", "y")))
+        c = qr.compare([result("q1", 100), result("q2", 5000)], [result("q1", 50)], 0.2, expected={"q1"})
+        self.assertEqual((c["missing"], c["blocked"]), ([], False))
+        c = qr.compare([result("q1", 100)], [result("q1", 50), result("q3", 9)], 0.2)
+        self.assertEqual((c["added"], c["blocked"]), (["q3"], False))
+
+    def test_a_baseline_replayed_cold_or_at_another_cutoff_is_refused(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        (d / "run.json").write_text(json.dumps({"cold": True, "asOf": None}))
+        a = argparse.Namespace(baseline=d, cold=False, as_of=None)
+        self.assertIn("--cold True there and False here", qr.unlike_baseline(a))
+        a.cold, a.as_of = True, "2026-12-01"
+        self.assertIn("--as-of None there and '2026-12-01' here", qr.unlike_baseline(a))
+        a.as_of = None
+        self.assertIsNone(qr.unlike_baseline(a))
+        (d / "run.json").write_text("{}")   # a replay that never recorded either
+        self.assertIsNone(qr.unlike_baseline(argparse.Namespace(baseline=d, cold=False, as_of="x")))
+
 
 class AnsweringVersion(unittest.TestCase):
     """Which release ran the queries: the host's behind a proxy, never the local one."""

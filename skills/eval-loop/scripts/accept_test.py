@@ -202,6 +202,16 @@ class Rules(unittest.TestCase):
         r = self.check(*self.cands(2))
         self.assertEqual(r["rerunTries"], {"baseline": {"fix": 4}, "candidate": {"fix": 3}})
 
+    def test_rows_held_needs_a_query_compared(self):
+        rp = self.root / "replay"
+        rp.mkdir()
+        bases, cands = self.more_bases(4), self.cands(5)
+        for compared, ok in ((0, False), (3, True)):
+            (rp / "summary.json").write_text(json.dumps({"compare": {
+                "compared": compared, "blocked": False, "rows_changed": [], "broke": [], "missing": []}}))
+            r = accept.check(self.cfg, bases, cands, None, rp)
+            self.assertEqual(r["rules"]["rows held"]["ok"], ok, compared)
+
     def test_a_moved_judge_is_not_one_change(self):
         good = {"fix": "match", "keep": "match", "held": "match"}
         r = self.check(run(self.runs / "a", good, judgeModel="opus"),
