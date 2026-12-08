@@ -637,11 +637,6 @@ export class PackageMaterialization {
       return this.binding.bindCompiled(update);
    }
 
-   /** See {@link BindingLifecycle.bind}. */
-   bind(update: BindUpdate): void {
-      this.binding.bind(update);
-   }
-
    /** See {@link BindingLifecycle.recordManifestBound}. */
    recordManifestBound(key: string): void {
       this.binding.recordManifestBound(key);

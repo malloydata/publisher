@@ -164,7 +164,7 @@ describe("a v1 #@ preaggregate rollup's annotations", () => {
       await connection.runSQL(
          `CREATE OR REPLACE TABLE built_rollup AS ${rollup.sql}`,
       );
-      pkg.materialization().bind({
+      await pkg.materialization().bindCompiled({
          database: {
             [ids[0]]: {
                tableName: "built_rollup",

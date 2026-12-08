@@ -241,7 +241,7 @@ async function buildDaily(pkg: Package, table: string): Promise<string> {
       "duck",
    )) as DuckDBConnection;
    await connection.runSQL(`CREATE OR REPLACE TABLE ${table} AS ${entry.sql}`);
-   pkg.materialization().bind({
+   await pkg.materialization().bindCompiled({
       database: {
          [entry.sourceEntityId]: {
             tableName: table,
@@ -378,7 +378,7 @@ async function buildAll(pkg: Package): Promise<void> {
          connectionName: "duckdb",
       };
    }
-   pkg.materialization().bind({ database: database as never });
+   await pkg.materialization().bindCompiled({ database: database as never });
 }
 
 describe("the verdicts and path report agree on one package", () => {

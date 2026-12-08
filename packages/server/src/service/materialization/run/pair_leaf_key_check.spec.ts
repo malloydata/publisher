@@ -209,12 +209,16 @@ describe("a pair table's leaf key check, on a build", () => {
    // any table is written: a run that fails part-way, or a rewrite that
    // brings a NULL or repeated key, never leaves a pass bound over rows it
    // did not check.
-   it("is forgotten on the models' database bindings when a run is about to write the table", () => {
+   it("is forgotten on the models' database bindings when a run is about to write the table", async () => {
       const model = {
          setServedCopyContext: () => {},
          setStringCapabilityReader: () => {},
          setScopeFactsRecorder: () => {},
          prepareServedCopy: async () => {},
+         prepareServedCopyOver: async () => {},
+         refreshStringCapabilities: async () => {},
+         servedCopyStale: () => false,
+         recordScopeFactsOver: async () => {},
          persistedViewBuilds: () => [],
          servedCopyProblems: () => [],
          gateLoadWarnings: () => [],
@@ -257,7 +261,7 @@ describe("a pair table's leaf key check, on a build", () => {
          materialization
             .snapshot()
             .bindings.find((b) => b.virtualHandle === "a");
-      materialization.bind({
+      await materialization.bindCompiled({
          databaseAsGiven: true,
          database: {
             a: {
@@ -272,7 +276,7 @@ describe("a pair table's leaf key check, on a build", () => {
       expect(bound()?.tablePath).toBe('"flights_pairs"');
       expect(bound()?.primaryKeys).toBeUndefined();
       // A later bind whose contract records a check again pushes it.
-      materialization.bind({
+      await materialization.bindCompiled({
          databaseAsGiven: true,
          database: {
             a: {
