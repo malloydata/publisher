@@ -17,8 +17,8 @@ SPDX-License-Identifier: MIT
 
 ## 1. Goal
 
-Let a BI tool (Power BI, Tableau, Looker, Omni) connect straight to the tables Publisher keeps in its
-managed DuckLake storage, and query them with the tool's own SQL, without going through a Malloy
+Let a BI tool (Power BI, Tableau, Looker, Omni) connect straight to the tables Publisher keeps in
+its managed DuckLake storage, and query them with the tool's own SQL, without going through a Malloy
 model.
 
 The tables in scope are the ones Publisher writes and serves:
@@ -26,7 +26,8 @@ The tables in scope are the ones Publisher writes and serves:
 - an [extract](extracts.md)'s copy, built into a storage destination's `destinationSchema` as
   `<target>__x<hash>__g<generation>`;
 - a stored source (`#(materialize)`, `#@ persist`, a `#(rollup)`) built into a `managed` DuckLake
-  connection's own catalog ([connections.md](connections.md#a-managed-connection-writes-with-its-destinations-credentials)).
+  connection's own catalog
+  ([connections.md](connections.md#a-managed-connection-writes-with-its-destinations-credentials)).
 
 Why: a team that already reports in a BI tool wants the curated, refreshed tables a package defines
 without re-modelling them in the tool, and without a second copy in another warehouse.
@@ -92,8 +93,8 @@ Neither is a substitute for running the tools against our own endpoint, which is
 | E | **MotherDuck's Postgres endpoint** | A hosted Postgres endpoint over MotherDuck databases | Per its docs, Power BI, Tableau and Looker; Omni connects to MotherDuck natively | Its own | Hosted service | A MotherDuck token | Its databases |
 
 Option E is evidence, not a candidate: it serves databases in a MotherDuck account, so using it
-would mean moving the catalog there. Option D is available today but does not reach BI tools, and its
-shared-token, allow-everything defaults are no answer for end users as they stand; it is a later
+would mean moving the catalog there. Option D is available today but does not reach BI tools, and
+its shared-token, allow-everything defaults are no answer for end users as they stand; it is a later
 front on the same policy for DuckDB-native users ([section 12](#12-phases)).
 
 ### Postgres-wire servers for option A
@@ -114,14 +115,16 @@ table AM was closed and became a fork, `pg_ducklake` (relytcloud, MIT, v1.0.3 on
 keeps its own DuckLake catalog inside that Postgres rather than attaching one written elsewhere. We
 probed it locally on 2026-12-08, in a throwaway container of the published image
 `pgduckdb/pgduckdb:18-v1.2.2` (Postgres 18, pg_duckdb 1.2.2). The steps: `select
-duckdb.install_extension('ducklake')`; in one `psql` session, `ATTACH 'ducklake:/tmp/lake/meta.ducklake'
-AS lake (DATA_PATH '/tmp/lake/data')` through `duckdb.raw_query`, create `lake.orders` (10 rows) and
-read it back with `duckdb.query`; then, in new sessions, read it without attaching, attach it
-`(READ_ONLY)` and read it, select it as a Postgres relation, query `information_schema`, and create a
-typed view over `duckdb.query(…)` and read it from a further new session. That probe found:
+duckdb.install_extension('ducklake')`; in one `psql` session, `ATTACH
+'ducklake:/tmp/lake/meta.ducklake' AS lake (DATA_PATH '/tmp/lake/data')` through `duckdb.raw_query`,
+create `lake.orders` (10 rows) and read it back with `duckdb.query`; then, in new sessions, read it
+without attaching, attach it `(READ_ONLY)` and read it, select it as a Postgres relation, query
+`information_schema`, and create a typed view over `duckdb.query(…)` and read it from a further new
+session. That probe found:
 
-- `duckdb.install_extension('ducklake')` works, and `duckdb.raw_query($$ ATTACH 'ducklake:…' AS lake (READ_ONLY) $$)`
-  attaches a catalog another client wrote. `duckdb.query($$ select … from lake.orders $$)` reads it.
+- `duckdb.install_extension('ducklake')` works, and `duckdb.raw_query($$ ATTACH 'ducklake:…' AS lake
+  (READ_ONLY) $$)` attaches a catalog another client wrote. `duckdb.query($$ select … from
+  lake.orders $$)` reads it.
 - The attach lasts for **one backend session**. A new session fails with
   `Catalog Error: … schema "lake" does not exist`, and none of pg_duckdb's 28 `duckdb.*` settings
   runs SQL when a session's DuckDB instance starts.
@@ -144,19 +147,19 @@ Postgres wire to BI tools, attaches the managed DuckLake catalog read-only, and 
 table under its declared name. A gated table is not refused: it carries its gates, compiled to
 predicates, and the sidecar's DuckDB applies them to every statement before bind. The pieces:
 
-- **An enforcement layer inside DuckDB**, on DuckDB 2.0's `parser_override` hook, which rewrites a
-  statement's syntax tree before it is bound. `hugr-lab/duckdb-acl` already does this
+- **An enforcement layer inside DuckDB**, a grammar extension on DuckDB 2.0's PEG parser that
+  decides and rewrites each statement before it is bound. `hugr-lab/duckdb-acl` already does this
   ([section 6](#6-enforcement-inside-duckdb)); phase 0 decides whether to fork and pin it or to
-  write our own on the same hook.
+  write our own the same way.
 - **A storage boundary inside DuckDB**: one DuckDB instance per credential, its file access confined
   to the granted tables' generation folders, then locked ([section 7](#7-the-storage-boundary)).
-- **A policy document** that Publisher's facts produce: for each exposed table, its virtual name, the
-  physical generation it maps to, its compiled predicates, its columns and classes, and the grants
-  ([section 8](#8-the-policy-document)).
-- **Fronts that only authenticate and bind.** Postgres wire for BI tools first; Quack and Arrow Flight
-  SQL later. A front authenticates a credential and binds its connection to that credential's role
-  before any client SQL runs. Enforcement does not depend on the front, so every front shares one
-  policy, and the sidecar keeps no statement check of its own.
+- **A policy document** that Publisher's facts produce: for each exposed table, its virtual name,
+  the physical generation it maps to, its compiled predicates, its columns and classes, and the
+  grants ([section 8](#8-the-policy-document)).
+- **Fronts that only authenticate and bind.** Postgres wire for BI tools first; Quack and Arrow
+  Flight SQL later. A front authenticates a credential and binds its connection to that credential's
+  role before any client SQL runs. Enforcement does not depend on the front, so every front shares
+  one policy, and the sidecar keeps no statement check of its own.
 - **Credentials are per user and read-only**, issued by the control plane in the managed offering
   and listed by the operator in open source. Postgres wire cannot sit behind the HTTP gateway that
   fronts Publisher, so the sidecar authenticates its own connections
@@ -179,8 +182,8 @@ tool, and needs its per-session attach solved first ([section 3](#3-the-options)
 **Option B is the simplest and is not recommended as the product path.** Handing a BI user the
 catalog's Postgres role and the bucket's key puts both on every desktop that connects, shows every
 schema the role can read under physical names that change on every rebuild, cannot reach Looker or
-Omni, enforces no gate, and reaches the cloud tools only through gateways the customer runs. It stays
-documented as what an operator can already do by hand, with those costs stated.
+Omni, enforces no gate, and reaches the cloud tools only through gateways the customer runs. It
+stays documented as what an operator can already do by hand, with those costs stated.
 
 ## 5. How it fits together
 
@@ -195,12 +198,12 @@ Publisher workers ─per-version facts─▶ controller ─policy document─▶
 ```
 
 1. A package declares which of its extracts and stored tables are exposed. Each Publisher worker
-   computes, per package version, the facts the policy needs ([section 8](#8-the-policy-document)) and
-   reports them with the build plan.
+   computes, per package version, the facts the policy needs ([section 8](#8-the-policy-document))
+   and reports them with the build plan.
 2. A **controller** joins those facts across the tenant: which gated sources overlap which
-   exposures, what predicates each exposed table carries, which credentials hold which grants. In the
-   managed offering it is the Credible control plane, from its binding records; on a single node it
-   is Publisher itself, over its own packages.
+   exposures, what predicates each exposed table carries, which credentials hold which grants. In
+   the managed offering it is the Credible control plane, from its binding records; on a single node
+   it is Publisher itself, over its own packages.
 3. The controller publishes the **policy document**, versioned. The sidecar long-polls it.
 4. For each credential the sidecar keeps one DuckDB instance: the catalog attached `READ_ONLY` at a
    pinned snapshot, the policy loaded into the enforcement layer, file access confined to that
@@ -208,37 +211,49 @@ Publisher workers ─per-version facts─▶ controller ─policy document─▶
    credential's role before any client SQL.
 
 The sidecar's DuckDB must attach the catalog's format: it pins a DuckDB whose `ducklake` extension
-covers the formats Publisher's pinned engine writes ([catalog-format compatibility](ducklake.md#catalog-format-compatibility)),
-and refuses to start otherwise. The enforcement layer needs DuckDB 2.0; Publisher's own engine is
-pinned at 1.5 today, so the two are pinned separately and the catalog format is what they share.
+covers the formats Publisher's pinned engine writes ([catalog-format
+compatibility](ducklake.md#catalog-format-compatibility)), and refuses to start otherwise. The
+enforcement layer needs DuckDB 2.0; Publisher's own engine is pinned at 1.5 today, so the two are
+pinned separately and the catalog format is what they share.
 
 ## 6. Enforcement inside DuckDB
 
 ### What DuckDB and DuckLake give, and what they do not
 
-DuckDB 2.0 core has no `GRANT` and no row security. DuckLake 1.1 (released 2026-10-21 with DuckDB 2.0)
-leaves access control to the catalog database's grants and the storage paths; its docs describe
+DuckDB 2.0 core has no `GRANT` and no row security. DuckLake 1.1 (released 2026-10-21 with DuckDB
+2.0) leaves access control to the catalog database's grants and the storage paths; its docs describe
 reader and writer roles and storage policies, and roles in DuckLake itself are named a priority for
 DuckLake 2.0. Neither restricts what a session that has attached the catalog may read.
 
-DuckDB 2.0 does have `parser_override`: an extension may take a statement's text and hand back
-rewritten statements before bind (`allow_parser_override_extension`, with default, fallback and
-strict modes, in DuckDB's source). It is not in 2.0's public documentation, so it is an internal
-API that a patch release may change; that is a reason to pin.
+DuckDB 2.0 does let an extension extend the parser. Its PEG parser takes **grammar extensions**,
+switched on per connection by the local setting `active_grammar_extensions` (default `[shell]`), and
+a global `allow_parser_override_extension` (default `DEFAULT`) lets an extension's `parser_override`
+take a statement's text instead. Both settings are in 2.0's configuration reference; the APIs an
+extension uses to register either are not documented, so they are internal and a patch release may
+change them. That is a reason to pin.
 
-`hugr-lab/duckdb-acl` (MIT, created 2026-08-19, three stars, no tagged release, active on
-2026-12-08) builds access control on that hook, for DuckDB 2.0.1. From its README and security model:
+`hugr-lab/duckdb-acl` builds access control as a grammar extension, for DuckDB 2.0.1. It is MIT,
+was created 2026-08-19, has three stars, one tag (`pre-platform-split`) and no release, and was
+active on 2026-12-08. Until that day it used `parser_override`; its spec 200 (stage 4b merged
+2026-12-08) replaced the override with grammar rules: no `parser_override` is registered, acl's
+grammar is put in each connection's `active_grammar_extensions` as the connection opens (and again
+after a statement that cleared it), and `allow_parser_override_extension` stays `DEFAULT`. From its
+README, security model and settings:
 
 - a policy catalog of roles, grants and **virtual objects** mapped to physical ones (a virtual
   catalog, schema and table resolved to `phys.schema.table`);
 - **row-level predicates** on a table grant, with claims filled from the session by
   `acl_claim('<name>')`, and **column masks**;
-- a **default-deny function gate**: a function is refused unless a granted category holds it.
-  `read_parquet` and the other readers, and `stats`, `pragma_*` and the `duckdb_*` listings it does
-  not substitute, are in categories no role has until granted; `ducklake_*`, `query`, `quack_*` and
-  the scanners' `*_query` functions are in a never set no grant reopens;
+- a **default-deny function gate**: a function or macro is refused unless a granted category holds
+  it. `read_parquet` and the other readers, and `stats`, `pragma_*` and the `duckdb_*` listings it
+  does not substitute, are in categories no role has until granted; `ducklake_*`, `query`, `quack_*`
+  and the scanners' `*_query` functions are in a never set no grant reopens; an operator's own macro
+  is in no category, so refused, until it is put in one;
 - **listings replaced** by the principal's own: `information_schema.tables|columns|schemata`,
   `duckdb_tables`, `duckdb_views` and the rest show only what the role may read;
+- a principal may `SET` only `TimeZone` and `Calendar`, and nothing that changes name resolution,
+  what is read, or what a statement costs (`search_path`, `file_search_path`,
+  `enable_external_access`, `threads`);
 - doors of its own: an Arrow Flight SQL server and an embedded Quack server, each binding a client's
   connection to a session (`acl_bind_role` binds a gateway's connection).
 
@@ -248,33 +263,65 @@ The layer's own model says it: "an unprefixed query runs natively and unrestrict
 The trust boundary is the connection. So:
 
 - only the sidecar's front ever opens a connection, and it binds each one to the credential's role
-  (`acl_bind_role`, or our equivalent) before reading a byte of client SQL;
-- the policy and every setting are written before the bind, and `lock_configuration` is set after,
-  so no client can reset the override (one extension's changelog reports that `CALL
-  disable_peg_parser()` resets `allow_parser_override_extension`, silently bypassing every
-  `parser_override` hook; phase 0 checks that `lock_configuration` refuses it);
+  (`acl_bind_role`, or our equivalent) before reading a byte of client SQL, and checks that
+  `active_grammar_extensions` lists `acl` on it;
+- the policy and every setting are written before the bind, then `lock_configuration` is set. In
+  DuckDB 2.0.1 a locked instance refuses any change to `lock_configuration`, `allowed_directories`,
+  `enable_external_access`, `allow_parser_override_extension` and `active_grammar_extensions` (`SET`
+  and `RESET` alike), so no client can switch the grammar off (probed locally, below). There is no
+  `disable_peg_parser()` in 2.0.1 to worry about: the call is a catalog error;
+- the lock also refuses `SET TimeZone`, which a BI driver may send when it connects (as a startup
+  parameter or a `SET TimeZone` statement). The sidecar sets the instance's zone before locking
+  (UTC, sketched), and the front answers a client's `SET TimeZone` to that same zone itself rather
+  than passing it on; phase 0 tests each driver against that. `search_path` stays settable after the
+  lock, which does not matter: acl refuses it from a principal, and even set natively it changes
+  only how a name resolves, never what the grants and the folder allowlist let a statement read;
 - the instance belongs to one credential ([section 7](#7-the-storage-boundary)), so a failure of the
   rewrite cannot reach another credential's files.
+
+**Probed locally on DuckDB 2.0.1** (2026-12-08, the Python package, no acl loaded): after
+`allowed_directories` was set to one folder, `enable_external_access=false` and
+`lock_configuration=true`, every `SET` or `RESET` above failed with "the configuration has been
+locked", `SET search_path` succeeded, `CALL disable_peg_parser()` failed as an unknown function, a
+`read_parquet` outside the folder failed with a permission error, and **`COPY … TO` a file inside
+the folder succeeded** ([section 7](#7-the-storage-boundary)).
 
 ### Compiling gates
 
 A gate belongs to a source, not to the data, so an exposed table carries the gates of **every**
-gated source that reads the same data ([section 9](#9-which-tables-and-whose-gates)). Each compiles
-to a predicate over the stored table's own columns, with givens as claims:
+gated source that reads the same data ([section 9](#9-which-tables-and-whose-gates)).
 
-- **`#(access_filter)`, and a `where:` that reads a `#(secure)` given**, compile to a row predicate:
-  `tenant IN (SELECT unnest(acl_claim('TENANTS')))`, sketched.
-- **`#(authorize)`** compiles to a predicate over claims only, so it admits all rows or none:
-  `acl_claim('ROLE') = 'analyst'`.
+- **`#(authorize)` is decided per credential, at grant time.** The controller evaluates each
+  overlapping source's `#(authorize)` with the credential's attributes as givens, through
+  Publisher's own compiler. A credential that any of them denies gets **no grant** for the table, so
+  it cannot see or read it, as Malloy would deny it; it is never given a predicate that silently
+  returns no rows where Malloy would refuse. Re-evaluated whenever the gates, the grant or the
+  attributes change.
+- **`#(access_filter)`, and a `where:` that reads a `#(secure)` given**, become a row predicate over
+  the stored table's own columns. Givens are not always scalars: a multi-valued given is a
+  `filter<string>` holding a Malloy filter expression such as `Footwear, Outerwear`
+  ([givens.md](givens.md)), so the predicate cannot be a fixed template over `acl_claim(…)`. It is
+  compiled **per credential by Publisher's own compiler**, with that credential's attribute values
+  as the givens, into the SQL Malloy would run, and the policy document carries that SQL as the
+  credential's row predicate for the table. A predicate over scalar givens only may instead be one
+  template with `acl_claim(…)`, when conformance shows the two agree.
 - A gate that does not compile to the table's columns (it reads a column the table does not store,
   goes through a join the table does not inline, or calls something with no SQL form) **refuses that
   exposure** (reason `gate_not_compilable`), and only that one.
 
-**The predicate must mean exactly what the model means**: each given's type, `NULL` handling (a
-`NULL` given, a `NULL` column, an empty list), string collation and case, and the time zone of a
-timestamp comparison. Conformance cases compare, for each compiled predicate and a grid of claim
-values, the rows the sidecar returns with the rows the same query returns through Malloy with the
-same givens ([section 8](#conformance)).
+**Stricter than any one source.** With several overlapping gated sources, a credential reads the
+table only if every `#(authorize)` admits it, and then only the rows that **every** row predicate
+admits. That is stricter than querying any one of those sources through Malloy, by design: the table
+cannot tell which source a reader came through. The doc for an exposure lists the sources whose
+gates it carries, so a BI user who sees fewer rows than a Malloy query of one source knows why.
+
+**The predicate must mean exactly what the model means**: each given's type, the filter expression's
+syntax, `NULL` handling (a `NULL` given, a `NULL` column, an empty filter), string collation and
+case, and the time zone of a timestamp comparison. Conformance cases name, for each exposed table,
+**the gated source they compare against**: for each overlapping source and a grid of attribute
+values, the rows that source returns through Malloy with those givens; the sidecar must return
+exactly the intersection of those results, and a credential one source denies must have no grant
+([section 8](#conformance)).
 
 ### Metadata leaks
 
@@ -298,16 +345,23 @@ There are no cloud-scoped tokens: the boundary is inside DuckDB.
   ambient cloud identity: the storage secret is scoped to the data path, and nothing falls back to a
   host role ([ducklake.md](ducklake.md#what-the-storage-credential-reaches)).
 - **Probed locally** by the managed-service team (a DuckLake catalog with data inlining at 0): with
-  those settings,
-  a read of another table through the attach, a `read_parquet` of its files, and a glob of the data
-  path were all refused.
+  those settings, a read of another table through the attach, a `read_parquet` of its files, and a
+  glob of the data path were all refused.
+- **Writes are not stopped by the allowlist.** `allowed_directories` admits writes as well as reads:
+  on DuckDB 2.0.1 a `COPY … TO` a file inside an allowed folder succeeds. So the storage credential
+  is **read-only** at the bucket (on a local data path, the folders are mounted read-only), and the
+  policy refuses `COPY` and every other statement that writes a file.
+- **A new pin needs a new instance.** The allowlist names the pinned generations' folders and is
+  locked, so moving a credential to a new document version opens a new instance with the new
+  allowlist and retires the old one once its statements finish ([section
+  11](#11-naming-and-consistency)).
 - **Data inlining stays 0** on every schema an exposed table lives in. Inlined rows sit in the
   catalog database, where neither the folder allowlist nor the bucket reaches. Publisher already
   records 0 on every catalog it creates and warns on one that records more; an exposure in a schema
   with inlining above 0 is refused (reason `inlining_on`).
 
-**Residuals**, for [security-posture.md](security-posture.md): enforcement is in-process, so a bug in
-DuckDB or the layer is a bug in the boundary; and catalog metadata (names, row counts, per-file
+**Residuals**, for [security-posture.md](security-posture.md): enforcement is in-process, so a bug
+in DuckDB or the layer is a bug in the boundary; and catalog metadata (names, row counts, per-file
 min/max) stays readable past the rewrite except where the functions are denied (above).
 
 ## 8. The policy document
@@ -376,10 +430,10 @@ user is an end user, with a credential that reads only granted tables, through t
 BI Service's cloud connection, Looker and Omni connect from the vendor's network; Omni, for one,
 documents allowlisting its addresses. The private alternatives are the vendors' relays (a Power BI
 gateway, Tableau Bridge, a customer-hosted Looker). So the front holds on its own: TLS required,
-SCRAM only, login rate limiting, an IP allowlist where a tool has fixed ranges, and nothing reachable
-before authentication but the startup handshake. **Egress:** a Power BI Import refresh, a Tableau
-extract or a Looker cache warm reads whole tables out to the vendor's network, and that transfer is
-billed as egress by the cloud the data path and the sidecar run in.
+SCRAM only, login rate limiting, an IP allowlist where a tool has fixed ranges, and nothing
+reachable before authentication but the startup handshake. **Egress:** a Power BI Import refresh, a
+Tableau extract or a Looker cache warm reads whole tables out to the vendor's network, and that
+transfer is billed as egress by the cloud the data path and the sidecar run in.
 
 ### Which tables
 
@@ -399,8 +453,8 @@ resolved and fully qualified, `.sql()` reduced to the tables its SQL names, by p
 cannot be resolved, or one through a connection with no identity (a DuckDB connection with
 `setupSQL`), refuses the exposure. What this cannot see: another tenant's or another server's
 packages, the sources behind a `publisher` proxy (its identity is compared, the remote's sources are
-not), and views defined inside the warehouse. An operator whose gated data is reachable that way must
-not grant the exposure.
+not), and views defined inside the warehouse. An operator whose gated data is reachable that way
+must not grant the exposure.
 
 **Outcomes.** Every check is about whether a valid exposure can be served, so a failed one
 **refuses that exposure** and never fails the package load; the package carries a warning (sketch:
@@ -429,8 +483,9 @@ malformed `expose=` (`expose-invalid`) and two exposures that take one view name
    would count wrong.
 7. **Data inlining is 0** in its schema (`inlining_on`).
 8. **Granted.** `expose=true` is the author's offer; the operator's grant decides which credentials
-   see it. A grant never overrides a refusal. Whether a grant names a package's exposures or a single
-   source's table is open ([open question 12](#13-open-questions)); the rules above hold either way.
+   see it. A grant never overrides a refusal. Whether a grant names a package's exposures or a
+   single source's table is open ([open question 12](#13-open-questions)); the rules above hold
+   either way.
 
 **Withdrawal.** An exposure that stops being served (a new overlapping gate that does not compile, a
 failed check, a revoked grant, the author removing it) is withdrawn after one poll of the policy
@@ -442,10 +497,10 @@ the exposing package, since that owner's users are the ones whose reports break.
 
 The sidecar writes one [access record](access-record.md) per statement it runs or refuses, in the
 same format: `event: access`, the credential's user as the caller, the tables read, `rowCount`,
-`durationMs`, an outcome for a refusal, and the existing `decision` values: `ungated` for a table
-with no predicate, `admitted` for one whose only predicates are `#(authorize)`, and `filtered` for
-one with a row predicate. Sketch: `route: "bi"`. Catalog queries are counted per session, not
-recorded one by one.
+`durationMs`, an outcome for a refusal, and the existing `decision` values: `open` for a table no
+gate overlaps, `admitted` for one whose overlapping gates are only `#(authorize)` (decided at grant
+time), and `filtered` for one with a row predicate. `ungated` stays raw SQL's. Sketch: `route:
+"bi"`. Catalog queries are counted per session, not recorded one by one.
 
 ### Limits on query cost
 
@@ -463,7 +518,8 @@ When this ships, [security-posture.md](security-posture.md) gains a section for 
 
 - it authenticates its own connections (SCRAM over TLS), the one Publisher component that does, and
   its port is usually internet-reachable;
-- gates are enforced in-process, by a statement rewrite before bind; an unbound connection would be
+- gates are enforced in-process, by a grammar extension that rewrites a statement before bind; a
+  connection without acl's grammar would be
   unrestricted, so only the front opens one;
 - the storage boundary is `allowed_directories` and a locked configuration in a per-credential
   instance, with no ambient cloud identity;
@@ -498,21 +554,25 @@ A BI user sees **declared names, never physical ones**. A physical name such as
 | schema | the package | `sales` |
 | table | the declared name: an extract's `into=` table part; a `#(materialize)` `name=` table part, else the source's name; a persisted view `<source>_<view>`; a rollup its readable-name segment | `orders` |
 
-Each is a **virtual table** in the enforcement layer, mapped to the generation the package's `latest`
-version is bound to, never to a generation built but not bound. Columns are the target's output
-fields under their Malloy names.
+Each is a **virtual table** in the enforcement layer, mapped to the generation the package's
+`latest` version is bound to, never to a generation built but not bound. Columns are the target's
+output fields under their Malloy names.
 
+- **A new pin is a new instance.** The folder allowlist is locked, so a credential adopts a new
+  document version by opening a new instance with the new generations' folders; its old instance
+  serves running statements until they finish, then closes.
 - **One pin per credential, shared by its sessions.** A dashboard compares several tables, and Power
-  BI and Tableau refresh over parallel sessions, so the pin belongs to the credential's instance, not
-  to a session. The instance adopts a newer document only when none of its statements is running and
-  none has for a quiet interval (sketch: 60 s), or when the pin reaches a maximum age (sketch: 1 h).
-  The limit, stated: a refresh that pauses past the quiet interval, or runs past the maximum age, can
-  read two versions. A pin names DuckLake snapshots, and a stored table that a refresh changes in
-  place (an incremental range replace or merge, in place from 0.22.0,
-  [materialization.md](materialization.md#incremental-refresh)) is read `AT (VERSION => <snapshot>)`,
-  so the snapshot pin is load-bearing there, not only for extracts' write-once generations.
-- **Reclaim and expiry honour pins.** The sidecar reports the pins it holds. Publisher's reclaimer and
-  DuckLake snapshot expiry keep every generation and snapshot a reported pin names, plus the
+  BI and Tableau refresh over parallel sessions, so the pin belongs to the credential's instance,
+  not to a session. The instance adopts a newer document only when none of its statements is running
+  and none has for a quiet interval (sketch: 60 s), or when the pin reaches a maximum age (sketch: 1
+  h). The limit, stated: a refresh that pauses past the quiet interval, or runs past the maximum
+  age, can read two versions. A pin names DuckLake snapshots, and a stored table that a refresh
+  changes in place (an incremental range replace or merge, in place from 0.22.0,
+  [materialization.md](materialization.md#incremental-refresh)) is read `AT (VERSION =>
+  <snapshot>)`, so the snapshot pin is load-bearing there, not only for extracts' write-once
+  generations.
+- **Reclaim and expiry honour pins.** The sidecar reports the pins it holds. Publisher's reclaimer
+  and DuckLake snapshot expiry keep every generation and snapshot a reported pin names, plus the
   statement timeout. Where something other than Publisher drives reclaim or expiry, it needs the pin
   report too, and expires by an explicit list of snapshots, never by age alone.
 - **A read replica is safe at a pin.** A pinned snapshot reads the same on a catalog read replica as
@@ -522,8 +582,8 @@ fields under their Malloy names.
   for the next pin. A **withdrawal** does not: after one poll of the document the instance drops the
   table and refuses statements naming it, mid-refresh. A long-poll returns as soon as a version
   exists, so the bound is a reconnect after a dropped poll (sketch: 5 s); an instance that has not
-  heard from the controller for longer than a maximum (sketch: 30 s) refuses every statement until it
-  has.
+  heard from the controller for longer than a maximum (sketch: 30 s) refuses every statement until
+  it has.
 - **Columns are a contract.** An Import model, a Tableau extract and a Looker explore fix their
   columns. A change that adds a column changes the table in place. One that removes, renames or
   retypes a column refuses that exposure (`contract_changed`) and keeps the package loading, until
@@ -536,18 +596,22 @@ fields under their Malloy names.
 
 - *Does enforcement hold?* duckdb-acl, pinned, over a Postgres-catalog DuckLake on `gs://` and on
   `s3://`, one instance per credential with `allowed_directories` and the lock. Check that it fails
-  closed (unknown functions, unparsed statements, an unbound connection, a policy it cannot load, a
-  `disable_peg_parser()` call), that `lock_configuration` holds the override and the file settings,
-  and what `stats()`, `EXPLAIN`, binder errors and the DuckLake metadata functions reveal about a
-  row-filtered table. Run the predicate conformance cases. Then decide: fork and pin duckdb-acl, or
-  write our own on the same hook. Until this passes, the fallback is to refuse gated tables.
-- *Do the tools work?* Duckgres unchanged, its catalog emulation on the layer's filtered listings, in
-  front of that instance, with Power BI Desktop (Import and DirectQuery) and the Service, Tableau
-  Desktop and Cloud (live and extract), Looker (PostgreSQL 9.5+, a fan-out join for symmetric
-  aggregates, no PDTs) and Omni (PostgreSQL connection, no upload schema). For each: connect, list
-  schemas, tables and columns with the right types, list nothing ungranted, return correct numbers
-  checked against Malloy, complete an Import of a large table within the limits, and record the
-  catalog queries and the sessions a refresh opens.
+  closed (unknown functions and macros, unparsed statements, an unbound connection, a policy it
+  cannot load, `COPY` and other writes), that acl's grammar is active on every connection opened
+  after `lock_configuration` (the lock refuses `active_grammar_extensions` changes, and acl adds its
+  grammar as each connection opens), that the lock holds the grammar and the file settings, and what
+  `stats()`, `EXPLAIN`, binder errors and the DuckLake metadata functions reveal about a
+  row-filtered table. Test each BI driver's time-zone handshake against a locked instance. Run the
+  predicate conformance cases. Then decide: fork and pin duckdb-acl, or write our own grammar
+  extension. Until this passes, the fallback is to refuse gated tables.
+- *Do the tools work?* Duckgres unchanged, its catalog emulation on the layer's filtered listings
+  and its `pg_catalog` macros granted explicitly (acl refuses a macro in no category), in front of
+  that instance, with Power BI Desktop (Import and DirectQuery) and the Service, Tableau Desktop and
+  Cloud (live and extract), Looker (PostgreSQL 9.5+, a fan-out join for symmetric aggregates, no
+  PDTs) and Omni (PostgreSQL connection, no upload schema). For each: connect, list schemas, tables
+  and columns with the right types, list nothing ungranted, return correct numbers checked against
+  Malloy, complete an Import of a large table within the limits, and record the catalog queries and
+  the sessions a refresh opens.
 
 **Phase 1: facts, predicates and the document** (open source). `expose=`, the per-version facts with
 the build plan, gate compilation, the document's schema, the single-node controller, the conformance
@@ -574,14 +638,16 @@ on phase 2.
    the predicates of every overlapping gated source, and refuse only a gate that does not compile to
    its columns; no operator override. Refuse every gated table until phase 0 proves fail-closed.
 3. **Opt-in?** Recommendation: twice, the author's `expose=true` and the operator's grant.
-4. **Postgres-wire base: a Duckgres fork, a pgwire server, or pg-gateway?** Recommendation: decide on
-   phase 0; lean to a trimmed Duckgres fork for its catalog work, weighing that a Go fork adds a
+4. **Postgres-wire base: a Duckgres fork, a pgwire server, or pg-gateway?** Recommendation: decide
+   on phase 0; lean to a trimmed Duckgres fork for its catalog work, weighing that a Go fork adds a
    toolchain and an owner.
 5. **The sidecar authenticates its own connections.** Recommendation: accept it, SCRAM over TLS, and
    state it in security-posture.md; the port is usually internet-reachable.
-6. **Enforcement layer: fork and pin duckdb-acl, or our own on `parser_override`?** Recommendation:
-   decide on phase 0. Forking takes a young project's whole surface (three stars, no release); our own
-   takes only what the policy document needs, on an undocumented hook either way.
+6. **Enforcement layer: fork and pin duckdb-acl, or our own grammar extension?** Recommendation:
+   decide on phase 0. Forking takes a young project's whole surface (three stars, no release, its
+   mechanism changed from `parser_override` to a grammar extension on 2026-12-08); our own takes
+   only what the policy document needs. Either way the registration API is undocumented, so pin
+   DuckDB.
 7. **Which version's generation does a table read?** Recommendation: `latest`'s bound generation.
 8. **Stored tables as well as extracts?** Recommendation: yes, under the same rules.
 9. **Looker PDTs need a writable schema.** Recommendation: not supported.
@@ -596,39 +662,49 @@ on phase 2.
 
 - duckdb-acl: <https://github.com/hugr-lab/duckdb-acl>, its README and
   `website/docs/security.md` and `serving.md`; GitHub API for its dates and releases.
-- DuckDB `parser_override`: `src/include/duckdb/common/enums/allow_parser_override.hpp` and
-  `src/parser/parser.cpp` in <https://github.com/duckdb/duckdb>; the semantic-views extension's
-  changelog on `disable_peg_parser()`: <https://anentropic.github.io/duckdb-semantic-views/changelog.html>.
+- duckdb-acl spec 200, "connection principal", stages 4a and 4b (the grammar, no override):
+  `specs/200-connection-principal/spec.md` on its main branch, 2026-12-08.
+- DuckDB 2.0 configuration reference (`allow_parser_override_extension`,
+  `active_grammar_extensions`, `lock_configuration`, `allowed_directories`):
+  <https://duckdb.org/docs/2.0/configuration/overview>.
+- The DuckDB 2.0.1 lock probe: our own, run locally on 2026-12-08 with the `duckdb==2.0.1` Python
+  package; steps in [section 6](#6-enforcement-inside-duckdb).
 - DuckLake access control: <https://ducklake.select/docs/stable/duckdb/guides/access_control>.
-- DuckDB, "Quack: the DuckDB remote protocol" (2026-05-12): <https://duckdb.org/2026/05/12/quack-remote-protocol>;
-  <https://duckdb.org/quack/> ("Quack supports querying DuckLake"); the 2.0 extension page
-  <https://duckdb.org/docs/2.0/core_extensions/quack>; DuckDB releases v2.0.0 (2026-10-21) and v2.0.1
-  (2026-11-20) on GitHub. Built on HTTP; a token, generated at start-up by default; an authorization
-  callback that allows everything unless replaced.
+- DuckDB, "Quack: the DuckDB remote protocol" (2026-05-12):
+  <https://duckdb.org/2026/05/12/quack-remote-protocol>; <https://duckdb.org/quack/> ("Quack
+  supports querying DuckLake"); the 2.0 extension page
+  <https://duckdb.org/docs/2.0/core_extensions/quack>; DuckDB releases v2.0.0 (2026-10-21) and
+  v2.0.1 (2026-11-20) on GitHub. Built on HTTP; a token, generated at start-up by default; an
+  authorization callback that allows everything unless replaced.
 - MotherDuck, Postgres endpoint: <https://motherduck.com/docs/sql-reference/postgres-endpoint/>;
   third-party tools: <https://motherduck.com/docs/getting-started/interfaces/third-party-tools/>;
   Power BI Desktop: <https://motherduck.com/docs/integrations/bi-tools/powerbi/powerbi-desktop/>;
-  Tableau: <https://motherduck.com/docs/integrations/bi-tools/tableau/>;
-  Looker: <https://motherduck.com/docs/integrations/bi-tools/looker/looker-core/>;
-  Power BI custom connector (legacy): <https://motherduck.com/docs/integrations/bi-tools/powerbi/powerbi-custom-connector/>.
-- Microsoft, Power Query PostgreSQL connector: <https://learn.microsoft.com/en-us/power-query/connectors/postgresql>.
+  Tableau: <https://motherduck.com/docs/integrations/bi-tools/tableau/>; Looker:
+  <https://motherduck.com/docs/integrations/bi-tools/looker/looker-core/>; Power BI custom connector
+  (legacy): <https://motherduck.com/docs/integrations/bi-tools/powerbi/powerbi-custom-connector/>.
+- Microsoft, Power Query PostgreSQL connector:
+  <https://learn.microsoft.com/en-us/power-query/connectors/postgresql>.
 - Google, Looker dialects: <https://docs.cloud.google.com/looker/docs/dialects>.
-- Omni, Postgres connection: <https://docs.omni.co/connect-data/setup/postgres>; MotherDuck connection:
-  <https://docs.omni.co/connect-data/setup/motherduck>; MotherDuck's Omni page:
+- Omni, Postgres connection: <https://docs.omni.co/connect-data/setup/postgres>; MotherDuck
+  connection: <https://docs.omni.co/connect-data/setup/motherduck>; MotherDuck's Omni page:
   <https://motherduck.com/docs/integrations/bi-tools/omni/>.
-- MotherDuck, DuckDB Tableau connector: <https://github.com/MotherDuck-Open-Source/duckdb-tableau-connector/>;
-  DuckDB Power Query connector: <https://github.com/motherduckdb/duckdb-power-query-connector>.
+- MotherDuck, DuckDB Tableau connector:
+  <https://github.com/MotherDuck-Open-Source/duckdb-tableau-connector/>; DuckDB Power Query
+  connector: <https://github.com/motherduckdb/duckdb-power-query-connector>.
 - Duckgres: <https://github.com/PostHog/duckgres>, its compatibility matrix
   `docs/postgres-compatibility.md`, and the discontinuation notice in its README.
-- PostHog, "Why we're moving our warehouse off DuckDB" (2026-11-02): <https://posthog.com/blog/moving-off-duckdb>.
-- pgwire: <https://github.com/sunng87/pgwire>; datafusion-postgres: <https://github.com/datafusion-contrib/datafusion-postgres>.
+- PostHog, "Why we're moving our warehouse off DuckDB" (2026-11-02):
+  <https://posthog.com/blog/moving-off-duckdb>.
+- pgwire: <https://github.com/sunng87/pgwire>; datafusion-postgres:
+  <https://github.com/datafusion-contrib/datafusion-postgres>.
 - pg-gateway: <https://github.com/supabase-community/pg-gateway>.
 - Buena Vista: <https://github.com/jwills/buenavista>.
 - go-duckpg: <https://github.com/fantasticmao/go-duckpg>.
-- duckdb-pgwire: <https://github.com/euiko/duckpg>; `ybrs/pgduckdb`: <https://github.com/ybrs/pgduckdb>;
-  `duck_server`: <https://github.com/yjhatfdu/duck_server>.
+- duckdb-pgwire: <https://github.com/euiko/duckpg>; `ybrs/pgduckdb`:
+  <https://github.com/ybrs/pgduckdb>; `duck_server`: <https://github.com/yjhatfdu/duck_server>.
 - pg_duckdb: <https://github.com/duckdb/pg_duckdb>, its extensions doc, and issue #830 (the DuckLake
   proof of concept); pg_ducklake: <https://github.com/relytcloud/pg_ducklake>.
-- The pg_duckdb probe: our own, run locally on 2026-12-08 in a throwaway `pgduckdb/pgduckdb:18-v1.2.2`
-  container against a DuckLake catalog on a local data path; steps in [section 3](#3-the-options).
+- The pg_duckdb probe: our own, run locally on 2026-12-08 in a throwaway
+  `pgduckdb/pgduckdb:18-v1.2.2` container against a DuckLake catalog on a local data path; steps in
+  [section 3](#3-the-options).
 - Repository activity, licences and release dates: the GitHub API, 2026-12-08.
