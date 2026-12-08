@@ -58,6 +58,9 @@ export type SweptRunsListener = (runs: readonly Materialization[]) => void;
  */
 export const SWEPT_HELD_MAX = 1_000;
 
+/** The `code` logged, once, when settled runs past {@link SWEPT_HELD_MAX} are dropped. */
+export const SWEPT_HELD_FULL_CODE = "swept_runs_held_full";
+
 /**
  * Hand `runs` to `listener`. A listener that throws is logged on its own,
  * never counted as a failed sweep: the sweep itself succeeded.
@@ -301,9 +304,19 @@ export class StorageManager {
          tellSwept(this.sweptListener, settled);
          return;
       }
-      const room = SWEPT_HELD_MAX - this.sweptUnheard.length;
-      this.sweptUnheard.push(...settled.slice(0, Math.max(0, room)));
+      const room = Math.max(0, SWEPT_HELD_MAX - this.sweptUnheard.length);
+      this.sweptUnheard.push(...settled.slice(0, room));
+      if (settled.length > room && !this.sweptDropLogged) {
+         this.sweptDropLogged = true;
+         logger.warn(
+            "Dropping settled runs held for a run layer that has not started listening",
+            { code: SWEPT_HELD_FULL_CODE },
+         );
+      }
    }
+
+   /** Set once the held swept runs overflowed and that was logged. */
+   private sweptDropLogged = false;
 
    /** Set once `close` starts: a sweep tick it overtakes is not counted as failed. */
    private closing = false;
