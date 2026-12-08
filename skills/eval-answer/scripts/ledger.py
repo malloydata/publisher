@@ -121,6 +121,12 @@ EVENTS: dict[str, dict[str, set[str]]] = {
                      "error", "traceId",
                      "query", "modelPath", "givens", "filterParams",
                      "retrieval_mode",
+                     # get_context's `retrieval_model` (the embedding model
+                     # and its width) and `judge_model` (the retrieval
+                     # judge's), sent only when the server has an embedding
+                     # provider. run_baseline copies both onto the call, and
+                     # models_of_run reads them back into run.json.
+                     "retrieval_model", "judge_model",
                      # get_context's own `warnings`, as returned. A replay reads
                      # them to check that a target with no result was told so.
                      "warnings",

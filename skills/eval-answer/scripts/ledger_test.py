@@ -182,6 +182,17 @@ class WriteContract(unittest.TestCase):
                          filterParams={"report_id": "123"})
         self.assertEqual(e["filterParams"], {"report_id": "123"})
 
+    def test_a_tool_call_carries_the_retrieval_models_get_context_named(self):
+        """A server with an embedding key names its models on every ranked
+        get_context answer, and run_baseline copies both onto the call. The
+        schema refused them, so every semantic run crashed writing its ledger."""
+        e = ledger.event("tool_call", qid="q1", sample=0, phase="baseline",
+                         tool="get_context", retrieval_mode="semantic",
+                         retrieval_model="text-embedding-3-small/1536",
+                         judge_model="off")
+        self.assertEqual(e["retrieval_model"], "text-embedding-3-small/1536")
+        self.assertEqual(e["judge_model"], "off")
+
     def test_a_tool_call_and_an_attempt_may_carry_givens(self):
         g = {"region": "West"}
         e = ledger.event("tool_call", qid="q1", sample=0, phase="baseline",
