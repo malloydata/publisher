@@ -1199,20 +1199,75 @@ describe("reclaiming an archived version's tables", () => {
          expect(await targetsOf(swept.id)).toEqual(["summary"]);
       });
 
-      it("stop the pass, and stay recorded, when a drop never finishes", async () => {
-         await publish("1.0.0", 1, "version", { detail: true });
-         const swept = await sweptRun("1.0.0");
-         service = newService(env, {
-            dropManifestEntries: () => new Promise(() => undefined),
-         });
+      /**
+       * A service whose reclaim drops hold the first `DROP TABLE` until
+       * `release`, its swept-run deadline 50 ms; `drops` lists each
+       * `DROP TABLE` issued.
+       */
+      function slowFirstDrop() {
+         const drops: string[] = [];
+         let release!: () => void;
+         const gate = new Promise<void>((r) => (release = r));
+         const slow = (connection: unknown) =>
+            connection &&
+            new Proxy(connection as object, {
+               get(target, name) {
+                  const value = Reflect.get(target, name) as unknown;
+                  if (name !== "runSQL" || typeof value !== "function") {
+                     return typeof value === "function"
+                        ? value.bind(target)
+                        : value;
+                  }
+                  return async (sql: string, ...rest: unknown[]) => {
+                     if (/^DROP TABLE/i.test(sql)) {
+                        drops.push(sql);
+                        if (drops.length === 1) await gate;
+                     }
+                     return value.call(target, sql, ...rest);
+                  };
+               },
+            });
+         service = newService(env, (real) => ({
+            dropManifestEntries: (...args) => {
+               const connectionFor = args[7];
+               args[7] = async (name: string) =>
+                  slow(await connectionFor(name)) as never;
+               return real.dropManifestEntries(...args);
+            },
+         }));
          (
             service.reclaimer as unknown as {
                deps: { sweptDropDeadlineMs?: number };
             }
          ).deps.sweptDropDeadlineMs = 50;
+         const firstDropHeld = async () => {
+            while (drops.length === 0) {
+               await new Promise((r) => setTimeout(r, 5));
+            }
+            // Past the deadline.
+            await new Promise((r) => setTimeout(r, 150));
+         };
+         return { drops, release, firstDropHeld };
+      }
+
+      const settledFlag = (promise: Promise<unknown>) => {
+         const state = { settled: false };
+         void promise.finally(() => (state.settled = true));
+         return state;
+      };
+
+      it("start no drop past the deadline, and hold the locks until the drop running settles", async () => {
+         await publish("1.0.0", 1, "version", { detail: true });
+         const swept = await sweptRun("1.0.0");
+         const { drops, release, firstDropHeld } = slowFirstDrop();
          const warn = spyOn(logger, "warn");
          try {
-            await service.reclaimSweptRunTables(ENV, PKG);
+            const pass = service.reclaimSweptRunTables(ENV, PKG);
+            const passed = settledFlag(pass);
+            await firstDropHeld();
+            expect(passed.settled).toBe(false);
+            release();
+            await pass;
             expect(
                (warn.mock.calls as unknown as unknown[][]).map(
                   ([, fields]) => fields,
@@ -1221,16 +1276,38 @@ describe("reclaiming an archived version's tables", () => {
          } finally {
             warn.mockRestore();
          }
-         expect((await tablesIn(env)).sort()).toEqual(
-            [DETAIL_V1, TABLE_V1].sort(),
+         // The held drop finished; the other table was never tried.
+         const [dropped] = [TABLE_V1, DETAIL_V1].filter((t) =>
+            drops[0].includes(t),
          );
-         expect((await targetsOf(swept.id)).sort()).toEqual(
-            [DETAIL_V1, TABLE_V1].sort(),
-         );
+         const other = dropped === TABLE_V1 ? DETAIL_V1 : TABLE_V1;
+         expect(drops.some((sql) => sql.includes(other))).toBe(false);
+         expect(await tablesIn(env)).toEqual([other]);
+         expect(await targetsOf(swept.id)).toEqual([other]);
          expect(
             (await repo.getMaterializationById(swept.id))?.metadata
                ?.sweptReclaimed,
          ).toBeUndefined();
+      });
+
+      it("never take a table from a run started while a drop is held", async () => {
+         await publish("1.0.0", 1, "version", { detail: true });
+         await sweptRun("1.0.0");
+         const { release, firstDropHeld } = slowFirstDrop();
+         const pass = service.reclaimSweptRunTables(ENV, PKG);
+         await firstDropHeld();
+         // The run's start waits on the package's table lock.
+         const rebuilt = build({ versionId: VersionRef.parse("1.0.0") });
+         const started = settledFlag(rebuilt);
+         await new Promise((r) => setTimeout(r, 100));
+         expect(started.settled).toBe(false);
+         release();
+         await pass;
+         expect((await rebuilt).status).toBe("MANIFEST_FILE_READY");
+         expect((await tablesIn(env)).sort()).toEqual(
+            [DETAIL_V1, TABLE_V1].sort(),
+         );
+         expect(await answerOf("1.0.0")).toBe(1);
       });
 
       it("keep a table a served version is still bound to", async () => {

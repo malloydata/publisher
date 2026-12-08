@@ -320,32 +320,16 @@ function reclaimableEntries(m: Materialization): ManifestEntry[] {
 }
 
 /**
- * How long one swept run's drops may hold the package's locks. Past it the
- * pass stops and the run's tables stay recorded for the next derivation:
- * a hung drop must not hold the package's reloads, unloads and run starts.
+ * How long a reclaim of swept runs may go on starting drops. Past it no
+ * further drop starts, and every table not yet dropped stays recorded for
+ * the next derivation. A drop already running is awaited, the package's
+ * locks held: a table name is reused by every run, so a drop released to
+ * finish after the locks could take a table a run started since has built.
  */
 export const SWEPT_DROP_DEADLINE_MS = 60_000;
 
-/** The `code` logged when a swept run's drops overran {@link SWEPT_DROP_DEADLINE_MS}. */
+/** The `code` logged when a reclaim of swept runs reaches {@link SWEPT_DROP_DEADLINE_MS}. */
 export const SWEPT_DROP_TIMED_OUT_CODE = "swept_drop_timed_out";
-
-const SWEPT_DROP_TIMED_OUT = Symbol(SWEPT_DROP_TIMED_OUT_CODE);
-
-/** `work`'s result, or a throw of {@link SWEPT_DROP_TIMED_OUT} once `ms` pass. */
-async function withinDeadline<T>(ms: number, work: Promise<T>): Promise<T> {
-   let timer: ReturnType<typeof setTimeout> | undefined;
-   try {
-      return await Promise.race([
-         work,
-         new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(SWEPT_DROP_TIMED_OUT), ms);
-            (timer as { unref?: () => void }).unref?.();
-         }),
-      ]);
-   } finally {
-      clearTimeout(timer);
-   }
-}
 
 /**
  * Set on a swept run once {@link Reclaimer.reclaimSweptRunTables} has
@@ -977,8 +961,8 @@ export class Reclaimer {
             fn: () => Promise<T>,
          ) => Promise<T>;
          /**
-          * How long one swept run's drops may take, under the package's
-          * locks, before the pass stops ({@link SWEPT_DROP_DEADLINE_MS}).
+          * How long a reclaim of swept runs may go on starting drops
+          * ({@link SWEPT_DROP_DEADLINE_MS}).
           */
          sweptDropDeadlineMs?: number;
       },
@@ -1290,31 +1274,39 @@ export class Reclaimer {
             stillReferenced.add(leafReferenceKey(name));
          }
       }
-      for (const m of swept) {
-         try {
-            await this.dropOneSweptRun(
-               environment,
-               environmentName,
-               packageName,
-               m,
-               stillReferenced,
-               resolvers.get(m.version)!,
-            );
-         } catch (err) {
-            if (err === SWEPT_DROP_TIMED_OUT) {
-               // Its tables stay recorded: the next derivation tries again.
-               logger.warn(
-                  "Stopped reclaiming the tables of swept runs: a drop did not finish in time",
-                  { code: SWEPT_DROP_TIMED_OUT_CODE },
+      // Past the deadline no drop starts; the one running is awaited.
+      const deadline = new AbortController();
+      const timer = setTimeout(() => {
+         deadline.abort();
+         logger.warn(
+            "Reclaiming the tables of swept runs reached its deadline: no further drop starts, and the package's locks are held until the drop running settles",
+            { code: SWEPT_DROP_TIMED_OUT_CODE },
+         );
+      }, this.deps.sweptDropDeadlineMs ?? SWEPT_DROP_DEADLINE_MS);
+      (timer as { unref?: () => void }).unref?.();
+      try {
+         for (const m of swept) {
+            if (deadline.signal.aborted) return;
+            try {
+               await this.dropOneSweptRun(
+                  environment,
+                  environmentName,
+                  packageName,
+                  m,
+                  stillReferenced,
+                  resolvers.get(m.version)!,
+                  deadline.signal,
                );
-               return;
+            } catch (err) {
+               logger.warn("Failed to reclaim the tables of a swept run", {
+                  runId: m.id,
+                  packageName,
+                  code: errorCodeOf(err),
+               });
             }
-            logger.warn("Failed to reclaim the tables of a swept run", {
-               runId: m.id,
-               packageName,
-               code: errorCodeOf(err),
-            });
          }
+      } finally {
+         clearTimeout(timer);
       }
    }
 
@@ -1332,29 +1324,29 @@ export class Reclaimer {
       m: Materialization,
       stillReferenced: Set<string>,
       connectionFor: (name: string) => Promise<MalloyConnection | undefined>,
+      deadline: AbortSignal,
    ): Promise<void> {
       const owes = sweptTablesOwed(m);
       const skipped: ManifestEntry[] = [];
-      const owed = await withinDeadline(
-         this.deps.sweptDropDeadlineMs ?? SWEPT_DROP_DEADLINE_MS,
-         this.deps.dropManifestEntries(
-            environment,
-            environmentName,
-            packageName,
-            m.id,
-            "reclaim",
-            owes.map((target) => ({
-               sourceEntityId: target.sourceEntityId,
-               physicalTableName: target.physicalTableName,
-               connectionName: target.connectionName,
-               ...(target.storageDestinationName
-                  ? { storageDestinationName: target.storageDestinationName }
-                  : {}),
-            })),
-            stillReferenced,
-            connectionFor,
-            skipped,
-         ),
+      const owed = await this.deps.dropManifestEntries(
+         environment,
+         environmentName,
+         packageName,
+         m.id,
+         "reclaim",
+         owes.map((target) => ({
+            sourceEntityId: target.sourceEntityId,
+            physicalTableName: target.physicalTableName,
+            connectionName: target.connectionName,
+            ...(target.storageDestinationName
+               ? { storageDestinationName: target.storageDestinationName }
+               : {}),
+         })),
+         stillReferenced,
+         connectionFor,
+         skipped,
+         false,
+         deadline,
       );
       const left = new Set([...owed, ...skipped].map(recordedTableKey));
       const dropped = new Set(
@@ -1370,7 +1362,7 @@ export class Reclaimer {
       else delete metadata[WRITES_TARGETS_KEY];
       if (owed.length === 0) metadata[SWEPT_RECLAIMED_KEY] = true;
       await this.repository.updateMaterialization(m.id, { metadata });
-      if (owed.length > 0) {
+      if (owed.length > 0 && !deadline.aborted) {
          logger.warn("A swept run left tables it could not drop", {
             runId: m.id,
             packageName,
@@ -2075,6 +2067,9 @@ export class Reclaimer {
       // tables, the only reclaim that may drop an extract's generation
       // (generationKept; docs/extracts.md, "Garbage collection").
       dropsExtracts = false,
+      // Aborted: no further drop starts, and each entry not yet tried is
+      // returned as owed.
+      signal?: AbortSignal,
    ): Promise<ManifestEntry[]> {
       const m = { id: materializationId };
       const owed: ManifestEntry[] = [];
@@ -2091,7 +2086,11 @@ export class Reclaimer {
          occasion,
          connectionFor,
       );
-      for (const entry of entries) {
+      for (const [index, entry] of entries.entries()) {
+         if (signal?.aborted) {
+            owed.push(...entries.slice(index));
+            break;
+         }
          const connectionName = entry.connectionName;
          const physicalTableName = entry.physicalTableName;
          if (!connectionName || !physicalTableName) {
