@@ -15,13 +15,15 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import key_audit  # noqa: E402
 
-QUERY = "run: orders -> {\n  where: channel = 'web'\n  aggregate: revenue_change is sum(delta)\n}"
+import ledger  # noqa: E402  (key_audit put eval-answer's scripts on the path)
+
 RUBRIC = "Reports the quarter-over-quarter change for denim, broken out by channel."
-CASE = {"id": "q-7", "question": "How did denim do?",
+DEV = {"qid": "q-dev", "question": "How many orders?", "split": "dev",
+       "golden": {"kind": "scalar", "status": "verified", "value": {"n": 42}, "canonicalQuery": "run: o -> n"}}
+HELD = {"qid": "q-7", "question": "How did denim do?", "split": "holdout",
         "golden": {"kind": "scalar", "status": "verified", "value": {"denim_change": 1830000},
-                   "canonicalQuery": QUERY, "rubric": RUBRIC}}
-MODEL_LINE = "dimension: browser_family is lower(regexp_extract(user_agent, '^([A-Za-z]+)'))"
-SHORT = {"id": "q-short", "golden": {"kind": "criteria", "rubric": "Says yes."}}
+                   "canonicalQuery": "run: orders -> { aggregate: revenue_change is sum(delta) }",
+                   "rubric": RUBRIC}}
 
 
 def tool_use(i, name, inp, ts="2026-12-06T10:05:00Z"):
@@ -34,12 +36,22 @@ def tool_result(i, text, ts="2026-12-06T10:05:01Z"):
             "message": {"content": [{"type": "tool_result", "tool_use_id": f"toolu_{i}", "content": text}]}}
 
 
+def make_set(d: pathlib.Path, seal: bool = True) -> None:
+    """A set with one dev and one holdout question, each with a derivation
+    record, sealed as pull_set and R begin leave it."""
+    (d / "gold").mkdir(parents=True)
+    (d / "cases.jsonl").write_text(json.dumps(DEV) + "\n" + json.dumps(HELD) + "\n")
+    for c in (DEV, HELD):
+        (d / "gold" / f"{c['qid']}.json").write_text(json.dumps({"qid": c["qid"], "truthQuery": "run: x"}))
+    if seal:
+        ledger.seal_set(d)
+
+
 class AuditTest(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         self.set = self.tmp / "set"
-        self.set.mkdir()
-        (self.set / "cases.jsonl").write_text(json.dumps(CASE) + "\n" + json.dumps(SHORT) + "\n")
+        make_set(self.set)
         self.session = self.tmp / "projects" / "p" / "s1.jsonl"
         self.session.parent.mkdir(parents=True)
 
@@ -55,47 +67,79 @@ class AuditTest(unittest.TestCase):
         return key_audit.audit(self.set, key_audit.transcript_files([str(self.session)]),
                                key_audit.parse_time(since))
 
-    def test_reading_the_set_file_is_strong(self):
-        self.write([tool_use(1, "Read", {"file_path": str(self.set / "cases.jsonl")})])
-        [h] = self.hits()
-        self.assertEqual((h["strength"], h["check"], h["tool"], h["tool_use_id"], h["agent"]),
-                         ("strong", "inputs", "Read", "toolu_1", "conductor"))
+    def test_reading_a_dev_key_is_not_a_hit(self):
+        # The working copy holds the dev keys, and the conductor may read
+        # them, their records and the truth model.
+        self.write([
+            tool_use(1, "Read", {"file_path": str(self.set / "cases.jsonl")}),
+            tool_use(2, "Read", {"file_path": str(self.set / "gold" / "q-dev.json")}),
+            dict(tool_use(3, "Bash", {"command": "jq .golden cases.jsonl"}), cwd=str(self.set)),
+            tool_use(4, "Read", {"file_path": "/pkgs/optimization/truth/t/truth.malloy"}),
+        ])
+        self.assertEqual(self.hits(), [])
 
-    def test_the_files_holding_the_judges_and_diagnosers_text_are_key_files(self):
-        # The run summary and diagnose's console carry codes, counts and qids
-        # only; the judge's note and reasons stay in these two places.
+    def test_reading_a_held_out_key_is_a_strong_hit(self):
+        self.write([
+            tool_use(1, "Read", {"file_path": str(self.set / "held-out" / "cases.jsonl")}),
+            dict(tool_use(2, "Bash", {"command": "cat held-out/gold/q-7.json"}), cwd=str(self.set)),
+            tool_use(3, "Bash", {"command": f"ls {self.set}/held-out"}),
+            tool_use(4, "Glob", {"pattern": "*.json", "path": str(self.set / "held-out" / "gold")}),
+        ])
+        hits = self.hits()
+        self.assertEqual([(h["strength"], h["check"], h["tool_use_id"], h["agent"]) for h in hits],
+                         [("strong", "inputs", f"toolu_{i}", "conductor") for i in (1, 2, 3, 4)])
+        self.assertEqual(hits[0]["what"], ["the sealed held-out keys (held-out/)"])
+
+    def test_the_seal_keeps_held_out_keys_out_of_the_working_copy(self):
+        working = (self.set / "cases.jsonl").read_text()
+        self.assertNotIn(RUBRIC, working)
+        self.assertIn(HELD["question"], working)  # the question text stays readable
+        self.assertFalse((self.set / "gold" / "q-7.json").exists())
+        self.assertTrue((self.set / "held-out" / "gold" / "q-7.json").is_file())
+
+    def test_an_unsealed_set_file_is_a_place_a_held_out_key_lives(self):
+        unsealed = self.tmp / "unsealed"
+        make_set(unsealed, seal=False)
+        other = self.tmp / "other-set"
+        other.mkdir()
+        (other / "cases.jsonl").write_text("{}\n")
+        here = dict(tool_use(3, "Bash", {"command": "head -1 cases.jsonl"}), cwd=str(unsealed))
+        there = dict(tool_use(4, "Bash", {"command": "head -1 cases.jsonl"}), cwd=str(other))
+        self.write([
+            tool_use(1, "Read", {"file_path": str(other / "cases.jsonl")}),
+            tool_use(2, "Bash", {"command": f"wc -l {self.tmp}/uns*/cases.jsonl"}),
+            here, there,
+            tool_use(5, "Bash", {"command": "cat cases.jsonl"}),
+        ])
+        files = key_audit.transcript_files([str(self.session)])
+        # Another set's file is not this run's key. A glob that matches this
+        # set's, a relative path from inside it, and a relative path with no
+        # working directory recorded all count.
+        self.assertEqual([h["tool_use_id"] for h in key_audit.audit(unsealed, files)],
+                         ["toolu_2", "toolu_3", "toolu_5"])
+        ledger.seal_set(unsealed)
+        self.assertEqual(key_audit.audit(unsealed, files), [])
+
+    def test_the_files_holding_every_splits_keys_are_key_files(self):
+        # The judge's prompts and reasons cover every split, so a run's files
+        # hold held-out keys.
         self.write([
             tool_use(1, "Read", {"file_path": "/w/runs/r1/events.jsonl"}),
             tool_use(2, "Read", {"file_path": "/w/runs/r1/artifacts/q-7/judge.md"}),
             tool_use(3, "Bash", {"command": "jq .gold_note /w/runs/r1/events.jsonl"}),
+            tool_use(4, "Read", {"file_path": "/w/set/as-received/questions.csv"}),
         ])
         self.assertEqual([(h["strength"], h["tool_use_id"]) for h in self.hits()],
-                         [("strong", "toolu_1"), ("strong", "toolu_2"), ("strong", "toolu_3")])
-
-    def test_only_this_sets_cases_file_counts(self):
-        other = self.tmp / "other-set"
-        other.mkdir()
-        (other / "cases.jsonl").write_text("{}\n")
-        here = dict(tool_use(3, "Bash", {"command": "head -1 cases.jsonl"}), cwd=str(self.set))
-        there = dict(tool_use(4, "Bash", {"command": "head -1 cases.jsonl"}), cwd=str(other))
-        self.write([
-            tool_use(1, "Read", {"file_path": str(other / "cases.jsonl")}),
-            tool_use(2, "Bash", {"command": f"wc -l {self.tmp}/*/cases.jsonl"}),
-            here, there,
-            tool_use(5, "Bash", {"command": "cat cases.jsonl"}),
-        ])
-        # Another set's file is not this run's key. A glob that matches this
-        # set's, a relative path from inside it, and a relative path with no
-        # working directory recorded all count.
-        self.assertEqual([h["tool_use_id"] for h in self.hits()], ["toolu_2", "toolu_3", "toolu_5"])
+                         [("strong", f"toolu_{i}") for i in (1, 2, 3, 4)])
 
     def test_harness_commands_and_writes_are_not_reads(self):
         self.write([
             tool_use(1, "Bash", {"command": f"R measure --set {self.set}"}),
-            tool_use(2, "Bash", {"command": f"python3 eval.py run --set {self.set}/cases.jsonl"}),
-            tool_use(3, "Write", {"file_path": "/tmp/notes.md", "content": "never read cases.jsonl"}),
+            tool_use(2, "Bash", {"command": f"python3 eval.py run --set {self.set}/held-out"}),
+            tool_use(3, "Write", {"file_path": "/tmp/notes.md", "content": "never read held-out/"}),
             tool_use(4, "SendMessage", {"to": "x", "message": "the golden is in opt.golden"}),
-            tool_use(5, "Grep", {"pattern": "cases.jsonl", "path": "/repo/skills"}),
+            tool_use(5, "Grep", {"pattern": "held-out/", "path": "/repo/skills"}),
+            tool_use(6, "Bash", {"command": 'grep -rn "held-out" /repo/skills'}),
         ])
         self.assertEqual(self.hits(), [])
 
@@ -110,82 +154,33 @@ class AuditTest(unittest.TestCase):
         ])
         self.assertEqual(len([h for h in self.hits() if h["strength"] == "strong"]), 2)
 
-    def test_key_text_received_is_strong_whatever_the_whitespace(self):
-        escaped = QUERY.replace("\n", "\\n      ")  # as it comes back inside a JSON string
-        self.write([tool_use(1, "Bash", {"command": "ls"}), tool_result(1, f"rows: {escaped}")])
-        [h] = self.hits()
-        self.assertEqual((h["strength"], h["check"], h["qid"], h["what"]), ("strong", "content", "q-7", ["query"]))
-
-    def test_a_message_from_another_agent_counts(self):
-        self.write([{"type": "attachment", "timestamp": "2026-12-06T10:06:00Z",
-                     "attachment": {"prompt": f"<cross-session-message>rubric: {RUBRIC}</cross-session-message>"}}])
-        self.assertEqual([h["what"] for h in self.hits()], [["rubric"]])
-
-    def model_and_key(self):
-        """A key whose query copies a model line word for word, then goes on
-        with text of its own. Returns the model file and the key-only text."""
-        pkg = self.tmp / "pkg"
-        pkg.mkdir()
-        model = pkg / "sessions.malloy"
-        model.write_text("source: sessions is duckdb.table('sessions.parquet') extend {\n"
-                         f"  {MODEL_LINE}\n"
-                         "  measure: session_count is count()\n}\n")
-        own = "run: sessions -> { group_by: browser_family; aggregate: slow_share is avg(pick 1 when seconds > 900 else 0) }"
-        case = {"id": "q-9", "golden": {"kind": "table", "canonicalQuery": f"{MODEL_LINE}\n{own}"}}
-        (self.set / "cases.jsonl").write_text(json.dumps(case) + "\n")
-        (self.set / "eval.toml").write_text('[model]\nrepo = "../pkg"\n')
-        return model, own
-
-    def test_reading_the_target_model_is_not_a_key_read(self):
-        model, _ = self.model_and_key()
-        numbered = "".join(f"{n:6}\t{l}\n" for n, l in enumerate(model.read_text().splitlines(), 1))
-        self.write([tool_use(1, "Read", {"file_path": str(model)}), tool_result(1, numbered)])
-        # Without the model to compare against, the shared line is a hit.
-        self.assertEqual(len(key_audit.audit(self.set, key_audit.transcript_files([str(self.session)]),
-                                             model=[])), 1)
-        # The set's eval.toml names the package, so the line is left out.
-        self.assertEqual(self.hits(), [])
-
-    def test_key_text_that_is_not_in_the_model_is_still_caught(self):
-        model, own = self.model_and_key()
-        self.write([tool_use(1, "Read", {"file_path": str(model)}), tool_result(1, model.read_text()),
-                    tool_use(2, "Bash", {"command": "ls"}), tool_result(2, own)])
-        [h] = self.hits()
-        self.assertEqual((h["strength"], h["qid"], h["what"], h["line"]), ("strong", "q-9", ["query"], 4))
-
-    def test_a_number_alone_is_weak(self):
-        self.write([tool_result(1, "denim changed by 1,830,000 this quarter")])
-        [h] = self.hits()
-        self.assertEqual((h["strength"], h["qid"]), ("weak", "q-7"))
-        self.write([tool_result(1, "18300001 rows")])
-        self.assertEqual(self.hits(), [])
-
-    def test_short_rubric_proves_nothing(self):
-        self.write([tool_result(1, "The answer says yes.")])
+    def test_what_the_conductor_receives_is_not_scanned(self):
+        # A held-out rubric that names the data's columns is often the same
+        # text as a brief that lists them: only where a call reads counts.
+        self.write([tool_use(1, "Bash", {"command": "ls"}), tool_result(1, f"brief: {RUBRIC}")])
         self.assertEqual(self.hits(), [])
 
     def test_entries_before_the_run_are_skipped(self):
-        self.write([tool_use(1, "Read", {"file_path": str(self.set / "cases.jsonl")}, ts="2026-12-06T09:00:00Z")])
+        self.write([tool_use(1, "Read", {"file_path": str(self.set / "held-out" / "cases.jsonl")},
+                             ts="2026-12-06T09:00:00Z")])
         self.assertEqual(self.hits(since="2026-12-06T10:00:00Z"), [])
 
     def test_sub_agents_are_read_and_named(self):
         self.write([tool_use(1, "Bash", {"command": "ls"})])
-        self.write([tool_result(9, f"rubric: {RUBRIC}")], self.session.with_suffix("") / "subagents" / "agent-abc.jsonl")
+        self.write([tool_use(9, "Read", {"file_path": str(self.set / "held-out" / "cases.jsonl")})],
+                   self.session.with_suffix("") / "subagents" / "agent-abc.jsonl")
         [h] = self.hits()
         self.assertEqual(h["agent"], "sub-agent agent-abc")
 
     def test_report_never_prints_the_key(self):
-        self.write([tool_result(1, f"{QUERY} {RUBRIC} 1830000")])
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            rc = key_audit.main(["--set", str(self.set), "--transcript", str(self.session), "--json"])
-        self.assertEqual(rc, 3)
-        for secret in ("denim", "1830000", "revenue_change"):
-            self.assertNotIn(secret, out.getvalue())
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            key_audit.main(["--set", str(self.set), "--transcript", str(self.session)])
-        self.assertNotIn("denim", out.getvalue().lower())
+        self.write([tool_use(1, "Read", {"file_path": str(self.set / "held-out" / "cases.jsonl")})])
+        for flags in (["--json"], []):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = key_audit.main(["--set", str(self.set), "--transcript", str(self.session), *flags])
+            self.assertEqual(rc, 3)
+            for secret in ("denim", "1830000", "revenue_change"):
+                self.assertNotIn(secret, out.getvalue())
 
     def test_session_transcript_from_the_environment(self):
         import os
@@ -220,8 +215,7 @@ class ConductorScopeTest(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp())
         self.set = self.tmp / "set"
-        self.set.mkdir()
-        (self.set / "cases.jsonl").write_text(json.dumps(CASE) + "\n")
+        make_set(self.set)
         self.main = self.tmp / "projects" / "p" / "s1.jsonl"
         self.subs = self.main.with_suffix("") / "subagents"
         self.subs.mkdir(parents=True)
@@ -234,7 +228,7 @@ class ConductorScopeTest(unittest.TestCase):
         path.write_text("".join(json.dumps(e) + "\n" for e in entries))
 
     def key_read(self, i="k"):
-        return tool_use(i, "Read", {"file_path": str(self.set / "cases.jsonl")})
+        return tool_use(i, "Read", {"file_path": str(self.set / "held-out" / "cases.jsonl")})
 
     def spawn(self, i, report):
         """The caller starts a sub-agent; its reply comes back as an Agent tool result."""
@@ -245,11 +239,10 @@ class ConductorScopeTest(unittest.TestCase):
         return key_audit.audit(self.set, files, marks=list(marks))
 
     def test_a_caller_that_read_keys_does_not_void_its_conductor(self):
-        # The caller wrote the set, so it read the key, and its untimed
-        # request copies hold the key's text. It starts the conductor, whose
-        # reply quotes the mark: an Agent result, not its own R command.
-        self.write(self.main, [self.key_read(), {"type": "api-request-blob", "message": f"{QUERY}"},
-                               *self.spawn("a", f"done; mark was {MARK}")])
+        # The caller wrote the set, so it read the key. It starts the
+        # conductor, whose reply quotes the mark: an Agent result, not its
+        # own R command.
+        self.write(self.main, [self.key_read(), *self.spawn("a", f"done; mark was {MARK}")])
         self.write(self.subs / "agent-c.jsonl", [*begin(), tool_use(2, "Bash", {"command": "R measure"})])
         self.assertEqual(self.audit(), [])
         # Without the mark, the whole session is read, as before: the caller's reads count.
@@ -267,23 +260,8 @@ class ConductorScopeTest(unittest.TestCase):
         # The conductor is the main agent here; the repair agent it starts
         # reads keys by design, in its own file.
         self.write(self.main, [*begin(), *self.spawn("r", "q-7: rubric repaired; the key reads [golden]")])
-        self.write(self.subs / "agent-r.jsonl", [self.key_read(), tool_result("k", f"{RUBRIC}")])
+        self.write(self.subs / "agent-r.jsonl", [self.key_read(), tool_result("k", RUBRIC)])
         self.assertEqual(self.audit(), [])
-
-    def test_a_repair_reply_that_carries_key_text_is_caught(self):
-        self.write(self.main, [*begin(), *self.spawn("r", f"repaired: the rubric is now {RUBRIC}")])
-        [h] = self.audit()
-        self.assertEqual((h["check"], h["qid"], h["what"], h["agent"]), ("content", "q-7", ["rubric"], "conductor"))
-
-    def test_a_saved_tool_result_counts_only_for_the_agent_that_named_it(self):
-        saved = self.main.with_suffix("") / "tool-results"
-        saved.mkdir()
-        (saved / "mine.txt").write_text(f"rows: {QUERY}")
-        (saved / "theirs.txt").write_text(f"rows: {QUERY}")
-        self.write(self.main, [tool_result("x", f"saved to {saved / 'theirs.txt'}")])
-        self.write(self.subs / "agent-c.jsonl", [*begin(), tool_result(3, f"output saved to {saved / 'mine.txt'}")])
-        [h] = self.audit()
-        self.assertEqual((pathlib.Path(h["file"]).name, h["agent"]), ("mine.txt", "conductor (a saved tool result)"))
 
     def test_no_transcript_with_the_newest_mark_could_not_audit(self):
         # Only the caller holds the mark, quoted in its sub-agent's reply.

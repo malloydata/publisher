@@ -620,13 +620,13 @@ class KeyAuditTest(Base):
         self.R("candidate", "--targets", "q1", "--title", "t")
         wf = self.state()["workflow"]
         later = (record.utcnow() + datetime.timedelta(minutes=1)).isoformat()
-        t = self.transcript(self.read_of(str(self.set / "cases.jsonl"), later))
+        t = self.transcript(self.read_of(str(self.set / "held-out" / "cases.jsonl"), later))
         self.R("measure"), self.R("measure"), self.R("check")
-        self.assertIn("read an answer key", self.refused("decide", "--transcript", t))
+        self.assertIn("read a held-out answer key", self.refused("decide", "--transcript", t))
         self.assertEqual(self.state()["candidates"]["1"]["last"], "key_read")
         [ev] = [r for r in self.rows("opt_candidate_event__") if r["event"] == "key_read"]
         self.assertEqual(ev["candidate_id"], f"{wf}_c1")
-        self.assertIn("conductor read the set's cases.jsonl", ev["reason"])
+        self.assertIn("conductor read the sealed held-out keys (held-out/)", ev["reason"])
         self.assertIn("toolu_9", ev["reason"])
         self.assertTrue((self.out / "audit" / f"{wf}.json").is_file())
         # R end audits again, refuses too, and writes no second event.
@@ -639,18 +639,30 @@ class KeyAuditTest(Base):
         self.baseline(task="measure-quality")
         wf = self.state()["workflow"]
         later = (record.utcnow() + datetime.timedelta(minutes=1)).isoformat()
-        t = self.transcript(self.read_of(str(self.set / "cases.jsonl"), later))
-        self.assertIn("read an answer key", self.refused("end", "--transcript", t))
+        t = self.transcript(self.read_of(str(self.set / "held-out" / "cases.jsonl"), later))
+        self.assertIn("read a held-out answer key", self.refused("end", "--transcript", t))
         [ended] = [r for r in self.rows("opt_step__") if r["event"] == "ended" and r["command"] != "True"
                    and r["seq"] == "1"]
         self.assertEqual((ended["status"], ended["reason"]), ("stopped", "key_read"))
         self.assertTrue((self.out / "audit" / f"{wf}.json").is_file())
         self.assertIsNone(self.state().get("step"))
 
+    def test_a_read_of_the_dev_working_copy_voids_nothing(self):
+        """The conductor may read the dev keys: the set's working copy."""
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        later = (record.utcnow() + datetime.timedelta(minutes=1)).isoformat()
+        t = self.transcript(self.read_of(str(self.set / "cases.jsonl"), later),
+                            self.read_of(str(self.set / "gold" / "q1.json"), later))
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.R("decide", "--transcript", t)
+        self.assertNotEqual(self.state()["candidates"]["1"]["last"], "key_read")
+        self.assertNotIn("key_read", [r["event"] for r in self.rows("opt_candidate_event__")])
+
     def test_a_read_before_the_run_and_no_transcript_change_nothing(self):
         self.baseline()
         self.R("candidate", "--targets", "q1", "--title", "t")
-        t = self.transcript(self.read_of(str(self.set / "cases.jsonl"), "2020-01-01T00:00:00Z"))
+        t = self.transcript(self.read_of(str(self.set / "held-out" / "cases.jsonl"), "2020-01-01T00:00:00Z"))
         self.R("end", "--transcript", t)
         self.assertEqual(self.state()["candidates"]["1"]["last"], "open")
         self.R("end") if self.state().get("step") else None
@@ -694,8 +706,8 @@ class KeyAuditTest(Base):
     def test_a_key_read_says_to_start_from_a_fresh_session(self):
         self.baseline(task="measure-quality")
         later = (record.utcnow() + datetime.timedelta(minutes=1)).isoformat()
-        t = self.transcript(self.read_of(str(self.set / "cases.jsonl"), later))
-        self.assertIn("fresh agent session that has never read a key", self.refused("end", "--transcript", t))
+        t = self.transcript(self.read_of(str(self.set / "held-out" / "cases.jsonl"), later))
+        self.assertIn("fresh agent session that has never read a held-out key", self.refused("end", "--transcript", t))
 
 
 class RerunTest(Base):

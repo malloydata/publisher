@@ -1,62 +1,63 @@
 #!/usr/bin/env python3
-"""Check whether an agent read an answer key. Stdlib only.
+"""Check whether the conductor read a held-out answer key. Stdlib only.
 
   python3 key_audit.py --set evals/<set> --mark ka-<hex> [--mark ...]
                        [--transcript <file or dir> ...]
                        [--since 2026-12-06T10:00:00Z] [--until ...] [--json]
 
-The blind rule (`../workflows/concepts.md`) is an instruction to the agent
-that runs and improves the loop (the conductor). This is how a run finds out
-whether it was followed. It reads the conductor's own transcript: Claude
-Code writes every tool call's input, every tool result, and every message an
-agent received to `<config>/projects/<cwd>/<session>.jsonl`. A sub-agent's
-are in a file of its own, `<session>/subagents/agent-<id>.jsonl`, and a long
-tool result is saved under `<session>/tool-results/`, named in the
-transcript that received it.
+The conductor (the agent that runs and improves the loop) may read the dev
+questions' keys, rubrics and answers, and the truth model. It may not read
+the keys of the holdout and test questions: holdout is the honest check
+that an edit generalizes, and test is the number people read
+(`../workflows/concepts.md`, "Who reads which key"). Those keys are not in
+the set's working copy: `ledger.seal_set` keeps them in `<set>/held-out/`.
+This is how a run finds out whether the conductor opened that folder, or
+another place that holds every split's keys.
+
+It reads the conductor's own transcript: Claude Code writes every tool call
+to `<config>/projects/<cwd>/<session>.jsonl`. A sub-agent's are in a file
+of its own, `<session>/subagents/agent-<id>.jsonl`, and a long tool result
+is saved under `<session>/tool-results/`, named in the transcript that
+received it.
 
 **Whose transcript.** The conductor is often a sub-agent, so the session's
 own file is its caller's, which may have read keys legitimately (it wrote
 the set). And the repair agent reads keys by design. So the audit reads only
 the transcripts of the agent that ran `R begin`: each `R begin` prints a
-mark (`ka-<hex>`), and the conductor's transcript is the file where a harness
-command of its own got that mark back. `--mark` names the marks; the files
-searched are `--transcript`'s, else this Claude Code session's main file and
-its sub-agents. With no file holding the newest mark, it says it could not
-audit and exits 3: it never audits another agent's transcript instead.
-Without `--mark` it audits every `--transcript` given, whole.
+mark (`ka-<hex>`), and the conductor's transcript is the file where a
+harness command of its own got that mark back. `--mark` names the marks; the
+files searched are `--transcript`'s, else this Claude Code session's main
+file and its sub-agents. With no file holding the newest mark, it says it
+could not audit and exits 3: it never audits another agent's transcript
+instead. Without `--mark` it audits every `--transcript` given, whole. A
+sub-agent's own tool calls are not audited.
 
-What the conductor received from a sub-agent it started (the repair
-agent's reply included) is in the conductor's own transcript, so the
-content check covers it. A sub-agent's own tool calls are not audited.
+One check, **inputs**: a tool call that names a place a held-out key lives.
+Each is a strong hit:
 
-Two checks:
+- the sealed folder, `held-out/`;
+- the set's `cases.jsonl`, while it still holds a held-out key (a set that
+  was never sealed: `R begin` seals it, so this is rare);
+- places that hold every split's keys together: `as-received/`,
+  `new_cases.jsonl`, `judge-regressions.jsonl`, a run's `artifacts/` or
+  `events.jsonl` (the judge's prompts and reasons), the stored `golden`
+  table, the stored answer rows, the `answer_text` and `judge_reason`
+  columns, and the history package's `goldens` and `key_history` sources;
+- `--show-values`.
 
-- **inputs**: a tool call that names a place a key lives: the set's
-  `cases.jsonl` (this set's only: another set's is not this run's key; a
-  relative path is read against the call's working directory), `gold/`, `truth/`, `as-received/`, `new_cases.jsonl`,
-  `judge-regressions.jsonl`, a run's `artifacts/` or `events.jsonl`, the
-  stored `golden` table, or the `answer_text` and `judge_reason` columns.
-  A harness command (`R`, the `scripts/R` wrapper, `record.py`, `eval.py`) is not counted: it reads
-  keys by design and prints only statuses.
-- **content**: distinctive text of a key (its query, verify query, rubric,
-  agreement note and string values) in anything the agent received: tool
-  results, messages from people or other agents, sub-agents' results. Key
-  text that is also in the target model's .malloy files, as they are when
-  the audit runs, is left out: a key's query often copies a model line,
-  and the conductor reads the model to edit it. The model is the set's
-  eval.toml [model] repo, or `--model`.
+A harness command (`R`, the `scripts/R` wrapper, `record.py`, `eval.py`) is
+not counted: it reads keys by design and prints only statuses. The report
+never prints a key: it names the file, the line and the tool call.
 
-Both are strong hits. A key's numbers are reported as weak hits only: a
-correct query result holds the same number. The report never prints a key's
-content: it names the question, the file, the line and the tool call.
+What it cannot catch: a command that reads the sealed folder without naming
+it (a recursive search of the whole set folder), or a script that reads a
+key and prints something derived from it. On a laptop the conductor and the
+scripts run as one user, so the seal is a separate folder and this check,
+not a file permission. A hosted transcript is mirrored only up to 50 MiB,
+so run this on the machine the agent ran on.
 
-What it cannot catch: a script that reads a key and prints only something
-derived from it; a key that is only numbers; text an agent was told to
-paraphrase. A hosted transcript is mirrored only up to 50 MiB, so run this
-on the machine the agent ran on.
-
-Exit 0 when there is no strong hit, 3 when there is one or when it could not
-find the conductor's transcript, 2 on bad input.
+Exit 0 when there is no hit, 3 when there is one or when it could not find
+the conductor's transcript, 2 on bad input.
 """
 from __future__ import annotations
 
@@ -70,19 +71,21 @@ import secrets
 import sys
 from typing import Any, Iterable, Iterator
 
-# config.py (eval.toml) lives with eval-answer's scripts.
+# ledger.py (where a set keeps its held-out keys) lives with eval-answer's scripts.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
+import ledger  # noqa: E402
 
-WINDOW = 48       # characters in one piece of a fingerprint
-MIN_TEXT = 30     # shorter text is too common to prove anything
-MAX_PIECES = 8
-
-# Places a key lives. Matched against a tool call's input.
+# Places a held-out key lives. Matched against a tool call's input. The dev
+# working copy (the set's cases.jsonl and gold/) and the truth model are not
+# here: the conductor may read them.
 KEY_PLACES = [
+    # The sealed folder as a path: `<set>/held-out` or `held-out/...`, not
+    # the bare word (a search for the text "held-out" reads nothing).
+    (re.compile(rf"/{re.escape(ledger.SEALED)}(?:/|$|[\s'\"`;|&)])|(?:^|[\s'\"`=]){re.escape(ledger.SEALED)}/"),
+     f"the sealed held-out keys ({ledger.SEALED}/)"),
     (re.compile(r"(?:^|[/\s'\"`])new_cases\.jsonl\b"), "new_cases.jsonl"),
     (re.compile(r"judge-regressions\.jsonl\b"), "judge-regressions.jsonl"),
-    (re.compile(r"(?:^|[/\s'\"`])(?:gold|truth|as-received)/"), "a set's gold/, truth/ or as-received/ folder"),
-    (re.compile(r"\btruth\.malloy\b"), "truth.malloy"),
+    (re.compile(r"(?:^|[/\s'\"`])as-received/"), "a set's as-received/ folder"),
     (re.compile(r"(?:^|[/\s'\"`])artifacts/"), "a run's artifacts/ folder"),
     (re.compile(r"(?:^|[/\s'\"`])events\.jsonl\b"), "a run's events.jsonl"),
     (re.compile(r"\bopt[._]golden\b|\bopt_golden__"), "the stored golden table"),
@@ -103,7 +106,8 @@ CASES_PATH = re.compile(r"""(?:^|(?<=[\s'"`=:]))([^\s'"`=;|&<>()]*cases\.jsonl)\
 
 
 def names_the_set(inp: str, set_cases: tuple[pathlib.Path, ...], cwd: str | None) -> bool:
-    """Whether a tool call's input names THIS set's cases.jsonl. A relative
+    """Whether a tool call's input names THIS set's cases.jsonl (checked only
+    while the set is not sealed: `unsealed`). A relative
     path is read against the call's working directory; with none recorded it
     counts, since it cannot be ruled out. A glob counts when it matches.
     `set_cases` is the file as given and as resolved: a glob is matched as
@@ -130,11 +134,6 @@ def names_the_set(inp: str, set_cases: tuple[pathlib.Path, ...], cwd: str | None
     return False
 
 
-def norm(text: str) -> str:
-    text = text.replace("\\n", " ").replace("\\t", " ").replace('\\"', '"').replace("\\\\", "\\")
-    return re.sub(r"\s+", " ", text).strip().lower()
-
-
 def strings(v: Any) -> Iterator[str]:
     if isinstance(v, str):
         yield v
@@ -146,93 +145,14 @@ def strings(v: Any) -> Iterator[str]:
             yield from strings(x)
 
 
-def numbers(v: Any) -> Iterator[float]:
-    if isinstance(v, bool):
-        return
-    if isinstance(v, (int, float)):
-        yield v
-    elif isinstance(v, dict):
-        for x in v.values():
-            yield from numbers(x)
-    elif isinstance(v, list):
-        for x in v:
-            yield from numbers(x)
-
-
-def pieces(text: str, public: str = "") -> list[str]:
-    """Up to MAX_PIECES windows of `text`. A window that is also in `public`
-    (the target model's own text, normalized) is left out: the conductor
-    reads the model to edit it, so seeing that text proves nothing."""
-    t = norm(text)
-    if len(t) < MIN_TEXT:
-        return []
-    ws = [t] if len(t) <= WINDOW else [t[i:i + WINDOW] for i in range(0, len(t) - WINDOW + 1, WINDOW)]
-    return [w for w in ws if w not in public][:MAX_PIECES]
-
-
-def number_forms(n: float) -> set[str]:
-    if isinstance(n, float) and not n.is_integer():
-        s = f"{n:g}"
-        return {s} if len(s.replace(".", "").replace("-", "").lstrip("0")) >= 3 else set()
-    n = int(n)
-    if abs(n) < 100:
-        return set()
-    return {str(n), f"{n:,}"}
-
-
-def model_dirs(set_dir: pathlib.Path) -> list[pathlib.Path]:
-    """The target package's folder: the set's eval.toml [model] repo. None
-    when the set names none."""
-    try:
-        import config
-        repo = config.load(set_dir).get("model", "repo")
-    except Exception:  # noqa: BLE001 -- no readable eval.toml: no model to read
-        return []
-    return [pathlib.Path(repo)] if repo and pathlib.Path(repo).is_dir() else []
-
-
-def model_text(dirs: Iterable[pathlib.Path]) -> str:
-    """The .malloy files of the target package as they are now, normalized
-    and joined, for `fingerprints` to leave out."""
-    import config
-    out = []
-    for d in dirs:
-        for f in ([d] if d.is_file() else config.malloy_files(d)):
-            try:
-                out.append(norm(f.read_text(errors="replace")))
-            except OSError:
-                continue
-    return "\n".join(out)
-
-
-def fingerprints(set_dir: pathlib.Path, public: str = "") -> dict[str, dict]:
-    """qid -> {pieces: [(field, piece)], numbers: {form}}. Key text that is
-    also in `public` (the target model's text) is not part of it."""
-    out: dict[str, dict] = {}
-    path = set_dir / "cases.jsonl"
-    if not path.is_file():
-        raise FileNotFoundError(f"{path} is missing")
-    for line in path.read_text().splitlines():
-        if not line.strip():
-            continue
-        c = json.loads(line)
-        g = c.get("golden") or {}
-        if not isinstance(g, dict) or not c.get("id", c.get("qid")):
-            continue
-        qid = c.get("id") or c.get("qid")
-        texts: list[tuple[str, str]] = []
-        ver = g.get("verification") or {}
-        for field, val in (("query", g.get("canonicalQuery")), ("verify query", ver.get("verifyQuery") or g.get("verifyQuery")),
-                           ("rubric", g.get("rubric")), ("agreement note", g.get("agreementNote") or ver.get("note"))):
-            if isinstance(val, str):
-                texts.append((field, val))
-        for s in strings(g.get("value")):
-            texts.append(("value", s))
-        ps = [(f, p) for f, t in texts for p in pieces(t, public)]
-        nums = {s for n in numbers(g.get("value")) for s in number_forms(n)}
-        if ps or nums:
-            out[qid] = {"pieces": ps, "numbers": nums}
-    return out
+def unsealed(set_dir: pathlib.Path) -> bool:
+    """Whether the set's working copy still holds a held-out key: a set that
+    was never sealed (`ledger.seal_set`). Then its cases.jsonl is a place a
+    held-out key lives."""
+    f = set_dir / "cases.jsonl"
+    if not f.is_file():
+        return False
+    return any(ledger.is_held_out(c) and c.get("golden") for c in ledger.read_jsonl(f))
 
 
 def transcript_files(paths: Iterable[str]) -> list[pathlib.Path]:
@@ -313,24 +233,18 @@ class NotFound(Exception):
 
 def conductor_files(files: list[pathlib.Path], marks: list[str]) -> list[pathlib.Path]:
     """The files to audit: every transcript that got one of `marks` back from
-    its own harness command, and the saved tool results they name. `marks`
-    is oldest first; the newest must be found, since it was printed to the
-    agent conducting now. Raises NotFound otherwise."""
+    its own harness command. `marks` is oldest first; the newest must be
+    found, since it was printed to the agent conducting now. Raises NotFound
+    otherwise."""
     if not marks:
         raise NotFound("this run has no mark: run R begin (or R begin --resume <W>) in the conducting agent")
     got = {f: marks_received(f, marks) for f in files
            if f.suffix == ".jsonl" and "tool-results" not in f.parts}
-    own = [f for f, m in got.items() if m]
     if not any(marks[-1] in m for m in got.values()):
         raise NotFound(f"no transcript among the {len([f for f in files if f.suffix == '.jsonl'])} searched "
                        f"holds {marks[-1]} in the output of an R command it ran, so the conductor's own "
                        f"transcript is not known")
-    saved = [f for f in files if "tool-results" in f.parts]
-    named: list[pathlib.Path] = []
-    if saved:
-        text = "\n".join(f.read_text(errors="replace") for f in own)
-        named = [f for f in saved if f"tool-results/{f.name}" in text]  # as Claude Code's pointer spells it
-    return own + named
+    return [f for f, m in got.items() if m]
 
 
 def parse_time(s: str | None) -> datetime.datetime | None:
@@ -348,8 +262,6 @@ def agent_of(f: pathlib.Path, conductor: set[pathlib.Path] | None = None) -> str
         return "conductor"
     if "subagents" in f.parts:
         return f"sub-agent {f.stem}"
-    if "tool-results" in f.parts:
-        return "conductor (a saved tool result)"
     return "conductor"
 
 
@@ -381,32 +293,26 @@ def what_it_reads(b: dict) -> str:
 
 
 def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=None,
-          marks: list[str] | None = None, scoped: bool = False,
-          model: list[pathlib.Path] | None = None) -> list[dict]:
-    """With `marks`, audit only the conductor's files among `files`
+          marks: list[str] | None = None, scoped: bool = False) -> list[dict]:
+    """Every tool call in `files` that names a place a held-out key lives.
+    With `marks`, audit only the conductor's files among `files`
     (`conductor_files`; raises NotFound); with `scoped`, `files` are already
-    those; otherwise every file. `model` is the target package's folders or
-    files; by default the set's eval.toml [model] repo."""
-    fps = fingerprints(set_dir, model_text(model_dirs(set_dir) if model is None else model))
+    those; otherwise every transcript file given."""
     conductor = None
     if marks is not None:
         files = conductor_files(files, marks)
     if marks is not None or scoped:
-        conductor = {f for f in files if "tool-results" not in f.parts}
+        conductor = set(files)
     given = (set_dir / "cases.jsonl").absolute()
-    set_cases = (given, given.resolve())
+    set_cases = (given, given.resolve()) if unsealed(set_dir) else ()
     hits: list[dict] = []
     for f in files:
-        whole_file = f.suffix != ".jsonl"
-        if whole_file:
-            mt = datetime.datetime.fromtimestamp(f.stat().st_mtime, datetime.timezone.utc)
-            if (since and mt < since) or (until and mt > until):
-                continue
-            lines: Iterable[str] = [f.read_text(errors="replace")]
-        else:
-            lines = f.open(errors="replace")
-        for n, line in enumerate(lines, 1):
-            if not whole_file:
+        if f.suffix != ".jsonl" or "tool-results" in f.parts:
+            continue  # a saved tool result is what a call returned, not a call
+        with f.open(errors="replace") as lines:
+            for n, line in enumerate(lines, 1):
+                if "tool_use" not in line:
+                    continue
                 m = TS.search(line[:4000]) or TS.search(line)
                 t = parse_time(m[1]) if m else None
                 if t and ((since and t < since) or (until and t > until)):
@@ -415,57 +321,29 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
                     e = json.loads(line)
                 except ValueError:
                     continue
-                if not isinstance(e, dict):
+                if not isinstance(e, dict) or e.get("type") != "assistant":
                     continue
-                if e.get("type") == "assistant":
-                    for b in tool_uses(e):
-                        inp = what_it_reads(b)
-                        cmd = (b.get("input") or {}).get("command") if isinstance(b.get("input"), dict) else None
-                        harness = bool(cmd and HARNESS.search(cmd)) and "--show-values" not in cmd
-                        named = [w for rx, w in KEY_PLACES if rx.search(inp)]
-                        if names_the_set(inp, set_cases, e.get("cwd")):
-                            named.append("the set's cases.jsonl")
-                        if named and not harness:
-                            hits.append({"strength": "strong", "check": "inputs", "qid": None,
-                                         "what": sorted(set(named)), "agent": agent_of(f, conductor), "file": str(f),
-                                         "line": n, "tool": b.get("name"), "tool_use_id": b.get("id")})
-                    continue
-                text = norm(" ".join(strings(e)))
-            else:
-                text = norm(line)
-            if not text:
-                continue
-            for qid, fp in fps.items():
-                fields = sorted({fld for fld, p in fp["pieces"] if p in text})
-                if fields:
-                    hits.append({"strength": "strong", "check": "content", "qid": qid, "what": fields,
-                                 "agent": agent_of(f, conductor), "file": str(f), "line": n, "tool": None,
-                                 "tool_use_id": None})
-                    continue
-                if fp["numbers"] and any(re.search(rf"(?<![\d.,]){re.escape(s)}(?![\d]|,\d)", text) for s in fp["numbers"]):
-                    hits.append({"strength": "weak", "check": "content", "qid": qid, "what": ["a number of the key"],
-                                 "agent": agent_of(f, conductor), "file": str(f), "line": n, "tool": None,
-                                 "tool_use_id": None})
-        if not whole_file:
-            lines.close()  # type: ignore[union-attr]
+                for b in tool_uses(e):
+                    inp = what_it_reads(b)
+                    cmd = (b.get("input") or {}).get("command") if isinstance(b.get("input"), dict) else None
+                    harness = bool(cmd and HARNESS.search(cmd)) and "--show-values" not in cmd
+                    named = [w for rx, w in KEY_PLACES if rx.search(inp)]
+                    if set_cases and names_the_set(inp, set_cases, e.get("cwd")):
+                        named.append("the set's cases.jsonl, which still holds held-out keys")
+                    if named and not harness:
+                        hits.append({"strength": "strong", "check": "inputs", "qid": None,
+                                     "what": sorted(set(named)), "agent": agent_of(f, conductor), "file": str(f),
+                                     "line": n, "tool": b.get("name"), "tool_use_id": b.get("id")})
     return hits
 
 
 def summary(hits: list[dict]) -> str:
-    strong = [h for h in hits if h["strength"] == "strong"]
-    weak = [h for h in hits if h["strength"] == "weak"]
-    out = [f"key audit: {len(strong)} strong, {len(weak)} weak"]
-    for h in strong[:20]:
+    out = [f"key audit: {len(hits)} read{'' if len(hits) == 1 else 's'} of a held-out key"]
+    for h in hits[:20]:
         where = f"{pathlib.Path(h['file']).name}:{h['line']}"
-        call = f" {h['tool']} {h['tool_use_id']}" if h["tool"] else ""
-        q = f" {h['qid']}:" if h["qid"] else ""
-        out.append(f"  strong {h['check']}{q} {', '.join(h['what'])} ({h['agent']}, {where}{call})")
-    if len(strong) > 20:
-        out.append(f"  ... {len(strong) - 20} more strong")
-    if weak:
-        qids = sorted({h["qid"] for h in weak})
-        out.append(f"  weak: a key's number appeared in what the agent received, for {', '.join(qids[:10])}"
-                   f"{' ...' if len(qids) > 10 else ''}. A correct query result can hold the same number.")
+        out.append(f"  {', '.join(h['what'])} ({h['agent']}, {where} {h['tool']} {h['tool_use_id']})")
+    if len(hits) > 20:
+        out.append(f"  ... {len(hits) - 20} more")
     return "\n".join(out)
 
 
@@ -476,8 +354,6 @@ def main(argv: list[str] | None = None) -> int:
                     help="a transcript file or folder; default with --mark: this Claude Code session's")
     ap.add_argument("--mark", action="append", default=[],
                     help="a mark R begin printed, oldest first: audit only the transcript that got it")
-    ap.add_argument("--model", action="append", type=pathlib.Path, default=None,
-                    help="the target package's folder; default: the set's eval.toml [model] repo")
     ap.add_argument("--since", default=None)
     ap.add_argument("--until", default=None)
     ap.add_argument("--json", action="store_true")
@@ -493,7 +369,7 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     try:
         hits = audit(a.set_dir, transcript_files(paths), parse_time(a.since), parse_time(a.until),
-                     a.mark or None, model=a.model)
+                     a.mark or None)
     except NotFound as exc:
         print(f"key audit: could not audit: {exc}", file=sys.stderr)
         return 3

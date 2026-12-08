@@ -1092,7 +1092,7 @@ TIMELINE = """select t.*, w.target, t.workflow_run_id || '|' || t.what || '|' ||
           when 'merged' then 'merged' when 'published' then 'published'
           when 'confirmed' then 'confirmed by a replay'
           when 'answers_changed' then 'refused: its confirm replay changed an answer'
-          when 'key_read' then 'void: an agent of its run read an answer key'
+          when 'key_read' then 'void: an agent of its run read a held-out answer key'
           when 'undecided' then 'undecided by a replay: ' || coalesce({undecided_label}, 'it settled nothing')
           else e.event end),
       case e.event when 'open' then c.title when 'rejected' then {reason_words}

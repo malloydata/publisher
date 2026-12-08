@@ -182,7 +182,7 @@ KIND_LABEL = {"measure_quality": "Measure quality", "improve_quality": "Improve 
 # CANDIDATE_STATUS); the others rank in this order.
 EVENTS = ("open", "kept", "rejected", "inconclusive", "predicted", "pr_opened", "merged", "published",
           "confirmed", "answers_changed", "undecided", "key_read")
-# key_read: the key audit found that an agent of the run read an answer key
+# key_read: the key audit found that an agent of the run read a held-out answer key
 # (`key_audit.py`), so the run's candidates are void, whatever was measured.
 OUTCOMES = ("confirmed", "answers_changed", "undecided", "key_read")
 EVENT_CODE = {"open": "op", "kept": "kp", "rejected": "rj", "inconclusive": "ic", "predicted": "pd", "pr_opened": "pr",
@@ -203,7 +203,7 @@ STATUS_LABEL = {"done": "done", "stopped": "stopped", "skipped": "skipped", "run
                 "pr_opened": "PR open", "merged": "merged",
                 "published": "published", "confirmed": "confirmed",
                 "answers_changed": "refused: its confirm replay changed an answer",
-                "undecided": "undecided", "key_read": "void: an agent of its run read an answer key"}
+                "undecided": "undecided", "key_read": "void: an agent of its run read a held-out answer key"}
 # Why a step stopped or was skipped (`R end --reason`), in the words the app
 # shows after the status: "stopped: the logs could not be read". A code that
 # is not here is stored too and shown with its underscores as spaces, so a
@@ -217,7 +217,7 @@ STEP_REASON_LABEL = {"logs_unreadable": "the logs could not be read",
                      "nothing_to_do": "there was nothing to do",
                      "blocked": "it was blocked and needs a person",
                      "needs_person": "incomplete: a question needs a person",
-                     "key_read": "an agent of the run read an answer key"}
+                     "key_read": "an agent of the run read a held-out answer key"}
 STEP_REASON = re.compile(r"exit \d+|[a-z][a-z0-9_]{1,39}")
 REJECT_REASONS = ("no_table_serves", "worse_than_predicted", "serving_rule", "constraint", "other")
 # accept.py's rule names, as enums. A rejection stores these and nothing else.
@@ -1726,18 +1726,18 @@ def cmd_end(a) -> int:
               f"{'it' if len(held) == 1 else 'them'}. A person decides each (the review-set workflow), or "
               f"lets an agent decide (R repair --qid <qid> --decide).", file=sys.stderr)
     if strong:
-        raise Refused("an agent of this run read an answer key, so the run is void. The step is "
+        raise Refused("an agent of this run read a held-out answer key, so the run is void. The step is "
                       "ended as stopped, key_read.",
                       f"see {a.out / 'audit' / (st.wf + '.json')}; {FRESH_SESSION}")
     if unaudited:
-        raise Refused(f"the key audit could not run, so nothing shows this run kept the blind rule: "
+        raise Refused(f"the key audit could not run, so nothing shows this run left the held-out keys alone: "
                       f"{unaudited} The step is ended as stopped, key_audit_failed.", unaudited.fix)
     return 0
 
 
 # Where a key read is in the conductor's own transcript, a new run in the same
 # agent is void too: the read is still in the transcript it audits.
-FRESH_SESSION = ("start the run again from a fresh agent session that has never read a key (not a new "
+FRESH_SESSION = ("start the run again from a fresh agent session that has never read a held-out key (not a new "
                  "run in this one, which reads the same transcript), and keep every agent but the "
                  "scripts' own and the repair agent away from keys")
 
@@ -1764,7 +1764,7 @@ def audit_transcripts(a) -> list[str]:
 
 def key_audit_gate(a, st: State) -> list[dict]:
     """Audit the run's transcripts since it began for reads of a held-out answer key
-    (the blind rule, concepts.md). A strong hit voids every candidate of the
+    (concepts.md, "Who reads which key"). A strong hit voids every candidate of the
     run that is not void yet: a `key_read` event naming the agent and call.
     The report goes to <out>/audit/<workflow>.json. Returns the strong hits."""
     if not st.get("workflow"):
@@ -1811,7 +1811,7 @@ def key_audit_gate(a, st: State) -> list[dict]:
             event(a, st, c.get("id") or f"{st.wf}_c{n}", "key_read", reason=why)
             c["last"] = "key_read"
         st.save()
-        print(f"# key audit: an agent read an answer key, so this run's candidates are void: {why}",
+        print(f"# key audit: an agent read a held-out answer key, so this run's candidates are void: {why}",
               file=sys.stderr)
     return strong
 
@@ -3485,7 +3485,7 @@ def cmd_decide(a) -> int:
     except AuditUnavailable as exc:
         raise Refused(f"the key audit could not run, so no candidate is decided: {exc}", exc.fix) from exc
     if read:
-        raise Refused("an agent of this run read an answer key, so its candidates are void.",
+        raise Refused("an agent of this run read a held-out answer key, so its candidates are void.",
                       f"see <out>/audit/<workflow>.json; {FRESH_SESSION}")
     oc = st.open_candidate()
     cf = st.get("confirm") or {}
