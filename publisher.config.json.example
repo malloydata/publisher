@@ -130,5 +130,15 @@
       "enabled": null,
       "givens": null
     }
+  },
+  "logs": {
+    "enabled": true,
+    "retentionDays": 30,
+    "package": {
+      "enabled": true
+    },
+    "toolArguments": {
+      "enabled": true
+    }
   }
 }

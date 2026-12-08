@@ -792,6 +792,63 @@ export const CONTRACT: Record<string, Case[]> = {
       },
       { name: "blank", env: { MCP_CORS_ORIGINS: "" }, expect: value(false) },
    ],
+   "logs.enabled": [
+      { name: "unset", expect: value(true) },
+      {
+         name: "false",
+         env: { PUBLISHER_LOGS_ENABLED: "false" },
+         expect: value(false),
+      },
+      {
+         name: "the flag",
+         argv: ["--no-logs-enabled"],
+         expect: value(false),
+      },
+      {
+         name: "a misspelling fails",
+         env: { PUBLISHER_LOGS_ENABLED: "flase" },
+         expect: fails("PUBLISHER_LOGS_ENABLED"),
+      },
+   ],
+   "logs.retentionDays": [
+      { name: "unset", expect: value(30) },
+      {
+         name: "set",
+         env: { PUBLISHER_LOGS_RETENTION_DAYS: "7" },
+         expect: value(7),
+      },
+      {
+         name: "the flag",
+         argv: ["--logs-retention-days", "90"],
+         expect: value(90),
+      },
+      {
+         name: "zero fails",
+         env: { PUBLISHER_LOGS_RETENTION_DAYS: "0" },
+         expect: fails("PUBLISHER_LOGS_RETENTION_DAYS"),
+      },
+      {
+         name: "a fraction fails",
+         env: { PUBLISHER_LOGS_RETENTION_DAYS: "1.5" },
+         expect: fails("PUBLISHER_LOGS_RETENTION_DAYS"),
+      },
+   ],
+   "logs.package.enabled": [
+      { name: "unset", expect: value(true) },
+      {
+         name: "false",
+         env: { PUBLISHER_LOGS_PACKAGE_ENABLED: "false" },
+         expect: value(false),
+      },
+   ],
+   "logs.toolArguments.enabled": [
+      { name: "unset", expect: value(true) },
+      {
+         name: "false",
+         env: { PUBLISHER_LOGS_TOOL_ARGUMENTS_ENABLED: "false" },
+         expect: value(false),
+      },
+   ],
    "mcp.configFileEnabled": [
       { name: "unset", expect: value(true) },
       {
