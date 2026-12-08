@@ -20,19 +20,36 @@
  * which a package loads as a rewritten `#(extract)` (docs/extracts.md); the
  * corpus serves neither.
  *
+ * `extract` renders `@PERSIST`, `@PERSIST_SPLIT` and `@PVIEW` as a
+ * hand-written `#(extract) into="credible.<name>"` (the source's name, after
+ * its file's, when the marker names none) and drops `@PREAGG`, which has no
+ * extract form; {@link renderLiveFiles} drops every marker, the origin the
+ * extract's answers are compared with. The extract variant
+ * (extract_conformance.component.spec.ts) serves every shape with an
+ * extract marker, whatever its `variants`; a query's `expect.extract` and a
+ * gap keyed `extract` are its own, and nothing else is read there.
+ *
  * A shape lists its queries and, per variant and switch, any outcome main does
  * not give yet (a gap): recorded with its reason so the v1 cutover can read
  * the list, and skipped rather than failed.
  */
 
 import { COVERAGE_SHAPES } from "./coverage_shapes";
+import type { Tolerance } from "./field_difference";
 import { RAW_MODEL } from "./data";
+import {
+   CROSS_CONNECTION,
+   type ExtractExpect,
+   NESTED_REFUSED,
+   NOT_QUERY,
+} from "./extract_expectations";
 
 export type Variant =
    | "storage"
    | "database"
    | "materialize"
-   | "materialize_database";
+   | "materialize_database"
+   | "extract";
 /** The variants the corpus serves: both build their tables in the origin warehouse. */
 export const VARIANTS: Variant[] = ["database", "materialize_database"];
 
@@ -45,7 +62,11 @@ export type Expect =
    /** A rollup answered (`servedBy: rollup`). */
    | "rollup"
    /** A persisted view answered (`servedBy: view`). */
-   | "view";
+   | "view"
+   /** The extract variant: an extract answered (`servedBy: extract`, the default there). */
+   | "extract"
+   /** The extract variant: the extract refuses the query, which live answers. */
+   | "refused";
 
 export interface ConformanceQuery {
    name: string;
@@ -59,6 +80,11 @@ export interface ConformanceQuery {
     * Parquet run (`<variant>@parquet`) when that differs again.
     */
    expect?: Expect | Partial<Record<Variant | `${Variant}@parquet`, Expect>>;
+   /**
+    * The `extract` variant: metadata differences its answer may have from
+    * live's, each named (field_difference.ts); none by default.
+    */
+   extractTolerate?: Tolerance[];
 }
 
 /**
@@ -109,14 +135,85 @@ export interface Shape {
    gaps?: GapMap;
    /** Settings the shape is loaded under, over the runner's. */
    env?: Record<string, string>;
+   /** The `extract` variant's expectation, when its extract does not load. */
+   extract?: ExtractExpect;
+}
+
+/** The managed connection an `extract` rendering copies into. */
+export const EXTRACT_CONNECTION = "credible";
+
+/** Whether a shape declares anything the `extract` variant copies. */
+export function hasExtractMarker(shape: Shape): boolean {
+   return Object.values(shape.files).some((t) =>
+      /@PERSIST(_SPLIT)?\(|@PVIEW\(/.test(t),
+   );
+}
+
+/**
+ * A shape's files with every marker dropped: each annotated source and view
+ * as the origin answers it.
+ */
+export function renderLiveFiles(
+   shape: Shape,
+   raw: string = RAW_MODEL,
+): Record<string, string> {
+   const out: Record<string, string> = { "raw.malloy": raw };
+   for (const [file, text] of Object.entries(shape.files)) {
+      out[file] = text.replace(
+         /^[ \t]*@(PERSIST_SPLIT|PERSIST|PVIEW|PREAGG)\([^)]*\)[^\n]*\n/gm,
+         "",
+      );
+   }
+   return out;
+}
+
+/**
+ * One file in the `extract` rendering: each `@PERSIST(name)` (the rest of its
+ * line dropped) and `@PERSIST_SPLIT(name)` an `#(extract)` into `name`, or,
+ * with no name, into `<file>_<source>`; each `@PVIEW(name)` one into `name`;
+ * each `@PREAGG(…)` line dropped.
+ */
+function renderExtract(file: string, text: string): string {
+   const stem = file.replace(/\.malloy$/, "").replace(/\W/g, "_");
+   const lines = text.split("\n");
+   const out: string[] = [];
+   for (let i = 0; i < lines.length; i++) {
+      const marker =
+         /^([ \t]*)@(PERSIST_SPLIT|PERSIST|PVIEW|PREAGG)\(([^)]*)\)/.exec(
+            lines[i],
+         );
+      if (!marker) {
+         out.push(lines[i]);
+         continue;
+      }
+      const [, indent, kind, name] = marker;
+      if (kind === "PREAGG") continue;
+      let target = name.trim();
+      if (!target) {
+         const declared = lines
+            .slice(i + 1)
+            .map((l) => /^source:\s*`?([^`\s]+)`?\s+is/.exec(l)?.[1])
+            .find((n) => n !== undefined);
+         target = `${stem}_${declared}`;
+      }
+      out.push(`${indent}#(extract) into="${EXTRACT_CONNECTION}.${target}"`);
+   }
+   return out.join("\n");
 }
 
 /** Render a shape's files for one variant. */
 export function renderFiles(
    shape: Shape,
    variant: Variant,
+   raw: string = RAW_MODEL,
 ): Record<string, string> {
-   const out: Record<string, string> = { "raw.malloy": RAW_MODEL };
+   const out: Record<string, string> = { "raw.malloy": raw };
+   if (variant === "extract") {
+      for (const [file, text] of Object.entries(shape.files)) {
+         out[file] = renderExtract(file, text);
+      }
+      return out;
+   }
    // `@PREAGG(a, b)`: v1 takes the list as one string, v2 as a list.
    const v2Grain = (grain: string) =>
       grain
@@ -137,7 +234,7 @@ export function renderFiles(
          .replace(/@PVIEW\(([^)]*)\)/g, (_m, name: string) =>
             variant === "storage"
                ? `#@ persist name="${name}" storage="lake"`
-               : `#@ persist name="${name}"`,
+               : `#(materialize) name="${name}"`,
          )
          .replace(/@PERSIST_SPLIT\(([^)]*)\)/g, (_m, name: string) =>
             variant === "storage"
@@ -263,6 +360,7 @@ source: by_status is d -> {
          },
          {
             name: "an extension through the re-export",
+            extractTolerate: ["number-subtype"],
             malloy: "run: daily_ext -> { group_by: status; aggregate: orders }",
          },
          {
@@ -326,6 +424,15 @@ source: daily_r3 is daily_r2 extend {
    },
    {
       name: "inline extend in joins",
+      extract: {
+         refusal: {
+            duckdb:
+               "Cannot join 'cust', which is on connection 'duckdb', into a source on connection 'credible'",
+            postgres:
+               "Cannot join 'cust', which is on connection 'pg', into a source on connection 'credible'",
+         },
+         reason: CROSS_CONNECTION,
+      },
       about: "A persisted query that reads through a join to an inline-extended source; an extension, in another file, joining an inline-extended warehouse source",
       files: {
          "m.malloy": `${HEADER}
@@ -458,6 +565,7 @@ source: two_stage is orders_raw -> {
       queries: [
          {
             name: "the second stage's columns",
+            extractTolerate: ["number-subtype"],
             malloy:
                "run: two_stage -> { group_by: region; aggregate: c is customers.sum(), t is t2.sum() }",
          },
@@ -496,6 +604,7 @@ query: top_regions is from_view -> {
       queries: [
          {
             name: "the view's output",
+            extractTolerate: ["number-subtype"],
             malloy:
                "run: from_view -> { group_by: status; aggregate: n2 is n.sum() }",
          },
@@ -512,6 +621,10 @@ query: top_regions is from_view -> {
    },
    {
       name: "query-shaped: a nest",
+      extract: {
+         refusedAlone: "extract-type-unmapped",
+         reason: NESTED_REFUSED,
+      },
       about: "A persisted query with a nest: (a repeated record column)",
       files: {
          "m.malloy": `${HEADER}
@@ -570,11 +683,13 @@ source: \`month\` is orders_raw -> {
       queries: [
          {
             name: "reserved-word fields",
+            extractTolerate: ["number-subtype"],
             malloy:
                "run: `order` -> { group_by: `select`, `order`; aggregate: c is `count`.sum(), `group` }",
          },
          {
             name: "stored columns named month and group",
+            extractTolerate: ["number-subtype"],
             malloy:
                "run: `month` -> { group_by: `month`, `group`; aggregate: t is total.sum(); order_by: `month`, `group` }",
          },
@@ -707,6 +822,11 @@ source: summary is orders_raw -> {
    },
    {
       name: "joined persisted source from another file",
+      extract: {
+         refusal:
+            "which is on connection 'credible', into a source on connection",
+         reason: CROSS_CONNECTION,
+      },
       issue: "#6643",
       about: "A persisted dimension source declared in one file, joined by a persisted fact in a second, queried through an index that imports only the second",
       files: {
@@ -831,6 +951,11 @@ source: order_facts is orders_raw -> {
    },
    {
       name: "keyed join_one with",
+      extract: {
+         refusal:
+            "which is on connection 'credible', into a source on connection",
+         reason: CROSS_CONNECTION,
+      },
       issue: "#6983",
       about: "A persisted source with primary_key: joined by `join_one: … with`, from a persisted source and from a warehouse source",
       files: {
@@ -940,6 +1065,10 @@ source: monthly is orders_raw -> {
    },
    {
       name: "extensions of persisted sources",
+      extract: {
+         refusal: "into a source on connection 'credible'",
+         reason: CROSS_CONNECTION,
+      },
       about: "A chain of extensions with a where: and a dimension; a query-shaped source over an extension; an extension in another file; and one joining a warehouse source",
       files: {
          "m.malloy": `${HEADER}
@@ -1011,6 +1140,11 @@ source: ext_joined is ext2 extend {
    },
    {
       name: "a warehouse join beside a stored source",
+      extract: {
+         refusal:
+            "which is on connection 'credible', into a source on connection",
+         reason: CROSS_CONNECTION,
+      },
       about: "One model holding a persisted source and, beside it, a warehouse source that joins it: a query on the persisted source alone must still be served",
       files: {
          "m.malloy": `${HEADER}
@@ -1209,12 +1343,14 @@ source: orders_rollup is orders_base -> {
       queries: [
          {
             name: "the downstream source in the same file",
+            extractTolerate: ["number-subtype"],
             model: "base.malloy",
             malloy:
                "run: orders_rollup -> { group_by: status; aggregate: r is regions.sum(), t2 is t.sum() }",
          },
          {
             name: "the downstream source in another file",
+            extractTolerate: ["number-subtype"],
             malloy:
                "run: orders_rollup_x -> { group_by: region; aggregate: s is statuses.sum(), t2 is t.sum() }",
          },
@@ -1297,6 +1433,7 @@ source: fact_joined is fact_s extend {
    },
    {
       name: "materialize: a refined source with an inline join",
+      extract: { refusal: "[extract-not-query]", reason: NOT_QUERY },
       about: "#(materialize) on a source declared by refinement, with an inline-extended join_one and computed dimensions (v2 only: v1 persists query-shaped sources)",
       variants: ["materialize_database"],
       files: {
@@ -1340,6 +1477,7 @@ source: enriched_ext is enriched extend {
    },
    {
       name: "materialize: an inline join_one on a composite key",
+      extract: { refusal: "[extract-not-query]", reason: NOT_QUERY },
       about: "#(materialize) inline= on a join_one keyed by (region, order_date): each order meets its region's day, stored as columns of the order (v2 only)",
       variants: ["materialize_database"],
       files: {
@@ -1392,6 +1530,7 @@ source: with_day is orders_raw extend {
    },
    {
       name: "materialize: a refined source",
+      extract: { refusal: "[extract-not-query]", reason: NOT_QUERY },
       about: "#(materialize) on a source declared by refinement with a where:, computed dimensions and an extension (v2 only)",
       variants: ["materialize_database"],
       files: {
@@ -1710,6 +1849,7 @@ source: ov is orders_raw extend {
       queries: [
          {
             name: "the view called",
+            extractTolerate: ["drill-metadata"],
             malloy: "run: ov -> by_region",
             expect: "view",
          },
@@ -1727,6 +1867,7 @@ source: ov is orders_raw extend {
    },
    {
       name: "materialize: a base with measures and views",
+      extract: { refusal: "[extract-not-query]", reason: NOT_QUERY },
       about: "A #(materialize) source extending a base that declares measures and a view in the same file (G8: the re-root replaces the base, so it keeps the base's blocks)",
       variants: ["materialize_database"],
       files: {

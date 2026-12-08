@@ -13,9 +13,50 @@
       }
     ],
     "kinds": {
-      "daily_orders@<hammer>/d0/d0.malloy": "persist"
+      "daily_orders@<hammer>/d0/d0.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily_orders@<hammer>/d0/d0.malloy": {
+        "buildSourceName": "daily_orders__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "order_count",
+            "computed": false,
+            "dimension": "order_count"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "d0_daily"
+        },
+        "sourceID": "daily_orders@<hammer>/d0/d0.malloy",
+        "sourceName": "daily_orders",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "order_count",
+            "type": "BIGINT"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily_orders@<hammer>/d0/d0.malloy": {
@@ -69,7 +110,7 @@
         "freshness": null,
         "modelPath": "d0.malloy",
         "name": "daily_orders",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -79,9 +120,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "c552f5e7e18d0c5cbf5f28fb0dee35f5aa77f96314aabebbc809f8be92f0f4a5",
+        "sourceEntityId": "acdaa52084bb84971a098ea4ed695f8f69388f9bdaeacde4ede66cb96acb7e84",
         "sourceID": "daily_orders@<hammer>/d0/d0.malloy",
-        "sql": "sha256:5e63b00e424ecefc"
+        "sql": "sha256:fa24234606931e8e"
       }
     }
   }

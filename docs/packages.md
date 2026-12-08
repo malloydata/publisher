@@ -333,15 +333,36 @@ with the line and the spelling it meant:
 
 - `annotation-near-miss` (a `warn` in the package's `warnings`): an annotation that reads as an
   attempt at a route Publisher reads (`#(doc)`, `#(markdown)`, `#(classification)`, `#(carries)`,
-  `#(secure)`, `#(index)`, `#(dbmeta)`) but does not reach it.
+  `#(secure)`, `#(dbmeta)`) but does not reach it.
 - `materialization-near-miss` (a load failure): a near miss of a materialization route or directive,
   `#@ persist`, `#@ preaggregate`, `#(materialize)`, `#(rollup)`, `#(extract)` and `#(column)`, so `#(materialise)`, `#(Materialize)`, `#(preaggregates)` and `#(colum)` are caught, and so is one of these routes with its payload glued on (`#(extract)into="…"`), which Malloy routes nowhere: put a space after the route. A
   declaration that silently builds nothing is a mistake in the model, so it fails the publish and
   the load ([materialization.md](materialization.md#fails-the-load-or-refused-alone)).
+- `<route>-invalid` (a load failure): a bare `#` or `##` tag whose first word is a route Publisher
+  owns, such as `# doc Revenue`, `# materialize name="t"`, `## markdown …` or `# test unique`. It is a
+  render tag nothing reads; write `#(doc) Revenue`, `#(materialize) name="t"`. The code is the
+  route's own, as `doc-invalid` or `materialize-invalid`. The reserved route words (`test`, `dbt`, `ingest`,
+  `contract`) are included: nothing reads those routes yet, so the message offers `#(test)` or a
+  rename. `# column`, a tag the renderer reads, is
+  exempt; `# persist` and `# preaggregate` stay `materialization-near-miss`, pointing at `#@`.
 - `column-unparseable`, `column-unknown-key` and `column-invalid` (load failures): a `#(column)`
   note on any field, a query's or view's output included, that does not parse, sets a key other than
   `compare=`, or sets a `compare=` other than `"exact"` ([extracts.md](extracts.md#declaring-how-a-column-compares)).
   On a query's or view's output, `#(column)` is the only route this check reads.
+- `dbmeta-unknown-key` (a load failure): a `#(dbmeta)` note with a key other than `description=`,
+  such as `owner=` or `descripton=` (the message suggests `description=` when it is close), or a
+  path under it, such as `description.lang=`. Nothing reads any other key.
+- `index-invalid`, `index-unparseable`, `index-unknown-key` and `index-retired-key` (load
+  failures): the index rule. The only spelling the dimension index reads is `#(index)`, on a line of
+  its own, and its keys are `refresh=`, `freshness.window=` and `freshness.fallback=`. Each of these
+  fails the load, with the file, the line, the text and the fix: `#(index_values)` in any form
+  (write `#(index)`), `#(index)` spelled another way (`#( index )`, `#(index)n=1`, `#[index]`), a
+  near miss of either (`#(Index)`, `#(indexed)`, `#(idnex)`, `#(index_value)`), text after it on its
+  line (`#(index) #(doc) "…"`: move `#(doc)` to its own line; `#(index) # …`, `-- …` or `// …`:
+  remove the text after `#(index)` and write a comment as `// …` on the line above), a bare word or a value list (`#(index) primary_key`: remove it; a
+  primary key is declared with `primary_key:` on the source), a payload that does not parse, an
+  unknown key (`n=`), and `sharing=` or `schedule=`. `#(index)` on a measure, a view or a join,
+  public or not, is `index-invalid` too: it attaches to dimensions only.
 - `annotation-malformed-route`: a prefix Malloy cannot route at all, such as `#percent` (write
   `# percent` for a tag, or `#(name)` for an app route). Malloy warns about these when it compiles,
   and the package now carries the warning.
@@ -363,10 +384,37 @@ near miss too: Malloy reads only the lower-case `persist`. They are
 counted in `publisher_annotation_findings_total` with the other annotation findings.
 
 A note on a route Publisher reads also fails the load when it sits where its route does not
-attach (`#(secure)` on a source, `#(materialize)` on a view, `#(index)` on a given), with the
-route's `-invalid` code, and when a tag route's payload does not parse (`#(dbmeta)`,
-`#(index)`), with its `-unparseable` code. [annotation-reference.md](annotation-reference.md)
+attach (`#(secure)` on a source, `#(rollup)` on a named query, `#(index)` on a measure), with the
+route's `-invalid` code, and when a tag route's payload does not parse (`#(dbmeta)`), with its
+`-unparseable` code. [annotation-reference.md](annotation-reference.md)
 lists where each route attaches, generated from the route registry.
+
+<a id="old-key-forms"></a>
+
+### Old key forms
+
+Some older spellings of Publisher's annotation keys and values fail the publish and the load with
+`annotation-old-key-form`, naming the file, the line, what was written and what to write instead:
+
+| Old form | Write instead |
+| --- | --- |
+| `merge_key="a,b"` | `merge_key=["a","b"]` |
+| `queryMetadata.<name>=`, `## materialization.queryMetadata.<name>=` | `query_metadata.<name>=` |
+| `#@ preaggregate grain="a, b"` | `#(rollup) grain=["a","b"]` |
+| `#@ persist { name="t" }`, or any key inside `persist` | `#(materialize) name="t"` |
+| a number written as a string: an `#(extract)` `lookback="100"`, `columns="12"`, `colspan="6"`, a tile entry's `rowspan="2"`, `row="1"` or `col="1"`, a given's `range_min="0"` or `range_max="100"` | the number unquoted: `lookback=100`, `columns=12`, `colspan=6`, `rowspan=2`, `range_min=0` |
+| `lookback="2 days"` | `lookback="2d"` |
+
+An old form on `#@ persist` is rewritten to `#(materialize)`, where Publisher's keys go. Names the
+author chooses keep any spelling: a given's name under `givens { }`, and the `<name>` of a
+`query_metadata.<name>`. JSON is not annotation text: `publisher.json` and connection
+`queryMetadata` keep their camelCase. `compile_model` at `file` scope reports each old form as an
+error at its line.
+
+Report, given and drill tags read their values quoted or bare alike (`layout="grid"` and
+`layout=grid`, `control="select"` and `control=select`), and the quoted form is preferred: it is
+what the Console's builder writes and what these docs show. For a boolean, `@false` is the
+preferred spelling of off (`autorun=@false`).
 
 ## Lifecycle: what is served
 

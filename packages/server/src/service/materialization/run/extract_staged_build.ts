@@ -21,17 +21,15 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
+import type { QueryMetadata } from "../../query_metadata";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import {
    stageOriginRead,
    StagedReadShortError,
    StagedValueNotUnicodeError,
    stagingDirectory,
-   type OriginRowStream,
    type StagedOrigin,
 } from "../../extracts/staged_origin_read";
-import { quoteIdentifier } from "../../quoting";
-import { STORAGE_DIALECT } from "../domain/dialect";
 import { subselectFor } from "../subselect";
 import {
    extractTargetFormOf,
@@ -40,19 +38,18 @@ import {
 import type { OriginDescribe } from "../host";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
 import {
-   claimGeneration,
-   confirmedSnapshot,
-   quoted,
-   rowsOf,
-   settleCommit,
    type Site,
+   confirmedWithRowCount,
+   fullGenerationCommit,
 } from "./extract_catalog";
-import { commitDelta, type GenerationWritten } from "./extract_delta";
 import {
-   addedColumns,
+   commitDelta,
+   confirmDelta,
+   type GenerationWritten,
+} from "./extract_delta";
+import {
    originReadFor,
    refuseReservedOutputs,
-   refuseOnFindings,
    type ExtractOriginRead,
    type ExtractOriginReads,
 } from "./extract_origin_read";
@@ -73,9 +70,9 @@ export async function buildStagedGeneration(
    describe: OriginDescribe,
    options: {
       signal?: AbortSignal;
+      /** The query metadata each origin read carries (extract_build.ts). */
+      queryMetadata?: QueryMetadata;
       originReads?: ExtractOriginReads;
-      /** Test seam: the registered row streamers. */
-      originStreams?: ReadonlyMap<string, OriginRowStream>;
    } = {},
 ): Promise<GenerationWritten> {
    const { planned } = order;
@@ -94,7 +91,9 @@ export async function buildStagedGeneration(
       stageOriginRead(origin, sql, columns, staging.dir, {
          subselect: subselectFor(order.planned.originDialect),
          ...(options.signal ? { signal: options.signal } : {}),
-         ...(options.originStreams ? { streams: options.originStreams } : {}),
+         ...(options.queryMetadata
+            ? { queryMetadata: options.queryMetadata }
+            : {}),
       }).catch((error: unknown) => {
          // The stream, not the data, ended early: a retry is not the fix.
          throw error instanceof StagedReadShortError ||
@@ -121,7 +120,7 @@ export async function buildStagedGeneration(
       );
    try {
       if (order.mode === "incremental") {
-         return await onSession((session) =>
+         const committed = await onSession((session) =>
             commitDelta(
                order,
                site,
@@ -132,17 +131,24 @@ export async function buildStagedGeneration(
                nonce,
             ),
          );
+         return await confirmDelta(site, order, committed);
       }
+      const readStarted = new Date();
       const { select } = await stage(read.wrap(planned.sql));
-      return await onSession((session) =>
-         writeFull(order, site, session, select, read, nonce),
+      const schema = await onSession((session) =>
+         writeFull(order, site, session, select, read, nonce, readStarted),
       );
+      return { ...(await confirmedWithRowCount(site, order)), schema };
    } finally {
       await staging.remove();
    }
 }
 
-/** A full generation from the staged rows `select` reads, written once. */
+/**
+ * A full generation from the staged rows `select` reads, written once: its
+ * columns, less the read's checks. {@link buildStagedGeneration} confirms
+ * it once the session is done.
+ */
 async function writeFull(
    order: ExtractBuildOrder,
    site: Site,
@@ -150,50 +156,18 @@ async function writeFull(
    select: string,
    read: ExtractOriginRead,
    nonce: string,
-): Promise<GenerationWritten> {
-   const target = quoted(site.destinationName, site.schema, order.table);
-   const checks = new Set(addedColumns(read));
-   const state = { claimed: false, committed: false };
-   const schema = await createTableAndDescribe(session, target, select, {
+   readStarted: Date,
+): Promise<{ name: string; type: string }[]> {
+   const commit = fullGenerationCommit(order, site, nonce, read, readStarted);
+   const schema = await createTableAndDescribe(session, commit.target, select, {
       writeOnce: true,
-      beforeCommit: async () => {
-         // In the transaction: a finding rolls the table back.
-         await refuseOnFindings(session, target, read);
-         for (const added of addedColumns(read)) {
-            await session.runSQL(
-               `ALTER TABLE ${target} DROP COLUMN ${quoteIdentifier(added, STORAGE_DIALECT)}`,
-            );
-         }
-         await claimGeneration(
-            session,
-            site,
-            order.planned.address,
-            order.generation,
-            nonce,
-            order.planned.decision,
-         );
-         state.claimed = true;
-      },
-      afterCommit: () => {
-         state.committed = true;
-      },
+      beforeCommit: () => commit.beforeCommit(session),
+      afterCommit: commit.afterCommit,
    }).catch(async (error: unknown) => {
-      await settleCommit(error, order, site, nonce, state);
+      await commit.settle(error);
       return [];
    });
-   const [counted] = await rowsOf(
-      session,
-      `SELECT count(*) AS n FROM ${target}`,
-   ).catch(() => []);
-   return {
-      snapshot: await confirmedSnapshot(session, site, order),
-      schema: schema.flatMap((c) =>
-         c.name && c.type && !checks.has(c.name)
-            ? [{ name: c.name, type: c.type }]
-            : [],
-      ),
-      rowCount: Number.isFinite(Number(counted?.n)) ? Number(counted?.n) : null,
-   };
+   return commit.columns(schema);
 }
 
 /**

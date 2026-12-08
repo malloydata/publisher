@@ -99,7 +99,7 @@ export interface Binding {
    /** The data-as-of instant the freshness window is aged from. */
    freshAsOf?: string;
    freshnessWindowSeconds?: number;
-   freshnessFallback?: "live" | "stale_ok" | "fail";
+   freshnessFallback?: "live" | "stale_ok";
 }
 
 /**
@@ -282,6 +282,15 @@ function factsOf(b: Binding) {
 /** Whether a table in `state` is read (fresh, or stale and allowed). */
 function readable(state: Freshness): boolean {
    return state !== "stale";
+}
+
+/**
+ * Whether `b`'s table is read at `at`: within its window, or past it with
+ * `fallback=stale_ok`. The one rule a query's pin, a served copy's lanes and
+ * discovery read a binding's freshness by.
+ */
+export function readAt(b: Binding, at: Date): boolean {
+   return readable(freshnessOf(factsOf(b), at));
 }
 
 /**

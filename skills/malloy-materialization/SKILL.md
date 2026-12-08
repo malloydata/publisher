@@ -1,6 +1,6 @@
 ---
 name: malloy-materialization
-description: Use to materialize a Malloy source, roll up a measure or persist a view (`#(materialize)`, `#(rollup)`, `#@ persist`), to check one before publishing, or when a stored table is not built or not read.
+description: Use to materialize a Malloy source, roll up a measure or persist a view (`#(materialize)`, `#(rollup)`), to check one before publishing, or when a stored table is not built or not read.
 ---
 <!--
 Copyright (c) Credible Data Inc.
@@ -33,8 +33,8 @@ This file is the core. The details live beside it, one topic per file, and each 
 | a source, in its own warehouse | `#(materialize)`, or `#(materialize) name="schema.table"` to name and place the table |
 | a copy of a query's rows in a managed DuckLake database, never answered live | `#(extract) into="lake.orders"` on a query-shaped target, not a materialization (`reference/serving.md`) |
 | a measure rolled up to a coarse grain | `#(rollup) grain=["a", "b"]` on the measure, one line per grain |
-| a view's result | `#@ persist` on the `view:` |
-| a named query's result | `#@ persist` on the top-level `query:` |
+| a view's result | `#(materialize)` on the `view:` |
+| a named query's result | `#(materialize)` on the top-level `query:` |
 | nothing, for one reader of a materialized source | `#@ -persist` on that reader |
 
 ```malloy
@@ -51,12 +51,12 @@ source: sales is orders_base extend {
 }
 ```
 
-`#@ persist` belongs on views and named queries only; never put it on a source. `#(materialize)` and `#(rollup)` are always read: there is no server switch to turn on. Never write `storage=`: it is rewritten at load into an extract, answered only from its copy (a rollup's is dropped with a warning; `reference/serving.md`). Write `#(rollup)`, never `#@ preaggregate`: the legacy line is read as exactly the `#(rollup)` line it means and warns (`deprecated-preaggregate-annotation`). So is `#(preaggregate)`, `#(rollup)`'s former name, for one release; a measure that carries both fails the load (`rollup-invalid`).
+Write `#(materialize)` on sources, views and named queries alike; never write `#@ persist` with a key. `#@ persist name="t"` (or any of Publisher's keys on it: `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`) fails the publish and the load as `persist-retired-key` on a view or a named query; on a source it warns `deprecated-persist-keys` now and fails in the next release. Either message is the `#(materialize)` line to write instead. `#(materialize)` and `#(rollup)` are always read: there is no server switch to turn on. Never write `storage=`: it is rewritten at load into an extract, answered only from its copy (a rollup's is dropped with a warning; `reference/serving.md`). Write `#(rollup)`, never `#@ preaggregate`: the legacy line is read as exactly the `#(rollup)` line it means and warns (`deprecated-preaggregate-annotation`). So is `#(preaggregate)`, `#(rollup)`'s former name, for one release; a measure that carries both fails the load (`rollup-invalid`).
 
 
 What to know about `#(materialize)`:
 
-- **It stores the source as written** - every dimension (computed, private and internal ones too) with its `where:` applied, not a query's output - so a plain `extend` over a table is fine and needs no `-> { select: * }`, and no `##!` flag is needed in its file. Keys are closed: `name`, `refresh`, `watermark`, `merge_key`, `lookback`, `freshness.*`, `queryMetadata.*`, `inline`. Any other key fails the publish and the load (`materialize-unknown-key`; the retired `partition=` is `materialize-retired-key`).
+- **It stores the source as written** - every dimension (computed, private and internal ones too) with its `where:` applied, not a query's output - so a plain `extend` over a table is fine and needs no `-> { select: * }`, and no `##!` flag is needed in its file. Keys are closed: `name`, `refresh`, `watermark`, `merge_key`, `lookback`, `freshness.*`, `query_metadata.*`, `inline`. Any other key fails the publish and the load (`materialize-unknown-key`; the retired `partition=` is `materialize-retired-key`).
 - **A base's measures, views and joins are carried** when the base is named by its own name, in the source's file or a file it imports: the served copy writes the base's `extend` block again over the table, and every file that imports the source reads the table. A source the base's block reads that the source's file cannot see (a join to a source the base's file imports) is imported into the served copy for it. It cannot when the base comes in under another name (`import { o is orders } from ...`), or the source's file declares or imports a different source under a name the block reads: then the source is built but answered live, `served-copy-not-served` ("This source inherits fields ..."), serve verdict `live` / `served_copy`. First try what changes no shape: import the base under its own name, or leave the source unmaterialized. Renaming the clashing source, building over a different base, or rewriting the source as a query shape (`orders -> { select: * } extend { ... }`, with the measures declared after it) changes the model's shape: each is a tier-2 change (`reference/estimating.md`), shown as its own diff and approved on its own.
 - **An extension that declares its own `#(materialize)` gets its own table**, built over its parent's table rather than recomputing the chain; one that declares none reads its parent's table (`reference/chaining.md`).
 - **Joins are references by default.** `inline=["j"]` stores a join_one as `j__<field>` columns, or a join_many as a pair table, which an incremental refresh rebuilds in full (a pair table has no delta). An inlined join_one is keyed by one equality, or by several joined by `and` (`on: dt = spend.dt and campaign = spend.campaign`), each between a field of the joined source and a field of this source of exactly its type; its build fails if the joined source repeats the key (a combination, for several columns, NULLs aside). An `or`, a `!=`, a filter term in `on:`, or a computed side is refused and the source answers live; so is a string key whose collation the build cannot prove one on both sides (any dialect but DuckDB, Postgres and BigQuery), and a Snowflake `timestamptz` key. `docs/materialization.md` has the full rule.
@@ -65,7 +65,7 @@ What to know about `#(materialize)`:
 - **On BigQuery a database table needs a dataset**: a database `#(materialize)` with no dataset-qualified `name=`, or a rollup whose `name=` (or its base's) gives none, is refused at plan (`needs_qualified_name`) and serves live.
 - **The table's name.** Without `name=`, a table takes a readable name, `<package>__<file>__<source>__p<8 hex>`. An unversioned or `scope: "package"` package writes `name=` exactly as given; under `scope: "version"` a `name=` sets the start of the table's name, schema or dataset included, and the version and a hash follow it (`analytics.summary_t__v1_2_0__p<hash>`). No view is ever made at `name=`.
 
-**Legacy v1 chains.** Code written with v1 `#@ persist` on a source still loads and serves. An extension that only inherits the tag has no table of its own and reads its base's; `#(materialize)` on it gives it one, built over the base's stored table with its own refinements applied, whether the base is in the same file or another. When asked to move v1 code to v2, follow `docs/materialization-migration.md` in the Publisher repository: a dry-run publish (`POST .../packages?dryRun=true`) to read the warnings and serve verdicts, a build (every migrated source rebuilds once, because its content address moves), then the path report and a served-versus-live comparison. Keep the v1 source's `name=` when you move it, so an unversioned or `scope: "package"` package's table stays at that name. The legacy `#@ preaggregate` on a measure becomes `#(rollup)`, with its comma-separated `grain="a, b"` written as a list.
+**Legacy v1 chains.** A bare `#@ persist` on a source (no key) still loads and serves; one with a key warns (`deprecated-persist-keys`) and must move to `#(materialize)` before the next release, which fails it. An extension that only inherits the tag has no table of its own and reads its base's; `#(materialize)` on it gives it one, built over the base's stored table with its own refinements applied, whether the base is in the same file or another. When asked to move v1 code to v2, follow `docs/materialization-migration.md` in the Publisher repository: a dry-run publish (`POST .../packages?dryRun=true`) to read the warnings and serve verdicts, a build (every migrated source rebuilds once: same table name, same rows, a new entity id, and it answers live until then; a migrated view or named query rebuilds nothing), then the path report and a served-versus-live comparison. Keep the v1 source's `name=` when you move it, so an unversioned or `scope: "package"` package's table stays at that name. The legacy `#@ preaggregate` on a measure becomes `#(rollup)`, with its grain written as a list (`grain=["a","b"]`; the comma string `grain="a, b"` fails the load).
 
 ## The recipe (get this right and it just works)
 
@@ -79,7 +79,7 @@ What to know about `#(materialize)`:
    - **The name is not the identity.** A materialized source is identified by a content address of its connection and its build, so a rebuild with unchanged logic reuses the table. An `extend` that declares no `#(materialize)` of its own reads the same table and is not a second build target.
    - **A `name=` is one table on its schema, whichever package asks.** A `name=` is used as written and marked as its package's; if another package already holds it, that source's build is refused (`table-owned-elsewhere` in the run's failures) and it answers live. Give it a different `name=`. Two sources of one package on one `name=` fail the load (`materialization-table-collision`).
 
-   The name rules, `#@ -persist`, persisted views and queries, and every key (`refresh=`, `freshness.*`, `queryMetadata.*`, `inline=`) are in `reference/annotation.md`.
+   The name rules, `#@ -persist`, persisted views and queries, and every key (`refresh=`, `freshness.*`, `query_metadata.*`, `inline=`) are in `reference/annotation.md`.
 
 2. **Package materialization policy in `publisher.json`** (all optional):
    ```jsonc
@@ -93,7 +93,7 @@ What to know about `#(materialize)`:
    }
    ```
    - **`scope`** is a package-level contract about sharing tables across published versions. Under `scope: "version"` a standalone server builds each published version into tables of its own, named with the version (`<package>__<file>__<source>__v1_2_0__p<8 hex>`, or a `name=` prefix in its place), reuses only that version's earlier runs, and reclaims them when the version is archived; under `package` an unchanged source's table is shared by every version that computes the same SQL. `schedule` requires `version`. Its deprecated root-level home still works, but the two homes disagreeing **fails the load**.
-   - **`freshness`** bounds how old a served table may be, the same way on every mechanism (rollups included) and in both deployments: a standalone run stamps the window on the tables it builds and rebuilds one past it on its next run; a **hosted control plane** stamps its own manifest and schedules refreshes to meet it. `fail` behaves like `live` today; only `stale_ok` keeps serving a stale table.
+   - **`freshness`** bounds how old a served table may be, the same way on every mechanism (rollups included) and in both deployments: a standalone run stamps the window on the tables it builds and rebuilds one past it on its next run; a **hosted control plane** stamps its own manifest and schedules refreshes to meet it. A `fallback` is `live` (the default) or `stale_ok`, which keeps serving a stale table; `fail` is retired and fails the load.
    - **`queryMetadata`** tags every build statement and every query for the backend's cost attribution. Root level; the home inside `materialization` is deprecated. Observability only.
    - **`schedule`** is a 5-field UTC cron that **requires `scope: "version"`** and **excludes `freshness`**; it fires only on a standalone server whose scheduler is enabled.
 
@@ -152,7 +152,7 @@ The ladder for a source that still recomputes on every query is in `reference/wh
 
 ## Gotchas
 
-- **`#@ persist` is for views and named queries** - materialize a source with `#(materialize)`, roll up a measure with `#(rollup)`.
+- **`#(materialize)` for sources, views and named queries** - roll up a measure with `#(rollup)`; `#@ persist` with a key fails the load on a view or query (`persist-retired-key`) and warns on a source (`deprecated-persist-keys`), failing in the next release.
 - **A tag doesn't build** - only an explicit run, the standalone scheduler, or a hosted control plane does.
 - **A server in simulation builds nothing** - its build requests answer 409 `SIMULATION_ACTIVE`; restart with `--no-materialize-simulate` for a real local build.
 - **Optimize with annotations, not by reshaping the model** - a new, split or extracted source is a last resort, approved on its own with its diff (`reference/estimating.md`).

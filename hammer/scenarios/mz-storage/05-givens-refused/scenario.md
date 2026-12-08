@@ -48,7 +48,7 @@ source: scoped is base extend {
   where: region ~ $REGION
 }
 
-#@ persist name="f1_scoped"
+#(materialize) name="f1_scoped"
 source: scoped_rollup is scoped -> {
   group_by: order_date
   aggregate: t is amount.sum()

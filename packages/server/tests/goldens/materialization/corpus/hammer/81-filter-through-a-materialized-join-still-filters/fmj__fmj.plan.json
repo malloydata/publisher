@@ -1,6 +1,47 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"big_orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "fmj.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"fmj_big\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "big_orders"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"broken_orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "fmj.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"fmj_broken\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "broken_orders"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"north_orders\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "fmj.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"fmj_north\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "north_orders"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"regions\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "fmj.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"fmj_regions_t\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "regions"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",

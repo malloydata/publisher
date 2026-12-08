@@ -305,7 +305,7 @@ export interface QueryMetadataLayers {
     * bag has to shrink.
     *
     * A multi-tenant host needs this for the properties it bills by; otherwise
-    * the tenant label is forgeable (`#@ persist queryMetadata.tenant=…`
+    * the tenant label is forgeable (`#@ query_metadata.tenant=…`
     * outranks a connection default) and shed first under budget.
     *
     * The operator/author trust split is the DEPLOYMENT's: nothing here

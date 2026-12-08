@@ -1611,12 +1611,13 @@ paths:
         Creates a Malloy source from a SQL statement using the specified
         connection, resolved in the context of the named package.
 
-        On a connection the
-        package extracts into (`#(extract) into=`), every statement is
-        refused, whatever it names, and no SQL runs: 400 `reason`
-        EXTRACT_SQL_REFUSED (`extract-raw-sql`). An extract is read only
-        through the package's models; the environment-scoped route reads the
-        database as it is.
+        The statement reads what the connection's credentials reach, as the
+        environment-scoped route does, on a connection the package extracts
+        into (`#(extract) into=`) too: Publisher hides none of its own
+        tables, stored or extracts. A declared target's name in `main` is
+        the database's own table there, not the extract, which is read
+        through the package's models. Who may call this route is the
+        gateway's to decide.
       parameters:
         - name: environmentName
           in: path
@@ -1685,12 +1686,13 @@ paths:
         environment-level sqlQuery endpoint, and to the same single-SELECT
         rule on a DuckDB-backed connection: any other statement answers 400.
 
-        On a connection the
-        package extracts into (`#(extract) into=`), every statement is
-        refused, whatever it names, and no SQL runs: 400 `reason`
-        EXTRACT_SQL_REFUSED (`extract-raw-sql`). An extract is read only
-        through the package's models; the environment-scoped route reads the
-        database as it is.
+        The statement reads what the connection's credentials reach, as the
+        environment-scoped route does, on a connection the package extracts
+        into (`#(extract) into=`) too: Publisher hides none of its own
+        tables, stored or extracts. A declared target's name in `main` is
+        the database's own table there, not the extract, which is read
+        through the package's models. Who may call this route is the
+        gateway's to decide.
       parameters:
         - name: environmentName
           in: path
@@ -1780,12 +1782,13 @@ paths:
         Creates a temporary table from a SQL statement using the specified
         database connection, resolved in the context of the named package.
 
-        On a connection the
-        package extracts into (`#(extract) into=`), every statement is
-        refused, whatever it names, and no SQL runs: 400 `reason`
-        EXTRACT_SQL_REFUSED (`extract-raw-sql`). An extract is read only
-        through the package's models; the environment-scoped route reads the
-        database as it is.
+        The statement reads what the connection's credentials reach, as the
+        environment-scoped route does, on a connection the package extracts
+        into (`#(extract) into=`) too: Publisher hides none of its own
+        tables, stored or extracts. A declared target's name in `main` is
+        the database's own table there, not the extract, which is read
+        through the package's models. Who may call this route is the
+        gateway's to decide.
       parameters:
         - name: environmentName
           in: path
@@ -2900,9 +2903,7 @@ paths:
         never live. A refinement of the call that the copy cannot answer is refused 400
         EXTRACT_REFINEMENT_REFUSED: one that does not compile against the copy, a `where:` on
         an output that is not a plain projection of a same-named source field, or a nest of a
-        view target or the view called on an extension of its source. A statement the query
-        runs on the extract-bound connection that reads past its extracts' scope is refused 400
-        EXTRACT_SQL_REFUSED.
+        view target or the view called on an extension of its source.
       parameters:
         - name: environmentName
           in: path
@@ -2973,6 +2974,13 @@ paths:
         The submitted source is appended to the full model content, giving it
         access to all sources, imports, and queries defined in the model.
         Relative imports resolve correctly against sibling model files.
+        A notebook (`.malloynb`) path is accepted at scope `append`, where the
+        source extends the model the notebook's code cells compile to, each
+        cell extending the one before: the model `/query` runs text against on
+        that path. A problem in the source is placed at its line in the
+        source, counted from 0. A notebook whose cells do not compile is
+        refused with a 400. It is also accepted at scope `package` with no
+        source. Scope `file`, and scope `package` with a source, refuse it.
         Returns compilation status and any problems (errors or warnings) found.
 
         When the submitted source (scope `append`) carries a model-level
@@ -4860,13 +4868,12 @@ components:
             `group_by: d is ts.day`, say): the copy holds it in the build's
             zone. The message, and the body's `extract.field`, name the
             field. Not retried.
-          * EXTRACT_SQL_REFUSED: SQL on a connection the package extracts
-            into that the package may not run: a model query's statement
-            reading past its extracts' scope, or any statement on a
-            package-scoped raw-SQL route (`sqlQuery`, `sqlSource`,
-            `sqlTemporaryTable` in a package). Not retried. Its message names the tables
-            as the caller or model wrote them, never a bound physical name
-            (`<address>__g<n>`) or another package's table.
+          * EXTRACT_SQL_REFUSED: no longer returned. SQL on a managed
+            connection a package extracts into reads its `main`, its
+            `readableSchemas` and the destinations' `destinationSchema`,
+            read-only, at package scope as at environment scope. The
+            value stays for clients generated against it, until a later
+            breaking release removes it.
           * EXTRACT_TARGET_REFUSED: a package-scoped read of a declared
             extract target's table in `main` (its columns, collations or
             stats; `extract-target-introspection`), also through MCP
@@ -5974,7 +5981,7 @@ components:
       type: object
       description: >-
         One thing a package materializes (a `#(materialize)` or `#@ persist`
-        source, a `#@ persist` view or named query, or a `#(rollup)`), and
+        source, a persisted view or named query, or a `#(rollup)`), and
         its fate: the one row the build plan's refusals, the last build's
         failures and the serve verdicts are joined into.
       required: [name, kind, sourceID, tier, mode, state, serves]
@@ -6187,8 +6194,8 @@ components:
           description: >-
             The mechanism that declared the stored source: `persist` for
             `#@ persist` on a source, `materialize` for `#(materialize)`,
-            `view` for `#@ persist` on a view, `query` for `#@ persist` on a
-            named `query:`, and `rollup` for a rollup the publisher
+            `view` for `#(materialize)` (or a bare `#@ persist`) on a view,
+            `query` for the same on a named `query:`, and `rollup` for a rollup the publisher
             synthesized (`#(rollup)`, or v1's `#@ preaggregate`). A string,
             not an enum, so a new kind of variant needs no client change.
             `preaggregate` is retained, no longer produced: releases before
@@ -7530,7 +7537,12 @@ components:
             closed, a `freshness.` group's included);
             `persist-retired-key` and `materialize-retired-key`
             (`sharing=`, `schedule=`, `partition=`, and on `#@ persist`
-            `realization=`); `persist-unparseable`,
+            `realization=`, and on a persisted view or named query every
+            key Publisher reads, `name=`, `refresh=`, `freshness.*`,
+            `watermark=`, `merge_key=`, `lookback=` and `queryMetadata`,
+            whose rewrite is the `#(materialize)` line carrying them; on a
+            `#@ persist` source those keys warn `deprecated-persist-keys`
+            for one release instead); `persist-unparseable`,
             `materialize-unparseable`, `rollup-unparseable`,
             `persist-view-unparseable` and `persist-query-unparseable`; `persist-not-materializable` (a
             `#@ persist` on a shape Malloy does not plan);
@@ -7550,7 +7562,8 @@ components:
             `access-filter-invalid`, and `persist-invalid`,
             `materialize-invalid` and `rollup-invalid` there too), and on
             a tag that does not parse, with its `-unparseable` code
-            (`dbmeta-unparseable`, `index-unparseable`);
+            (`dbmeta-unparseable`, `index-unparseable`); a `#(dbmeta)`
+            key other than `description=` is `dbmeta-unknown-key`;
             docs/annotation-reference.md lists where each route attaches.
             `preaggregate-malformed` is retained and no
             longer produced: it is `rollup-invalid` or
@@ -7689,6 +7702,10 @@ components:
             message names where it reads the clock and how to answer as
             of each query instead (one per table, `subject` the source,
             the view as `<source> -> <view>`, or the query; `warn`).
+            `materialize-reads-current-time`: the same, for a
+            `#(materialize)` source whose query (outside its own
+            `where:`) reads the current time (`subject` the source;
+            `warn`).
             `persist-incremental-shared-address`: sources that compile to
             the same SQL on one connection, so they share one table and
             one boundary, where at least one is incremental (one per
@@ -7787,11 +7804,8 @@ components:
             docs/materialization.md). Its former name,
             `stored-native-schema-missing`, is retained, no longer
             produced.
-            `entities-…` (`entities-not-a-dimension`,
-            `entities-parameterized-source`,
+            `entities-…` (`entities-parameterized-source`,
             `entities-multiple-required-filters`,
-            `entities-sharing-not-allowed-on-dimension`,
-            `entities-schedule-not-allowed-on-dimension`,
             `entities-required-filter-missing-dimension`,
             `entities-required-filter-non-public-dimension`): an
             `#(index)` or required `#(filter)` an index cannot honor, left
@@ -8280,20 +8294,28 @@ components:
             - cooldown
             - too-many-entities
           description: >-
-            `lexical` = no embedding provider is configured, so `get_context`
+            `lexical` = no embedding provider is configured, or the embedding
+            credential file says there is no key for now, so `get_context`
             ranks by words only. That is a mode of the server, not a failure.
             `indexing` = vectors for this package are being built or are
             queued behind another package's; while this lasts and a provider is
             configured, `get_context` answers a search with an "indexing"
-            message and no results, not a lexical ranking. `ready` = the index
+            message and no results, not a lexical ranking. The exception is an
+            index built before the credential file held a key, which answers
+            lexically (`retrieval_reason: vectors-rebuilding`) while its
+            vectors are built. `ready` = the index
             is warm, so the next `get_context` question about this package is
             ranked semantically. (It is a statement about the index, not a
             promise about the next response: a question whose own query
             embedding fails returns an error naming the provider failure.) It
             is decided by the same completed sync the search path gates on, not
             by whether cached rows happen to cover the current entity names.
-            `error` = the index cannot serve now; `reason` and `lastError`
-            say why. A changed `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL` or a changed package moves a
+            `error` = the index cannot serve now; `reason` and `lastError` say
+            why. For an index built before the credential file held a key whose
+            vectors then failed to build, the status is `lexical` with
+            `reason: cooldown` until `lastError.retryAt`, since `get_context`
+            answers lexically from it meanwhile
+            (`retrieval_reason: vectors-rebuild-failed`). A changed `PUBLISHER_RETRIEVAL_EMBEDDING_MODEL` or a changed package moves a
             `ready` package back to `indexing`.
             `cooldown` and `too-many-entities` are deprecated. Earlier versions
             reported them as the `status` itself; they are now the `reason` of
@@ -8304,9 +8326,15 @@ components:
           enum:
             - cooldown
             - too-many-entities
+            - credential-withheld
           description: >-
             Present when `status` is `error` for one of two reasons that earlier
-            versions reported as the `status` itself. `cooldown` = the provider
+            versions reported as the `status` itself, and as `cooldown` with
+            `status: lexical` for an index built before its credential file held
+            a key, while a failed build of its vectors waits to be tried again.
+            `credential-withheld` comes with `status: lexical` while the
+            embedding credential file says there is no key for now; a `lexical`
+            with no `reason` means no embedding provider is configured. `cooldown` = the provider
             failed (after retries) and the package is waiting out a window
             before the next try; `lastError.retryAt` says when. `too-many-entities`
             = the package has more entities than the embedding cap, which no
@@ -8491,7 +8519,8 @@ components:
       description: >-
         Freshness policy declared in publisher.json's
         `materialization.freshness` block. Fields are surfaced verbatim;
-        invalid values are dropped (reported as absent), never defaulted.
+        a `window` that is not a positive duration, or a `fallback` other
+        than `live` or `stale_ok`, fails the package's load.
       properties:
         window:
           type: string
@@ -8501,10 +8530,11 @@ components:
             schedules refreshes to meet it.
         fallback:
           type: string
-          enum: [live, stale_ok, fail]
+          enum: [live, stale_ok]
           description: >-
             Declared query-time behavior when the freshness window is missed:
-            serve live, serve the stale table, or fail the query.
+            serve live, or serve the stale table. `fail` is retired: a package
+            that declares it fails to load.
 
     Model:
       type: object
@@ -8721,7 +8751,7 @@ components:
           description: >-
             Start a new grid row at this tile, from `break` on the tile's entry
             in `tiles=[…]`, or else from a `# break` on the view or query it
-            names; `break=false` on the entry turns off the view's. Named for the tag, so every per-tile field on this
+            names; `break=@false` on the entry turns off the view's. Named for the tag, so every per-tile field on this
             schema is spelled the way an author writes it. A generated client
             escapes the attribute where the word is reserved (a generated Python
             client exposes `break_`) while the wire key stays `break`.
@@ -8810,7 +8840,7 @@ components:
           description:
             False batches control changes behind an Apply button instead of
             re-running on every change. Defaults to true. Read from the
-            notebook's file-level tags (`## autorun=false`). The same flag, with
+            notebook's file-level tags (`## autorun=@false`). The same flag, with
             the same default, that `DashboardManifest.autorun` carries.
         sources:
           type: array
@@ -10055,10 +10085,10 @@ components:
         grammar while other backends keep it.
 
         Layers, most specific wins per property: connection default < package
-        `queryMetadata` < model-file `## queryMetadata.*` < source
-        `#@ queryMetadata.*` < per-request `queryMetadata`. The `materialization.`
-        spellings of the package and model-file layers are deprecated and still
-        read; where a file declares both, the canonical one wins per property. The publisher's own context (`class`,
+        `queryMetadata` < model-file `## query_metadata.*` < source
+        `#@ query_metadata.*` < per-request `queryMetadata`. The package's
+        `materialization.` spelling is deprecated and still read; where it
+        declares both, the canonical one wins per property. The publisher's own context (`class`,
         `environment`, `package`, `model`, `source`, `trigger`, `run_id`,
         `query_id`, `version`) is applied on top and cannot be overwritten — it
         is what the server is actually doing, and a caller must not be able to
@@ -10604,7 +10634,7 @@ components:
       enum: [view, query, rollup, materialized, extract, live]
       description: >-
         What kind of answer: `view`, a persisted view's table; `query`, a
-        persisted named query's table (`#@ persist` on a top-level `query:`);
+        persisted named query's table (`#(materialize)` on a top-level `query:`);
         `rollup`, a pre-aggregation; `materialized`, a materialized source's
         table (`origin` `persist` or `materialize`; this kind is not
         extended); `extract`: the query read one or more extracts (`#(extract) into=`), each from its own table, never live; `extracts` names them. `live`, the source's own warehouse. A client treats a kind it
@@ -11415,13 +11445,17 @@ components:
             data path the view's file allowlist is scoped the same way. SQL on
             the connection may name a listed schema's tables as it does
             `main`'s, its schema and table listings show the listed schemas
-            beside `main`, and every other schema stays refused. `main` is
+            beside `main`, and every other schema stays refused, but for the
+            schema each storage destination of the same environment over the
+            same catalog writes into (its `destinationSchema`), which the view
+            reads the same way, read-only: it holds Publisher's own stored
+            tables and extracts, which Publisher hides from no reader. `main` is
             implicit, and the request is refused with a 400 when it lists
             `memory`, `information_schema`, `pg_catalog`, `temp`, `system` or a
             name starting with `__ducklake_metadata_`, or a schema that a storage
             destination of the same environment on the same catalog builds into
-            (that destination's stored copies, gated sources' rows among them,
-            would be readable by name without their gate); the same pair in a
+            (a managed connection already reads that schema, read-only, as
+            the one its destinations write into); the same pair in a
             configured environment fails that environment's load at startup. A
             destination that shares the catalog and builds into `main` must set
             `destinationSchema`. Create a schema in the
@@ -11698,7 +11732,7 @@ components:
             that follows an `array` column belongs to a repeated record: it
             has one value per element of the array, not one per row. A member
             whose name is not a plain identifier (`a.b`, `two words`) is not
-            listed, nor anything under it.
+            listed, nor anything under it, except as below.
 
             Types: a member always has Malloy's type name (`string`,
             `number`, `record`, `array`). A top-level column has the type the
@@ -11708,6 +11742,20 @@ components:
             `struct<city:string>`), and
             Malloy's type name in a BigQuery listing and from the single-table
             route.
+
+            With `include=collations`, on a BigQuery table (`relationKind`
+            `table`): every field below a `STRUCT` column, or an array of
+            one, is listed by dotted path (`hits.page.pagePath`; an array
+            adds no segment), with its `nativeType` and its `collation`. A
+            field the listing above leaves out is listed too: a name that is
+            not a plain identifier, so a dot in a path does not always
+            separate two names, or a field nested deeper than the listing
+            goes. Such a field is typed as Malloy's schema read would type it
+            (`sql native` for a type Malloy does not know), follows its
+            record and the members listed under it, and may not be queryable
+            by its dotted path: it is listed for its collation. When the fields could not be read, a
+            table that has a `STRUCT` column answers `collationUnsupported`
+            rather than reporting it without them.
           type: array
           items:
             $ref: "#/components/schemas/Column"
@@ -11732,6 +11780,48 @@ components:
           type: string
           format: date-time
           description: With `include=collations`, when the collations were read.
+        relationKind:
+          type: string
+          enum:
+            - table
+            - partitioned_table
+            - materialized_view
+            - view
+            - foreign_table
+            - index
+            - partitioned_index
+            - sequence
+            - toast_table
+            - composite_type
+            - relation
+          description: |
+            With `include=collations`: what the catalog says the relation is.
+            On BigQuery, read from the table's own metadata, `table` is a base
+            table, a snapshot or a clone, the only relations whose columns
+            carry their own collation, and `foreign_table` is an external
+            table. A view, a materialized view or an external table answers
+            `collationUnsupported` with its columns typed (`nativeType`) and
+            no `collation`.
+            `relation` is a kind the catalog names that this list does not; it
+            answers `collationUnsupported` with no columns.
+            Absent when it was not read: a dialect whose catalog is not asked,
+            or a BigQuery table whose own metadata did not read or named no
+            type. A caller that must know a column's collation is the
+            column's own, such as a `publisher` proxy's simulated
+            materialization, treats an absent kind as unproven.
+        collationRead:
+          type: string
+          enum:
+            - information_schema
+            - table_metadata
+          description: |
+            With `include=collations`, BigQuery only: where the collations
+            were read. `information_schema`: the dataset's
+            `INFORMATION_SCHEMA`, which a materialization build reads too.
+            `table_metadata`: the table's own metadata, read when the account
+            is refused the dataset's `INFORMATION_SCHEMA`; a build does not
+            read it, so a caller predicting a build, such as a `publisher`
+            proxy's simulated materialization, does not trust it.
         defaultCollation:
           type: ["string", "null"]
           description: |
@@ -11970,18 +12060,17 @@ components:
             query, means the query sets `timezone:` and reads
             a stored zone-dependent truncation of an extract that cannot be
             carried to read time; the message names the field.
-            EXTRACT_SQL_REFUSED, on a 400, means SQL on a
-            connection the package extracts into that the package may not run:
-            a model query's statement reading past its extracts' scope, or any
-            statement on a package-scoped raw-SQL route;
-            its message names the tables as the caller or model wrote them,
-            never a bound physical name (`<address>__g<n>`) or another
-            package's table. EXTRACT_TARGET_REFUSED, on a 400 (in
+            EXTRACT_SQL_REFUSED is no longer returned: SQL on a managed
+            connection a package extracts into reads its `main`, its
+            `readableSchemas` and the destinations' `destinationSchema`,
+            read-only; the value
+            stays for generated clients until a later breaking release
+            removes it. EXTRACT_TARGET_REFUSED, on a 400 (in
             development), means a package-scoped read of a declared target's
             table in `main` (columns, collations, stats), which is not the
             extract. EXTRACT_DESCRIBE_ORIGIN_REFUSED, on a 400 from the
             proxy describe route, means the connection is
-            DuckDB, DuckLake or MotherDuck, which the route never describes. None of these is retried: EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED, EXTRACT_SQL_REFUSED, EXTRACT_TARGET_REFUSED and EXTRACT_DESCRIBE_ORIGIN_REFUSED.  The EXTRACT_* messages name
+            DuckDB, DuckLake or MotherDuck, which the route never describes. None of these is retried: EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED, EXTRACT_TARGET_REFUSED and EXTRACT_DESCRIBE_ORIGIN_REFUSED.  The EXTRACT_* messages name
             the target as the model writes it (`credible.orders`) and the
             extract's target, never a physical table.
 
@@ -12258,7 +12347,10 @@ components:
             materialization's column contract records it: `binary` for byte
             order, else the engine's identity (`postgres:…`,
             `bigquery:und:ci`, `duckdb:nocase`). Null for a column that is not
-            a string. A record's members carry neither field.
+            a string. A record's members carry neither field, except on a
+            BigQuery table, where each field below a `STRUCT` column is listed
+            by dotted path with both (see the table's `columns`). A `STRUCT`
+            carries no collation of its own: null.
         storedAsDouble:
           type: boolean
           description: With `include=collations`, present and true on a DuckLake 128-bit integer column, whose files hold it as a DOUBLE.
@@ -13210,10 +13302,18 @@ components:
               address_unresolved,
               extract_finding,
               extract_reader_stored,
+              column_name_case_collision,
               managed_build_destination_ambiguous,
             ]
           description: >-
             The bounded refusal reason; `message` says the specifics.
+
+
+            `column_name_case_collision`: a `#(materialize)` source that
+            inherits a dimension named like one of its stored columns but for
+            case (`scientific_name is SCIENTIFIC_NAME` declared in a source it
+            extends), on a dialect whose table cannot hold both names. It is
+            answered live; `message` names the dimension and how to rename it.
 
 
             `managed_build_destination_ambiguous`: a run's own refusal, on
@@ -13658,10 +13758,10 @@ components:
             - type: "null"
           description: >-
             The source's EFFECTIVE per-query metadata after most-specific-wins
-            resolution per property (`#@ queryMetadata.*` > model-file
-            `## queryMetadata.*` > package `queryMetadata`; the deprecated
-            `materialization.` spellings of the last two are still read and lose
-            to the canonical ones). Null = declared at no level. The
+            resolution per property (`#@ query_metadata.*` > model-file
+            `## query_metadata.*` > package `queryMetadata`; the package's
+            deprecated `materialization.` spelling is still read and loses to
+            the canonical one). Null = declared at no level. The
             publisher attaches it — merged under its own context — to every
             statement it issues while building this source AND to every query
             served from it, and reports it here so a caller can see how the
@@ -13719,10 +13819,19 @@ components:
         annotationFields:
           type: object
           additionalProperties:
-            type: string
+            oneOf:
+              - type: string
+              - type: array
+                items:
+                  type: string
           description: >-
             All key=value fields of the source's `#@ persist` annotation (e.g.
-            `name`). The control plane uses `name` as the
+            `name`). A list-valued key is a list of strings
+            (`merge_key=["order_id","region"]` appears as
+            `["order_id","region"]`); every other value is a string. The keys
+            the control plane reads, `name` and `refresh`, are always strings
+            (a list written on either is left out). A `freshness` group is never
+            a field here. The control plane uses `name` as the
             materialized table name (it may carry a dialect container path like
             `dataset.table`). The key set is closed: an unrecognized or retired
             key fails the publish and the load (`persist-unknown-key`,
@@ -13741,17 +13850,16 @@ components:
             naming a column of `columns`.
 
 
-            * `merge_key` — comma-separated output dimension names, none of them
-            the watermark. Declares row identity for a source whose rows are
-            restated with a LATER watermark value, which selects a MERGE apply;
-            omitted, the delta replaces the range instead. Compound keys go in one
-            quoted string (`merge_key="order_id, region"`).
+            * `merge_key` — output dimension names, none of them the watermark,
+            as a list (`merge_key=["order_id","region"]`; a single name may be
+            written as a string). Declares row identity for a source whose rows
+            are restated with a LATER watermark value, which selects a MERGE
+            apply; omitted, the delta replaces the range instead.
 
 
-            * `lookback` — a duration (a positive whole number and one unit:
-            `seconds`, `minutes`, `hours`, `days` or `weeks`, singular or
-            plural, or `s`, `m`, `h`, `d` or `w`, as in `"2 days"` or `"36h"`;
-            at most 365 days). Each delta of a `date` or `timestamp` watermark
+            * `lookback` — a duration (a positive whole number and one unit,
+            `s`, `m`, `h`, `d` or `w`, as in `"2d"` or `"36h"`; at most 365
+            days). Each delta of a `date` or `timestamp` watermark
             starts that much below the newest watermark the stored table holds,
             and the merge key matches the rows read again. Valid only with
             `refresh="incremental"`, a `date` or `timestamp` watermark and a
@@ -13784,7 +13892,7 @@ components:
 
             A synthesized rollup (`origin: rollup`) is declared by no model,
             so this is the model of its base — the file holding the
-            `#@ preaggregate` annotations it was synthesized from, which is where
+            `#(rollup)` annotations it was synthesized from, which is where
             an author would go to change it.
 
     UpstreamTableSchema:
@@ -13852,8 +13960,8 @@ components:
     PreaggregatePlan:
       type: object
       description: >-
-        Provenance for a rollup source synthesized from `#@ preaggregate`
-        annotations. A query never names a rollup, never changes shape because one
+        Provenance for a rollup source synthesized from `#(rollup)`
+        annotations (the deprecated `#@ preaggregate` is read as one). A query never names a rollup, never changes shape because one
         exists, and gets the same answer whether one is used or not, so this is
         the only place the set of rollups and the coverage of each is visible at
         all.
@@ -13866,7 +13974,7 @@ components:
 
 
         That inverts how the grain was authored, which is worth knowing before
-        reading a plan. The modeler declares per measure — `#@ preaggregate
+        reading a plan. The modeler declares per measure — `#(rollup)
         grain="order_day, category"` — and may declare a measure at SEVERAL grains
         by writing several annotation lines on it, each of which is its own rollup.
         The publisher then packs every measure declaring the same (grain,
@@ -13877,7 +13985,7 @@ components:
         annotations: a measure declared at two grains appears in two entries, and
         two measures sharing a grain appear in one. To recover the per-measure view
         that was written, iterate `buildPlan.sources`, keep the `origin:
-        preaggregate` entries, and invert each entry's grain-to-measures pairing.
+        rollup` entries (`preaggregate` from releases that wrote it), and invert each entry's grain-to-measures pairing.
 
 
         Choosing between two rollups and one at the combined grain is a size
@@ -13887,7 +13995,7 @@ components:
         baseSourceName:
           type: string
           description: >-
-            The source whose measures carry the `#@ preaggregate` annotations this
+            The source whose measures carry the `#(rollup)` annotations this
             rollup was synthesized from. Queries name THIS source; the rollup is
             selected behind it, or bypassed, per grain coverage.
         grainDimensions:
@@ -13951,7 +14059,7 @@ components:
             this rollup covers, is eligible to be served from its table.
 
 
-            These are the measures whose `#@ preaggregate` named THIS grain. A
+            These are the measures whose `#(rollup)` named THIS grain. A
             measure declared at a different grain is not missing: it is in the
             plan entry for that grain. Do not read this list as the base source's
             full set of pre-aggregated measures — that is the union of these lists
@@ -14252,8 +14360,13 @@ components:
         coveredThrough:
           type: string
           description: >-
-            Exclusive upper end of the watermark range the table holds, as
-            canonical scalar text. The next delta starts here.
+            Where the next delta starts from: for a number or string the
+            newest watermark the source held; for a date or timestamp the
+            newest at or below a cap twelve hours behind the run's UTC clock,
+            which may be the cap itself, a value no row holds, and is never
+            past the source's newest. As canonical scalar text
+            (`YYYY-MM-DD HH:MM:SS[.f]` for a timestamp). The next delta reads
+            from here, inclusive.
         coveredThroughType:
           type: string
           description: >-
@@ -14682,8 +14795,13 @@ components:
             with a full generation). `extract-generation-unconfirmed` (in
             development: the build's transaction committed but its snapshot
             could not be confirmed; not `retryable`, since the generation may
-            exist: the host builds the next generation). `extract-build-conflict` (a concurrent build of the address committed first, so nothing was written; `retryable`, its `reason` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`). None of the three carries `extractFinding`. An open set; absent for a failure that has
-            none.
+            exist: the host builds the next generation). `extract-build-conflict` (a concurrent build of the address committed first, so nothing was written; `retryable`, its `reason` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`). None of the three carries `extractFinding`.
+            `incremental-merge-key-null` (a stored incremental build's delta
+            held a NULL merge key, which no merge can match to a stored row,
+            so nothing was written and the table is left as it was;
+            not `retryable`, and never rebuilt in full: filter NULL keys out
+            of the source, or merge on a key that is never null). An open
+            set; absent for a failure that has none.
         staleUpstreams:
           type: array
           items:
@@ -15052,13 +15170,20 @@ components:
         freshnessWindowSeconds:
           type: integer
           format: int64
-          description: Effective freshness window (SLO). Absent => un-gated (never stale).
+          description: >-
+            Effective freshness window (SLO). Absent => un-gated (never stale).
+            A value that is not a whole number greater than zero is refused: a
+            manifest at a `manifestLocation` carrying one answers 422
+            MANIFEST_INVALID, and nothing of it is applied.
         freshnessFallback:
           type: string
-          enum: [live, stale_ok, fail]
+          enum: [live, stale_ok]
           description: >-
             Per-version read-time policy when the entry is stale. Never combined
             across versions; each version's entries carry its own declared fallback.
+            `fail` is retired: a manifest at a `manifestLocation` with an entry
+            carrying it is refused (422 MANIFEST_INVALID), and nothing of it is
+            applied.
         ledger:
           $ref: "#/components/schemas/LedgerEntry"
           description: >-
@@ -15141,8 +15266,9 @@ components:
             to:
               type: string
               description: >-
-                Where it ends (exclusive): the delta's lower bound, spelled as
-                `from` is.
+                Where it ends (inclusive): the delta's lower bound, spelled as
+                `from` is. The delta reads that value itself, so no row at it
+                is counted.
 
     ExtractPlan:
       type: object
@@ -15173,7 +15299,7 @@ components:
         `freshness.max=`, read from the tag only and never inherited, is the
         plan entry's own max (v0
         `PersistSourcePlan.freshnessMaxSeconds`, v1
-        `PersistSourcePlan.freshness.maxSeconds`). An extract never answers
+        `BuildPlanEntry.freshness.maxSeconds`). An extract never answers
         live, so a `freshness.fallback=` written on `#(extract)` is refused
         (`extract-unknown-key`, failing the load), and one inherited from the
         model file or the package is ignored. The plan entry's
@@ -15331,9 +15457,14 @@ components:
         back to a full one, and why. No finding code is reported for it. So the next build after a rollback to an
         older generation is a full reseed. Two builds of one address never
         both commit. The delta
-        starts from a high-water mark Publisher derives from the data,
-        `max(<watermark column>)` read `AT (VERSION => <base snapshot>)`,
-        never from the echoed `watermark`, which is informational; a
+        starts from the boundary the base generation recorded in its
+        snapshot's tag, the newest watermark its copy held at or below
+        a cap on that build's clock for a date or timestamp (for a generation an
+        earlier release built, the same `max(<watermark column>)` read
+        `AT (VERSION => <base snapshot>)` at or below the cap on that
+        snapshot's commit time), less `lookback=`, and reads
+        through the origin's newest value; never from the echoed `watermark`,
+        which is informational; a
         chained extract's delta likewise reads its upstream's rows at or past
         that mark, less `lookback=`, and trusts no echoed upstream snapshot
         for where to start. A row whose watermark is NULL, or non-finite (NaN, `Infinity`, `-Infinity`), is in every delta, and a non-finite value never counts toward the high-water mark:
@@ -15425,7 +15556,7 @@ components:
         derives it from the compiled model), and no freshness values:
         Publisher enforces only the declaration's
         (v0 `PersistSourcePlan.freshnessMaxSeconds`, v1
-        `PersistSourcePlan.freshness.maxSeconds`).
+        `BuildPlanEntry.freshness.maxSeconds`).
 
 
         A manifest with no entries (v0 `{"entries": {}}`, v1 an external
@@ -15666,19 +15797,19 @@ components:
               or not tagged with this address and generation) with none bound
               before, or its entry was not accepted (`problem`). Readers fail 409
               `EXTRACT_AWAITING_BUILD`.
-            * `refused`: the extract's origin could not be reached when this
-              version loaded (`finding`, `extract-origin-unreachable`), with
-              no generation bound. Readers fail 409 `EXTRACT_REFUSED`; the
-              file's other sources still serve. Every other load finding
-              fails the package's load instead (`ExtractFindingCode`), except
-              a finding from the origin's state (`extract-origin-unreachable`,
-              `extract-origin-incompatible`, `extract-type-unmapped`,
-              `extract-numeric-unconstrained`,
+            * `refused`: a finding from the origin's state
+              (`extract-origin-unreachable`, `extract-origin-incompatible`,
+              `extract-type-unmapped`, `extract-numeric-unconstrained`,
               `extract-collation-unacknowledged`,
               `extract-collation-unsupported` and
-              `extract-watermark-unsupported`) on an extract with a generation
-              bound at its current address in the manifest bound at (re)load:
-              it stays `bound` and keeps serving that generation, with
+              `extract-watermark-unsupported`) when this version loaded
+              (`finding`), with no generation bound, or
+              `extract-upstream-refused`. Readers fail 409 `EXTRACT_REFUSED`;
+              the file's other sources still serve. A finding from the
+              author's text or the configuration fails the package's load
+              instead (`ExtractFindingCode`). With a generation bound at its
+              current address in the manifest bound at (re)load, an extract
+              carrying a finding from the origin's state stays `bound` and keeps serving that generation, with
               `finding` set and a package warning naming it, and the next
               build fails without changing what serves. Such an extract is
               not a `refusedSources` entry.
@@ -15770,16 +15901,15 @@ components:
         `extract-file-outside-package`,
         `extract-connection-identity-incomplete`,
         `extract-origin-unsupported`) fails the package's load. A finding of
-        the origin's state (`extract-type-unmapped`,
+        the origin's state (`extract-origin-unreachable`,
+        `extract-origin-incompatible`, `extract-type-unmapped`,
         `extract-numeric-unconstrained`, `extract-collation-unacknowledged`,
-        `extract-collation-unsupported`, `extract-watermark-unsupported`,
-        `extract-origin-incompatible`) fails the load with no generation
-        bound at the extract's address, and with one bound leaves it serving
-        that generation, warned, while its builds fail.
-        `extract-origin-unreachable` never fails the load: with nothing bound
-        the extract alone is refused (`error`), its readers failing
-        `EXTRACT_REFUSED` while the rest of the package serves; with a
-        generation bound it keeps serving. `extract-upstream-refused` never
+        `extract-collation-unsupported`, `extract-watermark-unsupported`)
+        never fails the load: with no generation bound at the extract's
+        address the extract alone is refused (`error`), its readers failing
+        `EXTRACT_REFUSED` while the rest of the package serves; with one
+        bound it keeps serving that generation, warned, while its builds
+        fail. `extract-upstream-refused` never
         fails the load either: the build plan refused a stored table the
         extract's query reads (a `#(materialize)` or `#@ persist` source, a
         rollup's base, a persisted view or query), and an extract is built

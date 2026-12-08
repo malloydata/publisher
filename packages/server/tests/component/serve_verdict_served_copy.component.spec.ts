@@ -50,12 +50,12 @@ const DATA = {
 // `deals_sql` embeds `d_stored` whole, so the served copy leaves `d_stored`
 // as written; `crm_current` and `carriers_copy` serve.
 const LEAVE_OUT = `##! experimental { persistence }
-#@ persist name="crm_current"
+#(materialize) name="crm_current"
 source: crm_current is duckdb.table('accounts.csv') -> { select: * } extend {
   primary_key: id
 }
 
-#@ persist name="d_stored"
+#(materialize) name="d_stored"
 source: d_stored is duckdb.table('deals.csv') -> { select: * } extend {
   primary_key: deal_id
   measure: deal_total is amount.sum()
@@ -63,19 +63,19 @@ source: d_stored is duckdb.table('deals.csv') -> { select: * } extend {
 
 source: deals_sql is duckdb.sql("""select * from %{ d_stored }""")
 
-#@ persist name="carriers_copy"
+#(materialize) name="carriers_copy"
 source: carriers_copy is duckdb.table('carriers.csv') -> { select: * } extend {
   measure: carrier_count is count()
 }
 `;
 
 const SERVED = `##! experimental { persistence }
-#@ persist name="acc_db"
+#(materialize) name="acc_db"
 source: acc_db is duckdb.table('accounts.csv') -> { select: * } extend {
   measure: n is count()
 }
 
-#@ persist name="acc_grouped"
+#(materialize) name="acc_grouped"
 source: acc_grouped is duckdb.table('accounts.csv') -> {
   group_by: region
   aggregate: c is count()
@@ -86,7 +86,7 @@ source: acc_grouped is duckdb.table('accounts.csv') -> {
 // imports it and embeds it whole in a `.sql()` source, so its own copy
 // leaves it as written.
 const DECLARING = `##! experimental { persistence }
-#@ persist name="x_db"
+#(materialize) name="x_db"
 source: x_db is duckdb.table('accounts.csv') -> { select: * } extend {
   measure: n is count()
 }
@@ -344,7 +344,7 @@ describe("a package that serves every table, then one gone stale", () => {
       );
       if (!entry) throw new Error("acc_db is not planned");
       const tableName = s.fixture?.tables[entry.sourceEntityId];
-      pkg.materialization().bind({
+      await pkg.materialization().bindCompiled({
          database: {
             [entry.sourceEntityId]: {
                tableName,

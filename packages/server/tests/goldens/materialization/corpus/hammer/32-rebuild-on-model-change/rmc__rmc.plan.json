@@ -13,9 +13,41 @@
       }
     ],
     "kinds": {
-      "daily@<hammer>/rmc/rmc.malloy": "persist"
+      "daily@<hammer>/rmc/rmc.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/rmc/rmc.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "rmc_daily"
+        },
+        "sourceID": "daily@<hammer>/rmc/rmc.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/rmc/rmc.malloy": {
@@ -65,7 +97,7 @@
         "freshness": null,
         "modelPath": "rmc.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -75,9 +107,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "722f756bd9cf5de205e4b9a4471bb23b9c071d1a95a7bc6f4bb92916fac5a95e",
+        "sourceEntityId": "f3ab7b6a64348b814b500cb337bf07f8809080ea4a75698eae5c4f927c8db27e",
         "sourceID": "daily@<hammer>/rmc/rmc.malloy",
-        "sql": "sha256:2d61f902ae128953"
+        "sql": "sha256:13eda85dec15016b"
       }
     }
   }

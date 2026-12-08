@@ -5,30 +5,40 @@
  * An incremental generation's commit (docs/extracts.md, "Incremental
  * extracts"): one transaction on the base's table that checks the table's
  * head is the snapshot it extends, derives the high-water mark from the
- * data at that snapshot (less `lookback=`), reads the origin's rows at or
- * past it, NULL and non-finite watermarks included, replaces what they
- * replace (by `merge_key=`, else the range), and claims and tags its
- * generation.
+ * data at that snapshot (less `lookback=`), reads the origin's rows from
+ * it, NULL and non-finite watermarks included, replaces what they replace
+ * (by `merge_key=`, else the range), and claims and tags its generation.
+ * Its read runs through the origin's newest value, a future-stamped row
+ * included; the mark it records is capped (domain/watermark.ts, `markCap`),
+ * so such a row is read again by each delta until the cap passes it.
  */
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import { quoteIdentifier } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import { duckdbString } from "../domain/duckdb_sql";
-import type { ExtractBuildOrder } from "../domain/extract_generation";
+import type {
+   ExtractBuildOrder,
+   StoredTableFacts,
+} from "../domain/extract_generation";
 import {
+   capText,
    deltaPredicate,
    finiteMaxSql,
    markSql,
-   watermarkType,
    type DeltaBound,
 } from "../domain/watermark";
 import { fromSubselect, subselectFor } from "../subselect";
 import {
    claimGeneration,
-   confirmedSnapshot,
+   confirmedApart,
    settleCommit,
    quoted,
+   boundaryOf,
+   buildWatermark,
+   recordedBoundary,
+   snapshotTime,
+   type BuildWatermark,
    rowsOf,
    tableHead,
    type Site,
@@ -42,6 +52,11 @@ import {
    refuseOnFindings,
    type ExtractOriginRead,
 } from "./extract_origin_read";
+import {
+   isMergeKeyGuardFailure,
+   isMergeKeyNullFailure,
+   replaceStatements,
+} from "./incremental_apply";
 import {
    inTransaction,
    type IsolatedSessionConnection,
@@ -61,6 +76,8 @@ export interface GenerationWritten {
    rowCount: number | null;
    /** Warehouse bytes the origin read scanned, when the warehouse reported them. */
    readBytes?: number;
+   /** The table's files and bytes after the build; absent when unread. */
+   storedTable?: StoredTableFacts;
 }
 
 /**
@@ -81,6 +98,54 @@ function boundOf(type: string, column: string, dialect: string): DeltaBound {
       ...(nonFinite ? { nonFinite } : {}),
       ...(compared && compared !== column ? { compared } : {}),
    };
+}
+
+/**
+ * The high-water mark a delta of `target` from `baseSnapshot` starts at,
+ * less `lookback`: the boundary the base generation recorded; else, for a
+ * generation an earlier release built, the copy's newest finite value at
+ * the base snapshot at or below the cap on the time that snapshot was
+ * committed, so a row it copied stamped in the future never becomes the
+ * mark, however late this build runs. Never the watermark an entry echoes. Undefined when
+ * there is none (every watermark NULL): the delta is then every origin row.
+ */
+export async function previousMark(
+   session: DuckDBConnection,
+   site: Site,
+   target: string,
+   w: BuildWatermark,
+   baseSnapshot: number,
+   lookback: { seconds?: number; number?: string },
+): Promise<string | undefined> {
+   const recorded = await recordedBoundary(session, site, baseSnapshot);
+   if (recorded === null) return undefined;
+   let sql: string;
+   if (recorded !== undefined) {
+      sql = markSql(
+         watermarkLiteralSql(w.kind, recorded, STORAGE_DIALECT),
+         w.kind,
+         lookback,
+      );
+   } else {
+      const committed = await snapshotTime(session, site, baseSnapshot);
+      const cap = committed && capText(w.kind, committed);
+      sql = markSql(
+         finiteMaxSql(
+            w.column,
+            w.kind,
+            cap === undefined
+               ? undefined
+               : watermarkLiteralSql(w.kind, cap, STORAGE_DIALECT),
+         ),
+         w.kind,
+         lookback,
+         `FROM ${target} AT (VERSION => ${baseSnapshot})`,
+      );
+   }
+   const [mark] = await rowsOf(session, sql);
+   return mark?.mark === null || mark?.mark === undefined
+      ? undefined
+      : String(mark.mark);
 }
 
 /**
@@ -116,12 +181,12 @@ async function baseSnapshotOf(
 }
 
 /**
- * Throws {@link ExtractReseedError} (`shape_mismatch`) unless the delta
- * staged at `staged` has the columns, by name, and the types of the table
- * at `target` it is inserted into, `added` (its checks) aside: an insert
- * by name would cast a widened origin column into the table's narrower
- * type (a DECIMAL(10,2) table storing 9.8765 as 9.88), or fill a missing
- * one with NULL.
+ * The columns of the table at `target`, once the delta staged at `staged`
+ * is known to have them, by name and type, `added` (its checks) aside;
+ * otherwise throws {@link ExtractReseedError} (`shape_mismatch`): an insert
+ * would cast a widened origin column into the table's narrower type (a
+ * DECIMAL(10,2) table storing 9.8765 as 9.88), or fill a missing one with
+ * NULL.
  */
 async function refuseReshapedDelta(
    session: IsolatedSessionConnection,
@@ -129,17 +194,20 @@ async function refuseReshapedDelta(
    target: string,
    added: readonly string[],
    order: ExtractBuildOrder,
-): Promise<void> {
-   const typesOf = async (relation: string) =>
+): Promise<string[]> {
+   const describe = (relation: string) =>
+      rowsOf(session, `DESCRIBE ${relation}`);
+   const typesOf = (rows: Record<string, unknown>[]) =>
       new Map(
-         (await rowsOf(session, `DESCRIBE ${relation}`)).map((r) => [
+         rows.map((r) => [
             String(r.column_name).toLowerCase(),
             String(r.column_type),
          ]),
       );
    const skip = new Set(added.map((c) => c.toLowerCase()));
-   const delta = await typesOf(staged);
-   const table = await typesOf(target);
+   const delta = typesOf(await describe(staged));
+   const described = await describe(target);
+   const table = typesOf(described);
    const differs = [...new Set([...delta.keys(), ...table.keys()])]
       .filter((name) => !skip.has(name))
       .filter((name) => delta.get(name) !== table.get(name));
@@ -150,6 +218,7 @@ async function refuseReshapedDelta(
          "shape_mismatch",
       );
    }
+   return described.map((r) => String(r.column_name));
 }
 
 /**
@@ -160,7 +229,8 @@ async function refuseReshapedDelta(
  * runs: a staged read stages its rows here). Then, in one transaction, the
  * head check and the same mark again, the delta staged, its checks, its
  * columns' types against the table's, its merge keys, its apply, and the
- * claim and tag of its generation with this build's `nonce`.
+ * claim and tag of its generation with this build's `nonce`. What it
+ * committed is confirmed by {@link confirmDelta}, once the session is done.
  */
 export async function commitDelta(
    order: ExtractBuildOrder,
@@ -170,40 +240,30 @@ export async function commitDelta(
    read: ExtractOriginRead,
    readDelta: (deltaSQL: string) => Promise<string>,
    nonce: string,
-): Promise<GenerationWritten> {
+): Promise<CommittedDelta> {
    const { planned } = order;
    const incremental = planned.incremental!;
    const target = quoted(site.destinationName, site.schema, order.table);
    const column = planned.columns.find((c) => c.name === incremental.watermark);
-   if (column === undefined) {
-      throw new ExtractBuildRefusedError(
-         `its watermark= ${incremental.watermark} is not an output column of ${planned.queryName}`,
-      );
-   }
-   const kind = watermarkType(column.type, column.originType);
+   // The cap on the mark this build records; its read is never capped.
+   const w = buildWatermark(order, new Date())!;
+   const { kind } = w;
    const chained = planned.upstreams.length > 0;
    // The origin's own type decides its literal (a BigQuery DATETIME's is
    // `DATETIME '…'`); a chained delta reads the copy, which has none.
-   const originType = chained ? undefined : column.originType;
+   const originType = chained ? undefined : column?.originType;
    const dialect = chained ? STORAGE_DIALECT : planned.originDialect;
-   const watermark = quoteIdentifier(incremental.watermark, STORAGE_DIALECT);
-   /**
-    * The high-water mark, from the data the base holds, less lookback=;
-    * never the watermark an entry echoes. Undefined when every stored
-    * watermark is NULL: the delta is then every origin row.
-    */
-   const markAt = async (baseSnapshot: number) => {
-      const [mark] = await rowsOf(
-         session,
-         markSql(target, baseSnapshot, incremental.watermark, kind, {
-            seconds: incremental.lookbackSeconds,
-            number: incremental.lookbackNumber,
-         }),
-      );
-      return mark?.mark === null || mark?.mark === undefined
-         ? undefined
-         : String(mark.mark);
+   const watermark = w.column;
+   /** The range from `mark` on, as a literal in `inDialect`. */
+   const pastMark = (mark: string, inDialect: string, origin?: string) => ({
+      from: watermarkLiteralSql(kind, mark, inDialect, origin),
+   });
+   const lookback = {
+      seconds: incremental.lookbackSeconds,
+      number: incremental.lookbackNumber,
    };
+   const markAt = (baseSnapshot: number) =>
+      previousMark(session, site, target, w, baseSnapshot, lookback);
    // The mark and the delta's read come before the transaction, so a read
    // that stages the origin's rows holds no DuckLake transaction open; the
    // transaction checks the base is still the head, at the same mark.
@@ -218,7 +278,7 @@ export async function commitDelta(
             originColumn,
             text === undefined
                ? undefined
-               : watermarkLiteralSql(kind, text, dialect, originType),
+               : pastMark(text, dialect, originType),
             boundOf(kind, originColumn, dialect),
             subselectFor(dialect),
          ),
@@ -242,47 +302,37 @@ export async function commitDelta(
       );
       try {
          await refuseOnFindings(session, staged, read);
-         await refuseReshapedDelta(
+         const columns = await refuseReshapedDelta(
             session,
             staged,
             target,
             addedColumns(read),
             order,
          );
-         if (incremental.mergeKey !== undefined) {
-            const key = quoteIdentifier(incremental.mergeKey, STORAGE_DIALECT);
-            await refuseBadMergeKeys(
-               session,
-               staged,
-               key,
-               `${planned.label ?? planned.queryName}'s merge_key="${incremental.mergeKey}"`,
-               order.generation,
-            );
-            await session.runSQL(
-               `DELETE FROM ${target} WHERE ${key} IN (SELECT ${key} FROM ${staged})`,
-            );
-         } else if (text === undefined) {
-            await session.runSQL(`DELETE FROM ${target}`);
-         } else {
-            // The range it read is replaced whole, NULL watermarks
-            // included: a row gone at the origin goes from the copy too.
-            await session.runSQL(
-               `DELETE FROM ${target} WHERE ${deltaPredicate(
-                  watermark,
-                  watermarkLiteralSql(kind, text, STORAGE_DIALECT),
-                  boundOf(kind, watermark, STORAGE_DIALECT),
-               )}`,
-            );
+         // By merge_key=, its MERGE refusing a NULL or repeated key, else
+         // the range it read, NULL watermarks included: a row gone at the
+         // origin goes from the copy too.
+         const mergeKeys = incremental.mergeKey ? [incremental.mergeKey] : [];
+         const replaced =
+            text === undefined
+               ? undefined
+               : deltaPredicate(
+                    watermark,
+                    pastMark(text, STORAGE_DIALECT),
+                    boundOf(kind, watermark, STORAGE_DIALECT),
+                 );
+         for (const statement of replaceStatements({
+            dialect: STORAGE_DIALECT,
+            quotedTablePath: target,
+            deltaSQL: `SELECT * FROM ${staged}`,
+            columns,
+            mergeKeys,
+            ...(replaced ? { replaced } : {}),
+         })) {
+            await session.runSQL(statement).catch((error: unknown) => {
+               throw mergeKeyRefusal(error, order) ?? error;
+            });
          }
-         const without =
-            addedColumns(read).length > 0
-               ? ` EXCLUDE (${addedColumns(read)
-                    .map((c) => quoteIdentifier(c, STORAGE_DIALECT))
-                    .join(", ")})`
-               : "";
-         await session.runSQL(
-            `INSERT INTO ${target} BY NAME SELECT *${without} FROM ${staged}`,
-         );
       } finally {
          await session.runSQL(`DROP TABLE IF EXISTS ${staged}`).catch(() => {});
       }
@@ -299,18 +349,42 @@ export async function commitDelta(
          order.generation,
          nonce,
          planned.decision,
+         await boundaryOf(session, target, w),
       );
       claimed = true;
    }).catch((error: unknown) =>
       settleCommit(error, order, site, nonce, { claimed, committed: false }),
    );
-   // Committed: whatever fails from here never reports the generation as a
-   // retryable failure.
-   const snapshot = await confirmedSnapshot(session, site, order);
-   return {
-      snapshot,
-      ...(await reachedAt(session, target, watermark, kind, snapshot)),
-   };
+   return { target, watermark, kind };
+}
+
+/** A delta {@link commitDelta} committed: its table and watermark, as {@link confirmDelta} reads them. */
+export interface CommittedDelta {
+   target: string;
+   watermark: string;
+   kind: string;
+}
+
+/**
+ * The generation `committed` wrote, confirmed apart from the build's
+ * session (extract_catalog.ts, `confirmedApart`), with what it reached.
+ * Committed: whatever fails from here never reports the generation as a
+ * retryable failure.
+ */
+export function confirmDelta(
+   site: Site,
+   order: ExtractBuildOrder,
+   committed: CommittedDelta,
+): Promise<GenerationWritten> {
+   return confirmedApart(site, order, (session, snapshot) =>
+      reachedAt(
+         session,
+         committed.target,
+         committed.watermark,
+         committed.kind,
+         snapshot,
+      ),
+   );
 }
 
 /**
@@ -347,28 +421,20 @@ async function reachedAt(
 }
 
 /**
- * Refuse a delta whose merge keys are NULL or repeated: replacing by such a
- * key would drop or double rows (`extract-merge-key-invalid`).
+ * The refusal (`extract-merge-key-invalid`) of a delta whose merge's guard
+ * found a NULL or repeated key: replacing by such a key would drop or double
+ * rows. Undefined for any other failure.
  */
-async function refuseBadMergeKeys(
-   session: DuckDBConnection,
-   staged: string,
-   key: string,
-   /** `<q>'s merge_key="<column>"`. */
-   named: string,
-   generation: number,
-): Promise<void> {
-   const [row] = await rowsOf(
-      session,
-      `SELECT count(*) FILTER (WHERE ${key} IS NULL) AS nulls, count(${key}) - count(DISTINCT ${key}) AS repeats FROM ${staged}`,
+function mergeKeyRefusal(
+   error: unknown,
+   order: ExtractBuildOrder,
+): ExtractReseedError | undefined {
+   const nullKey = isMergeKeyNullFailure(error);
+   if (!nullKey && !isMergeKeyGuardFailure(error)) return undefined;
+   const { planned, generation } = order;
+   return new ExtractReseedError(
+      `${planned.label ?? planned.queryName}'s merge_key="${planned.incremental!.mergeKey}" is ${nullKey ? "null" : "not unique"} in the delta of generation ${generation}: a merge needs a key that is non-null and unique within each delta, so ${generation} was not written`,
+      "merge_key_invalid",
+      "extract-merge-key-invalid",
    );
-   const nulls = Number(row?.nulls ?? 0);
-   const repeats = Number(row?.repeats ?? 0);
-   if (nulls > 0 || repeats > 0) {
-      throw new ExtractReseedError(
-         `${named} is ${nulls > 0 ? "null" : "not unique"} in the delta of generation ${generation}: a merge needs a key that is non-null and unique within each delta, so ${generation} was not written`,
-         "merge_key_invalid",
-         "extract-merge-key-invalid",
-      );
-   }
 }

@@ -72,7 +72,7 @@ source: stored_ext is stored extend {
 const persistModel = `##! experimental { persistence }
 source: ev is duckdb.table('ev')
 
-#@ persist name="monthly"
+#@ persist
 source: monthly is ev -> {
   group_by: m is d.month, h is ts.hour
   aggregate: total is amt.sum()

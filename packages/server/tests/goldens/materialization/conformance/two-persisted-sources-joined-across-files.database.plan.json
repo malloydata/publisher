@@ -1,6 +1,27 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"dim_c\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "m.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"dim_database\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "dim_c"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"fact_s\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "m.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"fact_database\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "fact_s"
+      }
+    ],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -35,7 +56,22 @@
       "fact_s@<pkg>/m.malloy": "m.malloy"
     }
   },
-  "loadWarnings": [],
+  "loadWarnings": [
+    {
+      "code": "deprecated-persist-keys",
+      "message": "#@ persist source \"dim_c\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load; write `#(materialize) name=\"dim_database\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "m.malloy",
+      "severity": "warn",
+      "subject": "dim_c"
+    },
+    {
+      "code": "deprecated-persist-keys",
+      "message": "#@ persist source \"fact_s\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load; write `#(materialize) name=\"fact_database\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "m.malloy",
+      "severity": "warn",
+      "subject": "fact_s"
+    }
+  ],
   "wirePlan": {
     "graphs": [
       {

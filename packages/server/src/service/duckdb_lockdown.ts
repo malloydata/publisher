@@ -73,8 +73,8 @@ import {
    isIntrospectionCall,
    isIntrospectionName,
 } from "./duckdb_introspection";
+import type { AuthorSqlInventory } from "./author_sql_inventory";
 import type { BoundCatalogScope } from "./connection_type";
-import { extractRawSqlMessage } from "./extracts/extract_scan";
 import {
    boundCatalogReads,
    managedCatalogMessage,
@@ -739,6 +739,7 @@ async function lockDownOnce(
       paths = [],
       lockConfiguration = true,
       motherDuck,
+      beforeLock,
    }: {
       /** Directories and URL prefixes, beyond those its setup recorded. */
       allow?: string[];
@@ -753,6 +754,12 @@ async function lockDownOnce(
        * queries unexplained.
        */
       motherDuck?: string;
+      /**
+       * Setup only an unlocked instance accepts (a storage destination's read
+       * log, storage_read.ts), run once, just before the configuration lock.
+       * Not run on an instance found already locked.
+       */
+      beforeLock?: () => Promise<void>;
    } = {},
 ): Promise<void> {
    const step = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
@@ -789,6 +796,7 @@ async function lockDownOnce(
       // External access is already off: the allowlist is fixed. Only the
       // configuration lock is left to take.
       if (lockConfiguration) {
+         await beforeLock?.();
          await step("pin session defaults", () =>
             pinSessionDefaultsGlobally(connection),
          );
@@ -840,6 +848,7 @@ async function lockDownOnce(
       connection.runSQL("SET enable_external_access=false"),
    );
    if (lockConfiguration) {
+      await beforeLock?.();
       await step("pin session defaults", () =>
          pinSessionDefaultsGlobally(connection),
       );
@@ -1436,12 +1445,12 @@ export async function assertStatementAllowed(
 
 /**
  * Why author SQL in a compiled model would not run read-only on a DuckDB
- * connection, one line per refusal: a `.sql()` source that is not one SELECT,
+ * connection, one line per refusal, judged from its `inventory`
+ * (author_sql_inventory.ts): a `.sql()` source that is not one SELECT,
  * or a raw SQL expression (`sql_number()` and its siblings) that is not one
  * expression of one SELECT, so it cannot end the query Malloy builds around
  * it and start another statement. Decided by DuckDB's parser, for sources of
- * the DuckDB dialect only; a built-in function's own template (its
- * `overload`) is the compiler's SQL and is not read. Author SQL and `.table()`
+ * the DuckDB dialect only. Author SQL and `.table()`
  * paths that name an introspection function, a DuckLake metadata catalog or
  * an attached database's Postgres system schema (duckdb_introspection.ts) are
  * refused here too, at load, because a build session runs author SQL before
@@ -1449,7 +1458,7 @@ export async function assertStatementAllowed(
  */
 export async function authorSqlRefusals(
    modelPath: string,
-   modelDef: unknown,
+   inventory: AuthorSqlInventory,
    options: {
       /**
        * The schemas author SQL on the connection of that name may name when
@@ -1462,114 +1471,16 @@ export async function authorSqlRefusals(
       /**
        * What SQL on the connection of that name may name when it is a
        * package's extract-bound connection (extracts/extract_binding.ts),
-       * undefined when it is not. Author SQL on one is refused outright: a
-       * `.sql()` source or a `sql_*` expression would run on the storage
-       * destination's session, which reads every package's tables.
+       * undefined when it is not. Its `.table()` paths are held to it here;
+       * a `.sql()` source is held to it by the connection as it compiles,
+       * and a `sql_*` expression as each statement runs.
        */
       extractScope?: (
          connectionName: string,
       ) => Promise<BoundCatalogScope | undefined>;
-      /** The package-relative path of a model file URL, when it is the package's. */
-      modelPathOf?: (url: string) => string | undefined;
    } = {},
 ): Promise<string[]> {
-   const checks = new Map<string, string>();
-   /** Table paths named by `.table()` sources. */
-   const tablePaths = new Set<string>();
-   /** Raw SQL expressions, by their fragments and how many arguments each places. */
-   const expressions: { fragments: string[]; argCount: number }[] = [];
-   /** Author SQL by the connection it runs on, for the managed scope. */
-   const byConnection: {
-      connection: string;
-      what: string;
-      sql: string;
-      /** The nearest enclosing definition's place: its file URL and zero-based line. */
-      at?: { url: string; line: number };
-   }[] = [];
-   const seen = new Set<object>();
-   const walk = (
-      node: unknown,
-      dialect: string | undefined,
-      connection: string | undefined,
-      depth: number,
-      at?: { url: string; line: number },
-   ) => {
-      if (depth > 400 || node === null || typeof node !== "object") return;
-      if (seen.has(node)) return;
-      seen.add(node);
-      if (Array.isArray(node)) {
-         for (const child of node) {
-            walk(child, dialect, connection, depth + 1, at);
-         }
-         return;
-      }
-      const record = node as Record<string, unknown>;
-      const here =
-         typeof record.dialect === "string" ? record.dialect : dialect;
-      const on =
-         typeof record.connection === "string" ? record.connection : connection;
-      const location = record.location as
-         | { url?: unknown; range?: { start?: { line?: unknown } } }
-         | undefined;
-      const placed =
-         typeof location?.url === "string" &&
-         typeof location.range?.start?.line === "number"
-            ? { url: location.url, line: location.range.start.line }
-            : at;
-      if (here === "duckdb") {
-         if (
-            record.type === "sql_select" &&
-            typeof record.selectStr === "string"
-         ) {
-            checks.set(record.selectStr, `a .sql() source`);
-            if (on) {
-               byConnection.push({
-                  connection: on,
-                  what: "A .sql() source",
-                  sql: record.selectStr,
-                  ...(placed ? { at: placed } : {}),
-               });
-            }
-         }
-         if (record.type === "table" && typeof record.tablePath === "string") {
-            tablePaths.add(record.tablePath);
-            if (on) {
-               byConnection.push({
-                  connection: on,
-                  what: "A .table() source",
-                  sql: `SELECT * FROM ${record.tablePath}`,
-               });
-            }
-         }
-         if (record.node === "genericSQLExpr" && Array.isArray(record.src)) {
-            // Each argument stands as its own column reference, placed where
-            // Malloy places it (between, or after, the fragments). The parse
-            // must read every one back as a column reference: an argument a
-            // fragment leaves inside a string, a dollar quote or a comment
-            // fails, since its value could end the statement at run time.
-            const args = (record.kids as { args?: unknown[] } | undefined)
-               ?.args;
-            const fragments = (record.src as unknown[]).map(String);
-            expressions.push({
-               fragments,
-               argCount: Array.isArray(args) ? args.length : 0,
-            });
-            if (on) {
-               byConnection.push({
-                  connection: on,
-                  what: "A raw SQL expression",
-                  sql: `SELECT ${fragments.join(" NULL ")}`,
-                  ...(placed ? { at: placed } : {}),
-               });
-            }
-         }
-      }
-      for (const [key, child] of Object.entries(record)) {
-         if (record.node === "function_call" && key === "overload") continue;
-         walk(child, here, on, depth + 1, placed);
-      }
-   };
-   walk(modelDef, undefined, undefined, 0);
+   const { sqlSources, tablePaths, expressions, byConnection } = inventory;
    const refusals: string[] = [];
    const bound = new Map<string, BoundCatalogScope | undefined>();
    if (options.extractScope) {
@@ -1579,17 +1490,9 @@ export async function authorSqlRefusals(
          }
       }
    }
-   for (const { connection, what, sql, at } of byConnection) {
+   for (const { connection, what, sql } of byConnection) {
       const scope = bound.get(connection);
-      if (!scope) continue;
-      if (what !== "A .table() source") {
-         // A declaration finding's load line (docs/extracts.md, "Findings").
-         const file = (at && options.modelPathOf?.(at.url)) ?? modelPath;
-         refusals.push(
-            `${file}${at ? `:${at.line + 1}` : ""}: [extract-raw-sql] ${extractRawSqlMessage(what, connection)}`,
-         );
-         continue;
-      }
+      if (!scope || what !== "A .table() source") continue;
       const read = await boundCatalogReads(sql, scope);
       if ("refused" in read) {
          refusals.push(
@@ -1660,16 +1563,16 @@ export async function authorSqlRefusals(
          refuse("a raw SQL expression", `SELECT ${shown}`);
       }
    }
-   for (const [sql, what] of checks) {
+   for (const sql of sqlSources) {
       if (containsStatementSeparator(sql)) {
-         separator(what);
+         separator("a .sql() source");
          continue;
       }
       const name =
          introspectionNameIn(sql) ??
          introspectionCallInParse((await serializeSQL(sql)).statements);
-      if (name) introspection(what, name);
-      else if (!(await isOneSelect(sql))) refuse(what, sql);
+      if (name) introspection("a .sql() source", name);
+      else if (!(await isOneSelect(sql))) refuse("a .sql() source", sql);
    }
    for (const tablePath of tablePaths) {
       if (containsStatementSeparator(tablePath)) {

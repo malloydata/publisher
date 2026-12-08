@@ -77,6 +77,14 @@ is not breaking (a fix, an additive field), so it is not read as part of the bre
   the CI evidence App, `malloy-publisher-ci-evidence[bot]`) are successes.
 - **Now, including a commit that has not been gated yet:** run `release-gates.yml` by hand on
   `main` (about an hour for the macOS and Windows legs), then task `release`.
+- **Now, at a version chosen by hand** (repository admins only; the Publisher line only, never the
+  scheduled run): `gh workflow run release.yml --repo malloydata/publisher --ref main -f task=release -f version=0.19.1`.
+  The plan refuses a version that is not plain `X.Y.Z`, is not above npm `latest` and every
+  Publisher tag, or is already a tag, GitHub Release or npm version. The breaking notes stay as they
+  are; the plan, job summary and tag record name the computed and the chosen version. A release
+  tagged but unfinished keeps its recorded version, and a dispatch naming another fails, as does one
+  while `hold-release` is set. Preview it
+  with `node scripts/release/next-release.mjs --version 0.19.1`.
 - **Hold:** add the `hold-release` label to the "Next release" issue. Remove it to resume.
 - A commit's statuses are its record: which gates it passed, its canary, and which release published
   it.

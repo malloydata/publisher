@@ -75,7 +75,7 @@ Test it, do not reason about it: for each narrow candidate, run one aggregate th
 
 - `#(materialize)` on an existing source, with its options: `inline=` for a join it should store with it, or reference joins (the default);
 - `#(rollup) grain=[…]` on an existing measure;
-- `#@ persist` on an existing view or named query;
+- `#(materialize)` on an existing view or named query;
 - refresh settings: `freshness.*`, `refresh="incremental"` with `watermark=`, `merge_key=`, `lookback=`.
 
 **Tier 2, shape changes: a last resort.** A child-grain source, a selective extension, a domain rollup source, restructured joins, extracting a named base (`reference/chaining.md`), a moved field. Each changes what the model says, so each is shown as its own diff and approved on its own, after the tier-1 options have been shown not to suffice. Never bundle a shape change into the annotation set.

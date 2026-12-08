@@ -9,6 +9,7 @@ import {
    withRetry,
 } from "../../service/http_retry";
 import { loadedRetrievalConfig } from "../config";
+import { credentialStatus, type CredentialStatus } from "./credential_file";
 import { createEmbeddingModel } from "./registry";
 import type { EmbeddingModel } from "./types";
 
@@ -83,6 +84,26 @@ export function getEmbeddingProvider(): EmbeddingModel | null {
       cached = { fingerprint, provider: createEmbeddingModel(settings) };
    }
    return cached.provider;
+}
+
+/**
+ * What the embedding credential file says now (a stat, and a parse only when
+ * it changed), or undefined when no file is configured, the settings do not
+ * resolve, or a spec forced the provider.
+ */
+export function embeddingCredential(): CredentialStatus | undefined {
+   if (testOverride) return undefined;
+   let settings;
+   try {
+      settings = getEmbeddingSettings(loadedRetrievalConfig()?.embedding);
+   } catch {
+      return undefined;
+   }
+   if (!settings?.credentialFile) return undefined;
+   return credentialStatus(settings.credentialFile, "embedding", {
+      fallbackKey: settings.apiKey,
+      keyless: settings.provider === "ollama",
+   });
 }
 
 /** Test seam: force the provider (or null). Undo with _clear...(). */

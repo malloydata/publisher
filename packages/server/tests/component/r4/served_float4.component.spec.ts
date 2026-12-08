@@ -105,18 +105,18 @@ source: fmk is fm extend { join_many: k is fbig on k.g = g }
       "persist.malloy": `##! experimental { persistence }
 import "raw.malloy"
 
-#@ persist name="f4_p"
+#@ persist
 source: fp is f_raw -> { select: * }
 
 source: fv is f_raw extend {
-  #@ persist name="f4_v"
+  #(materialize) name="f4_v"
   view: by_g is {
     group_by: g
     aggregate: tot is r.sum(), lo is r.min(), hi is r.max(), n is count()
   }
 }
 
-#@ persist name="f4_q"
+#(materialize) name="f4_q"
 query: fq is f_raw -> {
   group_by: g
   aggregate: tot is r.sum(), lo is r.min(), hi is r.max()

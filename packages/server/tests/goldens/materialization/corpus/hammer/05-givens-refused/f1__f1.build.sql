@@ -5,37 +5,32 @@
 -- ==== source scoped_rollup
 -- sourceID: scoped_rollup@<hammer>/f1/f1.malloy
 -- connection: orders_pg
--- sourceEntityId: 3a614fdc27fe0a38abc4556d4510968dac3af2f0f6a08dee61466554b92e3ab8
--- compiler key: 3a614fdc27fe0a38abc4556d4510968dac3af2f0f6a08dee61466554b92e3ab8 (the sourceEntityId)
+-- sourceEntityId: 269c35c90dee4883cd235f30808341e61b4d6f4246c1065dc916fd9c67755620
+-- compiler key: 269c35c90dee4883cd235f30808341e61b4d6f4246c1065dc916fd9c67755620 (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "t"
+  FROM public.f1_orders as base
+  WHERE true
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "t"
-FROM public.f1_orders as base
-WHERE true
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."t" as "t"
+FROM __stage0 as base
 
 -- generated files
 
--- ==== <hammer>/f1/f1.malloy
+-- ==== <hammer>/f1/f1.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-##! experimental.givens
-
-given: REGION :: filter<string> is f''
-
-source: base is orders_pg.table('public.f1_orders')
-
-source: scoped is base extend {
-  where: region ~ $REGION
-}
-
-                           
-source: scoped_rollup is scoped -> {
-  group_by: order_date
-  aggregate: t is amount.sum()
-}
+import { scoped_rollup__mat__base is scoped_rollup } from 'f1.malloy'
 
 #@ persist name="f1_scoped"
-source: scoped_rollup__persist is scoped_rollup
+source: scoped_rollup__mat is scoped_rollup__mat__base -> {
+  select:
+    order_date,
+    t
+}

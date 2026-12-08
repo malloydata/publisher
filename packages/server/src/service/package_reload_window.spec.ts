@@ -27,13 +27,13 @@ const FILES: Record<string, string> = {
    "base.malloy": `source: s is duckdb.sql("select 1 as x") extend {\n   view: v is { group_by: x }\n}\n`,
    "index.malloy": `import "base.malloy"\nexport { s }\n`,
    // A linear report: an entry point although the surface does not list it.
-   "flip.malloy": `## artifact { layout=linear tiles=["s -> v"] }\nimport "base.malloy"\n`,
+   "flip.malloy": `## artifact { layout="linear" tiles=["s -> v"] }\nimport "base.malloy"\n`,
 };
 
 /** What the reload turns `flip.malloy` into: a model the surface does not list. */
 const FLIPPED = `import "base.malloy"\nsource: t is s\n`;
 /** A report the reload adds. */
-const ADDED = `## artifact { layout=grid tiles=["s -> v"] }\nimport "base.malloy"\n`;
+const ADDED = `## artifact { layout="grid" tiles=["s -> v"] }\nimport "base.malloy"\n`;
 
 type Discover = (models: unknown, during: string) => Promise<unknown>;
 

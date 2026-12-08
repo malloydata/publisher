@@ -18,11 +18,13 @@
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
 import {
+   API,
    FixedConnectionMap,
    InMemoryURLReader,
    Runtime,
    type ModelDef,
 } from "@malloydata/malloy";
+import { parseTag } from "@malloydata/malloy-tag";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
    ExtractRefinementRefusedError,
@@ -30,10 +32,20 @@ import {
    internalErrorToHttpError,
 } from "../../errors";
 import {
+   assertNoCallerRerootMarker,
    assertRefinementWhere,
    assertTimezoneReads,
    type ExtractQueryTarget,
 } from "./extract_query_checks";
+import {
+   queryRefinementRefused,
+   refinedQueryCall,
+} from "./extract_reroot_query";
+import {
+   liveCallOf,
+   restoreTargetOutputMetadata,
+   type LiveCall,
+} from "./extract_result_metadata";
 import { testFileURL } from "../../test_helpers/test_file_url";
 import { extractQueryShape } from "./extract_target_shape";
 
@@ -55,6 +67,7 @@ query: q is s -> {
   limit: 10
 }
 query: z is s -> { select: id, name, ts, d_month, c is ts::date }
+query: zny is s -> { timezone: 'America/New_York'; select: id, d_month }
 `;
 
 /** The served model: each target re-rooted on its copy. */
@@ -62,7 +75,7 @@ const SERVED_URL = testFileURL("pkg", "m.malloy");
 const SERVED = `source: base is credible.table('qc_base_copy')
 query: q is credible.table('qc_q_copy') -> { select: name, account_id, dbl, renamed, dt_month, total, n, r; where: 'publisher-extract-reroot credible.qc_q_copy' = 'publisher-extract-reroot credible.qc_q_copy' }
 query: z is credible.table('qc_z_copy') -> { select: id, name, ts, d_month, c; where: 'publisher-extract-reroot credible.qc_z_copy' = 'publisher-extract-reroot credible.qc_z_copy' }
-query: __publisher_x_by_name is credible.table('qc_v_copy') -> { select: *; where: 'publisher-extract-reroot credible.qc_v_copy' = 'publisher-extract-reroot credible.qc_v_copy' }
+query: __publisher_x_by_name is credible.table('qc_v_copy') -> { select: name, d, total; where: 'publisher-extract-reroot credible.qc_v_copy' = 'publisher-extract-reroot credible.qc_v_copy' }
 source: reader is z extend {
   dimension: m2 is d_month
 }
@@ -72,6 +85,12 @@ source: joined is credible.table('qc_base_copy') extend {
 query: q_alias is q
 query: v_alias is __publisher_x_by_name
 source: zoned is z extend { timezone: 'America/New_York' }
+source: zoned_stage is z -> { timezone: 'America/New_York'; group_by: d_month }
+query: zny is credible.table('qc_zny_copy') -> { select: id, d_month; where: 'publisher-extract-reroot credible.qc_zny_copy' = 'publisher-extract-reroot credible.qc_zny_copy' }
+source: zny_stage is zny -> { timezone: 'Europe/Paris'; group_by: d_month }
+source: joins_zoned_stage is credible.table('qc_base_copy') extend {
+  join_cross: zs is zoned_stage
+}
 `;
 
 let runtime: Runtime;
@@ -89,7 +108,8 @@ beforeAll(async () => {
       "CREATE OR REPLACE TABLE qc_base_copy AS SELECT 1 AS id; " +
          "CREATE OR REPLACE TABLE qc_q_copy AS SELECT 'a' AS name, 7 AS account_id, 10.0 AS dbl, 'a' AS renamed, DATE '2024-01-01' AS dt_month, 5.0 AS total, 1 AS n, 1 AS r; " +
          "CREATE OR REPLACE TABLE qc_z_copy AS SELECT 1 AS id, 'a' AS name, TIMESTAMP '2024-01-01 03:00:00' AS ts, TIMESTAMP '2024-01-01' AS d_month, DATE '2024-01-01' AS c; " +
-         "CREATE OR REPLACE TABLE qc_v_copy AS SELECT 'a' AS name, TIMESTAMP '2024-01-01' AS d, 5.0 AS total",
+         "CREATE OR REPLACE TABLE qc_v_copy AS SELECT 'a' AS name, TIMESTAMP '2024-01-01' AS d, 5.0 AS total; " +
+         "CREATE OR REPLACE TABLE qc_zny_copy AS SELECT 1 AS id, TIMESTAMP '2024-01-01' AS d_month",
    );
    runtime = new Runtime({
       urlReader: new InMemoryURLReader(new Map([[SERVED_URL, SERVED]])),
@@ -143,6 +163,17 @@ beforeAll(async () => {
          table: "qc_v_copy",
          kind: "view",
          shape: shapeOf(view, "vq"),
+      },
+      {
+         declaredBy: {
+            target: "credible.qc_zny_copy",
+            queryName: "zny",
+            modelPath: "m.malloy",
+         },
+         connection: "credible",
+         table: "qc_zny_copy",
+         kind: "query",
+         shape: shapeOf(original, "zny"),
       },
    ];
 });
@@ -390,7 +421,7 @@ describe("a timezone: query over a stored truncation", () => {
    it("refuses one that reads a zone-dependent output, by any route", async () => {
       for (const [query, field] of [
          ["run: z + { timezone: 'America/New_York' }", "d_month"],
-         ["run: z -> { timezone: 'UTC'; group_by: c }", "c"],
+         ["run: z -> { timezone: 'Europe/Paris'; group_by: c }", "c"],
          [
             "run: reader -> { timezone: 'America/New_York'; group_by: m2 }",
             "d_month",
@@ -403,6 +434,9 @@ describe("a timezone: query over a stored truncation", () => {
          // A source built on the copy that sets its own zone: a storage=
          // source over a head, rewritten, reads the head's truncations so.
          ["run: zoned -> { group_by: d_month }", "d_month"],
+         // A source built on a stage that sets its own zone, and a join of it.
+         ["run: zoned_stage -> { group_by: d_month }", "d_month"],
+         ["run: joins_zoned_stage -> { group_by: zs.d_month }", "d_month"],
       ] as const) {
          const refusal = await refusalOf(query, assertTimezoneReads);
          expect([query, refusal?.constructor]).toEqual([
@@ -413,8 +447,10 @@ describe("a timezone: query over a stored truncation", () => {
       }
    });
 
-   it("admits one that reads no zone-dependent output, and any query without timezone:", async () => {
+   it("admits one that reads no zone-dependent output, one in the zone the copy was built in, and any query without timezone:", async () => {
       for (const query of [
+         // Built with no timezone:, in UTC.
+         "run: z -> { timezone: 'UTC'; group_by: c, d_month }",
          "run: z -> { timezone: 'America/New_York'; group_by: id, name, ts }",
          "run: z -> { group_by: d_month }",
          "run: reader -> { group_by: m2 }",
@@ -427,9 +463,32 @@ describe("a timezone: query over a stored truncation", () => {
       }
    });
 
+   it("admits a query in the zone the copy was built in, and refuses another, through a source built on a stage too", async () => {
+      expect(targets[3].shape!.buildZone).toEqual({
+         zone: "America/New_York",
+      });
+      expect(targets[1].shape!.buildZone).toEqual({ zone: undefined });
+      expect(
+         await refusalOf(
+            "run: zny -> { timezone: 'America/New_York'; group_by: d_month }",
+            assertTimezoneReads,
+         ),
+      ).toBeUndefined();
+      for (const query of [
+         "run: zny -> { timezone: 'UTC'; group_by: d_month }",
+         "run: zny_stage -> { group_by: d_month }",
+      ]) {
+         const refusal = await refusalOf(query, assertTimezoneReads);
+         expect([query, refusal?.constructor]).toEqual([
+            query,
+            ExtractTimezoneRefusedError,
+         ]);
+      }
+   });
+
    it("answers in the contract's words, with extract.field", async () => {
       const refusal = (await refusalOf(
-         "run: z -> { timezone: 'UTC'; group_by: c }",
+         "run: z -> { timezone: 'Europe/Paris'; group_by: c }",
          assertTimezoneReads,
       )) as ExtractTimezoneRefusedError;
       expect(refusal.message).toBe(
@@ -457,5 +516,273 @@ describe("a timezone: query over a stored truncation", () => {
             unread,
          ),
       ).toBeInstanceOf(ExtractTimezoneRefusedError);
+   });
+});
+
+describe("a refinement of a named query target that its copy cannot compile", () => {
+   /** The refusal of `query`'s refined call, compiled on its own over the served model. */
+   async function refusalOfCall(query: string) {
+      const model = await runtime.loadModel(new URL(SERVED_URL)).getModel();
+      const refined = refinedQueryCall(
+         query,
+         model._modelDef.contents,
+         targets,
+      );
+      if (!refined) return undefined;
+      const error = await runtime
+         .loadModel(new URL(SERVED_URL))
+         .loadQuery(`run: ${refined.call}`)
+         .getPreparedQuery()
+         .then(
+            () => undefined,
+            (e: unknown) => e as Error,
+         );
+      return error && queryRefinementRefused(refined, error);
+   }
+
+   it("is EXTRACT_REFINEMENT_REFUSED, naming what it needs in the target's names", async () => {
+      const refusal = await refusalOfCall("run: q + { where: amount > 1 }");
+      expect(refusal).toBeInstanceOf(ExtractRefinementRefusedError);
+      const answer = internalErrorToHttpError(refusal!, { log: false });
+      expect([answer.status, answer.json.reason, answer.json.extract]).toEqual([
+         400,
+         "EXTRACT_REFINEMENT_REFUSED",
+         {
+            target: "credible.qc_q_copy",
+            queryName: "q",
+            modelPath: "m.malloy",
+         },
+      ]);
+      expect(refusal!.message).toContain(
+         "it does not compile against q's outputs:",
+      );
+      expect(refusal!.message).toContain("'amount' is not defined");
+   });
+
+   it("refuses a refinement that aggregates the copy, which live would aggregate over the source's rows", async () => {
+      expect(
+         await refusalOfCall("run: q + { aggregate: c is count() }"),
+      ).toBeInstanceOf(ExtractRefinementRefusedError);
+   });
+
+   it("reads the call alone, so a later stage's own error is not the call's", async () => {
+      const model = await runtime.loadModel(new URL(SERVED_URL)).getModel();
+      const contents = model._modelDef.contents;
+      expect(
+         refinedQueryCall(
+            "run: q + { limit: 1 } -> { select: no_such }",
+            contents,
+            targets,
+         )?.call,
+      ).toBe("q + { limit: 1 }");
+      expect(
+         await refusalOfCall("run: q + { limit: 1 } -> { select: no_such }"),
+      ).toBeUndefined();
+      expect(
+         refinedQueryCall(
+            "run: q -> { where: amount > 1; select: name }",
+            contents,
+            targets,
+         ),
+      ).toBeUndefined();
+      expect(
+         refinedQueryCall("run: base + { limit: 1 }", contents, targets),
+      ).toBeUndefined();
+   });
+});
+
+describe("a call of a view or named query target, answered from its copy", () => {
+   /** Each output's annotations, and the result's, as a client receives them, but each compile's reference_id. */
+   async function wrapped(
+      text: string | URL,
+      query: string,
+      among?: readonly ExtractQueryTarget[],
+      viewCall?: LiveCall,
+   ) {
+      const result = await runtime.loadModel(text).loadQuery(query).run();
+      if (among) restoreTargetOutputMetadata(result, among, viewCall);
+      const stable = API.util.wrapResult(result);
+      return {
+         fields: (
+            stable.schema.fields as { annotations?: { value: string }[] }[]
+         ).map((f) =>
+            (f.annotations ?? []).map((a) =>
+               // Unique to each compile.
+               a.value.replace(/reference_id = "[^"]*" /, ""),
+            ),
+         ),
+         annotations: (stable.annotations ?? []).map((a) => a.value),
+      };
+   }
+
+   /** `query`'s drill metadata over the original model. */
+   async function liveCallFor(query: string) {
+      return liveCallOf(
+         await runtime.loadModel(ORIGINAL).loadQuery(query).getPreparedResult(),
+      );
+   }
+
+   it("answers with each output's drill and measure metadata as live gives it, never the re-root's marker", async () => {
+      const read = [
+         { ...targets[0], liveCall: await liveCallFor("run: q") },
+         targets[2],
+      ];
+      for (const [live, served] of [
+         ["run: q", "run: q"],
+         ["run: q + { limit: 1 }", "run: q + { limit: 1 }"],
+         ["run: s -> by_name", "run: __publisher_x_by_name"],
+         [
+            "run: s -> by_name + { where: name = 'a' }",
+            "run: __publisher_x_by_name + { where: name = 'a' }",
+         ],
+      ]) {
+         // A view call's own live metadata, as the query route compiles it.
+         const copy = await wrapped(
+            new URL(SERVED_URL),
+            served,
+            read,
+            live.includes("by_name") ? await liveCallFor(live) : undefined,
+         );
+         expect([live, copy.fields]).toEqual([
+            live,
+            (await wrapped(ORIGINAL, live)).fields,
+         ]);
+         expect(copy.annotations.join("\n")).not.toContain(
+            "publisher-extract-reroot",
+         );
+      }
+      // The calculation marker on the aggregate, the view's path on its
+      // drill expression.
+      const view = await wrapped(
+         new URL(SERVED_URL),
+         "run: __publisher_x_by_name",
+         read,
+         await liveCallFor("run: s -> by_name"),
+      );
+      expect(view.fields[2].join()).toContain("calculation");
+      expect(view.fields[0].join()).toContain("path = [by_name]");
+   });
+
+   it("is not drillable when live's metadata was not read", async () => {
+      const copy = await wrapped(new URL(SERVED_URL), "run: q", targets);
+      expect(copy.annotations.join("\n")).not.toContain("drillable");
+      expect(copy.annotations.join("\n")).not.toContain(
+         "publisher-extract-reroot",
+      );
+      const marked = await wrapped(new URL(SERVED_URL), "run: q");
+      expect(marked.annotations.join("\n")).toContain("drillable");
+   });
+
+   it("drills from a view with its own where: to the rows live drills to", async () => {
+      const original = `source: dsrc is pg.table('qc_drill') extend {
+  measure: total is amount.sum()
+  view: big is { where: amount > 1; group_by: region; aggregate: total }
+}
+`;
+      const marker =
+         "'publisher-extract-reroot credible.qc_drill_copy' = 'publisher-extract-reroot credible.qc_drill_copy'";
+      const served = `${original}query: __publisher_x_big is credible.table('qc_drill_copy') -> { select: region, total; where: ${marker} }
+`;
+      const [pg, credible] = connections;
+      await pg.runSQL(
+         "CREATE OR REPLACE TABLE qc_drill AS SELECT * FROM (VALUES ('a', 1.0), ('a', 5.0), ('b', 3.0)) t(region, amount)",
+      );
+      // The copy, as a build of the view writes it.
+      await credible.runSQL(
+         "CREATE OR REPLACE TABLE qc_drill_copy AS SELECT * FROM (VALUES ('a', 5.0), ('b', 3.0)) t(region, total)",
+      );
+      const target: ExtractQueryTarget = {
+         declaredBy: {
+            target: "credible.qc_drill_copy",
+            sourceName: "dsrc",
+            viewName: "big",
+            modelPath: "m.malloy",
+         },
+         connection: "credible",
+         table: "qc_drill_copy",
+         kind: "view",
+      };
+      /**
+       * The rows a client's drill on `region = 'a'` returns, built from
+       * `query`'s answer over `text`: its source, its drill filters and the
+       * value's code; none when the answer is not drillable.
+       */
+      const drillRows = async (
+         text: string,
+         query: string,
+         viewCall?: LiveCall,
+      ) => {
+         const result = await runtime.loadModel(text).loadQuery(query).run();
+         restoreTargetOutputMetadata(result, [target], viewCall);
+         const stable = API.util.wrapResult(result);
+         const tags = (stable.annotations ?? []).map(
+            (a) => parseTag(a.value.replace(/^#\(malloy\)\s*/, "")).tag,
+         );
+         if (!tags.some((t) => t.has("drillable"))) return undefined;
+         const source = tags
+            .find((t) => t.has("source"))
+            ?.text("source", "name");
+         const filters = tags
+            .flatMap((t) => t.array("drill_filters") ?? [])
+            .map((f) => f.text("code"));
+         const field = (stable.schema.fields[0].annotations ?? []).map(
+            (a) => parseTag(a.value.replace(/^#\(malloy\)\s*/, "")).tag,
+         );
+         const code = field
+            .find((t) => t.has("drill_expression"))
+            ?.text("drill_expression", "code");
+         const drill = `run: ${source} -> { where: ${[...filters, `${code} = 'a'`].join(" and ")}; select: * }`;
+         return (
+            await runtime.loadModel(original).loadQuery(drill).run()
+         ).data.toObject();
+      };
+      const live = await drillRows(original, "run: dsrc -> big");
+      expect(live).toEqual([{ region: "a", amount: 5 }]);
+      expect(
+         await drillRows(
+            served,
+            "run: __publisher_x_big",
+            liveCallOf(
+               await runtime
+                  .loadModel(original)
+                  .loadQuery("run: dsrc -> big")
+                  .getPreparedResult(),
+            ),
+         ),
+      ).toEqual(live);
+      // Without live's metadata, no drill is offered.
+      expect(await drillRows(served, "run: __publisher_x_big")).toBeUndefined();
+   });
+});
+
+describe("a caller's re-root marker", () => {
+   it("is refused however the string spells it, and nothing else is", () => {
+      for (const literal of [
+         "'publisher-extract-reroot credible.qc_q_copy'",
+         '"publisher-extract-reroot credible.qc_q_copy"',
+         "'publisher-e\\xtract-reroot credible.qc_q_copy'",
+         "'publisher\\u002Dextract-reroot credible.qc_q_copy'",
+         "'Publisher-Extract-Reroot credible.qc_q_copy'",
+         '"""publisher-extract-reroot credible.qc_q_copy"""',
+      ]) {
+         expect(() =>
+            assertNoCallerRerootMarker(
+               `run: base -> { where: ${literal} = ${literal}; select: id }`,
+            ),
+         ).toThrow(ExtractRefinementRefusedError);
+      }
+      // Unbalanced text is read whole.
+      expect(() =>
+         assertNoCallerRerootMarker(
+            "run: base -> { where: 'publisher-extract-reroot",
+         ),
+      ).toThrow(ExtractRefinementRefusedError);
+      for (const query of [
+         "run: q",
+         "run: q + { where: name = 'publisher' }",
+         "run: base -> { select: id } // publisher-extract-reroot in a comment",
+      ]) {
+         expect(() => assertNoCallerRerootMarker(query)).not.toThrow();
+      }
    });
 });

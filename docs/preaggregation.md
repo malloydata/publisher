@@ -11,7 +11,7 @@ Queries do not change. They name the source they always named, ask for the measu
 
 This is the same machinery as [materialization](materialization.md) with a different trigger. `#(materialize)` stores a source you wrote; `#(rollup)` stores a rollup Publisher derives from a measure you annotated. Both build through the same plan, manifest, and scheduler.
 
-> **Legacy: `#@ preaggregate`.** v1's `#@ preaggregate grain="a, b"` on a measure is a deprecated synonym of `#(rollup)`: each line is read as exactly the `#(rollup)` line it means, by `#(rollup)`'s own reader, with the same keys, codes and messages, built under the same readable table name and served by the same rollup leg, and it warns once per line (`deprecated-preaggregate-annotation`) naming that exact rewrite. `#(preaggregate)`, `#(rollup)`'s former name, is read as `#(rollup)` for one release with the same warning, and a measure that carries both fails the load (`rollup-invalid`). Write `#(rollup)`; [materialization-migration.md](materialization-migration.md#preaggregate) maps one to the other. `#(rollup)` is always read: there is no server switch.
+> **Legacy: `#@ preaggregate`.** v1's `#@ preaggregate grain=["a", "b"]` on a measure is a deprecated synonym of `#(rollup)`: each line is read as exactly the `#(rollup)` line it means, by `#(rollup)`'s own reader, with the same keys, codes and messages, built under the same readable table name and served by the same rollup leg, and it warns once per line (`deprecated-preaggregate-annotation`) naming that exact rewrite. Its old comma-string grain (`grain="a, b"`) fails the load (`annotation-old-key-form`), naming `#(rollup) grain=["a","b"]`. `#(preaggregate)`, `#(rollup)`'s former name, is read as `#(rollup)` for one release with the same warning, and a measure that carries both fails the load (`rollup-invalid`). Write `#(rollup)`; [materialization-migration.md](materialization-migration.md#preaggregate) maps one to the other. `#(rollup)` is always read: there is no server switch.
 
 <a id="rollup-materialization-v2"></a>
 <a id="rollup-materialization-v2-behind-publisher_materialize"></a>
@@ -297,7 +297,9 @@ is appended to it and the two halves would then be quoted inconsistently.
 
 A rollup is built in its base's warehouse, beside the base. A `storage=` on a rollup line
 (`#(rollup) storage=`, `#@ preaggregate storage=`) is dropped, with a `storage-rewritten`
-warning, and the rollup builds there all the same. A rollup over a base whose own `storage=`
+warning, and the rollup builds there all the same; in the next release it fails the load, so
+remove it. An empty `storage=""` names nothing and is
+not dropped: it fails the publish and the load (`rollup-invalid`). A rollup over a base whose own `storage=`
 is rewritten into an extract ([Rewritten `storage=` declarations](extracts.md#rewritten-storage-declarations))
 is refused alone (`rollup-not-built`, reason `extract_reader_stored`): an extract's refresh would not rebuild it. Drop the
 rollup, or drop `storage=` from the base.
@@ -366,7 +368,7 @@ source: orders is duckdb.table('orders.parquet') extend {
 }
 ```
 
-Each key resolves on its own: the rollup's own declaration, then its base's own `#(materialize)` declaration, then the model file's, then the package's. Undeclared, a rollup goes stale with its base. Measures stored in one rollup (one grain and placement) share one table, so they share one freshness: a measure that says nothing takes the others', and two that disagree fail the load (`rollup-invalid`; windows compare as durations, so `24h` and `1d` agree). A key in the group other than `window` and `fallback` fails the load with `rollup-unknown-key`, and a window that is not a whole number and a unit (`s`, `m`, `h`, `d`, `w`), or a fallback other than `live`, `stale_ok` or `fail`, with `rollup-invalid`.
+Each key resolves on its own: the rollup's own declaration, then its base's own `#(materialize)` declaration, then the model file's, then the package's. Undeclared, a rollup goes stale with its base. Measures stored in one rollup (one grain and placement) share one table, so they share one freshness: a measure that says nothing takes the others', and two that disagree fail the load (`rollup-invalid`; windows compare as durations, so `24h` and `1d` agree). A key in the group other than `window` and `fallback` fails the load with `rollup-unknown-key`, and a window that is not a whole number and a unit (`s`, `m`, `h`, `d`, `w`), or a fallback other than `live` or `stale_ok` (the retired `fail` included), with `rollup-invalid`.
 
 ## What it costs
 

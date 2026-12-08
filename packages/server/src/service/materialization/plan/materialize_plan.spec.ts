@@ -13,11 +13,8 @@ import {
    type ModelFiles,
    planPackages,
 } from "../../../test_helpers/materialization_fixture";
-import {
-   addressSQL,
-   computeSourceEntityId,
-   derivePackagePlan,
-} from "./build_plan";
+import { derivePackagePlan } from "./build_plan";
+import { addressSQL, computeSourceEntityId } from "./addressing";
 import { compilePackageBuildPlan } from "./build_plan_compile";
 import {
    materializeRefusalFinding,
@@ -104,6 +101,143 @@ source: orders is orders_raw extend {
          // build selects it (P3).
          expect(addressSQL(source, targetsIn(c)?.[sourceID])).toContain(
             "secret",
+         );
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "leaves out its own computed dimension named like a column but for case, and refuses a source that inherits one where the table cannot hold both",
+      async () => {
+         // A DuckDB or BigQuery table cannot hold both `REGION` and `region`;
+         // the served copy computes an own dimension left out at read, but
+         // holds no base's definition to compute, so a source that inherits
+         // one is refused alone, answered live, with how to rename it.
+         const c = await compiled(`##! experimental { access_modifiers }
+${BASE}
+source: named is orders_raw extend { dimension: AMOUNT is amount * 1 }
+
+#(materialize)
+source: own is orders_raw extend {
+  dimension: REGION is region
+  dimension: shout is upper(region)
+  dimension: SHOUT is lower(region)
+}
+
+#(materialize)
+source: own_keyed_alias is orders_raw extend {
+  dimension: ID is id
+  primary_key: ID
+}
+
+#(materialize)
+source: inherited_in_duckdb is named extend { primary_key: id }
+
+source: renamed_only is orders_raw extend { dimension: AMOUNT is amount }
+
+#(materialize)
+source: alias_in_duckdb is renamed_only extend { primary_key: id }
+
+source: twins is orders_raw extend {
+  dimension: LOUD is upper(region)
+  dimension: loud is LOUD
+}
+
+#(materialize)
+source: twins_in_duckdb is twins extend { primary_key: id }
+
+source: unlike_twins is orders_raw extend {
+  dimension: LOUD is upper(region)
+  dimension: loud is lower(region)
+}
+
+#(materialize)
+source: unlike_twins_in_duckdb is unlike_twins extend { primary_key: id }
+
+source: hidden_base is orders_raw extend { private dimension: REGION is upper(region) }
+
+#(materialize)
+source: hidden_in_duckdb is hidden_base extend { primary_key: id }
+
+source: shouting is orders_raw extend { dimension: REGION is upper(region) }
+
+#(materialize)
+source: own_private_in_duckdb is shouting include { public: *; private: region } extend { primary_key: id }
+`);
+         const columnsOf = (name: string) =>
+            generatedPlans(c)
+               .find((p) => p.sourceName === name)
+               ?.columns.map((col) => col.column);
+         // `REGION is region` is only the column under another case, so a
+         // DuckDB table keeps it (as `REGION_1`, reading the same values);
+         // `SHOUT is lower(region)` is not, so it is left out and computed
+         // at read.
+         expect(columnsOf("own")).toEqual([
+            "id",
+            "region",
+            "amount",
+            "order_date",
+            "REGION",
+            "shout",
+         ]);
+         // A key named by such an alias still finds its column.
+         expect(columnsOf("own_keyed_alias")).toContain("ID");
+         // A DuckDB table renames the second column, so reading one name
+         // reads the other's value: the source is refused, never built, and
+         // the rest of the package still plans. A column the source makes
+         // private itself is lifted by its build copy and stored, so it still
+         // clashes (own_private_in_duckdb).
+         const refused = (c.annotationFindings ?? []).filter(
+            (f) => f.code === "materialize-not-built",
+         );
+         expect(refused.map((f) => f.subject).sort()).toEqual([
+            "inherited_in_duckdb",
+            "own_private_in_duckdb",
+            "unlike_twins_in_duckdb",
+         ]);
+         for (const f of refused) {
+            expect(f.refused?.reason).toBe("column_name_case_collision");
+            expect(columnsOf(f.subject ?? "")).toBeUndefined();
+         }
+         // Nothing fails the load.
+         expect(
+            derivePackagePlan(c as never, null).annotationFindings.filter(
+               (f) => f.code === "materialize-invalid",
+            ),
+         ).toEqual([]);
+         // Either side being the other under another case is harmless: both
+         // names read the same values.
+         expect(columnsOf("twins_in_duckdb")).toEqual([
+            "id",
+            "region",
+            "amount",
+            "order_date",
+            "LOUD",
+            "loud",
+         ]);
+         // A base's private dimension is never stored (no extension can
+         // select it), so it clashes with nothing and the source plans.
+         expect(columnsOf("hidden_in_duckdb")).toBeDefined();
+         // The other name is a dimension, so `rename:` is no advice.
+         const unlike = refused.find(
+            (f) => f.subject === "unlike_twins_in_duckdb",
+         );
+         expect(unlike?.message).toContain('would also hold dimension "loud"');
+         expect(unlike?.message).not.toContain("rename:");
+         // A DuckDB table keeps the second name as `amount_1`, so a dimension
+         // that is the column under another case reads the right values:
+         // it builds as on main.
+         expect(columnsOf("alias_in_duckdb")).toEqual([
+            "id",
+            "region",
+            "amount",
+            "order_date",
+            "AMOUNT",
+         ]);
+         expect(
+            refused.find((f) => f.subject === "inherited_in_duckdb")?.message,
+         ).toContain(
+            'it inherits dimension "AMOUNT" from a source it extends, and its stored table would also hold column "amount", a name a duckdb table treats as the same, so it cannot be built. Rename the dimension where it is declared (for example "AMOUNT_value"), or, if it only renames the column, replace it there with `rename: AMOUNT is amount`.',
          );
       },
       { timeout: 30000 },
@@ -394,6 +528,7 @@ source: orders is orders_raw extend {
             for (const key of ["refresh", "watermark", "merge_key"]) {
                expect(plan.persist[key]).toBeUndefined();
             }
+            expect(plan.mergeKeys).toBeUndefined();
             const findings = (c.annotationFindings ?? []).filter((f) =>
                f.code.startsWith("materialize-"),
             );
@@ -484,6 +619,30 @@ source: orders is orders_raw extend {
          );
          expect(findings.map((f) => f.subject)).toEqual(["orders"]);
          expect(findings[0].message).toContain("`regions__label`");
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "says when an inlined column clashes with one of the source's own only by case",
+      async () => {
+         const c = await compiled(`${JOINED}
+#(materialize) inline=["regions"]
+source: orders is orders_raw extend {
+  join_one: regions with region
+  dimension: REGIONS__LABEL is upper(region)
+}
+`);
+         expect(generatedPlans(c)).toEqual([]);
+         const findings = (c.annotationFindings ?? []).filter(
+            (f) => f.code === "materialize-not-built",
+         );
+         expect(findings.map((f) => f.subject)).toEqual(["orders"]);
+         expect(findings[0].message).toContain(
+            "`regions__label` has the name of one of the source's own " +
+               "dimensions (`REGIONS__LABEL`): a duckdb table ignores the " +
+               "case of a column's name",
+         );
       },
       { timeout: 30000 },
    );
@@ -958,6 +1117,56 @@ source:
    );
 });
 
+describe("#(materialize) merge_key=", () => {
+   it(
+      "carries a list of columns, and a scalar as a one-item list, onto the build",
+      async () => {
+         const c = await compiled(`${BASE}
+#(materialize) refresh="incremental" watermark="order_date" merge_key=["id", "region"]
+source: orders is orders_raw extend { primary_key: id }
+
+#(materialize) refresh="incremental" watermark="order_date" merge_key="id"
+source: orders_one is orders_raw extend { primary_key: id }
+`);
+         const plans = Object.fromEntries(
+            generatedPlans(c).map((p) => [p.sourceName, p]),
+         );
+         expect(plans.orders.mergeKeys).toEqual(["id", "region"]);
+         expect(plans.orders_one.mergeKeys).toEqual(["id"]);
+         expect(plans.orders.persist).not.toHaveProperty("merge_key");
+         expect(
+            (c.annotationFindings ?? []).filter(
+               (f) => f.code === "materialize-invalid",
+            ),
+         ).toEqual([]);
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "reads query_metadata as a carried group, and leaves the camelCase key to the old-form check",
+      async () => {
+         const c = await compiled(`${BASE}
+#(materialize) query_metadata.team="ops"
+source: orders is orders_raw extend { primary_key: id }
+
+#(materialize) queryMetadata.team="ops"
+source: orders_old is orders_raw extend { primary_key: id }
+`);
+         const plans = Object.fromEntries(
+            generatedPlans(c).map((p) => [p.sourceName, p]),
+         );
+         expect(plans.orders.persist["query_metadata.team"]).toBe("ops");
+         expect(
+            (c.annotationFindings ?? []).filter(
+               (f) => f.code === "materialize-unknown-key",
+            ),
+         ).toEqual([]);
+      },
+      { timeout: 30000 },
+   );
+});
+
 describe("a database incremental pair table", () => {
    it(
       "plans an incremental pair table as a full rebuild in every warehouse, saying why",
@@ -1055,7 +1264,7 @@ source: orders is orders_raw
 given: GROUPS :: string[]
 ${BASE}
 #(access_filter) region in $GROUPS
-#@ persist name="o_all"
+#@ persist
 source: orders is orders_raw -> { select: * }
 `,
          );

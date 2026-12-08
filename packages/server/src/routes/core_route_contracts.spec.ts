@@ -28,7 +28,7 @@ describe("PUT …/models/{path} (report write)", () => {
       });
       const res = await request(buildRouteApp({ reportController }))
          .put(`${API_PREFIX}/environments/env/packages/pkg/models/r.malloy`)
-         .send({ source: "## artifact { layout=grid }\n" });
+         .send({ source: '## artifact { layout="grid" }\n' });
       expect(res.status).toBe(403);
       expect(res.body.message).toContain("frozenConfig");
    });

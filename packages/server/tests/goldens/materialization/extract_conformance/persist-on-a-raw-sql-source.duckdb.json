@@ -1,0 +1,52 @@
+{
+  "extracts": [
+    {
+      "target": "credible.raw_direct",
+      "targetKind": "source",
+      "queryName": "raw_direct",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "amount",
+          "type": "number"
+        },
+        {
+          "name": "region",
+          "type": "string"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "the source itself",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "total": 885
+          },
+          {
+            "region": "north",
+            "total": 1316
+          },
+          {
+            "region": "south",
+            "total": 1257.5
+          },
+          {
+            "region": "west",
+            "total": 1112.5
+          },
+          {
+            "region": null,
+            "total": 71.5
+          }
+        ]
+      }
+    ]
+  ]
+}

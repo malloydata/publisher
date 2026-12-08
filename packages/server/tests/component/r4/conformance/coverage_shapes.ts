@@ -11,6 +11,7 @@
  */
 
 import type { Shape } from "./shapes";
+import { CROSS_CONNECTION, NOT_QUERY } from "./extract_expectations";
 
 const HEADER = "##! experimental { persistence }";
 
@@ -234,6 +235,8 @@ source: cart_rows is carts -> { select: id, g, items }
          },
          {
             name: "a caller's array query over a stored array",
+            // The copy types it bigint where live says integer.
+            extractTolerate: ["number-subtype"],
             malloy:
                "run: cart_rows -> { select: id, s is items -> { aggregate: t is price.sum() }; order_by: id }",
          },
@@ -313,6 +316,7 @@ source: recent_read is orders_raw -> {
    },
    {
       name: "persist over a zoned base",
+      extract: { refusal: "[extract-not-query]", reason: NOT_QUERY },
       about: "A persisted refinement of a base that sets only timezone: (it inherits the zone), a persisted query stage that sets the zone itself, and a warehouse source reading both through joins",
       files: {
          "m.malloy": `${HEADER}
@@ -372,6 +376,15 @@ source: reader is orders_raw extend {
    },
    {
       name: "joins under persist",
+      extract: {
+         refusal: {
+            duckdb:
+               "Cannot join 'l', which is on connection 'duckdb', into a source on connection 'credible'",
+            postgres:
+               "Cannot join 'l', which is on connection 'pg', into a source on connection 'credible'",
+         },
+         reason: CROSS_CONNECTION,
+      },
       about: "A persisted query reading through a join_many and through a join_cross, and a persisted source that declares a join_many to a warehouse source",
       files: {
          "m.malloy": `${HEADER}
@@ -444,6 +457,7 @@ source: pv_base is orders_raw -> {
       queries: [
          {
             name: "the view called",
+            extractTolerate: ["drill-metadata"],
             malloy: "run: pv_base -> by_region",
             // Over a `#(materialize)` source the view builds from the
             // source's table, re-rooted, and the view leg answers.

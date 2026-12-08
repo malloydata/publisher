@@ -190,7 +190,21 @@ function argumentBindsAGiven(node: unknown, depth = 0): boolean {
  */
 export function buildReadsCurrentTime(persistSource: PersistSource): boolean {
    try {
-      const def = sourceDefOf(persistSource) as unknown;
+      return relationReadsCurrentTime(sourceDefOf(persistSource) as unknown);
+   } catch {
+      return true;
+   }
+}
+
+/**
+ * {@link buildReadsCurrentTime} over a compiled source definition: its query
+ * when it is query-shaped, else everything but its `filterList` and
+ * `fields`, which are applied at every read. For a `#(materialize)` source,
+ * whose own `where:` the served copy applies again at read, this is the
+ * relation nothing applies again. Fails closed: unreadable IR reads it.
+ */
+export function relationReadsCurrentTime(def: unknown): boolean {
+   try {
       if (def === null || typeof def !== "object") return true;
       const query = (def as { query?: unknown }).query;
       if (query !== null && typeof query === "object") {
@@ -212,9 +226,9 @@ export function buildReadsCurrentTime(persistSource: PersistSource): boolean {
  * source, a persisted view or a persisted query (`kind` `persist` or `view`)
  * whose build reads the current time ({@link buildReadsCurrentTime}). Such a
  * table is rebuilt on every run, never carried forward as unchanged, and its
- * package says its answers are as of its build. A `#(materialize)` table
- * stores a rolling window and applies it again at read, and a rollup that
- * reads the clock is refused, so neither is one.
+ * package says its answers are as of its build. A `#(materialize)` table is
+ * judged by its plan's `buildReadsCurrentTime` instead (build_plan.ts), and
+ * a rollup that reads the clock is refused, so neither is one here.
  */
 export function storedAsOfBuild(
    persistSource: PersistSource,
@@ -879,7 +893,7 @@ function dynamicTerm(entry: object): DynamicTerm {
 }
 
 // ---------------------------------------------------------------------------
-// The one `where:` term classifier (materialization v2 plan, Consolidation):
+// The one `where:` term classifier:
 // every term of a compiled source by what it depends on beside the stored
 // columns: nothing (fixed), a given, the current time, or both.
 // ---------------------------------------------------------------------------

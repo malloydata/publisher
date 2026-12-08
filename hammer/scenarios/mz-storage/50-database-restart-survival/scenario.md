@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT
 
 # Serving is re-established after a restart on the DATABASE tier too
 
-A plain `#@ persist` source materializes into its own warehouse and serves from
+A plain `#(materialize)` source materializes into its own warehouse and serves from
 that snapshot.
 After a restart that PRESERVES the store (no re-init, no rebuild), serving must be
 re-established on load from the persisted manifest — the query keeps routing to the
@@ -36,14 +36,14 @@ serves the pre-mutation value (**stale**); a live serve would show the mutation
 
 ## Model cs.malloy
 
-A plain database `#@ persist`.
+A plain database `#(materialize)`.
 
 ```malloy
 ##! experimental.persistence
 
 source: orders is orders_pg.table('public.cs_orders')
 
-#@ persist name="cs_daily"
+#(materialize) name="cs_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

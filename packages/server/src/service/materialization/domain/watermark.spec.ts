@@ -4,6 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import {
    deltaPredicate,
+   finiteMaxSql,
    markSql,
    watermarkLookback,
    watermarkType,
@@ -56,11 +57,22 @@ describe("watermark types and lookback", () => {
 
 describe("the mark and the delta", () => {
    it("subtracts a numeric lookback in the column's units, as text", () => {
-      expect(markSql("t", 7, "id", "number", { number: "100" })).toBe(
+      expect(
+         markSql(
+            finiteMaxSql('"id"', "number"),
+            "number",
+            { number: "100" },
+            "FROM t AT (VERSION => 7)",
+         ),
+      ).toBe(
          `SELECT (max("id") FILTER (WHERE isfinite("id"::DOUBLE)) - 100)::VARCHAR AS mark FROM t AT (VERSION => 7)`,
       );
-      expect(markSql("t", 7, "ts", "timestamptz", { seconds: 60 })).toContain(
-         "INTERVAL (60) SECOND",
+      expect(
+         markSql("TIMESTAMPTZ '2026-01-02 00:00:00+00'", "timestamptz", {
+            seconds: 60,
+         }),
+      ).toBe(
+         `SELECT strftime(timezone('UTC', TIMESTAMPTZ '2026-01-02 00:00:00+00') - INTERVAL (60) SECOND, '%Y-%m-%d %H:%M:%S.%f') AS mark`,
       );
    });
 
@@ -100,36 +112,65 @@ describe("the mark and the delta", () => {
       ).toThrow();
    });
 
+   it("writes a number mark exactly in the dialect: a BigQuery NUMERIC past INT64 or a float's precision", () => {
+      for (const [text, bigquery] of [
+         ["12345678901234567890", "NUMERIC '12345678901234567890'"],
+         [
+            "12345678901234567.123456789",
+            "NUMERIC '12345678901234567.123456789'",
+         ],
+         ["42", "42"],
+         ["1.5", "1.5"],
+      ]) {
+         expect(watermarkLiteral("number", text, "standardsql")).toBe(bigquery);
+         expect(watermarkLiteral("number", text, "postgres")).toBe(text);
+      }
+   });
+
    it("keeps every NULL watermark in the delta", () => {
-      expect(deltaSql("SELECT 1", '"wm"', "5")).toBe(
-         'SELECT * FROM (\nSELECT 1\n) AS __d WHERE "wm" IS NULL OR "wm" >= 5',
+      expect(deltaSql("SELECT 1", '"wm"', { from: "5" })).toBe(
+         'SELECT * FROM (\nSELECT 1\n) AS __d WHERE ("wm" IS NULL OR "wm" >= 5)',
       );
       expect(deltaSql("SELECT 1", '"wm"', undefined)).toBe("SELECT 1");
       // A trailing comment or terminator cannot swallow the closing paren.
-      expect(deltaSql("SELECT 1 -- note;\n;", '"wm"', "5")).toBe(
-         'SELECT * FROM (\nSELECT 1 -- note\n) AS __d WHERE "wm" IS NULL OR "wm" >= 5',
+      expect(deltaSql("SELECT 1 -- note;\n;", '"wm"', { from: "5" })).toBe(
+         'SELECT * FROM (\nSELECT 1 -- note\n) AS __d WHERE ("wm" IS NULL OR "wm" >= 5)',
       );
    });
 
    it("reads the delta through the dialect's subselect: SQL Server's WITH is hoisted, not nested", () => {
       const staged =
          "WITH __stage0 AS (SELECT 1 AS wm)\nSELECT wm FROM __stage0";
-      expect(deltaSql(staged, '"wm"', "5", {}, subselectFor("sqlserver"))).toBe(
-         'WITH __stage0 AS (SELECT 1 AS wm),\n__d AS (\nSELECT wm FROM __stage0\n)\nSELECT * FROM __d WHERE "wm" IS NULL OR "wm" >= 5',
+      expect(
+         deltaSql(staged, '"wm"', { from: "5" }, {}, subselectFor("sqlserver")),
+      ).toBe(
+         'WITH __stage0 AS (SELECT 1 AS wm),\n__d AS (\nSELECT wm FROM __stage0\n)\nSELECT * FROM __d WHERE ("wm" IS NULL OR "wm" >= 5)',
       );
       expect(
-         deltaSql("SELECT 1", '"wm"', "5", {}, subselectFor("sqlserver")),
+         deltaSql(
+            "SELECT 1",
+            '"wm"',
+            { from: "5" },
+            {},
+            subselectFor("sqlserver"),
+         ),
       ).toBe(
-         'SELECT * FROM (\nSELECT 1\n) AS __d WHERE "wm" IS NULL OR "wm" >= 5',
+         'SELECT * FROM (\nSELECT 1\n) AS __d WHERE ("wm" IS NULL OR "wm" >= 5)',
       );
-      expect(deltaSql(staged, '"wm"', "5", {}, subselectFor("postgres"))).toBe(
-         `SELECT * FROM (\n${staged}\n) AS __d WHERE "wm" IS NULL OR "wm" >= 5`,
+      expect(
+         deltaSql(staged, '"wm"', { from: "5" }, {}, subselectFor("postgres")),
+      ).toBe(
+         `SELECT * FROM (\n${staged}\n) AS __d WHERE ("wm" IS NULL OR "wm" >= 5)`,
       );
    });
 
    it("marks over finite values only, and keeps every non-finite watermark in the delta", () => {
-      expect(markSql("t", 7, "ts", "timestamp", {})).toContain(
+      expect(finiteMaxSql('"ts"', "timestamp")).toBe(
          'max("ts") FILTER (WHERE isfinite("ts"))',
+      );
+      // Over the values at or below the clock: always one the data holds.
+      expect(finiteMaxSql('"ts"', "timestamp", "TIMESTAMP '2026-01-02'")).toBe(
+         `max("ts") FILTER (WHERE isfinite("ts") AND "ts" <= TIMESTAMP '2026-01-02')`,
       );
       expect(nonFiniteWatermarkSql("number", '"wm"', "postgres")).toBe(
          `"wm"::text IN ('NaN', 'Infinity', '-Infinity')`,
@@ -147,8 +188,12 @@ describe("the mark and the delta", () => {
          undefined,
       );
       expect(
-         deltaPredicate('"wm"', "5", { nonFinite: 'NOT isfinite("wm")' }),
-      ).toBe('"wm" IS NULL OR NOT isfinite("wm") OR "wm" >= 5');
+         deltaPredicate(
+            '"wm"',
+            { from: "5" },
+            { nonFinite: 'NOT isfinite("wm")' },
+         ),
+      ).toBe('("wm" IS NULL OR NOT isfinite("wm") OR "wm" >= 5)');
    });
 
    it("compares a string watermark bytewise at the origin", () => {
@@ -160,7 +205,11 @@ describe("the mark and the delta", () => {
       expect(bytewiseWatermarkSql('"c"', "duckdb")).toBe('"c"');
       expect(bytewiseWatermarkSql("`c`", "mysql")).toBeUndefined();
       expect(
-         deltaPredicate('"c"', "'a'", { compared: '"c" COLLATE "C"' }),
-      ).toBe(`"c" IS NULL OR "c" COLLATE "C" >= 'a'`);
+         deltaPredicate(
+            '"c"',
+            { from: "'a'" },
+            { compared: '"c" COLLATE "C"' },
+         ),
+      ).toBe(`("c" IS NULL OR "c" COLLATE "C" >= 'a')`);
    });
 });

@@ -394,34 +394,34 @@
   },
   "probeMaxWatermark": {
     "duckdb": [
-      "SELECT MAX(\"updated_at\") AS \"watermark_max\" FROM (\nSELECT * FROM src\n) AS __w"
+      "SELECT CAST(MAX(\"updated_at\") AS VARCHAR) AS \"watermark_max\", COUNT(\"updated_at\") AS \"watermark_rows\" FROM (\nSELECT * FROM src\n) AS __w"
     ],
     "postgres": [
-      "SELECT row_to_json(__p.*) AS \"row\" FROM (SELECT MAX(\"updated_at\") AS \"watermark_max\" FROM (\nSELECT * FROM src\n) AS __w) AS __p"
+      "SELECT row_to_json(__p.*) AS \"row\" FROM (SELECT to_char(MAX(\"updated_at\"), 'YYYY-MM-DD HH24:MI:SS.USOF') AS \"watermark_max\", COUNT(\"updated_at\") AS \"watermark_rows\" FROM (\nSELECT * FROM src\n) AS __w) AS __p"
     ],
     "standardsql": [
-      "SELECT MAX(`updated_at`) AS `watermark_max` FROM (\nSELECT * FROM src\n) AS __w"
+      "SELECT CAST(MAX(`updated_at`) AS STRING) AS `watermark_max`, COUNT(`updated_at`) AS `watermark_rows` FROM (\nSELECT * FROM src\n) AS __w"
     ],
     "snowflake": [
-      "SELECT MAX(\"updated_at\") AS \"watermark_max\" FROM (\nSELECT * FROM src\n) AS __w"
+      "SELECT TO_CHAR(CONVERT_TIMEZONE('UTC', MAX(\"updated_at\"))::TIMESTAMP_NTZ, 'YYYY-MM-DD HH24:MI:SS.FF9') AS \"watermark_max\", COUNT(\"updated_at\") AS \"watermark_rows\" FROM (\nSELECT * FROM src\n) AS __w"
     ],
     "databricks": [
-      "SELECT MAX(`updated_at`) AS `watermark_max` FROM (\nSELECT * FROM src\n) AS __w"
+      "SELECT CAST(MAX(`updated_at`) AS VARCHAR) AS `watermark_max`, COUNT(`updated_at`) AS `watermark_rows` FROM (\nSELECT * FROM src\n) AS __w"
     ],
     "trino": [
-      "SELECT MAX(\"updated_at\") AS \"watermark_max\" FROM (\nSELECT * FROM src\n) AS __w"
+      "SELECT CAST(MAX(\"updated_at\") AS VARCHAR) AS \"watermark_max\", COUNT(\"updated_at\") AS \"watermark_rows\" FROM (\nSELECT * FROM src\n) AS __w"
     ],
     "presto": [
-      "SELECT MAX(\"updated_at\") AS \"watermark_max\" FROM (\nSELECT * FROM src\n) AS __w"
+      "SELECT CAST(MAX(\"updated_at\") AS VARCHAR) AS \"watermark_max\", COUNT(\"updated_at\") AS \"watermark_rows\" FROM (\nSELECT * FROM src\n) AS __w"
     ],
     "mysql": [
-      "SELECT MAX(`updated_at`) AS `watermark_max` FROM (\nSELECT * FROM src\n) AS __w"
+      "SELECT CAST(MAX(`updated_at`) AS VARCHAR) AS `watermark_max`, COUNT(`updated_at`) AS `watermark_rows` FROM (\nSELECT * FROM src\n) AS __w"
     ],
     "sqlserver": [
-      "SELECT MAX(\"updated_at\") AS \"watermark_max\" FROM (\nSELECT * FROM src\n) AS __w"
+      "SELECT CAST(MAX(\"updated_at\") AS VARCHAR) AS \"watermark_max\", COUNT(\"updated_at\") AS \"watermark_rows\" FROM (\nSELECT * FROM src\n) AS __w"
     ],
     "unknown_dialect": [
-      "SELECT MAX(\"updated_at\") AS \"watermark_max\" FROM (\nSELECT * FROM src\n) AS __w"
+      "SELECT CAST(MAX(\"updated_at\") AS VARCHAR) AS \"watermark_max\", COUNT(\"updated_at\") AS \"watermark_rows\" FROM (\nSELECT * FROM src\n) AS __w"
     ]
   },
   "probeStoredWatermark": {
@@ -430,15 +430,15 @@
       "SELECT CAST(MAX(\"updated_at\") AS VARCHAR) AS \"watermark_max\" FROM tgt WHERE \"updated_at\" <= DATE '2026-01-02'"
     ],
     "postgres": [
-      "SELECT row_to_json(__p.*) AS \"row\" FROM (SELECT to_char(MAX(\"updated_at\"), 'YYYY-MM-DD HH24:MI:SSOF') AS \"watermark_max\" FROM tgt WHERE \"updated_at\" <= TIMESTAMP '2026-01-01 00:00:00') AS __p",
+      "SELECT row_to_json(__p.*) AS \"row\" FROM (SELECT to_char(MAX(\"updated_at\"), 'YYYY-MM-DD HH24:MI:SS.USOF') AS \"watermark_max\" FROM tgt WHERE \"updated_at\" <= TIMESTAMP '2026-01-01 00:00:00') AS __p",
       "SELECT row_to_json(__p.*) AS \"row\" FROM (SELECT to_char(MAX(\"updated_at\"), 'YYYY-MM-DD') AS \"watermark_max\" FROM tgt WHERE \"updated_at\" <= DATE '2026-01-02') AS __p"
     ],
     "standardsql": [
-      "SELECT CAST(MAX(`updated_at`) AS STRING) AS `watermark_max` FROM tgt WHERE `updated_at` <= TIMESTAMP '2026-01-01 00:00:00'",
+      "SELECT CAST(MAX(`updated_at`) AS STRING) AS `watermark_max` FROM tgt WHERE `updated_at` <= TIMESTAMP '2026-01-01 00:00:00+00'",
       "SELECT CAST(MAX(`updated_at`) AS STRING) AS `watermark_max` FROM tgt WHERE `updated_at` <= DATE '2026-01-02'"
     ],
     "snowflake": [
-      "SELECT TO_CHAR(CONVERT_TIMEZONE('UTC', MAX(\"updated_at\"))::TIMESTAMP_NTZ, 'YYYY-MM-DD HH24:MI:SS') AS \"watermark_max\" FROM tgt WHERE \"updated_at\" <= TIMESTAMP '2026-01-01 00:00:00'",
+      "SELECT TO_CHAR(CONVERT_TIMEZONE('UTC', MAX(\"updated_at\"))::TIMESTAMP_NTZ, 'YYYY-MM-DD HH24:MI:SS.FF9') AS \"watermark_max\" FROM tgt WHERE \"updated_at\" <= '2026-01-01 00:00:00'::TIMESTAMP_NTZ",
       "SELECT TO_CHAR(MAX(\"updated_at\"), 'YYYY-MM-DD') AS \"watermark_max\" FROM tgt WHERE \"updated_at\" <= DATE '2026-01-02'"
     ],
     "databricks": [
@@ -458,8 +458,8 @@
       "SELECT CAST(MAX(`updated_at`) AS VARCHAR) AS `watermark_max` FROM tgt WHERE `updated_at` <= DATE '2026-01-02'"
     ],
     "sqlserver": [
-      "SELECT CAST(MAX(\"updated_at\") AS VARCHAR) AS \"watermark_max\" FROM tgt WHERE \"updated_at\" <= TIMESTAMP '2026-01-01 00:00:00'",
-      "SELECT CAST(MAX(\"updated_at\") AS VARCHAR) AS \"watermark_max\" FROM tgt WHERE \"updated_at\" <= DATE '2026-01-02'"
+      "SELECT CAST(MAX(\"updated_at\") AS VARCHAR) AS \"watermark_max\" FROM tgt WHERE \"updated_at\" <= CAST('2026-01-01 00:00:00' AS datetime2(7))",
+      "SELECT CAST(MAX(\"updated_at\") AS VARCHAR) AS \"watermark_max\" FROM tgt WHERE \"updated_at\" <= CAST('2026-01-02' AS date)"
     ],
     "unknown_dialect": [
       "SELECT CAST(MAX(\"updated_at\") AS VARCHAR) AS \"watermark_max\" FROM tgt WHERE \"updated_at\" <= TIMESTAMP '2026-01-01 00:00:00'",
@@ -468,44 +468,44 @@
   },
   "lateRowsSql": {
     "duckdb": {
-      "merge": "SELECT COUNT(*) AS \"late_rows\" FROM (SELECT * FROM src) AS __s LEFT JOIN (SELECT 1 AS __present, \"updated_at\", \"id\", \"region\" FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') AS __t ON __t.\"updated_at\" = __s.\"updated_at\" AND (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"region\" = __s.\"region\" OR (__t.\"region\" IS NULL AND __s.\"region\" IS NULL)) WHERE __t.__present IS NULL",
-      "rangeReplace": "SELECT (SELECT COUNT(*) FROM (SELECT * FROM src) AS __s) - (SELECT COUNT(*) FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') AS \"late_rows\""
+      "merge": "SELECT COUNT(*) AS \"late_rows\" FROM (SELECT * FROM src) AS __s LEFT JOIN (SELECT 1 AS __present, \"updated_at\", \"id\", \"region\" FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00') AS __t ON __t.\"updated_at\" = __s.\"updated_at\" AND (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"region\" = __s.\"region\" OR (__t.\"region\" IS NULL AND __s.\"region\" IS NULL)) WHERE __t.__present IS NULL",
+      "rangeReplace": "SELECT (SELECT COUNT(*) FROM (SELECT * FROM src) AS __s) - (SELECT COUNT(*) FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00') AS \"late_rows\""
     },
     "postgres": {
-      "merge": "SELECT row_to_json(__p.*) AS \"row\" FROM (SELECT COUNT(*) AS \"late_rows\" FROM (SELECT * FROM src) AS __s LEFT JOIN (SELECT 1 AS __present, \"updated_at\", \"id\", \"region\" FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') AS __t ON __t.\"updated_at\" = __s.\"updated_at\" AND (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"region\" = __s.\"region\" OR (__t.\"region\" IS NULL AND __s.\"region\" IS NULL)) WHERE __t.__present IS NULL) AS __p",
-      "rangeReplace": "SELECT row_to_json(__p.*) AS \"row\" FROM (SELECT (SELECT COUNT(*) FROM (SELECT * FROM src) AS __s) - (SELECT COUNT(*) FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') AS \"late_rows\") AS __p"
+      "merge": "SELECT row_to_json(__p.*) AS \"row\" FROM (SELECT COUNT(*) AS \"late_rows\" FROM (SELECT * FROM src) AS __s LEFT JOIN (SELECT 1 AS __present, \"updated_at\", \"id\", \"region\" FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00') AS __t ON __t.\"updated_at\" = __s.\"updated_at\" AND (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"region\" = __s.\"region\" OR (__t.\"region\" IS NULL AND __s.\"region\" IS NULL)) WHERE __t.__present IS NULL) AS __p",
+      "rangeReplace": "SELECT row_to_json(__p.*) AS \"row\" FROM (SELECT (SELECT COUNT(*) FROM (SELECT * FROM src) AS __s) - (SELECT COUNT(*) FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00') AS \"late_rows\") AS __p"
     },
     "standardsql": {
-      "merge": "SELECT COUNT(*) AS `late_rows` FROM (SELECT * FROM src) AS __s LEFT JOIN (SELECT 1 AS __present, `updated_at`, `id`, `region` FROM tgt WHERE `updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` < TIMESTAMP '2026-02-01 00:00:00') AS __t ON __t.`updated_at` = __s.`updated_at` AND (__t.`id` = __s.`id` OR (__t.`id` IS NULL AND __s.`id` IS NULL)) AND (__t.`region` = __s.`region` OR (__t.`region` IS NULL AND __s.`region` IS NULL)) WHERE __t.__present IS NULL",
-      "rangeReplace": "SELECT (SELECT COUNT(*) FROM (SELECT * FROM src) AS __s) - (SELECT COUNT(*) FROM tgt WHERE `updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` < TIMESTAMP '2026-02-01 00:00:00') AS `late_rows`"
+      "merge": "SELECT COUNT(*) AS `late_rows` FROM (SELECT * FROM src) AS __s LEFT JOIN (SELECT 1 AS __present, `updated_at`, `id`, `region` FROM tgt WHERE `updated_at` >= TIMESTAMP '2026-01-01 00:00:00+00' AND `updated_at` <= TIMESTAMP '2026-02-01 00:00:00+00') AS __t ON __t.`updated_at` = __s.`updated_at` AND (__t.`id` = __s.`id` OR (__t.`id` IS NULL AND __s.`id` IS NULL)) AND (__t.`region` = __s.`region` OR (__t.`region` IS NULL AND __s.`region` IS NULL)) WHERE __t.__present IS NULL",
+      "rangeReplace": "SELECT (SELECT COUNT(*) FROM (SELECT * FROM src) AS __s) - (SELECT COUNT(*) FROM tgt WHERE `updated_at` >= TIMESTAMP '2026-01-01 00:00:00+00' AND `updated_at` <= TIMESTAMP '2026-02-01 00:00:00+00') AS `late_rows`"
     },
     "snowflake": {
-      "merge": "SELECT COUNT(*) AS \"late_rows\" FROM (SELECT * FROM src) AS __s LEFT JOIN (SELECT 1 AS __present, \"updated_at\", \"id\", \"region\" FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') AS __t ON __t.\"updated_at\" = __s.\"updated_at\" AND (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"region\" = __s.\"region\" OR (__t.\"region\" IS NULL AND __s.\"region\" IS NULL)) WHERE __t.__present IS NULL",
-      "rangeReplace": "SELECT (SELECT COUNT(*) FROM (SELECT * FROM src) AS __s) - (SELECT COUNT(*) FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') AS \"late_rows\""
+      "merge": "SELECT COUNT(*) AS \"late_rows\" FROM (SELECT * FROM src) AS __s LEFT JOIN (SELECT 1 AS __present, \"updated_at\", \"id\", \"region\" FROM tgt WHERE \"updated_at\" >= '2026-01-01 00:00:00'::TIMESTAMP_NTZ AND \"updated_at\" <= '2026-02-01 00:00:00'::TIMESTAMP_NTZ) AS __t ON __t.\"updated_at\" = __s.\"updated_at\" AND (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"region\" = __s.\"region\" OR (__t.\"region\" IS NULL AND __s.\"region\" IS NULL)) WHERE __t.__present IS NULL",
+      "rangeReplace": "SELECT (SELECT COUNT(*) FROM (SELECT * FROM src) AS __s) - (SELECT COUNT(*) FROM tgt WHERE \"updated_at\" >= '2026-01-01 00:00:00'::TIMESTAMP_NTZ AND \"updated_at\" <= '2026-02-01 00:00:00'::TIMESTAMP_NTZ) AS \"late_rows\""
     },
     "databricks": {
-      "merge": "SELECT COUNT(*) AS `late_rows` FROM (SELECT * FROM src) AS __s LEFT JOIN (SELECT 1 AS __present, `updated_at`, `id`, `region` FROM tgt WHERE `updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` < TIMESTAMP '2026-02-01 00:00:00') AS __t ON __t.`updated_at` = __s.`updated_at` AND (__t.`id` = __s.`id` OR (__t.`id` IS NULL AND __s.`id` IS NULL)) AND (__t.`region` = __s.`region` OR (__t.`region` IS NULL AND __s.`region` IS NULL)) WHERE __t.__present IS NULL",
-      "rangeReplace": "SELECT (SELECT COUNT(*) FROM (SELECT * FROM src) AS __s) - (SELECT COUNT(*) FROM tgt WHERE `updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` < TIMESTAMP '2026-02-01 00:00:00') AS `late_rows`"
+      "merge": "SELECT COUNT(*) AS `late_rows` FROM (SELECT * FROM src) AS __s LEFT JOIN (SELECT 1 AS __present, `updated_at`, `id`, `region` FROM tgt WHERE `updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` <= TIMESTAMP '2026-02-01 00:00:00') AS __t ON __t.`updated_at` = __s.`updated_at` AND (__t.`id` = __s.`id` OR (__t.`id` IS NULL AND __s.`id` IS NULL)) AND (__t.`region` = __s.`region` OR (__t.`region` IS NULL AND __s.`region` IS NULL)) WHERE __t.__present IS NULL",
+      "rangeReplace": "SELECT (SELECT COUNT(*) FROM (SELECT * FROM src) AS __s) - (SELECT COUNT(*) FROM tgt WHERE `updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` <= TIMESTAMP '2026-02-01 00:00:00') AS `late_rows`"
     },
     "trino": {
-      "merge": "SELECT COUNT(*) AS \"late_rows\" FROM (SELECT * FROM src) AS __s LEFT JOIN (SELECT 1 AS __present, \"updated_at\", \"id\", \"region\" FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') AS __t ON __t.\"updated_at\" = __s.\"updated_at\" AND (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"region\" = __s.\"region\" OR (__t.\"region\" IS NULL AND __s.\"region\" IS NULL)) WHERE __t.__present IS NULL",
-      "rangeReplace": "SELECT (SELECT COUNT(*) FROM (SELECT * FROM src) AS __s) - (SELECT COUNT(*) FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') AS \"late_rows\""
+      "merge": "SELECT COUNT(*) AS \"late_rows\" FROM (SELECT * FROM src) AS __s LEFT JOIN (SELECT 1 AS __present, \"updated_at\", \"id\", \"region\" FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00') AS __t ON __t.\"updated_at\" = __s.\"updated_at\" AND (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"region\" = __s.\"region\" OR (__t.\"region\" IS NULL AND __s.\"region\" IS NULL)) WHERE __t.__present IS NULL",
+      "rangeReplace": "SELECT (SELECT COUNT(*) FROM (SELECT * FROM src) AS __s) - (SELECT COUNT(*) FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00') AS \"late_rows\""
     },
     "presto": {
-      "merge": "SELECT COUNT(*) AS \"late_rows\" FROM (SELECT * FROM src) AS __s LEFT JOIN (SELECT 1 AS __present, \"updated_at\", \"id\", \"region\" FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') AS __t ON __t.\"updated_at\" = __s.\"updated_at\" AND (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"region\" = __s.\"region\" OR (__t.\"region\" IS NULL AND __s.\"region\" IS NULL)) WHERE __t.__present IS NULL",
-      "rangeReplace": "SELECT (SELECT COUNT(*) FROM (SELECT * FROM src) AS __s) - (SELECT COUNT(*) FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') AS \"late_rows\""
+      "merge": "SELECT COUNT(*) AS \"late_rows\" FROM (SELECT * FROM src) AS __s LEFT JOIN (SELECT 1 AS __present, \"updated_at\", \"id\", \"region\" FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00') AS __t ON __t.\"updated_at\" = __s.\"updated_at\" AND (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"region\" = __s.\"region\" OR (__t.\"region\" IS NULL AND __s.\"region\" IS NULL)) WHERE __t.__present IS NULL",
+      "rangeReplace": "SELECT (SELECT COUNT(*) FROM (SELECT * FROM src) AS __s) - (SELECT COUNT(*) FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00') AS \"late_rows\""
     },
     "mysql": {
-      "merge": "SELECT COUNT(*) AS `late_rows` FROM (SELECT * FROM src) AS __s LEFT JOIN (SELECT 1 AS __present, `updated_at`, `id`, `region` FROM tgt WHERE `updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` < TIMESTAMP '2026-02-01 00:00:00') AS __t ON __t.`updated_at` = __s.`updated_at` AND (__t.`id` = __s.`id` OR (__t.`id` IS NULL AND __s.`id` IS NULL)) AND (__t.`region` = __s.`region` OR (__t.`region` IS NULL AND __s.`region` IS NULL)) WHERE __t.__present IS NULL",
-      "rangeReplace": "SELECT (SELECT COUNT(*) FROM (SELECT * FROM src) AS __s) - (SELECT COUNT(*) FROM tgt WHERE `updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` < TIMESTAMP '2026-02-01 00:00:00') AS `late_rows`"
+      "merge": "SELECT COUNT(*) AS `late_rows` FROM (SELECT * FROM src) AS __s LEFT JOIN (SELECT 1 AS __present, `updated_at`, `id`, `region` FROM tgt WHERE `updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` <= TIMESTAMP '2026-02-01 00:00:00') AS __t ON __t.`updated_at` = __s.`updated_at` AND (__t.`id` = __s.`id` OR (__t.`id` IS NULL AND __s.`id` IS NULL)) AND (__t.`region` = __s.`region` OR (__t.`region` IS NULL AND __s.`region` IS NULL)) WHERE __t.__present IS NULL",
+      "rangeReplace": "SELECT (SELECT COUNT(*) FROM (SELECT * FROM src) AS __s) - (SELECT COUNT(*) FROM tgt WHERE `updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` <= TIMESTAMP '2026-02-01 00:00:00') AS `late_rows`"
     },
     "sqlserver": {
-      "merge": "SELECT COUNT(*) AS \"late_rows\" FROM (SELECT * FROM src) AS __s LEFT JOIN (SELECT 1 AS __present, \"updated_at\", \"id\", \"region\" FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') AS __t ON __t.\"updated_at\" = __s.\"updated_at\" AND (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"region\" = __s.\"region\" OR (__t.\"region\" IS NULL AND __s.\"region\" IS NULL)) WHERE __t.__present IS NULL",
-      "rangeReplace": "SELECT (SELECT COUNT(*) FROM (SELECT * FROM src) AS __s) - (SELECT COUNT(*) FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') AS \"late_rows\""
+      "merge": "SELECT COUNT(*) AS \"late_rows\" FROM (SELECT * FROM src) AS __s LEFT JOIN (SELECT 1 AS __present, \"updated_at\", \"id\", \"region\" FROM tgt WHERE \"updated_at\" >= CAST('2026-01-01 00:00:00' AS datetime2(7)) AND \"updated_at\" <= CAST('2026-02-01 00:00:00' AS datetime2(7))) AS __t ON __t.\"updated_at\" = __s.\"updated_at\" AND (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"region\" = __s.\"region\" OR (__t.\"region\" IS NULL AND __s.\"region\" IS NULL)) WHERE __t.__present IS NULL",
+      "rangeReplace": "SELECT (SELECT COUNT(*) FROM (SELECT * FROM src) AS __s) - (SELECT COUNT(*) FROM tgt WHERE \"updated_at\" >= CAST('2026-01-01 00:00:00' AS datetime2(7)) AND \"updated_at\" <= CAST('2026-02-01 00:00:00' AS datetime2(7))) AS \"late_rows\""
     },
     "unknown_dialect": {
-      "merge": "SELECT COUNT(*) AS \"late_rows\" FROM (SELECT * FROM src) AS __s LEFT JOIN (SELECT 1 AS __present, \"updated_at\", \"id\", \"region\" FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') AS __t ON __t.\"updated_at\" = __s.\"updated_at\" AND (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"region\" = __s.\"region\" OR (__t.\"region\" IS NULL AND __s.\"region\" IS NULL)) WHERE __t.__present IS NULL",
-      "rangeReplace": "SELECT (SELECT COUNT(*) FROM (SELECT * FROM src) AS __s) - (SELECT COUNT(*) FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') AS \"late_rows\""
+      "merge": "SELECT COUNT(*) AS \"late_rows\" FROM (SELECT * FROM src) AS __s LEFT JOIN (SELECT 1 AS __present, \"updated_at\", \"id\", \"region\" FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00') AS __t ON __t.\"updated_at\" = __s.\"updated_at\" AND (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"region\" = __s.\"region\" OR (__t.\"region\" IS NULL AND __s.\"region\" IS NULL)) WHERE __t.__present IS NULL",
+      "rangeReplace": "SELECT (SELECT COUNT(*) FROM (SELECT * FROM src) AS __s) - (SELECT COUNT(*) FROM tgt WHERE \"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00') AS \"late_rows\""
     }
   },
   "probePostgresVersion": [
@@ -526,13 +526,13 @@
     },
     "standardsql": {
       "date": "DATE '2026-01-02'",
-      "timestamp": "TIMESTAMP '2026-01-01 00:00:00'",
+      "timestamp": "TIMESTAMP '2026-01-01 00:00:00+00'",
       "number": "42.5",
       "string": "'it\\'s a \\\\ test'"
     },
     "snowflake": {
       "date": "DATE '2026-01-02'",
-      "timestamp": "TIMESTAMP '2026-01-01 00:00:00'",
+      "timestamp": "'2026-01-01 00:00:00'::TIMESTAMP_NTZ",
       "number": "42.5",
       "string": "'it''s a \\\\ test'"
     },
@@ -540,7 +540,7 @@
       "date": "DATE '2026-01-02'",
       "timestamp": "TIMESTAMP '2026-01-01 00:00:00'",
       "number": "42.5",
-      "string": "'it''s a \\ test'"
+      "string": "'it\\'s a \\\\ test'"
     },
     "trino": {
       "date": "DATE '2026-01-02'",
@@ -558,13 +558,13 @@
       "date": "DATE '2026-01-02'",
       "timestamp": "TIMESTAMP '2026-01-01 00:00:00'",
       "number": "42.5",
-      "string": "'it''s a \\ test'"
+      "string": "CONCAT('it''s a ', CHAR(92 USING utf8mb4), ' test')"
     },
     "sqlserver": {
-      "date": "DATE '2026-01-02'",
-      "timestamp": "TIMESTAMP '2026-01-01 00:00:00'",
+      "date": "CAST('2026-01-02' AS date)",
+      "timestamp": "CAST('2026-01-01 00:00:00' AS datetime2(7))",
       "number": "42.5",
-      "string": "'it''s a \\ test'"
+      "string": "N'it''s a \\ test'"
     },
     "unknown_dialect": {
       "date": "DATE '2026-01-02'",
@@ -574,72 +574,72 @@
     }
   },
   "deltaSelect": {
-    "duckdb": "SELECT * FROM (\nSELECT * FROM src\n) AS __d WHERE ((\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') OR \"updated_at\" IS NULL)",
-    "postgres": "SELECT * FROM (\nSELECT * FROM src\n) AS __d WHERE ((\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') OR \"updated_at\" IS NULL)",
-    "standardsql": "SELECT * FROM (\nSELECT * FROM src\n) AS __d WHERE ((`updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` < TIMESTAMP '2026-02-01 00:00:00') OR `updated_at` IS NULL)",
-    "snowflake": "SELECT * FROM (\nSELECT * FROM src\n) AS __d WHERE ((\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') OR \"updated_at\" IS NULL)",
-    "databricks": "SELECT * FROM (\nSELECT * FROM src\n) AS __d WHERE ((`updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` < TIMESTAMP '2026-02-01 00:00:00') OR `updated_at` IS NULL)",
-    "trino": "SELECT * FROM (\nSELECT * FROM src\n) AS __d WHERE ((\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') OR \"updated_at\" IS NULL)",
-    "presto": "SELECT * FROM (\nSELECT * FROM src\n) AS __d WHERE ((\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') OR \"updated_at\" IS NULL)",
-    "mysql": "SELECT * FROM (\nSELECT * FROM src\n) AS __d WHERE ((`updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` < TIMESTAMP '2026-02-01 00:00:00') OR `updated_at` IS NULL)",
-    "sqlserver": "SELECT * FROM (\nSELECT * FROM src\n) AS __d WHERE ((\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') OR \"updated_at\" IS NULL)",
-    "unknown_dialect": "SELECT * FROM (\nSELECT * FROM src\n) AS __d WHERE ((\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') OR \"updated_at\" IS NULL)"
+    "duckdb": "SELECT * FROM (\nSELECT * FROM src\n) AS __d WHERE (\"updated_at\" IS NULL OR (\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00'))",
+    "postgres": "SELECT * FROM (\nSELECT * FROM src\n) AS __d WHERE (\"updated_at\" IS NULL OR (\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00'))",
+    "standardsql": "SELECT * FROM (\nSELECT * FROM src\n) AS __d WHERE (`updated_at` IS NULL OR (`updated_at` >= TIMESTAMP '2026-01-01 00:00:00+00' AND `updated_at` <= TIMESTAMP '2026-02-01 00:00:00+00'))",
+    "snowflake": "SELECT * FROM (\nSELECT * FROM src\n) AS __d WHERE (\"updated_at\" IS NULL OR (\"updated_at\" >= '2026-01-01 00:00:00'::TIMESTAMP_NTZ AND \"updated_at\" <= '2026-02-01 00:00:00'::TIMESTAMP_NTZ))",
+    "databricks": "SELECT * FROM (\nSELECT * FROM src\n) AS __d WHERE (`updated_at` IS NULL OR (`updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` <= TIMESTAMP '2026-02-01 00:00:00'))",
+    "trino": "SELECT * FROM (\nSELECT * FROM src\n) AS __d WHERE (\"updated_at\" IS NULL OR (\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00'))",
+    "presto": "SELECT * FROM (\nSELECT * FROM src\n) AS __d WHERE (\"updated_at\" IS NULL OR (\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00'))",
+    "mysql": "SELECT * FROM (\nSELECT * FROM src\n) AS __d WHERE (`updated_at` IS NULL OR (`updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` <= TIMESTAMP '2026-02-01 00:00:00'))",
+    "sqlserver": "SELECT * FROM (\nSELECT * FROM src\n) AS __d WHERE (\"updated_at\" IS NULL OR (\"updated_at\" >= CAST('2026-01-01 00:00:00' AS datetime2(7)) AND \"updated_at\" <= CAST('2026-02-01 00:00:00' AS datetime2(7))))",
+    "unknown_dialect": "SELECT * FROM (\nSELECT * FROM src\n) AS __d WHERE (\"updated_at\" IS NULL OR (\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00'))"
   },
   "deltaStatements.range": {
     "duckdb": [
       "BEGIN",
-      "DELETE FROM tgt WHERE ((\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') OR \"updated_at\" IS NULL)",
+      "DELETE FROM tgt WHERE (\"updated_at\" IS NULL OR (\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00'))",
       "INSERT INTO tgt (\"id\", \"amount\", \"updated_at\") SELECT \"id\", \"amount\", \"updated_at\" FROM (SELECT * FROM src) AS __s",
       "COMMIT"
     ],
     "postgres": [
       "BEGIN",
-      "DELETE FROM tgt WHERE ((\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') OR \"updated_at\" IS NULL)",
+      "DELETE FROM tgt WHERE (\"updated_at\" IS NULL OR (\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00'))",
       "INSERT INTO tgt (\"id\", \"amount\", \"updated_at\") SELECT \"id\", \"amount\", \"updated_at\" FROM (SELECT * FROM src) AS __s",
       "COMMIT"
     ],
     "standardsql": [
       "BEGIN TRANSACTION",
-      "DELETE FROM tgt WHERE ((`updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` < TIMESTAMP '2026-02-01 00:00:00') OR `updated_at` IS NULL)",
+      "DELETE FROM tgt WHERE (`updated_at` IS NULL OR (`updated_at` >= TIMESTAMP '2026-01-01 00:00:00+00' AND `updated_at` <= TIMESTAMP '2026-02-01 00:00:00+00'))",
       "INSERT INTO tgt (`id`, `amount`, `updated_at`) SELECT `id`, `amount`, `updated_at` FROM (SELECT * FROM src) AS __s",
       "COMMIT TRANSACTION"
     ],
     "snowflake": [
-      "EXECUTE IMMEDIATE $$\nBEGIN\n  BEGIN TRANSACTION;\n  DELETE FROM tgt WHERE ((\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') OR \"updated_at\" IS NULL);\n  INSERT INTO tgt (\"id\", \"amount\", \"updated_at\") SELECT \"id\", \"amount\", \"updated_at\" FROM (SELECT * FROM src) AS __s;\n  COMMIT;\nEXCEPTION\n  WHEN OTHER THEN\n    ROLLBACK;\n    RAISE;\nEND\n$$"
+      "EXECUTE IMMEDIATE $$\nBEGIN\n  BEGIN TRANSACTION;\n  DELETE FROM tgt WHERE (\"updated_at\" IS NULL OR (\"updated_at\" >= '2026-01-01 00:00:00'::TIMESTAMP_NTZ AND \"updated_at\" <= '2026-02-01 00:00:00'::TIMESTAMP_NTZ));\n  INSERT INTO tgt (\"id\", \"amount\", \"updated_at\") SELECT \"id\", \"amount\", \"updated_at\" FROM (SELECT * FROM src) AS __s;\n  COMMIT;\nEXCEPTION\n  WHEN OTHER THEN\n    ROLLBACK;\n    RAISE;\nEND\n$$"
     ],
     "databricks": [
       "BEGIN",
-      "DELETE FROM tgt WHERE ((`updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` < TIMESTAMP '2026-02-01 00:00:00') OR `updated_at` IS NULL)",
+      "DELETE FROM tgt WHERE (`updated_at` IS NULL OR (`updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` <= TIMESTAMP '2026-02-01 00:00:00'))",
       "INSERT INTO tgt (`id`, `amount`, `updated_at`) SELECT `id`, `amount`, `updated_at` FROM (SELECT * FROM src) AS __s",
       "COMMIT"
     ],
     "trino": [
       "BEGIN",
-      "DELETE FROM tgt WHERE ((\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') OR \"updated_at\" IS NULL)",
+      "DELETE FROM tgt WHERE (\"updated_at\" IS NULL OR (\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00'))",
       "INSERT INTO tgt (\"id\", \"amount\", \"updated_at\") SELECT \"id\", \"amount\", \"updated_at\" FROM (SELECT * FROM src) AS __s",
       "COMMIT"
     ],
     "presto": [
       "BEGIN",
-      "DELETE FROM tgt WHERE ((\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') OR \"updated_at\" IS NULL)",
+      "DELETE FROM tgt WHERE (\"updated_at\" IS NULL OR (\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00'))",
       "INSERT INTO tgt (\"id\", \"amount\", \"updated_at\") SELECT \"id\", \"amount\", \"updated_at\" FROM (SELECT * FROM src) AS __s",
       "COMMIT"
     ],
     "mysql": [
       "BEGIN",
-      "DELETE FROM tgt WHERE ((`updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` < TIMESTAMP '2026-02-01 00:00:00') OR `updated_at` IS NULL)",
+      "DELETE FROM tgt WHERE (`updated_at` IS NULL OR (`updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` <= TIMESTAMP '2026-02-01 00:00:00'))",
       "INSERT INTO tgt (`id`, `amount`, `updated_at`) SELECT `id`, `amount`, `updated_at` FROM (SELECT * FROM src) AS __s",
       "COMMIT"
     ],
     "sqlserver": [
       "BEGIN",
-      "DELETE FROM tgt WHERE ((\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') OR \"updated_at\" IS NULL)",
+      "DELETE FROM tgt WHERE (\"updated_at\" IS NULL OR (\"updated_at\" >= CAST('2026-01-01 00:00:00' AS datetime2(7)) AND \"updated_at\" <= CAST('2026-02-01 00:00:00' AS datetime2(7))))",
       "INSERT INTO tgt (\"id\", \"amount\", \"updated_at\") SELECT \"id\", \"amount\", \"updated_at\" FROM (SELECT * FROM src) AS __s",
       "COMMIT"
     ],
     "unknown_dialect": [
       "BEGIN",
-      "DELETE FROM tgt WHERE ((\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') OR \"updated_at\" IS NULL)",
+      "DELETE FROM tgt WHERE (\"updated_at\" IS NULL OR (\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00'))",
       "INSERT INTO tgt (\"id\", \"amount\", \"updated_at\") SELECT \"id\", \"amount\", \"updated_at\" FROM (SELECT * FROM src) AS __s",
       "COMMIT"
     ]
@@ -647,66 +647,66 @@
   "deltaStatements.rangeWithWindow": {
     "duckdb": [
       "BEGIN",
-      "DELETE FROM tgt WHERE ((\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') OR \"updated_at\" IS NULL)",
+      "DELETE FROM tgt WHERE (\"updated_at\" IS NULL OR (\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00'))",
       "INSERT INTO tgt (\"id\", \"amount\", \"updated_at\") SELECT \"id\", \"amount\", \"updated_at\" FROM (SELECT * FROM src) AS __s",
       "DELETE FROM tgt WHERE \"updated_at\" < TIMESTAMP '2026-01-01 00:00:00'",
       "COMMIT"
     ],
     "postgres": [
       "BEGIN",
-      "DELETE FROM tgt WHERE ((\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') OR \"updated_at\" IS NULL)",
+      "DELETE FROM tgt WHERE (\"updated_at\" IS NULL OR (\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00'))",
       "INSERT INTO tgt (\"id\", \"amount\", \"updated_at\") SELECT \"id\", \"amount\", \"updated_at\" FROM (SELECT * FROM src) AS __s",
       "DELETE FROM tgt WHERE \"updated_at\" < TIMESTAMP '2026-01-01 00:00:00'",
       "COMMIT"
     ],
     "standardsql": [
       "BEGIN TRANSACTION",
-      "DELETE FROM tgt WHERE ((`updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` < TIMESTAMP '2026-02-01 00:00:00') OR `updated_at` IS NULL)",
+      "DELETE FROM tgt WHERE (`updated_at` IS NULL OR (`updated_at` >= TIMESTAMP '2026-01-01 00:00:00+00' AND `updated_at` <= TIMESTAMP '2026-02-01 00:00:00+00'))",
       "INSERT INTO tgt (`id`, `amount`, `updated_at`) SELECT `id`, `amount`, `updated_at` FROM (SELECT * FROM src) AS __s",
-      "DELETE FROM tgt WHERE `updated_at` < TIMESTAMP '2026-01-01 00:00:00'",
+      "DELETE FROM tgt WHERE `updated_at` < TIMESTAMP '2026-01-01 00:00:00+00'",
       "COMMIT TRANSACTION"
     ],
     "snowflake": [
-      "EXECUTE IMMEDIATE $$\nBEGIN\n  BEGIN TRANSACTION;\n  DELETE FROM tgt WHERE ((\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') OR \"updated_at\" IS NULL);\n  INSERT INTO tgt (\"id\", \"amount\", \"updated_at\") SELECT \"id\", \"amount\", \"updated_at\" FROM (SELECT * FROM src) AS __s;\n  DELETE FROM tgt WHERE \"updated_at\" < TIMESTAMP '2026-01-01 00:00:00';\n  COMMIT;\nEXCEPTION\n  WHEN OTHER THEN\n    ROLLBACK;\n    RAISE;\nEND\n$$"
+      "EXECUTE IMMEDIATE $$\nBEGIN\n  BEGIN TRANSACTION;\n  DELETE FROM tgt WHERE (\"updated_at\" IS NULL OR (\"updated_at\" >= '2026-01-01 00:00:00'::TIMESTAMP_NTZ AND \"updated_at\" <= '2026-02-01 00:00:00'::TIMESTAMP_NTZ));\n  INSERT INTO tgt (\"id\", \"amount\", \"updated_at\") SELECT \"id\", \"amount\", \"updated_at\" FROM (SELECT * FROM src) AS __s;\n  DELETE FROM tgt WHERE \"updated_at\" < '2026-01-01 00:00:00'::TIMESTAMP_NTZ;\n  COMMIT;\nEXCEPTION\n  WHEN OTHER THEN\n    ROLLBACK;\n    RAISE;\nEND\n$$"
     ],
     "databricks": [
       "BEGIN",
-      "DELETE FROM tgt WHERE ((`updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` < TIMESTAMP '2026-02-01 00:00:00') OR `updated_at` IS NULL)",
+      "DELETE FROM tgt WHERE (`updated_at` IS NULL OR (`updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` <= TIMESTAMP '2026-02-01 00:00:00'))",
       "INSERT INTO tgt (`id`, `amount`, `updated_at`) SELECT `id`, `amount`, `updated_at` FROM (SELECT * FROM src) AS __s",
       "DELETE FROM tgt WHERE `updated_at` < TIMESTAMP '2026-01-01 00:00:00'",
       "COMMIT"
     ],
     "trino": [
       "BEGIN",
-      "DELETE FROM tgt WHERE ((\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') OR \"updated_at\" IS NULL)",
+      "DELETE FROM tgt WHERE (\"updated_at\" IS NULL OR (\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00'))",
       "INSERT INTO tgt (\"id\", \"amount\", \"updated_at\") SELECT \"id\", \"amount\", \"updated_at\" FROM (SELECT * FROM src) AS __s",
       "DELETE FROM tgt WHERE \"updated_at\" < TIMESTAMP '2026-01-01 00:00:00'",
       "COMMIT"
     ],
     "presto": [
       "BEGIN",
-      "DELETE FROM tgt WHERE ((\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') OR \"updated_at\" IS NULL)",
+      "DELETE FROM tgt WHERE (\"updated_at\" IS NULL OR (\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00'))",
       "INSERT INTO tgt (\"id\", \"amount\", \"updated_at\") SELECT \"id\", \"amount\", \"updated_at\" FROM (SELECT * FROM src) AS __s",
       "DELETE FROM tgt WHERE \"updated_at\" < TIMESTAMP '2026-01-01 00:00:00'",
       "COMMIT"
     ],
     "mysql": [
       "BEGIN",
-      "DELETE FROM tgt WHERE ((`updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` < TIMESTAMP '2026-02-01 00:00:00') OR `updated_at` IS NULL)",
+      "DELETE FROM tgt WHERE (`updated_at` IS NULL OR (`updated_at` >= TIMESTAMP '2026-01-01 00:00:00' AND `updated_at` <= TIMESTAMP '2026-02-01 00:00:00'))",
       "INSERT INTO tgt (`id`, `amount`, `updated_at`) SELECT `id`, `amount`, `updated_at` FROM (SELECT * FROM src) AS __s",
       "DELETE FROM tgt WHERE `updated_at` < TIMESTAMP '2026-01-01 00:00:00'",
       "COMMIT"
     ],
     "sqlserver": [
       "BEGIN",
-      "DELETE FROM tgt WHERE ((\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') OR \"updated_at\" IS NULL)",
+      "DELETE FROM tgt WHERE (\"updated_at\" IS NULL OR (\"updated_at\" >= CAST('2026-01-01 00:00:00' AS datetime2(7)) AND \"updated_at\" <= CAST('2026-02-01 00:00:00' AS datetime2(7))))",
       "INSERT INTO tgt (\"id\", \"amount\", \"updated_at\") SELECT \"id\", \"amount\", \"updated_at\" FROM (SELECT * FROM src) AS __s",
-      "DELETE FROM tgt WHERE \"updated_at\" < TIMESTAMP '2026-01-01 00:00:00'",
+      "DELETE FROM tgt WHERE \"updated_at\" < CAST('2026-01-01 00:00:00' AS datetime2(7))",
       "COMMIT"
     ],
     "unknown_dialect": [
       "BEGIN",
-      "DELETE FROM tgt WHERE ((\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" < TIMESTAMP '2026-02-01 00:00:00') OR \"updated_at\" IS NULL)",
+      "DELETE FROM tgt WHERE (\"updated_at\" IS NULL OR (\"updated_at\" >= TIMESTAMP '2026-01-01 00:00:00' AND \"updated_at\" <= TIMESTAMP '2026-02-01 00:00:00'))",
       "INSERT INTO tgt (\"id\", \"amount\", \"updated_at\") SELECT \"id\", \"amount\", \"updated_at\" FROM (SELECT * FROM src) AS __s",
       "DELETE FROM tgt WHERE \"updated_at\" < TIMESTAMP '2026-01-01 00:00:00'",
       "COMMIT"
@@ -714,13 +714,13 @@
   },
   "deltaStatements.merge": {
     "duckdb": [
-      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\", \"org\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN __merge_key_rows > 1 THEN error('incremental-merge-key-not-unique') END) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"org\" = __s.\"org\" OR (__t.\"org\" IS NULL AND __s.\"org\" IS NULL))\nWHEN MATCHED THEN UPDATE SET \"amount\" = __s.\"amount\", \"updated_at\" = __s.\"updated_at\"\nWHEN NOT MATCHED THEN INSERT (\"id\", \"amount\", \"updated_at\") VALUES (__s.\"id\", __s.\"amount\", __s.\"updated_at\")"
+      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\", \"org\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN \"id\" IS NULL THEN error('incremental-merge-key-null') END) IS NULL AND (CASE WHEN __merge_key_rows > 1 AND NOT (\"id\" IS NULL) THEN error('incremental-merge-key-not-unique') END) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"org\" = __s.\"org\" OR (__t.\"org\" IS NULL AND __s.\"org\" IS NULL))\nWHEN MATCHED THEN UPDATE SET \"amount\" = __s.\"amount\", \"updated_at\" = __s.\"updated_at\"\nWHEN NOT MATCHED THEN INSERT (\"id\", \"amount\", \"updated_at\") VALUES (__s.\"id\", __s.\"amount\", __s.\"updated_at\")"
     ],
     "postgres": [
-      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\", \"org\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE CAST(CASE WHEN __merge_key_rows > 1 THEN 'incremental-merge-key-not-unique' END AS INTEGER) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"org\" = __s.\"org\" OR (__t.\"org\" IS NULL AND __s.\"org\" IS NULL))\nWHEN MATCHED THEN UPDATE SET \"amount\" = __s.\"amount\", \"updated_at\" = __s.\"updated_at\"\nWHEN NOT MATCHED THEN INSERT (\"id\", \"amount\", \"updated_at\") VALUES (__s.\"id\", __s.\"amount\", __s.\"updated_at\")"
+      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\", \"org\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE CAST(CASE WHEN \"id\" IS NULL THEN 'incremental-merge-key-null' END AS INTEGER) IS NULL AND CAST(CASE WHEN __merge_key_rows > 1 AND NOT (\"id\" IS NULL) THEN 'incremental-merge-key-not-unique' END AS INTEGER) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"org\" = __s.\"org\" OR (__t.\"org\" IS NULL AND __s.\"org\" IS NULL))\nWHEN MATCHED THEN UPDATE SET \"amount\" = __s.\"amount\", \"updated_at\" = __s.\"updated_at\"\nWHEN NOT MATCHED THEN INSERT (\"id\", \"amount\", \"updated_at\") VALUES (__s.\"id\", __s.\"amount\", __s.\"updated_at\")"
     ],
     "standardsql": [
-      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY `id`, `org`) AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN __merge_key_rows > 1 THEN ERROR('incremental-merge-key-not-unique') END) IS NULL) AS __s\nON (__t.`id` = __s.`id` OR (__t.`id` IS NULL AND __s.`id` IS NULL)) AND (__t.`org` = __s.`org` OR (__t.`org` IS NULL AND __s.`org` IS NULL))\nWHEN MATCHED THEN UPDATE SET `amount` = __s.`amount`, `updated_at` = __s.`updated_at`\nWHEN NOT MATCHED THEN INSERT (`id`, `amount`, `updated_at`) VALUES (__s.`id`, __s.`amount`, __s.`updated_at`)"
+      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY `id`, `org`) AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN `id` IS NULL THEN ERROR('incremental-merge-key-null') END) IS NULL AND (CASE WHEN __merge_key_rows > 1 AND NOT (`id` IS NULL) THEN ERROR('incremental-merge-key-not-unique') END) IS NULL) AS __s\nON (__t.`id` = __s.`id` OR (__t.`id` IS NULL AND __s.`id` IS NULL)) AND (__t.`org` = __s.`org` OR (__t.`org` IS NULL AND __s.`org` IS NULL))\nWHEN MATCHED THEN UPDATE SET `amount` = __s.`amount`, `updated_at` = __s.`updated_at`\nWHEN NOT MATCHED THEN INSERT (`id`, `amount`, `updated_at`) VALUES (__s.`id`, __s.`amount`, __s.`updated_at`)"
     ],
     "snowflake": [
       "MERGE INTO tgt AS __t\nUSING (SELECT * FROM src) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL)) AND (__t.\"org\" = __s.\"org\" OR (__t.\"org\" IS NULL AND __s.\"org\" IS NULL))\nWHEN MATCHED THEN UPDATE SET \"amount\" = __s.\"amount\", \"updated_at\" = __s.\"updated_at\"\nWHEN NOT MATCHED THEN INSERT (\"id\", \"amount\", \"updated_at\") VALUES (__s.\"id\", __s.\"amount\", __s.\"updated_at\")"
@@ -747,24 +747,24 @@
   "deltaStatements.mergeWithWindow": {
     "duckdb": [
       "BEGIN",
-      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN __merge_key_rows > 1 THEN error('incremental-merge-key-not-unique') END) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL))\nWHEN MATCHED THEN UPDATE SET \"amount\" = __s.\"amount\", \"updated_at\" = __s.\"updated_at\"\nWHEN NOT MATCHED THEN INSERT (\"id\", \"amount\", \"updated_at\") VALUES (__s.\"id\", __s.\"amount\", __s.\"updated_at\")",
+      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN \"id\" IS NULL THEN error('incremental-merge-key-null') END) IS NULL AND (CASE WHEN __merge_key_rows > 1 AND NOT (\"id\" IS NULL) THEN error('incremental-merge-key-not-unique') END) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL))\nWHEN MATCHED THEN UPDATE SET \"amount\" = __s.\"amount\", \"updated_at\" = __s.\"updated_at\"\nWHEN NOT MATCHED THEN INSERT (\"id\", \"amount\", \"updated_at\") VALUES (__s.\"id\", __s.\"amount\", __s.\"updated_at\")",
       "DELETE FROM tgt WHERE \"updated_at\" < TIMESTAMP '2026-01-01 00:00:00'",
       "COMMIT"
     ],
     "postgres": [
       "BEGIN",
-      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE CAST(CASE WHEN __merge_key_rows > 1 THEN 'incremental-merge-key-not-unique' END AS INTEGER) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL))\nWHEN MATCHED THEN UPDATE SET \"amount\" = __s.\"amount\", \"updated_at\" = __s.\"updated_at\"\nWHEN NOT MATCHED THEN INSERT (\"id\", \"amount\", \"updated_at\") VALUES (__s.\"id\", __s.\"amount\", __s.\"updated_at\")",
+      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE CAST(CASE WHEN \"id\" IS NULL THEN 'incremental-merge-key-null' END AS INTEGER) IS NULL AND CAST(CASE WHEN __merge_key_rows > 1 AND NOT (\"id\" IS NULL) THEN 'incremental-merge-key-not-unique' END AS INTEGER) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL))\nWHEN MATCHED THEN UPDATE SET \"amount\" = __s.\"amount\", \"updated_at\" = __s.\"updated_at\"\nWHEN NOT MATCHED THEN INSERT (\"id\", \"amount\", \"updated_at\") VALUES (__s.\"id\", __s.\"amount\", __s.\"updated_at\")",
       "DELETE FROM tgt WHERE \"updated_at\" < TIMESTAMP '2026-01-01 00:00:00'",
       "COMMIT"
     ],
     "standardsql": [
       "BEGIN TRANSACTION",
-      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY `id`) AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN __merge_key_rows > 1 THEN ERROR('incremental-merge-key-not-unique') END) IS NULL) AS __s\nON (__t.`id` = __s.`id` OR (__t.`id` IS NULL AND __s.`id` IS NULL))\nWHEN MATCHED THEN UPDATE SET `amount` = __s.`amount`, `updated_at` = __s.`updated_at`\nWHEN NOT MATCHED THEN INSERT (`id`, `amount`, `updated_at`) VALUES (__s.`id`, __s.`amount`, __s.`updated_at`)",
-      "DELETE FROM tgt WHERE `updated_at` < TIMESTAMP '2026-01-01 00:00:00'",
+      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY `id`) AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN `id` IS NULL THEN ERROR('incremental-merge-key-null') END) IS NULL AND (CASE WHEN __merge_key_rows > 1 AND NOT (`id` IS NULL) THEN ERROR('incremental-merge-key-not-unique') END) IS NULL) AS __s\nON (__t.`id` = __s.`id` OR (__t.`id` IS NULL AND __s.`id` IS NULL))\nWHEN MATCHED THEN UPDATE SET `amount` = __s.`amount`, `updated_at` = __s.`updated_at`\nWHEN NOT MATCHED THEN INSERT (`id`, `amount`, `updated_at`) VALUES (__s.`id`, __s.`amount`, __s.`updated_at`)",
+      "DELETE FROM tgt WHERE `updated_at` < TIMESTAMP '2026-01-01 00:00:00+00'",
       "COMMIT TRANSACTION"
     ],
     "snowflake": [
-      "EXECUTE IMMEDIATE $$\nBEGIN\n  BEGIN TRANSACTION;\n  MERGE INTO tgt AS __t\nUSING (SELECT * FROM src) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL))\nWHEN MATCHED THEN UPDATE SET \"amount\" = __s.\"amount\", \"updated_at\" = __s.\"updated_at\"\nWHEN NOT MATCHED THEN INSERT (\"id\", \"amount\", \"updated_at\") VALUES (__s.\"id\", __s.\"amount\", __s.\"updated_at\");\n  DELETE FROM tgt WHERE \"updated_at\" < TIMESTAMP '2026-01-01 00:00:00';\n  COMMIT;\nEXCEPTION\n  WHEN OTHER THEN\n    ROLLBACK;\n    RAISE;\nEND\n$$"
+      "EXECUTE IMMEDIATE $$\nBEGIN\n  BEGIN TRANSACTION;\n  MERGE INTO tgt AS __t\nUSING (SELECT * FROM src) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL))\nWHEN MATCHED THEN UPDATE SET \"amount\" = __s.\"amount\", \"updated_at\" = __s.\"updated_at\"\nWHEN NOT MATCHED THEN INSERT (\"id\", \"amount\", \"updated_at\") VALUES (__s.\"id\", __s.\"amount\", __s.\"updated_at\");\n  DELETE FROM tgt WHERE \"updated_at\" < '2026-01-01 00:00:00'::TIMESTAMP_NTZ;\n  COMMIT;\nEXCEPTION\n  WHEN OTHER THEN\n    ROLLBACK;\n    RAISE;\nEND\n$$"
     ],
     "databricks": [
       "BEGIN",
@@ -793,7 +793,7 @@
     "sqlserver": [
       "BEGIN",
       "MERGE INTO tgt AS __t\nUSING (SELECT * FROM src) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL))\nWHEN MATCHED THEN UPDATE SET \"amount\" = __s.\"amount\", \"updated_at\" = __s.\"updated_at\"\nWHEN NOT MATCHED THEN INSERT (\"id\", \"amount\", \"updated_at\") VALUES (__s.\"id\", __s.\"amount\", __s.\"updated_at\")",
-      "DELETE FROM tgt WHERE \"updated_at\" < TIMESTAMP '2026-01-01 00:00:00'",
+      "DELETE FROM tgt WHERE \"updated_at\" < CAST('2026-01-01 00:00:00' AS datetime2(7))",
       "COMMIT"
     ],
     "unknown_dialect": [
@@ -805,13 +805,13 @@
   },
   "deltaStatements.mergeAllKeys": {
     "duckdb": [
-      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN __merge_key_rows > 1 THEN error('incremental-merge-key-not-unique') END) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL))\nWHEN NOT MATCHED THEN INSERT (\"id\") VALUES (__s.\"id\")"
+      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN \"id\" IS NULL THEN error('incremental-merge-key-null') END) IS NULL AND (CASE WHEN __merge_key_rows > 1 AND NOT (\"id\" IS NULL) THEN error('incremental-merge-key-not-unique') END) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL))\nWHEN NOT MATCHED THEN INSERT (\"id\") VALUES (__s.\"id\")"
     ],
     "postgres": [
-      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE CAST(CASE WHEN __merge_key_rows > 1 THEN 'incremental-merge-key-not-unique' END AS INTEGER) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL))\nWHEN NOT MATCHED THEN INSERT (\"id\") VALUES (__s.\"id\")"
+      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY \"id\") AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE CAST(CASE WHEN \"id\" IS NULL THEN 'incremental-merge-key-null' END AS INTEGER) IS NULL AND CAST(CASE WHEN __merge_key_rows > 1 AND NOT (\"id\" IS NULL) THEN 'incremental-merge-key-not-unique' END AS INTEGER) IS NULL) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL))\nWHEN NOT MATCHED THEN INSERT (\"id\") VALUES (__s.\"id\")"
     ],
     "standardsql": [
-      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY `id`) AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN __merge_key_rows > 1 THEN ERROR('incremental-merge-key-not-unique') END) IS NULL) AS __s\nON (__t.`id` = __s.`id` OR (__t.`id` IS NULL AND __s.`id` IS NULL))\nWHEN NOT MATCHED THEN INSERT (`id`) VALUES (__s.`id`)"
+      "MERGE INTO tgt AS __t\nUSING (SELECT * FROM (SELECT __g.*, COUNT(*) OVER (PARTITION BY `id`) AS __merge_key_rows FROM (SELECT * FROM src) AS __g) AS __k WHERE (CASE WHEN `id` IS NULL THEN ERROR('incremental-merge-key-null') END) IS NULL AND (CASE WHEN __merge_key_rows > 1 AND NOT (`id` IS NULL) THEN ERROR('incremental-merge-key-not-unique') END) IS NULL) AS __s\nON (__t.`id` = __s.`id` OR (__t.`id` IS NULL AND __s.`id` IS NULL))\nWHEN NOT MATCHED THEN INSERT (`id`) VALUES (__s.`id`)"
     ],
     "snowflake": [
       "MERGE INTO tgt AS __t\nUSING (SELECT * FROM src) AS __s\nON (__t.\"id\" = __s.\"id\" OR (__t.\"id\" IS NULL AND __s.\"id\" IS NULL))\nWHEN NOT MATCHED THEN INSERT (\"id\") VALUES (__s.\"id\")"

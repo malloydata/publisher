@@ -13,9 +13,41 @@
       }
     ],
     "kinds": {
-      "scoped_rollup@<hammer>/f1/f1.malloy": "persist"
+      "scoped_rollup@<hammer>/f1/f1.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "scoped_rollup@<hammer>/f1/f1.malloy": {
+        "buildSourceName": "scoped_rollup__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "t",
+            "computed": false,
+            "dimension": "t"
+          }
+        ],
+        "persist": {
+          "name": "f1_scoped"
+        },
+        "sourceID": "scoped_rollup@<hammer>/f1/f1.malloy",
+        "sourceName": "scoped_rollup",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "t",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "scoped_rollup@<hammer>/f1/f1.malloy": {
@@ -49,7 +81,7 @@
         "message": "Source 'scoped_rollup' cannot be materialized (database '#@ persist'): its persisted query references a given. A given the persisted query is built with is substituted at BUILD time, so the table would hold the default's rows and serve them to every caller, ignoring the value each one supplies. Keep the given OUT of the persisted query and apply it when the source is read — a `where:` in the source's extend block, or a dimension, measure or join declared there — where it binds per caller over the materialized rows. Otherwise stop persisting this source.",
         "modelPath": "f1.malloy",
         "name": "scoped_rollup",
-        "origin": "persist",
+        "origin": "materialize",
         "reason": "reads_given",
         "sourceID": "scoped_rollup@<hammer>/f1/f1.malloy",
         "tier": "database"

@@ -290,7 +290,7 @@ export type DryRunGap =
  * build's log and the `stored-strings-compare-unknown` warning carry: a
  * {@link DryRunGap} folded to what an author can act on.
  */
-export type StringsUnknownReason =
+type StringsUnknownReason =
    | "dry_run_failed"
    | "dry_run_unverified"
    | "dry_run_incomplete"
@@ -360,11 +360,13 @@ export function bigqueryTableGetColumns(resource: {
    columns: { name: string; nativeType: string }[];
    collations: TableCollations;
    defaultCollation: string;
+   members: BigQueryFieldPath[];
 } {
    const fields = (resource.schema?.fields ?? []).filter(
       (f) => typeof f.name === "string" && f.name !== "",
    );
    return {
+      members: fields.flatMap((f) => bigqueryNestedPaths(f, f.name as string)),
       columns: fields.map((f) => ({
          name: f.name as string,
          nativeType: bigqueryFieldType(f),
@@ -380,6 +382,47 @@ export function bigqueryTableGetColumns(resource: {
       },
       defaultCollation: bigqueryColumnCollation(resource.defaultCollation),
    };
+}
+
+/**
+ * One field of a BigQuery table below its top-level columns, as
+ * `INFORMATION_SCHEMA.COLUMN_FIELD_PATHS` names it: its dotted path through
+ * every `STRUCT` (an `ARRAY<STRUCT>` adds no segment), its type, and its
+ * collation identity ({@link bigqueryColumnCollation}).
+ */
+export interface BigQueryFieldPath {
+   readonly path: string;
+   readonly nativeType: string;
+   readonly collation: string;
+}
+
+/** The fields below `field`, a `tables.get` field at `path`, at any depth. */
+function bigqueryNestedPaths(
+   field: BigQueryTableGetField,
+   path: string,
+): BigQueryFieldPath[] {
+   return (field.fields ?? [])
+      .filter((f) => typeof f.name === "string" && f.name !== "")
+      .flatMap((f) => {
+         const at = `${path}.${f.name as string}`;
+         return [
+            {
+               path: at,
+               nativeType: bigqueryFieldType(f),
+               collation: bigqueryColumnCollation(f.collation),
+            },
+            ...bigqueryNestedPaths(f, at),
+         ];
+      });
+}
+
+/**
+ * Whether a BigQuery column or field of `nativeType` carries a collation of
+ * its own: a `STRING` or an `ARRAY<STRING>`. A `STRUCT` never does, whatever
+ * its fields hold; each field carries its own.
+ */
+export function bigqueryHoldsOwnCollation(nativeType: string): boolean {
+   return /^\s*(ARRAY\s*<\s*)?STRING\b/i.test(nativeType);
 }
 
 /**
@@ -423,7 +466,7 @@ export const DUCKDB_COLLATE_DEFINITIONS =
  * did not: a read that failed or saw too little. Bounded, so a log line
  * carries one of these and never a driver's text.
  */
-export type BigQueryBuildUnreadReason =
+type BigQueryBuildUnreadReason =
    /** The build's SQL names a COLLATE, which no catalog read accounts for. */
    | "collate_in_sql"
    /**
@@ -450,6 +493,25 @@ export type BigQueryBuildUnreadReason =
    | "dataset_unread"
    /** A dataset's own read did not list the table, or not as a table. */
    | "dataset_table_not_listed"
+   /**
+    * The host a `publisher` proxy forwards to answered for the table, but
+    * not in a way that proves each string's collation: a view, a field it
+    * did not list, a table with too many fields to read, a column list the
+    * proxy cut, collations it read where a build does not, or a host on a
+    * release that says neither. The same until the table or the host
+    * changes.
+    */
+   | "host_table_unread"
+   /**
+    * The host a `publisher` proxy forwards to answered for the table that a
+    * read of its own failed: its kind, its collations or its fields. A later
+    * read may complete it. The host does not say why its kind did not read,
+    * so an account refused `tables.get`, which no later read clears, is
+    * labeled this way too.
+    */
+   | "host_read_failed"
+   /** The host a `publisher` proxy forwards to did not answer for the table. */
+   | "host_unreachable"
    /** A read threw where none of the above names it. */
    | "read_failed";
 

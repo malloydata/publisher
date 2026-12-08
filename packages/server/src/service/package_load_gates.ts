@@ -140,25 +140,35 @@ export async function applyLoadGates(
 ): Promise<void> {
    // Author SQL on a DuckDB connection reads as one SELECT, or the package
    // does not load (duckdb_lockdown.ts): independent of any listing.
-   const refusals = await pkg.formatAuthorSqlRefusals();
-   // Author SQL on a connection the package extracts into is a declaration
-   // finding of its extracts (docs/extracts.md, "Findings"), listed under
-   // their heading.
-   const lines = refusals ? refusals.split("\n") : [];
-   // A model-level refinement of an extract's target its copy cannot
-   // answer is a declaration finding too (extract-refined).
-   const extractLines = [
-      ...lines.filter((l) => / \[extract-raw-sql\] /.test(l)),
-      ...pkg.formatExtractRefined(),
-   ];
+   refuseAuthorSql(
+      pkg.getPackageName(),
+      await pkg.formatAuthorSqlRefusals(),
+      pkg.formatExtractRefined(),
+   );
+   // The only await ahead of the listing, so no request is served under one the gates have not judged.
+   const prepared = await pkg.prepareCeilingQueries();
+   pkg.underListing(listing, () => judgeLoadGates(pkg, prepared));
+}
+
+/**
+ * Fails the load when `refusals` (the package's author SQL refusals, one per
+ * line) or `extractRefined` (its extract-refined lines) holds one. A
+ * model-level refinement of an extract's target its copy cannot answer is a
+ * declaration finding of its extracts (docs/extracts.md, "Findings"), listed
+ * under their heading.
+ */
+export function refuseAuthorSql(
+   packageName: string,
+   refusals: string,
+   extractRefined: readonly string[],
+): void {
    const authorSql = [
-      ...(extractLines.length > 0
-         ? [EXTRACT_DECLARATIONS_HEADER, ...extractLines]
+      ...(extractRefined.length > 0
+         ? [EXTRACT_DECLARATIONS_HEADER, ...extractRefined]
          : []),
-      ...lines.filter((l) => !extractLines.includes(l)),
+      ...(refusals ? [refusals] : []),
    ].join("\n");
    if (authorSql) {
-      const packageName = pkg.getPackageName();
       logger.error(
          `Package ${packageName} has author SQL that is not one SELECT`,
          {
@@ -168,9 +178,24 @@ export async function applyLoadGates(
       );
       throw new BadRequestError(authorSql);
    }
-   // The only await ahead of the listing, so no request is served under one the gates have not judged.
-   const prepared = await pkg.prepareCeilingQueries();
-   pkg.underListing(listing, () => judgeLoadGates(pkg, prepared));
+}
+
+/**
+ * Fails the load with `invalid`, the load gate's text (`formatLoadGateText`),
+ * when it holds a line: every invalid annotation in the package, each with
+ * its code, so one republish fixes them all.
+ */
+export function refuseInvalidAnnotations(
+   packageName: string,
+   invalid: string,
+): void {
+   if (!invalid) return;
+   // Logged too: the throw is the author's copy, the log the operator's.
+   logger.error(`Package ${packageName} has an invalid annotation`, {
+      packageName,
+      detail: invalid,
+   });
+   throw new BadRequestError(invalid);
 }
 
 function judgeLoadGates(
@@ -196,15 +221,7 @@ function judgeLoadGates(
    // BadRequestError gives a 400 (a control plane defaults to 424); the
    // message carries every one, with its code, so one republish fixes them
    // all. A valid annotation Publisher cannot build only warns.
-   const invalid = pkg.formatLoadGateText();
-   if (invalid) {
-      // Logged too: the throw is the author's copy, the log the operator's.
-      logger.error(`Package ${packageName} has an invalid annotation`, {
-         packageName,
-         detail: invalid,
-      });
-      throw new BadRequestError(invalid);
-   }
+   refuseInvalidAnnotations(packageName, pkg.formatLoadGateText());
    // A join inside a query on an array is read by none of the access checks,
    // so a model that declares one refuses it rather than serve reads nothing
    // accounts for (a `#(carries)` ceiling or a gate it would pass unseen).

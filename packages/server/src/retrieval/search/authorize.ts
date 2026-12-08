@@ -154,6 +154,8 @@ export async function authorize(args: {
    state: FcjState | undefined;
    /** The request's leading warnings, for a refusal. */
    warnings: readonly string[];
+   /** How far the build has embedded, read only for an index still building. */
+   progress?: () => { embedded: number; total: number };
 }): Promise<Authorized | Refused> {
    const { request, pkgIndex, state } = args;
    // A given no source in scope declares is refused before anything else:
@@ -164,7 +166,7 @@ export async function authorize(args: {
    if (refusal) return { refusal };
    if (state?.status !== "ready") {
       return {
-         refusal: unreadyAnswer(pkgIndex, state, args.warnings),
+         refusal: unreadyAnswer(pkgIndex, state, args.warnings, args.progress),
          ...(state?.status === "error" ? {} : { indexing: true as const }),
       };
    }
@@ -198,6 +200,7 @@ function unreadyAnswer(
    pkgIndex: PackageIndex,
    state: FcjState | undefined,
    warnings: readonly string[],
+   progress?: () => { embedded: number; total: number },
 ): SearchResult {
    if (state?.status === "error") {
       return searchFailure(
@@ -221,6 +224,8 @@ function unreadyAnswer(
       total_available: 0,
       returned: 0,
       retrieval: "indexing",
+      // Vector rows written so far, of the rows the build embeds.
+      ...(progress ? { retrieval_progress: progress() } : {}),
       ...skillsFor({ pkgIndex }),
       warnings: [
          ...warnings,

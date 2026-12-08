@@ -43,6 +43,8 @@ export const SAFE_VALUES: Readonly<Capabilities> = Object.freeze({
    relationProbe: false,
    tableOwnership: false,
    needsQualifiedTable: false,
+   caseBlindColumnNames: false,
+   renamesCaseFoldedColumn: false,
    nestedColumns: false,
    driverKeepsBigIntegers: false,
    liveRoundsBigIntegersMeasured: false,
@@ -92,6 +94,12 @@ export const EVIDENCE: Readonly<
    Record<DialectName, Readonly<Partial<Record<keyof Capabilities, Evidence>>>>
 > = {
    duckdb: {
+      caseBlindColumnNames: duck(
+         "caseBlindColumnNames: a table renames a column named like another but for case",
+      ),
+      renamesCaseFoldedColumn: duck(
+         "caseBlindColumnNames: a table renames a column named like another but for case",
+      ),
       naiveWatermarkExact: {
          unverified:
             "a naive TIMESTAMP literal compared with a naive column, as written; no extract conformance probe yet",
@@ -221,6 +229,7 @@ export const EVIDENCE: Readonly<
       relationProbe: NO_BIGQUERY,
       tableOwnership: NO_BIGQUERY,
       needsQualifiedTable: NO_BIGQUERY,
+      caseBlindColumnNames: NO_BIGQUERY,
       nestedColumns: NO_BIGQUERY,
       castsToIntegerType: NO_BIGQUERY,
       onlyBigIntegerType: NO_BIGQUERY,
@@ -250,6 +259,7 @@ export const EVIDENCE: Readonly<
       },
    },
    databricks: {
+      caseBlindColumnNames: NO_DATABRICKS,
       relationProbe: NO_DATABRICKS,
       tableOwnership: NO_DATABRICKS,
       castsToIntegerType: NO_DATABRICKS,
@@ -257,6 +267,10 @@ export const EVIDENCE: Readonly<
       leafBudget: NO_DATABRICKS,
    },
    trino: {
+      caseBlindColumnNames: {
+         unverified:
+            "no Trino conformance test of two column names that differ only by case",
+      },
       relationProbe: trino(
          "relationProbe: a table's comment reads back through the relation probe",
       ),
@@ -269,11 +283,16 @@ export const EVIDENCE: Readonly<
       ),
    },
    presto: {
+      caseBlindColumnNames: NO_PRESTO,
       tableOwnership: NO_PRESTO,
       castsToIntegerType: NO_PRESTO,
       foldsTableNameCase: NO_PRESTO,
    },
    mysql: {
+      caseBlindColumnNames: {
+         unverified:
+            "no MySQL conformance test of two column names that differ only by case",
+      },
       catalogHidesTables: my(
          "catalogHidesTables: a table the session's grants do not cover is missing from its catalog",
       ),
@@ -283,6 +302,7 @@ export const EVIDENCE: Readonly<
       castsToIntegerType: my("castsToIntegerType: CAST names no integer type"),
    },
    sqlserver: {
+      caseBlindColumnNames: NO_SQLSERVER,
       naiveWatermarkExact: {
          unverified:
             "a naive datetime2 literal compared with a datetime2 column, as written, whatever the server's zone, LANGUAGE, DATEFORMAT or the driver's useUTC: sqlserver_characterization.spec.ts, against SQL Server 2022; no SQL Server engine in CI",

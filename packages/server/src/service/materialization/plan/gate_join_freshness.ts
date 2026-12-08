@@ -104,7 +104,8 @@ function admittedDatabaseTables(
    const out: AdmittedTable[] = [];
    for (const [id, source] of Object.entries(plan?.sources ?? {})) {
       if (source.preaggregate || isPersistedResultSourceID(id)) continue;
-      if (source.annotationFields?.storage?.trim()) continue;
+      const storage = source.annotationFields?.storage;
+      if (typeof storage === "string" && storage.trim()) continue;
       if (!eligibility?.eligibleEntityIds.has(source.sourceEntityId)) continue;
       const materialized = materializePlans[id];
       out.push({
@@ -229,7 +230,7 @@ export function gateJoinFreshnessWarnings(
       const [modelPath, map] = found;
       const node = map.node(sourceID)!;
       // A window bounds the staleness when a table past it is not read:
-      // any fallback but `stale_ok` (`live`, `fail`, or none) answers live.
+      // any fallback but `stale_ok` (`live`, or none) answers live.
       if (
          freshness?.window !== undefined &&
          freshness.fallback !== "stale_ok"

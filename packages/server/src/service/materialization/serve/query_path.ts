@@ -37,7 +37,6 @@ import type { TableOrigin } from "../domain/table_plans";
 import { forEachFieldPath } from "../../governance/ir/array_query";
 import { declineOfCode } from "../domain/leg_decline";
 import { splitSourceID } from "../domain/table_plans";
-import type { StoredTier } from "../domain/vocabulary";
 
 export type ApiQueryPath = components["schemas"]["QueryPath"];
 type ApiQueryShape = components["schemas"]["QueryShape"];
@@ -101,7 +100,7 @@ export interface MaterializedTableCatalog {
    bound: Readonly<FreshnessManifest>;
    /**
     * The tables whose serve verdict says no query is answered from them,
-    * keyed by {@link liveVerdictKey} (tier and `sourceEntityId`). Absent
+    * keyed by {@link liveVerdictKey}. Absent
     * when the verdicts are not known.
     */
    liveVerdicts?: ReadonlyMap<string, LiveTableVerdict>;
@@ -122,11 +121,8 @@ export interface MaterializedTableCatalog {
 }
 
 /** The key of {@link MaterializedTableCatalog.liveVerdicts}. */
-export function liveVerdictKey(
-   tier: StoredTier,
-   sourceEntityId: string,
-): string {
-   return `${tier}:${sourceEntityId}`;
+export function liveVerdictKey(sourceEntityId: string): string {
+   return `database:${sourceEntityId}`;
 }
 
 /**
@@ -167,7 +163,6 @@ interface TableState {
    kind: "materialized" | "rollup" | "view" | "query";
    /** The mechanism that declared it, when known. */
    origin?: TableOrigin;
-   tier: StoredTier;
    /** Built and bound, but withheld by its freshness window. */
    stale: boolean;
    /** Not bound to the package at all. */
@@ -261,7 +256,6 @@ export interface QueryPathInput {
    view?: {
       kind?: "query";
       tableId?: string;
-      tier: StoredTier;
       built: boolean;
       stale: boolean;
       dataAsOf?: string;
@@ -319,7 +313,7 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
       rollupMemberDeclines(input.considered),
       storageAnswered,
    );
-   const { considered, tierOf, markUsed, skip } = tally;
+   const { considered, skipped, markUsed, skip } = tally;
 
    // Database `#@ persist`: Malloy substitutes the bound table into whatever
    // runnable answered, unless a stored variant replaced the source.
@@ -330,13 +324,7 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
       // table did not answer, and is named rather than dropped.
       let gateNamed = false;
       for (const t of tables) {
-         if (
-            t.tier !== "database" ||
-            t.kind !== "materialized" ||
-            t.unbuilt ||
-            t.binding
-         )
-            continue;
+         if (t.kind !== "materialized" || t.unbuilt || t.binding) continue;
          if (t.stale) {
             skip(t, "STALE");
          } else if (!answered && readByRun(input, t)) {
@@ -392,7 +380,7 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
 
    for (const t of tables) if (t.unbuilt) skip(t, "NOT_BUILT");
 
-   const warnings = applyServeVerdicts(considered, tierOf, input);
+   const warnings = applyServeVerdicts(considered, skipped, input);
    // A gate's skip never names what the gate reads, and a grain dimension may
    // be one: the grain is left off it, whichever decided the skip.
    for (const c of considered) {
@@ -422,7 +410,7 @@ export function buildQueryPath(input: QueryPathInput): ApiQueryPath {
  */
 interface PathTally {
    considered: ApiCandidate[];
-   tierOf: Map<ApiCandidate, TableState["tier"]>;
+   skipped: Set<ApiCandidate>;
    readonly servedBy: ApiServer;
    markUsed(t: TableState): void;
    skip(
@@ -487,9 +475,8 @@ function pathTally(
    isVisibleSource?: QueryPathInput["isVisibleSource"],
 ): PathTally {
    const considered: ApiCandidate[] = [];
-   // Each skipped candidate's tier, which the wire does not carry, so a serve
-   // verdict is read for the table that was skipped.
-   const tierOf = new Map<ApiCandidate, TableState["tier"]>();
+   // The candidates skip() recorded, whose table's serve verdict is read.
+   const skipped = new Set<ApiCandidate>();
    let servedBy: ApiServer = { kind: "live" };
    const markUsed = (t: TableState) => {
       if (t.tableId) {
@@ -505,7 +492,7 @@ function pathTally(
          kind: t.kind,
          ...originField(t),
          ...(t.tableId ? { tableId: t.tableId } : {}),
-         tier: t.tier,
+         tier: "database",
          ...(t.dataAsOf ? { dataAsOf: t.dataAsOf } : {}),
       };
    };
@@ -532,12 +519,12 @@ function pathTally(
          ...(detail ? { detail } : {}),
          ...declined,
       };
-      tierOf.set(candidate, t.tier);
+      skipped.add(candidate);
       considered.push(candidate);
    };
    return {
       considered,
-      tierOf,
+      skipped,
       get servedBy() {
          return servedBy;
       },
@@ -566,7 +553,6 @@ function viewTableDecision(
          ...(input.view.tableId ? { tableId: input.view.tableId } : {}),
          kind: input.view.kind ?? "view",
          origin: input.view.kind ?? "view",
-         tier: input.view.tier,
          stale: input.view.stale,
          unbuilt: !input.view.built,
          ...(input.view.dataAsOf ? { dataAsOf: input.view.dataAsOf } : {}),
@@ -840,7 +826,7 @@ function verdictExplains(reason: SkipReason | undefined, verdict: string) {
  */
 function applyServeVerdicts(
    considered: ApiCandidate[],
-   tierOf: ReadonlyMap<ApiCandidate, TableState["tier"]>,
+   skipped: ReadonlySet<ApiCandidate>,
    input: Pick<QueryPathInput, "catalog" | "isVisibleSource" | "chain">,
 ): ApiWarning[] {
    const verdicts = input.catalog?.liveVerdicts ?? new Map();
@@ -855,10 +841,9 @@ function applyServeVerdicts(
    const warned = new Set<string>();
    for (const candidate of considered) {
       if (candidate.outcome !== "skipped") continue;
-      const tier = tierOf.get(candidate);
-      if (!tier) continue;
+      if (!skipped.has(candidate)) continue;
       const verdict: LiveTableVerdict | undefined = verdicts.get(
-         liveVerdictKey(tier, candidate.tableId),
+         liveVerdictKey(candidate.tableId),
       );
       if (!verdict || !verdictExplains(candidate.reason, verdict.reason)) {
          // The table serves another source; the queried source's own verdict
@@ -1128,7 +1113,6 @@ function storageState(
       ...(plan ? { tableId: plan.sourceEntityId } : {}),
       kind,
       ...originField({ origin: plan?.origin ?? binding.origin }),
-      tier: "database",
       stale: !fresh.has(binding.tablePath),
       unbuilt: false,
       ...(binding.freshAsOf ? { dataAsOf: binding.freshAsOf } : {}),
@@ -1147,7 +1131,6 @@ function databaseState(
       tableId: plan.sourceEntityId,
       kind,
       origin: plan.origin,
-      tier: "database",
       // Bound, but left out of this query's build manifest by its window.
       stale:
          !!bound &&

@@ -332,54 +332,35 @@ describe("an extract's staged origin read", () => {
       }
    }, 60_000);
 
-   it("streams through the streamer its connection type registers, ahead of its own runSQLStream", async () => {
-      const fake = recordConnectionType(
-         {
-            name: "fake",
-            runSQLStream: () => {
-               throw new Error("its own stream is not read");
-            },
-         },
-         "fakedb",
-      );
+   it("stages the rows its connection's own runSQLStream gives, text values exactly", async () => {
       const asked: string[] = [];
-      const streams = new Map([
-         [
-            "fakedb",
-            async function* (
-               connection: { name: string },
-               config: { name?: string; type?: string } | undefined,
-               sql: string,
-            ) {
-               asked.push(`${connection.name} (${config?.type}): ${sql}`);
-               yield {
-                  id: "9007199254740993",
-                  amount: "12.3400000001",
-                  __publisher_total: 2,
-               };
-               yield { id: "2", amount: null, __publisher_total: 2 };
-            },
-         ],
-      ]);
+      const fake = {
+         name: "fake",
+         runSQLStream: async function* (sql: string) {
+            asked.push(sql);
+            yield {
+               id: "9007199254740993",
+               amount: "12.3400000001",
+               __publisher_total: 2,
+            };
+            yield { id: "2", amount: null, __publisher_total: 2 };
+         },
+      };
       const staging = await stagingDirectory();
       try {
          const { select, rows } = await stageOriginRead(
-            {
-               connection: fake as never,
-               config: { name: "fake", type: "fakedb" as never },
-            },
+            { connection: fake as never },
             "SELECT id, amount FROM t",
             [
                { name: "id", type: "BIGINT" },
                { name: "amount", type: "DECIMAL(20,10)" },
             ],
             staging.dir,
-            { streams: streams as never },
          );
          expect(rows).toBe(2);
          expect(asked).toHaveLength(1);
          expect(asked[0]).toStartWith(
-            "fake (fakedb): SELECT __publisher_read.*, COUNT(*) OVER () AS __publisher_total FROM (\nSELECT id, amount FROM t\n) AS __publisher_read",
+            "SELECT __publisher_read.*, COUNT(*) OVER () AS __publisher_total FROM (\nSELECT id, amount FROM t\n) AS __publisher_read",
          );
          const read = await dest.runSQL(
             `SELECT id::VARCHAR AS id, amount::VARCHAR AS amount FROM (${select}) ORDER BY id`,
@@ -394,7 +375,7 @@ describe("an extract's staged origin read", () => {
       }
    });
 
-   it("refuses an origin with neither a registered streamer nor its own runSQLStream, never reading it through runSQL", async () => {
+   it("refuses an origin with no runSQLStream of its own, never reading it through runSQL", async () => {
       let ranSQL = false;
       const plain = recordConnectionType(
          {
@@ -483,9 +464,16 @@ describe("an extract's staged origin read", () => {
    }, 60_000);
 
    it("fails a stream that ends before the total its own statement counted", async () => {
-      const short = recordConnectionType({ name: "short" }, "shortdb");
-      const staging = await stagingDirectory();
       const asked: string[] = [];
+      const short = {
+         name: "short",
+         runSQLStream: async function* (sql: string) {
+            asked.push(sql);
+            yield { id: 1, __publisher_total: 3 };
+            yield { id: 2, __publisher_total: 3 };
+         },
+      };
+      const staging = await stagingDirectory();
       try {
          await expect(
             stageOriginRead(
@@ -493,22 +481,6 @@ describe("an extract's staged origin read", () => {
                "SELECT id FROM t",
                [{ name: "id", type: "BIGINT" }],
                staging.dir,
-               {
-                  streams: new Map([
-                     [
-                        "shortdb",
-                        async function* (
-                           _c: unknown,
-                           _config: unknown,
-                           sql: string,
-                        ) {
-                           asked.push(sql);
-                           yield { id: 1, __publisher_total: 3 };
-                           yield { id: 2, __publisher_total: 3 };
-                        },
-                     ],
-                  ]) as never,
-               },
             ),
          ).rejects.toThrow(
             "short streamed 2 rows of a read whose own total is 3: the stream ended early, so nothing is written",
@@ -538,6 +510,56 @@ describe("an extract's staged origin read", () => {
          await staging.remove();
       }
    });
+
+   // Open descriptors are counted from /dev/fd, which Windows does not have.
+   it.skipIf(process.platform === "win32")(
+      "closes its file when the read fails at the origin, is cancelled, or lacks a key",
+      async () => {
+         const openFiles = () => fs.readdirSync("/dev/fd").length;
+         const origin = (
+            stream: () => AsyncIterable<Record<string, unknown>>,
+         ) => ({ name: "fake", runSQLStream: stream }) as never;
+         const failing = async function* () {
+            yield { id: 1, __publisher_total: 2 };
+            throw new Error("the origin dropped its connection");
+         };
+         const cancel = new AbortController();
+         const cancelled = async function* () {
+            yield { id: 1, __publisher_total: 2 };
+            cancel.abort();
+            yield { id: 2, __publisher_total: 2 };
+         };
+         const keyless = async function* () {
+            yield { id: 1, __publisher_total: 2 };
+            yield { __publisher_total: 2 };
+         };
+         const reads = [
+            [failing, {}, "the origin dropped its connection"],
+            [cancelled, { signal: cancel.signal }, "the build was cancelled"],
+            [keyless, {}, "row 2 of the origin's read has no value for id"],
+         ] as const;
+         const staging = await stagingDirectory();
+         try {
+            const before = openFiles();
+            for (let round = 0; round < 10; round++) {
+               for (const [stream, options, message] of reads) {
+                  await expect(
+                     stageOriginRead(
+                        { connection: origin(stream) },
+                        "SELECT id FROM t",
+                        [{ name: "id", type: "BIGINT" }],
+                        staging.dir,
+                        options,
+                     ),
+                  ).rejects.toThrow(message);
+               }
+            }
+            expect(openFiles()).toBe(before);
+         } finally {
+            await staging.remove();
+         }
+      },
+   );
 
    it("reads a sample once, so its own total agrees with its rows", async () => {
       const staging = await stagingDirectory();

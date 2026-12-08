@@ -106,7 +106,6 @@ describe("PersistedQueryServe (database)", () => {
          f.queries.reportedTable("run: q_region", pinnedOf([], built)),
       ).toEqual({
          tableId,
-         tier: "database",
          built: true,
          stale: false,
          kind: "query",
@@ -120,7 +119,6 @@ describe("PersistedQueryServe (database)", () => {
       const answer = await attempt("run: q_region", built);
       expect(answer.table).toEqual({
          tableId,
-         tier: "database",
          built: true,
          stale: false,
       });

@@ -127,7 +127,7 @@ const SPELLINGS: [label: string, text: string][] = [
       "a comma-separated grain",
       `source: orders is orders_raw extend {
   measure:
-    #@ preaggregate grain="category, region"
+    #@ preaggregate grain=["category", "region"]
     total is amount.sum()
 }`,
    ],
@@ -657,7 +657,10 @@ function pinned(compiled: FinishedBuildPlan, root: string): Pinned {
       });
    }
    rollups.sort((x, y) => x.sourceID.localeCompare(y.sourceID));
+   // A base's `#@ persist name=` warns `deprecated-persist-keys` for this
+   // release; the rollups v1's reader planned are what is compared here.
    const findings = (compiled.annotationFindings ?? [])
+      .filter((f) => f.code !== "deprecated-persist-keys")
       .map((f) => ({
          code: f.code,
          ...(f.subject !== undefined ? { subject: f.subject } : {}),

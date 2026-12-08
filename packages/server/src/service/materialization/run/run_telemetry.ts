@@ -25,6 +25,7 @@ import { AsyncLocalStorage } from "async_hooks";
 import { causeChain } from "../../../driver_errors";
 import { errorCodeOf, runtimeErrorTextOf } from "../../../error_code";
 import { logger } from "../../../logger";
+import type { StoredTableFacts } from "../domain/extract_generation";
 import type { EligibilityRefusals } from "../domain/package_plan";
 import type { PlanDiagnostic } from "../domain/plan_diagnostic";
 import {
@@ -46,6 +47,7 @@ import {
    recordPlanOmissions,
 } from "../../../materialization_metrics";
 import type { BuildPlan as WireBuildPlan } from "../domain/types";
+import type { Materialization } from "../../../storage/DatabaseInterface";
 import {
    isPersistedQuerySourceID,
    PERSISTED_VIEW_COMPANION_SUFFIX,
@@ -342,6 +344,8 @@ export function reportSourceBuilt(
       ManifestEntry,
       "buildDurationMs" | "rowCount" | "queryCostBytes" | "refresh"
    >,
+   /** An extract table's files and bytes after the build. */
+   storedTable?: StoredTableFacts,
 ): void {
    const run = currentRun.getStore();
    if (run) {
@@ -375,6 +379,7 @@ export function reportSourceBuilt(
          ? { bytesRead: entry.queryCostBytes }
          : {}),
       ...(entry.refresh === "none" ? { refresh: "skipped" } : {}),
+      ...(storedTable ? { storedTable } : {}),
    });
 }
 
@@ -521,8 +526,8 @@ export function recordOmissions(
  * run's retired tables
  * (`retired_runs`), the tables a readable name replaced (`renamed`), an
  * archived version's (`version_archived`), the reclaim a version owed
- * (`owed`), a deleted version's (`version_deleted`), and the sweep at
- * startup (`startup`).
+ * (`owed`), a deleted version's (`version_deleted`), the sweep at
+ * startup (`startup`), and the tables swept runs wrote (`swept`).
  */
 export type ReclaimPass =
    | "retired_runs"
@@ -530,7 +535,8 @@ export type ReclaimPass =
    | "version_archived"
    | "owed"
    | "version_deleted"
-   | "startup";
+   | "startup"
+   | "swept";
 
 interface ReclaimTally {
    dropped: number;
@@ -624,4 +630,34 @@ export function tallySources(
       sourcesFailed: Object.keys(failures).length,
       sourcesReused: Object.keys(carried).filter((id) => !failures[id]).length,
    };
+}
+
+/**
+ * Record how each run a store sweep settled ended, as a run's own end is
+ * recorded ({@link RunTelemetry.finished}): counted in
+ * `publisher_materialization_runs_total` and its duration under outcome
+ * `swept` and the mode its record names, and `materialization.run.finished`
+ * at warn. A sweep settles a run no process is running (its lease lapsed,
+ * or a restart interrupted it), so the run never recorded its own end. Its
+ * record is already FAILED with the sweep's error.
+ */
+export function recordSweptRuns(runs: readonly Materialization[]): void {
+   for (const run of runs) {
+      const mode: MaterializationMode =
+         run.metadata?.mode === "orchestrated" ? "orchestrated" : "auto";
+      const durationMs = Math.max(
+         0,
+         (run.completedAt ?? new Date()).getTime() - run.createdAt.getTime(),
+      );
+      recordMaterializationRun(mode, "swept", durationMs);
+      logger.warn("materialization.run.finished", {
+         runId: run.id,
+         packageName: run.packageName,
+         environmentId: run.environmentId,
+         ...(run.version !== null ? { version: run.version } : {}),
+         mode,
+         outcome: "swept",
+         durationMs,
+      });
+   }
 }

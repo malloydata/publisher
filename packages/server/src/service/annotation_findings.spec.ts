@@ -131,8 +131,7 @@ describe("an invalid #@ persist annotation fails the load", () => {
          const message = await loadError(
             `${RAW}#@ persist name="t\n${ROLLUP}\n`,
          );
-         expect(message).toContain("model.malloy: ");
-         expect(message).toContain("does not parse");
+         expect(message).toMatch(/model\.malloy line \d+: .*does not parse/);
          expect(message).toContain("[persist-unparseable]");
       },
       { timeout: 30000 },
@@ -221,10 +220,6 @@ source: daily is raw -> { where: category = $CAT; group_by: category; aggregate:
          "a list-valued",
          `${RAW}#@ persist name="t" partition=[category]\n${ROLLUP}\n`,
       ],
-      [
-         "a nested",
-         `${RAW}#@ persist { name="t" partition="category" }\n${ROLLUP}\n`,
-      ],
       ["an otherwise-refused source's", GIVEN_IN_QUERY],
    ])(
       "%s #@ persist partition=, saying to remove it",
@@ -235,6 +230,19 @@ source: daily is raw -> { where: category = $CAT; group_by: category; aggregate:
          expect(message).toContain("remove it");
          expect(message).toContain("[persist-retired-key]");
          // Not the vaguer unknown key.
+         expect(message).not.toContain("[persist-unknown-key]");
+      },
+      { timeout: 30000 },
+   );
+
+   it(
+      "a key inside #@ persist { … } on a source, as an old key form alone",
+      async () => {
+         const message = await loadError(
+            `${RAW}#@ persist { name="t" partition="category" }\n${ROLLUP}\n`,
+         );
+         expect(message).toContain("[annotation-old-key-form]");
+         expect(message).not.toContain("[persist-retired-key]");
          expect(message).not.toContain("[persist-unknown-key]");
       },
       { timeout: 30000 },
@@ -518,9 +526,9 @@ source: v2 is raw extend { where: amount > 0 }
             const message =
                await loadError(`${RAW}source: orders is raw extend {
   measure: n is count()
-  #@ persist name="t5"
+  #(materialize) name="t5"
   view: by_a is { group_by: category; aggregate: n }
-  #@ persist name="t5"
+  #(materialize) name="t5"
   view: by_b is { group_by: amount; aggregate: n }
 }
 `);

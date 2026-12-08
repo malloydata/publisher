@@ -63,7 +63,7 @@ describe("persistNameProblems", () => {
       // `queryMetadata.name=` as the persist name and fails the whole model
       // load with a 424 about quoting a name the author never declared.
       expect(
-         problemText(`#@ persist name="bar" queryMetadata.name=finance`),
+         problemText(`#@ persist name="bar" query_metadata.name=finance`),
       ).toBe("");
    });
 

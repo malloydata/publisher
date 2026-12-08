@@ -26,6 +26,7 @@
    },
    "files": [
       "dist",
+      "!dist/bundled-packages.cdx.json",
       "publisher.config.example.duckdb.json",
       "publisher.config.example.bigquery.json",
       "CHANGELOG.md"
@@ -50,6 +51,8 @@
       "perf:main-thread": "bun tests/perf/main-thread/run.ts",
       "perf:rollup-reuse": "bun tests/perf/rollup_reuse_bench.ts",
       "perf:chain-reuse": "bun tests/perf/chain_reuse_bench.ts",
+      "perf:run-history": "bun tests/perf/run_history_bench.ts",
+      "perf:keyed-replace-memory": "bun tests/perf/keyed_replace_memory_bench.ts",
       "perf:skills-reload": "bun tests/perf/skills_reload_bench.ts",
       "build": "bun generate-api-types && bun build:app && NODE_ENV=production bun run build.ts && bun run bake-duckdb-extensions",
       "build:server-only": "bun run build:server-only:bundle && bun run bake-duckdb-extensions",
@@ -89,6 +92,8 @@
       "@malloydata/malloy-filter": "^0.0.442",
       "@malloydata/malloy-sql": "^0.0.442",
       "@malloydata/malloy-tag": "^0.0.442",
+      "@malloydata/render": "^0.0.442",
+      "@malloydata/motly-ts-parser": "0.9.1",
       "@malloydata/render-validator": "^0.0.442",
       "@modelcontextprotocol/sdk": "^1.32.2",
       "@opentelemetry/api": "^1.9.0",

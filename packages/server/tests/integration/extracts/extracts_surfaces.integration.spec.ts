@@ -13,10 +13,10 @@
  *   source, a reader built on a target, a reader of the `.table()` form, REST
  *   `queryName`), MCP `execute_query`, a report's tile and a notebook's cell,
  *   `compile_model`, MCP `get_context`, and the build plan's `neverLive`;
- * - the package-scoped raw-SQL routes (400 `EXTRACT_SQL_REFUSED`) and the
- *   introspection routes and MCP schema search (a target left out of a
- *   listing, its reads 400 `EXTRACT_TARGET_REFUSED`), against the
- *   environment's routes, which read the database as it is;
+ * - the package-scoped raw-SQL routes, which read the database as it is,
+ *   as the environment's do, and the introspection routes and MCP schema
+ *   search (a target left out of a listing, its reads 400
+ *   `EXTRACT_TARGET_REFUSED`), against the environment's routes;
  * - the runs rules: a refinement's `where:` on a plain projection answers
  *   from the copy, on anything else 400 `EXTRACT_REFINEMENT_REFUSED`; a
  *   `timezone:` query over a stored truncation 400
@@ -176,7 +176,7 @@ const REFINED_VIEW_AGG = `source: va is pg.table('public.orders') extend {
 query: y2 is va -> va_by_acct + { aggregate: c2 is count() }
 `;
 
-const REPORT = `##| artifact { layout=grid title="Surfaces"
+const REPORT = `##| artifact { layout="grid" title="Surfaces"
   tiles=[ "s_reader -> { group_by: name; aggregate: c }" ]
 }
 |##
@@ -683,36 +683,31 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
    });
 
    describe("the connection routes never read a target's own table at package scope", () => {
-      it("refuses raw SQL on the managed connection, whatever it names", async () => {
-         for (const route of [
-            "/sqlQuery",
-            "/sqlSource",
-            "/sqlTemporaryTable",
-         ]) {
-            for (const sqlStatement of [
-               "SELECT * FROM s_orders",
-               "SELECT * FROM credible.main.customers",
-               "SELECT 1",
-            ]) {
-               const refused = await post(`/connections/credible${route}`, {
-                  sqlStatement,
-               });
-               expectRefused(refused, 400, "EXTRACT_SQL_REFUSED");
-               expect(String(refused.body.message)).toStartWith(
-                  `extract-raw-sql: raw SQL on credible is refused in package ${PKG}, which declares extracts into it (credible.s_by_acct, credible.s_daily, credible.s_orders, credible.s_src)`,
-               );
-            }
+      it("answers raw SQL on the managed connection as the environment's routes do", async () => {
+         for (const pkg of [PKG, null]) {
+            // The database's own table of a target's name: never the extract.
+            const read = await post(
+               "/connections/credible/sqlQuery",
+               { sqlStatement: "SELECT name FROM credible.main.s_orders" },
+               pkg,
+            );
+            expect([pkg, read.status]).toEqual([pkg, 200]);
+            expect(JSON.stringify(read.body)).toContain("DECOY");
+            const source = await post(
+               "/connections/credible/sqlSource",
+               { sqlStatement: "SELECT 1 AS one" },
+               pkg,
+            );
+            expect([pkg, source.status]).toEqual([pkg, 200]);
+            // A CREATE is refused on a managed database, at either scope.
+            const created = await post(
+               "/connections/credible/sqlTemporaryTable",
+               { sqlStatement: "SELECT 1 AS one" },
+               pkg,
+            );
+            expect([pkg, created.status]).toEqual([pkg, 400]);
+            expect(created.body.reason).not.toBe("EXTRACT_SQL_REFUSED");
          }
-      });
-
-      it("the environment's routes read the database as it is", async () => {
-         const env = await post(
-            "/connections/credible/sqlQuery",
-            { sqlStatement: "SELECT name FROM credible.main.s_orders" },
-            null,
-         );
-         expect(env.status).toBe(200);
-         expect(JSON.stringify(env.body)).toContain("DECOY");
       });
 
       it("leaves a target out of a listing, and refuses a read of it in every spelling", async () => {
@@ -1043,7 +1038,7 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
          }
          for (const scope of ["file", "package"]) {
             const compiled = await post("/models/surf.malloy/compile", {
-               source: `${SURF}\nrun: s_daily -> { timezone: 'UTC'; group_by: d }\n`,
+               source: `${SURF}\nrun: s_daily -> { timezone: 'America/New_York'; group_by: d }\n`,
                scope,
             });
             expect([scope, compiled.status, compiled.body.reason]).toEqual([

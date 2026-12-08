@@ -1259,8 +1259,8 @@ describe("service/model", () => {
             storageFailsAt: "run",
             compiledRunTarget: "expensive",
             sourceNotes: {
-               cheap: ['#@ queryMetadata.tier="bronze"'],
-               expensive: ['#@ queryMetadata.tier="platinum"'],
+               cheap: ['#@ query_metadata.tier="bronze"'],
+               expensive: ['#@ query_metadata.tier="platinum"'],
             },
          });
 
@@ -1282,8 +1282,8 @@ describe("service/model", () => {
          const { model, liveRun } = routedModel({
             shapeBindings: [binding("daily", "live")],
             storageFailsAt: "run",
-            importedModelNotes: ['## queryMetadata.team="platform"'],
-            modelNotes: ['## queryMetadata.surface="marts"'],
+            importedModelNotes: ['## query_metadata.team="platform"'],
+            modelNotes: ['## query_metadata.surface="marts"'],
          });
 
          await model.runQuery(unrecordedAudit(), { query: "run: daily -> x" });
@@ -1303,7 +1303,7 @@ describe("service/model", () => {
          const { model, liveRun } = routedModel({
             shapeBindings: [binding("daily", "live")],
             storageFailsAt: "run",
-            modelNotes: ['## queryMetadata.surface="marts"'],
+            modelNotes: ['## query_metadata.surface="marts"'],
          });
          const connectionMetadata = sinon.stub().returns({
             default: { team: "finance" },
@@ -1385,11 +1385,11 @@ describe("service/model", () => {
             shapeBindings: [binding("daily", "live")],
             storageFailsAt: "run",
             modelNotes: [
-               '## materialization.queryMetadata.tier="silver"\n',
-               '## materialization.queryMetadata.from_model="yes"\n',
+               '## query_metadata.tier="silver"\n',
+               '## query_metadata.from_model="yes"\n',
             ],
             sourceNotes: {
-               daily: ['#@ persist queryMetadata.tier="gold"\n'],
+               daily: ['#@ persist query_metadata.tier="gold"\n'],
             },
          });
 
@@ -1422,7 +1422,7 @@ describe("service/model", () => {
             storageFailsAt: "run",
             queries: [{ name: "daily_view", sourceName: "daily" }],
             sourceNotes: {
-               daily: ['#@ persist queryMetadata.tier="gold"\n'],
+               daily: ['#@ persist query_metadata.tier="gold"\n'],
             },
          });
 
@@ -1445,7 +1445,7 @@ describe("service/model", () => {
             shapeBindings: [binding("daily", "live")],
             storageFailsAt: "run",
             sourceNotes: {
-               daily: ['#@ persist queryMetadata.tier="gold"\n'],
+               daily: ['#@ persist query_metadata.tier="gold"\n'],
             },
          });
 
@@ -1473,7 +1473,7 @@ describe("service/model", () => {
             storageFailsAt: "run",
             sourceNotes: {
                daily: [
-                  '#@ persist queryMetadata.source="orders_daily" queryMetadata.run_id="forged" queryMetadata.tier="gold"\n',
+                  '#@ persist query_metadata.source="orders_daily" query_metadata.run_id="forged" query_metadata.tier="gold"\n',
                ],
             },
          });
@@ -1503,7 +1503,7 @@ describe("service/model", () => {
          const { model } = routedModel({
             shapeBindings: [binding("daily", "live")],
             storageFailsAt: "run",
-            modelNotes: ['## materialization.queryMetadata.tier="silver"\n'],
+            modelNotes: ['## query_metadata.tier="silver"\n'],
          });
 
          const first = model.getDeclaredQueryMetadata();
@@ -1520,8 +1520,8 @@ describe("service/model", () => {
          const { model } = routedModel({
             shapeBindings: [binding("daily", "live")],
             storageFailsAt: "run",
-            sourceNotes: { daily: ['#@ queryMetadata.tier="gold"'] },
-            namedQueryNotes: { daily: ['#@ queryMetadata.tier="forged"'] },
+            sourceNotes: { daily: ['#@ query_metadata.tier="gold"'] },
+            namedQueryNotes: { daily: ['#@ query_metadata.tier="forged"'] },
          });
 
          expect(model.getDeclaredSourceQueryMetadata()).toEqual([

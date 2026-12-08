@@ -327,9 +327,9 @@ describe("load error paths: recompiles, outside paths and every load", () => {
       const env = await environment();
       const twoNamed = `##! experimental.persistence
 source: raw is duckdb.sql("SELECT 1 AS x")
-#@ persist name="t"
+#(materialize) name="t"
 source: a is raw -> { group_by: x }
-#@ persist name="t"
+#(materialize) name="t"
 source: b is raw -> { select: x }
 `;
       const dryRun = (scope: string) => {

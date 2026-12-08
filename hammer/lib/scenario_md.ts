@@ -1088,7 +1088,7 @@ function parseMarkdown(text: string, fallbackId: string): ParsedMd {
                    : attrs.clear
                      ? "clear"
                      : "full";
-            // `fresh=<seconds>` / `asof=<iso>` / `fallback=<live|stale_ok|fail>`
+            // `fresh=<seconds>` / `asof=<iso>` / `fallback=<live|stale_ok>`
             // stamp freshness fields onto each bound entry — for exercising the
             // freshness gate (age = now - asof vs the window).
             steps.push({
@@ -1619,7 +1619,7 @@ function parseOrchestratedBody(body: string[]): {
  *   cannot look up its `sourceEntityId` and uses the source name as the handle.
  *   Say it out loud in the markdown: without the attribute an unknown source is
  *   a typo and still throws.
- * - `fallback=<live|stale_ok|fail>`, `asof=<iso>`, `fresh=<seconds>` — stamp the
+ * - `fallback=<live|stale_ok>`, `asof=<iso>`, `fresh=<seconds>` — stamp the
  *   freshness fields on THIS entry. `## Bind` stamps every entry with one value,
  *   so a MIXED set is only expressible here — and mixed is the normal case for a
  *   host, since it stamps per generation.
@@ -2648,7 +2648,7 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                };
                const sources = Object.values(pkg.buildPlan?.sources ?? {});
                // One row per DISTINCT source name: `source | writes` (the resolved
-               // `#@ persist name=`, else the source name). Sorted both sides so the
+               // `name=`, else the source name). Sorted both sides so the
                // comparison is order-independent — build iteration order is not a
                // contract.
                const actual = [

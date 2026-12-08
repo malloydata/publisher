@@ -513,9 +513,9 @@ source: big_inc is big extend {
             expect(ledgerOf(second)?.ledger?.coveredThrough).toBe(
                "9007199254740995",
             );
-            // The range is [993, 995): half-open at the frontier, so 995 waits
-            // for the next run. Through a JS Number its end read as …996 and
-            // took 995 early, past the boundary the ledger records.
+            // The range is past 993 and through 995, read exactly: through
+            // a JS Number its end read as …996 and recorded past the rows
+            // the table holds.
             const rows = await sql(
                `SELECT row_to_json(t) AS row FROM (SELECT id::text AS id FROM ${table(
                   "big_inc",
@@ -525,6 +525,7 @@ source: big_inc is big extend {
                "9007199254740991",
                "9007199254740993",
                "9007199254740994",
+               "9007199254740995",
             ]);
          },
          { timeout: 60_000 },

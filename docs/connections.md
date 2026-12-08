@@ -161,6 +161,8 @@ Set `dbmeta` to copy BigQuery table and column descriptions onto the schema Mall
 ```
 
 Malloy annotates each described table and column with `#(dbmeta) description="..."`.
+`description=` is the only key the route reads, so a `#(dbmeta)` written in a model with any other
+key fails the load as `dbmeta-unknown-key`.
 In `get_context`, a source, join or field with no `#(doc)` or `#"` doc string of its own takes its
 table's or column's description, marked `docs_source` or `description_source` `"dbmeta"` in the
 response. That text is doc text like any other: it is embedded when an embedding provider is
@@ -447,18 +449,39 @@ only one, and any other value, or a repeated parameter, is a 400.
 - **Collations** are the identities a materialization's column contract
   records: `binary` for byte order, else the engine's (`postgres:…`,
   `bigquery:und:ci`, `duckdb:nocase`). A column that is not a string reads
-  `null`; a record's members carry neither field. The columns come from the
-  same read a build's contract is captured from, so they answer what a build
-  would record.
+  `null`. A record's members carry neither field, except on BigQuery (below).
+  The columns come from the same read a build's contract is captured from, so
+  they answer what a build would record.
+- **On a BigQuery table**, every field below a `STRUCT` column, or an array of
+  one, is listed too, by dotted path (`hits.page.pagePath`), with its
+  `nativeType` and, for a string, its own `collation`. A `STRUCT` carries no
+  collation of its own. A field the plain listing leaves out is listed too: a
+  name that is not a plain identifier, or a field nested deeper than the
+  listing goes. It is typed as Malloy would type it (`sql native` for a type
+  Malloy does not know), and it follows its record and the members listed
+  under it. It is listed for its collation, and a query may not be able to
+  name it by that path.
+- **`relationKind`** says what the catalog says the relation is (`table`,
+  `view`, `materialized_view`, `foreign_table`, ...). On BigQuery only a
+  `table` reports collations; a view, a materialized view or an external table
+  (`foreign_table`) answers `collationUnsupported` with its columns typed.
+- **`collationRead`**, on BigQuery only, says where the collations were read:
+  `information_schema` (the dataset's `INFORMATION_SCHEMA`, which a build
+  reads) or `table_metadata` (the table's own metadata, for an account refused
+  the dataset's `INFORMATION_SCHEMA`). A `publisher` proxy trusts a host's
+  answer only when it says `relationKind: "table"` and
+  `collationRead: "information_schema"`.
 - **`collationUnsupported`** with a reason replaces `defaultCollation` when
   collations are not reported: the connection has no collation reader
   (Snowflake reports `nativeType` and this), the relation is not one the
-  catalog lists (a DuckDB file path, a view), or the read failed. The rest of
-  the table read still answers.
+  catalog lists (a DuckDB file path, a view), or the read failed, including a
+  BigQuery table with a `STRUCT` column, or an array of one, whose fields
+  could not be read. The rest of the table read still answers.
 
 The collation read runs after the table itself was read, on the same path, and
 is held to what the connection's own reads allow: a `managed` DuckLake
-connection reads only its `main` schema and its `readableSchemas`, and a DuckDB
+connection reads only its `main` schema, its `readableSchemas` and the schema
+each storage destination over its catalog writes into, and a DuckDB
 connection only a table or view its catalog lists as its own, never a file or
 one of DuckDB's own relations.
 
@@ -520,7 +543,7 @@ never replaced by a later snapshot that may be another table's.
 | Connection                   | Collations                                                                                          | Stats                                                                                                                                    |
 | ---------------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | Postgres                     | `pg_attribute` types and collations; the database default; not for an index or a sequence          | `reltuples` (banded), total relation size, a partitioned table's partitions summed; a table, partitioned table or materialized view only |
-| BigQuery                     | the dataset's `INFORMATION_SCHEMA`; the table's default collation                                   | the dataset's `__TABLES__`: exact rows, bytes, last modified; not for a view or an external table                                        |
+| BigQuery                     | the dataset's `INFORMATION_SCHEMA`; the table's default collation; not for a view                   | the dataset's `__TABLES__`: exact rows, bytes, last modified; not for a view or an external table                                        |
 | DuckDB, MotherDuck           | `DESCRIBE` and the table's definition; the session's default; a table the catalog lists             | `count(*)` (`method: "counted"`) of a table the catalog lists; declined, `estimated_size` (`method: "catalog"`, banded from 0)           |
 | DuckLake                     | as DuckDB                                                                                           | the catalog's metadata tables (`method: "catalog"`): live rows net of deletes, file bytes, last row change; never a count                |
 | Snowflake                    | `information_schema.columns` types; `collationUnsupported`                                          | `INFORMATION_SCHEMA.TABLES` `ROW_COUNT`, `BYTES`, `LAST_ALTERED`, for a base table                                                       |

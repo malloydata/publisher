@@ -11,7 +11,7 @@
  * - `run: ops -> by_carrier`: an exact call, recognized from its text
  *   (`extractRunViewCall`) and confirmed by the public result schema
  *   (`resultExplore.name` is the view's name; a hand-written look-alike with
- *   identical SQL is `__stage0`, plan Evidence 4);
+ *   identical SQL is `__stage0`);
  * - `run: ops -> by_carrier -> { … }`: a query that starts from the view,
  *   which only its text shows; its later stages read the stored result;
  * - never `ops -> by_carrier + { … }` (a refinement changes the view's own
@@ -80,7 +80,6 @@ import {
    type PersistedQueryPlan,
    type PersistedViewPlan,
 } from "../domain/table_plans";
-import type { StoredTier } from "../domain/vocabulary";
 import { SourceMap } from "../text/source_map";
 import { compileDeclaringFileVariant } from "./declaring_file_variant";
 import {
@@ -127,7 +126,7 @@ interface ViewVariantHost {
 /** A persisted view's answer, for the router. */
 export interface ViewAnswer {
    runnable: QueryMaterializer;
-   /** The view's table: its address, tier and as-of. */
+   /** The view's table: its address and as-of. */
    table: ViewTable;
    /**
     * For a view altered outside its build: how its `virtual()` handle
@@ -162,7 +161,6 @@ export interface ViewAnswer {
 export interface ViewTable {
    /** The table's `sourceEntityId`, when the plan knows it. */
    tableId?: string;
-   tier: StoredTier;
    /** Bound to the package at all. */
    built: boolean;
    /** Bound, but past its freshness window. */
@@ -335,7 +333,7 @@ export class PersistedViewServe {
       // An unnamed run target is always declined (`offTarget` is set).
       if (offTarget || !localName) throw offTarget;
       // An exact call shows in the public result schema; a query that goes on
-      // past the view shows only in its text (Evidence 4).
+      // past the view shows only in its text.
       if (call.laterStages === 0) {
          const result = await args.authorRunnable.getPreparedResult({
             ...(args.givens ? { givens: args.givens as never } : {}),
@@ -399,7 +397,7 @@ export class PersistedViewServe {
       const bound =
          tableId !== undefined ? pinned.snapshot.entries[tableId] : undefined;
       if (!bound || tableId === undefined) {
-         return { ...withId, tier: "database", built: false, stale: false };
+         return { ...withId, built: false, stale: false };
       }
       const dataAsOf = bound.dataAsOf ? { dataAsOf: bound.dataAsOf } : {};
       const asOfBuild = bound.asOfBuild ? { asOfBuild: true as const } : {};
@@ -423,7 +421,6 @@ export class PersistedViewServe {
          return {
             ...withId,
             ...dataAsOf,
-            tier: "database",
             built: true,
             stale: false,
             binding: held,
@@ -439,7 +436,6 @@ export class PersistedViewServe {
          ? {
               ...withId,
               ...dataAsOf,
-              tier: "database",
               built: true,
               stale: false,
               databaseTable: fresh,
@@ -449,7 +445,6 @@ export class PersistedViewServe {
          : {
               ...withId,
               ...dataAsOf,
-              tier: "database",
               built: true,
               stale: true,
            };

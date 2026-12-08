@@ -195,7 +195,7 @@ function seed(t: ExoticType): string[] {
 const MODEL = `##! experimental { persistence }
 source: base is duckdb.table('ex')
 
-#@ persist name="ex_stored"
+#@ persist
 source: s is base -> { select: * }
 `;
 
@@ -505,7 +505,7 @@ describe("R4: a stored table whose every column is left out builds, and its sour
             "m.malloy": `##! experimental { persistence }
 source: base is duckdb.table('ex')
 
-#@ persist name="ex_stored"
+#@ persist
 source: s is base -> { select: x }
 `,
          },

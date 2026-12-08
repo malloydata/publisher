@@ -170,6 +170,12 @@ export interface DestinationAttachMode {
     */
    managed?: boolean;
    /**
+    * For a managed connection: the schemas its environment's storage
+    * destinations over the same catalog write extracts into, which its
+    * storage secret reaches beside `main` and `readableSchemas`.
+    */
+   extractSchemas?: string[];
+   /**
     * First-attach settings, which DuckLake fixes in the catalog when it creates
     * it and ignores on a catalog that already exists. Only a catalog create
     * (the admin API's POST /catalogs) sets them.
@@ -266,12 +272,71 @@ export interface Introspector {
 export type ApiTableStats = components["schemas"]["TableStats"];
 
 /**
+ * What a table route's relation is, as a table read with
+ * `include=collations` reports it in `relationKind`. On BigQuery `table`
+ * covers a base table, a snapshot and a clone, whose columns carry their own
+ * collations, and `foreign_table` is an external table; `relation` is a
+ * kind the catalog names but this list does not.
+ */
+export const RELATION_KINDS = [
+   "table",
+   "partitioned_table",
+   "materialized_view",
+   "view",
+   "foreign_table",
+   "index",
+   "partitioned_index",
+   "sequence",
+   "toast_table",
+   "composite_type",
+   "relation",
+] as const;
+
+/** One of {@link RELATION_KINDS}. */
+export type RelationKind = (typeof RELATION_KINDS)[number];
+
+/**
+ * A relation kind in words, for a message: `materialized view`, `TOAST
+ * table`. On BigQuery (Malloy dialect `standardsql`) a `foreign_table` is an
+ * external table, the name BigQuery gives it.
+ */
+export function relationKindWords(
+   kind: RelationKind,
+   dialect?: string,
+): string {
+   if (kind === "toast_table") return "TOAST table";
+   if (kind === "foreign_table" && dialect === "standardsql") {
+      return "external table";
+   }
+   return kind.replace(/_/g, " ");
+}
+
+/**
+ * Where a BigQuery table read with `include=collations` read its collations,
+ * in `collationRead`: `information_schema`, the dataset's
+ * `INFORMATION_SCHEMA`, which a build reads too; `table_metadata`, the
+ * table's own metadata (BigQuery's `tables.get`), which a build does not
+ * read.
+ */
+export const COLLATION_READS = [
+   "information_schema",
+   "table_metadata",
+] as const;
+
+/** One of {@link COLLATION_READS}. */
+export type CollationRead = (typeof COLLATION_READS)[number];
+
+/**
  * The collation fields a table read with `include=collations` carries, as a
  * proxy relays them from its remote (`method: "host"`).
  */
 export interface ForwardedCollations {
    method: "host";
    asOf: string;
+   /** What the remote read the relation as; absent when it did not read it. */
+   relationKind?: RelationKind;
+   /** BigQuery: where the remote read the collations. */
+   collationRead?: CollationRead;
    columns?: {
       name: string;
       nativeType: string;
@@ -281,6 +346,21 @@ export interface ForwardedCollations {
    defaultCollation?: string | null;
    collationUnsupported?: string;
 }
+
+/**
+ * `collationUnsupported` for a BigQuery table with more field paths than its
+ * read takes. It holds until the table changes.
+ */
+export const TOO_MANY_FIELD_PATHS =
+   "The table has too many fields to read their collations";
+
+/**
+ * `collationUnsupported` for a proxy's relayed answer whose column list it
+ * cut, or which held a column it could not relay. It holds until the table
+ * changes.
+ */
+export const RELAYED_COLUMNS_CUT =
+   "The remote's column list was too long, or held a column that could not be relayed";
 
 /** One connection type's entry in the registry. */
 export interface ConnectionDialect {

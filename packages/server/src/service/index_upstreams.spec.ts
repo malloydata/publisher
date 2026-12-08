@@ -102,7 +102,7 @@ describe("BuildPlan.indexes", () => {
 
    it("lists the persisted source an extension of it reads (the motivating case)", async () => {
       const plan = await load(`${FLAG}
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders is ${ROWS} -> { select: * }
 
 source: orders_live is orders extend {
@@ -126,7 +126,7 @@ source: orders_live is orders extend {
 
    it("lists a persisted source's own table for an index on it", async () => {
       const plan = await load(`${FLAG}
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders is ${ROWS} -> { select: * } extend {
    #(index)
    dimension: region_label is concat('r-', region)
@@ -139,7 +139,7 @@ source: orders is ${ROWS} -> { select: * } extend {
 
    it("lists every source on a reach that extends, an extension of an extension included; two entries sharing a fingerprint both appear", async () => {
       const plan = await load(`${FLAG}
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders is ${ROWS} -> { select: * }
 
 source: orders_live is orders extend {
@@ -159,9 +159,9 @@ source: orders_more is orders_live extend {
 
    it("lists a persisted source reached only through a join, at depth 1 and 2", async () => {
       const plan = await load(`${FLAG}
-#@ persist name="accounts_t"
+#(materialize) name="accounts_t"
 source: accounts is ${ACCOUNTS} -> { select: * }
-#@ persist name="tiers_t"
+#(materialize) name="tiers_t"
 source: tiers is ${TIERS} -> { select: * }
 
 source: accounts_live is ${ACCOUNTS} extend {
@@ -188,7 +188,7 @@ source: orders_deep is ${ROWS} extend {
 
    it("lists a persisted source a query stage reads, and the one beneath it (a query over an inline extension, #2187)", async () => {
       const plan = await load(`${FLAG}
-#@ persist name="daily_t"
+#(materialize) name="daily_t"
 source: daily is ${ROWS} -> { group_by: region, account_id; aggregate: total is amount.sum() }
 
 source: summary is daily -> { select: * } extend {
@@ -213,7 +213,7 @@ source: staged is daily extend {
 
    it("lists a persisted source a .sql() %{ } embed reads", async () => {
       const plan = await load(`${FLAG}
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders is ${ROWS} -> { select: * }
 
 source: embedded is duckdb.sql("""select region, amount from %{ orders }""") extend {
@@ -315,7 +315,7 @@ source: orders is ${ROWS} extend {
    it("is null for a compose() source on the reach, inside a join included", async () => {
       const plan =
          await load(`##! experimental { persistence composite_sources }
-#@ persist name="orders_t"
+#(materialize) name="orders_t"
 source: orders is ${ROWS} -> { select: * }
 source: a is ${ACCOUNTS}
 source: b is ${ACCOUNTS}

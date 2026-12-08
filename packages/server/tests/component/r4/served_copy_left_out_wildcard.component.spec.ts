@@ -21,7 +21,7 @@ import {
 import { rowDifference } from "./harness";
 
 const MODEL = `##! experimental.persistence
-#@ persist name="odd_columns"
+#(materialize) name="odd_columns"
 source: odd is duckdb.sql("""
   SELECT 1 AS id, INTERVAL 3 DAY AS iv, 'x'::BLOB AS bl, 'a' AS tag
   UNION ALL SELECT 2, INTERVAL 1 DAY, 'y'::BLOB, 'b'

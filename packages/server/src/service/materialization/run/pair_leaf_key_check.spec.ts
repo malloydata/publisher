@@ -24,7 +24,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { DatabaseTier } from "./database_build_strategy";
 import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
 import { installSettings } from "../../../test_helpers/settings_env";
-import { computeSourceEntityId } from "../plan/build_plan";
+import { computeSourceEntityId } from "../plan/addressing";
 import { compilePackageBuildPlan } from "../plan/build_plan_compile";
 import type { MaterializePlan } from "../domain/table_plans";
 import {
@@ -209,15 +209,20 @@ describe("a pair table's leaf key check, on a build", () => {
    // any table is written: a run that fails part-way, or a rewrite that
    // brings a NULL or repeated key, never leaves a pass bound over rows it
    // did not check.
-   it("is forgotten on the models' database bindings when a run is about to write the table", () => {
+   it("is forgotten on the models' database bindings when a run is about to write the table", async () => {
       const model = {
          setServedCopyContext: () => {},
          setStringCapabilityReader: () => {},
          setScopeFactsRecorder: () => {},
          prepareServedCopy: async () => {},
+         prepareServedCopyOver: async () => {},
+         refreshStringCapabilities: async () => {},
+         servedCopyStale: () => false,
+         recordScopeFactsOver: async () => {},
          persistedViewBuilds: () => [],
          servedCopyProblems: () => [],
          gateLoadWarnings: () => [],
+         physicalTableReads: () => [],
          storedColumnTypeMismatches: () => [],
          // `segs`, keyed on seg_id, as a bind reads the models' primary keys.
          getModelDef: () => ({
@@ -257,7 +262,7 @@ describe("a pair table's leaf key check, on a build", () => {
          materialization
             .snapshot()
             .bindings.find((b) => b.virtualHandle === "a");
-      materialization.bind({
+      await materialization.bindCompiled({
          databaseAsGiven: true,
          database: {
             a: {
@@ -272,7 +277,7 @@ describe("a pair table's leaf key check, on a build", () => {
       expect(bound()?.tablePath).toBe('"flights_pairs"');
       expect(bound()?.primaryKeys).toBeUndefined();
       // A later bind whose contract records a check again pushes it.
-      materialization.bind({
+      await materialization.bindCompiled({
          databaseAsGiven: true,
          database: {
             a: {

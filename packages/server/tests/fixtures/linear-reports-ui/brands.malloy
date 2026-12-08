@@ -1,5 +1,5 @@
 ##! experimental.givens
-##| artifact { layout=linear title="Brands"
+##| artifact { layout="linear" title="Brands"
   tiles=[
     "brands_tiles -> amount_by_brand",
     "brands_tiles -> orders_by_region"

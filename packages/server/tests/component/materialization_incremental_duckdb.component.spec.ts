@@ -39,7 +39,7 @@ const PKG = "pkg";
 const MODEL = `##! experimental.persistence
 source: ev is duckdb.table('ev')
 
-#@ persist name="events" refresh="incremental" watermark="loaded_at" merge_key="id"
+#(materialize) name="events" refresh="incremental" watermark="loaded_at" merge_key="id"
 source: events is ev -> { select: id, loaded_at, amt }
 `;
 
@@ -51,7 +51,7 @@ type Entry = {
    lateRows?: { count: number };
 };
 
-describe("an incremental #@ persist source on a DuckDB connection", () => {
+describe("an incremental #(materialize) source on a DuckDB connection", () => {
    let root: string;
    let envPath: string;
    let db: DuckDBConnection;
@@ -230,8 +230,11 @@ describe("an incremental #@ persist source on a DuckDB connection", () => {
 
    it("counts and warns of a row stamped below the newest stored row, and a reseed writes it", async () => {
       await build();
+      // Row 4 is stamped below where the delta starts (the recorded mark of
+      // a zone-less watermark is capped twelve hours back); row 6, newer,
+      // moves the mark on, so a delta runs and its late-row check finds row 4.
       await sql(
-         `INSERT INTO ev VALUES (4, date_trunc('second', LOCALTIMESTAMP - INTERVAL 150 MINUTE)::TIMESTAMP, 400.0)`,
+         `INSERT INTO ev VALUES (4, date_trunc('second', LOCALTIMESTAMP - INTERVAL 13 HOUR)::TIMESTAMP, 400.0), (6, date_trunc('second', LOCALTIMESTAMP - INTERVAL 30 MINUTE)::TIMESTAMP, 0.0)`,
       );
       await tick();
       const delta = await build();
@@ -241,13 +244,13 @@ describe("an incremental #@ persist source on a DuckDB connection", () => {
       expect(warned).toHaveLength(1);
       expect(warned[0]).toContain("1 row");
       const missed = await servedAndLive();
-      expect(missed.served).toMatchObject({ n: 2, servedFrom: "database" });
+      expect(missed.served).toMatchObject({ n: 3, servedFrom: "database" });
 
       const reseeded = await build({ reseed: true });
       expect(entryOf(reseeded).refresh).toBe("full");
       const { served, live } = await servedAndLive();
       expect({ n: served.n, total: served.total }).toEqual(live);
-      expect(live).toEqual({ n: 3, total: 430 });
+      expect(live).toEqual({ n: 4, total: 430 });
       expect(await lateRowWarnings()).toEqual([]);
    });
 });

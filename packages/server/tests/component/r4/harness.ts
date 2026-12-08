@@ -86,7 +86,7 @@ import type { PlannedTable } from "../../../src/service/materialization/serve/qu
 import {
    buildSQLOf,
    plannedSources,
-} from "../../../src/service/materialization/plan/build_plan";
+} from "../../../src/service/materialization/plan/addressing";
 import { computePackageBuildPlan } from "../../../src/service/materialization/plan/build_plan_compile";
 import {
    addressSQL,
@@ -297,7 +297,7 @@ export interface R4Fixture {
       freshness: {
          dataAsOf: string;
          freshnessWindowSeconds: number;
-         freshnessFallback: "live" | "stale_ok" | "fail";
+         freshnessFallback: "live" | "stale_ok";
       },
    ): () => void;
    /** One query under the bindings already set, with nothing around it. */

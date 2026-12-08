@@ -42,9 +42,9 @@ setDefaultTimeout(300_000);
 const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
 const ENV = "e";
 
-/** A named query, `#@ persist storage=`, and a source, `#(materialize) storage=`, over one table. */
+/** A query-shaped source, `#@ persist storage=`, and a source, `#(materialize) storage=`, over one table. */
 const RETIRED = `#@ persist storage="lake" freshness.window="1h"
-query: order_rows is pg.table('public.orders') -> { select: id, amount, code, total }
+source: order_rows is pg.table('public.orders') -> { select: id, amount, code, total }
 
 #(materialize) storage="lake" freshness.fallback="live"
 source: orders is pg.table('public.amounts') -> { select: id, amount } extend {
@@ -123,6 +123,14 @@ source: rolled is pg.table('public.amounts') -> { select: id, amount } extend {
 /** A storage= destination with no managed connection over its catalog. */
 const ORPHANED = `#(materialize) storage="elsewhere"
 source: orders is pg.table('public.orders') -> { select: id }
+`;
+
+/** storage= declarations with fallbacks the grammar refuses, over a configured destination. */
+const BAD_FALLBACK = `#@ persist storage="lake" freshness.fallback="fail"
+source: retired_rows is pg.table('public.orders') -> { select: id }
+
+#(materialize) storage="lake" freshness.fallback="bogus"
+source: bogus_rows is pg.table('public.amounts') -> { select: id }
 `;
 
 interface Run {
@@ -265,6 +273,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
          ["retired", RETIRED],
          ["chained", CHAINED],
          ["orphaned", ORPHANED],
+         ["bad_fallback", BAD_FALLBACK],
          ["spellings", SPELLINGS],
          ["standalone", STANDALONE],
          ["rolled", ROLLED],
@@ -345,7 +354,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
    let address: string;
    let firstEntry: Entry;
 
-   it('plans a #@ persist storage= query as a generated extract, inferring compare="exact" and a cast', async () => {
+   it('plans a #@ persist storage= source as a generated extract, inferring compare="exact" and a cast', async () => {
       const plan = (await (
          await fetch(`${api("retired")}/build-plan`)
       ).json()) as {
@@ -362,7 +371,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
             generatedFrom: {
                modelPath: "retired.malloy",
                annotation: "persist",
-               queryName: "order_rows",
+               sourceName: "order_rows",
             },
             exactCompare: ["code"],
          },
@@ -379,16 +388,16 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       );
       expect(warnings.map((w) => w.message)).toEqual([
          expect.stringContaining(
-            `retired.malloy:2: [storage-rewritten] order_rows's storage="lake" is retired: it is read only from its extract into credible.${table("retired", "order_rows")}, never live. compare="exact" is inferred on code`,
+            `retired.malloy:2: [storage-rewritten] order_rows: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("retired", "order_rows")}" freshness.window="1h"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release. compare="exact" is inferred on code`,
          ),
-         `retired.malloy:5: [storage-rewritten] orders's storage="lake" is retired: it is read only from its extract into credible.${table("retired", "orders")}, never live. freshness.fallback="live" is not applied: an extract is never answered live.`,
+         `retired.malloy:5: [storage-rewritten] orders: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("retired", "orders")}"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release. freshness.fallback="live" is not applied: an extract is never answered live.`,
       ]);
       expect(warnings[0].message).toContain("total is cast to numeric(38,");
    });
 
    it("answers 409 EXTRACT_AWAITING_BUILD before its first generation, never live", async () => {
       for (const malloy of [
-         "run: order_rows",
+         "run: order_rows -> { select: * }",
          "run: order_totals -> { aggregate: n }",
          "run: orders -> { aggregate: n }",
       ]) {
@@ -609,6 +618,19 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       );
    });
 
+   it("fails the load of a storage= declaration whose freshness.fallback is fail or any other value outside live and stale_ok, before the rewrite", async () => {
+      const errors = (await status()).loadErrors ?? [];
+      const failed = JSON.stringify(
+         errors.find((e) => e.package === "bad_fallback"),
+      );
+      expect(failed).toContain(
+         'bad_fallback.malloy:2: [persist-invalid] #@ persist on retired_rows: `freshness.fallback=\\"fail\\"` is no longer supported',
+      );
+      expect(failed).toContain(
+         "bad_fallback.malloy:5: [materialize-invalid] #(materialize) on bogus_rows: has a freshness.fallback= that is not one of live, stale_ok",
+      );
+   });
+
    it("refuses a rollup over a rewritten base alone, and builds the rollups whose storage= it drops in the warehouse", async () => {
       expect(
          ((await status()).loadErrors ?? []).filter(
@@ -674,8 +696,8 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       const pkg = (await (await fetch(api("spellings"))).json()) as {
          warnings?: { code?: string; message: string }[];
       };
-      const dropped = (subject: string, line: number) =>
-         `spellings.malloy:${line}: [storage-rewritten] a rollup on ${subject} declares storage=, which is retired: it is built in ${subject}'s own warehouse instead`;
+      const dropped = (subject: string, line: number, dest: string) =>
+         `spellings.malloy:${line}: [storage-rewritten] a rollup on ${subject}: \`storage="${dest}"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This fails the load in the next release.`;
       expect(
          (pkg.warnings ?? [])
             .filter(
@@ -684,15 +706,17 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
                   (w.code === "rollup-not-built" &&
                      w.message.includes("reads the extract into")),
             )
-            .map((w) => [w.code, w.message.split(", never live.")[0]]),
+            .map((w) => [w.code, w.message.split(". It is served")[0]]),
       ).toEqual([
          [
             "storage-rewritten",
-            `spellings.malloy:2: [storage-rewritten] base's storage="lake" is retired: it is read only from its extract into ${into}`,
+            expect.stringContaining(
+               `spellings.malloy:2: [storage-rewritten] base: \`storage="lake"\` is retired: write \`#(extract) into="${into}"`,
+            ),
          ],
-         ["storage-rewritten", dropped("named", 10)],
-         ["storage-rewritten", dropped("split", 16)],
-         ["storage-rewritten", dropped("split", 18)],
+         ["storage-rewritten", dropped("named", 10, "lake")],
+         ["storage-rewritten", dropped("split", 16, "lake")],
+         ["storage-rewritten", dropped("split", 18, "other")],
          [
             "rollup-not-built",
             `spellings.malloy:2: [rollup-not-built] base stores a table over base, which reads the extract into ${into}: an extract's refresh would not rebuild it. Drop the rollup, or drop storage= from base`,
@@ -719,10 +743,14 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
       expect(
          (body.warnings ?? [])
             .filter((w) => w.code === "storage-rewritten")
-            .map((w) => w.message.split(" never live.")[0]),
+            .map((w) => w.message.split(". It is served")[0]),
       ).toEqual([
-         `retired.malloy:2: [storage-rewritten] order_rows's storage="lake" is retired: it is read only from its extract into credible.${table("retired", "order_rows")},`,
-         `retired.malloy:5: [storage-rewritten] orders's storage="lake" is retired: it is read only from its extract into credible.${table("retired", "orders")},`,
+         expect.stringContaining(
+            `retired.malloy:2: [storage-rewritten] order_rows: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("retired", "order_rows")}"`,
+         ),
+         expect.stringContaining(
+            `retired.malloy:5: [storage-rewritten] orders: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("retired", "orders")}"`,
+         ),
       ]);
    });
 

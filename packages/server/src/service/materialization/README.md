@@ -7,8 +7,7 @@ queries), answered when, and only when, the answer equals live; and an
 **extract** (`#(extract)`), a copy that replaces its origin and never answers
 live. The contract is [`docs/materialization.md`](../../../../../docs/materialization.md)
 for stored tables and [`docs/extracts.md`](../../../../../docs/extracts.md)
-for extracts. This file is the domain model of record and the map; the
-materialization v2 plan is historical.
+for extracts. This file is the domain model of record and the map.
 
 ## The domain model
 
@@ -16,8 +15,8 @@ materialization v2 plan is historical.
 
 - **Stored:** a cache in the source's own warehouse. It must equal live (R4
   checks it). A declaration it cannot build is answered live, and a stale
-  table falls back per its `freshness.fallback` (`live`, the default, and
-  `fail` answer live; `stale_ok` keeps reading the table).
+  table falls back per its `freshness.fallback` (`live`, the default,
+  answers live; `stale_ok` keeps reading the table).
 - **Extract:** a copy in a managed DuckLake catalog that replaces its origin.
   It never answers live.
 
@@ -52,7 +51,7 @@ mechanisms is written down here, and nowhere left implicit.
 | ------- | ------ | ------- |
 | Address inputs | the connection digest, the compiled SQL, the table fold and the upstream schemas; the same in every package that compiles it | the extract query's Malloy text and the definitions it reads, `into=`, the environment and package, and each read connection's identity; never the emitted SQL, so a Malloy upgrade alone does not re-address it |
 | Build protocol and generations | pre-build key checks, a staging table, the contract capture, a swap onto a stable name, the ownership mark, the post-build key checks, the ledger; no generation | a claim on the per-address head row, a write-once generation `<address>__g<N>`, the origin findings checked in the transaction, a tagged commit; the echoed manifest entry is the binding |
-| Freshness consequence | `window` passed means stale, and a stale table falls back per its `freshness.fallback`: `live` (the default) and `fail` answer live, `stale_ok` keeps reading the table | `window` passed means stale, which is a signal; `max` is the hard expiry, past which readers are refused |
+| Freshness consequence | `window` passed means stale, and a stale table falls back per its `freshness.fallback`: `live` (the default) answers live, `stale_ok` keeps reading the table | `window` passed means stale, which is a signal; `max` is the hard expiry, past which readers are refused |
 | Outcome fallback | a valid declaration this deployment cannot build is refused alone and answered live | refused alone, and readers are answered 409 |
 | Correctness invariant | equals live (R4) | equals the origin at its `dataAsOf`, under its declared comparisons |
 
@@ -78,8 +77,9 @@ mechanisms is written down here, and nowhere left implicit.
   zone-dependent values were computed when it was built.
 - **P7, served equals live, with bindings content-addressed.** A stored
   table equals live, which the R4 harness proves. An extract's invariant is stated: it
-  equals its origin at `dataAsOf` under its declared comparisons. The harness
-  that proves it is owed; none exists yet.
+  equals its origin at `dataAsOf` under its declared comparisons, which the
+  extract conformance harness proves on DuckDB and Postgres origins against
+  goldens (`tests/component/r4/extract_conformance.component.spec.ts`).
 
 ## Layers
 

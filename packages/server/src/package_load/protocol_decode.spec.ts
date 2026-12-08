@@ -285,6 +285,46 @@ describe("checkLoadPackageResult", () => {
       ).toThrow(/serialized model "m\.malloy" has givens of kind number/);
    });
 
+   describe("the refusal a load ships", () => {
+      const inventory = {
+         sqlSources: [],
+         tablePaths: [],
+         expressions: [],
+         byConnection: [],
+      };
+      const refusal = {
+         gateText: "m.malloy: invalid. [code]",
+         authorSql: [["m.malloy", inventory]],
+      };
+
+      it("accepts a refusal with its gate text and author SQL", () => {
+         const msg = result({ refused: refusal });
+         expect(checkLoadPackageResult(msg)).toBe(msg as never);
+      });
+
+      it("rejects a refusal that is not a record, has no gate text, or no author SQL list", () => {
+         for (const refused of [
+            "refused",
+            [],
+            { ...refusal, gateText: "" },
+            { ...refusal, gateText: 1 },
+            { gateText: refusal.gateText },
+            { ...refusal, authorSql: {} },
+            // Each entry is a model's path and its author SQL inventory.
+            { ...refusal, authorSql: ["m.malloy"] },
+            { ...refusal, authorSql: [["m.malloy"]] },
+            { ...refusal, authorSql: [[1, inventory]] },
+            { ...refusal, authorSql: [["m.malloy", null]] },
+            { ...refusal, authorSql: [["m.malloy", { sqlSources: [] }]] },
+            { ...refusal, authorSql: [["m.malloy", inventory, "extra"]] },
+         ]) {
+            expect(() => checkLoadPackageResult(result({ refused }))).toThrow(
+               /refused that is not a refusal/,
+            );
+         }
+      });
+   });
+
    describe("the serving identity a load ships", () => {
       const walk = () => ({ workflows: new Map(), sets: new Map() });
       const withRead = (workflowsRead: unknown) =>

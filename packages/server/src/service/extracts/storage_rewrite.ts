@@ -26,7 +26,7 @@
  *   catalog, and the table `<file>__<target>__<4 hex of the model path>`, or
  *   `name=`'s leaf when one is declared.
  * - `freshness.window=`, `refresh=`, `watermark=`, `merge_key=` and
- *   `lookback=` carry over. `freshness.fallback=` and `queryMetadata=` are
+ *   `lookback=` carry over. `freshness.fallback=` and `query_metadata=` are
  *   not applied (an extract is never answered live), each named in the
  *   declaration's `storage-rewritten` warning, as is `#@ -persist` on a
  *   source built on it, which reads the copy.
@@ -43,6 +43,7 @@
  * destination.
  */
 
+import { freshnessFallbackProblem } from "../materialization/domain/freshness";
 import { createHash } from "crypto";
 import { Annotations } from "@malloydata/malloy";
 import type { Tag } from "@malloydata/malloy-tag";
@@ -51,11 +52,7 @@ import {
    type SourceRoot,
    type Uncarried,
 } from "../governance/ir/source_root";
-import {
-   placedNameOf,
-   readRoute,
-   storageOf,
-} from "../materialization/plan/declaration";
+import { readRoute, storageOf } from "../materialization/plan/declaration";
 import { declaresRoute, sigilLineOpens } from "../annotation_reader";
 
 /** One note as the scan parsed it: its text, 0-based line and UTF-16 span (its line break excluded). */
@@ -171,6 +168,8 @@ export interface StorageRewritten {
    destination: string;
    /** The `into=` value: `<managed connection>.<table>`. */
    into: string;
+   /** The `#(extract)` note it is rewritten to: what its author writes in its place. */
+   note: string;
    generatedFrom: GeneratedFrom;
    /** What it declared that the extract does not apply, each a warning part. */
    notApplied: string[];
@@ -210,6 +209,9 @@ export interface StorageRewriteResult {
 /** Cheap: whether a file's text could hold a `storage=` declaration at all. */
 export const MAY_DECLARE_STORAGE = /\bstorage\s*=/;
 
+/** What every `storage-rewritten` warning ends its own text with. */
+const FAILS_NEXT_RELEASE = "This fails the load in the next release.";
+
 /** The keys an extract carries over as written. */
 const CARRIED = ["refresh", "watermark", "merge_key", "lookback"] as const;
 
@@ -219,7 +221,7 @@ const READ = new Set([
    "storage",
    "name",
    "freshness",
-   "queryMetadata",
+   "query_metadata",
    "inline",
    ...CARRIED,
 ]);
@@ -281,6 +283,25 @@ export function generatedTableName(
 /** A tag value as `#(extract)` takes it: a double-quoted string. */
 const quoted = (value: string) => JSON.stringify(value);
 
+/**
+ * A key's value as the style rule writes it: a list as `["a","b"]`, a number
+ * unquoted, anything else a quoted string; undefined when it has no value.
+ * An old form a string carries (`merge_key="a,b"`, `lookback="2 days"`) is
+ * carried as written, so the load refuses it on the extract with its rewrite.
+ */
+function written(node: Tag | undefined): string | undefined {
+   if (!node) return undefined;
+   const list = node.array();
+   if (list !== undefined) {
+      const texts = list.map((item) => item.text());
+      if (!texts.every((t): t is string => t !== undefined)) return undefined;
+      return `[${texts.map(quoted).join(",")}]`;
+   }
+   const text = node.text();
+   if (text === undefined) return undefined;
+   return node.scalarType() === "number" ? text : quoted(text);
+}
+
 /** What one definition declares on `storage=`, or undefined when it declares none. */
 function storageDeclaration(def: StorageDefinition):
    | {
@@ -289,12 +310,17 @@ function storageDeclaration(def: StorageDefinition):
         tag: Tag;
         /** Where its keys are: the tag itself, or `persist { … }` inside it. */
         at: (key: string, ...rest: string[]) => string | undefined;
+        /** The key's value as the style rule writes it ({@link written}). */
+        value: (key: string) => string | undefined;
         has: (key: string, ...rest: string[]) => boolean;
         destination: string;
      }
    | undefined {
    const notes = [...def.blockNotes, ...def.notes];
-   const materialize = routeTag(notes, "materialize");
+   // `#(materialize)` on a view or named query refuses `storage=` itself
+   // (plan/materialize_result.ts): never rewritten.
+   const materialize =
+      def.kind === "source" ? routeTag(notes, "materialize") : undefined;
    if (materialize) {
       const destination = storageOf(materialize);
       if (destination) {
@@ -303,14 +329,23 @@ function storageDeclaration(def: StorageDefinition):
             route: "materialize",
             tag: materialize,
             at: (...path) => materialize.text(...path),
+            value: (key) => written(materialize.tag(key)),
             has: (...path) => materialize.has(...path),
             destination,
          };
       }
    }
-   const persist = routeTag(notes, "@");
+   // `#@ persist storage=` on a view or named query fails the load
+   // (persist-retired-key, annotation_reader.ts): never rewritten. On a
+   // source it is rewritten written inside `persist { … }` too, the form
+   // inside winning, even when it names nothing.
+   const persist = def.kind === "source" ? routeTag(notes, "@") : undefined;
    if (persist?.has("persist")) {
-      const destination = storageOf(persist, "persist");
+      const destination = (
+         persist.has("persist", "storage")
+            ? persist.text("persist", "storage")
+            : persist.text("storage")
+      )?.trim();
       if (destination) {
          const at = (...path: string[]) =>
             persist.text("persist", ...path) ?? persist.text(...path);
@@ -321,6 +356,8 @@ function storageDeclaration(def: StorageDefinition):
             route: "@",
             tag: persist,
             at,
+            value: (key) =>
+               written(persist.tag("persist", key) ?? persist.tag(key)),
             has,
             destination,
          };
@@ -333,7 +370,8 @@ function storageDeclaration(def: StorageDefinition):
 function storageAnnotations(def: StorageDefinition): string[] {
    const notes = [...def.blockNotes, ...def.notes];
    const out: string[] = [];
-   const materialize = routeTag(notes, "materialize");
+   const materialize =
+      def.kind === "source" ? routeTag(notes, "materialize") : undefined;
    if (materialize && storageOf(materialize)) out.push("#(materialize)");
    const persist = routeTag(notes, "@");
    // Inside `persist` when it is text there, else beside it: which
@@ -541,14 +579,14 @@ function extractNote(
    const window = decl.at("freshness", "window");
    if (window !== undefined) parts.push(`freshness.window=${quoted(window)}`);
    for (const key of CARRIED) {
-      const value = decl.at(key);
-      if (value !== undefined) parts.push(`${key}=${quoted(value)}`);
+      const value = decl.value(key);
+      if (value !== undefined) parts.push(`${key}=${value}`);
    }
    // Anything else is carried as written, so #(extract) refuses what it
    // does not read (extract-unknown-key) rather than drop it unread.
    for (const key of otherKeys(decl.tag, decl.annotation)) {
-      const value = decl.at(key);
-      parts.push(value !== undefined ? `${key}=${quoted(value)}` : key);
+      const value = decl.value(key);
+      parts.push(value !== undefined ? `${key}=${value}` : key);
    }
    const notApplied: string[] = [];
    const fallback = decl.at("freshness", "fallback");
@@ -557,9 +595,9 @@ function extractNote(
          `freshness.fallback="${fallback}" is not applied: an extract is never answered live`,
       );
    }
-   if (decl.has("queryMetadata")) {
+   if (decl.has("query_metadata")) {
       notApplied.push(
-         "queryMetadata= is not applied: an extract's build carries none",
+         "query_metadata= is not applied: an extract's build carries none",
       );
    }
    return { note: parts.join(" "), notApplied };
@@ -628,6 +666,22 @@ export function rewriteStorage(
                message,
             });
          const retired = `${subject}'s storage="${decl.destination}" is retired`;
+         // A fallback the grammar refuses fails the load on its own route,
+         // whatever the rewrite would make of the rest.
+         const fallback = decl.at("freshness", "fallback");
+         const fallbackProblem =
+            fallback !== undefined || decl.has("freshness", "fallback")
+               ? freshnessFallbackProblem(fallback)
+               : undefined;
+         if (fallbackProblem !== undefined) {
+            fail(
+               decl.annotation === "persist"
+                  ? "persist-invalid"
+                  : "materialize-invalid",
+               `#${decl.annotation === "persist" ? "@ persist" : "(materialize)"} on ${subject}: ${fallbackProblem}`,
+            );
+            continue;
+         }
          const declaring = storageAnnotations(def);
          if (declaring.length > 1) {
             fail(
@@ -729,12 +783,7 @@ export function rewriteStorage(
                headEnd = at;
             }
          }
-         const leaf = placedNameOf(
-            decl.tag,
-            decl.annotation === "persist" ? "persist" : undefined,
-         )
-            ?.split(".")
-            .pop();
+         const leaf = decl.at("name")?.split(".").pop();
          const into = `${managed}.${leaf || generatedTableName(file.modelPath, def)}`;
          const note = extractNote(decl, into);
          if ("problem" in note) {
@@ -772,6 +821,7 @@ export function rewriteStorage(
             subject,
             destination: decl.destination,
             into,
+            note: note.note,
             generatedFrom: {
                modelPath: file.modelPath,
                annotation: decl.annotation,
@@ -819,7 +869,9 @@ export function rewriteStorage(
             if (!isRollupNote(n)) continue;
             const text = file.text.slice(n.start, n.end);
             const found = ROLLUP_STORAGE.exec(text);
-            if (!found) continue;
+            // An empty value names nothing: left for the rollup planner to
+            // refuse (`rollup-invalid`).
+            if (!found || /=\s*(?:""|'')$/.test(found[0])) continue;
             const kept =
                text.slice(0, found.index) +
                text.slice(found.index + found[0].length);
@@ -832,7 +884,7 @@ export function rewriteStorage(
                code: "storage-rewritten",
                modelPath: file.modelPath,
                subject: def.name,
-               message: `${file.modelPath}:${n.line + 1}: [storage-rewritten] a rollup on ${def.name} declares storage=, which is retired: it is built in ${def.name}'s own warehouse instead`,
+               message: `${file.modelPath}:${n.line + 1}: [storage-rewritten] a rollup on ${def.name}: \`storage="${found[0].replace(/^\s*storage\s*=\s*/, "").replace(/^(["'])(.*)\1$/, "$2")}"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. ${FAILS_NEXT_RELEASE}`,
             });
          }
       }
@@ -848,7 +900,7 @@ export interface StorageInference {
    casts: { column: string; type: string }[];
    /** Columns whose ordering changes once extracted (`extract-collation-order`). */
    orderings: string[];
-   /** What still refuses it: each fails the load (or, from the origin's state, outlasts a bound generation). */
+   /** What still refuses it: from the text, each fails the load; from the origin's state, the outcome rule decides it (extract_origin_state.ts). */
    refusals: { code: string; message: string; why?: string }[];
 }
 
@@ -935,9 +987,9 @@ export function inferFromDescribe(
 
 /**
  * A rewritten declaration's `storage-rewritten` warning: `<file>:<line>:
- * [storage-rewritten] <subject>'s storage="<dest>" is retired: it is read
- * only from its extract into <managed>.<target>, never live.`, then each
- * part that applies.
+ * [storage-rewritten] <subject>: \`storage="<dest>"\` is retired: write
+ * \`<the #(extract) note>\`. It is served as that extract now, …`, then
+ * each part that applies.
  */
 export function storageRewrittenWarning(
    rewritten: StorageRewritten,
@@ -949,7 +1001,7 @@ export function storageRewrittenWarning(
    },
 ): string {
    const parts = [
-      `${rewritten.modelPath}:${rewritten.line + 1}: [storage-rewritten] ${rewritten.subject}'s storage="${rewritten.destination}" is retired: it is read only from its extract into ${rewritten.into}, never live.`,
+      `${rewritten.modelPath}:${rewritten.line + 1}: [storage-rewritten] ${rewritten.subject}: \`storage="${rewritten.destination}"\` is retired: write \`${rewritten.note}\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. ${FAILS_NEXT_RELEASE}`,
    ];
    if (inferred.exact.length > 0) {
       parts.push(

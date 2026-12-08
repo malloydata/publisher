@@ -17,7 +17,7 @@
 const PLAIN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** One managed connection's tables, read through one destination. */
-export interface DestinationMove {
+interface DestinationMove {
    /** The connection the author's text names. */
    connection: string;
    /** The destination's configured name: the catalog's name on its session. */

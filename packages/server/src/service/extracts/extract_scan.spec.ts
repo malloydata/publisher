@@ -332,7 +332,34 @@ query: h_extract is pg.table('public.t') -> { select: id }
          ],
          [
             "extract-invalid",
-            '#(extract) on h_extract: lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column\'s own units for a numeric one, such as lookback="100"',
+            '#(extract) on h_extract: lookback= is a positive duration for a date or timestamp watermark (a whole number and one unit, s, m, h, d or w, such as lookback="2d"), or a number in the column\'s own units for a numeric one, such as lookback=100',
+         ],
+      ]);
+   });
+
+   it("reads merge_key= as a one-item list, and refuses a compound key", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `#(extract) into="credible.a" freshness.window="1h" refresh="incremental" watermark="updated_at" merge_key=["id"] lookback=100
+query: a_extract is pg.table('public.t') -> { select: id, updated_at }
+
+#(extract) into="credible.b" freshness.window="1h" refresh="incremental" watermark="updated_at" merge_key=["id", "region"]
+query: b_extract is pg.table('public.t') -> { select: id, region, updated_at }
+`,
+         }),
+      });
+      expect(
+         scan.declarations.map((d) => [d.queryName, d.incrementalBuild]),
+      ).toEqual([
+         [
+            "a_extract",
+            { watermark: "updated_at", mergeKey: "id", lookback: "100" },
+         ],
+      ]);
+      expect(scan.findings.map((f) => [f.code, f.message])).toEqual([
+         [
+            "extract-merge-key-invalid",
+            '#(extract) on b_extract: merge_key= names one output column: compound keys are not supported on extracts yet, so write one, as merge_key=["order_id"]',
          ],
       ]);
    });
@@ -391,7 +418,7 @@ query: c_extract is pg.table('public.t') -> { select: * }
       ]);
    });
 
-   it("refuses a .sql() source on a connection the package extracts into, at its definition's line", async () => {
+   it("finds nothing in a .sql() source on a connection the package extracts into", async () => {
       const scan = await scanExtracts({
          packagePath: pkg({
             "m.malloy": SHAPE,
@@ -401,15 +428,25 @@ source: s is credible.sql("SELECT 1 AS n")
 `,
          }),
       });
-      expect(scan.findings).toEqual([
-         {
-            code: "extract-raw-sql",
-            modelPath: "n.malloy",
-            line: 2,
-            message:
-               "A .sql() source on 'credible' is refused in a package that declares extracts into 'credible': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with credible.table() instead.",
-         },
-      ]);
+      expect(scan.findings).toEqual([]);
+   });
+
+   it("reads an extract's .sql() on the connection it extracts into as a read outside a chain", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `${SHAPE}
+#(extract) into="credible.c"
+query: c_extract is credible.sql("SELECT 1 AS n") -> { select: n }
+`,
+         }),
+      });
+      const chained = scan.declarations.find(
+         (d) => d.queryName === "c_extract",
+      );
+      expect(chained?.unchainedRead).toEqual({
+         connection: "credible",
+         shown: "credible.sql(…)",
+      });
    });
 
    it("reads a what-if's text in place of the file on disk", async () => {
@@ -652,6 +689,28 @@ query: a_extract is pg.table('public.t') -> {
       // the scan reports none, and only a note that reads cleanly counts.
       expect(scan.findings).toEqual([]);
       expect(scan.declarations.map((d) => d.exactCompare)).toEqual([["name"]]);
+   });
+
+   it('reads a #(column) compare="exact" written before a field statement as the field it names', async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `#(extract) into="credible.a"
+source: a is pg.table('public.t') -> {
+  select: id
+  #(column) compare="exact"
+  select: name
+  select:
+    #(column) compare="exact"
+    zip
+  where: region = 'x'
+}
+`,
+         }),
+      });
+      expect(scan.findings).toEqual([]);
+      expect(scan.declarations.map((d) => d.exactCompare)).toEqual([
+         ["name", "zip"],
+      ]);
    });
 
    it("tells an #(extract) payload that does not parse from one that parses but is invalid", async () => {
@@ -1154,6 +1213,8 @@ source: parens_join is credible.table('customers') extend {
 }
 #(materialize) storage="credible"
 source: composed is compose(st_reader, plain)
+#@ name="named_t" persist
+source: named_persist is st_reader extend { primary_key: id }
 #(materialize) storage="credible"
 source: joined_many is credible.table('customers') extend {
   primary_key: id
@@ -1181,6 +1242,8 @@ source: joined_many is credible.table('customers') extend {
          // read of it; a join's source is, second in its list included.
          ["b.malloy", message("parens_join", "st_reader")],
          ["b.malloy", message("composed", "st_reader")],
+         // persist anywhere among the line's keys, not only first.
+         ["b.malloy", message("named_persist", "st_reader")],
          ["b.malloy", message("joined_many", "st_reader")],
       ]);
    });
@@ -1706,6 +1769,44 @@ query: ok is pg.table('public.orders') -> { select: id }
             "extract-and-stored",
             12,
             "s.v declares both #(extract) and #@ persist: an extract is a copy that replaces its origin, and #@ persist stores a table in the source's own database, so keep one",
+         ],
+      ]);
+      expect(scan.declarations.map((d) => d.queryName)).toEqual(["ok"]);
+   });
+
+   it("fails the load for a #(rollup) or #@ preaggregate inside a definition that declares #(extract) (extract-and-stored)", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `##! experimental.persistence
+#(extract) into="credible.r"
+source: r is pg.table('public.orders') -> { select: id, amount } extend {
+  #(rollup) grain=[id]
+  measure: total is amount.sum()
+}
+
+#(extract) into="credible.p"
+source: p is pg.table('public.orders') -> { select: id, amount } extend {
+  #@ preaggregate
+  measure: total is amount.sum()
+}
+
+#(extract) into="credible.ok"
+source: ok is pg.table('public.orders') -> { select: id, amount } extend {
+  measure: total is amount.sum()
+}
+`,
+         }),
+      });
+      expect(scan.findings.map((f) => [f.code, f.line, f.message])).toEqual([
+         [
+            "extract-and-stored",
+            2,
+            "r declares both #(extract) and #(rollup): an extract is a copy that replaces its origin, and #(rollup) stores a table in the source's own database, so keep one",
+         ],
+         [
+            "extract-and-stored",
+            8,
+            "p declares both #(extract) and #@ preaggregate: an extract is a copy that replaces its origin, and #@ preaggregate stores a table in the source's own database, so keep one",
          ],
       ]);
       expect(scan.declarations.map((d) => d.queryName)).toEqual(["ok"]);

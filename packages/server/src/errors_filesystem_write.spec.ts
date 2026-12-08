@@ -138,3 +138,40 @@ describe("internalErrorToHttpError: a filesystem write the server cannot make", 
       );
    });
 });
+
+// Behaviour matrix row op-disk-full, a known failure (#2275): a
+// full disk under the server root answers a publish or an environment create
+// with the generic 500, because ENOSPC (and EDQUOT, a quota) are not in the
+// table of filesystem failures an operator fixes. Measured on a real server
+// over a filled disk image; the server keeps serving and recovers once space
+// returns, so only the uncoded answer is wrong. Runs with
+// DURABILITY_KNOWN_FAILURES=1.
+const knownFailure =
+   process.env.DURABILITY_KNOWN_FAILURES === "1" ? it : it.skip;
+
+describe("internalErrorToHttpError: a write that runs out of space", () => {
+   function outOfSpace(code: "ENOSPC" | "EDQUOT"): NodeJS.ErrnoException {
+      const description =
+         code === "ENOSPC" ? "no space left on device" : "disk quota exceeded";
+      const error = new Error(
+         `${code}: ${description}, write '/publisher/publisher_data/local/.staging/tiny/model.malloy'`,
+      ) as NodeJS.ErrnoException;
+      error.code = code;
+      error.syscall = "write";
+      error.path = "/publisher/publisher_data/local/.staging/tiny/model.malloy";
+      error.errno = code === "ENOSPC" ? -28 : -69;
+      return error;
+   }
+
+   for (const code of ["ENOSPC", "EDQUOT"] as const) {
+      knownFailure(
+         `${code} is answered naming it, not with the generic body (known failure, #2275)`,
+         () => {
+            const { status, json } = internalErrorToHttpError(outOfSpace(code));
+            expect(status).toBeGreaterThanOrEqual(500);
+            expect(json.message).not.toBe(GENERIC_INTERNAL_MESSAGE);
+            expect(json.message).toContain(code);
+         },
+      );
+   }
+});

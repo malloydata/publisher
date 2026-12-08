@@ -88,11 +88,18 @@
  * `#(rollup)` and its synonym `#@ preaggregate` alike.
  */
 
+import type { RollupQuery } from "./rollup_gates";
+import type {
+   DerivedMeasure,
+   ExtensionDimension,
+   StoredRollupReads,
+   VariantTarget,
+   VariantUse,
+} from "./rollup_variant_text";
 import { ROLLUP_AUTHOR_COPY_SUFFIX } from "../../variant_copy";
 import { VariantCompileCache } from "./variant_compile_cache";
 import { requireUnique, verdictOf, type KeyVerdict } from "../domain/key_check";
 import {
-   givenWhereCodes,
    primaryKeyOf,
    modelDefOf,
    queryTimezoneOf,
@@ -110,9 +117,6 @@ import { fileURLToPath, pathToFileURL } from "url";
 import { EMPTY_BUILD_MANIFEST } from "@malloydata/malloy";
 import type { ModelConnectionInput } from "../../model_runtime";
 import { overlayKey } from "../../overlay_key";
-import { ownModelNoteObjects } from "../../annotations";
-import { routeOfNote } from "../../annotation_reader";
-import { experimentalFlagKeys } from "../../motly";
 import { doubleQuotedString, identifier } from "../../malloy_text";
 import {
    argumentsOtherThanDefaults,
@@ -142,10 +146,7 @@ import {
 } from "../../governance/ir/prepared_query";
 import { servedPackageFiles } from "../text/package_files";
 import { compiledTextsOf } from "../../../utils";
-import { fieldPathsIn } from "../reads/gate_paths";
-import { entryGates, gateIdentifiers } from "../reads/gate_reads";
 import {
-   emitMeasureExpr,
    generateRollupBuildFile,
    packageRelativeSourceID,
    readsBuildCopy,
@@ -154,23 +155,14 @@ import {
    rollupCompanionURLOf,
    viewNoteTexts,
 } from "../text/read_text";
-import {
-   splitSourceID,
-   type RollupPathColumn,
-   type RollupVariantPlan,
-} from "../domain/table_plans";
-import { grainColumnOf, grainPathOf } from "../domain/rollup_grain";
-import { TIMEFRAMES } from "../text/inlined_join_text";
+import { splitSourceID, type RollupVariantPlan } from "../domain/table_plans";
+import { grainPathOf } from "../domain/rollup_grain";
 import {
    annotatedJoinedOutput,
    carryJoinedFieldAnnotations,
 } from "../../governance/ir/joined_field_output";
 import { SourceMap, type SourceNode } from "../text/source_map";
-import {
-   authorNameImports,
-   relativeImport,
-   type AuthorImportOptions,
-} from "./author_imports";
+import { relativeImport } from "./author_imports";
 import {
    checkJoinCoverage,
    joinedKeyProblem,
@@ -182,10 +174,9 @@ import {
 } from "./join_rollup";
 import { compileDeclaringFileVariant } from "./declaring_file_variant";
 import type { GraftRuntime, GraftScope } from "../../gate_classification";
-import { enforcedGatesOf, type EnforcedGates } from "../../access_record";
+import { type EnforcedGates } from "../../access_record";
 import { sameGateSet } from "../../governance/query_governor";
-import { fieldNotes, noteSource } from "../text/field_notes";
-import { type ColumnCast, storedTypedSource } from "./stored_typed_source";
+import { type ColumnCast } from "./stored_typed_source";
 import { alteredColumnsDetail } from "./view_variants";
 import {
    canonicalStoredSchema,
@@ -214,6 +205,28 @@ import { reportQueryWalk } from "./query_walks";
 import { runTargetName } from "./run_target";
 
 import { reportedVariantCompile } from "./compile_timing";
+import {
+   contractSkip,
+   gateReadsLeftOut,
+   joinGateDecline,
+   liveEntryPointGates,
+   proveGates,
+   proveGivenTerms,
+   writtenGatesOf,
+} from "./rollup_gates";
+import {
+   databaseRollupSource,
+   flagLine,
+   grainColumns,
+   parentAlias,
+   pathGrainEntries,
+   queryModelText,
+   sourceOverRollup,
+   storedRollupDeclaration,
+} from "./rollup_variant_text";
+import { zoneDecline } from "./rollup_zone";
+
+export { liveEntryPointGates };
 
 type VirtualMap = Map<string, Map<string, string>>;
 
@@ -281,25 +294,6 @@ interface RollupAnswer {
    graftScope?: GraftScope;
 }
 
-/**
- * How a variant model declares the query's source: as the rollup itself
- * (`base`, the source's own rollup), or as the author's source with one join
- * re-pointed at a joined source's rollup (`join`).
- */
-type VariantUse =
-   | ({ kind: "base" } & VariantTarget)
-   | {
-        kind: "join";
-        localName: string;
-        branch: JoinRollupBranch;
-        /**
-         * Set past an entry-point gate: the query source's `sourceID`, whose
-         * declaring file the variant redeclares it in, so it keeps the
-         * author's `sourceID` and gates (`compileJoinGated`).
-         */
-        gated?: { sourceID: string };
-     };
-
 /** A join branch that does not apply to this query: it reads nothing through the join. */
 class JoinNotRead extends Error {}
 
@@ -322,83 +316,6 @@ interface CompiledVariant {
     * stored columns it leaves out, which no read gives live's values.
     */
    unreadDetail?: string;
-}
-
-/** One query, as every rollup it is offered to reads it. */
-interface RollupQuery {
-   /** The run target's name in the author's model. */
-   localName: string;
-   /** The run target's `sourceID`. */
-   sourceID: string;
-   /**
-    * The live entry point's gates (the governor's walk), when it has any:
-    * the router let the rollup leg past them, so a rollup answers only
-    * when the same gates are written on its variant and each field they read
-    * is a grain column (`proveGates`).
-    */
-   gates?: EnforcedGates;
-   /** The run target's compiled definition. */
-   struct: object;
-   shape: ReturnType<typeof queryShapeOf>;
-   /** The views of the run target the query reads by name. */
-   views: string[];
-   /**
-    * Whether the query, its views expanded, holds raw SQL (`sql_*`): its text
-    * names columns the compiler does not record, which a rollup may lack.
-    */
-   rawSql: boolean;
-   /**
-    * Whether the run target sets its own `timezone:`, which the rollup's
-    * stored times are not read in ({@link RollupStatics}).
-    */
-   timeZoned?: boolean;
-   /**
-    * Set when the run target extends or renames the source the rollups
-    * aggregate: that base's definition, and what the run target
-    * adds to it.
-    */
-   extension?: { baseDef: unknown; delta?: SourceDelta };
-   /**
-    * Set when the query sets its own `timezone:`: every field path it reads,
-    * expanded (undefined when one could not be read), for `zoneDecline`.
-    */
-   zoned?: { usage: string[][] | undefined };
-}
-
-/** An extension's dimension, re-declared on the variant. */
-interface ExtensionDimension {
-   name: string;
-   /** The compiler's record of the author's expression. */
-   code: string;
-   notes: string[];
-}
-
-/**
- * A measure the run target declares over the rollup's stored measures alone
- * (`avg is total / nullif(n, 0)`), re-declared on the variant
- * ({@link derivedMeasures}).
- */
-interface DerivedMeasure {
-   name: string;
-   /** The compiler's record of the author's expression. */
-   code: string;
-   notes: string[];
-   /** The derived measures it reads by name. */
-   derived: string[];
-   /** The stored measures it reads, through any derived measure it reads. */
-   stored: string[];
-}
-
-/** What a variant declares for the queried source beyond the rollup's fields. */
-interface VariantTarget {
-   localName: string;
-   /** The run target's `sourceID`: the variant redeclares it in its declaring file. */
-   sourceID: string;
-   struct: object;
-   views: readonly string[];
-   dimensions: readonly ExtensionDimension[];
-   /** The derived measures the query reads, each after those it reads. */
-   measures: readonly DerivedMeasure[];
 }
 
 /** One model's rollup variants. */
@@ -1004,7 +921,7 @@ export class RollupVariantServe {
       // Another join_one the query reads, known not to keep its key unique:
       // live's rows repeat through it, and re-pointing this join changes how
       // Malloy aggregates over those repeats, so the answers part (known
-      // limitation 29). Unknown is served, as before the check.
+      // limitation 29). Unknown is served.
       const repeating = this.nonUniqueJoinOneRead(
          q.struct,
          name,
@@ -1929,9 +1846,16 @@ ${sourceOverRollup(read.plan, use, servedName, "")}`;
             const rollupText = rollup;
             // malloy-text: the author's own gate notes, as gateLines writes them for every declaring-file variant
             const gateText = variant.gates;
+            // malloy-text: sourceOverRollup (rollup_variant_text.ts), every name through identifier
+            const overRollup = sourceOverRollup(
+               read.plan,
+               { ...use, localName: variant.sourceName },
+               servedName,
+               "",
+            );
             return `import { ${identifier(parent)} is ${identifier(variant.sourceName)} } from ${doubleQuotedString(variant.copyName)}
 ${rollupText}
-${gateText}${sourceOverRollup(read.plan, { ...use, localName: variant.sourceName }, servedName, "")}`;
+${gateText}${overRollup}`;
          },
       });
    }
@@ -2618,29 +2542,6 @@ async function variantAdditions(
 }
 
 /**
- * A database rollup's served source: its build source imported from the
- * rollup companion (`from`, relative to the importing file), so the build
- * manifest substitutes its table, extended with the rollup's merged measures.
- */
-function databaseRollupSource(
-   plan: RollupVariantPlan,
-   modelDef: unknown,
-   servedName: string,
-   from: string | undefined,
-   /** Stored columns the served source drops ({@link withoutLeftOut}). */
-   dropped: readonly string[] = [],
-): string {
-   const built = `${plan.rollupSourceName}__built`;
-   const except =
-      dropped.length > 0
-         ? ` include { *; except: ${dropped.map((g) => identifier(g)).join(", ")} }`
-         : "";
-   return `import { ${identifier(built)} is ${identifier(plan.rollupSourceName)} } from ${doubleQuotedString(from ?? "")}
-source: ${identifier(servedName)} is ${identifier(built)}${except} extend {${rollupStatements(plan, modelDef)}
-}`;
-}
-
-/**
  * A database rollup read without the stored columns the bind left out
  * (`leftOutColumns`: altered outside a build, and no faithful cast reads
  * them as declared), as the served copy leaves such a column out: each
@@ -2706,50 +2607,11 @@ function notCompiledDetail(
       : "the query does not compile against the rollup";
 }
 
-/**
- * The first name an entry-point gate reads that is a stored column the
- * rollup leaves out, or undefined. A name is any identifier in a gate's text
- * (`big = $TENANT` reads `big`), matched without case; a given or keyword
- * that happens to share a column's name only declines more often.
- *
- * The rollup counterpart of the served copy's check that a gate's columns
- * are kept (`checkGateColumnsKept`).
- */
-function gateReadsLeftOut(
-   gates: EnforcedGates,
-   leftOut: readonly string[],
-): string | undefined {
-   if (leftOut.length === 0) return undefined;
-   const out = new Set(leftOut.map((c) => c.toLowerCase()));
-   return gateIdentifiers([...gates.authorize, ...gates.accessFilter]).find(
-      (n) => out.has(n.toLowerCase()),
-   );
-}
-
 /** The rollup's own `sourceID`, as its build companion declares it. */
 function rollupSourceID(plan: RollupVariantPlan): string | undefined {
    const declared = splitSourceID(plan.baseSourceID);
    const companion = declared ? rollupCompanionURLOf(declared.url) : undefined;
    return companion ? `${plan.rollupSourceName}@${companion.href}` : undefined;
-}
-
-/** A held rollup's stored columns, as {@link storedTypedSource} reads them. */
-interface StoredRollupReads {
-   columns: {
-      name: string;
-      timeframe?: string;
-      notes: string[];
-      kind: "measure" | "dimension";
-      timestamptz?: true;
-   }[];
-   casts: Map<string, ColumnCast>;
-   /**
-    * Each stored column no read gives live's values (`refusal` says why of
-    * the first): left out, with every merged measure over it, so only a
-    * query that reads one answers live.
-    */
-   leftOut: string[];
-   refusal?: string;
 }
 
 /**
@@ -2926,42 +2788,6 @@ function partialTypeRefusal(
 }
 
 /**
- * A rollup altered outside its build declared over its table, as
- * `servedName`, without the columns no read gives live's values: a `type:`
- * of its stored columns (each grain column with its dimension's notes, as
- * the served copy's stored columns carry theirs), the `virtual()` source on
- * its own connection, its
- * timeframes and big-integer reads restated ({@link storedRollupReads}) and
- * its merged measures.
- */
-function storedRollupDeclaration(
-   plan: RollupVariantPlan,
-   binding: Binding,
-   reads: StoredRollupReads,
-   servedName: string,
-   modelDef: unknown,
-   /** Stored columns not declared ({@link withoutLeftOut}). */
-   dropped: readonly string[] = [],
-): string {
-   const out = new Set(
-      [...dropped, ...reads.leftOut].map((c) => c.toLowerCase()),
-   );
-   const { typeText, timeframes } = storedTypedSource({
-      columns: reads.columns,
-      casts: reads.casts,
-      binding: {
-         ...binding,
-         schema: binding.schema.filter((c) => !out.has(c.name.toLowerCase())),
-      },
-      typeName: `${plan.rollupSourceName}__type`,
-      stored: servedName,
-   });
-   // malloy-text: storedTypedSource's text; rollupStatements re-emits the grammar's parse through malloy_text
-   return `${typeText} extend {${timeframes}${rollupStatements(plan, modelDef)}
-}`;
-}
-
-/**
  * A held rollup whose stored columns cannot read as live's
  * ({@link storedRollupReads}), as the persisted view's leg declines one.
  */
@@ -2970,40 +2796,6 @@ function storedReadSkip(refusal: string): LegDecline {
       "rollup_missing_field",
       `the stored rollup cannot answer with live's columns: ${refusal}`,
    );
-}
-
-/** The author's source, imported for a join branch under this name. */
-function parentAlias(plan: RollupVariantPlan): string {
-   return `${plan.rollupSourceName}__parent`;
-}
-
-/**
- * The variant's declaration of the query's source over `servedName`: the
- * rollup itself under the source's name, or the author's source with
- * the join re-pointed at the rollup on its key. `include { *; except: … }`
- * keeps every other field's access modifier and annotations as written.
- */
-function sourceOverRollup(
-   plan: RollupVariantPlan,
-   use: VariantUse,
-   servedName: string,
-   /** For `base`: the ` extend { … }` of {@link variantAdditions}. */
-   additions: string,
-): string {
-   if (use.kind === "base") {
-      // malloy-text: variantAdditions emits names through identifier, and the author's own notes, expressions and view definitions (marked there)
-      const extension = additions;
-      return `source: ${identifier(use.localName)} is ${identifier(servedName)}${internalPartials(plan)}${pathRecords(plan)}${reappliedTerms(plan)}${extension}`;
-   }
-   const { join } = use.branch;
-   const keyword = use.branch.relationship === "one" ? "join_one" : "join_many";
-   const joined = `${plan.rollupSourceName}__joined`;
-   const j = identifier(join.name);
-   const kept = ` include { *; except: ${j} }`;
-   return `source: ${identifier(joined)} is ${identifier(servedName)}${internalPartials(plan)}
-source: ${identifier(use.localName)} is ${identifier(parentAlias(plan))}${kept} extend {
-  ${keyword}: ${j} is ${identifier(joined)} on ${j}.${identifier(join.keyColumn)} = ${identifier(join.baseKey)}
-}`;
 }
 
 /** The first level of `levels` (or a nest in it) that is not a `reduce`, by its stage word. */
@@ -3025,104 +2817,6 @@ function nonReduceLevel(levels: QueryLevelFacts): string | undefined {
 }
 
 /**
- * The rollup's merged measures, each with the author's measure's annotation
- * lines (`#(classification)`, `#(doc)`, a render tag such as `# currency`):
- * a measure's notes are its own, kept on the result column, so a query's
- * result carries what live's does.
- */
-function rollupStatements(plan: RollupVariantPlan, modelDef: unknown): string {
-   const notes = baseFieldNotes(plan, modelDef);
-   // malloy-text: the author's own notes, then each merged measure re-emitted from the grammar's parse through malloy_text
-   const measures = plan.rollupMeasures
-      .map(
-         (m) =>
-            (notes.get(m.name) ?? [])
-               .map((n) => noteSource(n, "    "))
-               .join("") +
-            `    ${identifier(m.name)} is ${emitMeasureExpr(m.merged)}`,
-      )
-      .join("\n");
-   return measures ? `\n  measure:\n${measures}` : "";
-}
-
-/** The base's fields' annotation lines, by name. */
-function baseFieldNotes(
-   plan: RollupVariantPlan,
-   modelDef: unknown,
-): Map<string, string[]> {
-   const base = SourceMap.of(modelDef).node(plan.baseSourceID)?.def as
-      | { fields?: { name?: unknown; as?: unknown }[] }
-      | undefined;
-   return new Map(
-      (base?.fields ?? []).map((f) => [String(f.as ?? f.name), fieldNotes(f)]),
-   );
-}
-
-/**
- * ` include { internal: … public: * }`: the partial columns, readable by the
- * merged measures and by no query, so a caller cannot aggregate them; and an
- * `internal` grain dimension a gate reads, redeclared with the author's
- * modifier, readable by the grafted gate and by no query, as on live.
- */
-function internalPartials(plan: RollupVariantPlan): string {
-   const hidden = [
-      ...plan.rollupMeasures.flatMap((m) => m.partials.map((p) => p.column)),
-      ...(plan.internalGrain ?? []),
-      // A path grain's stored column (`account__region`): read through the
-      // join's record, as live reads the path, and by no query by its name.
-      ...storedPathColumns(plan),
-   ]
-      .map((n) => identifier(n))
-      .join(", ");
-   const priv = (plan.privateGrain ?? []).map((n) => identifier(n)).join(", ");
-   // None left (every measure's partials left out of a stored rollup).
-   if (!hidden && !priv) return "";
-   return ` include {${hidden ? ` internal: ${hidden}` : ""}${priv ? ` private: ${priv}` : ""} public: * }`;
-}
-
-/** The stored columns of the plan's path grains (`account__region`). */
-function storedPathColumns(plan: RollupVariantPlan): string[] {
-   return (plan.pathColumns ?? [])
-      .filter((p) => p.column !== p.grain)
-      .map((p) => p.column);
-}
-
-/**
- * ` extend { dimension: account is { region is account__region } }`: each
- * join a stored column holds a one-hop path through, declared as a record
- * of those columns (a timeframe restored, as the served copy's `inline=`
- * record restores one), so `account.region` in a query, a view or a
- * filter compiles against the rollup and reads the stored column. Any
- * other field of the join, its measures and an aggregate through it
- * (`account.count()`) are not in the record and do not compile.
- */
-function pathRecords(plan: RollupVariantPlan): string {
-   const byJoin = new Map<string, Map<string, RollupPathColumn>>();
-   for (const p of plan.pathColumns ?? []) {
-      const fields = byJoin.get(p.join) ?? new Map();
-      if (!fields.has(p.field)) fields.set(p.field, p);
-      byJoin.set(p.join, fields);
-   }
-   if (byJoin.size === 0) return "";
-   // malloy-text: names through identifier, a timeframe from TIMEFRAMES
-   const records = [...byJoin]
-      .map(([join, fields]) => {
-         const lines = [...fields.values()]
-            .map((p) => {
-               const read =
-                  p.timeframe && TIMEFRAMES.has(p.timeframe)
-                     ? `${identifier(p.column)}.${p.timeframe}`
-                     : identifier(p.column);
-               return `      ${identifier(p.field)} is ${read}`;
-            })
-            .join(",\n");
-         return `    ${identifier(join)} is {\n${lines}\n    }`;
-      })
-      .join("\n");
-   return ` extend {\n  dimension:\n${records}\n}`;
-}
-
-/**
  * What a query on the base may group and filter by: the grain, each path a
  * stored column holds (`account.region`), and an extension's dimensions over
  * the grain.
@@ -3136,261 +2830,6 @@ function queryGrainOf(
       ...pathGrainEntries(plan).keys(),
       ...dimensions.map((d) => d.name),
    ]);
-}
-
-/** Each path a stored column holds, dotted (`account.region`), to its grain entry. */
-function pathGrainEntries(plan: RollupVariantPlan): Map<string, string> {
-   const out = new Map<string, string>();
-   for (const p of plan.pathColumns ?? []) {
-      const path = `${p.join}.${p.field}`;
-      if (!out.has(path)) out.set(path, p.grain);
-   }
-   return out;
-}
-
-/**
- * The base's given-reading `where:` terms, as the author wrote them, written
- * again on the variant: the build left them out, so each caller's givens bind
- * them over the rollup's groups, as live applies them over the base's rows.
- */
-function reappliedTerms(plan: RollupVariantPlan): string {
-   const terms = plan.readTimeTerms ?? [];
-   // malloy-text: each term is the author's own `where:` text, verbatim
-   return terms.length > 0
-      ? ` extend {\n${terms.map((t) => `  where: ${t.code}`).join("\n")}\n}`
-      : "";
-}
-
-/**
- * The rollup's grain columns, each with the author's timeframe if it has one
- * and its dimension's annotation lines.
- */
-function grainColumns(
-   plan: RollupVariantPlan,
-   modelDef: unknown,
-): { name: string; timeframe?: string; notes: string[] }[] {
-   const base = SourceMap.of(modelDef).node(plan.baseSourceID)?.def as
-      | { fields?: { name?: unknown; as?: unknown; timeframe?: unknown }[] }
-      | undefined;
-   const timeframes = new Map<string, string>();
-   for (const f of base?.fields ?? []) {
-      if (typeof f.timeframe === "string") {
-         timeframes.set(String(f.as ?? f.name), f.timeframe);
-      }
-   }
-   const notes = baseFieldNotes(plan, modelDef);
-   // A path grain is stored under its column's name, with the joined
-   // dimension's timeframe; a record's field carries no notes.
-   for (const p of plan.pathColumns ?? []) {
-      if (p.column !== p.grain && p.timeframe !== undefined) {
-         timeframes.set(p.column, p.timeframe);
-      }
-   }
-   return plan.grainDimensions.map((grain) => {
-      const name = grainColumnOf(grain);
-      const timeframe = timeframes.get(name);
-      return {
-         name,
-         ...(timeframe === undefined ? {} : { timeframe }),
-         notes: notes.get(name) ?? [],
-      };
-   });
-}
-
-/**
- * The query model: the author's model's names, imported from the files that
- * declare them, and `declaration`, which declares `localName` itself.
- */
-function queryModelText(
-   modelDef: unknown,
-   queryModelURL: URL,
-   modelURL: string,
-   names: AuthorImportOptions,
-   declaration: string,
-): string {
-   // Every name but the one the variant declares (or that name under an
-   // alias, for a join branch), givens included, so a query that supplies or
-   // reads a given compiles against the rollup.
-   const imports = authorNameImports(modelDef, queryModelURL, modelURL, names);
-   return `${flagLine(modelDef)}
-${imports}
-
-${declaration}
-`;
-}
-
-/** The author's experimental flags, and the two the query model needs. */
-function flagLine(modelDef: unknown): string {
-   const flags = new Set(["persistence", "virtual_source", "access_modifiers"]);
-   try {
-      const notes = ownModelNoteObjects(modelDef as never).filter(
-         (n) => routeOfNote(n.text) === "!",
-      );
-      if (notes.length > 0) {
-         for (const key of experimentalFlagKeys(notes)) {
-            if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) flags.add(key);
-         }
-      }
-   } catch {
-      // The author's model compiled with its flags; the query model keeps the
-      // two it needs either way.
-   }
-   return `##! experimental { ${[...flags]
-      .sort()
-      .map((f) => identifier(f))
-      .join(" ")} }`;
-}
-
-/**
- * A rollup skipped for the query's gate (`ROW_LEVEL_GATE`). Its detail never names
- * the gate's field or text: a caller may not learn a gate's shape from why
- * its query was answered live.
- */
-/**
- * The gates written on a variant's run target ({@link entryGates}), for the
- * proof that they are exactly the live entry point's; a walk that cannot be
- * read is a gate the rollup cannot prove (`ROW_LEVEL_GATE`).
- */
-export function writtenGatesOf(struct: unknown, model: unknown): EnforcedGates {
-   const entries = entryGates(struct, model);
-   if (entries === "unreadable") throw contractSkip();
-   return enforcedGatesOf(entries);
-}
-
-function contractSkip(): LegDecline {
-   return new LegDecline(
-      "rollup_row_level_gate",
-      "the query's source has an access rule this rollup cannot apply",
-      { shapeCheck: true },
-   );
-}
-
-/**
- * Why a join branch declines past an entry-point gate (the ungated-rows
- * rule for rollups), or undefined when it may answer: its joined base is
- * ungated (`baseGated`, its own, inherited and joined gates alike) and
- * re-applies no given-reading term, and every field the gate reads is one of
- * the query source's own plain columns. The gate is then grafted on the
- * variant's query source, which keeps the author's rows and columns, so it
- * filters the parents exactly as live does, before the re-pointed join reads
- * the rollup; the join-key checks keep each parent's rollup rows its own. A
- * gate that reads through any join (the re-pointed one above all: a filter on
- * a fanned-out rollup row admits a parent through one group while it
- * aggregates the others), a computed dimension, or a measure declines
- * (`ROW_LEVEL_GATE`).
- */
-function joinGateDecline(
-   gates: EnforcedGates,
-   struct: unknown,
-   plan: RollupVariantPlan,
-): LegDecline | undefined {
-   if (plan.baseGated !== false || (plan.readTimeTerms ?? []).length > 0) {
-      return contractSkip();
-   }
-   const fields = new Map(
-      (
-         ((struct as { fields?: unknown[] } | undefined)?.fields ?? []) as {
-            name?: unknown;
-            as?: unknown;
-            e?: unknown;
-            join?: unknown;
-            expressionType?: unknown;
-         }[]
-      ).map((f) => [String(f.as ?? f.name), f] as const),
-   );
-   for (const expr of [...gates.authorize, ...gates.accessFilter]) {
-      for (const id of malloyIdentifiers(expr)) {
-         const f = fields.get(id);
-         if (!f) continue;
-         const plain =
-            f.e === undefined &&
-            f.join === undefined &&
-            (f.expressionType === undefined || f.expressionType === "scalar");
-         if (!plain) return contractSkip();
-      }
-   }
-   return undefined;
-}
-
-/**
- * The gates the live entry point carries ({@link entryGates}), or undefined
- * when it has none. A walk that cannot be read counts as a gate no rollup
- * proves.
- */
-export function liveEntryPointGates(
-   struct: unknown,
-   modelDef: unknown,
-): EnforcedGates | undefined {
-   const entries = entryGates(struct, modelDef);
-   if (entries === "unreadable")
-      return { authorize: ["false"], accessFilter: [] };
-   const gates = enforcedGatesOf(entries);
-   return gates.authorize.length + gates.accessFilter.length > 0
-      ? gates
-      : undefined;
-}
-
-/**
- * The pre-proof for a query let past an entry-point gate (for rollups):
- * throw `ROW_LEVEL_GATE` unless the variant's run target is the author's source (its
- * `sourceID`), the gates written on it are exactly the live entry point's
- * (by route and expression, `sameGateSet`: one rule with `govern()`'s
- * re-proof), and every field those gates read is one of the rollup's grain
- * dimensions, so filtering its groups equals filtering the base's rows
- * (table 1).
- */
-export function proveGates(
-   plan: RollupVariantPlan,
-   query: Pick<RollupQuery, "gates" | "sourceID" | "struct">,
-   routed: Awaited<ReturnType<typeof readPreparedQuery>>,
-   variantModelDef: ModelDef | undefined,
-): void {
-   const live = query.gates;
-   if (!live) return;
-   const model = routed.modelDef ?? variantModelDef;
-   const struct = model
-      ? resolveStructRefSource<{ sourceID?: unknown }>(routed.structRef, model)
-      : undefined;
-   if (!struct || struct.sourceID !== query.sourceID) throw contractSkip();
-   const written = writtenGatesOf(struct, model);
-   if (!sameGateSet(live, written)) throw contractSkip();
-   const fields = new Map(
-      (
-         ((query.struct as { fields?: unknown[] }).fields ?? []) as {
-            name?: unknown;
-            as?: unknown;
-         }[]
-      ).map((f) => [String(f.as ?? f.name), f]),
-   );
-   const grain = new Set(plan.grainDimensions);
-   for (const expr of [...written.authorize, ...written.accessFilter]) {
-      for (const id of malloyIdentifiers(expr)) {
-         if (fields.has(id) && !grain.has(id)) throw contractSkip();
-      }
-   }
-}
-
-/**
- * The pre-proof of the re-applied `where:` (for given-reading terms): throw
- * `ROW_LEVEL_GATE` unless the variant's run target writes exactly the given-reading
- * terms the live run target applies, by text ({@link givenWhereCodes}), the
- * rule `govern()` re-proves on the routed compile. A rollup's build left them
- * out, so a variant without them would answer with every caller's rows.
- */
-function proveGivenTerms(
-   query: Pick<RollupQuery, "struct">,
-   routed: Awaited<ReturnType<typeof readPreparedQuery>>,
-   variantModelDef: ModelDef | undefined,
-): void {
-   const model = routed.modelDef ?? variantModelDef;
-   const struct = model
-      ? resolveStructRefSource(routed.structRef, model)
-      : undefined;
-   const live = givenWhereCodes(query.struct);
-   const written = struct ? givenWhereCodes(struct) : undefined;
-   if (!live || !written || live.join("\u0000") !== written.join("\u0000")) {
-      throw contractSkip();
-   }
 }
 
 /**
@@ -3668,205 +3107,6 @@ export function joinCoverageDecline(
       );
    }
    return undefined;
-}
-
-/** A zoned query's decline: the rollup was built in the model's zone. */
-function zonedQueryDecline(): LegDecline {
-   return new LegDecline(
-      "rollup_time_zone",
-      "the query sets its own time zone and reads a time the rollup stored in the model's",
-   );
-}
-
-/** The temporal types, the only ones a query's `timezone:` reads differently. */
-const ZONED_TYPES = new Set(["date", "timestamp", "timestamptz"]);
-
-/** Literals and calls whose value an expression takes in the zone it is evaluated in. */
-const ZONED_NODES = new Set(["now", "timestampLiteral", "timestamptzLiteral"]);
-
-/** Whether an expression holds a literal or call read in the evaluating zone (`now`, a timestamp literal). */
-function hasZonedNode(e: unknown, depth = 0): boolean {
-   if (depth > 64 || e === null || typeof e !== "object") return false;
-   if (Array.isArray(e)) return e.some((x) => hasZonedNode(x, depth + 1));
-   if (ZONED_NODES.has(String((e as { node?: unknown }).node))) return true;
-   return Object.values(e).some((v) => hasZonedNode(v, depth + 1));
-}
-
-/**
- * Why a query that sets its own `timezone:` is not read from `plan`, or
- * undefined. It is the served copy's rule: what the build evaluated in
- * the model's zone must not depend on the zone, and what the query evaluates
- * itself it evaluates in its own zone over the stored values, as live does.
- *
- * - A column stored as the base has it (a `date`, a `timestamp`, anything
- *   without an expression) holds the same value in every zone, so the query
- *   may read it, truncate it or filter on it; but not a column a query base
- *   truncated (it carries a timeframe), stored in the base's zone.
- * - A computed dimension or a measure was evaluated by the build: it depends
- *   on the zone when its expression reads a time (a truncation, an
- *   extraction, a comparison), directly or through another computed field,
- *   or holds `now` or a timestamp literal.
- * - The stored partials and the base's `where:` were evaluated by the
- *   build: any time they read depends on the zone.
- * - A field reached through one of the base's joins is not proved: declined.
- *
- * - A field the entry point's gates read is checked as the build's own
- *   reads are: the gates are grafted on the variant after this check, in the
- *   query's zone, so a gate over a stored day truncated in the model's zone
- *   would admit another day's groups.
- *
- * `extra` are build-evaluated reads the caller adds (a join branch's grain).
- * Fails closed on usage that could not be read.
- */
-function zoneDecline(
-   plan: RollupVariantPlan,
-   struct: object | undefined,
-   usage: readonly (readonly string[])[] | undefined,
-   gates: EnforcedGates | undefined,
-   extra: readonly (readonly string[])[] = [],
-): LegDecline | undefined {
-   if (usage === undefined || struct === undefined) return zonedQueryDecline();
-   const def = struct as { fields?: unknown[]; filterList?: unknown[] };
-   const fields = new Map(
-      (def.fields ?? []).map((f) => {
-         const field = f as { name?: unknown; as?: unknown };
-         return [String(field.as ?? field.name), f as object];
-      }),
-   );
-   type Field = {
-      type?: unknown;
-      e?: unknown;
-      join?: unknown;
-      timeframe?: unknown;
-   };
-   const memo = new Map<string, boolean>();
-   const storedPaths = pathGrainEntries(plan);
-   // A one-hop path a stored column holds, as the build read it through
-   // the join: a column of the joined source stored as it has it holds the
-   // same value in every zone; a truncation, a computed time, or a join
-   // whose condition reads a time does not. Anything unread is zoned.
-   const joinOf = (name: string) =>
-      fields.get(name) as
-         | (Field & { fields?: unknown[]; onExpression?: unknown })
-         | undefined;
-   const joinedOf = (join: { fields?: unknown[] }) =>
-      new Map(
-         (join.fields ?? []).map((f) => {
-            const field = f as { name?: unknown; as?: unknown };
-            return [String(field.as ?? field.name), f as Field];
-         }),
-      );
-   const temporal = (f: Field | undefined) =>
-      !f || f.join !== undefined || ZONED_TYPES.has(String(f.type));
-   // Whether the condition of the join `name` reads a time, or anything it
-   // cannot read: the build evaluated it in the model's zone.
-   const conditionDependsOnZone = (name: string): boolean => {
-      const join = joinOf(name);
-      if (!join || join.join === undefined) return true;
-      const joined = joinedOf(join);
-      return (
-         hasZonedNode(join.onExpression) ||
-         fieldPathsIn(join.onExpression).some((p) =>
-            p.length === 1
-               ? temporal(fields.get(p[0] as string) as Field | undefined)
-               : p.length !== 2 ||
-                 p[0] !== name ||
-                 temporal(joined.get(p[1] as string)),
-         )
-      );
-   };
-   // A one-hop path a stored column holds, as the build read it through
-   // the join: a column of the joined source stored as it has it holds the
-   // same value in every zone; a truncation, a computed time, or a join
-   // whose condition reads a time does not. Anything unread is zoned.
-   const joinedDependsOnZone = (path: readonly string[]): boolean => {
-      const join = joinOf(path[0] as string);
-      if (!join || conditionDependsOnZone(path[0] as string)) return true;
-      const joined = joinedOf(join);
-      const f = joined.get(path[1] as string);
-      if (!f || f.join !== undefined) return true;
-      if (f.e === undefined) {
-         return f.timeframe !== undefined && ZONED_TYPES.has(String(f.type));
-      }
-      return (
-         ZONED_TYPES.has(String(f.type)) ||
-         hasZonedNode(f.e) ||
-         fieldPathsIn(f.e).some(
-            (p) =>
-               p.length !== 1 ||
-               temporal(joined.get(p[0] as string)) ||
-               joined.get(p[0] as string)?.e !== undefined,
-         )
-      );
-   };
-   const pathJoins = new Set(
-      [...storedPaths.keys()].map((p) => p.slice(0, p.indexOf("."))),
-   );
-   // A read of a stored path's join condition (`account.account_id`, which
-   // a query reading the path reads through the join): judged with it.
-   const conditionRead = (path: readonly string[]) =>
-      path.length === 2 &&
-      pathJoins.has(path[0] as string) &&
-      fieldPathsIn(joinOf(path[0] as string)?.onExpression).some(
-         (p) => p.join(".") === path.join("."),
-      );
-   const isStoredPath = (path: readonly string[]) =>
-      path.length === 2 && storedPaths.has(path.join("."));
-   // A field's value as the table holds it: does it depend on the zone?
-   const storedDependsOnZone = (path: readonly string[]): boolean => {
-      const [name] = path;
-      // An empty path reads no field (`count()`).
-      if (name === undefined) return false;
-      if (isStoredPath(path)) return joinedDependsOnZone(path);
-      if (conditionRead(path)) {
-         return conditionDependsOnZone(path[0] as string);
-      }
-      if (path.length !== 1) return true;
-      const f = fields.get(name) as Field | undefined;
-      if (!f) return false;
-      if (f.join !== undefined) return true;
-      // A column a query base truncated (`group_by: d is t.day`) carries its
-      // timeframe: a truncation stored in the base's zone.
-      if (f.e === undefined) {
-         return f.timeframe !== undefined && ZONED_TYPES.has(String(f.type));
-      }
-      const known = memo.get(name);
-      if (known !== undefined) return known;
-      // A cycle cannot compile; read as independent while it is walked.
-      memo.set(name, false);
-      const depends =
-         hasZonedNode(f.e) || fieldPathsIn(f.e).some(evaluatedReadsTime);
-      memo.set(name, depends);
-      return depends;
-   };
-   // A read inside an expression the build evaluated: any time is zoned.
-   const evaluatedReadsTime = (path: readonly string[]): boolean => {
-      const [name] = path;
-      if (name === undefined) return false;
-      if (isStoredPath(path)) return joinedDependsOnZone(path);
-      if (path.length !== 1) return true;
-      const f = fields.get(name) as Field | undefined;
-      if (!f) return false;
-      if (f.e === undefined && f.join === undefined) {
-         return ZONED_TYPES.has(String(f.type));
-      }
-      return storedDependsOnZone(path);
-   };
-   const stored = plan.rollupMeasures.flatMap((m) =>
-      m.partials.flatMap((p) => [p.leaf.joinPath, ...p.leaf.reads]),
-   );
-   const where = fieldPathsIn(def.filterList);
-   const gated = gateIdentifiers(
-      gates ? [...gates.authorize, ...gates.accessFilter] : [],
-   ).map((id) => [id]);
-   return usage.some(storedDependsOnZone) ||
-      extra.some(storedDependsOnZone) ||
-      where.some(evaluatedReadsTime) ||
-      gated.some(evaluatedReadsTime) ||
-      hasZonedNode(def.filterList) ||
-      stored.some((p) => p.length > 0 && evaluatedReadsTime(p))
-      ? zonedQueryDecline()
-      : undefined;
 }
 
 /**

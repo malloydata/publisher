@@ -1,0 +1,105 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The columns an extract's table is predicted to hold before its first
+ * build, from Malloy's result types over a DuckDB origin: each column the
+ * describe maps (duckdb_describe.ts) is predicted as the type the copy
+ * stores, and a `nest:` result, which no extract stores, refuses the
+ * extract, its stand-in typed as the nested records.
+ */
+
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { Runtime, type FieldDef } from "@malloydata/malloy";
+import { afterAll, describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { malloyTypePredictor } from "./extract_columns";
+import type { ExtractDeclaration } from "./extract_scan";
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extract-columns-"));
+const duckdb = new DuckDBConnection({
+   name: "duckdb",
+   databasePath: ":memory:",
+   workingDirectory: tmp,
+});
+
+afterAll(async () => {
+   await duckdb.close();
+   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+const ROWS = `duckdb.sql("""SELECT 1 AS id,
+  TIMESTAMP_NS '2024-01-01 00:00:00.123456' AS fine,
+  [1, 2]::BIGINT[] AS nums,
+  {'a': 1, 'b': 'x'} AS rec,
+  [{'sku': 'x', 'price': 1.5}] AS items""")`;
+
+/** `query`'s output fields, compiled over the DuckDB origin. */
+async function fieldsOf(query: string): Promise<readonly FieldDef[]> {
+   const runtime = new Runtime({
+      urlReader: { readURL: async () => "" },
+      connections: { lookupConnection: async () => duckdb },
+   });
+   const prepared = await runtime
+      .loadModel(`query: q is ${query}`)
+      .loadQueryByName("q")
+      .getPreparedResult();
+   return (prepared.resultExplore.structDef as { fields: readonly FieldDef[] })
+      .fields;
+}
+
+async function predict(query: string) {
+   return malloyTypePredictor.predict(
+      { sql: "", connectionName: "duckdb", fields: await fieldsOf(query) },
+      { queryName: "t" } as ExtractDeclaration,
+   );
+}
+
+describe("an extract's predicted columns", () => {
+   it("maps a TIMESTAMP_NS to TIMESTAMP, and an array, a record and an array of records to the DuckDB type holding each", async () => {
+      const prediction = await predict(
+         `${ROWS} -> { select: id, fine, nums, rec, items }`,
+      );
+      expect(prediction).toEqual({
+         columns: [
+            { name: "id", duckdbType: "BIGINT" },
+            { name: "fine", duckdbType: "TIMESTAMP" },
+            { name: "nums", duckdbType: "BIGINT[]" },
+            { name: "rec", duckdbType: 'STRUCT("a" BIGINT, "b" VARCHAR)' },
+            {
+               name: "items",
+               duckdbType: 'STRUCT("sku" VARCHAR, "price" DOUBLE)[]',
+            },
+         ],
+      });
+      // Each is a type DuckDB declares, as readers compile against it.
+      const select = (
+         prediction as { columns: { name: string; duckdbType: string }[] }
+      ).columns
+         .map((c) => `CAST(NULL AS ${c.duckdbType}) AS "${c.name}"`)
+         .join(", ");
+      await duckdb.runSQL(`SELECT ${select}`);
+   });
+
+   it("refuses a nest: result, extract-type-unmapped, its stand-in keeping the nested record type", async () => {
+      const prediction = await predict(
+         `${ROWS} -> { group_by: id; nest: by_fine is { group_by: fine; aggregate: c is count() } }`,
+      );
+      expect("refused" in prediction && prediction.refused).toEqual({
+         code: "extract-type-unmapped",
+         message:
+            "t.by_fine is array on duckdb; no DuckDB type holds it exactly",
+      });
+      // A reader through the nested rows compiles against the stand-in, so
+      // the refusal answers it, not a compile error.
+      expect("standIn" in prediction && prediction.standIn).toEqual([
+         { name: "id", duckdbType: "BIGINT" },
+         {
+            name: "by_fine",
+            duckdbType: 'STRUCT("fine" TIMESTAMP, "c" BIGINT)[]',
+         },
+      ]);
+   });
+});

@@ -61,7 +61,7 @@ const OTHER_MARK = ownedTableComment(`${ENV}/pb`);
 const MODEL = [
    "##! experimental.persistence",
    `source: base is warehouse.sql("SELECT 'live' AS who, 1 AS k")`,
-   '#@ persist name="named_t"',
+   '#(materialize) name="named_t"',
    "source: named is base -> { group_by: who }",
    "#@ persist",
    "source: twin is base -> { group_by: who }",

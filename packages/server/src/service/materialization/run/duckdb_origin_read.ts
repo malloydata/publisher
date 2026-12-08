@@ -26,6 +26,7 @@ import {
    castHead,
    type ExtractDescribedColumn,
 } from "../../extracts/extract_types";
+import { identifier } from "../../malloy_text";
 import { quoteIdentifier, sqlStringLiteral } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
 import type { PlannedExtract } from "../domain/extract_generation";
@@ -237,7 +238,7 @@ export function duckdbOriginRead(
                                    kind: "set_query_column",
                                    ...target,
                                    column: w.column.name,
-                                   expression: `${castHead(w.column.name)}::${cast.type}`,
+                                   expression: `${castHead(identifier(w.column.name))}::${cast.type}`,
                                 },
                              ],
                           },

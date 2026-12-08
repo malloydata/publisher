@@ -36,7 +36,11 @@
  */
 
 import type { SerializedNotebookCell } from "./notebook_cell_wire";
-import type { PackageAnnotationFinding } from "../service/annotation_reader";
+import type { AuthorSqlInventory } from "../service/author_sql_inventory";
+import type {
+   AnnotationFinding,
+   PackageAnnotationFinding,
+} from "../service/annotation_reader";
 import type {
    EligibilityRefusals,
    PackagePlan,
@@ -109,8 +113,15 @@ import type { PackageWorkflowsWire } from "../service/skills/package_workflows";
  *
  * 13: the reach of each indexed source (`LoadPackageResult.indexReach`),
  * computed here so the main thread only matches and renders it.
+ *
+ * 14: `SerializedModel.annotationFindings`.
+ *
+ * 15: `SerializedModel.authorSql`.
+ *
+ * 16: `LoadPackageRequest.refuseInvalidAnnotations` and
+ * `LoadPackageResult.refused`.
  */
-export const PACKAGE_LOAD_PROTOCOL_VERSION = 13;
+export const PACKAGE_LOAD_PROTOCOL_VERSION = 16;
 
 // ──────────────────────────────────────────────────────────────────────
 // Direction: main ──▶ worker (load-package job)
@@ -209,6 +220,12 @@ export interface LoadPackageRequest {
     * manifest has rewritten.
     */
    computeBuildPlan?: boolean;
+   /**
+    * Refuse the load here when the package's invalid annotations would fail
+    * it (`LoadPackageResult.refused`), so the main thread does not hydrate a
+    * package it then refuses. Needs `computeBuildPlan`.
+    */
+   refuseInvalidAnnotations?: boolean;
    /**
     * How long into the job the worker keeps doing optional work for the main
     * thread (render-tag results, entities, build plan). Checked before each
@@ -321,7 +338,7 @@ export interface SerializedModel {
     * SHA-256 of `renderTagResults` as JSON, set only when they cover every
     * render-tag target. The results are the whole input of the tag check, so
     * the main thread keys its findings cache on this digest and skips the
-    * check for a model it has already judged (ms2data/service#7795). It
+    * check for a model it has already judged. It
     * covers what model text alone would miss: a table whose schema changed
     * under the same text prepares different results.
     */
@@ -341,6 +358,21 @@ export interface SerializedModel {
     * `modelDef`. Absent when the model did not compile.
     */
    governsAccess?: boolean;
+   /**
+    * The model's annotation findings (`modelAnnotationFindings` in
+    * service/model_annotation_findings.ts), scanned here so the main thread never
+    * walks the IR for them. Positions are as compiled: a notebook's are
+    * placed at their cell's line by the main thread. Absent when the model
+    * did not compile.
+    */
+   annotationFindings?: AnnotationFinding[];
+   /**
+    * The model's author SQL (`authorSqlInventory` in
+    * service/author_sql_inventory.ts), read here so the main thread never
+    * walks the IR for it; it only parses what this lists. Absent when the
+    * model did not compile.
+    */
+   authorSql?: AuthorSqlInventory;
 }
 
 export type { SerializedNotebookCell } from "./notebook_cell_wire";
@@ -418,7 +450,7 @@ export interface LoadPackageResult {
       schemaFetchCount: number;
       /** Schema requests answered from the worker's own cache. */
       schemaCacheHits?: number;
-      /** Translations the load stored for its models' imports (#1566). */
+      /** Translations the load stored for its models' imports. */
       translationsStored?: number;
       /** Imports answered from a translation the load had stored. */
       translationsReused?: number;
@@ -437,6 +469,23 @@ export interface LoadPackageResult {
     * thread walks any source it lacks.
     */
    indexReach?: WorkerIndexReach;
+   /**
+    * Set for a `refuseInvalidAnnotations` job the load gate refuses, with
+    * `models` empty: what the main thread fails the load with.
+    */
+   refused?: LoadRefusal;
+}
+
+/**
+ * A load its invalid annotations refuse (load_refusal.ts): the load gate's
+ * text, and each model's author SQL, which the main thread judges first, as
+ * the load gates do.
+ */
+export interface LoadRefusal {
+   /** `Package.formatLoadGateText` of the package; never empty. */
+   gateText: string;
+   /** Each model's `SerializedModel.authorSql`, in the package's model order. */
+   authorSql: [modelPath: string, sql: AuthorSqlInventory][];
 }
 
 /**

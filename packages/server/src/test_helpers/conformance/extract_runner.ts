@@ -1,0 +1,262 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * The extract variant's environment: packages served through the real path
+ * (an Environment, the package's own load, a standalone MaterializationService
+ * run that builds each extract's generation, and its bind), over a managed
+ * DuckLake catalog in Postgres, as production configures one: the managed
+ * connection `credible`, and a storage destination of the same name over its
+ * catalog building into `extracts`. Queries are answered as
+ * {@link package_runner.ts} answers them ({@link answerOf}).
+ *
+ * The origin is the package sandbox (`duckdb`); the Postgres connection
+ * `pg` over a database of its own, created with C collation so a text
+ * column compares as the copy does unless a fixture declares otherwise; or
+ * a warehouse connection the caller configures, `wh` (a real-warehouse
+ * run). Every database and directory it makes is dropped by `close`.
+ *
+ * Opt-in: the catalog needs PUBLISHER_TEST_POSTGRES_URL.
+ */
+
+import { DuckDBInstance } from "@duckdb/node-api";
+import { PostgresConnection } from "@malloydata/db-postgres";
+import type { GivenValue } from "@malloydata/malloy";
+import * as fs from "fs";
+import * as path from "path";
+import { unrecordedAudit } from "../../service/access_record";
+import { Environment } from "../../service/environment";
+import { parsePackageName } from "../../service/identity";
+import type { MaterializationService } from "../../service/materialization/run/materialization_service";
+import type { PlannedExtract } from "../../service/materialization/domain/extract_generation";
+import { QueryPrivileges } from "../../service/model_query_request";
+import type {
+   Materialization,
+   ResourceRepository,
+} from "../../storage/DatabaseInterface";
+import type { DuckDBConnection } from "../../storage/duckdb/DuckDBConnection";
+import {
+   runToSettled,
+   serviceOverEnvironment,
+} from "../materialization_service_harness";
+import { writePackageFiles } from "../temp_package";
+import { openTempStorage } from "../temp_storage";
+import { answerOf, freshLoadPool, type Outcome } from "./package_runner";
+
+/** The managed connection, and the storage destination over its catalog. */
+export const MANAGED = "credible";
+/** The Postgres origin's connection name. */
+export const POSTGRES_ORIGIN = "pg";
+/** A caller-configured warehouse origin's connection name. */
+export const WAREHOUSE_ORIGIN = "wh";
+
+export interface ExtractEnvironment {
+   /**
+    * Write `files` as package `name` and load it; the load's error message
+    * when it fails, else undefined.
+    */
+   addPackage(
+      name: string,
+      files: Record<string, string>,
+   ): Promise<string | undefined>;
+   /** Rewrite one file of a package in place, as an origin's data changes. */
+   writeFile(name: string, file: string, text: string): void;
+   /** Run `query` in `model` of package `name`, as the package serves it now. */
+   run(
+      name: string,
+      model: string,
+      query: string,
+      givens?: Record<string, GivenValue>,
+      /** More of the request: a REST call's `sourceName`/`queryName`, `filterParams`. */
+      request?: Record<string, unknown>,
+   ): Promise<Outcome>;
+   /** Package `name`'s extract plan, as its load planned it. */
+   extractPlan(name: string): Promise<readonly PlannedExtract[]>;
+   /** The finding code of each extract of package `name` that `/status` reports refused. */
+   refusedCodes(name: string): Promise<string[]>;
+   /** A standalone run of package `name`, settled: what it built and failed. */
+   build(name: string): Promise<Materialization>;
+   /** Statements on the origin connection, `pg` or `wh` (none without one). */
+   origin(...statements: string[]): Promise<void>;
+   /** The catalog, as a writer sees it: the last statement's rows. */
+   lake(sql: string): Promise<Record<string, unknown>[]>;
+   close(): Promise<void>;
+}
+
+export async function openExtractEnvironment(options: {
+   postgresUrl: string;
+   /** Also configure a Postgres origin, `pg`. */
+   postgresOrigin?: boolean;
+   /** Also configure this warehouse connection as the origin, `wh`. */
+   warehouseOrigin?: Record<string, unknown>;
+}): Promise<ExtractEnvironment> {
+   await freshLoadPool();
+   const token = `${process.pid}_${Date.now().toString(36)}`;
+   const catalogDb = `xconf_cat_${token}`;
+   const originDb = `xconf_org_${token}`;
+   const { root, envPath, db, repo } = await openTempStorage("xconf-", {
+      id: "env-1",
+      name: "e1",
+   });
+   const parsed = new URL(options.postgresUrl);
+   const pg = {
+      host: parsed.hostname,
+      port: Number(parsed.port || 5432),
+      userName: decodeURIComponent(parsed.username),
+      password: decodeURIComponent(parsed.password),
+   };
+   const admin = new PostgresConnection({
+      name: "admin",
+      connectionString: options.postgresUrl,
+   });
+   const dataPath = path.join(root, "lake") + "/";
+   fs.mkdirSync(dataPath);
+   const attach = `ATTACH 'ducklake:postgres:host=${pg.host} port=${pg.port} dbname=${catalogDb} user=${pg.userName} password=${pg.password}' AS ${MANAGED} (DATA_PATH '${dataPath}')`;
+   const lake = async (sql: string) => {
+      const instance = await DuckDBInstance.create(":memory:");
+      const w = await instance.connect();
+      try {
+         await w.run(
+            "INSTALL ducklake; LOAD ducklake; INSTALL postgres; LOAD postgres;",
+         );
+         await w.run(attach);
+         return (await (await w.run(sql)).getRowObjectsJson()) as Record<
+            string,
+            unknown
+         >[];
+      } finally {
+         w.closeSync();
+         instance.closeSync();
+      }
+   };
+   let env: Environment | undefined;
+   const close = async () => {
+      await env?.closeAllConnections().catch(() => undefined);
+      await (db as DuckDBConnection).close().catch(() => undefined);
+      for (const name of [catalogDb, originDb]) {
+         await admin
+            .runSQL(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`)
+            .catch(() => undefined);
+      }
+      await admin.close().catch(() => undefined);
+      fs.rmSync(root, { recursive: true, force: true });
+   };
+   let service: MaterializationService;
+   try {
+      await admin.runSQL(`CREATE DATABASE ${catalogDb}`);
+      await lake(`CREATE SCHEMA ${MANAGED}.extracts`);
+      if (options.postgresOrigin) {
+         await admin.runSQL(
+            `CREATE DATABASE ${originDb} ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0`,
+         );
+      }
+      const catalog = {
+         postgresConnection: { ...pg, databaseName: catalogDb },
+      };
+      const storage = { bucketUrl: dataPath };
+      env = await Environment.create(
+         "e1",
+         envPath,
+         [
+            {
+               name: MANAGED,
+               type: "ducklake",
+               managed: true,
+               ducklakeConnection: { catalog, storage },
+            },
+            ...(options.postgresOrigin
+               ? [
+                    {
+                       name: POSTGRES_ORIGIN,
+                       type: "postgres",
+                       postgresConnection: { ...pg, databaseName: originDb },
+                    },
+                 ]
+               : []),
+            ...(options.warehouseOrigin
+               ? [{ ...options.warehouseOrigin, name: WAREHOUSE_ORIGIN }]
+               : []),
+         ] as never,
+         [
+            {
+               name: MANAGED,
+               type: "ducklake",
+               ducklakeConnection: {
+                  catalog,
+                  storage,
+                  destinationSchema: "extracts",
+               },
+            },
+         ] as never,
+      );
+      service = serviceOverEnvironment(
+         () => repo as ResourceRepository,
+         () => env!,
+      );
+   } catch (error) {
+      await close();
+      throw error;
+   }
+   const packageOf = (name: string) =>
+      env!.getPackage(parsePackageName(name), false);
+
+   return {
+      async addPackage(name, files) {
+         writePackageFiles(path.join(envPath, name), files, {
+            manifest: { name, description: "extract conformance fixture" },
+         });
+         try {
+            await env!.addPackage(name);
+            await packageOf(name);
+            return undefined;
+         } catch (error) {
+            return error instanceof Error ? error.message : String(error);
+         }
+      },
+      writeFile(name, file, text) {
+         fs.writeFileSync(path.join(envPath, name, file), text);
+      },
+      async run(name, model, query, givens, request) {
+         try {
+            const loaded = (await packageOf(name)).getModel(model);
+            if (!loaded) return { error: `${model} did not load` };
+            const result = await loaded.runQuery(
+               unrecordedAudit(),
+               {
+                  ...(query ? { query } : {}),
+                  ...(givens ? { givens } : {}),
+                  ...request,
+               } as never,
+               QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
+            );
+            return { answer: answerOf(result) };
+         } catch (error) {
+            return {
+               error: error instanceof Error ? error.message : String(error),
+            };
+         }
+      },
+      extractPlan: async (name) => (await packageOf(name)).getExtractPlan(),
+      async refusedCodes(name) {
+         const pkg = await packageOf(name);
+         await pkg.refreshExtractStatuses();
+         return (pkg.extractStatusesNow() ?? [])
+            .filter((s) => s.state === "refused")
+            .map((s) => s.finding?.code ?? "(no finding)");
+      },
+      build: (name) => runToSettled(service, repo, "e1", name),
+      async origin(...statements) {
+         if (statements.length === 0) return;
+         const name = options.warehouseOrigin
+            ? WAREHOUSE_ORIGIN
+            : options.postgresOrigin
+              ? POSTGRES_ORIGIN
+              : undefined;
+         if (!name) throw new Error("this environment has no origin to seed");
+         const connection = await env!.getMalloyConnection(name);
+         for (const sql of statements) await connection.runSQL(sql);
+      },
+      lake,
+      close,
+   };
+}

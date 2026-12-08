@@ -139,8 +139,7 @@ function logSkip(kind: LegKind, modelPath: string, err: unknown): void {
    if (!logger.isDebugEnabled()) return;
    logger.debug(SKIP_MESSAGE[kind], {
       modelPath,
-      code: isLegDecline(kind, err) ? err.code : "error",
-      error: err instanceof Error ? err.message : String(err),
+      code: isLegDecline(kind, err) ? err.code : errorCodeOf(err),
    });
 }
 
@@ -325,7 +324,7 @@ export function recordingManifest(
 /** What serving reads from the model that owns the query. */
 export interface QueryServingHost {
    readonly modelPath: string;
-   /** The served copy on `virtual` (materialization v2), the `served` candidate. */
+   /** The served copy on `virtual`, the `served` candidate. */
    readonly servedCopy: ServedCopyServe;
    modelDef(): ModelDef | undefined;
    materializedTables(): MaterializedTableCatalog | undefined;
@@ -334,9 +333,9 @@ export interface QueryServingHost {
    admitsSourceByName(name: string): boolean;
    /** Every source's `sourceID` chain in the model. */
    sourceChains(): ReadonlyMap<string, readonly string[]>;
-   /** The `#(rollup)` rollup leg (materialization v2, phase 4). */
+   /** The `#(rollup)` rollup leg. */
    readonly rollupVariants: RollupVariantServe;
-   /** The `#@ persist` view leg (materialization v2, phase 4, P14). */
+   /** The `#@ persist` view leg. */
    readonly persistedViews: PersistedViewServe;
    /** The `#@ persist` named-query leg. */
    readonly persistedQueries: NonNullable<LegContext["persistedQueries"]>;
@@ -543,7 +542,7 @@ export function queriedChain(
  * The queried source's chain ({@link sourceChain}), walked on the model's own
  * definition when it declares the source: the query's compile may not carry
  * the model's imports, and an extension of a table-backed source declared in
- * another file finds its base only through them (P2-41). Otherwise on the
+ * another file finds its base only through them. Otherwise on the
  * query's.
  */
 function chainOfQuerySource(

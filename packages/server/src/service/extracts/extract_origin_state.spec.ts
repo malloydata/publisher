@@ -2,13 +2,21 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
+import fs from "fs";
+import path from "path";
+import { parse } from "yaml";
 import type { components } from "../../api";
 import {
    type ExtractFindingCode,
+   LOAD_CODE_SUBJECTS,
+   NEVER_AT_LOAD,
    ORIGIN_STATE_CODES,
    loadOutcome,
    originStateVerdict,
+   subjectOf,
 } from "./extract_origin_state";
+
+const SERVER_SRC = path.resolve(import.meta.dir, "../..");
 
 type ExtractFinding = components["schemas"]["ExtractFinding"];
 
@@ -88,16 +96,33 @@ describe("loadOutcome: the extract outcome rule, decided at load", () => {
       }
    });
 
-   it("fails the load for an origin-state finding with no generation bound, and holds with one", () => {
+   it("refuses an origin-state finding's extract alone with no generation bound, and holds with one", () => {
       for (const code of ORIGIN) {
          expect([code, loadOutcome(finding(code), false)]).toEqual([
             code,
-            "fails_load",
+            "refused",
          ]);
          expect([code, loadOutcome(finding(code), true)]).toEqual([
             code,
             "holds",
          ]);
+      }
+   });
+
+   it("fails the load for every code about the author's text or the configuration, whatever is bound", () => {
+      for (const code of [
+         "extract-not-query",
+         "extract-invalid",
+         "extract-destination-unconfigured",
+         "extract-origin-unconfigured",
+      ]) {
+         expect([code, subjectOf(code)]).toEqual([code, "text"]);
+         for (const bound of [false, true]) {
+            expect([code, loadOutcome({ code, message: "m" }, bound)]).toEqual([
+               code,
+               "fails_load",
+            ]);
+         }
       }
    });
 
@@ -107,9 +132,64 @@ describe("loadOutcome: the extract outcome rule, decided at load", () => {
       expect(loadOutcome(f, true)).toBe("holds");
    });
 
-   it("fails the load for a code it does not know", () => {
-      expect(
+   it("decides no code it does not classify", () => {
+      expect(() =>
          loadOutcome({ code: "extract-new-thing", message: "m" }, true),
-      ).toBe("fails_load");
+      ).toThrow("extract finding code extract-new-thing is not classified");
+   });
+});
+
+describe("every extract code is classified", () => {
+   const classified = new Set<string>([
+      ...Object.keys(LOAD_CODE_SUBJECTS),
+      ...NEVER_AT_LOAD,
+   ]);
+
+   it("classifies each code no more than once", () => {
+      expect(
+         Object.keys(LOAD_CODE_SUBJECTS).filter((c) =>
+            (NEVER_AT_LOAD as readonly string[]).includes(c),
+         ),
+      ).toEqual([]);
+   });
+
+   it("classifies every ExtractFindingCode the API declares", () => {
+      const spec = parse(
+         fs.readFileSync(
+            path.join(SERVER_SRC, "../../../api-doc.yaml"),
+            "utf8",
+         ),
+      ) as {
+         components: { schemas: { ExtractFindingCode: { enum: string[] } } };
+      };
+      const codes = spec.components.schemas.ExtractFindingCode.enum;
+      expect(codes.filter((c) => !classified.has(c))).toEqual([]);
+   });
+
+   it("classifies every extract code the server's source writes", () => {
+      // A code is written as a double-quoted literal; `extract-zip` is a
+      // package name, not a code.
+      const found = new Set<string>();
+      const walk = (dir: string) => {
+         for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) walk(full);
+            else if (
+               entry.name.endsWith(".ts") &&
+               !entry.name.endsWith(".spec.ts") &&
+               entry.name !== "api.ts"
+            ) {
+               for (const m of fs
+                  .readFileSync(full, "utf8")
+                  .matchAll(/"(extract-[a-z]+(?:-[a-z]+)*)"/g)) {
+                  found.add(m[1]);
+               }
+            }
+         }
+      };
+      walk(SERVER_SRC);
+      found.delete("extract-zip");
+      expect(found.size).toBeGreaterThan(20);
+      expect([...found].filter((c) => !classified.has(c)).sort()).toEqual([]);
    });
 });

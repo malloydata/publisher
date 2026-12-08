@@ -25,6 +25,7 @@
     "port": null,
     "host": "127.0.0.1",
     "requestTimeoutMs": 600000,
+    "loadSlots": 1,
     "memoryLimit": "1.5GB",
     "maxTempDirectorySize": "6GiB",
     "catalogDatabase": null,
@@ -64,6 +65,11 @@
     "memoryLimit": null,
     "threads": null,
     "sessionsPerDestination": null,
+    "destinationMemoryLimit": null,
+    "destinationThreads": null,
+    "destinationCacheValidation": null,
+    "bulkDeallocationFlushThreshold": "64MB",
+    "storageReadStats": true,
     "tempDirectory": null
   },
   "ducklake": {
@@ -103,6 +109,7 @@
       "concurrency": null,
       "maxCallsPerSync": null,
       "maxCallsPerRequest": null,
+      "credentialFile": null,
       "apiKey": null
     },
     "embedding": {
@@ -116,7 +123,8 @@
       "baseUrl": null,
       "dimensions": null,
       "minSimilarity": null,
-      "connectionSchemaIndexingEnabled": null
+      "connectionSchemaIndexingEnabled": null,
+      "credentialFile": null
     },
     "dimensionValues": {
       "enabled": null,

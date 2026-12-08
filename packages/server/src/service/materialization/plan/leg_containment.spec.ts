@@ -332,7 +332,7 @@ describe("runContainedLeg", () => {
 describe("a model file whose #(materialize) leg throws", () => {
    const C = `source: ops is duckdb.sql("select 1 as id, 'aa' as carrier") extend {
   measure: n is count()
-  #@ persist name="ops_by_carrier"
+  #(materialize) name="ops_by_carrier"
   view: by_carrier is { group_by: carrier; aggregate: n }
 }
 #(materialize) name="ops_t"

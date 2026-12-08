@@ -37,6 +37,8 @@ export interface CompiledExtractQuery {
    fields: readonly FieldDef[];
    /** Its final stage's ordering: each output, by name or 1-based position, and its direction. */
    orderBy?: readonly { field: string | number; dir?: "asc" | "desc" }[];
+   /** The time zone it computes in, when one is set (its own or its head's). */
+   queryTimezone?: string;
 }
 
 /**
@@ -70,15 +72,27 @@ export interface ExtractColumnPredictor {
    ): Promise<ExtractColumnPrediction>;
 }
 
-/** A Malloy type's DuckDB column type, or undefined when none holds it. */
-function duckdbTypeOf(field: FieldDef): string | undefined {
-   switch (field.type) {
-      case "number": {
-         const numberType = (field as { numberType?: string }).numberType;
-         return numberType === "integer" || numberType === "bigint"
+/** A Malloy type, as a field, a record's member or an array's element declares it. */
+interface TypeDef {
+   type: string;
+   numberType?: string;
+   rawType?: string;
+   elementTypeDef?: TypeDef;
+   fields?: readonly (TypeDef & { name: string })[];
+}
+
+/**
+ * A Malloy type's DuckDB column type, or undefined when none holds it: a
+ * scalar, an array, a record or an array of records at any depth, and a
+ * DuckDB `TIMESTAMP_NS`, which Malloy reads as `sql native` and the copy
+ * stores as `TIMESTAMP` (duckdb_describe.ts maps each the same).
+ */
+function duckdbTypeOf(def: TypeDef): string | undefined {
+   switch (def.type) {
+      case "number":
+         return def.numberType === "integer" || def.numberType === "bigint"
             ? "BIGINT"
             : "DOUBLE";
-      }
       case "string":
          return "VARCHAR";
       case "boolean":
@@ -91,9 +105,39 @@ function duckdbTypeOf(field: FieldDef): string | undefined {
          return "TIMESTAMPTZ";
       case "json":
          return "JSON";
+      case "sql native":
+         return def.rawType?.toUpperCase() === "TIMESTAMP_NS"
+            ? "TIMESTAMP"
+            : undefined;
+      case "array": {
+         const element =
+            def.elementTypeDef?.type === "record_element"
+               ? duckdbTypeOf({ type: "record", fields: def.fields })
+               : def.elementTypeDef && duckdbTypeOf(def.elementTypeDef);
+         return element === undefined ? undefined : `${element}[]`;
+      }
+      case "record": {
+         const members = (def.fields ?? []).map((f) => {
+            const t = duckdbTypeOf(f);
+            return t === undefined
+               ? undefined
+               : `"${f.name.replace(/"/g, '""')}" ${t}`;
+         });
+         return members.length > 0 && members.every((m) => m !== undefined)
+            ? `STRUCT(${members.join(", ")})`
+            : undefined;
+      }
       default:
          return undefined;
    }
+}
+
+/** Whether `field` is a `nest:` result, which no extract stores. */
+function isNestResult(field: FieldDef): boolean {
+   return (
+      (field as { resultMetadata?: { fieldKind?: string } }).resultMetadata
+         ?.fieldKind === "struct"
+   );
 }
 
 /** The predictor that reads Malloy's result types. */
@@ -102,8 +146,10 @@ export const malloyTypePredictor: ExtractColumnPredictor = {
       const columns: ExtractColumn[] = [];
       const unmapped: { name: string; type: string }[] = [];
       for (const field of query.fields) {
-         const duckdbType = duckdbTypeOf(field);
-         if (duckdbType === undefined) {
+         const duckdbType = duckdbTypeOf(field as unknown as TypeDef);
+         // A nest: result is refused, but its stand-in keeps its record
+         // type, so a reader through its rows compiles and is refused.
+         if (duckdbType === undefined || isNestResult(field)) {
             unmapped.push({ name: field.name, type: String(field.type) });
          }
          columns.push({

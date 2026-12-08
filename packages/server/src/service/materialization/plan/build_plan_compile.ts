@@ -23,16 +23,16 @@ import type { PackageAnnotationFinding } from "../../annotation_reader";
 import {
    collectModelBuildPlan,
    modelPlanArgs,
-   collectPlanDiagnostics,
    derivePackagePlan,
    emptyBuildPlanParts,
    finishPackagePlan,
-   type BuildPlanPackage,
    type BuildPlanParts,
    type FinishedBuildPlan,
    type TargetContainerPlanReader,
    type UpstreamSchemaReader,
 } from "./build_plan";
+import { collectPlanDiagnostics } from "./plan_diagnostics";
+import { type BuildPlanPackage } from "../domain/plan_input";
 import { loadGateText } from "./load_gate_text";
 import { newCrossFileCompanions } from "./materialize_compile";
 import {
@@ -225,7 +225,8 @@ async function collectPackageParts(
                materializer,
                malloyModel,
                runtime,
-               getRuntime: (overlay) => authorFiles.runtime(overlay),
+               getRuntime: (overlay, written) =>
+                  authorFiles.runtime(overlay, written),
             },
             pkg,
             {

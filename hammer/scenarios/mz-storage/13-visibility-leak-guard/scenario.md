@@ -36,7 +36,7 @@ Public fields route; the hidden column is refused.
 ```malloy
 ##! experimental.persistence
 
-#@ persist name="vis_daily"
+#(materialize) name="vis_daily"
 source: daily is orders_pg.sql("SELECT order_date, region, amount FROM vis_orders") extend {
   except: region
 }

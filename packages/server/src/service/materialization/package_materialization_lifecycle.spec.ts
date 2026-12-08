@@ -151,15 +151,15 @@ describe("the commit at a freshness edge", () => {
    it("compiles every model's served copy again once a bound table's window lapses", async () => {
       const { model, calls } = fakeModel();
       const { m } = await facade(new Map([["m.malloy", model]]));
-      m.bind({
+      await m.bindCompiled({
          database: database(60),
          databaseAsGiven: true,
          observed: readAs({ columns: COLUMNS }),
       });
       await settle();
       expect(m.snapshot().bindings).toHaveLength(1);
+      expect(calls.prepareOver.length).toBeGreaterThan(0);
       const compiled = calls.prepare;
-      expect(compiled).toBeGreaterThan(0);
       await advance(59_000);
       expect(calls.prepare).toBe(compiled);
       await advance(2_000);
@@ -169,7 +169,7 @@ describe("the commit at a freshness edge", () => {
    it("fires nothing once the package is released", async () => {
       const { model, calls } = fakeModel();
       const { m } = await facade(new Map([["m.malloy", model]]));
-      m.bind({
+      await m.bindCompiled({
          database: database(60),
          databaseAsGiven: true,
          observed: readAs({ columns: COLUMNS }),
@@ -185,7 +185,7 @@ describe("the commit at a freshness edge", () => {
 describe("the unread retry", () => {
    it("reads again with a backoff while the read fails", async () => {
       const { m, state } = await facade();
-      m.bind({
+      await m.bindCompiled({
          database: database(),
          databaseAsGiven: true,
          observed: readAs({ unread: "catalog_query_failed" }),
@@ -206,7 +206,7 @@ describe("the unread retry", () => {
 
    it("schedules nothing once the package is released", async () => {
       const { m, state } = await facade();
-      m.bind({
+      await m.bindCompiled({
          database: database(),
          databaseAsGiven: true,
          observed: readAs({ unread: "catalog_query_failed" }),
@@ -266,7 +266,7 @@ describe("simulation answers the lifecycle's own reads", () => {
    it("a retry of a table the bind left unread reads the prediction", async () => {
       const { m, state } = await facade();
       m.applySimulation(build());
-      m.bind({
+      await m.bindCompiled({
          database: database(),
          databaseAsGiven: true,
          observed: readAs({ unread: "catalog_query_failed" }),
@@ -280,7 +280,7 @@ describe("simulation answers the lifecycle's own reads", () => {
    it("the rebind after a failed stored read reads the prediction", async () => {
       const { m, state } = await facade();
       m.applySimulation(build());
-      m.bind({
+      await m.bindCompiled({
          database: database(),
          databaseAsGiven: true,
          observed: readAs({ dialect: "duckdb", columns: COLUMNS }),

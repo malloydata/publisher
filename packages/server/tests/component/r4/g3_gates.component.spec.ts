@@ -650,11 +650,11 @@ given: REGIONS :: string[]
 #(access_filter) region in $REGIONS
 source: g_orders is orders_raw extend {
   measure: n is count()
-  #@ persist name="g3v_col"
+  #(materialize) name="g3v_col"
   view: by_region_col is { group_by: region; aggregate: n }
 }
 
-#@ persist name="g3q_col"
+#(materialize) name="g3q_col"
 query: q_col is g_orders -> { group_by: region; aggregate: c is count() }
 `;
    const QUERIES = ["run: g_orders -> by_region_col", "run: q_col"];

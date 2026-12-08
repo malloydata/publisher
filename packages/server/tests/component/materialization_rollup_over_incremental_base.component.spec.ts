@@ -41,7 +41,7 @@ function modelOf(grain: string): string {
    return `##! experimental.persistence
 source: ev is warehouse.table('${q("ev")}')
 
-#@ persist name="${q("inc")}" refresh="incremental" watermark="d"
+#(materialize) name="${q("inc")}" refresh="incremental" watermark="d"
 source: daily is ev -> {
   group_by: d, region
   aggregate: amt_sum is amt.sum(), rows is count()
@@ -84,7 +84,7 @@ function sorted(rows: Row[]): string[] {
 }
 
 describe.skipIf(!POSTGRES_URL)(
-   "a database rollup over an incremental #@ persist base",
+   "a database rollup over an incremental #(materialize) base",
    () => {
       let root: string;
       let envPath: string;
@@ -203,15 +203,12 @@ describe.skipIf(!POSTGRES_URL)(
          ]);
          await expectParity(first);
 
-         // New rows past the boundary, then a rollup at another grain: the
-         // base advances by a delta, and the new rollup reads the advanced table.
-         // Stamped now: after the seed's boundary (its run's start, in whole
-         // seconds), and before the next run's.
+         // New rows past the boundary (the seed's newest value), stamped to
+         // the millisecond, then a rollup at another grain: the base advances
+         // by a delta, and the new rollup reads the advanced table.
          await sql(`INSERT INTO ${q("ev")} VALUES
-           ('west', 7.25, LOCALTIMESTAMP(3)),
-           ('north', 1.0, LOCALTIMESTAMP(3))`);
-         // The boundary is whole seconds: the next run's frontier must pass them.
-         await new Promise((resolve) => setTimeout(resolve, 2100));
+           ('west', 7.25, TIMESTAMP '2026-03-01 00:00:00.304'),
+           ('north', 1.0, TIMESTAMP '2026-03-01 00:00:00.304')`);
          fs.writeFileSync(path.join(envPath, PKG, "m.malloy"), modelOf("d"));
          await env.getPackage(parsePackageName(PKG), true);
          const second = await build();

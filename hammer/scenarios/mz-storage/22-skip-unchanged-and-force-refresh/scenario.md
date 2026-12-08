@@ -37,7 +37,7 @@ rebuild with forceRefresh → the query shows the NEW numbers.
 
 source: orders is orders_pg.table('public.sk_orders')
 
-#@ persist name="sk_daily"
+#(materialize) name="sk_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

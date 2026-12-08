@@ -698,14 +698,33 @@ describe("#@ persist address parity over the hammer corpus", () => {
                const retained = new Set(
                   [...planned.values()].map((p) => p.address),
                );
+               // A source the corpus now declares with `#(materialize)` is
+               // the materialize leg's, outside this parity.
+               const materialized = new Set(
+                  Object.entries(compiled.tables)
+                     .filter(([, t]) => t?.kind === "materialize")
+                     .map(([id]) => label(id)),
+               );
+               // The table v1 recorded for each moved source, which an
+               // inherited-only extension of it shares.
+               const movedTables = new Set(
+                  [...recorded]
+                     .filter(([sourceID]) => materialized.has(sourceID))
+                     .map(([, want]) => want.address),
+               );
                for (const [sourceID, want] of recorded) {
                   const got = planned.get(sourceID);
                   if (!got) {
                      // Expected only of an inherited-only extension sharing a
                      // retained source's table.
-                     if (retained.has(want.address))
+                     if (
+                        retained.has(want.address) ||
+                        (!materialized.has(sourceID) &&
+                           movedTables.has(want.address))
+                     )
                         dropped.push(`${stem} ${sourceID}`);
-                     else moved.push(`${stem} ${sourceID}: no longer planned`);
+                     else if (!materialized.has(sourceID))
+                        moved.push(`${stem} ${sourceID}: no longer planned`);
                      continue;
                   }
                   compared++;
@@ -776,8 +795,8 @@ describe("#@ persist address parity over the hammer corpus", () => {
             fs.rmSync(root, { recursive: true, force: true });
          }
          // The corpus must be real, or the check passes vacuously.
-         expect(compared).toBeGreaterThan(140);
-         expect(namesCompared).toBeGreaterThan(120);
+         expect(compared).toBeGreaterThan(100);
+         expect(namesCompared).toBeGreaterThan(80);
          console.log(
             `persist address parity: ${compared} sources compared, ${namesCompared} table names (${namesKept} kept from a recorded entry), ${dropped.length} inherited-only sources left the plan`,
          );
@@ -785,7 +804,7 @@ describe("#@ persist address parity over the hammer corpus", () => {
          // in its own warehouse, and each says so; every other source is
          // still planned on the database tier.
          const toDatabase = /: tier (?!database ->)\S+ -> database$/;
-         expect(storedElsewhere).toBeGreaterThan(100);
+         expect(storedElsewhere).toBeGreaterThan(70);
          expect(moved.filter((m) => toDatabase.test(m)).length).toBe(
             storedElsewhere,
          );

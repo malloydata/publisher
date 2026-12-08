@@ -28,7 +28,7 @@ import {
    BuildPlanUnavailableError,
 } from "../errors";
 import { compilePackageBuildPlan } from "./materialization/plan/build_plan_compile";
-import { computeSourceEntityId } from "./materialization/plan/build_plan";
+import { computeSourceEntityId } from "./materialization/plan/addressing";
 import { installSettings } from "../test_helpers/settings_env";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import {
@@ -43,7 +43,7 @@ import { serviceOverEnvironment } from "../test_helpers/materialization_service_
 const ENV_ID = "env-1";
 const PKG = "sales";
 const MODEL = `##! experimental.persistence
-#@ persist name="daily"
+#(materialize) name="daily"
 source: daily is duck.sql("SELECT 1 AS id, 2 AS amount") -> { select: id, amount }
 `;
 /**
@@ -502,9 +502,9 @@ describe("a failed re-derivation", () => {
             source(
                "1.0.0",
                `##! experimental.persistence
-#@ persist name="daily"
+#(materialize) name="daily"
 source: daily is duck.sql("SELECT 1 AS id, 2 AS amount") -> { select: id, amount }
-#@ persist name="weekly"
+#(materialize) name="weekly"
 source: weekly is duck2.sql("SELECT 3 AS id, 4 AS amount") -> { select: id, amount }
 `,
             ),

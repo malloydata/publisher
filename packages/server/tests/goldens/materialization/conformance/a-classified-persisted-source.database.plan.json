@@ -1,6 +1,17 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"classified\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "m.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"classified\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "classified"
+      }
+    ],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -28,6 +39,13 @@
     }
   },
   "loadWarnings": [
+    {
+      "code": "deprecated-persist-keys",
+      "message": "#@ persist source \"classified\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load; write `#(materialize) name=\"classified\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "m.malloy",
+      "severity": "warn",
+      "subject": "classified"
+    },
     {
       "code": "classification-coverage",
       "message": "Source orders_raw publishes 9 fields with no #(classification): id, customer_id, region, status, amount, discount, order_date, created_at, order. This package classifies its fields, so every dimension and measure a caller can read needs a class, or the policy has nothing to say about it. Write #(classification) \"<class>\" above each; a field reached through a join, or derived from a classified field, is classified where that field is declared.",

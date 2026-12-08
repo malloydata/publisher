@@ -193,33 +193,31 @@ describe("a store's ledger, through what an operator does to it", () => {
       expect(asRecorded(await ledger("repairing row 2"))).toEqual(expected());
 
       // 7. A newer release's migration this one can still read: opened as is.
+      const future = MIGRATIONS.length + 1;
+      const futureLabel = `${String(future).padStart(4, "0")}_from_the_future`;
       await sql(
-         "INSERT INTO schema_migrations VALUES (20, 'from_the_future', 'x', true, now())",
+         `INSERT INTO schema_migrations VALUES (${future}, 'from_the_future', 'x', true, now())`,
       );
       const newer = await boot();
       expect([newer.ready, newer.readiness]).toEqual([true, 200]);
       expect(newer.log).toContain("migrated by a newer release");
       expect(newer.log).toContain(
-         "schema verified at 0020_from_the_future (20 recorded, none applied this boot)",
+         `schema verified at ${futureLabel} (${future} recorded, none applied this boot)`,
       );
-      expect(await ledger("a newer release's compatible 0020")).toHaveLength(
-         20,
-      );
+      expect(
+         await ledger("a newer release's compatible migration"),
+      ).toHaveLength(future);
 
       // 8. The same migration marked incompatible: refused; removing it
       //    (rolling forward, in real life) makes the store usable again.
       await sql(
-         "UPDATE schema_migrations SET compatible_with_prior = false WHERE version = 20",
+         `UPDATE schema_migrations SET compatible_with_prior = false WHERE version = ${future}`,
       );
-      expectRefused(
-         await boot(),
-         "PUBLISHER_STORE_TOO_NEW",
-         "0020_from_the_future",
-      );
-      expect(await ledger("marking 0020 incompatible")).toHaveLength(20);
-      await sql("DELETE FROM schema_migrations WHERE version = 20");
+      expectRefused(await boot(), "PUBLISHER_STORE_TOO_NEW", futureLabel);
+      expect(await ledger("marking it incompatible")).toHaveLength(future);
+      await sql(`DELETE FROM schema_migrations WHERE version = ${future}`);
       expectReady(await boot(), "none");
-      expect(asRecorded(await ledger("removing 0020"))).toEqual(expected());
+      expect(asRecorded(await ledger("removing it"))).toEqual(expected());
 
       // 9. A retrieval cache table with a different shape: refused; and
       //    --initialize-storage clears it (it drops the table, the ledger and

@@ -51,15 +51,15 @@ const STAGE = `group_by: deal_id, nid, region, rci, is_deleted is deleted, late 
 
 const BASE = `##! experimental { givens persistence access_modifiers }
 
-#@ persist name="t_first_close"
+#(materialize) name="t_first_close"
 source: deal_first_close is warehouse.table('public.closes') -> {
   group_by: deal_id, nid, close_type
 }
 
-#@ persist name="t_close_ci"
+#(materialize) name="t_close_ci"
 source: close_ci is warehouse.table('public.closes_ci') -> { select: * }
 
-#@ persist name="t_deals"
+#(materialize) name="t_deals"
 source: deals_including_deleted is warehouse.table('public.deals') -> { ${STAGE} }
 
 // Over the stored deals: one stored, its twin and a variant not. What the
@@ -67,7 +67,7 @@ source: deals_including_deleted is warehouse.table('public.deals') -> { ${STAGE}
 // stored deals, so the served copy reaches admission for them. (One rooted
 // on the warehouse never does: the served copy cannot join it to a stored
 // table on another connection, so it answers live before any check.)
-#@ persist name="t_relate"
+#(materialize) name="t_relate"
 source: relate is deals_including_deleted -> {
   group_by: deal_id, is_deleted, late_again is region > 'M'
 }
@@ -132,12 +132,12 @@ source: relate_variant_won is relate_variant extend {
 // Malloy imports are not transitive: top.malloy reaches far_deals, declared
 // in far_base.malloy, only through mid.malloy.
 const FAR_BASE = `##! experimental.persistence
-#@ persist name="t_far_deals"
+#(materialize) name="t_far_deals"
 source: far_deals is warehouse.table('public.deals') -> { ${STAGE} }
 `;
 const MID = `##! experimental.persistence
 import "far_base.malloy"
-#@ persist name="t_far_close"
+#(materialize) name="t_far_close"
 source: far_close is warehouse.table('public.closes') -> { select: * }
 source: far_won is far_deals extend {
   join_one: fc is far_close on deal_id = fc.deal_id

@@ -136,7 +136,7 @@ describe("DuckDB conformance", () => {
             columns: ["w", "v"],
             mergeKeys: [],
             watermarkName: "w",
-            start: { malloyType: "number", value: "5" },
+            start: { malloyType: "number", value: "4" },
             end: { malloyType: "number", value: "10" },
          });
       const failed = await applyDeltaScript(
@@ -168,26 +168,39 @@ describe("DuckDB conformance", () => {
 
    it("merge: MERGE INTO updates and inserts", async () => {
       await duck.runSQL(`CREATE TABLE m (k INT, v TEXT)`);
-      await duck.runSQL(`INSERT INTO m VALUES (1, 'a'), (NULL, 'n')`);
-      await applyDeltaScript(
-         runner,
-         "duckdb",
+      await duck.runSQL(`INSERT INTO m VALUES (1, 'a')`);
+      const statements = (deltaSQL: string) =>
          deltaStatements({
             dialect: "duckdb",
             quotedTablePath: `"m"`,
-            deltaSQL: `SELECT * FROM (VALUES (1, 'b'), (2, 'c'), (NULL, 'm')) AS d(k, v)`,
+            deltaSQL,
             columns: ["k", "v"],
             mergeKeys: ["k"],
             watermarkName: "k",
             start: { malloyType: "number", value: "0" },
             end: { malloyType: "number", value: "9" },
-         }),
+         });
+      await applyDeltaScript(
+         runner,
+         "duckdb",
+         statements(`SELECT * FROM (VALUES (1, 'b'), (2, 'c')) AS d(k, v)`),
       );
-      expect(await rows(`SELECT k, v FROM m ORDER BY k NULLS FIRST`)).toEqual([
-         { k: null, v: "m" },
+      const merged = [
          { k: 1, v: "b" },
          { k: 2, v: "c" },
-      ]);
+      ];
+      expect(await rows(`SELECT k, v FROM m ORDER BY k`)).toEqual(merged);
+      // A NULL merge key fails the merge, and nothing is written.
+      await expect(
+         applyDeltaScript(
+            runner,
+            "duckdb",
+            statements(
+               `SELECT * FROM (VALUES (3, 'd'), (NULL, 'm')) AS d(k, v)`,
+            ),
+         ),
+      ).rejects.toThrow("incremental-merge-key-null");
+      expect(await rows(`SELECT k, v FROM m ORDER BY k`)).toEqual(merged);
       expect(CAN.merge).toBe(true);
    });
 
@@ -232,6 +245,17 @@ describe("DuckDB conformance", () => {
       expect(String(row?.["a"])).toBe("9007199254740993");
       expect(String(row?.["b"])).toBe("9223372036854775807");
       expect(CAN.driverKeepsBigIntegers).toBe(true);
+   });
+
+   it("caseBlindColumnNames: a table renames a column named like another but for case", async () => {
+      // A table cannot hold both names: DuckDB keeps the second as `a_1`,
+      // so reading `a` reads the first column's value.
+      await duck.runSQL(
+         `CREATE TABLE cb AS SELECT 'upper' AS "A", 'lower' AS a`,
+      );
+      expect(await rows(`SELECT a AS got FROM cb`)).toEqual([{ got: "upper" }]);
+      expect(CAN.caseBlindColumnNames).toBe(true);
+      expect(CAN.renamesCaseFoldedColumn).toBe(true);
    });
 
    it("castsToIntegerType: CAST AS BIGINT", async () => {

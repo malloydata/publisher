@@ -54,7 +54,10 @@ import { errMessage } from "../../../utils";
 import {
    applyDeltaScript,
    countLateRows,
+   deltaHoldsNullKey,
    isMergeKeyGuardFailure,
+   isMergeKeyNullFailure,
+   MergeKeyNullError,
    mergeGuardedInStatement,
    planIncrementalStep,
    probeRepeatedKey,
@@ -111,9 +114,9 @@ interface IncrementalLedgerStore {
  * One build's incremental context, assembled once per run; every field is
  * constant for the run.
  *
- * `now` is captured ONCE: it is the range end for every time-watermarked source,
- * so taking it per source would let a downstream source record coverage its
- * upstream does not have.
+ * `now` is captured ONCE: it caps every date or timestamp mark, and every
+ * rolling window's delete is measured from it, so a downstream source never
+ * records coverage its upstream does not have.
  */
 export interface IncrementalRunContext {
    environmentId: string;
@@ -815,7 +818,7 @@ function judgeMergeKey(
    if (found.error !== undefined && phase !== "rolled_back") {
       logger.warn(MERGE_KEY_UNCHECKED[phase], {
          ...at,
-         errorCode: found.errorCode,
+         code: found.errorCode,
       });
       context.noteIncrementalCheck?.(lineage.sourceEntityId, {
          check: "merge_key",
@@ -862,7 +865,6 @@ async function seededKeyIsUnique(params: {
    quotedTablePath: string;
    runner: SqlRunner;
    dialect: string;
-   storedColumn?: (field: string) => string;
 }): Promise<boolean> {
    const { context, lineage } = params;
    if (lineage.strategy !== "merge") return true;
@@ -870,7 +872,7 @@ async function seededKeyIsUnique(params: {
       params.runner,
       params.dialect,
       params.quotedTablePath,
-      lineageMatchColumns(lineage, params.storedColumn),
+      lineageMatchColumns(lineage),
    );
    return judgeMergeKey(found, { context, lineage, phase: "rebuild" });
 }
@@ -895,13 +897,12 @@ async function mergedKeyIsUnique(params: {
    ) {
       return true;
    }
-   const stored = (field: string) => target.storedColumn?.(field) ?? field;
    const found = await probeRepeatedKeyInRange({
       runner: target.runner,
       dialect: target.dialect,
       quotedTablePath: target.quotedTablePath,
-      matchNames: lineageMatchColumns(lineage, stored),
-      watermark: stored(lineage.watermarkName),
+      matchNames: lineageMatchColumns(lineage),
+      watermark: lineage.watermarkName,
       start: step.start,
       end: step.end,
    });
@@ -929,8 +930,6 @@ export async function advanceLedgerAfterSeed(params: {
    quotedTablePath: string;
    runner: SqlRunner;
    dialect: string;
-   /** The column the table holds the watermark under, when renamed. */
-   storedColumn?: (field: string) => string;
 }): Promise<WatermarkBound | undefined> {
    if (!(await seededKeyIsUnique(params))) return undefined;
    const boundary = await seedCoveredThrough(
@@ -939,7 +938,6 @@ export async function advanceLedgerAfterSeed(params: {
       params.lineage,
       params.quotedTablePath,
       params.context.now,
-      params.storedColumn,
    );
    if (!boundary.bound) {
       if (boundary.error) {
@@ -950,7 +948,7 @@ export async function advanceLedgerAfterSeed(params: {
                packageName: params.context.packageName,
                physicalTableName: params.lineage.physicalTableName,
                // The code only: the error can quote the watermark value read.
-               errorCode: boundary.errorCode,
+               code: boundary.errorCode,
             },
          );
       }
@@ -1022,6 +1020,12 @@ export async function applyIncrementalStep(params: {
       };
    }
 
+   if (
+      step.nullKeyProbe &&
+      (await deltaHoldsNullKey(target.runner, step.nullKeyProbe))
+   ) {
+      throw new MergeKeyNullError(params.sourceName, lineage.mergeKeys);
+   }
    const startTime = performance.now();
    // One call, so the range replace's DELETE and INSERT commit or roll back
    // together (see deltaScript). A failure leaves the table and the boundary
@@ -1034,6 +1038,9 @@ export async function applyIncrementalStep(params: {
          target.abortSignal,
       );
    } catch (err) {
+      if (lineage.strategy === "merge" && isMergeKeyNullFailure(err)) {
+         throw new MergeKeyNullError(params.sourceName, lineage.mergeKeys);
+      }
       const rolledBack = guardedSeed(err, lineage);
       if (!rolledBack) throw err;
       reportIncrementalStep({
@@ -1170,7 +1177,7 @@ async function reportLateRows(params: {
       logger.warn("Could not check an incremental delta for late rows", {
          ...at,
          // The code only: the error can quote a watermark value.
-         errorCode: found.errorCode,
+         code: found.errorCode,
       });
       return found.lateRows;
    }

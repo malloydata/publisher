@@ -103,6 +103,19 @@ describe("a package with no extract, and text that looks like one", () => {
       });
    }
 
+   it("serves a model naming another package's extract table by no name", async () => {
+      const pkg = await install({
+         "m.malloy": `source: t is duckdb.sql("SELECT 'credible.extracts.orders__x0123456789abcdef__g2' AS a")\n`,
+      });
+      const served = (await pkg.getModel("m.malloy")!.getModel()) as {
+         modelDef?: string;
+      };
+      expect(served.modelDef).not.toContain("orders__x");
+      expect(served.modelDef).toContain(
+         "a table that is not one of this package's extracts",
+      );
+   });
+
    it("fails the load on a malformed #(extract), a near miss of the route", async () => {
       await expect(
          install({ "m.malloy": `#(extract into="duckdb.x")\n${MODEL}` }),
@@ -117,7 +130,7 @@ describe("a package with no extract, and text that looks like one", () => {
             "m.malloy": `${MODEL}source: q is t -> {\n  select:\n    #(colum) compare="exact"\n    a\n}\n`,
          }),
       ).rejects.toThrow(
-         /^m\.malloy: `#\(colum\) compare="exact"` is not read as `#\(column\)`, so it does nothing \(did you mean `#\(column\)`\?\) \(line 4\); write `#\(column\)`\. \[materialization-near-miss\]$/,
+         /^m\.malloy line 4: `#\(colum\) compare="exact"` is not read as `#\(column\)`, so it does nothing \(did you mean `#\(column\)`\?\); write `#\(column\)`\. \[materialization-near-miss\]$/,
       );
    });
 
@@ -133,9 +146,9 @@ describe("a package with no extract, and text that looks like one", () => {
          "m.malloy": `${MODEL}source: u is t extend {\n  #(column) type="int"\n  dimension: b is a + 1\n  view: v is {\n    group_by:\n      #(column) compare="nocase"\n      b\n  }\n}\nquery: q is u -> {\n  select:\n    #(colum) compare="exact"\n    a\n}\n`,
       });
       expect(message.split("\n")).toEqual([
-         'm.malloy: `#(column) type="int"`: `type=` is not a key `#(column)` reads, so it does nothing (line 3); remove it: #(column) reads only compare=. [column-unknown-key]',
-         'm.malloy: `#(colum) compare="exact"` is not read as `#(column)`, so it does nothing (did you mean `#(column)`?) (line 13); write `#(column)`. [materialization-near-miss]',
-         'm.malloy: `#(column) compare="nocase"`: compare="nocase" is not read (line 7); write compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved), or remove the #(column) note. [column-invalid]',
+         'm.malloy line 3: `#(column) type="int"`: `type=` is not a key `#(column)` reads, so it does nothing; remove it: #(column) reads only compare=. [column-unknown-key]',
+         'm.malloy line 13: `#(colum) compare="exact"` is not read as `#(column)`, so it does nothing (did you mean `#(column)`?); write `#(column)`. [materialization-near-miss]',
+         'm.malloy line 7: `#(column) compare="nocase"`: compare="nocase" is not read; write compare="exact" (origin, nocase, noaccent, pad and icu.<locale> are reserved), or remove the #(column) note. [column-invalid]',
       ]);
    });
 
@@ -159,7 +172,7 @@ describe("a package with no extract, and text that looks like one", () => {
          "m.malloy": `${MODEL}query: q is t -> {\n  select:\n    #(column) compare="exact"\n    #(column) type="int"\n    a\n}\n`,
       });
       expect(message).toBe(
-         'm.malloy: `#(column) type="int"`: `type=` is not a key `#(column)` reads, so it does nothing (line 5); remove it: #(column) reads only compare=. [column-unknown-key]',
+         'm.malloy line 5: `#(column) type="int"`: `type=` is not a key `#(column)` reads, so it does nothing; remove it: #(column) reads only compare=. [column-unknown-key]',
       );
    });
 
@@ -181,7 +194,9 @@ describe("a package with no extract, and text that looks like one", () => {
       // Four on the dimensions, one on each of the four outputs.
       expect(lines).toHaveLength(8);
       for (const line of lines) {
-         expect(line).toMatch(/^m\.malloy: .*\[materialization-near-miss\]$/);
+         expect(line).toMatch(
+            /^m\.malloy line \d+: .*\[materialization-near-miss\]$/,
+         );
       }
       for (const spelling of spellings) {
          expect(
@@ -204,7 +219,7 @@ describe("a package with no extract, and text that looks like one", () => {
                "m.malloy": `${MODEL}#(${route})${payload}\n${definition}\n`,
             });
             expect(message).toBe(
-               `m.malloy: \`#(${route})${payload}\` is not read: nothing glued to \`#(${route})\` is, so it does nothing (line 2); put a space after \`#(${route})\`. [materialization-near-miss]`,
+               `m.malloy line 2: \`#(${route})${payload}\` is not read: nothing glued to \`#(${route})\` is, so it does nothing; put a space after \`#(${route})\`. [materialization-near-miss]`,
             );
          });
       }

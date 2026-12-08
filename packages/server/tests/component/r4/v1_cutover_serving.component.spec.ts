@@ -541,7 +541,9 @@ source: wide_tz is wide_raw -> { select: id, tz }
             for (const s of Object.values(
                f.pkg.getBuildPlan()?.sources ?? {},
             )) {
-               const table = (s.annotationFields?.name || s.name).trim();
+               const table = (
+                  (s.annotationFields?.name as string | undefined) || s.name
+               ).trim();
                const d = await wh.runSQL(`DESCRIBE "${table}"`, {
                   rowLimit: 1000,
                });
@@ -554,8 +556,10 @@ source: wide_tz is wide_raw -> { select: id, tz }
                   ).map((r) => ({ name: r.column_name, type: r.column_type })),
                };
             }
-            f.pkg.materialization().bind({ database: {} });
-            f.pkg.materialization().bind({ database: entries as never });
+            await f.pkg.materialization().bindCompiled({ database: {} });
+            await f.pkg
+               .materialization()
+               .bindCompiled({ database: entries as never });
             for (const p of f.pkg.getModelPaths())
                await f.pkg.getModel(p)?.prepareServedCopy();
             const served = await f.run("w.malloy", Q);
@@ -834,7 +838,9 @@ import "raw.malloy"
 ${persist}
 source: customer_c is customers_raw -> {
   #(classification) "none"
-  select: id, segment
+  select: id
+  #(classification) "none"
+  select: segment
   #(classification) "pii.location"
   select: home_region
 } include { internal: home_region; public: * } extend {
@@ -1168,7 +1174,9 @@ source: dropped is orders_raw -> {
             for (const s of Object.values(
                f.pkg.getBuildPlan()?.sources ?? {},
             )) {
-               const table = (s.annotationFields?.name || s.name).trim();
+               const table = (
+                  (s.annotationFields?.name as string | undefined) || s.name
+               ).trim();
                const d = await wh.runSQL(`DESCRIBE "${table}"`, {
                   rowLimit: 1000,
                });
@@ -1181,8 +1189,10 @@ source: dropped is orders_raw -> {
                   ).map((r) => ({ name: r.column_name, type: r.column_type })),
                };
             }
-            f.pkg.materialization().bind({ database: {} });
-            f.pkg.materialization().bind({ database: entries as never });
+            await f.pkg.materialization().bindCompiled({ database: {} });
+            await f.pkg
+               .materialization()
+               .bindCompiled({ database: entries as never });
             for (const p of f.pkg.getModelPaths())
                await f.pkg.getModel(p)?.prepareServedCopy();
             const served = await f.run("d.malloy", Q);
@@ -1419,9 +1429,9 @@ source: open is duckdb.table('orders_raw') extend {
 
 #(access_filter) region = $REGION
 source: by_column is duckdb.table('orders_raw') extend {
-  #@ preaggregate grain="category,region"${p}
+  #@ preaggregate grain=["category", "region"]${p}
   measure: total is amount.sum()
-  #@ preaggregate grain="category,region"${p}
+  #@ preaggregate grain=["category", "region"]${p}
   measure: biggest is amount.max()
   view: by_category is { group_by: category; aggregate: total }
 }
@@ -1429,14 +1439,14 @@ source: by_column is duckdb.table('orders_raw') extend {
 #(access_filter) reg = $REG
 source: by_computed is duckdb.table('orders_raw') extend {
   dimension: reg is upper(region)
-  #@ preaggregate grain="category,reg"${p}
+  #@ preaggregate grain=["category", "reg"]${p}
   measure: total is amount.sum()
 }
 
 #(access_filter) order_day = $ON_DAY
 source: by_truncation is duckdb.table('orders_raw') extend {
   dimension: order_day is order_time.day
-  #@ preaggregate grain="category,order_day"${p}
+  #@ preaggregate grain=["category", "order_day"]${p}
   measure: total is amount.sum()
 }
 
@@ -1446,24 +1456,24 @@ source: by_truncation is duckdb.table('orders_raw') extend {
 source: by_zoned_truncation is duckdb.table('orders_raw') extend {
   timezone: 'America/New_York'
   dimension: order_day is order_time.day
-  #@ preaggregate grain="category,order_day"${p}
+  #@ preaggregate grain=["category", "order_day"]${p}
   measure: total is amount.sum()
 }
 
 #(access_filter) tenant = $REGION
 source: by_internal is duckdb.table('orders_raw') extend {
   internal dimension: tenant is region
-  #@ preaggregate grain="category,tenant"${p}
+  #@ preaggregate grain=["category", "tenant"]${p}
   measure: total is amount.sum()
 }
 
 #(access_filter) region = $REGION
 source: gated_base is duckdb.table('orders_raw')
 source: by_inherited is gated_base extend {
-  #@ preaggregate grain="category,region"${p}
+  #@ preaggregate grain=["category", "region"]${p}
   measure: total is amount.sum()
   // A column of its own, so its table is not another source's.
-  #@ preaggregate grain="category,region"${p}
+  #@ preaggregate grain=["category", "region"]${p}
   measure: inh_n is count()
 }
 
@@ -1476,10 +1486,10 @@ source: by_lock is duckdb.table('orders_raw') extend {
 #(authorize) 'admin' = $ROLE
 #(access_filter) region = $REGION
 source: by_lock_and_filter is duckdb.table('orders_raw') extend {
-  #@ preaggregate grain="category,region"${p}
+  #@ preaggregate grain=["category", "region"]${p}
   measure: total is amount.sum()
   // A column of its own, so its table is not another source's.
-  #@ preaggregate grain="category,region"${p}
+  #@ preaggregate grain=["category", "region"]${p}
   measure: lf_n is count()
 }
 
@@ -1489,10 +1499,10 @@ source: locked is duckdb.table('orders_raw')
 #(authorize) true
 #(access_filter) region = $REGION
 source: reopened is locked extend {
-  #@ preaggregate grain="category,region"${p}
+  #@ preaggregate grain=["category", "region"]${p}
   measure: total is amount.sum()
   // A column of its own, so its table is not another source's.
-  #@ preaggregate grain="category,region"${p}
+  #@ preaggregate grain=["category", "region"]${p}
   measure: ro_n is count()
 }
 
@@ -1527,7 +1537,7 @@ source: outside is duckdb.table('orders_raw') extend {
 #(access_filter) carriers.fleet = $FLEET
 source: through_join is duckdb.table('orders_raw') extend {
   join_one: carriers with carrier
-  #@ preaggregate grain="category,carrier"${p}
+  #@ preaggregate grain=["category", "carrier"]${p}
   measure: total is amount.sum()
 }
 `;

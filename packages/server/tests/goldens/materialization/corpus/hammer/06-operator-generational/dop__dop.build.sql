@@ -5,29 +5,31 @@
 -- ==== source daily_orders
 -- sourceID: daily_orders@<hammer>/dop/dop.malloy
 -- connection: orders_pg
--- sourceEntityId: a59a147de8f0a047c344f1070b60790ca7a015faa8881e635961634fa9266e6d
--- compiler key: a59a147de8f0a047c344f1070b60790ca7a015faa8881e635961634fa9266e6d (the sourceEntityId)
+-- sourceEntityId: 2f644c6522480bb332d78e8fd458c014ae1f6df6a8a0998826e13dad8c3ea056
+-- compiler key: 2f644c6522480bb332d78e8fd458c014ae1f6df6a8a0998826e13dad8c3ea056 (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total_amount"
+  FROM public.dop_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total_amount"
-FROM public.dop_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."total_amount" as "total_amount"
+FROM __stage0 as base
 
 -- generated files
 
--- ==== <hammer>/dop/dop.malloy
+-- ==== <hammer>/dop/dop.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.dop_orders')
-
-                           
-source: daily_orders is orders -> {
-  group_by: order_date
-  aggregate: total_amount is amount.sum()
-}
+import { daily_orders__mat__base is daily_orders } from 'dop.malloy'
 
 #@ persist name="dop_daily"
-source: daily_orders__persist is daily_orders
+source: daily_orders__mat is daily_orders__mat__base -> {
+  select:
+    order_date,
+    total_amount
+}

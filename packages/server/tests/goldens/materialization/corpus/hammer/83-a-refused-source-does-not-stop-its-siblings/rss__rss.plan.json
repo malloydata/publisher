@@ -15,10 +15,73 @@
       }
     ],
     "kinds": {
-      "by_date@<hammer>/rss/rss.malloy": "persist",
-      "scoped_rollup@<hammer>/rss/rss.malloy": "persist"
+      "by_date@<hammer>/rss/rss.malloy": "materialize",
+      "scoped_rollup@<hammer>/rss/rss.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "by_date@<hammer>/rss/rss.malloy": {
+        "buildSourceName": "by_date__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "rss_by_date"
+        },
+        "sourceID": "by_date@<hammer>/rss/rss.malloy",
+        "sourceName": "by_date",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      },
+      "scoped_rollup@<hammer>/rss/rss.malloy": {
+        "buildSourceName": "scoped_rollup__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "t",
+            "computed": false,
+            "dimension": "t"
+          }
+        ],
+        "persist": {
+          "name": "rss_scoped"
+        },
+        "sourceID": "scoped_rollup@<hammer>/rss/rss.malloy",
+        "sourceName": "scoped_rollup",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "t",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "by_date@<hammer>/rss/rss.malloy": {
@@ -61,7 +124,7 @@
         "message": "Source 'scoped_rollup' cannot be materialized (database '#@ persist'): its persisted query references a given. A given the persisted query is built with is substituted at BUILD time, so the table would hold the default's rows and serve them to every caller, ignoring the value each one supplies. Keep the given OUT of the persisted query and apply it when the source is read — a `where:` in the source's extend block, or a dimension, measure or join declared there — where it binds per caller over the materialized rows. Otherwise stop persisting this source.",
         "modelPath": "rss.malloy",
         "name": "scoped_rollup",
-        "origin": "persist",
+        "origin": "materialize",
         "reason": "reads_given",
         "sourceID": "scoped_rollup@<hammer>/rss/rss.malloy",
         "tier": "database"
@@ -87,7 +150,7 @@
         "freshness": null,
         "modelPath": "rss.malloy",
         "name": "by_date",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -97,9 +160,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "d6ce0dba9f8d006ca13abcbcf57fa6f08b5d02dc1dfcf2a7b8a1914d7ae5f7f2",
+        "sourceEntityId": "bf6e1986e8e2509ffad74b2fb84b9bffcec6dff7be00f2964010f3d4ed180fbb",
         "sourceID": "by_date@<hammer>/rss/rss.malloy",
-        "sql": "sha256:fd5612fb0b236af0"
+        "sql": "sha256:820819be12618edc"
       }
     }
   }

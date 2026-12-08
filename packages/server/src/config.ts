@@ -283,6 +283,45 @@ export const getDuckDBSessionsPerDestination = (): number | undefined =>
    settings.get("duckdb.sessionsPerDestination");
 
 /**
+ * `memory_limit` of a storage destination's DuckDB instance: its own setting,
+ * else the one every other instance takes ({@link getDuckDBMemoryLimit}).
+ * Undefined only when neither bounds it.
+ */
+export const getDuckDBDestinationMemoryLimit = (): string | undefined =>
+   settings.get("duckdb.destinationMemoryLimit") ?? getDuckDBMemoryLimit();
+
+/**
+ * Threads of a storage destination's DuckDB instance, as DuckDB's option
+ * string; undefined when unset, which keeps the pool the instance opened with
+ * ({@link getDuckDBThreads}).
+ */
+export const getDuckDBDestinationThreads = (): string | undefined => {
+   const threads = settings.get("duckdb.destinationThreads");
+   return threads === undefined ? undefined : String(threads);
+};
+
+/**
+ * `validate_external_file_cache` of a storage destination's DuckDB instance;
+ * undefined leaves DuckDB's default.
+ */
+export const getDuckDBDestinationCacheValidation = ():
+   | "VALIDATE_ALL"
+   | "VALIDATE_REMOTE"
+   | "NO_VALIDATION"
+   | undefined => settings.get("duckdb.destinationCacheValidation");
+
+/**
+ * DuckDB's `allocator_bulk_deallocation_flush_threshold` for every Publisher-owned
+ * session: a release of DuckDB memory larger than this is handed back to the
+ * operating system at once. `memory_limit` bounds what DuckDB holds, not what its
+ * allocator keeps after a free, and a one-thread session has no worker threads
+ * to flush it, so without this the process grows past the limit statement by
+ * statement. See docs/performance.md.
+ */
+export const getDuckDBBulkDeallocationFlushThreshold = (): string =>
+   settings.get("duckdb.bulkDeallocationFlushThreshold");
+
+/**
  * Bytes DuckLake buffers per column before flushing a Parquet row group
  * (`PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES`, e.g. `16MB`); unset issues
  * nothing on attach. Write memory scales with table WIDTH and sits outside
@@ -318,13 +357,16 @@ export const getDuckDBTempDirectory = (): string | undefined =>
 
 /**
  * The byte sizes DuckDB itself accepts (probed against v1.5.5): the 1000^i and
- * 1024^i units up to TB/TiB, no bare byte count. Shared by every size setting
+ * 1024^i units up to TB/TiB, with `K`/`M`/`G`/`T` as short forms of `KB`..`TB`,
+ * and no bare byte count. Only ASCII whitespace may separate the amount from the
+ * unit: DuckDB rejects a non-breaking space, which `\s` would let through, and
+ * session setup would then leave the setting at DuckDB's default. Shared by every size setting
  * because a validator narrower than the engine fails the pod on a value DuckDB
  * would take. Zero is rejected: DuckDB stores `0MB`, and no setting here has a
  * sensible zero.
  */
 const DUCKDB_BYTE_SIZE =
-   /^(?!0+(\.0+)?\s*[A-Za-z])(?<amount>\d+(\.\d+)?)\s*(?<unit>B|KB|KIB|MB|MIB|GB|GIB|TB|TIB)$/i;
+   /^(?!0+(\.0+)?[ \t\n\v\f\r]*[A-Za-z])(?<amount>\d+(\.\d+)?)[ \t\n\v\f\r]*(?<unit>B|K|KB|KIB|M|MB|MIB|G|GB|GIB|T|TB|TIB)$/i;
 
 /** A size {@link DUCKDB_BYTE_SIZE} accepts, in bytes: `GB` is 1000^3 and `GiB` 1024^3, as DuckDB reads them. */
 export function duckDBByteSize(size: string): number {
@@ -352,9 +394,23 @@ export function assertDuckDBResourceConfig(): void {
             `"1GB" or "512MB" (or "off" to disable), got "${memoryLimit}"`,
       );
    }
+   const destinationMemoryLimit = settings.get("duckdb.destinationMemoryLimit");
+   if (
+      destinationMemoryLimit !== undefined &&
+      !DUCKDB_BYTE_SIZE.test(destinationMemoryLimit)
+   ) {
+      throw new Error(
+         `Invalid value for PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT: expected a ` +
+            `size like "2GB" or "1536MB", got "${destinationMemoryLimit}"`,
+      );
+   }
    for (const [key, variable] of [
       ["admin.memoryLimit", "PUBLISHER_ADMIN_MEMORY_LIMIT"],
       ["admin.maxTempDirectorySize", "PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE"],
+      [
+         "duckdb.bulkDeallocationFlushThreshold",
+         "PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD",
+      ],
    ] as const) {
       const size = settings.get(key);
       if (!DUCKDB_BYTE_SIZE.test(size)) {
@@ -434,6 +490,8 @@ export interface EmbeddingConfig {
    /** Put before a search query / before indexed text. Default ''. */
    queryPrefix?: string;
    documentPrefix?: string;
+   /** Extra request headers, from a credential file; never replace the client's own. */
+   headers?: Record<string, string>;
 }
 
 const DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small";
@@ -482,7 +540,8 @@ function googleEmbeddingValue<K extends EmbeddingFileKey>(
 
 /**
  * Embedding-provider settings for semantic `get_context` retrieval, or `null`
- * when disabled (no `EMBEDDING_API_KEY`), leaving lexical ranking.
+ * when disabled (no `EMBEDDING_API_KEY` and no credential file), leaving
+ * lexical ranking.
  *
  * An ambient key such as `OPENAI_API_KEY` is deliberately NOT read: this
  * sends entity names, `#(doc)` text and queries to the endpoint, and that
@@ -499,8 +558,9 @@ export const getEmbeddingConfig = (
    if (provider === "google" || provider === "vertex") return null;
    const envKey = settings.get("retrieval.embedding.apiKey");
    // Ollama serves without a key; for every other provider no key means the
-   // feature is off, never an error.
-   if (!envKey && provider !== "ollama") {
+   // feature is off, never an error. A credential file turns it on whatever
+   // the file holds now: its key is read at each call.
+   if (!envKey && provider !== "ollama" && !file?.credentialFile) {
       return null;
    }
    const apiKey = envKey || "ollama";
@@ -553,7 +613,9 @@ function embeddingMinSimilarity(): number {
  * The embedding provider settings in force, for every provider, or `null`
  * when the feature is off. On iff the provider is named and has what it needs
  * (a key in `EMBEDDING_API_KEY`, or the provider is Ollama or Vertex, which
- * need none), or, with no provider named, `EMBEDDING_API_KEY` is set.
+ * need none), or, with no provider named, `EMBEDDING_API_KEY` is set. A
+ * credential file (`retrieval.embedding.credentialFile`) also turns it on: the
+ * key it holds is read at each call, not here.
  */
 export function getEmbeddingSettings(
    file?: RetrievalEmbeddingConfig,
@@ -563,7 +625,11 @@ export function getEmbeddingSettings(
    const provider = file?.provider;
    if (provider === "google" || provider === "vertex") {
       const apiKey = settings.get("retrieval.embedding.apiKey") || undefined;
-      if (provider === "google" && !apiKey) return null;
+      // Vertex authenticates with Application Default Credentials, so it has
+      // no key for a credential file to hold.
+      const credentialFile =
+         provider === "google" ? file?.credentialFile : undefined;
+      if (provider === "google" && !apiKey && !credentialFile) return null;
       const model = googleEmbeddingValue("retrieval.embedding.model");
       if (!model) return null;
       return {
@@ -578,21 +644,30 @@ export function getEmbeddingSettings(
          minSimilarity: embeddingMinSimilarity(),
          queryPrefix,
          documentPrefix,
+         ...(credentialFile ? { credentialFile } : {}),
       };
    }
    const config = getEmbeddingConfig(file);
    if (!config) return null;
-   const keyless =
-      provider === "ollama" && !settings.get("retrieval.embedding.apiKey");
+   const envKey = settings.get("retrieval.embedding.apiKey");
+   const keyless = provider === "ollama" && !envKey;
+   const credentialFile = file?.credentialFile;
    return {
       provider: config.provider ?? "openai-compatible",
       model: config.model,
       dimensions: config.dimensions,
       baseUrl: config.baseUrl,
-      apiKey: keyless ? undefined : config.apiKey,
+      // With a credential file the configured key is only the fallback for a
+      // file that names none.
+      apiKey: credentialFile
+         ? envKey || undefined
+         : keyless
+           ? undefined
+           : config.apiKey,
       minSimilarity: config.minSimilarity,
       queryPrefix,
       documentPrefix,
+      ...(credentialFile ? { credentialFile } : {}),
    };
 }
 
@@ -614,8 +689,8 @@ const hostOf = (url: string): string => {
  * What the startup log should say about the embedding settings that would
  * otherwise act silently:
  *
- * - a provider that needs a key is named but `EMBEDDING_API_KEY` is unset, so
- *   semantic search is off.
+ * - a provider that needs a key is named but `EMBEDDING_API_KEY` is unset and
+ *   no credential file is set, so semantic search is off.
  * - a variable or flag overrides a different value in the file, and a changed
  *   model or dimensions re-embeds every package.
  *
@@ -628,8 +703,11 @@ export function embeddingStartupNotices(
    const notices: StartupNotice[] = [];
    const key = settings.get("retrieval.embedding.apiKey");
    const provider = file.provider;
+   // A credential file turns semantic search on whatever it holds now, so
+   // its key is not missing here.
    if (
       !key &&
+      !file.credentialFile &&
       (provider === "openai" ||
          provider === "openai-compatible" ||
          provider === "google")
@@ -694,7 +772,9 @@ function overriddenFileValue(
 /**
  * The LLM settings in force, or `null` when every LLM feature is off. On iff
  * `retrieval.llm.provider` is set and either `LLM_API_KEY` is present or the
- * provider needs none (Ollama, Vertex). The key is a variable, or in the file
+ * provider needs none (Ollama, Vertex), or a credential file
+ * (`retrieval.llm.credentialFile`) holds it, read at each call. The key is a
+ * variable, or in the file
  * one `${VAR}` reference, never a literal. An ambient `OPENAI_API_KEY`-style variable is not read,
  * for the reason {@link getEmbeddingConfig} gives.
  */
@@ -702,8 +782,14 @@ export function getLlmSettings(file?: RetrievalLlmConfig): LlmSettings | null {
    if (!file) return null;
    const apiKey = settings.get("retrieval.llm.apiKey") || undefined;
    const needsKey = file.provider !== "ollama" && file.provider !== "vertex";
-   if (needsKey && !apiKey) return null;
+   // Vertex has no key for a credential file to hold. Any other provider with
+   // a credential file is on whatever the file holds now: its key is read at
+   // each call.
+   const credentialFile =
+      file.provider === "vertex" ? undefined : file.credentialFile;
+   if (needsKey && !apiKey && !credentialFile) return null;
    return {
+      ...(credentialFile ? { credentialFile } : {}),
       provider: file.provider,
       model: file.model,
       baseUrl: file.baseUrl,

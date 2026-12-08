@@ -200,8 +200,8 @@ describe("given-scoped joins on the served copy", () => {
    for (const binding of BINDINGS) {
       for (const [name, q, callers] of QUERIES) {
          it(`${binding}: ${name}, each caller as live`, async () => {
-            fixture.pkg.materialization().bind({ database: {} });
-            fixture.pkg.materialization().bind({
+            await fixture.pkg.materialization().bindCompiled({ database: {} });
+            await fixture.pkg.materialization().bindCompiled({
                database: entriesFor(fixture.database, binding) as never,
             });
             await fixture.pkg.getModel("m.malloy")?.prepareServedCopy();

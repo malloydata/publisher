@@ -572,6 +572,7 @@ function queryRefusalOf(
       queryName: plan.queryName,
       ...refusal,
       declaringURL: plan.declaringURL,
+      ...(plan.spelling ? { spelling: plan.spelling } : {}),
    };
 }
 
@@ -839,7 +840,7 @@ function upstreamTableOf(
    );
    if (!notesDeclarePersist(own)) return undefined;
    const tag = readNotesIfAny(own, "@");
-   const placed = tag ? placementOf(tag, "persist") : undefined;
+   const placed = tag ? placementOf(tag) : undefined;
    if (!placed || !("placement" in placed)) return "unreadable";
    const spans = own.flatMap((n) => {
       const at = (n as { at?: NotePosition }).at;

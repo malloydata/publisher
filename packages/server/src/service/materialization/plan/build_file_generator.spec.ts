@@ -12,12 +12,8 @@ import {
    type ModelFiles,
    planPackages,
 } from "../../../test_helpers/materialization_fixture";
-import {
-   addressSQL,
-   buildSQLOf,
-   computeSourceEntityId,
-   derivePackagePlan,
-} from "./build_plan";
+import { derivePackagePlan } from "./build_plan";
+import { addressSQL, buildSQLOf, computeSourceEntityId } from "./addressing";
 import { compilePackageBuildPlan } from "./build_plan_compile";
 
 /**
@@ -231,14 +227,34 @@ import { ext__mat } from 'm.malloy.1.materialize-level.malloy'
                persist: {
                   name: "orders_all",
                   "freshness.window": "24h",
-                  "queryMetadata.team": "ops",
+                  "query_metadata.team": "ops",
                },
             }),
          ],
          "m.malloy",
       );
       expect(text).toContain(
-         '#@ persist name="orders_all" freshness.window="24h" queryMetadata.team="ops"',
+         '#@ persist name="orders_all" freshness.window="24h" query_metadata.team="ops"',
+      );
+   });
+
+   it("writes merge_key= as a list, in the carried keys' order", () => {
+      const text = generateBuildFile(
+         [
+            plan({
+               persist: {
+                  name: "orders_all",
+                  refresh: "incremental",
+                  watermark: "order_date",
+                  lookback: "2d",
+               },
+               mergeKeys: ["id", "region"],
+            }),
+         ],
+         "m.malloy",
+      );
+      expect(text).toContain(
+         '#@ persist name="orders_all" refresh="incremental" watermark="order_date" merge_key=["id", "region"] lookback="2d"',
       );
    });
 

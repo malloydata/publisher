@@ -43,7 +43,10 @@ import {
    withReclaimReport,
 } from "./run_telemetry";
 import type { DropOccasion } from "../../../materialization_metrics";
-import { Materialization } from "../../../storage/DatabaseInterface";
+import {
+   isSweptRun,
+   Materialization,
+} from "../../../storage/DatabaseInterface";
 import { errMessage } from "../../../utils";
 import { parseEnvironmentName, parsePackageName } from "../../identity";
 import type { ApiConnection } from "../../model";
@@ -57,6 +60,7 @@ import {
    type ServingReader,
    tableNamesIn,
    WRITES_TABLES_KEY,
+   WRITES_TARGETS_KEY,
    writeTargetsIn,
    type WriteTarget,
 } from "../../versions/materialization_scope";
@@ -109,6 +113,7 @@ import {
 } from "../domain/physical_table";
 import { previousDestinationOf, type RenamedTable } from "./run_instructions";
 import { hasReservedTableSuffix } from "../domain/table_name";
+import { readRunHistory } from "../../versions/run_history";
 
 /**
  * The one occasion a reclaim drops on: a run's delete is record-only, so
@@ -181,11 +186,12 @@ function newestListing(
  * whenever the package (re)loads, as its served tables are.
  */
 export function keptTablesResolverFor(
-   repository: Pick<RunStore, "listMaterializations">,
+   repository: Pick<RunStore, "listMaterializations" | "listRunHistory">,
    environmentId: string,
 ): (packageName: string, reader: ServingReader) => Promise<KeptTable[]> {
    return async (packageName, reader) => {
-      const runs = await repository.listMaterializations(
+      const runs = await readRunHistory(
+         repository,
          environmentId,
          packageName,
          reader.owned !== undefined ? { version: reader.owned } : undefined,
@@ -311,6 +317,45 @@ function reclaimableEntries(m: Materialization): ManifestEntry[] {
       });
    }
    return entries;
+}
+
+/**
+ * How long a reclaim of swept runs may go on starting drops. Past it no
+ * further drop starts, and every table not yet dropped stays recorded for
+ * the next derivation. A drop already running is awaited, the package's
+ * locks held: a table name is reused by every run, so a drop released to
+ * finish after the locks could take a table a run started since has built.
+ */
+export const SWEPT_DROP_DEADLINE_MS = 60_000;
+
+/** The `code` logged when a reclaim of swept runs reaches {@link SWEPT_DROP_DEADLINE_MS}. */
+export const SWEPT_DROP_TIMED_OUT_CODE = "swept_drop_timed_out";
+
+/**
+ * Set on a swept run once {@link Reclaimer.reclaimSweptRunTables} has
+ * decided every table it owed: it is not decided again.
+ */
+const SWEPT_RECLAIMED_KEY = "sweptReclaimed";
+
+/**
+ * The tables swept auto-run `m` recorded writing that a reclaim of swept
+ * runs drops ({@link Reclaimer.reclaimSweptRunTables}): Publisher-named ones,
+ * since a table at an author's `name=` may have stood before the run wrote
+ * it, and no extract generation, which only its version's reclaim drops.
+ * Empty for any other run.
+ */
+function sweptTablesOwed(m: Materialization): WriteTarget[] {
+   if (
+      !isSweptRun(m) ||
+      m.metadata?.mode !== "auto" ||
+      m.metadata?.[SWEPT_RECLAIMED_KEY] === true
+   ) {
+      return [];
+   }
+   return writeTargetsIn(m.metadata ?? null).filter(
+      (t) =>
+         hasReservedTableSuffix(t.physicalTableName) && !isExtractGeneration(t),
+   );
 }
 
 /**
@@ -915,6 +960,11 @@ export class Reclaimer {
             packageName: string,
             fn: () => Promise<T>,
          ) => Promise<T>;
+         /**
+          * How long a reclaim of swept runs may go on starting drops
+          * ({@link SWEPT_DROP_DEADLINE_MS}).
+          */
+         sweptDropDeadlineMs?: number;
       },
    ) {}
 
@@ -975,7 +1025,8 @@ export class Reclaimer {
             if (request.targets.length === 0) return;
             try {
                const listed =
-                  (await this.repository.listMaterializations(
+                  (await readRunHistory(
+                     this.repository,
                      environmentId,
                      packageName,
                   )) ?? [];
@@ -1049,6 +1100,275 @@ export class Reclaimer {
             }
          },
       );
+   }
+
+   /**
+    * Give back the tables the package's swept runs wrote ({@link isSweptRun}:
+    * the store's open sweep or its lease sweep failed them, mid-run), once
+    * its build plan is derived again, by a load or by a run. The sweep drops
+    * nothing itself. Decided and dropped under the package's lock and its
+    * table lock, so no run of the package starts meanwhile, from a fresh
+    * read of the package's runs.
+    *
+    * Of what a swept auto-run recorded writing ({@link sweptTablesOwed}),
+    * each table is dropped through {@link dropManifestEntries}, except:
+    * - a table any committed run of the package names, of any version;
+    * - a table an active run records writing, or one this process is
+    *   writing now (`inFlight`);
+    * - a table a loaded copy of any package in the environment is bound to;
+    * - a table another package has marked as its own since (the drop's).
+    *
+    * Nothing is decided while a copy cannot say which tables it is bound
+    * to, or while another active run has not recorded what it writes: the
+    * next derivation decides. Each swept run then forgets the tables
+    * dropped, and keeps the rest recorded for its version's archive.
+    * An orchestrated run's tables are its caller's. Best-effort: never throws.
+    */
+   async reclaimSweptRunTables(request: {
+      environmentName: string;
+      packageName: string;
+      /** The run whose plan derivation asks; it has recorded what it writes. */
+      runId?: string;
+      /** The tables runs of the package in this process are writing now, read under the locks. */
+      inFlight?: () => readonly string[];
+   }): Promise<void> {
+      const { environmentName, packageName } = request;
+      return withReclaimReport(
+         "swept",
+         { environmentName, packageName },
+         async () => {
+            if (this.skippedUnderSimulation("swept")) return;
+            try {
+               const environmentId =
+                  await this.resolveEnvironmentId(environmentName);
+               const owing = async () =>
+                  (
+                     (await readRunHistory(
+                        this.repository,
+                        environmentId,
+                        packageName,
+                     )) ?? []
+                  ).filter((m) => sweptTablesOwed(m).length > 0);
+               // Read before the locks: nearly always, nothing is owed.
+               const before = await owing();
+               if (before.length === 0) return;
+               const environment = await this.deps.host.getEnvironment(
+                  parseEnvironmentName(environmentName),
+                  false,
+               );
+               // Resolved outside the locks: resolving may load the package,
+               // which takes the package's lock.
+               const resolvers = new Map<
+                  string | null,
+                  (name: string) => Promise<MalloyConnection | undefined>
+               >();
+               for (const version of new Set(before.map((m) => m.version))) {
+                  resolvers.set(
+                     version,
+                     await this.connectionResolverFor(
+                        environment,
+                        packageName,
+                        version,
+                     ),
+                  );
+               }
+               const withRunLock =
+                  this.deps.withRunLock ??
+                  ((_e, _i, _p, _v, fn: () => Promise<void>) => fn());
+               const withTableLock =
+                  this.deps.withTableLock ??
+                  ((_i, _p, fn: () => Promise<void>) => fn());
+               await withRunLock(
+                  environment,
+                  environmentId,
+                  packageName,
+                  undefined,
+                  () =>
+                     withTableLock(environmentId, packageName, () =>
+                        this.dropSweptRunTables(
+                           environment,
+                           environmentName,
+                           environmentId,
+                           packageName,
+                           resolvers,
+                           request,
+                        ),
+                     ),
+               );
+            } catch (err) {
+               logger.warn("Failed to reclaim the tables of swept runs", {
+                  environmentName,
+                  packageName,
+                  code: errorCodeOf(err),
+               });
+            }
+         },
+      );
+   }
+
+   /** {@link reclaimSweptRunTables}'s decision and drops, under its locks. */
+   private async dropSweptRunTables(
+      environment: MaterializationEnvironment,
+      environmentName: string,
+      environmentId: string,
+      packageName: string,
+      resolvers: ReadonlyMap<
+         string | null,
+         (name: string) => Promise<MalloyConnection | undefined>
+      >,
+      request: { runId?: string; inFlight?: () => readonly string[] },
+   ): Promise<void> {
+      const listed =
+         (await readRunHistory(this.repository, environmentId, packageName)) ??
+         [];
+      const swept = listed.filter(
+         (m) => sweptTablesOwed(m).length > 0 && resolvers.has(m.version),
+      );
+      if (swept.length === 0) return;
+      const active = listed.filter((m) => isActiveRun(m.status));
+      const writing = (m: Materialization) => [
+         ...tableNamesIn(m.metadata, WRITES_TABLES_KEY),
+         ...writeTargetsIn(m.metadata ?? null).map((t) => t.physicalTableName),
+      ];
+      // A run that has not recorded its tables may be about to write any.
+      const unrecorded = active.find(
+         (m) => m.id !== request.runId && writing(m).length === 0,
+      );
+      if (unrecorded) {
+         logger.info(
+            "Keeping the tables of swept runs: another run of the package has not recorded what it writes",
+            { packageName, activeRunId: unrecorded.id },
+         );
+         return;
+      }
+      const sweptIds = new Set(swept.map((m) => m.id));
+      const stillReferenced = tablesStillReferenced(
+         listed,
+         (other) => !sweptIds.has(other.id),
+      );
+      for (const table of [
+         ...active.flatMap(writing),
+         ...(request.inFlight?.() ?? []),
+      ]) {
+         stillReferenced.add(leafReferenceKey(table));
+      }
+      // What a loaded copy serves: a host's manifest, an extract generation.
+      const copies = [
+         ...(await this.loadedCopies(environment, environmentId, (pkg) =>
+            boundNames(pkg, "boundTableNames"),
+         )),
+         ...(await this.loadedCopies(environment, environmentId, (pkg) =>
+            boundNames(pkg, "boundStorageTableNames"),
+         )),
+      ];
+      const unknown = copies.find((c) => c.names === undefined);
+      if (unknown) {
+         logger.warn(
+            "Keeping the tables of swept runs: a loaded copy cannot say which tables it is bound to",
+            { packageName, copy: unknown.label },
+         );
+         return;
+      }
+      for (const copy of copies) {
+         for (const name of copy.names!) {
+            stillReferenced.add(leafReferenceKey(name));
+         }
+      }
+      // Past the deadline no drop starts; the one running is awaited.
+      const deadline = new AbortController();
+      const timer = setTimeout(() => {
+         deadline.abort();
+         logger.warn(
+            "Reclaiming the tables of swept runs reached its deadline: no further drop starts, and the package's locks are held until the drop running settles",
+            { code: SWEPT_DROP_TIMED_OUT_CODE },
+         );
+      }, this.deps.sweptDropDeadlineMs ?? SWEPT_DROP_DEADLINE_MS);
+      (timer as { unref?: () => void }).unref?.();
+      try {
+         for (const m of swept) {
+            if (deadline.signal.aborted) return;
+            try {
+               await this.dropOneSweptRun(
+                  environment,
+                  environmentName,
+                  packageName,
+                  m,
+                  stillReferenced,
+                  resolvers.get(m.version)!,
+                  deadline.signal,
+               );
+            } catch (err) {
+               logger.warn("Failed to reclaim the tables of a swept run", {
+                  runId: m.id,
+                  packageName,
+                  code: errorCodeOf(err),
+               });
+            }
+         }
+      } finally {
+         clearTimeout(timer);
+      }
+   }
+
+   /**
+    * Drop what swept run `m` owes, then record what it decided: a table
+    * dropped is forgotten; every other one stays recorded, for a later
+    * reclaim (its version's archive) once nothing keeps it. The run stops
+    * owing ({@link SWEPT_RECLAIMED_KEY}) unless a drop failed, which the
+    * next derivation tries again. A run deleted meanwhile is left alone.
+    */
+   private async dropOneSweptRun(
+      environment: MaterializationEnvironment,
+      environmentName: string,
+      packageName: string,
+      m: Materialization,
+      stillReferenced: Set<string>,
+      connectionFor: (name: string) => Promise<MalloyConnection | undefined>,
+      deadline: AbortSignal,
+   ): Promise<void> {
+      const owes = sweptTablesOwed(m);
+      const skipped: ManifestEntry[] = [];
+      const owed = await this.deps.dropManifestEntries(
+         environment,
+         environmentName,
+         packageName,
+         m.id,
+         "reclaim",
+         owes.map((target) => ({
+            sourceEntityId: target.sourceEntityId,
+            physicalTableName: target.physicalTableName,
+            connectionName: target.connectionName,
+            ...(target.storageDestinationName
+               ? { storageDestinationName: target.storageDestinationName }
+               : {}),
+         })),
+         stillReferenced,
+         connectionFor,
+         skipped,
+         false,
+         deadline,
+      );
+      const left = new Set([...owed, ...skipped].map(recordedTableKey));
+      const dropped = new Set(
+         owes.map(recordedTableKey).filter((key) => !left.has(key)),
+      );
+      const current = await this.repository.getMaterializationById(m.id);
+      if (!current) return;
+      const metadata = { ...(current.metadata ?? {}) };
+      const kept = writeTargetsIn(current.metadata ?? null).filter(
+         (t) => !dropped.has(recordedTableKey(t)),
+      );
+      if (kept.length > 0) metadata[WRITES_TARGETS_KEY] = kept;
+      else delete metadata[WRITES_TARGETS_KEY];
+      if (owed.length === 0) metadata[SWEPT_RECLAIMED_KEY] = true;
+      await this.repository.updateMaterialization(m.id, { metadata });
+      if (owed.length > 0 && !deadline.aborted) {
+         logger.warn("A swept run left tables it could not drop", {
+            runId: m.id,
+            packageName,
+            tables: owed.map((e) => e.physicalTableName),
+         });
+      }
    }
 
    /**
@@ -1147,7 +1467,8 @@ export class Reclaimer {
             withTableLock(environmentId, packageName, () =>
                withOwnedNameLock(physicalTableName, async () => {
                   const runs =
-                     (await this.repository.listMaterializations(
+                     (await readRunHistory(
+                        this.repository,
                         environmentId,
                         packageName,
                      )) ?? [];
@@ -1296,11 +1617,20 @@ export class Reclaimer {
       const copies = await this.loadedCopies(
          environment,
          environmentId,
-         (pkg) => pkg.boundTableNames?.() ?? [],
+         (pkg) => boundNames(pkg, "boundTableNames"),
       );
-      const bound = copies.find((c) =>
-         c.names.some((name) => leafKey(name) === identity),
+      const bound = copies.find(
+         (c) =>
+            c.names === undefined ||
+            c.names.some((name) => leafKey(name) === identity),
       );
+      if (bound?.names === undefined && bound) {
+         throw unknownBindings(
+            `Table '${physicalTableName}' on connection '${connectionName}'`,
+            bound.label,
+            "boundTableNames",
+         );
+      }
       if (bound) {
          throw new MaterializedTableDropRefusedError(
             "TABLE_IN_USE",
@@ -1320,9 +1650,9 @@ export class Reclaimer {
    private async loadedCopies(
       environment: MaterializationEnvironment,
       environmentId: string,
-      names: (pkg: MaterializationPackage) => string[],
-   ): Promise<{ label: string; names: string[] }[]> {
-      const copies: { label: string; names: string[] }[] = [];
+      names: (pkg: MaterializationPackage) => string[] | undefined,
+   ): Promise<LoadedCopy[]> {
+      const copies: LoadedCopy[] = [];
       for (const pkg of environment.getLoadedPackages()) {
          copies.push({
             label: `package '${pkg.getPackageName()}'`,
@@ -1389,7 +1719,8 @@ export class Reclaimer {
             withTableLock(environmentId, packageName, () =>
                withOwnedNameLock(physicalTableName, async (): Promise<void> => {
                   const runs =
-                     (await this.repository.listMaterializations(
+                     (await readRunHistory(
+                        this.repository,
                         environmentId,
                         packageName,
                      )) ?? [];
@@ -1403,13 +1734,26 @@ export class Reclaimer {
                         environment,
                         environmentId,
                         (pkg) =>
-                           pkg.boundStorageTableNames?.(
+                           boundNames(
+                              pkg,
+                              "boundStorageTableNames",
                               request.destinationName,
-                           ) ?? [],
+                           ),
                      )
-                  ).find((c) =>
-                     c.names.some((n) => mayBeSameTable(n, physicalTableName)),
+                  ).find(
+                     (c) =>
+                        c.names === undefined ||
+                        c.names.some((n) =>
+                           mayBeSameTable(n, physicalTableName),
+                        ),
                   );
+                  if (bound?.names === undefined && bound) {
+                     throw unknownBindings(
+                        `Table ${where}`,
+                        bound.label,
+                        "boundStorageTableNames",
+                     );
+                  }
                   if (bound) {
                      throw new MaterializedTableDropRefusedError(
                         "TABLE_IN_USE",
@@ -1723,6 +2067,9 @@ export class Reclaimer {
       // tables, the only reclaim that may drop an extract's generation
       // (generationKept; docs/extracts.md, "Garbage collection").
       dropsExtracts = false,
+      // Aborted: no further drop starts, and each entry not yet tried is
+      // returned as owed.
+      signal?: AbortSignal,
    ): Promise<ManifestEntry[]> {
       const m = { id: materializationId };
       const owed: ManifestEntry[] = [];
@@ -1739,7 +2086,11 @@ export class Reclaimer {
          occasion,
          connectionFor,
       );
-      for (const entry of entries) {
+      for (const [index, entry] of entries.entries()) {
+         if (signal?.aborted) {
+            owed.push(...entries.slice(index));
+            break;
+         }
          const connectionName = entry.connectionName;
          const physicalTableName = entry.physicalTableName;
          if (!connectionName || !physicalTableName) {
@@ -1893,7 +2244,8 @@ export class Reclaimer {
                );
                const decide = async (log: boolean) => {
                   const runs =
-                     (await this.repository.listMaterializations(
+                     (await readRunHistory(
+                        this.repository,
                         environmentId,
                         packageName,
                      )) ?? [];
@@ -2493,7 +2845,8 @@ export class Reclaimer {
       versionId: string,
    ): Promise<void> {
       const environmentId = await this.resolveEnvironmentId(environmentName);
-      const runs = await this.repository.listMaterializations(
+      const runs = await readRunHistory(
+         this.repository,
          environmentId,
          packageName,
          { version: versionId },
@@ -2525,10 +2878,8 @@ export class Reclaimer {
       // out of service, so it starts no run, and its tables carry its name,
       // so no other version's run writes them.
       const listed =
-         (await this.repository.listMaterializations(
-            environmentId,
-            packageName,
-         )) ?? [];
+         (await readRunHistory(this.repository, environmentId, packageName)) ??
+         [];
       const runs = listed.filter(
          (m) =>
             m.version === versionId &&
@@ -2544,12 +2895,22 @@ export class Reclaimer {
       );
       // A table a loaded copy is bound to (a host's manifest, an extract
       // generation it serves) is kept as a run's reference is.
-      for (const copy of await this.loadedCopies(
+      const copies = await this.loadedCopies(
          environment,
          environmentId,
-         (pkg) => pkg.boundStorageTableNames?.() ?? [],
-      )) {
-         for (const name of copy.names) {
+         (pkg) => boundNames(pkg, "boundStorageTableNames"),
+      );
+      const unknown = copies.find((c) => c.names === undefined);
+      if (unknown) {
+         // Which tables it serves cannot be told: nothing is reclaimed.
+         logger.warn(
+            "A retired version's tables are kept: a loaded copy cannot say which tables it is bound to",
+            { environmentId, packageName, copy: unknown.label },
+         );
+         return;
+      }
+      for (const copy of copies) {
+         for (const name of copy.names!) {
             stillReferenced.add(leafReferenceKey(name));
          }
       }
@@ -2686,4 +3047,41 @@ export class Reclaimer {
          }
       });
    }
+}
+
+/** A loaded copy of a package, and the tables it is bound to: undefined when it cannot say. */
+interface LoadedCopy {
+   label: string;
+   names: string[] | undefined;
+}
+
+/**
+ * The tables `pkg` is bound to, by host method `method`; undefined for a
+ * host object without it (one built against older types, or plain JS),
+ * which is then taken to be bound to every table.
+ */
+function boundNames(
+   pkg: MaterializationPackage,
+   method: "boundTableNames" | "boundStorageTableNames",
+   destination?: string,
+): string[] | undefined {
+   const read = (pkg as Partial<MaterializationPackage>)[method];
+   if (typeof read !== "function") return undefined;
+   return method === "boundStorageTableNames"
+      ? pkg.boundStorageTableNames(destination)
+      : pkg.boundTableNames();
+}
+
+/** A drop refused because `label`'s host cannot say which tables it is bound to. */
+function unknownBindings(
+   table: string,
+   label: string,
+   method: string,
+): MaterializedTableDropRefusedError {
+   return new MaterializedTableDropRefusedError(
+      "TABLE_IN_USE",
+      `${table} is not dropped (TABLE_IN_USE): ${label} cannot say which ` +
+         `tables it is bound to (its host does not implement ${method}), so ` +
+         `it may be serving it.`,
+   );
 }

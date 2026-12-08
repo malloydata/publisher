@@ -7,17 +7,24 @@
  * takes, and which rows a delta reads.
  *
  * The two mechanisms share the declaration (`refresh="incremental"`,
- * `watermark=`, `merge_key=`, `lookback=`) and one NULL rule: a row whose
- * watermark is NULL falls in no range, so it is in every delta, and a range
- * replace deletes the same. They differ, by design, in what follows from a
- * table's being stored live-equal or being a write-once generation:
+ * `watermark=`, `merge_key=`, `lookback=`), one range and one NULL rule. A
+ * delta reads the rows from the previous mark less `lookback=` through
+ * the new mark, the data's newest value when the read starts
+ * ({@link deltaPredicate}). A row whose watermark is NULL falls in no
+ * range, so it is in every delta, and a range replace deletes the same.
+ * They differ, by design, in what follows from a table's being stored
+ * live-equal or being a write-once generation:
  *
  * | | stored table | extract |
  * |---|---|---|
  * | watermark types | {@link STORED_WATERMARK_TYPES} | a date, timestamp or timestamptz, a number, or a `compare="exact"` string ({@link watermarkLookback}) |
  * | `lookback=` | a duration, on a date or timestamp watermark, with a `merge_key=` ({@link STORED_LOOKBACK_TYPES}, at most {@link MAX_LOOKBACK_SECONDS}; the planner's rule 13, plan/incremental_policy.ts) | a duration on a temporal watermark, a number in the column's own units on a numeric one, none on a string; no `merge_key=` needed |
- * | delta range | half-open `[start, end)`, `end` the run's clock, recorded in the run store's ledger (run/incremental_apply.ts), plus the NULL rows | `wm IS NULL OR wm >= <mark>` with no upper bound ({@link deltaPredicate}); NaN and ±Infinity are in it as NULL is |
- * | mark | the ledger's recorded boundary, capped by the newest stored value | derived from the data at the base snapshot, less `lookback=` ({@link markSql}) |
+ * | previous mark | the run store's recorded boundary, capped by the newest stored value (run/incremental_apply.ts) | the boundary its base generation recorded in its snapshot's tag (domain/extract_snapshots.ts), else the copy's newest value at the base snapshot ({@link markSql}) |
+ * | new mark | the source's newest value, read before the delta and recorded once it commits; a non-finite one is refused | the read's own snapshot, and the copy's newest finite value recorded as the generation's boundary; NaN and ±Infinity rows are in every delta as NULL ones are |
+ *
+ * In both, a recorded date or timestamp mark is a value at or below a cap on
+ * the run's clock ({@link markCap}): a future-stamped row moves no mark,
+ * while every read runs through the data's newest value.
  *
  * For an extract:
  *
@@ -31,11 +38,10 @@
  * Pure.
  */
 
-import { duckdbIdent } from "./duckdb_sql";
 import { freshnessWindowSeconds } from "./freshness";
 
 /**
- * The Malloy types a stored table's watermark may be: a `<`/`>=` range is
+ * The Malloy types a stored table's watermark may be: a `>`/`<=` range is
  * built over it and its bound rendered as a literal in every dialect.
  * Struct and array columns never reach the output schema, so they fail name
  * resolution instead.
@@ -87,7 +93,7 @@ export function watermarkType(
 }
 
 /** A watermark's `lookback=`, read for its type. */
-export type Lookback = { seconds?: number; number?: string };
+type Lookback = { seconds?: number; number?: string };
 
 /**
  * What an extract's column of Malloy type `type` takes as a watermark with `lookback`
@@ -128,56 +134,96 @@ export function watermarkLookback(
 
 /**
  * `max(column)` (`column` quoted, DuckDB) over the values a watermark of
- * Malloy type `type` can be bounded by: never NaN or ±Infinity.
+ * Malloy type `type` can be bounded by: never NaN or ±Infinity, and none
+ * past `atMost` (a DuckDB literal, a clock) when given, so the result is
+ * always a value the data holds, and a row stamped in the future is never
+ * it.
  */
-export function finiteMaxSql(column: string, type: string): string {
+export function finiteMaxSql(
+   column: string,
+   type: string,
+   atMost?: string,
+): string {
    const finite =
       type === "number"
          ? `isfinite(${column}::DOUBLE)`
          : TEMPORAL.has(type)
            ? `isfinite(${column})`
            : undefined;
-   return finite ? `max(${column}) FILTER (WHERE ${finite})` : `max(${column})`;
+   const terms = [finite, atMost && `${column} <= ${atMost}`].filter(Boolean);
+   return terms.length > 0
+      ? `max(${column}) FILTER (WHERE ${terms.join(" AND ")})`
+      : `max(${column})`;
+}
+
+/** The widest a zone-less watermark's wall time can run ahead of UTC's, west of it: UTC−12. */
+const ZONELESS_MARGIN_MS = 12 * 3600 * 1000;
+
+/**
+ * The cap on a recorded mark of a date or timestamp watermark of Malloy type
+ * `type` at the clock `now`, in both mechanisms: a mark is the newest value
+ * at or below it, so it is always one the data holds, and a row stamped in
+ * the future is never it. A `timestamptz` is an instant, capped at `now`. A
+ * zone-less `timestamp` or `date` may be any zone's wall time, so it is
+ * capped at `now` less twelve hours, the widest any zone runs behind UTC.
+ * Undefined for a number or string, which have no clock. Only the mark is
+ * capped, never a read: a row past the cap is read, and read again by each
+ * run until the cap passes it.
+ */
+export function markCap(type: string, now: Date): Date | undefined {
+   if (!TEMPORAL.has(type)) return undefined;
+   return type === "timestamptz"
+      ? now
+      : new Date(now.getTime() - ZONELESS_MARGIN_MS);
+}
+
+/** {@link markCap} as a mark's text, as {@link markSql} writes one, in UTC. */
+export function capText(type: string, now: Date): string | undefined {
+   const cap = markCap(type, now);
+   if (cap === undefined) return undefined;
+   const iso = cap.toISOString();
+   return type === "date"
+      ? iso.slice(0, 10)
+      : iso.slice(0, 23).replace("T", " ");
 }
 
 /**
- * The DuckDB statement answering one row, `mark`, the high-water mark of
- * `column` in `relation` (quoted, read at `snapshot`) less `lookback`, as
- * text: a date `YYYY-MM-DD`; a timestamp `YYYY-MM-DD HH:MM:SS.ffffff` (a
- * timestamptz in UTC); a number as DuckDB writes it exactly; a string as
- * it is. NULL when every value is NULL. The session reads in UTC.
+ * The DuckDB statement answering one row, `mark`: `value` (a DuckDB
+ * expression of Malloy type `type`, read `from`, a FROM clause, when given)
+ * less `lookback`, as text: a date `YYYY-MM-DD`; a timestamp
+ * `YYYY-MM-DD HH:MM:SS.ffffff` (a timestamptz in UTC); a number as DuckDB
+ * writes it exactly; a string as it is. NULL when `value` is. The session
+ * reads in UTC.
  */
 export function markSql(
-   relation: string,
-   snapshot: number,
-   column: string,
+   value: string,
    type: string,
-   lookback: Lookback,
+   lookback: Lookback = {},
+   from = "",
 ): string {
-   const max = finiteMaxSql(duckdbIdent(column), type);
    const back = lookback.seconds ?? 0;
    let expr: string;
    switch (type) {
       case "date":
-         expr = `strftime(${max} - INTERVAL (${Math.ceil(back / 86400)}) DAY, '%Y-%m-%d')`;
+         expr = `strftime(${value} - INTERVAL (${Math.ceil(back / 86400)}) DAY, '%Y-%m-%d')`;
          break;
       case "timestamp":
-         expr = `strftime(${max} - INTERVAL (${back}) SECOND, '%Y-%m-%d %H:%M:%S.%f')`;
+         expr = `strftime(${value} - INTERVAL (${back}) SECOND, '%Y-%m-%d %H:%M:%S.%f')`;
          break;
       case "timestamptz":
-         expr = `strftime(timezone('UTC', ${max}) - INTERVAL (${back}) SECOND, '%Y-%m-%d %H:%M:%S.%f')`;
+         expr = `strftime(timezone('UTC', ${value}) - INTERVAL (${back}) SECOND, '%Y-%m-%d %H:%M:%S.%f')`;
          break;
       case "number":
          expr =
             lookback.number !== undefined &&
             NUMERIC_LOOKBACK.test(lookback.number)
-               ? `(${max} - ${lookback.number})::VARCHAR`
-               : `${max}::VARCHAR`;
+               ? `(${value} - ${lookback.number})::VARCHAR`
+               : `${value}::VARCHAR`;
          break;
       default:
-         expr = `${max}::VARCHAR`;
+         expr = `${value}::VARCHAR`;
    }
-   return `SELECT ${expr} AS mark FROM ${relation} AT (VERSION => ${snapshot})`;
+   return `SELECT ${expr} AS mark${from ? ` ${from}` : ""}`;
 }
 
 /** How a delta's bound reads its column, in the dialect it runs in. */
@@ -189,14 +235,38 @@ export interface DeltaBound {
 }
 
 /**
- * The rows a delta holds, and a range replace deletes: at or past
- * `literal`, and every one whose watermark is NULL or (with `nonFinite`)
- * NaN or infinite, which no mark bounds.
+ * The range a delta reads on its watermark, each end a literal in the
+ * dialect it runs in: from `from` (the previous mark, less `lookback=`),
+ * inclusive, through `through` (the new mark). Both ends are read again
+ * safely: every incremental write replaces the range it reads, or merges by
+ * key. An end left out does not bound it; at
+ * least one is given.
+ */
+export type DeltaRange =
+   | { from: string; through?: string }
+   | { from?: string; through: string };
+
+/** `compared` (a column, as compared) inside `range`. */
+export function rangeSql(compared: string, range: DeltaRange): string {
+   return [
+      range.from !== undefined && `${compared} >= ${range.from}`,
+      range.through !== undefined && `${compared} <= ${range.through}`,
+   ]
+      .filter(Boolean)
+      .join(" AND ");
+}
+
+/**
+ * The rows a delta holds, and a range replace deletes: those inside
+ * `range`, and every one whose watermark is NULL or (with `nonFinite`)
+ * NaN or infinite, which no range bounds.
  */
 export function deltaPredicate(
    quotedColumn: string,
-   literal: string,
+   range: DeltaRange,
    bound: DeltaBound = {},
 ): string {
-   return `${quotedColumn} IS NULL${bound.nonFinite ? ` OR ${bound.nonFinite}` : ""} OR ${bound.compared ?? quotedColumn} >= ${literal}`;
+   const inRange = rangeSql(bound.compared ?? quotedColumn, range);
+   const both = range.from !== undefined && range.through !== undefined;
+   return `(${quotedColumn} IS NULL${bound.nonFinite ? ` OR ${bound.nonFinite}` : ""} OR ${both ? `(${inRange})` : inRange})`;
 }

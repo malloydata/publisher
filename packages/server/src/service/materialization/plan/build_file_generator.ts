@@ -26,7 +26,11 @@
  * author's names and an outside reader sees `order_month`, not a suffixed
  * column. The served copy (the re-root rewriter) drops a stored computed
  * dimension's definition, so the column stands in for it, and carries the
- * dimension's annotations onto the served `type:` declaration. Measures, views
+ * dimension's annotations onto the served `type:` declaration. The one
+ * exception: a computed dimension of the source's own whose name equals a
+ * column's once case is ignored is not stored, since a destination that
+ * ignores case cannot hold both, and the served copy computes it at read
+ * (`materialize_plan.ts`, `withoutCaseFoldedDuplicates`). Measures, views
  * and joins are not stored: the served copy keeps them as written, re-bound
  * over the stored columns.
  *
@@ -102,7 +106,7 @@
  * with one row flag per level above the leaf ({@link pairLevelRowColumn}), and
  * more than one inlined join_many as blocks of one table, one block per path,
  * marked by {@link PAIR_LANE_COLUMN} ({@link pairBlocksSource}); the served
- * copy reads one block per query (served_copy_serve.ts). A path through a
+ * copy reads one block per query (served_copy_pairs.ts). A path through a
  * join_one is refused: live aggregates past it by the joined row's key,
  * however many parents share the row, which no stored row reproduces.
  *
@@ -329,17 +333,35 @@ function typedNull(type: string): string {
 
 /** One generated build source's `#@ persist` line. */
 function persistLine(plan: MaterializePlan): string {
+   return persistLineOf(plan.persist, plan.mergeKeys);
+}
+
+/** The `#@ persist` line carrying `persist`'s keys, each by its key path, and `mergeKeys` as `merge_key=`. */
+export function persistLineOf(
+   persist: Readonly<Record<string, string>>,
+   mergeKeys?: readonly string[],
+): string {
    // Key paths are CARRIED_KEYS and PLAIN_PROPERTY-checked group properties,
-   // so they are bare-safe; every value is quoted. A fixed order: the carried
-   // keys as listed, then group properties by path.
+   // so they are bare-safe; every value is quoted, and `merge_key=` is a
+   // list. A fixed order: the carried keys as listed, then group properties
+   // by path.
    const rank = (key: string) => {
       const at = (CARRIED_KEYS as readonly string[]).indexOf(key);
       return at >= 0 ? at : CARRIED_KEYS.length;
    };
+   const values: [string, string][] = Object.entries(persist).map(
+      ([key, value]) => [key, annotationValue(value)],
+   );
+   if (mergeKeys !== undefined) {
+      values.push([
+         "merge_key",
+         `[${mergeKeys.map(annotationValue).join(", ")}]`,
+      ]);
+   }
    // malloy-text: each key is a CARRIED_KEYS or PLAIN_PROPERTY-checked bare path, each value annotationValue
-   const keys = Object.entries(plan.persist)
+   const keys = values
       .sort(([a], [b]) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0))
-      .map(([key, value]) => `${key}=${annotationValue(value)}`)
+      .map(([key, value]) => `${key}=${value}`)
       .join(" ");
    return keys ? `#@ persist ${keys}` : "#@ persist";
 }
@@ -355,7 +377,7 @@ function selectItem(c: MaterializeColumn): string {
  * A generated build source's body: a `select:` of every stored column, or a
  * pair table's build over them ({@link pairBody}).
  */
-export function buildSourceBody(plan: MaterializePlan): string {
+function buildSourceBody(plan: MaterializePlan): string {
    const select = plan.columns.map(selectItem).join(",\n");
    // A two-sided window's lower bound, its term left out of the build copy,
    // written again from its parts: no literal, so the address never moves.
@@ -600,7 +622,7 @@ function checkAlias(check: InlineUniquenessCheck): string {
 }
 
 /** The alias a generated file imports an author source under. */
-export function importAlias(plan: MaterializePlan): string {
+function importAlias(plan: MaterializePlan): string {
    return `${plan.buildSourceName}__base`;
 }
 

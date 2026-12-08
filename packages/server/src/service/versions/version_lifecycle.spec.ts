@@ -488,6 +488,105 @@ describe("delete", () => {
       );
    });
 
+   it("tells the host the purge is owed when the delete's transaction fails after it, and repeats the delete", async () => {
+      const told: Array<boolean | undefined> = [];
+      let purged = 0;
+      // A registry whose version delete fails after the purge ran, inside
+      // the transaction (a later statement or the COMMIT): the purge's rows
+      // roll back with it.
+      const failingAfterPurge = Object.create(repo) as typeof repo;
+      failingAfterPurge.deleteVersion = (envId, pkg, versionId, options) =>
+         repo.deleteVersion(
+            envId,
+            pkg,
+            versionId,
+            options?.within
+               ? {
+                    ...options,
+                    within: async (tx) => {
+                       await options.within!(tx);
+                       throw new Error("commit failed");
+                    },
+                 }
+               : options,
+         );
+      const svc = new VersionService<Loaded>(
+         failingAfterPurge,
+         ENV_ID,
+         new VersionStore(envPath),
+         {
+            ...host(),
+            purgeWithPackageRow: async () => {
+               purged++;
+            },
+            packageRemoved: (_pkg, purgeAttempted) => told.push(purgeAttempted),
+         },
+      );
+      await publish(svc, "1.0.0");
+      const deleted = await svc.deleteVersion(PKG, "1.0.0");
+      expect(deleted.packageRemoved).toBe(true);
+      expect(purged).toBe(1);
+      expect(told).toEqual([false]);
+      expect(await repo.getPackageByName(ENV_ID, PKG)).toBeNull();
+   });
+
+   it("keeps the package when a publish of it starts while its last version's delete runs, and leaves its removal to that publish's end", async () => {
+      // A registry whose version delete sees a publish start just before its
+      // transaction: after any check the service makes before calling it.
+      const publishStarting = Object.create(repo) as typeof repo;
+      publishStarting.deleteVersion = (envId, pkg, versionId, options) => {
+         (
+            svc as unknown as { publishesInFlight: Map<string, number> }
+         ).publishesInFlight.set(pkg, 1);
+         return repo.deleteVersion(envId, pkg, versionId, options);
+      };
+      const svc = new VersionService<Loaded>(
+         publishStarting,
+         ENV_ID,
+         new VersionStore(envPath),
+         host(),
+      );
+      await publish(svc, "1.0.0");
+      const deleted = await svc.deleteVersion(PKG, "1.0.0");
+      expect(deleted.packageRemoved).toBe(false);
+      expect(await repo.getPackageByName(ENV_ID, PKG)).not.toBeNull();
+      expect(
+         (
+            svc as unknown as { packagesToRemove: Set<string> }
+         ).packagesToRemove.has(PKG),
+      ).toBe(true);
+   });
+
+   it("keeps a first publish that takes the package lock between a last-version delete's commit and its folder removal", async () => {
+      let armed = false;
+      const base = host();
+      const racing: typeof base = {
+         ...base,
+         withPackageLock: async (pkg, fn) => {
+            if (armed) {
+               // The delete committed and is about to take the lock: a first
+               // publish of the package gets there first.
+               armed = false;
+               await publish(svc, "2.0.0");
+            }
+            return base.withPackageLock(pkg, fn);
+         },
+      };
+      const svc = new VersionService<Loaded>(
+         repo,
+         ENV_ID,
+         new VersionStore(envPath),
+         racing,
+      );
+      await publish(svc, "1.0.0");
+      armed = true;
+      const deleted = await svc.deleteVersion(PKG, "1.0.0");
+      expect(deleted.packageRemoved).toBe(false);
+      const v2 = await svc.getVersion(PKG, "2.0.0");
+      expect(await repo.getPackageByName(ENV_ID, PKG)).not.toBeNull();
+      expect(fs.existsSync(path.join(envPath, PKG, v2.dirName))).toBe(true);
+   });
+
    it("deletes the package with its only version", async () => {
       const svc = service();
       await publish(svc, "1.0.0");

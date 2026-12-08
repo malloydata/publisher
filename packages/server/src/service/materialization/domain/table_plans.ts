@@ -116,10 +116,15 @@ export interface PersistedViewPlan {
    buildSourceName: string;
    /** The generated build source's `sourceID`, as the companion compiles it. */
    buildSourceID: string;
-   /** The author's `#@` lines on the view, verbatim, trimmed. */
+   /**
+    * The author's `#@` lines on the view, verbatim, trimmed; for a
+    * `#(materialize)` view, the one `#@ persist` line it stands for.
+    */
    persistLines: string[];
    /** The declaring file's URL. */
    declaringURL: string;
+   /** `materialize` for a view declared with `#(materialize)`. */
+   spelling?: "materialize";
 }
 
 /** One `#@ persist` named query, as planned. */
@@ -144,10 +149,15 @@ export interface PersistedQueryPlan {
    buildSourceName: string;
    /** The generated build source's `sourceID`, as the companion compiles it. */
    buildSourceID: string;
-   /** The author's `#@` lines on the query, verbatim, trimmed. */
+   /**
+    * The author's `#@` lines on the query, verbatim, trimmed; for a
+    * `#(materialize)` query, the one `#@ persist` line it stands for.
+    */
    persistLines: string[];
    /** The declaring file's URL. */
    declaringURL: string;
+   /** `materialize` for a query declared with `#(materialize)`. */
+   spelling?: "materialize";
 }
 
 /** One join past the first of an inlined path of join_manys. */
@@ -398,6 +408,13 @@ export interface MaterializePlan {
    sourceID: string;
    /** The generated build source's name. */
    buildSourceName: string;
+   /**
+    * Set when the relation the build stores reads the current time outside
+    * the source's own `where:` (the query of a query-shaped source, above
+    * all), which nothing applies again at read: its table holds the rows as
+    * of its build (`relationReadsCurrentTime`).
+    */
+   buildReadsCurrentTime?: true;
    /** The stored columns, in the source's field order. */
    columns: MaterializeColumn[];
    /**
@@ -409,9 +426,12 @@ export interface MaterializePlan {
    storedColumns?: StoredColumn[];
    /**
     * The `#@ persist` keys carried from the declaration, by key path: `name`,
-    * or `freshness.window` for a property of a carried group.
+    * or `freshness.window` for a property of a carried group. `merge_key=`,
+    * a list, is {@link mergeKeys}.
     */
    persist: Record<string, string>;
+   /** The declaration's `merge_key=` columns (a scalar is one), when it declares one. */
+   mergeKeys?: string[];
    /**
     * The source's read-time `where:` terms: the ones the served copy applies
     * again over the stored table at every read. Absent when it has none.
@@ -462,7 +482,7 @@ export interface MaterializePlan {
    /**
     * The table takes Publisher's readable default name because the
     * declaration has no `name=`, which the refusal of a colliding table name says (see
-    * `refuseCollidingMaterialize`).
+    * `collidingMaterialize`).
     */
    nameDefaulted?: true;
    /**
@@ -515,8 +535,8 @@ export interface ChainMode {
       coordinate: "delta" | "reseed_on_parent_change";
       /** The parent's watermark, when the parent is incremental. */
       parentWatermark?: string;
-      /** The parent's `merge_key=`, when the parent declares one. */
-      parentMergeKey?: string;
+      /** The parent's `merge_key=` columns, when the parent declares one. */
+      parentMergeKeys?: string[];
    };
 }
 
@@ -544,7 +564,7 @@ export interface StoredParent {
     * Its incremental declaration, when its table is refreshed incrementally:
     * the watermark and merge key it declares, each when it does.
     */
-   incremental?: { watermark?: string; mergeKey?: string };
+   incremental?: { watermark?: string; mergeKeys?: string[] };
    /**
     * The `where:` terms whose rows depend on the caller's given, by their
     * text: an extension of such a parent cannot share one table. None for
@@ -589,7 +609,7 @@ export function materializeParentPlan(
 }
 
 /** The parent an extension table builds over. */
-export interface MaterializeParent {
+interface MaterializeParent {
    /** The parent's identity: its `sourceID` (the keying rule). */
    sourceID: string;
    /** The parent's name in its declaring file; display only. */
@@ -1017,6 +1037,12 @@ export type TablePlan = TablePlanFacts &
             * its upstreams' tables, which a run reads (instructed_build.ts).
             */
            overStoredBase?: OverStoredBase;
+           /**
+            * `materialize` for a persisted view or named query declared with
+            * `#(materialize)`: its findings carry the `materialize-view-*`
+            * and `materialize-query-*` codes.
+            */
+           spelling?: "materialize";
         }
       | {
            kind: Extract<TableKind, "materialize" | "pair">;

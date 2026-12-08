@@ -86,7 +86,7 @@ export { customers }`,
       );
       fs.writeFileSync(
          path.join(tempDir, "report.malloy"),
-         `## artifact { layout=linear title="Sales Report" tiles=[] }\n`,
+         `## artifact { layout="linear" title="Sales Report" tiles=[] }\n`,
       );
    }
 
@@ -658,12 +658,12 @@ source: secret is duckdb.sql("select 2 as id")`,
          `import "orders.malloy"\nexport { orders }`,
       );
       const files: Record<string, string> = {
-         "extends.malloy": `## artifact { layout=linear tiles=[] }
+         "extends.malloy": `## artifact { layout="linear" tiles=[] }
 import "orders.malloy"
 source: orders_tiles is orders extend { view: by_id is { group_by: id } }
 `,
          "givens.malloy": `##! experimental.givens
-## artifact { layout=linear tiles=[] }
+## artifact { layout="linear" tiles=[] }
 import "orders.malloy"
 given:
   REGION :: string
@@ -671,7 +671,7 @@ source: orders_tiles is orders extend {
   view: by_id is { where: region = $REGION; group_by: id }
 }
 `,
-         "names_secret.malloy": `## artifact { layout=linear tiles=[] }
+         "names_secret.malloy": `## artifact { layout="linear" tiles=[] }
 import "orders.malloy"
 source: secret_tiles is secret extend { view: by_id is { group_by: id } }
 `,
@@ -774,7 +774,7 @@ source: secret_tiles is secret extend { view: by_id is { group_by: id } }
       );
       fs.writeFileSync(
          path.join(tempDir, "notebooks/nb.malloy"),
-         `## artifact { layout=linear tiles=[] }\nsource: nb is duckdb.sql("select 1 as id")\n`,
+         `## artifact { layout="linear" tiles=[] }\nsource: nb is duckdb.sql("select 1 as id")\n`,
       );
       fs.writeFileSync(
          path.join(tempDir, "dashboards/d.malloy"),

@@ -9,13 +9,14 @@ import * as os from "os";
 import * as path from "path";
 import { PackageController } from "../../../controller/package.controller";
 import { VersionController } from "../../../controller/version.controller";
-import type { Materialization } from "../../../storage/DatabaseInterface";
-import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
-import type { ResourceRepository } from "../../../storage/DatabaseInterface";
 import {
-   failInterruptedMaterializations,
    INTERRUPTED_RUN_ERROR,
-} from "../../../storage/StorageManager";
+   type Materialization,
+} from "../../../storage/DatabaseInterface";
+import { DuckDBConnection } from "../../../storage/duckdb/DuckDBConnection";
+import { createDuckDBRepository } from "../../../storage/duckdb/DuckDBRepository";
+import type { ResourceRepository } from "../../../storage/DatabaseInterface";
+import { failInterruptedMaterializations } from "../../../storage/StorageManager";
 import { Environment } from "../../environment";
 import { EnvironmentStore } from "../../environment_store";
 import { installSettings } from "../../../test_helpers/settings_env";
@@ -25,6 +26,7 @@ import {
    type RunCollaboratorOverrides,
    type RunCollaborators,
 } from "./materialization_service";
+import { SWEPT_DROP_TIMED_OUT_CODE } from "./reclaimer";
 import {
    runStoreBindingResolverFor,
    writeTargetsIn,
@@ -37,6 +39,8 @@ import {
    VersionRef,
 } from "../../identity";
 import { startedStore } from "../../../test_helpers/started_store";
+import { failNthWrite } from "../../../test_helpers/write_failure";
+import { RetrievalService } from "../../../retrieval/service";
 import { testRetrieval } from "../../../test_helpers/test_retrieval";
 import {
    openTempStorage,
@@ -45,6 +49,10 @@ import {
 import { serviceOverEnvironment } from "../../../test_helpers/materialization_service_harness";
 import { startMetricsHarness } from "../../../test_helpers/metrics_harness";
 import { resetMaterializationTelemetryForTesting } from "../../../materialization_metrics";
+import {
+   createRunLeasePolicy,
+   ownerOf,
+} from "../../../storage/duckdb/run_lease";
 
 // What archiving a version reclaims, and what it must leave alone: the keep
 // rules of MaterializationService.reclaimVersionTables (a table another
@@ -97,11 +105,11 @@ function writePackage(
          "model.malloy": [
             "##! experimental.persistence",
             `source: base is warehouse.sql("SELECT ${answer} AS answer")`,
-            '#@ persist name="summary"',
+            '#(materialize) name="summary"',
             "source: summary is base -> { group_by: answer }",
             ...(detail
                ? [
-                    '#@ persist name="detail"',
+                    '#(materialize) name="detail"',
                     "source: detail is base -> { group_by: doubled is answer * 2 }",
                  ]
                : []),
@@ -264,6 +272,9 @@ describe("reclaiming an archived version's tables", () => {
 
    /** A restart: a fresh Environment and service over the same store. */
    async function restart(): Promise<void> {
+      // A new process opens its own store object, with no history kept: the
+      // one this test wrote around (raw SQL, the startup sweep) is not reused.
+      repo = createDuckDBRepository(db);
       env = await newEnvironment();
       service = newService(env);
    }
@@ -419,6 +430,27 @@ describe("reclaiming an archived version's tables", () => {
       expect(await answerOf("2.0.0")).toBe(2);
    });
 
+   it("drops nothing of an archived version while a loaded copy's host cannot say which tables it is bound to", async () => {
+      await publish("1.0.0", 1, "version", { detail: true });
+      await publish("2.0.0", 2, "version", { detail: true });
+      const v1 = await build({ versionId: VersionRef.parse("1.0.0") });
+      expect(v1.status).toBe("MANIFEST_FILE_READY");
+      const before = await tablesIn(env);
+      expect(before).toEqual([DETAIL_V1, TABLE_V1]);
+      // A host built against older types, or plain JS: no such method.
+      for (const pkg of [
+         ...env.getLoadedPackages(),
+         ...["1.0.0", "2.0.0"].flatMap((v) => env.peekVersion(PKG, v) ?? []),
+      ]) {
+         Object.defineProperty(pkg, "boundStorageTableNames", {
+            value: undefined,
+            configurable: true,
+         });
+      }
+      await archive("1.0.0");
+      expect(await tablesIn(env)).toEqual(before);
+   });
+
    it("never drops the tables an orchestrated run of the archived version built, and keeps its record", async () => {
       await publish("1.0.0", 1, "version");
       await publish("2.0.0", 2, "version");
@@ -504,10 +536,17 @@ describe("reclaiming an archived version's tables", () => {
       service = newService(env, failingFirstCommit);
       const built = await build({ versionId: VersionRef.parse("1.0.0") });
       // As the process died mid-run: the record still says it is running and
-      // holds its version's slot. Nothing in this process tracks it.
+      // holds its version's slot, under the lease of an earlier boot.
+      // Nothing in this process tracks it.
+      const earlierBoot = createRunLeasePolicy({ bootId: "an-earlier-boot" });
       await db.run(
-         "UPDATE materializations SET status = 'MANIFEST_ROWS_READY', active_key = ?, completed_at = NULL, error = NULL WHERE id = ?",
-         [`${ENV_ID}|${PKG}@1.0.0`, built.id],
+         "UPDATE materializations SET status = 'MANIFEST_ROWS_READY', active_key = ?, completed_at = NULL, error = NULL, lease_owner = ?, lease_expires_at = ? WHERE id = ?",
+         [
+            `${ENV_ID}|${PKG}@1.0.0`,
+            ownerOf(earlierBoot),
+            new Date(Date.now() + 60_000).toISOString(),
+            built.id,
+         ],
       );
       const active = await service
          .createMaterialization(ENV, PKG, {
@@ -1071,6 +1110,280 @@ describe("reclaiming an archived version's tables", () => {
       expect((await tablesIn(env)).sort()).toEqual([TABLE_V1, TABLE_V2].sort());
       expect(await statusOf(v2.id)).toBe("MANIFEST_FILE_READY");
    });
+
+   // A run a sweep failed (its process died mid-run) gives its tables back
+   // the next time its package's build plan is derived, never at the sweep.
+   describe("a swept run's tables", () => {
+      /**
+       * A run of `version` that built its tables and never committed, as a
+       * dead process leaves it, settled by the store's open sweep on the
+       * restart.
+       */
+      async function sweptRun(
+         version: string,
+         options: Parameters<
+            MaterializationService["createMaterialization"]
+         >[2] = {},
+      ): Promise<Materialization> {
+         service = newService(env, failingFirstCommit);
+         const built = await build({
+            versionId: VersionRef.parse(version),
+            ...options,
+         });
+         const earlierBoot = createRunLeasePolicy({
+            bootId: "an-earlier-boot",
+         });
+         await db.run(
+            "UPDATE materializations SET status = 'MANIFEST_ROWS_READY', active_key = ?, completed_at = NULL, error = NULL, lease_owner = ?, lease_expires_at = ? WHERE id = ?",
+            [
+               `${ENV_ID}|${PKG}@${version}`,
+               ownerOf(earlierBoot),
+               new Date(Date.now() + 60_000).toISOString(),
+               built.id,
+            ],
+         );
+         await failInterruptedMaterializations(db);
+         await restart();
+         const swept = (await repo.getMaterializationById(built.id))!;
+         expect([swept.status, swept.error]).toEqual([
+            "FAILED",
+            INTERRUPTED_RUN_ERROR,
+         ]);
+         return swept;
+      }
+
+      const targetsOf = async (id: string) =>
+         writeTargetsIn(
+            (await repo.getMaterializationById(id))?.metadata ?? null,
+         ).map((t) => t.physicalTableName);
+
+      it("are left by the sweep while no plan is derived", async () => {
+         await publish("1.0.0", 1, "version", { detail: true });
+         const swept = await sweptRun("1.0.0");
+         expect((await tablesIn(env)).sort()).toEqual(
+            [DETAIL_V1, TABLE_V1].sort(),
+         );
+         expect((await targetsOf(swept.id)).sort()).toEqual(
+            [DETAIL_V1, TABLE_V1].sort(),
+         );
+      });
+
+      it("are dropped when a load derives the plan, and the run no longer records them", async () => {
+         await publish("1.0.0", 1, "version", { detail: true });
+         const swept = await sweptRun("1.0.0");
+         await service.reclaimSweptRunTables(ENV, PKG);
+         expect(await tablesIn(env)).toEqual([]);
+         expect(await targetsOf(swept.id)).toEqual([]);
+         expect(await statusOf(swept.id)).toBe("FAILED");
+      });
+
+      it("are dropped when another run derives the plan, and that run's own tables stay", async () => {
+         await publish("1.0.0", 1, "version", { detail: true });
+         await publish("2.0.0", 2, "version");
+         await sweptRun("1.0.0");
+         const v2 = await build({ versionId: VersionRef.parse("2.0.0") });
+         expect(v2.status).toBe("MANIFEST_FILE_READY");
+         expect(await tablesIn(env)).toEqual([TABLE_V2]);
+      });
+
+      it("keep a table at an author's name=, which a `scope: package` version's run records too", async () => {
+         // Under `scope: package` the table is the author's exact name=,
+         // which may have stood before the run wrote it.
+         await publish("1.0.0", 1, "package");
+         const swept = await sweptRun("1.0.0");
+         expect(await tablesIn(env)).toEqual(["summary"]);
+         expect(await targetsOf(swept.id)).toEqual(["summary"]);
+         await service.reclaimSweptRunTables(ENV, PKG);
+         expect(await tablesIn(env)).toEqual(["summary"]);
+         // Still recorded, for a reclaim that may drop it.
+         expect(await targetsOf(swept.id)).toEqual(["summary"]);
+      });
+
+      /**
+       * A service whose reclaim drops hold the first `DROP TABLE` until
+       * `release`, its swept-run deadline 50 ms; `drops` lists each
+       * `DROP TABLE` issued.
+       */
+      function slowFirstDrop() {
+         const drops: string[] = [];
+         let release!: () => void;
+         const gate = new Promise<void>((r) => (release = r));
+         const slow = (connection: unknown) =>
+            connection &&
+            new Proxy(connection as object, {
+               get(target, name) {
+                  const value = Reflect.get(target, name) as unknown;
+                  if (name !== "runSQL" || typeof value !== "function") {
+                     return typeof value === "function"
+                        ? value.bind(target)
+                        : value;
+                  }
+                  return async (sql: string, ...rest: unknown[]) => {
+                     if (/^DROP TABLE/i.test(sql)) {
+                        drops.push(sql);
+                        if (drops.length === 1) await gate;
+                     }
+                     return value.call(target, sql, ...rest);
+                  };
+               },
+            });
+         service = newService(env, (real) => ({
+            dropManifestEntries: (...args) => {
+               const connectionFor = args[7];
+               args[7] = async (name: string) =>
+                  slow(await connectionFor(name)) as never;
+               return real.dropManifestEntries(...args);
+            },
+         }));
+         (
+            service.reclaimer as unknown as {
+               deps: { sweptDropDeadlineMs?: number };
+            }
+         ).deps.sweptDropDeadlineMs = 50;
+         const firstDropHeld = async () => {
+            while (drops.length === 0) {
+               await new Promise((r) => setTimeout(r, 5));
+            }
+            // Past the deadline.
+            await new Promise((r) => setTimeout(r, 150));
+         };
+         return { drops, release, firstDropHeld };
+      }
+
+      const settledFlag = (promise: Promise<unknown>) => {
+         const state = { settled: false };
+         void promise.finally(() => (state.settled = true));
+         return state;
+      };
+
+      it("start no drop past the deadline, and hold the locks until the drop running settles", async () => {
+         await publish("1.0.0", 1, "version", { detail: true });
+         const swept = await sweptRun("1.0.0");
+         const { drops, release, firstDropHeld } = slowFirstDrop();
+         const warn = spyOn(logger, "warn");
+         try {
+            const pass = service.reclaimSweptRunTables(ENV, PKG);
+            const passed = settledFlag(pass);
+            await firstDropHeld();
+            expect(passed.settled).toBe(false);
+            release();
+            await pass;
+            expect(
+               (warn.mock.calls as unknown as unknown[][]).map(
+                  ([, fields]) => fields,
+               ),
+            ).toContainEqual({ code: SWEPT_DROP_TIMED_OUT_CODE });
+         } finally {
+            warn.mockRestore();
+         }
+         // The held drop finished; the other table was never tried.
+         const [dropped] = [TABLE_V1, DETAIL_V1].filter((t) =>
+            drops[0].includes(t),
+         );
+         const other = dropped === TABLE_V1 ? DETAIL_V1 : TABLE_V1;
+         expect(drops.some((sql) => sql.includes(other))).toBe(false);
+         expect(await tablesIn(env)).toEqual([other]);
+         expect(await targetsOf(swept.id)).toEqual([other]);
+         expect(
+            (await repo.getMaterializationById(swept.id))?.metadata
+               ?.sweptReclaimed,
+         ).toBeUndefined();
+      });
+
+      it("never take a table from a run started while a drop is held", async () => {
+         await publish("1.0.0", 1, "version", { detail: true });
+         await sweptRun("1.0.0");
+         const { release, firstDropHeld } = slowFirstDrop();
+         const pass = service.reclaimSweptRunTables(ENV, PKG);
+         await firstDropHeld();
+         // The run's start waits on the package's table lock.
+         const rebuilt = build({ versionId: VersionRef.parse("1.0.0") });
+         const started = settledFlag(rebuilt);
+         await new Promise((r) => setTimeout(r, 100));
+         expect(started.settled).toBe(false);
+         release();
+         await pass;
+         expect((await rebuilt).status).toBe("MANIFEST_FILE_READY");
+         expect((await tablesIn(env)).sort()).toEqual(
+            [DETAIL_V1, TABLE_V1].sort(),
+         );
+         expect(await answerOf("1.0.0")).toBe(1);
+      });
+
+      it("keep a table a served version is still bound to", async () => {
+         await publish("1.0.0", 1, "version", { detail: true });
+         // 1.0.0 commits, and is served from, both tables.
+         const served = await build({ versionId: VersionRef.parse("1.0.0") });
+         await tamper(TABLE_V1, 7);
+         // A rebuild writes the same tables, and is swept.
+         const swept = await sweptRun("1.0.0", { forceRefresh: true });
+         expect(await answerOf("1.0.0")).toBe(1);
+         // With the committed run's record gone, only the loaded copy's
+         // binding says the tables are served.
+         await db.run("DELETE FROM materializations WHERE id = ?", [served.id]);
+         repo = createDuckDBRepository(db);
+         await service.reclaimSweptRunTables(ENV, PKG);
+         expect((await tablesIn(env)).sort()).toEqual(
+            [DETAIL_V1, TABLE_V1].sort(),
+         );
+         expect(await answerOf("1.0.0")).toBe(1);
+         // Still recorded, for the version's archive once nothing keeps
+         // them; decided, so the next derivation does not ask again.
+         expect((await targetsOf(swept.id)).sort()).toEqual(
+            [DETAIL_V1, TABLE_V1].sort(),
+         );
+         expect(
+            (await repo.getMaterializationById(swept.id))?.metadata
+               ?.sweptReclaimed,
+         ).toBe(true);
+      });
+
+      it("keep a table a live run of the package writes, and drop the rest", async () => {
+         await publish("1.0.0", 1, "version", { detail: true });
+         await sweptRun("1.0.0");
+         // Another version's run, still going, records writing summary's
+         // table.
+         await db.run(
+            "INSERT INTO materializations (id, environment_id, package_name, status, active_key, metadata, created_at, updated_at, version) VALUES (?, ?, ?, 'PENDING', ?, ?, ?, ?, ?)",
+            [
+               "live-run",
+               ENV_ID,
+               PKG,
+               `${ENV_ID}|${PKG}@2.0.0`,
+               JSON.stringify({ mode: "auto", writesTables: [TABLE_V1] }),
+               new Date().toISOString(),
+               new Date().toISOString(),
+               "2.0.0",
+            ],
+         );
+         repo = createDuckDBRepository(db);
+         await service.reclaimSweptRunTables(ENV, PKG);
+         expect(await tablesIn(env)).toEqual([TABLE_V1]);
+      });
+
+      it("are all kept while another run of the package has not recorded what it writes", async () => {
+         await publish("1.0.0", 1, "version", { detail: true });
+         await sweptRun("1.0.0");
+         await db.run(
+            "INSERT INTO materializations (id, environment_id, package_name, status, active_key, metadata, created_at, updated_at, version) VALUES (?, ?, ?, 'PENDING', ?, ?, ?, ?, ?)",
+            [
+               "starting-run",
+               ENV_ID,
+               PKG,
+               `${ENV_ID}|${PKG}@2.0.0`,
+               JSON.stringify({ mode: "auto" }),
+               new Date().toISOString(),
+               new Date().toISOString(),
+               "2.0.0",
+            ],
+         );
+         repo = createDuckDBRepository(db);
+         await service.reclaimSweptRunTables(ENV, PKG);
+         expect((await tablesIn(env)).sort()).toEqual(
+            [DETAIL_V1, TABLE_V1].sort(),
+         );
+      });
+   });
 });
 
 // ---------------------------------------------------------------------------
@@ -1291,7 +1604,55 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
       expect(await statusOf(server, v2.id)).toBe("MANIFEST_FILE_READY");
    });
 
-   it("removing a package with its last version drops its cached embeddings in the store, not only through the controller", async () => {
+   /** A warehouse-value row retrieval keeps for `PKG`, and the hook main_server installs to purge it. */
+   async function retrievalRowsFor(server: Server) {
+      const db = server.store.storageManager.getDuckDbConnection();
+      await db.run(
+         `INSERT INTO dimension_values (environment_name, package_name, dimension_key, value, normalized, count, origin, updated_at)
+          VALUES (?, ?, 'k', 'a warehouse value', 'a warehouse value', 1, 'index', ?)`,
+         [ENV, PKG, new Date().toISOString()],
+      );
+      const retrieval = new RetrievalService(
+         server.store,
+         server.store.storageManager,
+      );
+      const hookTxs: unknown[] = [];
+      server.store.setPackageDeletedHook((environmentName, packageName, tx) => {
+         hookTxs.push(tx);
+         return retrieval.purge(environmentName, packageName, tx);
+      });
+      const rows = async () =>
+         Number(
+            (
+               await db.get<{ n: number }>(
+                  "SELECT count(*) AS n FROM dimension_values WHERE package_name = ?",
+                  [PKG],
+               )
+            )?.n,
+         );
+      const packageRows = async () =>
+         Number(
+            (
+               await db.get<{ n: number }>(
+                  "SELECT count(*) AS n FROM packages WHERE name = ?",
+                  [PKG],
+               )
+            )?.n,
+         );
+      return { db, rows, packageRows, hookTxs };
+   }
+
+   async function removeLastVersion(server: Server) {
+      const environment = await server.store.getEnvironment(
+         parseEnvironmentName(ENV),
+         false,
+      );
+      // Straight through the version rules, as a publish the delete waited
+      // for removes the package, with no controller in between.
+      return environment.getVersionService()!.deleteVersion(PKG, "1.0.0");
+   }
+
+   it("removing a package with its last version purges its retrieval rows in the transaction that deletes the package row", async () => {
       const server = await openServer();
       await server.sweep;
       await server.store.addEnvironment({
@@ -1299,20 +1660,85 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
          connections: [WAREHOUSE],
       } as never);
       await publish(server, "1.0.0", 1);
-      const cleanup = spyOn(server.store, "cleanupPackageEmbeddings");
-      // Straight through the version rules, as a publish the delete waited
-      // for removes the package, with no controller in between.
-      const environment = await server.store.getEnvironment(
-         parseEnvironmentName(ENV),
-         false,
-      );
-      const deleted = await environment
-         .getVersionService()!
-         .deleteVersion(PKG, "1.0.0");
+      const { rows, packageRows, hookTxs } = await retrievalRowsFor(server);
+      expect(await rows()).toBe(1);
+
+      const deleted = await removeLastVersion(server);
+
       expect(deleted.packageRemoved).toBe(true);
-      expect(cleanup).toHaveBeenCalledWith(ENV, PKG);
-      cleanup.mockRestore();
+      // Awaited and on the row's own transaction, not fired afterwards.
+      expect(hookTxs).toHaveLength(1);
+      expect(hookTxs[0]).toBeDefined();
+      expect(await packageRows()).toBe(0);
+      expect(await rows()).toBe(0);
    });
+
+   it("leaves the retrieval rows, and runs no purge, when the package row's delete fails", async () => {
+      const server = await openServer();
+      await server.sweep;
+      await server.store.addEnvironment({
+         name: ENV,
+         connections: [WAREHOUSE],
+      } as never);
+      await publish(server, "1.0.0", 1);
+      const { db, rows, packageRows, hookTxs } = await retrievalRowsFor(server);
+
+      const failing = failNthWrite(db, 1, /^\s*DELETE FROM packages\b/i);
+      await expect(removeLastVersion(server)).rejects.toThrow(
+         "injected failure",
+      );
+      failing.restore();
+
+      // Neither the package row nor what is keyed by it went, and nothing
+      // purged on its own: the rows are still owned, and a retry removes both.
+      expect(hookTxs).toEqual([]);
+      expect(await packageRows()).toBe(1);
+      expect(await rows()).toBe(1);
+   });
+
+   it.skipIf(process.platform === "win32")(
+      "a failure between removing a package's last version row and its package row leaves both rows, and the boot after it reports no load error for the package",
+      async () => {
+         const server = await openServer();
+         await server.sweep;
+         await server.store.addEnvironment({
+            name: ENV,
+            connections: [WAREHOUSE],
+         } as never);
+         await publish(server, "1.0.0", 1);
+         const db = server.store.storageManager.getDuckDbConnection();
+         const rows = async (table: "versions" | "packages") =>
+            Number(
+               (
+                  await db.get<{ n: number }>(
+                     `SELECT count(*) AS n FROM ${table} WHERE ${table === "packages" ? "name" : "package_name"} = ?`,
+                     [PKG],
+                  )
+               )?.n,
+            );
+         expect([await rows("versions"), await rows("packages")]).toEqual([
+            1, 1,
+         ]);
+
+         // The package-row delete is the write after the version row's.
+         const failing = failNthWrite(db, 1, /^\s*DELETE FROM packages\b/i);
+         await expect(removeLastVersion(server)).rejects.toThrow(
+            "injected failure",
+         );
+         failing.restore();
+
+         // Both rows or neither: never a package row with no versions.
+         expect([await rows("versions"), await rows("packages")]).toEqual([
+            1, 1,
+         ]);
+         await closeServer(server);
+
+         const after = await openServer();
+         await after.sweep;
+         const status = await after.store.getStatus();
+         expect(JSON.stringify(status.loadErrors ?? [])).not.toContain(PKG);
+      },
+   );
 
    it("deleting a version through the controller drops its own tables and frees its id", async () => {
       const server = await openServer();
@@ -1577,14 +2003,38 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
          { update: { location } },
       );
       await server.store.addPackageToDatabase(ENV, PKG);
+      // The run asks for its swept runs' tables once it has recorded, as
+      // every auto-run does before it builds, where each of its own lives.
+      const recorded: string[][] = [];
+      // And keeps its own tables, recorded or not (an orchestrated run's
+      // record names none).
+      const ownWrites: string[] = [];
+      const reclaimSwept = spyOn(
+         server.service,
+         "reclaimSweptRunTables",
+      ).mockImplementation(async (_environmentName, _packageName, ownRun) => {
+         const own = await server.store.storageManager
+            .getRepository()
+            .getMaterializationById(ownRun!.id);
+         ownWrites.push(...ownRun!.writes);
+         recorded.push(
+            ...writeTargetsIn(own?.metadata ?? null).map((t) => [
+               t.connectionName,
+               t.physicalTableName,
+            ]),
+         );
+      });
       const created = await server.service.createMaterialization(ENV, PKG, {});
       const run = await settledRun(
          server.store.storageManager.getRepository(),
          server.service,
          created.id,
       );
+      reclaimSwept.mockRestore();
       expect(run.status).toBe("MANIFEST_FILE_READY");
       expect(await tables(server)).toEqual(["summary"]);
+      expect(recorded).toEqual([["warehouse", "summary"]]);
+      expect(ownWrites).toEqual(["summary"]);
 
       await new PackageController(
          server.store,
@@ -1749,6 +2199,17 @@ describe("the archive hook and the startup sweep, as main_server.ts wires them",
       expect(server).toContain(
          squash(`environmentStore.finishedInitialization.then(
             () => materializationService.reclaimer.reclaimArchivedVersions(),
+            () => undefined,
+         );`),
+      );
+      // Each load derives the package's plan: its swept runs' tables go.
+      expect(server).toContain(
+         squash(`void environmentStore.finishedInitialization.then(
+            () =>
+               materializationService.reclaimSweptRunTables(
+                  environmentName,
+                  pkg.getPackageName(),
+               ),
             () => undefined,
          );`),
       );

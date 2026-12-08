@@ -5,29 +5,31 @@
 -- ==== source daily
 -- sourceID: daily@<hammer>/rtf/rtf.malloy
 -- connection: orders_pg
--- sourceEntityId: e80f56f9a7669807c26cc75604e1677b39291c396675d4f439ee242c4dff00e2
--- compiler key: e80f56f9a7669807c26cc75604e1677b39291c396675d4f439ee242c4dff00e2 (the sourceEntityId)
+-- sourceEntityId: 26be0139ba7b00cfe1acaed71f4263a445483115d9ee1d565226b9a94740c79d
+-- compiler key: 26be0139ba7b00cfe1acaed71f4263a445483115d9ee1d565226b9a94740c79d (the sourceEntityId)
 -- build SQL:
+WITH __stage0 AS (
+  SELECT 
+     base."order_date" as "order_date",
+     COALESCE(SUM(base."amount"),0) as "total"
+  FROM public.rtf_orders as base
+  GROUP BY 1
+  ORDER BY 1 desc NULLS LAST
+)
 SELECT 
    base."order_date" as "order_date",
-   COALESCE(SUM(base."amount"),0) as "total"
-FROM public.rtf_orders as base
-GROUP BY 1
-ORDER BY 1 desc NULLS LAST
+   base."total" as "total"
+FROM __stage0 as base
 
 -- generated files
 
--- ==== <hammer>/rtf/rtf.malloy
+-- ==== <hammer>/rtf/rtf.malloy.materialize.malloy
 ##! experimental.persistence
-##! experimental.persistence
-
-source: orders is orders_pg.table('public.rtf_orders')
-
-                           
-source: daily is orders -> {
-  group_by: order_date
-  aggregate: total is amount.sum()
-}
+import { daily__mat__base is daily } from 'rtf.malloy'
 
 #@ persist name="rtf_daily"
-source: daily__persist is daily
+source: daily__mat is daily__mat__base -> {
+  select:
+    order_date,
+    total
+}

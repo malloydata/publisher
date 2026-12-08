@@ -27,8 +27,7 @@ function notes(line: string) {
    ];
 }
 
-const placed = (line: string) =>
-   placementOf(readNotes(notes(line), "@").tag, "persist");
+const placed = (line: string) => placementOf(readNotes(notes(line), "@").tag);
 
 const fields = (line: string) =>
    persistAnnotationFields(
@@ -37,17 +36,33 @@ const fields = (line: string) =>
       >[0]),
    );
 
+describe("persistAnnotationFields: the build plan's annotationFields", () => {
+   it("carries a list-valued key as a list of strings, every other value a string", () => {
+      expect(
+         fields(
+            '#@ persist name="t" refresh="incremental" watermark="d" merge_key=["id", "region"] lookback="2d"',
+         ),
+      ).toEqual({
+         name: "t",
+         refresh: "incremental",
+         watermark: "d",
+         merge_key: ["id", "region"],
+         lookback: "2d",
+      });
+   });
+
+   it("keeps name= and refresh= strings: a list written there is left out", () => {
+      const out = fields('#@ persist name=["t"] refresh=["incremental"]');
+      expect(out.name).toBeUndefined();
+      expect(out.refresh).toBeUndefined();
+   });
+});
+
 describe("storageOf: the destination a storage= names", () => {
    const tagOf = (line: string) => readNotes(notes(line), "@").tag;
 
-   it("names it trimmed, the nested form winning", () => {
+   it("names it trimmed", () => {
       expect(storageOf(tagOf('#@ persist storage=" lake "'))).toBe("lake");
-      expect(
-         storageOf(
-            tagOf('#@ persist { storage=" in " } storage="out"'),
-            "persist",
-         ),
-      ).toBe("in");
    });
 
    it("names nothing for an empty or blank one, which is the empty storage=", () => {
@@ -58,12 +73,9 @@ describe("storageOf: the destination a storage= names", () => {
 });
 
 describe("placementOf: the one placement rule", () => {
-   it("places a table in the database tier, named beside or inside the key, the nested form winning", () => {
+   it("places a table in the database tier, named beside the key", () => {
       expect(placed('#@ persist name="t"')).toEqual({
          placement: { tier: "database", name: "t" },
-      });
-      expect(placed('#@ persist { name="in" } name="out"')).toEqual({
-         placement: { tier: "database", name: "in" },
       });
       expect(placed("#@ persist")).toEqual({
          placement: { tier: "database" },
@@ -75,22 +87,6 @@ describe("placementOf: the one placement rule", () => {
       ["whitespace", '#@ persist storage="  "'],
       ["a list", '#@ persist storage=["lake"]'],
       ["a block", '#@ persist storage { at="lake" }'],
-      ["nested and empty", '#@ persist { storage="" }'],
-      ["a nested list", '#@ persist { storage=["lake"] }'],
-      ["a nested block", '#@ persist { storage { at="lake" } }'],
-      // The nested form wins even when it names nothing: never the flat one.
-      [
-         "a nested list over a flat name",
-         '#@ persist { storage=["x"] } storage="lake"',
-      ],
-      [
-         "a nested block over a flat name",
-         '#@ persist { storage { at="x" } } storage="lake"',
-      ],
-      [
-         "nested whitespace over a flat name",
-         '#@ persist { storage=" " } storage="lake"',
-      ],
    ] as const) {
       it(`refuses a storage= that is ${label}, with no destination in its fields`, () => {
          expect(placed(line)).toEqual({ refused: "empty_storage" });
@@ -98,12 +94,23 @@ describe("placementOf: the one placement rule", () => {
       });
    }
 
+   // `#@ persist { … }` fails the load (annotation_reader.ts
+   // persistKeysRetiredFindings, old_key_forms.ts): nothing in it places.
+   it("never reads a key inside persist { … }", () => {
+      expect(
+         placed('#@ persist { name="in" storage="lake" } name="out"'),
+      ).toEqual({ placement: { tier: "database", name: "out" } });
+      expect(placed('#@ persist { storage="" }')).toEqual({
+         placement: { tier: "database" },
+      });
+      expect(fields('#@ persist { name="in" }').name).toBeUndefined();
+   });
+
    it("refuses a storage= the load did not rewrite, never placing it, and keeps it out of the fields", () => {
       for (const line of [
          '#@ persist storage="lake"',
          '#@ persist storage="  lake  "',
          "#@ persist storage=5",
-         '#@ persist { storage="lake" name="t" }',
       ]) {
          expect(placed(line)).toEqual({ refused: "empty_storage" });
          expect(fields(line).storage).toBeUndefined();

@@ -30,6 +30,7 @@ import {
 import {
    readTargetContainers,
    readUpstreamSchemas,
+   reportRefusedLoadPlan,
    type UpstreamReadFailure,
    withNameProblems,
    withheldKeysOf,
@@ -124,6 +125,7 @@ import {
    type WorkflowNotFoundReason,
 } from "../errors";
 import { applyExtensionSessionSettings } from "./duckdb_session_setup";
+import type { AuthorSqlInventory } from "./author_sql_inventory";
 import {
    authorSqlRefusals,
    duckDBInstanceId,
@@ -230,6 +232,11 @@ import {
    deprecatedFormatWarnings,
    recordDeprecatedFormatUsage,
 } from "./deprecated/lints";
+import {
+   isPublisherTableName,
+   PHYSICAL_TABLE_READ_BY_NAME,
+   physicalTableReadMessage,
+} from "./physical_table_reads";
 import { filterNoteWarnings } from "./filter_note_warnings";
 import {
    arrayQueryJoinRefusal,
@@ -327,6 +334,8 @@ import {
    assertOutcomeStagesAvailable,
    assertServingIdentityShipped,
    loadOutcomeOrThrow,
+   refuseAuthorSql,
+   refuseInvalidAnnotations,
    warnInvalidExplores,
    type LoadGatedPackage,
 } from "./package_load_gates";
@@ -1895,6 +1904,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             malloyConfig,
             defaultConnectionName: "duckdb",
             computeBuildPlan: true,
+            refuseInvalidAnnotations: true,
             withEntities: true,
             readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
             ...(versionId !== undefined ? { publishedVersion: true } : {}),
@@ -1909,6 +1919,15 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          database?.catch(() => undefined),
       ]);
       assertOutcomeStagesAvailable(outcome);
+      if (outcome.refused) {
+         await Package.refuseLoad(
+            packageName,
+            malloyConfig,
+            outcome,
+            outcome.refused,
+            dryRun,
+         );
+      }
       assertServingIdentityShipped(outcome);
       const workerDoneTime = performance.now();
       // The worker compiled without them: a build manifest changes the SQL
@@ -2146,6 +2165,41 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          total: performance.now() - startTime,
       });
       return pkg;
+   }
+
+   /**
+    * Fails a load the worker refused (`LoadPackageOutcome.refused`) as the
+    * load gates fail it (package_load_gates.ts): its author SQL first, then
+    * its invalid annotations. Nothing is hydrated.
+    */
+   private static async refuseLoad(
+      packageName: string,
+      malloyConfig: MalloyConfig,
+      outcome: LoadPackageOutcome,
+      refused: NonNullable<LoadPackageOutcome["refused"]>,
+      dryRun: boolean,
+   ): Promise<void> {
+      reportRefusedLoadPlan(outcome.buildPlan, packageName);
+      try {
+         refuseAuthorSql(
+            packageName,
+            await Package.authorSqlRefusalText(
+               (connectionName) =>
+                  malloyConfig.connections.lookupConnection(connectionName),
+               refused.authorSql,
+            ),
+            [],
+         );
+         refuseInvalidAnnotations(packageName, refused.gateText);
+      } catch (err) {
+         if (!dryRun) {
+            recordPackageLoadPhases(
+               outcome.timings,
+               packageLoadFailureStatus(err),
+            );
+         }
+         throw err;
+      }
    }
 
    /** The published version this package is, or undefined for a package with none. */
@@ -2876,6 +2930,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          ...this.classificationWarningsMemoized(),
          ...this.joinBypassWarnings(),
          ...this.gateLoadWarnings(),
+         ...this.physicalTableReadWarnings(),
          // The 404s a broken surface causes name models that are not broken.
          ...this.brokenSurfaceWarnings(),
          ...(this.surfaceWidenedWarning !== undefined
@@ -3245,42 +3300,44 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * Author SQL in this package's models that would not run read-only on a
     * DuckDB connection, one line per refusal (duckdb_lockdown.ts).
     */
-   public async formatAuthorSqlRefusals(): Promise<string> {
+   public formatAuthorSqlRefusals(): Promise<string> {
+      return Package.authorSqlRefusalText(
+         (connectionName) => this.getMalloyConnection(connectionName),
+         [...this.models].map(([modelPath, model]) => [
+            modelPath,
+            model.authorSqlInventory(),
+         ]),
+      );
+   }
+
+   /**
+    * {@link formatAuthorSqlRefusals} over each model's author SQL inventory
+    * (author_sql_inventory.ts), which the load worker reads.
+    */
+   private static async authorSqlRefusalText(
+      connectionOf: (connectionName: string) => Promise<Connection>,
+      authorSql: readonly (readonly [string, AuthorSqlInventory])[],
+   ): Promise<string> {
       const lines: string[] = [];
       // A connection the model compiled against resolves; one that no longer
       // does is held to the narrowest managed scope, failing closed.
       const schemasOf = (connectionName: string) =>
-         this.getMalloyConnection(connectionName).then(
+         connectionOf(connectionName).then(
             (connection) => managedSchemasOf(connection),
             () => managedSchemas(),
          );
-      // A connection bound to this package's extracts holds its SQL to its
-      // own scope, and refuses author SQL outright.
+      // A connection bound to this package's extracts holds its `.table()`
+      // paths to its own scope.
       const extractScope = (connectionName: string) =>
-         this.getMalloyConnection(connectionName).then(
+         connectionOf(connectionName).then(
             (connection) => extractScopeOf(connection),
             () => undefined,
          );
-      // A refusal names the package file and line of the definition it is in.
-      const modelPathOf = (url: string): string | undefined => {
-         try {
-            const relative = path.relative(
-               path.resolve(this.packagePath),
-               fileURLToPath(url),
-            );
-            return relative.startsWith("..") || path.isAbsolute(relative)
-               ? undefined
-               : relative.replace(/\\/g, "/");
-         } catch {
-            return undefined;
-         }
-      };
-      for (const [modelPath, model] of this.models) {
+      for (const [modelPath, sql] of authorSql) {
          lines.push(
-            ...(await authorSqlRefusals(modelPath, model.getModelDef(), {
+            ...(await authorSqlRefusals(modelPath, sql, {
                managedSchemas: schemasOf,
                extractScope,
-               modelPathOf,
             })),
          );
       }
@@ -3374,6 +3431,48 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * entry point cannot express (it denies every request), or one that reads
     * no given or negates a membership test. Logged at load as well.
     */
+   /**
+    * One per read of a Publisher-written table by its physical name
+    * (physical_table_reads.ts), on the first model that makes it: a source
+    * several models import is read in each. This package's own readers,
+    * which compile to its extracts' addresses as `.table()` sources, are not
+    * reads by name.
+    */
+   private physicalTableReadWarnings(): ApiPackageWarning[] {
+      const own =
+         extractBinderOf(this.malloyConfig)?.ownAddresses() ??
+         new Set<string>();
+      const known = new Set(
+         [...this.boundTableNames(), ...this.boundStorageTableNames()].map(
+            (name) => (name.split(".").pop() ?? name).toLowerCase(),
+         ),
+      );
+      const seen = new Set<string>();
+      const warnings: ApiPackageWarning[] = [];
+      for (const [modelPath, model] of this.models) {
+         for (const read of model.physicalTableReads()) {
+            if (!isPublisherTableName(read.table, known)) continue;
+            if (
+               read.what === "A .table() source" &&
+               own.has(read.table.toLowerCase())
+            ) {
+               continue;
+            }
+            const key = `${read.connection}\u0000${read.table}\u0000${read.what}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            warnings.push({
+               model: modelPath,
+               subject: read.table,
+               code: PHYSICAL_TABLE_READ_BY_NAME,
+               severity: "warn",
+               message: physicalTableReadMessage(read),
+            });
+         }
+      }
+      return warnings;
+   }
+
    private gateLoadWarnings(): ApiPackageWarning[] {
       // A source several models import is checked in each; it is reported
       // once, on the first model that found it.
@@ -3433,12 +3532,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          // Optional: a model a spec stands in for need not implement it.
          for (const finding of model.annotationNearMisses?.() ?? []) {
             const line = finding.at
-               ? ` (line ${finding.at.range.start.line + 1})`
+               ? `line ${finding.at.range.start.line + 1}: `
                : "";
             warnings.push({
                model: modelPath,
                ...(finding.subject ? { subject: finding.subject } : {}),
-               message: `${finding.message}${line}; ${finding.rewrite}`,
+               message: `${line}${finding.message}; ${finding.rewrite}`,
                code: finding.code,
                severity: findingSeverity(finding),
             });
