@@ -79,21 +79,44 @@ export interface StatementTiming {
 /** `Date.now()` minus `performance.now()`, found at a tick of `Date.now()`. */
 let clockOffset: number | undefined;
 
+/** The widest window, in milliseconds, a tick is accepted through: 5 µs. */
+const SYNC_WINDOW_MS = 0.005;
+
 /**
- * The offset at the moment `Date.now()` next ticks, so it is exact to the
- * loop's few microseconds rather than to a whole millisecond. Spins for at
- * most a millisecond (two, against a frozen clock), once a minute.
+ * The offset at the moment `Date.now()` ticks, so it is exact to the loop's
+ * few microseconds rather than to a whole millisecond. A tick is known only
+ * to lie between the monotonic reads either side of the `Date.now()` that
+ * saw it, so a thread descheduled inside the loop widens that window and
+ * leaves the offset off by the whole stall (tens of microseconds seen on a
+ * CI runner). A tick found through a window wider than {@link SYNC_WINDOW_MS}
+ * is passed over for the next one; the narrowest seen is used if none is
+ * narrow enough. Spins for 5 ms at most, once a minute; a frozen `Date.now()`
+ * spins the whole 5 ms and settles for the whole millisecond.
  */
 function syncClock(): number {
-   const start = Date.now();
-   const deadline = performance.now() + 2;
+   let seen = Date.now();
+   let before = performance.now();
+   const deadline = before + 5;
+   let best = NaN;
+   let bestWindow = Infinity;
    for (;;) {
-      const p = performance.now();
       const wall = Date.now();
-      if (wall !== start) return wall - p;
+      const after = performance.now();
+      if (wall !== seen) {
+         const window = after - before;
+         if (window < bestWindow) {
+            bestWindow = window;
+            best = wall - (before + after) / 2;
+         }
+         if (window <= SYNC_WINDOW_MS) return best;
+         seen = wall;
+      }
       // A frozen Date.now() (a test's fake clock) never ticks: settle for
       // the whole millisecond rather than spin forever.
-      if (p > deadline) return wall + 0.5 - p;
+      if (after > deadline) {
+         return Number.isNaN(best) ? wall + 0.5 - after : best;
+      }
+      before = after;
    }
 }
 
@@ -148,6 +171,18 @@ export function wallClockMs(): number {
       now = clockOffset + clockSyncedAt;
    }
    return now;
+}
+
+/**
+ * Syncs the clock to `Date.now()` now. The two clocks drift apart by a few
+ * parts per million (about 4.5 ppm, 270 microseconds a minute, measured on
+ * macOS, where the monotonic clock is not slewed with the wall clock), so a
+ * test that compares {@link wallClockMs} with another clock to the
+ * microsecond starts from a fresh sync rather than one up to a minute old.
+ */
+export function resyncWallClockForTesting(): void {
+   clockOffset = syncClock();
+   clockSyncedAt = performance.now();
 }
 
 /** One hold of a session's statement gate. */

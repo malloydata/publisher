@@ -14,7 +14,11 @@ import {
 } from "./duckdb_hard_close";
 import { installDuckDBInstanceSharing } from "./duckdb_instance_sharing";
 import { installDuckDBStatementGate } from "./duckdb_statement_gate";
-import { wallClockMs, withStatementTiming } from "./statement_timing";
+import {
+   resyncWallClockForTesting,
+   wallClockMs,
+   withStatementTiming,
+} from "./statement_timing";
 import {
    beginStorageRead,
    cutByTruncation,
@@ -282,6 +286,11 @@ describe("a storage read's numbers", () => {
    it("cut each hold by a clock that agrees with DuckDB's to the microsecond", async () => {
       const session = ownDuckDB("clock", randomUUID());
       await session.runSQL("SELECT 1");
+      // The JS clock is an offset from the monotonic clock, synced up to a
+      // minute ago, and the two drift apart (about 270 microseconds a minute
+      // on macOS). Agreement to the microsecond holds from a fresh sync, so
+      // take one rather than inherit however old the previous tests left it.
+      resyncWallClockForTesting();
       for (let i = 0; i < 20; i++) {
          const before = wallClockMs();
          const rows = await session.runSQL(
