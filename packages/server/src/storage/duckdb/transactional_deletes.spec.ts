@@ -245,4 +245,80 @@ describe("deleting an environment's rows and retrieval's rows for it", () => {
       expect(await count(WAREHOUSE_VALUES)).toBe(0);
       expect(await environments.getEnvironmentById(env.id)).toBeNull();
    });
+
+   // Behaviour matrix row q2-delete-environment-cascade. DuckDB refuses to
+   // delete the environment row in the transaction that deleted the rows that
+   // reference it, so the cascade commits first and the row goes after it.
+   async function seedEnvironment(): Promise<string> {
+      const env = await environments.createEnvironment({
+         name: "env",
+         path: "/tmp/env",
+      });
+      await connections.createConnection({
+         environmentId: env.id,
+         name: "c",
+         type: "duckdb",
+         config: {},
+      });
+      await packages.createPackage({
+         environmentId: env.id,
+         name: "pkg",
+         manifestPath: "/tmp/env/pkg/publisher.json",
+      });
+      return env.id;
+   }
+   const children = async (envId: string) => ({
+      connections: await count(
+         "SELECT count(*) AS n FROM connections WHERE environment_id = ?",
+         [envId],
+      ),
+      packages: await count(
+         "SELECT count(*) AS n FROM packages WHERE environment_id = ?",
+         [envId],
+      ),
+   });
+
+   /** How many writes a cascade issues; the last is the environment row's. */
+   async function cascadeWrites(): Promise<number> {
+      const envId = await seedEnvironment();
+      const probe = failNthWrite(db, Number.MAX_SAFE_INTEGER);
+      await environments.deleteEnvironmentCascade(envId);
+      probe.restore();
+      return probe.statements();
+   }
+
+   it("a failure at any write of the cascade leaves the environment and all of its rows", async () => {
+      const writes = await cascadeWrites();
+      // The cascade's deletes, then the environment row's own.
+      expect(writes).toBeGreaterThanOrEqual(7);
+
+      const envId = await seedEnvironment();
+      for (let nth = 1; nth < writes; nth++) {
+         const failing = failNthWrite(db, nth);
+         await expect(
+            environments.deleteEnvironmentCascade(envId),
+         ).rejects.toThrow(`injected failure at write ${nth}`);
+         failing.restore();
+         expect(await environments.getEnvironmentById(envId)).not.toBeNull();
+         expect(await children(envId)).toEqual({ connections: 1, packages: 1 });
+      }
+   });
+
+   it("a failure after the cascade commits leaves an empty environment, which deleting again removes", async () => {
+      const last = await cascadeWrites();
+
+      const envId = await seedEnvironment();
+      const failing = failNthWrite(db, last);
+      await expect(
+         environments.deleteEnvironmentCascade(envId),
+      ).rejects.toThrow(
+         /injected failure at write \d+: DELETE FROM environments/,
+      );
+      failing.restore();
+      expect(await environments.getEnvironmentById(envId)).not.toBeNull();
+      expect(await children(envId)).toEqual({ connections: 0, packages: 0 });
+
+      await environments.deleteEnvironmentCascade(envId);
+      expect(await environments.getEnvironmentById(envId)).toBeNull();
+   });
 });
