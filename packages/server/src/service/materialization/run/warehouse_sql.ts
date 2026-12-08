@@ -28,7 +28,11 @@ import { MOTHERDUCK } from "../../dialects/motherduck";
 import { sqlLiteral } from "../../introspection_sql";
 import { fromSubselect, plainSubselect, type SqlSubselect } from "../subselect";
 import { SQLSERVER } from "../../dialects/sqlserver";
-import { deltaPredicate, type DeltaBound } from "../domain/watermark";
+import {
+   deltaPredicate,
+   type DeltaBound,
+   type DeltaRange,
+} from "../domain/watermark";
 import { quoteIdentifier, quotePathParts, quoteTablePath } from "../../quoting";
 import {
    bigqueryColumnCollation,
@@ -2539,22 +2543,22 @@ export function bytewiseWatermarkSql(
 
 /**
  * The rows of `selectSQL` (in `dialect`) an extract's delta reads: those
- * at or past `literal` on `column`, and every one whose watermark no mark
- * bounds (domain/watermark.ts, `deltaPredicate`). With no mark
- * (every stored watermark NULL), every row. Nested by the dialect's
- * `subselect` (subselect.ts), so a trailing `--` comment or `;` in the
- * extract's SQL cannot break it, and a dialect that hoists a WITH can.
+ * inside `range` on `column`, and every one whose watermark no range
+ * bounds (domain/watermark.ts, `deltaPredicate`). With no range (every
+ * stored watermark NULL), every row. Nested by the dialect's `subselect`
+ * (subselect.ts), so a trailing `--` comment or `;` in the extract's SQL
+ * cannot break it, and a dialect that hoists a WITH can.
  */
 export function extractDeltaSql(
    selectSQL: string,
    quotedColumn: string,
-   literal: string | undefined,
+   range: DeltaRange | undefined,
    bound: DeltaBound = {},
    subselect: SqlSubselect = plainSubselect,
 ): string {
-   if (literal === undefined) return selectSQL;
+   if (range === undefined) return selectSQL;
    const nested = subselect(selectSQL, "__d");
-   return `${nested.with}SELECT * ${nested.from} WHERE ${deltaPredicate(quotedColumn, literal, bound)}`;
+   return `${nested.with}SELECT * ${nested.from} WHERE ${deltaPredicate(quotedColumn, range, bound)}`;
 }
 
 /** {@link watermarkLiteralSql}'s timestamp: a UTC instant when `zoned`. */

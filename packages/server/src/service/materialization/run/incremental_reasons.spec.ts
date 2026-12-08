@@ -589,7 +589,7 @@ describe("incremental refresh fallback reasons", () => {
          // The probe reads only the keys the delta wrote: its range and its
          // NULL watermarks.
          expect(probes.find((q) => q.includes("HAVING"))).toContain(
-            `WHERE (("order_date" >= DATE '2024-06-01' AND "order_date" < DATE '2024-07-01') OR "order_date" IS NULL)`,
+            `WHERE ("order_date" IS NULL OR ("order_date" >= DATE '2024-06-01' AND "order_date" < DATE '2024-07-01'))`,
          );
          expect(applied).toMatchObject({ applied: true, refresh: "delta" });
          expect(applied.coveredThrough?.value).toBe(covered);

@@ -189,14 +189,34 @@ export interface DeltaBound {
 }
 
 /**
- * The rows a delta holds, and a range replace deletes: at or past
- * `literal`, and every one whose watermark is NULL or (with `nonFinite`)
- * NaN or infinite, which no mark bounds.
+ * The range a delta reads on its watermark, each end a literal in the
+ * dialect it runs in: from `from`, inclusive, to `before`, exclusive. An
+ * end left out does not bound it; at least one is given.
+ */
+export type DeltaRange =
+   | { from: string; before?: string }
+   | { from?: string; before: string };
+
+/** `compared` (a column, as compared) inside `range`. */
+export function rangeSql(compared: string, range: DeltaRange): string {
+   const terms = [
+      ...(range.from !== undefined ? [`${compared} >= ${range.from}`] : []),
+      ...(range.before !== undefined ? [`${compared} < ${range.before}`] : []),
+   ];
+   return terms.join(" AND ");
+}
+
+/**
+ * The rows a delta holds, and a range replace deletes: those inside
+ * `range`, and every one whose watermark is NULL or (with `nonFinite`)
+ * NaN or infinite, which no range bounds.
  */
 export function deltaPredicate(
    quotedColumn: string,
-   literal: string,
+   range: DeltaRange,
    bound: DeltaBound = {},
 ): string {
-   return `${quotedColumn} IS NULL${bound.nonFinite ? ` OR ${bound.nonFinite}` : ""} OR ${bound.compared ?? quotedColumn} >= ${literal}`;
+   const inRange = rangeSql(bound.compared ?? quotedColumn, range);
+   const both = range.from !== undefined && range.before !== undefined;
+   return `(${quotedColumn} IS NULL${bound.nonFinite ? ` OR ${bound.nonFinite}` : ""} OR ${both ? `(${inRange})` : inRange})`;
 }

@@ -58,16 +58,24 @@ source: daily is raw -> {
 
 describe("renderSqlBound", () => {
    it("spells each type as its own SQL literal", () => {
-      expect(renderSqlBound({ malloyType: "date", value: "2024-06-01" })).toBe(
-         "DATE '2024-06-01'",
-      );
       expect(
-         renderSqlBound({
-            malloyType: "timestamp",
-            value: "2024-06-01T12:30:00.000Z",
-         }),
+         renderSqlBound(
+            { malloyType: "date", value: "2024-06-01" },
+            "postgres",
+         ),
+      ).toBe("DATE '2024-06-01'");
+      expect(
+         renderSqlBound(
+            {
+               malloyType: "timestamp",
+               value: "2024-06-01T12:30:00.000Z",
+            },
+            "postgres",
+         ),
       ).toBe("TIMESTAMP '2024-06-01 12:30:00'");
-      expect(renderSqlBound({ malloyType: "number", value: "42" })).toBe("42");
+      expect(
+         renderSqlBound({ malloyType: "number", value: "42" }, "postgres"),
+      ).toBe("42");
    });
 
    it("renders a number bound from its exact text, never through a JS Number", () => {
@@ -129,9 +137,9 @@ describe("renderSqlBound", () => {
    });
 
    it("doubles a quote in a string bound rather than letting it break out", () => {
-      expect(renderSqlBound({ malloyType: "string", value: "o'brien" })).toBe(
-         "'o''brien'",
-      );
+      expect(
+         renderSqlBound({ malloyType: "string", value: "o'brien" }, "postgres"),
+      ).toBe("'o''brien'");
    });
 
    it("escapes a quote with a backslash on BigQuery, which rejects a doubled one", () => {
@@ -163,25 +171,31 @@ describe("renderSqlBound", () => {
       // used: the trailing sub-second rows are picked up by the next run, which
       // starts exactly where this one ended.
       expect(
-         renderSqlBound({
-            malloyType: "timestamp",
-            value: "2024-06-01T12:30:00.512Z",
-         }),
+         renderSqlBound(
+            {
+               malloyType: "timestamp",
+               value: "2024-06-01T12:30:00.512Z",
+            },
+            "postgres",
+         ),
       ).toBe("TIMESTAMP '2024-06-01 12:30:00'");
    });
 
    it("refuses a type it cannot render, instead of guessing", () => {
       expect(() =>
-         renderSqlBound({ malloyType: "boolean", value: "true" }),
+         renderSqlBound({ malloyType: "boolean", value: "true" }, "postgres"),
       ).toThrow(/no literal rendering/);
    });
 
    it("refuses a malformed value rather than pasting it into a statement", () => {
       expect(() =>
-         renderSqlBound({ malloyType: "date", value: "yesterday" }),
+         renderSqlBound({ malloyType: "date", value: "yesterday" }, "postgres"),
       ).toThrow(/ISO-8601/);
       expect(() =>
-         renderSqlBound({ malloyType: "number", value: "1; DROP TABLE t" }),
+         renderSqlBound(
+            { malloyType: "number", value: "1; DROP TABLE t" },
+            "postgres",
+         ),
       ).toThrow(/finite number/);
    });
 });
@@ -268,7 +282,9 @@ describe("canonicalBoundValue", () => {
          "timestamp",
          new Date("2024-06-01T12:30:00Z"),
       );
-      expect(renderSqlBound(bound)).toBe("TIMESTAMP '2024-06-01 12:30:00'");
+      expect(renderSqlBound(bound, "postgres")).toBe(
+         "TIMESTAMP '2024-06-01 12:30:00'",
+      );
    });
 });
 
@@ -284,8 +300,8 @@ describe("deltaSelect", () => {
          }),
       ).toBe(
          `SELECT * FROM (\nSELECT 1 AS amount, DATE '2024-01-01' AS order_date\n) ` +
-            `AS __d WHERE (("order_date" >= DATE '2024-06-01' ` +
-            `AND "order_date" < DATE '2024-07-01') OR "order_date" IS NULL)`,
+            `AS __d WHERE ("order_date" IS NULL OR ("order_date" >= DATE '2024-06-01' ` +
+            `AND "order_date" < DATE '2024-07-01'))`,
       );
    });
 
@@ -796,7 +812,7 @@ describe("deltaStatements: range replace", () => {
       const [begin, del, ins, commit] = statements("postgres");
       expect(begin).toBe("BEGIN");
       expect(del).toBe(
-         `DELETE FROM "analytics"."daily" WHERE (("order_date" >= DATE '2024-06-01' AND "order_date" < DATE '2024-07-01') OR "order_date" IS NULL)`,
+         `DELETE FROM "analytics"."daily" WHERE ("order_date" IS NULL OR ("order_date" >= DATE '2024-06-01' AND "order_date" < DATE '2024-07-01'))`,
       );
       expect(ins).toContain(
          `INSERT INTO "analytics"."daily" ("order_date", "region", "revenue")`,
@@ -835,7 +851,7 @@ describe("deltaStatements: range replace", () => {
       expect(block.startsWith("EXECUTE IMMEDIATE $$")).toBe(true);
       expect(block).toContain("BEGIN TRANSACTION;");
       expect(block).toContain(
-         `DELETE FROM "analytics"."daily" WHERE (("order_date" >= DATE '2024-06-01' AND "order_date" < DATE '2024-07-01') OR "order_date" IS NULL);`,
+         `DELETE FROM "analytics"."daily" WHERE ("order_date" IS NULL OR ("order_date" >= DATE '2024-06-01' AND "order_date" < DATE '2024-07-01'));`,
       );
       expect(block).toContain(
          `INSERT INTO "analytics"."daily" ("order_date", "region", "revenue") SELECT "order_date", "region", "revenue" FROM (SELECT 1) AS __s;`,
