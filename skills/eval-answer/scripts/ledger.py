@@ -26,6 +26,7 @@ import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts
 
 import hashlib
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -566,9 +567,16 @@ def seal_set(set_dir: pathlib.Path) -> int:
 
 
 def write_events(path: pathlib.Path, events: Iterable[dict[str, Any]]) -> None:
-    with path.open("w") as fh:
-        for e in events:
-            fh.write(json.dumps(e) + "\n")
+    """Replace the ledger whole: written to a temporary file beside it, then
+    renamed over it, so a crash mid-write leaves the old ledger intact."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with tmp.open("w") as fh:
+            for e in events:
+                fh.write(json.dumps(e) + "\n")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def append_events(path: pathlib.Path, events: Iterable[dict[str, Any]]) -> None:

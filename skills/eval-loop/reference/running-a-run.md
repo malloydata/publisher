@@ -237,7 +237,12 @@ CHANGE an attempt's `final_query` -- a fix to the query capture is exactly such
 a change -- so the re-executed prediction is keyed on the query and is re-run
 whenever the derived query differs from the cached one. That needs the server
 up; without it the judge is told the prediction was not re-executed rather than
-being handed rows from the previous query. `--from <run>
+being handed rows from the previous query. Narrowing a rebuild in place
+(`--only`, a slice or tag, `--limit`) names the cases to re-judge: every case
+with a transcript is still re-derived, the others keep their saved verdicts,
+and run.json's status, voided lists and costs still describe the whole run.
+Another stage's events in the ledger, such as eval-diagnose's `issue` events,
+are kept. `--from <run>
 --out <new>` does the same into a NEW run directory -- the answers copied, the
 judge fresh, the old verdicts untouched -- which is what a golden repair or a
 rubric change calls for. Use them after a scoring or schema change; re-running

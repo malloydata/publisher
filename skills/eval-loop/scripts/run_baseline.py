@@ -1644,23 +1644,24 @@ def pick_final_query(queries: list[str], calls: list[dict[str, Any]],
     return queries[-1], "last", _model_path_of(queries[-1], runs)
 
 
-def store_events(path: pathlib.Path, events: list[dict[str, Any]],
-                 replaced_qids: set[str] | None = None) -> None:
-    """Write the arm's ledger, or splice a narrowed rebuild into it.
+# The ledger events this script writes. Every other kind in a run's ledger
+# (an `issue` from eval-diagnose, a `retrieval_score`) belongs to another stage.
+OWN_EVENT_KINDS = ("attempt", "tool_call", "score")
 
-    `--rebuild --only <qid>` re-derives the named cases and nothing else, and
-    it used to write `events.jsonl` from scratch: a 29-case arm became a
-    one-case arm after re-judging one case, its other 28 attempts and scores
-    gone (the artifacts stayed, which is how it was recovered). Downstream
-    nothing said so -- `flip_table --calibration` printed "0 flips over 1
-    cases" and `diagnose.py` found "no diagnosable failures". A narrowed
-    rebuild now replaces the named cases' lines and keeps the rest; a full
-    write (`replaced_qids` None) is unchanged.
+
+def store_events(path: pathlib.Path, events: list[dict[str, Any]],
+                 replaced_qids: set[str]) -> None:
+    """Write this arm's events for `replaced_qids` into the ledger, keeping the rest.
+
+    Only the lines this script owns (OWN_EVENT_KINDS) for the cases it just
+    derived are replaced. A case it did not derive keeps its lines, and another
+    stage's lines are kept for every case: a full `--rebuild` used to write the
+    file from scratch and dropped the `issue` events eval-diagnose had added.
+    The write goes through a temporary file and a rename, so a crash mid-write
+    leaves the old ledger whole.
     """
-    if replaced_qids is None:
-        ledger.write_events(path, events)
-        return
-    ledger.replace_events(path, keep=lambda e: e.get("qid") not in replaced_qids,
+    ledger.replace_events(path, keep=lambda e: not (e.get("kind") in OWN_EVENT_KINDS
+                                                    and e.get("qid") in replaced_qids),
                           new=events)
 
 
@@ -4776,6 +4777,17 @@ def main(argv: list[str] | None = None) -> int:
         cases = cases[:a.limit]
     if not cases:
         raise SystemExit("no cases selected")
+    # A narrowed rebuild in place (`--only`, a slice or tag, `--limit`) names
+    # the cases to judge again, not the cases the run holds. run.json's status,
+    # voided lists and costs describe the whole run, and computed from the named
+    # cases alone they rewrote a 3-case run with one truncated case as a
+    # complete 1-case run. So every case with a transcript is re-derived, and
+    # only the named ones are re-judged; the rest reuse their saved verdicts,
+    # which is free. `--from` writes a new run, whose cases are the named ones.
+    rejudge_only: set[str] | None = None
+    if a.rebuild and not a.from_run and (a.only or a.limit is not None):
+        rejudge_only = {c["qid"] for c in cases}
+        cases = [c for c in ledger.read_cases(a.set_dir) if c["qid"] in have]
 
     # Goldens must re-derive from the truth package before a dollar is spent:
     # 8 of 16 ecommerce goldens once drifted in four hours and every verdict
@@ -5049,7 +5061,11 @@ def main(argv: list[str] | None = None) -> int:
         packageVersion=version_block,
         scope=a.scope if a.target == "platform" else None,
         answererModel=a.model, judgeModel=a.judge_model,
-        effort=a.effort, phase=a.phase, slice=a.slice_used,
+        effort=a.effort, phase=a.phase,
+        # A rebuild in place re-derives the run that is there, so it keeps that
+        # run's slice: a narrowing names what to re-judge, not what was run.
+        slice=(prior_run_json(a.out).get("slice") if a.rebuild and not a.from_run
+               else a.slice_used),
         # The answerer's cap, pinned with the rest. `eval-loop` step 6 says to
         # freeze the call budget for the whole arm and this is it; until now it
         # was a flag that left no trace, so a run could not be compared with a
@@ -5125,7 +5141,8 @@ def main(argv: list[str] | None = None) -> int:
     if aborted:
         cases = [c for c in cases if c["qid"] in attempts]
 
-    recovered = (recover_voided(cases, attempts, a, art)
+    recovered = (recover_voided([c for c in cases if rejudge_only is None
+                                 or c["qid"] in rejudge_only], attempts, a, art)
                  if a.recover and not aborted else [])
     # A rebuild re-derives each attempt from its transcript, which does not
     # say the case was answered twice. The marker beside the first attempt does.
@@ -5138,6 +5155,21 @@ def main(argv: list[str] | None = None) -> int:
     # rebuild it is judged fresh while the rest keep theirs.
     fresh = copy.copy(a)
     fresh.rebuild = fresh.rejudge = False
+    # A case a narrowed rebuild did not name keeps its saved verdict.
+    saved = copy.copy(a)
+    saved.rebuild, saved.rejudge = True, False
+
+    def judge_with(qid: str) -> argparse.Namespace:
+        if qid in recovered:
+            return fresh
+        return saved if rejudge_only is not None and qid not in rejudge_only else a
+    reused = {c["qid"] for c in cases
+              if judge_with(c["qid"]).rebuild and not judge_with(c["qid"]).rejudge}
+    # A saved verdict does not carry what judging it cost; the old ledger does.
+    old_judge_cost = {e.get("qid"): e.get("judge_cost_usd")
+                      for e in (ledger.read_jsonl(a.out / "events.jsonl")
+                                if (a.out / "events.jsonl").exists() and not a.from_run else [])
+                      if e.get("kind") == "score" and e.get("judge_cost_usd")}
 
     verdicts: dict[str, dict[str, Any]] = {}
     a.previous_outcomes = previous_outcomes(a, cases)
@@ -5146,7 +5178,7 @@ def main(argv: list[str] | None = None) -> int:
         print("judging")
         with futures.ThreadPoolExecutor(max_workers=a.parallel) as ex:
             fut = {ex.submit(run_judge, c, attempts[c["qid"]],
-                             fresh if c["qid"] in recovered else a, art, rubric,
+                             judge_with(c["qid"]), art, rubric,
                              case_model_src(a, c, model_src), reexec): c
                    for c in cases}
             for i, f in enumerate(futures.as_completed(fut), 1):
@@ -5159,6 +5191,10 @@ def main(argv: list[str] | None = None) -> int:
                                           "confidence": None}
                 print(f"  [{i}/{len(cases)}] {c['qid']} "
                       f"{verdicts[c['qid']].get('verdict')}", flush=True)
+
+    for q in reused:
+        if q in verdicts and old_judge_cost.get(q) and not verdicts[q].get("judge_cost_usd"):
+            verdicts[q]["judge_cost_usd"] = old_judge_cost[q]
 
     events: list[dict[str, Any]] = []
     vetoed: list[tuple[str, list[str]]] = []
@@ -5244,8 +5280,7 @@ def main(argv: list[str] | None = None) -> int:
                           must_not_use_hits=mnu["hits"] or None,
                           artifactPath=f"artifacts/{qid}/judge.md"))
 
-    store_events(a.out / "events.jsonl", events,
-                 {c["qid"] for c in cases} if (a.rebuild and a.only) else None)
+    store_events(a.out / "events.jsonl", events, {c["qid"] for c in cases})
 
     # near_match is neither a pass nor a fail: see flip_table.py. Reported on
     # its own line, because a set whose near_match count is climbing has rubrics
@@ -5328,7 +5363,8 @@ def main(argv: list[str] | None = None) -> int:
                                      snapshot if snapshot.exists() else None),
         a.set_dir)
 
-    judge_cost = sum((v.get("judge_cost_usd") or 0) for v in verdicts.values())
+    # Spent by this invocation: a reused verdict cost nothing now.
+    judge_cost = sum((v.get("judge_cost_usd") or 0) for q, v in verdicts.items() if q not in reused)
     mode, tally = retrieval_summary(attempts.values())
     unscorable = sum(1 for v in verdicts.values()
                      if (v.get("reason") or "").startswith("golden_"))
@@ -5415,6 +5451,11 @@ def main(argv: list[str] | None = None) -> int:
     # again. Found by writing a report off a rebuilt run and having the cost
     # line disagree with the arm that produced the verdicts.
     judge_kept, judge_carried = carry_judge_cost(judge_cost, prior_judge)
+    if rejudge_only is not None:
+        # Narrowed: what the verdicts now standing cost. The named cases'
+        # new judging, plus what the old ledger says the others cost.
+        carried = sum((old_judge_cost.get(q) or 0) for q in verdicts if q in reused)
+        judge_kept, judge_carried = judge_cost + carried, bool(carried)
     # Where the answers came from, read off the attempts rather than taken from
     # a flag, so it describes what was actually scored. Written here and not
     # with the opening pins because it is not knowable until the transcripts

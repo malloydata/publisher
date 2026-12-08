@@ -2249,7 +2249,8 @@ class NarrowedRebuildKeepsTheLedger(unittest.TestCase):
         self.old = [{"kind": "attempt", "qid": "a", "sample": 1},
                     {"kind": "score", "qid": "a", "verdict": "match"},
                     {"kind": "attempt", "qid": "b", "sample": 1},
-                    {"kind": "score", "qid": "b", "verdict": "no_match"}]
+                    {"kind": "score", "qid": "b", "verdict": "no_match"},
+                    {"kind": "issue", "qid": "b", "id": "i1"}]
         self.path.write_text("".join(json.dumps(e) + "\n" for e in self.old))
 
     def tearDown(self):
@@ -2260,13 +2261,96 @@ class NarrowedRebuildKeepsTheLedger(unittest.TestCase):
                {"kind": "score", "qid": "b", "verdict": "match"}]
         rb.store_events(self.path, new, replaced_qids={"b"})
         got = [json.loads(l) for l in self.path.read_text().splitlines()]
-        self.assertEqual(got, self.old[:2] + new)
+        self.assertEqual(got, self.old[:2] + [self.old[4]] + new)
 
-    def test_a_full_write_still_replaces_everything(self):
-        new = [{"kind": "attempt", "qid": "c", "sample": 1}]
-        rb.store_events(self.path, new, None)
+    def test_a_full_write_keeps_another_stages_events(self):
+        # eval-diagnose's `issue` events survive a full rebuild.
+        new = [{"kind": "attempt", "qid": "a", "sample": 1}, {"kind": "attempt", "qid": "b", "sample": 1}]
+        rb.store_events(self.path, new, {"a", "b"})
         got = [json.loads(l) for l in self.path.read_text().splitlines()]
-        self.assertEqual(got, new)
+        self.assertEqual(got, [self.old[4]] + new)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["events.jsonl"])  # no temp file left
+
+
+class NarrowedRebuildRecordsTheWholeRun(unittest.TestCase):
+    """A narrowed rebuild in place rewrote run.json from the named cases: a run
+    with one truncated case of three read as a complete one-case run, at the
+    one case's cost, and `--limit` cut events.jsonl to that case. Driven through
+    main() over a hand-written run, so no model is called."""
+
+    def setUp(self):
+        self.root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.set = self.root / "set"
+        self.set.mkdir()
+        (self.set / "set.json").write_text('{"name": "s"}')
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "question": f"question {q}?", "split": "dev",
+             "golden": {"kind": "rubric", "rubric": "anything", "status": "verified"}}) + "\n"
+            for q in "abc"))
+        self.out = self.root / "run"
+        for q, cost, cut in (("a", 0.1, False), ("b", 0.2, False), ("c", 0.4, True)):
+            d = self.out / "artifacts" / q
+            d.mkdir(parents=True)
+            result = {"type": "result", "subtype": "error_max_turns" if cut else "success",
+                      "result": "x", "num_turns": 3, "total_cost_usd": cost}
+            if cut:
+                result["is_error"] = True
+            (d / "answerer.jsonl").write_text(json.dumps(
+                {"type": "system", "subtype": "init", "tools": [], "mcp_servers": []}) + "\n"
+                + json.dumps({"type": "assistant", "message": {
+                    "content": [{"type": "text", "text": "It is 5."}]}}) + "\n"
+                + json.dumps(result) + "\n")
+            (d / "answer.md").write_text("x")
+            (d / "judge.md").write_text('{"verdict": "match", "reason": "ok", "confidence": 9}')
+        self.main("--rebuild")
+        # What later stages add: a judge cost per score, and a diagnosed issue.
+        ev = [json.loads(l) for l in (self.out / "events.jsonl").read_text().splitlines()]
+        for e in ev:
+            if e["kind"] == "score":
+                e["judge_cost_usd"] = {"a": 0.01, "b": 0.02, "c": 0.04}[e["qid"]]
+        ev.append({"kind": "issue", "qid": "b", "id": "i1"})
+        (self.out / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
+
+    def main(self, *flags):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return rb.main(["--set", str(self.set), "--out", str(self.out), "--no-coverage",
+                            "--environment", "e", "--package", "p", *flags])
+
+    def state(self):
+        ev = [json.loads(l) for l in (self.out / "events.jsonl").read_text().splitlines()]
+        r = json.loads((self.out / "run.json").read_text())
+        return (sorted({(e["kind"], e.get("qid")) for e in ev}),
+                {k: r.get(k) for k in ("status", "truncated", "answererCostUsd")})
+
+    WHOLE = ([("attempt", "a"), ("attempt", "b"), ("attempt", "c"), ("issue", "b"),
+              ("score", "a"), ("score", "b"), ("score", "c")],
+             {"status": "incomplete", "truncated": ["c"], "answererCostUsd": 0.7})
+
+    def test_only_a_limit_and_a_full_rebuild_each_keep_the_whole_run(self):
+        for flags in (("--only", "a"), ("--limit", "1"), ()):
+            self.main("--rebuild", *flags)
+            self.assertEqual(self.state(), self.WHOLE, flags)
+
+    def test_a_narrowed_rejudge_judges_only_the_named_case(self):
+        real = rb.run_judge
+        judged = []
+
+        def judge(case, att, a, *rest):
+            if a.rejudge:
+                judged.append(case["qid"])
+                return {"verdict": "no_match", "reason": "new", "confidence": 9,
+                        "judge_cost_usd": 0.05}
+            return real(case, att, a, *rest)
+        with mock.patch.object(rb, "run_judge", side_effect=judge):
+            self.main("--rejudge", "--only", "a")
+        self.assertEqual(judged, ["a"])
+        self.assertEqual(self.state(), self.WHOLE)
+        scores = {e["qid"]: e for e in map(json.loads, (self.out / "events.jsonl").read_text().splitlines())
+                  if e["kind"] == "score"}
+        self.assertEqual((scores["a"]["verdict"], scores["b"]["verdict"]), ("no_match", "match"))
+        # The verdicts standing now cost 0.05 (a, judged again) + 0.02 + 0.04.
+        self.assertEqual(json.loads((self.out / "run.json").read_text())["judgeCostUsd"], 0.11)
 
 
 class AttemptEventCarriesGivens(unittest.TestCase):
