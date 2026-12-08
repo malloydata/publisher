@@ -1024,6 +1024,56 @@ function describeScope(scope: string): HeldDownConnection {
    return { owner, root, connection, kind };
 }
 
+/**
+ * Whether `connection` was built for a storage destination: inside a
+ * {@link withDuckDBIsolationScope} whose owner is `destination`, as every
+ * member of a destination's session pool is. False for a connection that has
+ * not opened yet, and for every connection when the db-duckdb internals this
+ * module patches have changed shape ({@link dbDuckDBInternalsMatch}).
+ */
+export function isStorageDestinationConnection(connection: unknown): boolean {
+   const scope = connectionScopes.get(connection as object);
+   return scope !== undefined && describeScope(scope).owner === "destination";
+}
+
+/** Every owner {@link openDuckDBInstancesByOwner} reports, so each has a series even at 0. */
+const INSTANCE_OWNERS: readonly (
+   | DuckDBIsolationScope["owner"]
+   | typeof UNSCOPED
+)[] = ["environment", "destination", "package", "session", UNSCOPED];
+
+/**
+ * The open DuckDB instances of this thread, each counted once whatever
+ * aliases it is cached under, by the owner of the isolation scope it was
+ * opened for (`unscoped` for one opened outside any). Every owner is in the
+ * map, at 0 when it has none. Package loads run in worker threads, each with
+ * its own instance cache, so their sandboxes are not counted; a storage
+ * destination's instances live in the main thread and all are. Publisher's
+ * own metadata store is not a db-duckdb instance and is not counted.
+ *
+ * Read at every metrics scrape, so it never throws: when db-duckdb's
+ * instance cache is not where this module expects it, every owner reads 0.
+ */
+export function openDuckDBInstancesByOwner(): Map<string, number> {
+   const counts = new Map<string, number>(
+      INSTANCE_OWNERS.map((owner) => [owner, 0]),
+   );
+   if (!hasActiveDBs()) return counts;
+   try {
+      for (const activeDB of new Set(
+         Object.values(DuckDBConnection.activeDBs),
+      )) {
+         const scope = instanceScopes.get(activeDB);
+         const owner =
+            scope === undefined ? UNSCOPED : describeScope(scope).owner;
+         counts.set(owner, (counts.get(owner) ?? 0) + 1);
+      }
+   } catch {
+      return new Map(INSTANCE_OWNERS.map((owner) => [owner, 0]));
+   }
+   return counts;
+}
+
 /** The connections no lookup reopens for now, each once: the record `EnvironmentStore.getUnrecoverable` maps to the list `/status` and strict liveness read. */
 export function heldDownConnections(): HeldDownConnection[] {
    return [...heldDownScopes.keys()].map(describeScope);
