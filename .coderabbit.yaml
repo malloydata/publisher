@@ -2,8 +2,7 @@
 #
 # CodeRabbit review settings for malloydata/publisher.
 # Settings not named here keep CodeRabbit's defaults; the schema above lists them all.
-# Reviews are advisory and on request only: nothing here approves, blocks or requests
-# changes on a PR, and nothing reviews a PR until someone asks.
+# Reviews are advisory: nothing here approves, blocks or requests changes on a PR.
 
 language: en-US
 
@@ -25,12 +24,14 @@ reviews:
     enabled: false
   fail_commit_status: false
 
-  # No automatic reviews: CodeRabbit reviews a PR only when someone comments
+  # CodeRabbit reviews each non-draft PR into the default branch when it opens or is
+  # marked ready, and again on each push. On a draft, or to re-run it, comment
   # `@coderabbitai review` (new commits since its last review) or
-  # `@coderabbitai full review` (the whole PR), draft or not.
+  # `@coderabbitai full review` (the whole PR).
   auto_review:
-    enabled: false
-    auto_incremental_review: false
+    enabled: true
+    drafts: false
+    auto_incremental_review: true
 
   # No `pre_merge_checks` block: on per-review (consumption) billing CodeRabbit refuses
   # the whole review with "Consumption pre-merge execution is not available yet". The
