@@ -24,6 +24,7 @@ import {
    StoreMigrationChangedError,
    StoreSchemaMismatchError,
    StoreTooNewError,
+   StoreTooOldError,
 } from "./runner";
 
 let dir: string;
@@ -192,20 +193,51 @@ async function seedEra(db: DuckDBConnection, release: string): Promise<void> {
    }
 }
 
+/** Whether `release` is older than a.b.c. */
+function releaseBefore(release: string, a: number, b: number, c: number) {
+   const v = release.split(".").map(Number);
+   return v[0] < a || (v[0] === a && (v[1] < b || (v[1] === b && v[2] < c)));
+}
+
 /** Tables a migration drops on purpose, by the release whose store holds the old form. */
 function droppedOnPurpose(release: string, table: string): boolean {
-   const v = release.split(".").map(Number);
    const before = (a: number, b: number, c: number) =>
-      v[0] < a || (v[0] === a && (v[1] < b || (v[1] === b && v[2] < c)));
-   if (before(0, 0, 196)) return true; // 0001: the projects schema
+      releaseBefore(release, a, b, c);
    if (table === "incremental_ledger") return before(0, 0, 250); // 0009, 0010
    if (table === "entity_embeddings") return before(0, 2, 4); // 0011
    if (table === "workload_log") return true; // 0018
    return false;
 }
 
+/** A store from before projects became environments (0.0.196) is refused, not upgraded. */
+const beforeEnvironments = (release: string) =>
+   releaseBefore(release, 0, 0, 196);
+
+describe("a store from each release before environments", () => {
+   for (const { release } of SCHEMA_ERAS.filter((e) =>
+      beforeEnvironments(e.release),
+   )) {
+      it(`${release}: is refused with PUBLISHER_STORE_TOO_OLD and left as it was; --initialize-storage reaches today's schema`, async () => {
+         const db = await store();
+         await seedEra(db, release);
+         const before = await shapeOf(db);
+         await expect(migrate(db)).rejects.toBeInstanceOf(StoreTooOldError);
+         expect(await shapeOf(db)).toEqual(before);
+
+         await initializeSchema(db, true);
+         const after = await shapeOf(db);
+         const declared = withoutRelics(SCHEMA_ERAS.at(-1)!.shape);
+         for (const [key, value] of Object.entries(declared)) {
+            expect([key, after[key]]).toEqual([key, value]);
+         }
+      });
+   }
+});
+
 describe("upgrading a store from each release before the ledger", () => {
-   for (const { release } of SCHEMA_ERAS) {
+   for (const { release } of SCHEMA_ERAS.filter(
+      (e) => !beforeEnvironments(e.release),
+   )) {
       it(`${release}: reaches today's schema and keeps every row it was not meant to drop`, async () => {
          const db = await store();
          await seedEra(db, release);
@@ -433,6 +465,50 @@ describe("a store a newer release migrated", () => {
       const result = await migrate(db);
       expect(result.applied).toEqual([]);
       expect(result.newer).toEqual([FUTURE_LABEL]);
+   });
+});
+
+describe("a store from before projects became environments (0.0.195 or earlier)", () => {
+   async function legacyStore() {
+      const db = await store();
+      await db.run("CREATE TABLE projects (id VARCHAR PRIMARY KEY)");
+      await db.run(
+         "CREATE TABLE packages (id VARCHAR PRIMARY KEY, project_id VARCHAR REFERENCES projects(id))",
+      );
+      await db.run("INSERT INTO projects VALUES ('p1')");
+      await db.run("INSERT INTO packages VALUES ('pkg1', 'p1')");
+      return db;
+   }
+   const tables = (db: DuckDBConnection) =>
+      db.all("SELECT table_name FROM duckdb_tables() ORDER BY 1");
+
+   it("is refused with PUBLISHER_STORE_TOO_OLD before anything is written, the ledger included", async () => {
+      const db = await legacyStore();
+      const before = await tables(db);
+      const refused = migrate(db);
+      await expect(refused).rejects.toBeInstanceOf(StoreTooOldError);
+      await expect(refused).rejects.toThrow("PUBLISHER_STORE_TOO_OLD");
+      expect(await tables(db)).toEqual(before);
+      expect(
+         await db.all<{ n: number }>(
+            "SELECT count(*)::INTEGER AS n FROM packages",
+         ),
+      ).toEqual([{ n: 1 }]);
+   });
+
+   it("is refused by a boot without --initialize-storage, and rebuilt by one with it", async () => {
+      const db = await legacyStore();
+      await expect(initializeSchema(db)).rejects.toBeInstanceOf(
+         StoreTooOldError,
+      );
+      await initializeSchema(db, true);
+      const names = (await tables(db)).map(
+         (row) => (row as { table_name: string }).table_name,
+      );
+      expect(names).not.toContain("projects");
+      expect(names).toContain("environments");
+      // A later boot without --initialize-storage opens the rebuilt store.
+      expect((await migrate(db)).applied).toEqual([]);
    });
 });
 

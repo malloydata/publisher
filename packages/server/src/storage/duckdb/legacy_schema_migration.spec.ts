@@ -113,7 +113,9 @@ describe("DuckDB legacy projects schema cleanup", () => {
       }
    });
 
-   it("drops legacy projects schema and creates the new environments schema cleanly", async () => {
+   // Without --initialize-storage such a store is refused, unchanged
+   // (PUBLISHER_STORE_TOO_OLD, migrations.spec.ts); these are the --init path.
+   it("with --initialize-storage, drops legacy projects schema and creates the new environments schema cleanly", async () => {
       const dbPath = path.join(TEST_DB_DIR, "legacy.duckdb");
       const db = new DuckDBConnection(dbPath);
       await db.initialize();
@@ -123,7 +125,7 @@ describe("DuckDB legacy projects schema cleanup", () => {
       // (legacy data on disk, new code starting up) without forcing a
       // close+reopen, which is unreliable on Windows runners.
       await seedLegacySchema(db);
-      await initializeSchema(db);
+      await initializeSchema(db, true);
 
       // Legacy parent table is gone.
       const legacyProjects = await db.all<{ name: string }>(
@@ -165,14 +167,14 @@ describe("DuckDB legacy projects schema cleanup", () => {
       await db.close();
    });
 
-   it("is idempotent: running initializeSchema twice on a migrated DB is a no-op", async () => {
+   it("is idempotent: a boot after the --initialize-storage one is a no-op", async () => {
       const dbPath = path.join(TEST_DB_DIR, "legacy_idempotent.duckdb");
       const db = new DuckDBConnection(dbPath);
       await db.initialize();
 
       await seedLegacySchema(db);
-      await initializeSchema(db);
-      // Second call should hit the early-return path (isInitialized() === true).
+      await initializeSchema(db, true);
+      // A later boot without --initialize-storage finds the rebuilt store.
       await initializeSchema(db);
 
       const envs = await db.all<{ id: string }>("SELECT id FROM environments");

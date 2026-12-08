@@ -13,24 +13,31 @@ refusal means.
 
 ## What a boot does
 
-1. Creates the ledger, `schema_migrations`, if the store has none.
-2. Refuses the store, before changing anything, if the ledger records a migration this release does not know
+1. Refuses the store, before changing anything, if it was written by 0.0.195 or earlier, before projects became
+   environments: it holds `projects` and has neither `environments` nor a ledger. `PUBLISHER_STORE_TOO_OLD`.
+   Nothing in it can be carried forward, so the operator chooses `--initialize-storage` knowingly. (Migration
+   0001's drop of those tables, and its comments, are from before this check; its file stays as shipped
+   because every store's ledger holds its checksum, and it now finds no such store.)
+2. Creates the ledger, `schema_migrations`, if the store has none.
+3. Refuses the store, before changing anything, if the ledger records a migration this release does not know
    whose `compatible_with_prior` is false: `PUBLISHER_STORE_TOO_NEW`. A newer release's migrations that are all
    compatible are ignored, and the store opens as it is.
-3. Refuses the store, before changing anything, if the ledger records a migration this release knows under
+4. Refuses the store, before changing anything, if the ledger records a migration this release knows under
    another name or another checksum, that is, a migration changed after this store applied it:
    `PUBLISHER_STORE_MIGRATION_CHANGED`. Every recorded migration is checked on every boot.
-4. Applies, in id order, every migration this release knows and the ledger does not record. Each runs in its
+5. Applies, in id order, every migration this release knows and the ledger does not record. Each runs in its
    own transaction with its ledger row, so a migration that throws, or a process killed inside one, leaves
    neither behind and the next boot applies it again.
-5. Builds the schema the migrations declare in an empty in-memory database and compares the store with it:
+6. Builds the schema the migrations declare in an empty in-memory database and compares the store with it:
    every declared table and column, with its type, nullability, default and constraints. A difference refuses
    the store: `PUBLISHER_STORE_SCHEMA_MISMATCH`, naming each one. What the store holds beyond the declaration
    (a newer release's table or column, a relic no release reads) is left alone.
 
 ```mermaid
 flowchart TD
-    A["Open publisher.db"] --> B["Create schema_migrations if absent"]
+    A["Open publisher.db"] --> O{"Holds projects, and neither<br/>environments nor schema_migrations?"}
+    O -- "yes: 0.0.195 or earlier" --> R0["Refuse: PUBLISHER_STORE_TOO_OLD"]
+    O -- no --> B["Create schema_migrations if absent"]
     B --> C{"Ledger has a migration this release does not know,<br/>marked compatible_with_prior = false?"}
     C -- yes --> R1["Refuse: PUBLISHER_STORE_TOO_NEW"]
     C -- no --> D{"A recorded migration's name or file hash<br/>differs from this release's copy?"}
@@ -47,6 +54,7 @@ closed, until it is restarted.
 
 | Code | Means | What to do |
 |---|---|---|
+| `PUBLISHER_STORE_TOO_OLD` | The store was written by 0.0.195 or earlier, before projects became environments. No release since reads it. | Run 0.0.195 to keep using it, or start with `--initialize-storage`, which rebuilds the store from the config and discards what was created through the API (the projects, packages and connections in the old store). |
 | `PUBLISHER_STORE_TOO_NEW` | A newer release migrated the store in a way this one cannot read. It names the migrations. | Run that release or a newer one. |
 | `PUBLISHER_STORE_MIGRATION_CHANGED` | A migration the store applied was edited or renamed afterwards, so its current form never ran here. It names each, with the recorded and current checksums in full. | Run the release that migrated the store, or restore a backup. The fix for the edit is a new migration and the edited one put back. If the change was deliberate and the store matches, [repair the checksum](#repairing-a-checksum). `--initialize-storage` rebuilds the store from the config and discards what was created through the API. |
 | `PUBLISHER_STORE_SCHEMA_MISMATCH` | The store differs from the schema the migrations declare, and no migration explains it: changed by hand, by an unreleased build, or by an older release's `--init` that kept the ledger. | Restore a backup of `publisher.db`, or start with `--initialize-storage`, which rebuilds the store from the config and discards what was created through the API. |
@@ -62,7 +70,9 @@ flowchart TD
     X -- yes --> L{"Has schema_migrations?"}
     D --> ALL["Boot steps above with an empty ledger:<br/>apply every migration and record it"]
     C --> ALL
-    L -- "no: written by 0.18.10 or earlier" --> ALL
+    L -- "no" --> P{"Holds projects<br/>and no environments?"}
+    P -- "yes: 0.0.195 or earlier" --> R["Refused: PUBLISHER_STORE_TOO_OLD"]
+    P -- "no: 0.0.196 to 0.18.10" --> ALL
     L -- yes --> SOME["Boot steps above: too-new and changed checks,<br/>then only the unrecorded migrations"]
     ALL --> SHAPE["Shape check, then ready or refused"]
     SOME --> SHAPE
@@ -71,9 +81,10 @@ flowchart TD
 | Case | What the boot does |
 |---|---|
 | No `--initialize-storage`, no `publisher.db` (a fresh root) | DuckDB creates the file. The ledger is created, every migration (0001–0020) is applied and recorded, and the shape check runs |
-| No `--initialize-storage`, `publisher.db` from 0.18.10 or earlier (no ledger) | Applies 0001–0019 once (no-ops for what the store already holds) and every later migration, and records them. A difference no migration explains refuses the store (`PUBLISHER_STORE_SCHEMA_MISMATCH`); earlier releases only logged it. Later boots apply nothing |
+| No `--initialize-storage`, `publisher.db` from 0.0.195 or earlier (`projects`, no `environments`) | Refused before anything is written: `PUBLISHER_STORE_TOO_OLD`. Releases before this one dropped its tables at boot, with one warning |
+| No `--initialize-storage`, `publisher.db` from 0.0.196 to 0.18.10 (no ledger) | Applies 0001–0019 once (no-ops for what the store already holds) and every later migration, and records them. A difference no migration explains refuses the store (`PUBLISHER_STORE_SCHEMA_MISMATCH`); earlier releases only logged it. Later boots apply nothing |
 | No `--initialize-storage`, `publisher.db` with a ledger | Refuses a store migrated by an incompatible newer release (`PUBLISHER_STORE_TOO_NEW`) or one whose applied migrations changed (`PUBLISHER_STORE_MIGRATION_CHANGED`); otherwise applies only the unrecorded migrations, then the shape check |
-| `--initialize-storage`, `publisher.db` exists | Drops every table the store holds except the retrieval caches, read from the store, so relics and the ledger go too, and drops a retrieval cache table whose shape differs from what the migrations declare; then applies every migration and records them. The too-new and changed checks cannot fire, because the ledger is gone: this is the recovery for both, at the cost of what was created through the API |
+| `--initialize-storage`, `publisher.db` exists | Drops every table the store holds except the retrieval caches, read from the store, so relics and the ledger go too, and drops a retrieval cache table whose shape differs from what the migrations declare; then applies every migration and records them. The too-old, too-new and changed checks cannot fire, because `projects` and the ledger are gone: this is the recovery for both, at the cost of what was created through the API |
 | `--initialize-storage`, no `publisher.db` | As a fresh root |
 
 In every case `--initialize-storage` also deletes `publisher_data/` and reloads environments, connections,

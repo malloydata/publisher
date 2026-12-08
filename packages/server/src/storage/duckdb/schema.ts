@@ -25,9 +25,11 @@ export {
  * With `force` (`--init`), every table but the retrieval caches is dropped
  * first, the migration ledger included, so the migrations rebuild the store.
  *
- * Throws `PUBLISHER_STORE_TOO_NEW` for a store an incompatible newer release
- * migrated, before changing it, and `PUBLISHER_STORE_SCHEMA_MISMATCH` for a
- * store whose shape no migration explains.
+ * Throws, before changing it, `PUBLISHER_STORE_TOO_OLD` for a store from
+ * before projects became environments (0.0.195 or earlier) and
+ * `PUBLISHER_STORE_TOO_NEW` for a store an incompatible newer release
+ * migrated; and `PUBLISHER_STORE_SCHEMA_MISMATCH` for a store whose shape no
+ * migration explains.
  */
 export async function initializeSchema(
    db: DuckDBConnection,

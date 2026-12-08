@@ -484,13 +484,13 @@ describe("generated ids", () => {
 });
 
 describe("initializeSchema", () => {
-   it("drops a legacy `projects` schema before creating the current one", async () => {
+   it("with force, drops a legacy `projects` schema before creating the current one", async () => {
       const db = await scratchDb();
       await db.run("CREATE TABLE projects (id VARCHAR PRIMARY KEY)");
       await db.run(
          "CREATE TABLE packages (id VARCHAR PRIMARY KEY, project_id VARCHAR)",
       );
-      await initializeSchema(db);
+      await initializeSchema(db, true);
       const tables = await tableNames(db);
       expect(tables).not.toContain("projects");
       expect(tables).toContain("environments");

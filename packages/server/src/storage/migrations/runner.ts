@@ -88,6 +88,26 @@ export class StoreSchemaMismatchError extends Error {
    }
 }
 
+/**
+ * The store was written before projects became environments (0.0.195 or
+ * earlier): it holds `projects`, no `environments` and no ledger. Nothing in
+ * it can be carried forward (migration 0001 would drop its tables, and with
+ * them everything created through the API), so it is refused before anything
+ * is written, and the operator chooses `--initialize-storage` knowingly.
+ */
+export class StoreTooOldError extends Error {
+   readonly code = "PUBLISHER_STORE_TOO_OLD";
+   constructor() {
+      super(
+         `PUBLISHER_STORE_TOO_OLD: publisher.db was written by 0.0.195 or earlier, before projects became environments, ` +
+            `and this release cannot read it; publisher.db is unchanged. Run 0.0.195 against it to keep what it holds, or start with ` +
+            `--initialize-storage, which rebuilds the store from the config and discards what was created through the API. ` +
+            `See docs/migrations.md#what-a-boot-does`,
+      );
+      this.name = "StoreTooOldError";
+   }
+}
+
 export interface MigrateResult {
    /** Labels of the migrations this call applied, in order. */
    applied: string[];
@@ -99,8 +119,9 @@ export interface MigrateResult {
  * Bring the store up to `migrations`, then refuse it unless it holds the
  * shape they declare.
  *
- * Refuses, before writing anything, a store that recorded a migration this
- * build does not know whose `compatible_with_prior` is false
+ * Refuses, before writing anything, a store from before projects became
+ * environments (`PUBLISHER_STORE_TOO_OLD`), one that recorded a migration
+ * this build does not know whose `compatible_with_prior` is false
  * (`PUBLISHER_STORE_TOO_NEW`), and one that recorded a migration this build
  * knows under another name or checksum (`PUBLISHER_STORE_MIGRATION_CHANGED`).
  * `checksumOf` is for specs that run migrations of their own.
@@ -111,6 +132,16 @@ export async function migrate(
    checksumOf: (migration: Migration) => string = migrationChecksum,
 ): Promise<MigrateResult> {
    assertWellFormed(migrations);
+   // Checked here and not in migration 0001, whose file every store's ledger
+   // holds the checksum of. 0001's drop no longer finds such a store: this
+   // refuses it, and --initialize-storage drops its tables before 0001 runs.
+   if (
+      !(await hasTable(db, LEDGER_TABLE)) &&
+      !(await hasTable(db, "environments")) &&
+      (await hasTable(db, "projects"))
+   ) {
+      throw new StoreTooOldError();
+   }
    // A store from a release before the ledger (0.18.10 or earlier) has
    // `environments` and no ledger. Its first boot runs every migration over
    // what it already holds, so it is logged as that rather than as applied.
