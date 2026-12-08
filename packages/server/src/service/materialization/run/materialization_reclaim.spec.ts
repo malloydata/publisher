@@ -26,6 +26,7 @@ import {
    type RunCollaboratorOverrides,
    type RunCollaborators,
 } from "./materialization_service";
+import { SWEPT_DROP_TIMED_OUT_CODE } from "./reclaimer";
 import {
    runStoreBindingResolverFor,
    writeTargetsIn,
@@ -1196,6 +1197,40 @@ describe("reclaiming an archived version's tables", () => {
          expect(await tablesIn(env)).toEqual(["summary"]);
          // Still recorded, for a reclaim that may drop it.
          expect(await targetsOf(swept.id)).toEqual(["summary"]);
+      });
+
+      it("stop the pass, and stay recorded, when a drop never finishes", async () => {
+         await publish("1.0.0", 1, "version", { detail: true });
+         const swept = await sweptRun("1.0.0");
+         service = newService(env, {
+            dropManifestEntries: () => new Promise(() => undefined),
+         });
+         (
+            service.reclaimer as unknown as {
+               deps: { sweptDropDeadlineMs?: number };
+            }
+         ).deps.sweptDropDeadlineMs = 50;
+         const warn = spyOn(logger, "warn");
+         try {
+            await service.reclaimSweptRunTables(ENV, PKG);
+            expect(
+               (warn.mock.calls as unknown as unknown[][]).map(
+                  ([, fields]) => fields,
+               ),
+            ).toContainEqual({ code: SWEPT_DROP_TIMED_OUT_CODE });
+         } finally {
+            warn.mockRestore();
+         }
+         expect((await tablesIn(env)).sort()).toEqual(
+            [DETAIL_V1, TABLE_V1].sort(),
+         );
+         expect((await targetsOf(swept.id)).sort()).toEqual(
+            [DETAIL_V1, TABLE_V1].sort(),
+         );
+         expect(
+            (await repo.getMaterializationById(swept.id))?.metadata
+               ?.sweptReclaimed,
+         ).toBeUndefined();
       });
 
       it("keep a table a served version is still bound to", async () => {
