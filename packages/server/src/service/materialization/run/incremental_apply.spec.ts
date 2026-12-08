@@ -165,10 +165,7 @@ describe("renderSqlBound", () => {
       ).toBe("'o''brien'");
    });
 
-   it("truncates a timestamp to whole seconds", () => {
-      // Safe because the range is half-open and the ledger records the value
-      // used: the trailing sub-second rows are picked up by the next run, which
-      // starts exactly where this one ended.
+   it("keeps a timestamp's fraction of a second, spelled as an extract's bound is", () => {
       expect(
          renderSqlBound(
             {
@@ -177,7 +174,14 @@ describe("renderSqlBound", () => {
             },
             "postgres",
          ),
-      ).toBe("TIMESTAMP '2024-06-01 12:30:00'");
+      ).toBe("TIMESTAMP '2024-06-01 12:30:00.512'");
+      const bound = { malloyType: "timestamp", value: "2024-06-01 12:30:00" };
+      expect(renderSqlBound(bound, "standardsql")).toBe(
+         "TIMESTAMP '2024-06-01 12:30:00+00'",
+      );
+      expect(renderSqlBound(bound, "snowflake")).toBe(
+         "'2024-06-01 12:30:00'::TIMESTAMP_NTZ",
+      );
    });
 
    it("refuses a type it cannot render, instead of guessing", () => {
@@ -228,7 +232,7 @@ describe("canonicalBoundValue", () => {
       });
       expect(canonicalBoundValue("timestamp", date)).toEqual({
          malloyType: "timestamp",
-         value: "2024-06-01T12:30:00",
+         value: "2024-06-01T12:30:00.512",
       });
       // BigQuery wraps temporal values.
       expect(canonicalBoundValue("date", { value: "2024-06-01" })).toEqual({

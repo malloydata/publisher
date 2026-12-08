@@ -187,14 +187,18 @@ describe("a stored timestamp read back as text", () => {
    it("reads a zero offset as UTC and refuses any other", () => {
       for (const text of [
          "2026-11-18 10:00:00+00",
-         "2026-11-18 10:00:00.537+00:00",
          "2026-11-18T10:00:00+0000",
          "2026-11-18 10:00:00",
+         "2026-11-18 10:00:00.000000",
       ]) {
          expect(canonicalBoundValue("timestamp", text)).toEqual(
             ts("2026-11-18 10:00:00"),
          );
       }
+      // A fraction of a second is kept, less its trailing zeros.
+      expect(
+         canonicalBoundValue("timestamp", "2026-11-18 10:00:00.537000+00:00"),
+      ).toEqual(ts("2026-11-18 10:00:00.537"));
       expect(() =>
          canonicalBoundValue("timestamp", "2026-11-18 10:00:00+01:00"),
       ).toThrow();
@@ -279,11 +283,11 @@ describe("probeStoredWatermark, on DuckDB", () => {
          atOrBelow,
       });
 
-   it("reads the newest watermark at or below the boundary, in whole seconds", async () => {
+   it("reads the newest watermark at or below the boundary, to its fraction of a second", async () => {
       // 13:00 is past the boundary (a seeded row stamped ahead of the clock),
-      // so 10:00:00.750 is the newest the boundary covers, read down to 10:00:00.
+      // so 10:00:00.750 is the newest the boundary covers.
       expect(await probe("ts", ts("2026-11-18T12:00:00"))).toEqual({
-         bound: ts("2026-11-18 10:00:00"),
+         bound: ts("2026-11-18 10:00:00.75"),
       });
       expect(await probe("tstz", ts("2026-11-18T12:00:00"))).toEqual({
          bound: ts("2026-11-18 10:00:00"),
@@ -300,7 +304,7 @@ describe("probeStoredWatermark, on DuckDB", () => {
    it("spells the text read for each incremental dialect", () => {
       // An explicit format: a cast would follow the session's DateStyle.
       expect(watermarkTextSql("postgres", "timestamp", "MAX(x)")).toBe(
-         "to_char(MAX(x), 'YYYY-MM-DD HH24:MI:SSOF')",
+         "to_char(MAX(x), 'YYYY-MM-DD HH24:MI:SS.USOF')",
       );
       // Transaction-local, and never looser than the session's own.
       expect(withStatementTimeout("postgres", "SELECT 1", 60_000)).toBe(
@@ -316,7 +320,7 @@ describe("probeStoredWatermark, on DuckDB", () => {
          "CAST(MAX(x) AS STRING)",
       );
       expect(watermarkTextSql("snowflake", "timestamp", "MAX(x)")).toBe(
-         "TO_CHAR(CONVERT_TIMEZONE('UTC', MAX(x))::TIMESTAMP_NTZ, 'YYYY-MM-DD HH24:MI:SS')",
+         "TO_CHAR(CONVERT_TIMEZONE('UTC', MAX(x))::TIMESTAMP_NTZ, 'YYYY-MM-DD HH24:MI:SS.FF9')",
       );
    });
 });
