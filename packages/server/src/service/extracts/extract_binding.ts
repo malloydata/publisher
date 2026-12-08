@@ -202,7 +202,7 @@ import {
 import { viewReadsOf } from "../governance/ir/extract_view_reads";
 import {
    readPreparedQuery,
-   structRefName,
+   runTargetSourceOf,
 } from "../governance/ir/prepared_query";
 import { modelDefOf } from "../governance/ir/compiled_model";
 import { readQueryFieldReads } from "../classification";
@@ -5062,9 +5062,7 @@ export class ExtractBinder {
          .loadModel(d.compileText)
          .loadQueryByName(d.compileQueryName);
       const prepared = await query.getPreparedResult();
-      const runTargetSource = structRefName(
-         (await readPreparedQuery(query)).structRef,
-      );
+      const runTargetSource = await runTargetSourceOf(query);
       const structDef = prepared.resultExplore.structDef as {
          fields: readonly FieldDef[];
          queryTimezone?: string;
