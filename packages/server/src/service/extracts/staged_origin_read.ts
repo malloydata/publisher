@@ -130,9 +130,12 @@ export async function stageRows(
       // A stream cut short by the abort ends quietly, as if it were whole.
       if (signal?.aborted) throw new Error("the build was cancelled");
       await out.writeFile(batch);
-   } finally {
-      await out.close();
+   } catch (error) {
+      // The stage's own failure is what the build reports, not the close's.
+      await out.close().catch(() => undefined);
+      throw error;
    }
+   await out.close();
    return n;
 }
 
