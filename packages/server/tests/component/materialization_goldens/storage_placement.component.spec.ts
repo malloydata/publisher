@@ -56,7 +56,7 @@ source: bad is orders_raw extend { measure: n is count() }`,
       },
       {
          route: "a persisted view",
-         code: "persist-view-invalid",
+         code: "persist-retired-key",
          declaration: (st) => `source: bad is orders_raw extend {
   measure: n is count()
   #@ persist storage=${st}

@@ -168,26 +168,39 @@ describe("DuckDB conformance", () => {
 
    it("merge: MERGE INTO updates and inserts", async () => {
       await duck.runSQL(`CREATE TABLE m (k INT, v TEXT)`);
-      await duck.runSQL(`INSERT INTO m VALUES (1, 'a'), (NULL, 'n')`);
-      await applyDeltaScript(
-         runner,
-         "duckdb",
+      await duck.runSQL(`INSERT INTO m VALUES (1, 'a')`);
+      const statements = (deltaSQL: string) =>
          deltaStatements({
             dialect: "duckdb",
             quotedTablePath: `"m"`,
-            deltaSQL: `SELECT * FROM (VALUES (1, 'b'), (2, 'c'), (NULL, 'm')) AS d(k, v)`,
+            deltaSQL,
             columns: ["k", "v"],
             mergeKeys: ["k"],
             watermarkName: "k",
             start: { malloyType: "number", value: "0" },
             end: { malloyType: "number", value: "9" },
-         }),
+         });
+      await applyDeltaScript(
+         runner,
+         "duckdb",
+         statements(`SELECT * FROM (VALUES (1, 'b'), (2, 'c')) AS d(k, v)`),
       );
-      expect(await rows(`SELECT k, v FROM m ORDER BY k NULLS FIRST`)).toEqual([
-         { k: null, v: "m" },
+      const merged = [
          { k: 1, v: "b" },
          { k: 2, v: "c" },
-      ]);
+      ];
+      expect(await rows(`SELECT k, v FROM m ORDER BY k`)).toEqual(merged);
+      // A NULL merge key fails the merge, and nothing is written.
+      await expect(
+         applyDeltaScript(
+            runner,
+            "duckdb",
+            statements(
+               `SELECT * FROM (VALUES (3, 'd'), (NULL, 'm')) AS d(k, v)`,
+            ),
+         ),
+      ).rejects.toThrow("incremental-merge-key-null");
+      expect(await rows(`SELECT k, v FROM m ORDER BY k`)).toEqual(merged);
       expect(CAN.merge).toBe(true);
    });
 

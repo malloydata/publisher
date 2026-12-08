@@ -28,7 +28,7 @@ import {
    BuildPlanUnavailableError,
 } from "../errors";
 import { compilePackageBuildPlan } from "./materialization/plan/build_plan_compile";
-import { computeSourceEntityId } from "./materialization/plan/build_plan";
+import { computeSourceEntityId } from "./materialization/plan/addressing";
 import { installSettings } from "../test_helpers/settings_env";
 import { writePackageFiles } from "../test_helpers/temp_package";
 import {

@@ -67,7 +67,7 @@ import {
    relationKindWords,
    TOO_MANY_FIELD_PATHS,
 } from "../../dialects/types";
-import { capabilitiesOf } from "../domain/dialect";
+import { readsCollationsPerDataset } from "../domain/dialect";
 import { isStringNativeType } from "../stored_column_types";
 import { readOneTable } from "./database_column_read";
 import { DUCKLAKE } from "../../dialects/ducklake";
@@ -196,11 +196,6 @@ function dialectNotRead(
    return `${operation} are not read for ${type} connections`;
 }
 
-/** Whether `dialect` is BigQuery's, whose collations are read per dataset. */
-function readsPerDataset(dialect: string): boolean {
-   return capabilitiesOf(dialect).stringCollation === "dataset";
-}
-
 /**
  * Whether a connection's stats read only its DuckLake catalog's metadata
  * (a `ducklake` connection), never the table: no access record, and never a
@@ -288,7 +283,7 @@ export async function readColumnCollations(
    // BigQuery: the table's own metadata, read once for the whole answer. Its
    // `type` says what the relation is; its schema answers when the dataset's
    // INFORMATION_SCHEMA is refused.
-   const tableGet = readsPerDataset(request.connection.dialectName)
+   const tableGet = readsCollationsPerDataset(request.connection.dialectName)
       ? await bigqueryTableGetOf(request, parts)
       : undefined;
    // A `tables.get` that failed, or that names no `type`, leaves the kind
@@ -350,7 +345,7 @@ async function collationsOf(
    if (kind !== undefined && !COLUMN_KINDS.has(kind)) {
       return without(notReadFor(kind, dialect));
    }
-   const bigquery = readsPerDataset(dialect);
+   const bigquery = readsCollationsPerDataset(dialect);
    const { columns: read, collations } = await readOneTable(connection, path);
    if (bigquery && kind !== undefined && kind !== "table") {
       // Its columns' types, and no collation: see above. An account refused
@@ -563,7 +558,7 @@ function withCollation(
    const string =
       !column.storedAsDouble &&
       (isStringNativeType(column.nativeType, dialect) ||
-         (readsPerDataset(dialect) &&
+         (readsCollationsPerDataset(dialect) &&
             bigqueryHoldsOwnCollation(column.nativeType)));
    return {
       ...column,
@@ -656,7 +651,7 @@ export async function readTableStats(
    } catch (err) {
       // BigQuery: an account refused the dataset's `__TABLES__` may still
       // read the table's own metadata.
-      const viaTableGet = readsPerDataset(dialect)
+      const viaTableGet = readsCollationsPerDataset(dialect)
          ? await bigqueryTableGetStats(connection, parts)
          : undefined;
       if (!viaTableGet) throw err;

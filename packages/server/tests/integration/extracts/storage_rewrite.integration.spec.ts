@@ -42,9 +42,9 @@ setDefaultTimeout(300_000);
 const url = process.env.PUBLISHER_TEST_POSTGRES_URL;
 const ENV = "e";
 
-/** A named query, `#@ persist storage=`, and a source, `#(materialize) storage=`, over one table. */
+/** A query-shaped source, `#@ persist storage=`, and a source, `#(materialize) storage=`, over one table. */
 const RETIRED = `#@ persist storage="lake" freshness.window="1h"
-query: order_rows is pg.table('public.orders') -> { select: id, amount, code, total }
+source: order_rows is pg.table('public.orders') -> { select: id, amount, code, total }
 
 #(materialize) storage="lake" freshness.fallback="live"
 source: orders is pg.table('public.amounts') -> { select: id, amount } extend {
@@ -127,7 +127,7 @@ source: orders is pg.table('public.orders') -> { select: id }
 
 /** storage= declarations with fallbacks the grammar refuses, over a configured destination. */
 const BAD_FALLBACK = `#@ persist storage="lake" freshness.fallback="fail"
-query: retired_rows is pg.table('public.orders') -> { select: id }
+source: retired_rows is pg.table('public.orders') -> { select: id }
 
 #(materialize) storage="lake" freshness.fallback="bogus"
 source: bogus_rows is pg.table('public.amounts') -> { select: id }
@@ -354,7 +354,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
    let address: string;
    let firstEntry: Entry;
 
-   it('plans a #@ persist storage= query as a generated extract, inferring compare="exact" and a cast', async () => {
+   it('plans a #@ persist storage= source as a generated extract, inferring compare="exact" and a cast', async () => {
       const plan = (await (
          await fetch(`${api("retired")}/build-plan`)
       ).json()) as {
@@ -371,7 +371,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
             generatedFrom: {
                modelPath: "retired.malloy",
                annotation: "persist",
-               queryName: "order_rows",
+               sourceName: "order_rows",
             },
             exactCompare: ["code"],
          },
@@ -397,7 +397,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
 
    it("answers 409 EXTRACT_AWAITING_BUILD before its first generation, never live", async () => {
       for (const malloy of [
-         "run: order_rows",
+         "run: order_rows -> { select: * }",
          "run: order_totals -> { aggregate: n }",
          "run: orders -> { aggregate: n }",
       ]) {

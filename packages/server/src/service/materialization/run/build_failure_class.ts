@@ -43,6 +43,7 @@ import {
    HostSuppliedWrongTierError,
    strictMissSourceId,
 } from "./build_upstreams";
+import { MergeKeyNullError } from "./incremental_apply";
 import { InlinedJoinNotUniqueError } from "./inline_uniqueness";
 import type { RefusedSource, SourceFailure } from "../domain/types";
 
@@ -280,6 +281,7 @@ export function classifyBuildError(err: unknown): BuildRetryable {
    if (
       err instanceof MaterializationEligibilityError ||
       err instanceof InlinedJoinNotUniqueError ||
+      err instanceof MergeKeyNullError ||
       err instanceof ChainedShapeNotCarriedError ||
       err instanceof ModelCompilationError ||
       err instanceof MalloyError ||

@@ -29,6 +29,7 @@
  * Pure.
  */
 
+import { queryStageZone } from "../governance/ir/compiled_model";
 import {
    expressionIsAggregate,
    expressionIsAnalytic,
@@ -50,6 +51,12 @@ export interface ExtractQueryShape {
    outputs: readonly string[];
    /** Its head as a message names it: a named source, or `<connection>.table('<path>')`. */
    head: string;
+   /**
+    * The one zone its query computes every truncation in (unset is UTC),
+    * as stored tables read it (governance/ir, `queryStageZone`); undefined
+    * when it could not be told, so no zone is its.
+    */
+   buildZone?: { zone: string | undefined };
 }
 
 const isNode = (v: unknown): v is Node =>
@@ -452,11 +459,16 @@ export function extractQueryShape(
       }
    });
 
+   // Its head as compiled: an unread head tells no zone.
+   const buildZone = head
+      ? queryStageZone({ query: { pipeline, structRef: head } })
+      : undefined;
    return {
       whereable,
       zoneDependent,
       filtersOutput,
       outputs,
       head: headLabel(query, head),
+      ...(buildZone ? { buildZone } : {}),
    };
 }

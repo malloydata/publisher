@@ -64,7 +64,7 @@ export interface NoteStatement {
 }
 
 /** A check a route's own reader makes, which this module leaves to it. */
-export interface OwnCheck<T> {
+interface OwnCheck<T> {
    /** What it refuses. */
    covers: T;
    /** The notes it reads, when not every note on the route. */
@@ -147,7 +147,7 @@ export function unparseableCode(route: string): string {
 }
 
 /** How a placement is named in a message. */
-export const PLACEMENT_WORDS: Readonly<Record<Placement, string>> = {
+const PLACEMENT_WORDS: Readonly<Record<Placement, string>> = {
    model: "the model file (`##`)",
    source: "a source",
    query: "a named query",

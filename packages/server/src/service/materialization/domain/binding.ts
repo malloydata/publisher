@@ -285,6 +285,15 @@ function readable(state: Freshness): boolean {
 }
 
 /**
+ * Whether `b`'s table is read at `at`: within its window, or past it with
+ * `fallback=stale_ok`. The one rule a query's pin, a served copy's lanes and
+ * discovery read a binding's freshness by.
+ */
+export function readAt(b: Binding, at: Date): boolean {
+   return readable(freshnessOf(factsOf(b), at));
+}
+
+/**
  * Pin `snapshot` for a compile that never reads its tables (a preview of a
  * served copy declared from the plan): no window has passed, so every
  * binding is read.

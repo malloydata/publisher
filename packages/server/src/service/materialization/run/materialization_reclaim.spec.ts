@@ -429,6 +429,27 @@ describe("reclaiming an archived version's tables", () => {
       expect(await answerOf("2.0.0")).toBe(2);
    });
 
+   it("drops nothing of an archived version while a loaded copy's host cannot say which tables it is bound to", async () => {
+      await publish("1.0.0", 1, "version", { detail: true });
+      await publish("2.0.0", 2, "version", { detail: true });
+      const v1 = await build({ versionId: VersionRef.parse("1.0.0") });
+      expect(v1.status).toBe("MANIFEST_FILE_READY");
+      const before = await tablesIn(env);
+      expect(before).toEqual([DETAIL_V1, TABLE_V1]);
+      // A host built against older types, or plain JS: no such method.
+      for (const pkg of [
+         ...env.getLoadedPackages(),
+         ...["1.0.0", "2.0.0"].flatMap((v) => env.peekVersion(PKG, v) ?? []),
+      ]) {
+         Object.defineProperty(pkg, "boundStorageTableNames", {
+            value: undefined,
+            configurable: true,
+         });
+      }
+      await archive("1.0.0");
+      expect(await tablesIn(env)).toEqual(before);
+   });
+
    it("never drops the tables an orchestrated run of the archived version built, and keeps its record", async () => {
       await publish("1.0.0", 1, "version");
       await publish("2.0.0", 2, "version");

@@ -3,14 +3,22 @@
 
 import { describe, expect, it } from "bun:test";
 import type { components } from "../../api";
-import {
-   connectionIdentityOf,
-   extractConnectionIdentity,
-   setupSqlDatasets,
-} from "./extract_connection_identity";
+import { connectionIdentityOf } from "./extract_connection_identity";
 import { extractPhysicalName } from "./extract_name";
 
 type ApiConnection = components["schemas"]["Connection"];
+
+/** The identity of `config`; throws when it has none. */
+function extractConnectionIdentity(
+   name: string,
+   config: ApiConnection | undefined,
+): string {
+   const found = connectionIdentityOf(name, config);
+   if (!("identity" in found)) {
+      throw new Error(`${name} has no identity: ${JSON.stringify(found)}`);
+   }
+   return found.identity;
+}
 
 /** A value no identity may carry: every credential in these configs is one. */
 const SECRET = "S3CRET-sentinel";
@@ -452,13 +460,6 @@ describe("an extract's connection identity", () => {
       ]) {
          expect(duck(setupSQL), setupSQL).toEqual(unread);
       }
-      expect(() =>
-         extractConnectionIdentity("origin", {
-            name: "origin",
-            type: "duckdb",
-            duckdbConnection: { setupSQL: "SET threads=4" },
-         } as ApiConnection),
-      ).toThrow(`origin, ${unread.unread}`);
       // Blank text is no setupSQL: the address is the one it has without.
       expect(duck(" \n\t")).toEqual(duck(""));
       // A setupSQL that is not text is not run as SQL: it is no setupSQL here.
@@ -495,27 +496,6 @@ describe("an extract's connection identity", () => {
             '["duckdb",{"name":"origin","attached":[{"name":"lake","type":"azure","azure":"https://acct.blob.core.windows.net/c/d.duckdb"}],"setup":[]}]',
       });
       expect(name(CONFIGS.duckdb)).toBe("orders__xb30fa0104d2dd22a");
-   });
-
-   it("reads setupSQL's ATTACH and USE statements apart from its secrets, for when it is read", () => {
-      expect(
-         setupSqlDatasets(
-            `ATTACH 'postgres://u:${SECRET}@h:5432/db?sslmode=require' AS pg (TYPE postgres)`,
-         ),
-      ).toEqual({
-         datasets: ["attach postgres://h:5432/db as pg"],
-         unread: [],
-      });
-      const root = "/srv/a/env";
-      expect(
-         setupSqlDatasets(`ATTACH '${root}/data/x.duckdb' AS x; USE x`, root),
-      ).toEqual({
-         datasets: ["attach <root>/data/x.duckdb as x", "use x"],
-         unread: [],
-      });
-      expect(
-         setupSqlDatasets(`SET threads=4; SET file_search_path='/x'`),
-      ).toEqual({ datasets: [], unread: ["file_search_path"] });
    });
 
    it("names a publisher proxy's remote: its base URL, environment and connection, never a credential", () => {

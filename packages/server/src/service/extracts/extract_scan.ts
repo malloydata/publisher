@@ -53,7 +53,7 @@ import {
 import {
    declaresRoute,
    EXTRACT_KEYS,
-   sigilLineOpens,
+   sigilLineNames,
 } from "../annotation_reader";
 import { COLUMN_COMPARE_VALUE, readColumnNote } from "../column_note";
 import { parseMalloynb } from "../deprecated/malloynb";
@@ -207,8 +207,6 @@ export interface ExtractDeclaration {
    freshnessWindow?: string;
    /** `freshness.max=`, from the tag only. */
    freshnessMax?: string;
-   /** `refresh=`, `watermark=`, `merge_key=`, `lookback=`, kept for the build. */
-   incremental?: Record<string, string>;
    /**
     * Why it is refused as caller-dependent (`extract-caller-dependent`'s
     * message): its query, or something upstream of it, reads a given or
@@ -1768,7 +1766,7 @@ function referencesOf(
 }
 
 /** The name a generated extract query is compiled under (never an author's). */
-export const EXTRACT_QUERY_NAME = "__publisher_extract_query";
+const EXTRACT_QUERY_NAME = "__publisher_extract_query";
 
 /** The access gates a definition declares on itself: `#(authorize)`, `#(access_filter)`. */
 /**
@@ -1953,6 +1951,27 @@ function sourceRefNamesOf(
  * inside `extend`, a `#@ persist` view).
  */
 function storesATable(file: ParsedFile, def: Definition): boolean {
+   const inner = innerNotesOf(file, def);
+   const own = [...def.blockNotes, ...def.notes];
+   const persistLine = (notes: readonly (string | { text: string })[]) =>
+      notes.some((n) => {
+         const text = typeof n === "string" ? n : n.text;
+         return (
+            sigilLineNames(text, "@", "persist") ||
+            sigilLineNames(text, "@", "preaggregate")
+         );
+      });
+   return (
+      declaresRoute(own, "materialize") ||
+      declaresRoute(own, "rollup") ||
+      persistLine(own) ||
+      declaresRoute(inner, "rollup") ||
+      persistLine(inner)
+   );
+}
+
+/** The notes inside `def`'s own text: its fields' and views'. */
+function innerNotesOf(file: ParsedFile, def: Definition): string[] {
    const inner: string[] = [];
    if (def.node.start && def.node.stop) {
       for (
@@ -1966,22 +1985,16 @@ function storesATable(file: ParsedFile, def: Definition): boolean {
          inner.push(token.text ?? "");
       }
    }
-   const own = [...def.blockNotes, ...def.notes];
-   const persistLine = (notes: readonly (string | { text: string })[]) =>
-      notes.some((n) => {
-         const text = typeof n === "string" ? n : n.text;
-         return (
-            sigilLineOpens(text, "@", "persist") ||
-            sigilLineOpens(text, "@", "preaggregate")
-         );
-      });
-   return (
-      declaresRoute(own, "materialize") ||
-      declaresRoute(own, "rollup") ||
-      persistLine(own) ||
-      declaresRoute(inner, "rollup") ||
-      persistLine(inner)
-   );
+   return inner;
+}
+
+/** The rollup a field inside `def` declares, as a finding names it. */
+function innerRollupOf(file: ParsedFile, def: Definition): string | undefined {
+   const inner = innerNotesOf(file, def);
+   if (declaresRoute(inner, "rollup")) return "#(rollup)";
+   return inner.some((text) => sigilLineNames(text, "@", "preaggregate"))
+      ? "#@ preaggregate"
+      : undefined;
 }
 
 /**
@@ -2197,6 +2210,11 @@ function targetOf(
 /** The prefix of every name a compile generates for an extract; no author's definition may use it. */
 export const GENERATED_PREFIX = "__publisher_extract";
 
+/** Whether `name` is one the extracts compile generates, in any case. */
+export function isGeneratedExtractName(name: string | undefined): boolean {
+   return !!name && name.toLowerCase().startsWith(GENERATED_PREFIX);
+}
+
 /**
  * The named query a view target's calls are re-rooted on, defined after its
  * source's statement over its target's table, and never written to disk
@@ -2204,7 +2222,7 @@ export const GENERATED_PREFIX = "__publisher_extract";
  * extract per `<connection>.<name>` (extract-target-duplicate), and both
  * are identifiers (extract-into-invalid).
  */
-export function generatedQueryName(declared: {
+function generatedQueryName(declared: {
    connection: string;
    target: string;
 }): string {
@@ -2422,7 +2440,7 @@ function declarationsOf(
    // No author's definition may take a generated name.
    for (const file of files) {
       for (const def of file.definitions) {
-         if (!def.name.toLowerCase().startsWith(GENERATED_PREFIX)) continue;
+         if (!isGeneratedExtractName(def.name)) continue;
          findings.push({
             code: "extract-invalid",
             modelPath: file.file.modelPath,
@@ -2503,10 +2521,17 @@ function declarationsOf(
                message,
                line,
             });
-         if (read.stored) {
+         // A rollup inside a hand-written extract: one inside a rewritten
+         // storage= declaration is refused alone (readerStored).
+         const stored =
+            read.stored ??
+            (generated.has(`${file.file.modelPath}\u0000${line}`)
+               ? undefined
+               : innerRollupOf(file.file, def));
+         if (stored) {
             finding(
                "extract-and-stored",
-               `${def.kind === "view" ? `${def.parent}.${def.name}` : def.name} declares both #(extract) and ${read.stored}: an extract is a copy that replaces its origin, and ${read.stored} stores a table in the source's own database, so keep one`,
+               `${def.kind === "view" ? `${def.parent}.${def.name}` : def.name} declares both #(extract) and ${stored}: an extract is a copy that replaces its origin, and ${stored} stores a table in the source's own database, so keep one`,
             );
             continue;
          }
@@ -3454,7 +3479,7 @@ function readIncremental(
 }
 
 /** The code of an extract `merge_key=` that names more than one column. */
-export const EXTRACT_MERGE_KEY_INVALID_CODE = "extract-merge-key-invalid";
+const EXTRACT_MERGE_KEY_INVALID_CODE = "extract-merge-key-invalid";
 
 /**
  * An extract's `merge_key=`: one plain output column, written as a one-item
@@ -3494,7 +3519,6 @@ function readDeclaration(
         | "target"
         | "freshnessWindow"
         | "freshnessMax"
-        | "incremental"
         | "incrementalBuild"
      >
    | undefined {
@@ -3550,19 +3574,9 @@ function readDeclaration(
          );
       }
    }
-   // Incremental keys are read and kept for the build (phase 3), which
-   // validates them as a stored table's are.
-   const incremental: NonNullable<ExtractDeclaration["incremental"]> = {};
-   for (const key of ["refresh", "watermark", "lookback"]) {
-      const value = tag.text(key);
-      if (value !== undefined) incremental[key] = value;
-   }
    const incrementalBuild = readIncremental(tag, (m, code) =>
       fail(code ?? "extract-invalid", m),
    );
-   if (incrementalBuild?.mergeKey !== undefined) {
-      incremental.merge_key = incrementalBuild.mergeKey;
-   }
    if (!ok || into === undefined) return undefined;
    return {
       connection: parts[0],
@@ -3570,7 +3584,6 @@ function readDeclaration(
       ...(incrementalBuild ? { incrementalBuild } : {}),
       ...(window !== undefined ? { freshnessWindow: window } : {}),
       ...(max !== undefined ? { freshnessMax: max } : {}),
-      ...(Object.keys(incremental).length > 0 ? { incremental } : {}),
    };
 }
 

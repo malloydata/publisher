@@ -20,7 +20,8 @@ import {
    Runtime,
 } from "@malloydata/malloy";
 import { beforeAll, describe, expect, it } from "bun:test";
-import { classifyPersistSourceGate, plannedSources } from "./build_plan";
+import { classifyPersistSourceGate } from "./build_plan";
+import { plannedSources } from "./addressing";
 import {
    createGateClassificationDeps,
    type GateClassificationDeps,

@@ -50,7 +50,11 @@ import {
    tableNamesIn,
    WRITES_TABLES_KEY,
 } from "../../versions/materialization_scope";
-import type { MaterializationHost, RunStore } from "../host";
+import type {
+   MaterializationHost,
+   MaterializationPackage,
+   RunStore,
+} from "../host";
 import { compileRunPlan, type RunPlan, runPlanGateText } from "./run_plan";
 import { isManagedCatalog } from "./managed_build";
 import type { ApiConnection } from "../../model";
@@ -103,7 +107,7 @@ import {
 } from "./materialization_instructed_run";
 import { isActiveRun, outcomeFor } from "./run_status";
 import { packageRelativeRun, withPackageScope } from "./build_upstreams";
-import { tallySources } from "./run_telemetry";
+import { recordSweptRuns, tallySources } from "./run_telemetry";
 import type { QueryContext } from "../../query_metadata";
 import { packageOwner } from "./table_mark_sql";
 import { Reclaimer, RENAMED_TABLES_KEY } from "./reclaimer";
@@ -293,12 +297,12 @@ function ignoringManagedDestinations(
          return instruction;
       }
       logger.warn(
-         "Ignoring BuildInstruction.destination on a stored table of a managed connection; it is built in the connection. Accepted for one release only: omit destination",
+         "Ignoring BuildInstruction.destination on a stored table of a managed connection; it is built in the connection. Deprecated: omit destination",
          {
             packageName,
             sourceEntityId: instruction.sourceEntityId,
             connectionName: planned.connectionName,
-            destination: instruction.destination,
+            destinationName: instruction.destination,
          },
       );
       recordDeprecatedUsage("build_instruction_destination");
@@ -581,6 +585,9 @@ export class MaterializationService {
    ) {
       const repository = () => this.repository;
       this.lifecycle = new RunLifecycle(repository);
+      // A run a store sweep settled ends here, as a run that settles itself
+      // does in its own telemetry.
+      host.storageManager.onRunsSwept?.(recordSweptRuns);
       this.claims = new TableClaims(repository);
       this.committer = new ManifestCommitter({
          repository,
@@ -1781,7 +1788,7 @@ export class MaterializationService {
                      incrementalPriors,
                   },
                ),
-            () => pkg.incompatibleTables?.(priorEntries) ?? new Set(),
+            () => incompatibleTablesOf(pkg, priorEntries),
             hold,
             packageName,
          ));
@@ -1975,6 +1982,10 @@ export class MaterializationService {
          reseedInRun: !run.orchestrated,
          storedRead: (order) =>
             storedReadFor(order, run, target, derived, built),
+         buildMetadata: {
+            packageMaterialization: target.pkg.getMaterializationConfig(),
+            context: runQueryContext(run),
+         },
       });
       const entries = { ...built.entries, ...extracts.entries };
       const failures = { ...built.failures, ...extracts.failures };
@@ -2645,4 +2656,20 @@ export class MaterializationService {
    private resolveEnvironmentId(environmentName: string): Promise<string> {
       return resolveEnvironmentId(this.repository, environmentName);
    }
+}
+
+/**
+ * The tables `pkg` names incompatible with their contracts, which a run
+ * rebuilds in full rather than carry. A host object without the method (one
+ * built against older types, or plain JS) has every table in `prior`
+ * rebuilt: what it cannot say is never carried.
+ */
+export function incompatibleTablesOf(
+   pkg: MaterializationPackage,
+   prior: Readonly<Record<string, ManifestEntry>> | undefined,
+): ReadonlySet<string> {
+   return typeof (pkg as Partial<MaterializationPackage>).incompatibleTables ===
+      "function"
+      ? pkg.incompatibleTables(prior)
+      : new Set(Object.keys(prior ?? {}));
 }

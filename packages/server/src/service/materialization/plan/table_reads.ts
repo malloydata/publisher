@@ -39,7 +39,7 @@ interface TableReads {
 const readsBySource = new WeakMap<PersistSource, TableReads>();
 
 /** {@link TableReads} of `source`, walked on first use. */
-export function tableReadsOf(source: PersistSource): TableReads {
+function tableReadsOf(source: PersistSource): TableReads {
    let reads = readsBySource.get(source);
    if (!reads) {
       reads = { reached: reachedBy(source) };

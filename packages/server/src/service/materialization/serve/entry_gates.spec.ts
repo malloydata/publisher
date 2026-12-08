@@ -16,7 +16,7 @@ import {
    liveEntryPointGates,
    proveGates,
    writtenGatesOf,
-} from "./rollup_variants";
+} from "./rollup_gates";
 
 const struct = { type: "table", name: "t", fields: [] };
 const modelDef = { contents: {}, exports: [] };

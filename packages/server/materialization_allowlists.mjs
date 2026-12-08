@@ -22,7 +22,9 @@ export const MATERIALIZATION_IMPORT_ALLOWLIST = {
       "2m",
    "service/materialization/run/run_plan.ts -> service/materialization/plan/materialization_eligibility":
       "2m",
-   "service/materialization/serve/served_copy_serve.ts -> service/materialization/plan/persist_dynamic_terms":
+   "service/materialization/serve/served_copy_columns.ts -> service/materialization/plan/persist_dynamic_terms":
+      "2m",
+   "service/materialization/serve/served_copy_compiler.ts -> service/materialization/plan/persist_dynamic_terms":
       "2m",
    // R10: outside the module, only index.ts and domain/.
    "controller/materialization.controller.ts -> service/materialization/run/materialization_service":
@@ -202,16 +204,24 @@ export const RATCHET_IR_WALKS = {
       count: 5,
       step: "table",
    },
+   "service/materialization/serve/rollup_gates.ts": {
+      count: 2,
+      step: "table",
+   },
    "service/materialization/serve/rollup_variants.ts": {
-      count: 9,
+      count: 7,
       step: "table",
    },
    "service/materialization/serve/served_copy_checks.ts": {
       count: 11,
       step: "table",
    },
+   "service/materialization/serve/served_copy_pairs.ts": {
+      count: 2,
+      step: "table",
+   },
    "service/materialization/serve/served_copy_serve.ts": {
-      count: 7,
+      count: 5,
       step: "table",
    },
    "service/materialization/serve/view_variants.ts": {

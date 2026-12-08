@@ -1,10 +1,11 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 import { settings } from "../settings";
 import { lazyCounter } from "../telemetry";
-import { ResourceRepository } from "./DatabaseInterface";
+import { Materialization, ResourceRepository } from "./DatabaseInterface";
 import { DuckDBConnection } from "./duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "./duckdb/DuckDBRepository";
 import { MaterializationRepository } from "./duckdb/MaterializationRepository";
@@ -34,7 +35,7 @@ export const INTERRUPTED_RUN_ERROR =
 export async function failInterruptedMaterializations(
    connection: DuckDBConnection,
    lease?: RunLeasePolicy,
-): Promise<void> {
+): Promise<Materialization[]> {
    const settled = await new MaterializationRepository(
       connection,
       lease,
@@ -43,6 +44,33 @@ export async function failInterruptedMaterializations(
       settled,
       "Marked a materialization FAILED: the server restarted during its run",
    );
+   return settled;
+}
+
+/** Told of each run a sweep settled: the run lifecycle (see StorageManager.onRunsSwept). */
+export type SweptRunsListener = (runs: readonly Materialization[]) => void;
+
+/**
+ * The most settled runs held for a listener not yet registered: a store
+ * no run layer listens to (a spec, a tool) holds no more than this.
+ */
+export const SWEPT_HELD_MAX = 1_000;
+
+/**
+ * Hand `runs` to `listener`. A listener that throws is logged on its own,
+ * never counted as a failed sweep: the sweep itself succeeded.
+ */
+function tellSwept(
+   listener: SweptRunsListener,
+   runs: readonly Materialization[],
+): void {
+   try {
+      listener(runs);
+   } catch (error) {
+      logger.warn("Could not record the runs a sweep settled", {
+         code: errorCodeOf(error),
+      });
+   }
 }
 
 /** The error a run whose lease lapsed is settled with. */
@@ -117,17 +145,14 @@ export class StorageManager {
          await initializeSchema(connection, reinit);
       } catch (error) {
          // Never assigned, so close() would not reach it: release it here.
-         await connection.close().catch((closeError: unknown) =>
-            logger.warn(
-               "Could not close the storage database after a failed initialization",
-               {
-                  error:
-                     closeError instanceof Error
-                        ? closeError.message
-                        : String(closeError),
-               },
-            ),
-         );
+         await connection
+            .close()
+            .catch((closeError: unknown) =>
+               logger.warn(
+                  "Could not close the storage database after a failed initialization",
+                  { code: errorCodeOf(closeError) },
+               ),
+            );
          throw error;
       }
 
@@ -152,18 +177,15 @@ export class StorageManager {
       // boot would take every package down instead.
       let openSweepDone = false;
       try {
-         await failInterruptedMaterializations(connection, lease);
+         this.deliverSwept(
+            await failInterruptedMaterializations(connection, lease),
+         );
          openSweepDone = true;
       } catch (error) {
          interruptedRunSweepFailureCounter().add(1);
          logger.error(
             "Could not settle the materialization runs a restart interrupted; starting anyway",
-            {
-               error: error instanceof Error ? error.message : String(error),
-               ...(error instanceof Error && error.stack
-                  ? { stack: error.stack }
-                  : {}),
-            },
+            { code: errorCodeOf(error) },
          );
       }
       this.startLeaseSweep(
@@ -215,18 +237,22 @@ export class StorageManager {
                     settled,
                     "Marked a materialization FAILED: its lease expired",
                  );
+                 this.deliverSwept(settled);
               })
-            : failInterruptedMaterializations(connection, lease).then(() => {
-                 this.repository?.forgetRunHistory?.();
-                 markOpenSweepDone();
-              });
+            : failInterruptedMaterializations(connection, lease).then(
+                 (settled) => {
+                    this.repository?.forgetRunHistory?.();
+                    markOpenSweepDone();
+                    this.deliverSwept(settled);
+                 },
+              );
          tick
             .catch((error: unknown) => {
                // A tick the store's close overtook is no failed sweep.
                if (this.closing) return;
                interruptedRunSweepFailureCounter().add(1);
                logger.error("Could not sweep the materialization runs", {
-                  error: error instanceof Error ? error.message : String(error),
+                  code: errorCodeOf(error),
                });
             })
             .finally(() => {
@@ -251,6 +277,34 @@ export class StorageManager {
          throw new Error("Storage not initialized. Call initialize() first.");
       }
       return this.repository;
+   }
+
+   private sweptListener?: SweptRunsListener;
+   /** Runs a sweep settled before any listener was registered (the open sweep's). */
+   private sweptUnheard: Materialization[] = [];
+
+   /**
+    * Hand every run a sweep settles (FAILED by the open-time sweep or the
+    * lease sweep) to `listener`, the run lifecycle, which records how each
+    * ended. Runs settled before a listener is registered are held, up to
+    * {@link SWEPT_HELD_MAX}, and handed over on registration, so the open
+    * sweep's are not lost.
+    */
+   onRunsSwept(listener: SweptRunsListener): void {
+      this.sweptListener = listener;
+      const held = this.sweptUnheard;
+      this.sweptUnheard = [];
+      if (held.length > 0) tellSwept(listener, held);
+   }
+
+   private deliverSwept(settled: readonly Materialization[]): void {
+      if (settled.length === 0) return;
+      if (this.sweptListener) {
+         tellSwept(this.sweptListener, settled);
+         return;
+      }
+      const room = SWEPT_HELD_MAX - this.sweptUnheard.length;
+      this.sweptUnheard.push(...settled.slice(0, Math.max(0, room)));
    }
 
    /** Set once `close` starts: a sweep tick it overtakes is not counted as failed. */

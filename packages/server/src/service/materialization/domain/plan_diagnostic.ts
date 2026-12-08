@@ -28,7 +28,6 @@ export const PLAN_FINDING_CODES = [
    "refused_source_unaddressable",
    "eligible_source_unaddressable",
    "cross_file_chain_failed",
-   "storage_extension_unchained",
    "chained_copy_omits_declarations",
    "extension_not_over_parent",
    "generated_build_failed",

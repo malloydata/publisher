@@ -39,13 +39,11 @@ import type { ResultLeg } from "../domain/vocabulary";
 import { readNotes } from "./declaration";
 import { carriedPersistKeys } from "./materialize_plan";
 import { persistLineOf } from "./build_file_generator";
-import {
-   ENV_REFERENCE_REASON,
-   tableNameProblem,
-} from "./persist_annotation_validation";
+import { ENV_REFERENCE_REASON } from "./persist_annotation_validation";
+import { tableNameProblem } from "../domain/table_name";
 
 /** Where a stored result is declared. */
-export type ResultPosition = ResultLeg;
+type ResultPosition = ResultLeg;
 
 /** One reason a `#(materialize)` result declaration is invalid, with its code. */
 export interface ResultProblem {
@@ -54,7 +52,7 @@ export interface ResultProblem {
 }
 
 /** The rewrite for `storage=` on a view or named query. */
-export const RESULT_STORAGE_RETIRED =
+const RESULT_STORAGE_RETIRED =
    'write #(extract) into="<connection>.<table>" in place of #(materialize) ' +
    "to copy the result into a managed database: storage= is retired, and a " +
    "view or named query never read it";

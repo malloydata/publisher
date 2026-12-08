@@ -16,9 +16,8 @@
  */
 
 import {
-   FRESHNESS_WINDOW_PROBLEM,
-   freshnessWindowSeconds,
-   freshnessFallbackProblem,
+   FRESHNESS_KEYS,
+   freshnessValueProblem,
 } from "./materialization/domain/freshness";
 import {
    payloadOf,
@@ -339,7 +338,7 @@ export function isIndexFamilyNote(text: string): boolean {
 }
 
 /** The mark that keeps a source out of agent retrieval. Deprecated, still read. */
-export const AGENT_HIDDEN_ROUTE = "agent-hidden";
+const AGENT_HIDDEN_ROUTE = "agent-hidden";
 
 /**
  * Every spelling of the mark that hides, past Malloy's own route: a malformed
@@ -380,7 +379,7 @@ export function byCodepoint(a: string, b: string): number {
 }
 
 /** How a route's payload reads. */
-export type RoutePayload =
+type RoutePayload =
    /** A Malloy expression: `#(authorize) org_id = $ORG`. */
    | "expression"
    /** A quoted string or quoted list: `#(classification) ["phi.x"]`. */
@@ -406,7 +405,7 @@ export type Placement =
    | "join";
 
 /** Every field placement. */
-export const FIELD_PLACEMENTS: readonly Placement[] = [
+const FIELD_PLACEMENTS: readonly Placement[] = [
    "dimension",
    "measure",
    "view",
@@ -481,36 +480,6 @@ const PERSIST_KEYS: ReadonlySet<string> = new Set([
  */
 export const OLD_FORM_KEYS: ReadonlySet<string> = new Set(["queryMetadata"]);
 
-/** The keys of a `freshness` group (`freshness.window=`, `freshness.fallback=`). */
-const FRESHNESS_KEYS: ReadonlySet<string> = new Set(["window", "fallback"]);
-
-/**
- * Why a `freshness` group's values cannot be read, or undefined: a window
- * that is not a whole number greater than zero and a unit (`s`, `m`, `h`,
- * `d`, `w`), or a
- * fallback other than `live` or `stale_ok` (the retired `fail` named as such). The one grammar every
- * mechanism reads (materialization/domain/freshness.ts).
- */
-export function freshnessValueProblem(group: {
-   has(...path: string[]): boolean;
-   text(...path: string[]): string | undefined;
-}): string | undefined {
-   if (group.has("window")) {
-      const window = group.text("window");
-      if (
-         window === undefined ||
-         freshnessWindowSeconds(window) === undefined
-      ) {
-         return FRESHNESS_WINDOW_PROBLEM;
-      }
-   }
-   if (group.has("fallback")) {
-      const problem = freshnessFallbackProblem(group.text("fallback"));
-      if (problem !== undefined) return problem;
-   }
-   return undefined;
-}
-
 /** The pre-aggregation directive's keys, on the same `#@` route. */
 const PREAGGREGATE_KEYS: ReadonlySet<string> = new Set([
    "preaggregate",
@@ -519,7 +488,7 @@ const PREAGGREGATE_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * `#(materialize)`'s keys (materialization v2, P13): the `#@ persist` keys it
+ * `#(materialize)`'s keys: the `#@ persist` keys it
  * carries onto its generated build source, and `inline`, which the plan reads.
  * A closed set: any other key is malformed, which fails the publish and the load.
  */
@@ -536,7 +505,7 @@ export const MATERIALIZE_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * `#(rollup)`'s keys (materialization v2, A1): the grain it stores a
+ * `#(rollup)`'s keys: the grain it stores a
  * measure at, where (a `storage=` destination, or a `name=` whose container
  * places it in the source's own warehouse; `namespace=` is that container's
  * deprecated spelling), and its `freshness` group, as on `#@ persist`. A
@@ -572,7 +541,7 @@ export const EXTRACT_KEYS: ReadonlySet<string> = new Set([
  * included, is `column-unknown-key`, which fails the load
  * (service/column_note.ts).
  */
-export const COLUMN_KEYS: ReadonlySet<string> = new Set(["compare"]);
+const COLUMN_KEYS: ReadonlySet<string> = new Set(["compare"]);
 
 /**
  * `#(dbmeta)`'s keys: the database's description of a table or column, the
@@ -602,13 +571,13 @@ const SCHEDULE_RETIRED =
    "set materialization.schedule in publisher.json; a source no longer sets its own schedule";
 
 /**
- * The materialization v2 routes. A key outside a route's set is malformed
+ * The materialization routes. A key outside a route's set is malformed
  * (`<route>-unknown-key`), on every route.
  */
 export const MATERIALIZE_V2_ROUTES: ReadonlySet<string> = new Set([
    "materialize",
    "rollup",
-   // `#(rollup)`'s deprecated spelling, read the same for one release.
+   // `#(rollup)`'s deprecated spelling, read the same.
    "preaggregate",
 ]);
 
@@ -765,7 +734,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          "MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`.",
       keys: ROLLUP_ROUTE_KEYS,
    },
-   // `#(rollup)`'s deprecated spelling, read the same for one release.
+   // `#(rollup)`'s deprecated spelling, read the same.
    preaggregate: {
       payload: "tag",
       attachesTo: ["measure"],
@@ -908,7 +877,7 @@ export const DEPRECATED_PREAGGREGATE_ANNOTATION_CODE =
    "deprecated-preaggregate-annotation";
 /**
  * A rollup placed with `namespace=`, the deprecated spelling of its `name=`
- * container: still read, for one release, with this warning.
+ * container: still read, with this warning.
  */
 export const ROLLUP_NAMESPACE_DEPRECATED_CODE = "deprecated-rollup-namespace";
 
@@ -1154,9 +1123,9 @@ function motlyAssignments(tag: Tag, prefix = ""): string[] {
 
 /**
  * A source's `#@ persist` line that writes a Publisher key: still read, with
- * this warning and its `#(materialize)` rewrite, for one release.
+ * this warning and its `#(materialize)` rewrite.
  */
-export const PERSIST_KEYS_DEPRECATED_CODE = "deprecated-persist-keys";
+const PERSIST_KEYS_DEPRECATED_CODE = "deprecated-persist-keys";
 
 /**
  * A `#@ persist` line that writes a Publisher key (`name=`, `refresh=`,
@@ -1167,8 +1136,9 @@ export const PERSIST_KEYS_DEPRECATED_CODE = "deprecated-persist-keys";
  * {@link PERSIST_KEYS_DEPRECATED_CODE}, a warning: the source builds and
  * serves as before, and rebuilds once when moved to `#(materialize)`. A bare
  * `#@ persist` stays valid, and so does every `#@ persist` line Publisher
- * generates itself: only an author's notes are read here. `storage=` has its
- * own finding.
+ * generates itself: only an author's notes are read here. `storage=` on a
+ * view or a named query is `persist-retired-key` too, its rewrite an
+ * `#(extract)` line; on a source it is rewritten (extracts/storage_rewrite.ts).
  */
 export function persistKeysRetiredFindings(
    annotations: Annotations,
@@ -1182,6 +1152,21 @@ export function persistKeysRetiredFindings(
    }
    if (!tag.has("persist")) return [];
    const nested = tag.tag("persist");
+   // `storage=` on a result is retired, as on `#(materialize)` there.
+   const storage: AnnotationFinding[] =
+      position !== "source" && (tag.has("storage") || !!nested?.has("storage"))
+         ? [
+              {
+                 route: "@",
+                 outcome: "malformed",
+                 code: "persist-retired-key",
+                 message: `\`storage=\` is not read on \`#@ persist\` on a ${position === "view" ? "view" : "named query"}`,
+                 rewrite:
+                    'write `#(extract) into="<connection>.<table>"` in place of the `#@ persist` line to copy the result into a managed database: storage= is retired, and a view or named query never stores into a destination',
+                 key: "storage",
+              },
+           ]
+         : [];
    const carried = new Tag({});
    for (const from of [tag, nested]) {
       for (const [key, value] of from?.entries() ?? []) {
@@ -1191,7 +1176,7 @@ export function persistKeysRetiredFindings(
       }
    }
    const keys = Object.keys(carried.properties ?? {});
-   if (keys.length === 0) return [];
+   if (keys.length === 0) return storage;
    // malloy-text: key names and a rewrite shown in a finding's message, never compiled
    const named = keys.map((k) => `\`${k}\``).join(", ");
    const line = `#(materialize) ${motlyAssignments(carried).join(" ")}`;
@@ -1220,6 +1205,7 @@ export function persistKeysRetiredFindings(
       ];
    }
    return [
+      ...storage,
       {
          route: "@",
          outcome: "malformed",

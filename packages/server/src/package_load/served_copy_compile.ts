@@ -14,6 +14,7 @@
  * pass compiles inline. Either way the compile is the same, so the answer is.
  */
 
+import { errorCodeOf } from "../error_code";
 import {
    MalloyError,
    type MalloyConfig,
@@ -92,7 +93,7 @@ export async function compileServedCopyOnWorker(
          "A served copy's compile on the load worker failed; compiling it here",
          {
             modelPath: args.modelPath,
-            error: error instanceof Error ? error.message : String(error),
+            code: errorCodeOf(error),
          },
       );
       return undefined;

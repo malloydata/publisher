@@ -500,12 +500,12 @@ It takes a query slot (503 when none is free).
 
 ## Rewritten `storage=` declarations
 
-`storage=` on a source, a view or a named query (`#(materialize) storage=`, `#@ persist storage=`)
-is retired. At load each one is rewritten into a generated extract and a target re-rooted on its
-copy, so it is never answered live. The rewrite is never written to disk; a dry run shows it.
-**In the next release `storage=` fails the load**: each `storage-rewritten` warning names the
-`#(extract)` to write in its place. (`#(materialize) storage=` on a view or a named query already
-fails the load, as `materialize-retired-key`.)
+`storage=` on a source (`#(materialize) storage=`, `#@ persist storage=`) is retired. At load each
+one is rewritten into a generated extract and a target re-rooted on its copy, so it is never
+answered live. The rewrite is never written to disk; a dry run shows it. **In the next release
+`storage=` fails the load**: each `storage-rewritten` warning names the `#(extract)` to write in
+its place. On a view or a named query `storage=` already fails the load, as
+`materialize-retired-key` or `persist-retired-key`, with the `#(extract)` line to write instead.
 
 - **The target.** `into=` names the managed DuckLake connection over the `storage=` destination's
   catalog, and the name is `<file>__<target>__<4 hex of the model path>`, or `name=`'s leaf when one
@@ -583,7 +583,8 @@ fails the load, as `materialize-retired-key`.)
   note, which its address does not cover.
 - **A timezone over the copy.** A source built on the copy (the target's own extension, or a
   reader) that sets `timezone:`, over a truncation the copy holds in the build's zone, is refused
-  at query time, as for any extract (`EXTRACT_TIMEZONE_REFUSED`, below).
+  at query time, as for any extract (`EXTRACT_TIMEZONE_REFUSED`, below), unless the zone it sets
+  is the build's own.
 - **Failure scope.** A declaration the rewrite cannot convert **fails the whole package's load**,
   one `<file>:<line>: [<code>] <message>` line per declaration, each naming a fix that edits the
   source (a generated extract has no text of its own to edit). That covers a gate or a given the
@@ -807,8 +808,9 @@ the specs are the source of truth for these shapes and their wording.
 
 ### The build plan
 
-The target's `PersistSourcePlan` carries `extract` (`ExtractPlan`). Its mechanism (`origin` in v0,
-`kind` in v1) names the target's kind: `query` for a named query, `view` for a view, `persist` for a
+The target's plan entry (v0 `PersistSourcePlan`, v1 `BuildPlanEntry`, whose `mechanism` is
+`extract`) carries `extract` (`ExtractPlan`). Its `origin` (v0) or `kind` (v1) names the target's
+kind: `query` for a named query, `view` for a view, `persist` for a
 query-shaped source.
 
 | Field | | Meaning |
@@ -836,7 +838,7 @@ then the model file's `## freshness.window`, then `publisher.json`'s
 layer sets one; an extract with no window anywhere is never late.
 
 The max is the plan entry's own too, beside the window rather than in `extract`: v0
-`PersistSourcePlan.freshnessMaxSeconds`, v1 `PersistSourcePlan.freshness.maxSeconds` (v1 nests it
+`PersistSourcePlan.freshnessMaxSeconds`, v1 `BuildPlanEntry.freshness.maxSeconds` (v1 nests it
 in the `freshness` object, as it does `windowSeconds`). It is the declaration's `freshness.max=` in
 seconds, optional, and read from the tag only: never inherited from the model file or the
 package. Publisher enforces this and nothing else; there is never a default, from
@@ -848,7 +850,7 @@ An extract never answers live, so it has no fallback. A `freshness.fallback=` wr
 `#(extract)` is refused (`extract-unknown-key`, which fails the load); one inherited from the model
 file or the package is ignored.
 
-`neverLive` (an optional boolean on `PersistSourcePlan` and on each `refusedSources[]` entry, v0
+`neverLive` (an optional boolean on the plan entry and on each `refusedSources[]` entry, v0
 and v1, absent meaning false) says a plan entry's table is the only answer its readers get, so a
 host never plans or serves it with a live fallback. It is set on every extract's entry, planned or
 refused, and on no entry that caches a live source; a control plane's fleet gate keys on the
@@ -1093,10 +1095,11 @@ exception: the query-time form of `extract-raw-sql` (below) refuses a query, not
 | `extract-into-invalid` | declaration | `#(extract) on <q>: into= must name a managed database's connection and a table on it, each a letter or underscore followed by letters, digits and underscores, as into="credible.orders"` |
 | `extract-target-duplicate` | declaration | `<q> extracts into <target>, as <other q> (<other file>)[, …] does: give each extract its own into= target`. Targets compare case-insensitively, since the address lower-cases `<name>`: `credible.Orders` and `credible.orders` collide |
 | `extract-refined` | declaration | `<name> refines <target>, an extract's target, and does not compile against its stored copy: <what it needs>`; for a view on the target's source, `<name> refines or nests <view>, an extract's target, so it would run <view> live: query it as run: <source> -> <view>, or read the extract through its target's .table()` |
-| `extract-and-stored` | declaration | `<q> declares both #(extract) and <#(materialize) or #@ persist>: an extract is a copy that replaces its origin, and <the annotation> stores a table in the source's own database, so keep one`, for a definition whose own notes carry `#(extract)` and `#(materialize)`, or `#(extract)` and a `#@` note writing `persist` |
+| `extract-and-stored` | declaration | `<q> declares both #(extract) and <#(materialize) or #@ persist>: an extract is a copy that replaces its origin, and <the annotation> stores a table in the source's own database, so keep one`, for a definition whose own notes carry `#(extract)` and `#(materialize)`, or `#(extract)` and a `#@` note writing `persist`; and, `<the annotation>` being `#(rollup)` or `#@ preaggregate`, for one that carries `#(extract)` and a field inside it carries `#(rollup)` or a `#@` note writing `preaggregate` |
 | `extract-in-notebook` | declaration | `#(extract) is declared in a notebook, where it is never bound: declare it in a .malloy file` |
 | `extract-raw-sql` | declaration (one query-time exception) | Load lines, which fail the load: a `.sql()` source on the extract-bound connection, `A .sql() source on '<connection>' is refused in a package that declares extracts into '<connection>': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with <connection>.table() instead.`; a model's `sql_*` expression on it, the same message beginning `A raw SQL expression`. A `.sql()` on an origin, in an extract's reads, is not refused: it is identified by its SQL text and its connection's identity ([The table's name](#the-tables-name)). Only SQL on the connection the package extracts into is refused. **Query-time exceptions,** each refusing one request with a 400, `reason` `EXTRACT_SQL_REFUSED`, while the package still loads: a statement a model query runs on the extract-bound connection (an ad-hoc query's `sql_*` expression included) that reads past what the connection's extracts may read; and **any** statement on a package-scoped raw-SQL route (`sqlQuery`, `sqlSource`, `sqlTemporaryTable`) on that connection, whatever it names, with no SQL run: `extract-raw-sql: raw SQL on <connection> is refused in package <package>, which declares extracts into it (<connection>.<target>[, …]): an extract is read only through the package's models, and <connection>'s own tables of those names are not the extract. Query it through a model, or run raw SQL on the environment's <connection> connection, which reads the database as it is.` The model-query form's message (no `<file>:<line>: [<code>]` prefix), `A statement on '<connection>' reads <what>, which it may not: in a package that declares extracts into '<connection>', SQL on it reads only one SELECT over the package's own extracts and the tables of <connection>'s main schema or one its readableSchemas lists`, names what the statement read, the tables as the caller or model wrote them, never a bound physical name (`<address>__g<n>`) or another package's table |
 | `extract-destination-unconfigured` | declaration | `<declared>: no storage destination builds extracts for <name>: configure one over its catalog whose destinationSchema is not main or a schema <name> reads` (`<declared>` is the `into=` target as declared, `<name>` its connection); for a rewritten `storage=` declaration, `<dest> has no managed DuckLake connection over its catalog: add one`, or, with more than one candidate and none of the destination's name, `<dest> has more than one managed DuckLake connection or storage destination over its catalog (connections <names>; destinations <names>): name the managed connection to extract into <dest>` |
+| `extract-origin-unconfigured` | declaration | `<q> reads <c>, which is not a connection this environment configures: configure <c>, or read the extract's origin through one that is`, on the declaration's line. An origin the environment configures but cannot reach is `extract-origin-unreachable`, which never fails the load |
 
 **The outcome rule.** Every finding is decided at load, the same way on a standalone server (whose
 bound generations are its own run store's) and a host (whose are its manifest's), for a
@@ -1242,7 +1245,10 @@ A reader that cannot be answered fails 409 with `reason` `EXTRACT_AWAITING_BUILD
 `EXTRACT_EXPIRED`; a refinement of a target that its copy cannot answer fails 400
 `EXTRACT_REFINEMENT_REFUSED` ([above](#targets-and-running-them)); and a query that sets `timezone:`
 (its own, on any stage, or its head source's) and reads a stored zone-dependent truncation fails 400
-`EXTRACT_TIMEZONE_REFUSED`, its message and `extract.field` naming the field. A stored
+`EXTRACT_TIMEZONE_REFUSED`, its message and `extract.field` naming the field. A query whose every
+`timezone:` is the zone the copy was built in (the extract query's own, `'UTC'` when it sets
+none, spelled the same way) is answered from the copy: each truncation it reads was computed
+there. A stored
 zone-dependent truncation is any output the copy holds computed in the build's zone: a truncation
 or an extraction of a timestamp (`d is ts.day`, `hour(ts)`, aggregated or not, a date's excepted),
 a cast of one to another type, or a function over one, read directly or through any dimension,

@@ -25,6 +25,7 @@
  *   ready and idle now, with nothing queued, and never queues or spawns: a
  *   query may be waiting on it, and its caller compiles inline instead.
  */
+import { errorCodeOf } from "../error_code";
 import {
    upstreamTableKey,
    type UpstreamSchemaReader,
@@ -570,7 +571,7 @@ export class PackageLoadPool {
       ).catch((error: unknown) => {
          throw mapNames ? withNamesMapped(error, mapNames) : error;
       });
-      await adopt?.();
+      adopt?.();
       return mapNames ? withDiagnosticNamesMapped(outcome, mapNames) : outcome;
    }
 
@@ -925,7 +926,7 @@ export class PackageLoadPool {
 
       worker.on("error", (err) => {
          logger.error(`PackageLoadPool: worker #${id} errored`, {
-            error: err,
+            code: errorCodeOf(err),
          });
          clearTimeout(spawnTimer);
          // An uncaught error ends the worker; until its exit event it would
@@ -1051,7 +1052,7 @@ export class PackageLoadPool {
             `PackageLoadPool: worker #${pw.id} sent a result this server cannot read`,
             {
                requestId: msg.requestId,
-               error: error instanceof Error ? error.message : String(error),
+               code: errorCodeOf(error),
             },
          );
          ctx.reject(error as Error);
@@ -1085,7 +1086,7 @@ export class PackageLoadPool {
       } catch (error) {
          logger.warn(
             `PackageLoadPool: dropped an answer to worker #${pw.id}, which has stopped`,
-            { error: error instanceof Error ? error.message : String(error) },
+            { code: errorCodeOf(error) },
          );
       }
    }
@@ -1104,7 +1105,7 @@ export class PackageLoadPool {
             `PackageLoadPool: answering worker #${pw.id}'s ${msg.type} request failed`,
             {
                requestId: msg.requestId,
-               error: error instanceof Error ? error.message : String(error),
+               code: errorCodeOf(error),
             },
          );
       });
@@ -1840,7 +1841,7 @@ function buildFetchOptions(options: {
  */
 async function compileConnections(request: LoadPackageJob): Promise<{
    connections: LookupConnection<InfoConnection>;
-   adopt?: () => Promise<void>;
+   adopt?: () => void;
    /** A diagnostic's text with the re-roots' generated query names mapped to the views they stand for. */
    mapNames?: (text: string) => string;
    /** The request, with each extract target it declares re-rooted on its table. */

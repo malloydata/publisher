@@ -18,6 +18,7 @@
  * (`ExtractNotice`), never a finding, unless the column is declared exact.
  */
 
+import { identifier } from "../malloy_text";
 import { quoteIdentifier } from "../quoting";
 import {
    castAndCompareFix,
@@ -248,14 +249,27 @@ export function duckdbTypeOf(t: OriginType): string | undefined {
 
 /**
  * The head a suffix cast of Malloy `code` is written on: `code` when it is a
- * name or a call, `(code)` otherwise.
+ * name (quoted or not) or a call, `(code)` otherwise.
  */
 export function castHead(code: string): string {
-   return /^[A-Za-z_][\w.]*(\([^()]*\))?$/.test(code) ? code : `(${code})`;
+   return /^(?:[A-Za-z_][\w.]*|`(?:[^`\\]|\\.)*`)(\([^()]*\))?$/.test(code)
+      ? code
+      : `(${code})`;
+}
+
+/**
+ * A column's Malloy text: its own code, else its name as Malloy reads it,
+ * quoted when it is no bare name (`order date`, a keyword such as `select`).
+ */
+export function columnCode(column: {
+   readonly name: string;
+   readonly code?: string;
+}): string {
+   return column.code ?? identifier(column.name);
 }
 
 /** Malloy text `code` with `cast` applied: its template, or its suffix cast. */
-export function castText(code: string, cast: OriginCast): string {
+function castText(code: string, cast: OriginCast): string {
    // A function replacement: `code` is inserted as written, never read as
    // a replacement pattern (`$&`, `$1`).
    if (cast.template !== undefined) {
@@ -313,7 +327,7 @@ function memberFix(
    return castFix(
       target,
       own,
-      castText(path, fix),
+      castText(path.split(".").map(identifier).join("."), fix),
       true,
       `adds the member as its own column, ${own}; it does not remove ${column}, which still refuses the extract until it is taken out of the query${fix.note ? `; ${fix.note}` : ""}`,
    );
@@ -369,7 +383,7 @@ export function judgeExtractColumns(
                       castFix(
                          ctx.target,
                          column.name,
-                         castText(column.code ?? column.name, t.fix),
+                         castText(columnCode(column), t.fix),
                          t.fix.changesValues,
                          t.fix.note,
                       ),
@@ -403,7 +417,7 @@ export function judgeExtractColumns(
                        castFix(
                           ctx.target,
                           column.name,
-                          castText(column.code ?? column.name, numericFix),
+                          castText(columnCode(column), numericFix),
                           true,
                           numericFix.note,
                        ),
@@ -460,10 +474,7 @@ export function judgeExtractColumns(
                              castAndCompareFix(
                                 ctx.target,
                                 column.name,
-                                castText(
-                                   column.code ?? column.name,
-                                   t.textCast,
-                                ),
+                                castText(columnCode(column), t.textCast),
                                 t.textCast.note,
                              ),
                           ]

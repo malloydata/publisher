@@ -1203,6 +1203,8 @@ source: parens_join is credible.table('customers') extend {
 }
 #(materialize) storage="credible"
 source: composed is compose(st_reader, plain)
+#@ name="named_t" persist
+source: named_persist is st_reader extend { primary_key: id }
 #(materialize) storage="credible"
 source: joined_many is credible.table('customers') extend {
   primary_key: id
@@ -1230,6 +1232,8 @@ source: joined_many is credible.table('customers') extend {
          // read of it; a join's source is, second in its list included.
          ["b.malloy", message("parens_join", "st_reader")],
          ["b.malloy", message("composed", "st_reader")],
+         // persist anywhere among the line's keys, not only first.
+         ["b.malloy", message("named_persist", "st_reader")],
          ["b.malloy", message("joined_many", "st_reader")],
       ]);
    });
@@ -1755,6 +1759,44 @@ query: ok is pg.table('public.orders') -> { select: id }
             "extract-and-stored",
             12,
             "s.v declares both #(extract) and #@ persist: an extract is a copy that replaces its origin, and #@ persist stores a table in the source's own database, so keep one",
+         ],
+      ]);
+      expect(scan.declarations.map((d) => d.queryName)).toEqual(["ok"]);
+   });
+
+   it("fails the load for a #(rollup) or #@ preaggregate inside a definition that declares #(extract) (extract-and-stored)", async () => {
+      const scan = await scanExtracts({
+         packagePath: pkg({
+            "m.malloy": `##! experimental.persistence
+#(extract) into="credible.r"
+source: r is pg.table('public.orders') -> { select: id, amount } extend {
+  #(rollup) grain=[id]
+  measure: total is amount.sum()
+}
+
+#(extract) into="credible.p"
+source: p is pg.table('public.orders') -> { select: id, amount } extend {
+  #@ preaggregate
+  measure: total is amount.sum()
+}
+
+#(extract) into="credible.ok"
+source: ok is pg.table('public.orders') -> { select: id, amount } extend {
+  measure: total is amount.sum()
+}
+`,
+         }),
+      });
+      expect(scan.findings.map((f) => [f.code, f.line, f.message])).toEqual([
+         [
+            "extract-and-stored",
+            2,
+            "r declares both #(extract) and #(rollup): an extract is a copy that replaces its origin, and #(rollup) stores a table in the source's own database, so keep one",
+         ],
+         [
+            "extract-and-stored",
+            8,
+            "p declares both #(extract) and #@ preaggregate: an extract is a copy that replaces its origin, and #@ preaggregate stores a table in the source's own database, so keep one",
          ],
       ]);
       expect(scan.declarations.map((d) => d.queryName)).toEqual(["ok"]);

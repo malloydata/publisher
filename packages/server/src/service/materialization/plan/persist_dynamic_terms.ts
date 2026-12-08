@@ -893,7 +893,7 @@ function dynamicTerm(entry: object): DynamicTerm {
 }
 
 // ---------------------------------------------------------------------------
-// The one `where:` term classifier (materialization v2 plan, Consolidation):
+// The one `where:` term classifier:
 // every term of a compiled source by what it depends on beside the stored
 // columns: nothing (fixed), a given, the current time, or both.
 // ---------------------------------------------------------------------------

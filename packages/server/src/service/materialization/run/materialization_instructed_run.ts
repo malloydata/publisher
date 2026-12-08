@@ -57,6 +57,7 @@ import {
 } from "./build_upstreams";
 import { type BuildQueryMetadata } from "./build_query_tag";
 import type { IncrementalRunContext } from "./incremental_build";
+import { MergeKeyNullError } from "./incremental_apply";
 import type { UniquenessLedger } from "./inline_uniqueness";
 import type { Materialization } from "../../../storage/DatabaseInterface";
 import { tableNameParts, tableNamesMeet } from "../domain/table_name";
@@ -642,7 +643,8 @@ export function recordInstructedBuildFailure(
       ...(buildErr instanceof TableOwnershipError ||
       buildErr instanceof ContractCaptureFailedError ||
       buildErr instanceof SchemaIncompatibleError ||
-      buildErr instanceof UpstreamConnectionUnprovenError
+      buildErr instanceof UpstreamConnectionUnprovenError ||
+      buildErr instanceof MergeKeyNullError
          ? { code: buildErr.code }
          : {}),
    };

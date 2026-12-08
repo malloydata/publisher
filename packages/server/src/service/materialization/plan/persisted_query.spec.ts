@@ -263,18 +263,17 @@ describe("#@ persist on a named query", () => {
          "materialize-query-invalid",
       ],
       [
-         // The load rewrites a named `storage=` into an extract first; one
-         // that reaches the planner is refused, named or empty.
+         // Retired on a named query, named or empty: never rewritten.
          "a storage=",
          "#@ persist storage=lake",
-         "`storage=` places no table",
-         "persist-query-invalid",
+         "`storage=` is not read on `#@ persist` on a named query",
+         "persist-retired-key",
       ],
       [
          "an empty storage=",
          '#@ persist storage=""',
-         "`storage=` places no table",
-         "persist-query-invalid",
+         "`storage=` is not read on `#@ persist` on a named query",
+         "persist-retired-key",
       ],
       [
          "a line that does not parse",
@@ -298,6 +297,24 @@ describe("#@ persist on a named query", () => {
          expect(invalid[0].message).toContain(reason);
       },
    );
+
+   it("reports every key problem beside storage=, on a view as on a named query", async () => {
+      enable();
+      const line = '#@ persist storage=lake nmae="t"';
+      const codes = async (model: string) =>
+         ((await compiled(`${BASE}${model}`)).annotationFindings ?? [])
+            .filter((f) => f.outcome === "malformed")
+            .map((f) => f.code)
+            .sort();
+      const query = await codes(
+         `${line}\nquery: q is base -> { group_by: carrier }\n`,
+      );
+      const view = await codes(
+         `source: s is base extend {\n  ${line}\n  view: v is { group_by: carrier }\n}\n`,
+      );
+      expect(query).toEqual(["persist-retired-key", "persist-unknown-key"]);
+      expect(view).toEqual(query);
+   });
 
    it("builds a query over an ungated source declared in another file", async () => {
       const c = await compiledFiles({

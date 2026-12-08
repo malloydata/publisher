@@ -190,6 +190,27 @@ function stubSnowflakePool() {
 let restore: (() => void) | undefined;
 afterEach(() => restore?.());
 
+/**
+ * A connection's cleanup, given at most `ms` to settle. Closing a DuckDB
+ * connection whose attach is still dialing an unroutable catalog host can
+ * hang past the test's budget; the cleanup checks nothing, so it is cut off
+ * rather than left to time the test out.
+ */
+async function cleanup(
+   settle: () => Promise<unknown>,
+   ms = 5_000,
+): Promise<void> {
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   await Promise.race([
+      settle().catch(() => undefined),
+      new Promise((resolve) => {
+         timer = setTimeout(resolve, ms);
+         timer.unref?.();
+      }),
+   ]);
+   clearTimeout(timer);
+}
+
 // `dk_setup` carries a setupSQL, which a deployment must allow.
 let restoreSettings: (() => void) | undefined;
 beforeAll(() => {
@@ -231,7 +252,7 @@ describe("a connection's digest read without opening it", () => {
                   built,
                   m,
                ).getDigest();
-               await built.close().catch(() => undefined);
+               await cleanup(() => built.close());
                continue;
             }
             const connection =
@@ -243,7 +264,7 @@ describe("a connection's digest read without opening it", () => {
             CONNECTIONS.map((c) => c.name!).sort(),
          );
       } finally {
-         await live.releaseConnections();
+         await cleanup(() => live.releaseConnections());
          fs.rmSync(dir, { recursive: true, force: true });
       }
    });
@@ -264,7 +285,7 @@ describe("a connection's digest read without opening it", () => {
          // with a minimum starts that many logins as it is created.
          expect(calls).toEqual([{ min: 0 }]);
       } finally {
-         await live.releaseConnections();
+         await cleanup(() => live.releaseConnections());
          fs.rmSync(dir, { recursive: true, force: true });
       }
    });

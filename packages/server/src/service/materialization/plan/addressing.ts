@@ -396,7 +396,7 @@ class UnaddressableError extends Error {
  * A source whose connection has no digest (it did not resolve), so it has no
  * content address: it is not built and is answered live.
  */
-export class ConnectionUnresolvedError extends Error {
+class ConnectionUnresolvedError extends Error {
    readonly code = "connection_unresolved";
    constructor(source: PersistSource) {
       super(
@@ -415,7 +415,7 @@ export class ConnectionUnresolvedError extends Error {
  * by its key alone, never by connection, so neither source is given an
  * address: neither is built or served, and both are answered live.
  */
-export class AddressSharedAcrossConnectionsError extends Error {
+class AddressSharedAcrossConnectionsError extends Error {
    readonly code = ADDRESS_SHARED_ACROSS_CONNECTIONS;
    constructor(source: PersistSource, connections: readonly string[]) {
       super(
@@ -538,7 +538,7 @@ export type PlanAddresses = Readonly<
 >;
 
 /** Why a planned source has no address ({@link PlanAddresses}). */
-export interface UnaddressableSource {
+interface UnaddressableSource {
    unaddressable: string;
    /** Why, as a code a log may carry (`errorCodeOf`). */
    code?: string;

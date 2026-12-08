@@ -13,19 +13,13 @@
  */
 
 import {
-   FRESHNESS_WINDOW_PROBLEM,
-   freshnessFallbackProblem,
+   FRESHNESS_KEYS,
+   freshnessKeyProblem,
    freshnessWindowSeconds,
-   isFreshnessFallback,
    type DeclaredFreshness,
+   type FreshnessFallback,
 } from "../domain/freshness";
 import type { RouteTag } from "./declaration";
-
-/** The keys of a `freshness` group. */
-const FRESHNESS_GROUP_KEYS: ReadonlySet<string> = new Set([
-   "window",
-   "fallback",
-]);
 
 /** What a `freshness` group declares, or why it cannot be read. */
 type FreshnessGroupRead =
@@ -54,25 +48,16 @@ export function readFreshnessGroup(
             '`freshness` takes properties, as freshness.window="24h" or freshness.fallback="live"',
       };
    }
-   const unknownKeys = keys.filter((k) => !FRESHNESS_GROUP_KEYS.has(k));
+   const unknownKeys = keys.filter((k) => !FRESHNESS_KEYS.has(k));
    if (unknownKeys.length > 0) return { unknownKeys };
    const freshness: DeclaredFreshness = {};
-   if (keys.includes("window")) {
-      const window = tag.text(...path, "window");
-      if (
-         window === undefined ||
-         freshnessWindowSeconds(window) === undefined
-      ) {
-         return { invalid: FRESHNESS_WINDOW_PROBLEM };
-      }
-      freshness.window = window.trim();
-   }
-   if (keys.includes("fallback")) {
-      const fallback = tag.text(...path, "fallback");
-      if (!isFreshnessFallback(fallback)) {
-         return { invalid: freshnessFallbackProblem(fallback)! };
-      }
-      freshness.fallback = fallback;
+   for (const key of ["window", "fallback"] as const) {
+      if (!keys.includes(key)) continue;
+      const value = tag.text(...path, key);
+      const invalid = freshnessKeyProblem(key, value);
+      if (invalid !== undefined) return { invalid };
+      if (key === "window") freshness.window = value!.trim();
+      else freshness.fallback = value as FreshnessFallback;
    }
    return { freshness };
 }

@@ -16,11 +16,12 @@ import {
 import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { compilePackageBuildPlan } from "../plan/build_plan_compile";
-import { derivePackagePlan, sharedTables } from "../plan/build_plan";
+import { derivePackagePlan } from "../plan/build_plan";
+import { sharedTables } from "../plan/eligibility_collect";
 import { loadGateText } from "../plan/load_gate_text";
 import type { BuildInstruction } from "../domain/types";
 import { computeSourceEntityId } from "../plan/addressing";
-import { foldDistinctTableNames, planAddresses } from "../plan/build_plan";
+import { foldDistinctTableNames, planAddresses } from "../plan/addressing";
 import { deriveSelfInstructions } from "./run_instructions";
 
 const ADDRESS = "shared";

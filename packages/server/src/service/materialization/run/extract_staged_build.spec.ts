@@ -16,6 +16,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
+import { withQueryMetadataOn } from "../../../test_helpers/materialization_service_harness";
 import { recordConnectionType } from "../../connection_type";
 import { installDuckDBStatementGate } from "../../duckdb_statement_gate";
 import { describeExtractColumns } from "../../extracts/describe_extract";
@@ -302,22 +303,16 @@ describe("a staged build whose read ends early", () => {
       await duck.runSQL("CREATE TABLE early (id INTEGER, w INTEGER)");
       await duck.runSQL("INSERT INTO early VALUES (1, 1), (2, 2)");
       const p = { ...planned("early", "number"), incremental: undefined };
+      const own = duck.runSQLStream.bind(duck);
+      duck.runSQLStream = async function* (sql: string) {
+         for await (const row of own(sql, { rowLimit: 100 })) {
+            yield row;
+            return;
+         }
+      };
       const failed = await build(p, 1, {
          ...context(["id", "w"]),
          originReads: undefined,
-         originStreams: new Map([
-            [
-               "duckdb",
-               async function* (_c: unknown, _config: unknown, sql: string) {
-                  for await (const row of duck.runSQLStream(sql, {
-                     rowLimit: 100,
-                  })) {
-                     yield row;
-                     return;
-                  }
-               },
-            ],
-         ]) as never,
       });
       expect(failed.failure).toMatchObject({ retryable: false });
       expect(failed.failure?.reason).toContain(
@@ -328,6 +323,61 @@ describe("a staged build whose read ends early", () => {
             `SELECT count(*) AS n FROM duckdb_tables() WHERE table_name = '${p.address}__g1'`,
          ),
       ).toEqual([{ n: "0" }]);
+   });
+});
+
+describe("a staged build's origin reads", () => {
+   withQueryMetadataOn();
+
+   it("carry the run's query metadata, full and incremental, the enforced layer winning", async () => {
+      await duck.runSQL("CREATE TABLE tagged (id INTEGER, w INTEGER)");
+      await duck.runSQL("INSERT INTO tagged VALUES (1, 1), (2, 2)");
+      const bags: unknown[] = [];
+      const original = duck.runSQLStream.bind(duck);
+      const spy = spyOn(duck, "runSQLStream").mockImplementation(
+         (sql, options) => {
+            bags.push(options?.queryMetadata);
+            return original(sql, options);
+         },
+      );
+      const ctx: ExtractBuildContext = {
+         ...context(["id", "w"]),
+         environment: {
+            getApiConnection: () =>
+               ({
+                  name: "duck",
+                  type: "duckdb",
+                  queryMetadata: { billing: "self" },
+                  queryMetadataEnforced: { billing: "cc-1" },
+               }) as never,
+            getStorageDestination: () => lake.destination,
+            getEnvironmentPath: () => lake.environmentPath,
+         },
+         buildMetadata: {
+            packageMaterialization: {
+               queryMetadata: { team: "finance" },
+            } as never,
+            context: { queryClass: "materialize", runId: "run-7" },
+         },
+      };
+      try {
+         const p = planned("tagged", "number");
+         const first = await build(p, 1, ctx);
+         expect(first.failure).toBeUndefined();
+         await duck.runSQL("INSERT INTO tagged VALUES (3, 3)");
+         const second = await build(p, 2, ctx, first.entry);
+         expect(second.failure).toBeUndefined();
+      } finally {
+         spy.mockRestore();
+      }
+      const expected = {
+         team: "finance",
+         billing: "cc-1",
+         class: "materialize",
+         run_id: "run-7",
+         source: "tagged",
+      };
+      expect(bags).toEqual([expected, expected]);
    });
 });
 
@@ -397,22 +447,15 @@ describe("a staged incremental build", () => {
          return (real as (...a: unknown[]) => never).call(this, sql, ...rest);
       });
       try {
+         const own = duck.runSQLStream.bind(duck);
+         duck.runSQLStream = (sql: string) => {
+            events.push("read");
+            return own(sql, { rowLimit: 1000 });
+         };
          const g2 = await build(
             p,
             2,
-            {
-               ...context([]),
-               originReads: undefined,
-               originStreams: new Map([
-                  [
-                     "duckdb",
-                     (_c: unknown, _config: unknown, sql: string) => {
-                        events.push("read");
-                        return duck.runSQLStream(sql, { rowLimit: 1000 });
-                     },
-                  ],
-               ]) as never,
-            },
+            { ...context([]), originReads: undefined },
             g1.entry,
          );
          expect(g2.failure).toBeUndefined();
@@ -504,18 +547,13 @@ describe("a staged build whose origin sends text that is not valid Unicode", () 
          incremental: undefined,
          sql: "SELECT id, CAST(w AS VARCHAR) AS w FROM surrogate",
       };
+      duck.runSQLStream = async function* () {
+         // As an NVARCHAR holding a lone surrogate arrives.
+         yield { id: 1, w: "\uD800", __publisher_total: 1 };
+      };
       const failed = await build(p, 1, {
          ...context([]),
          originReads: undefined,
-         originStreams: new Map([
-            [
-               "duckdb",
-               async function* () {
-                  // As an NVARCHAR holding a lone surrogate arrives.
-                  yield { id: 1, w: "\uD800", __publisher_total: 1 };
-               },
-            ],
-         ]) as never,
       });
       expect(failed.failure).toMatchObject({ retryable: false });
       expect(failed.failure?.reason).toContain(
