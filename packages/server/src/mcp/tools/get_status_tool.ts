@@ -3,7 +3,10 @@
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { components } from "../../api";
-import type { StatusReader } from "../../service/environment_ports";
+import type {
+   ServerStatusBody,
+   StatusReader,
+} from "../../service/environment_ports";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
 import { jsonResource, jsonToolError } from "../tool_response";
@@ -68,7 +71,8 @@ function materializationCounts(packages: readonly StatusPackage[]) {
  * package or its whole environment, and the connections and destinations
  * held down in that environment, with that package's own sandbox. Once the
  * server has initialized, a package it neither serves, loads nor failed to
- * load answers not found, as `list_packages` does.
+ * load answers not found, as `list_packages` does. A package on its first
+ * load is named in its environment's `loading`, not `packages`.
  */
 export function registerGetStatusTool(
    mcpServer: McpServer,
@@ -84,8 +88,12 @@ export function registerGetStatusTool(
       uri: () => buildMalloyUri({}, "getStatus"),
       identifier: () => "server",
       run: async (_params, uri) => {
-         const status = await environmentStore.getStatus();
-         if (scope && !(await scopedPackageKnown(environmentStore, scope))) {
+         // On a package URL, one snapshot with first loads in it, so the
+         // not-found check and the body agree.
+         const status = await environmentStore.getStatus({
+            includeLoading: scope !== undefined,
+         });
+         if (scope && !scopedPackageKnown(status, scope)) {
             return jsonToolError(
                uri,
                getNotFoundError(packageNotFoundContext(scope)),
@@ -115,13 +123,22 @@ export function registerGetStatusTool(
                      inPackageScope(scope, environment.name, pkg.name),
                   );
                   const materialization = materializationCounts(packages);
-                  return {
-                     name: environment.name,
+                  // Only a package URL's snapshot has first loads in it. A
+                  // reload is loading too, but its copy serves.
+                  const firstLoad = (pkg: StatusPackage) =>
+                     pkg.status?.loading === true &&
+                     pkg.status.serving === false;
+                  const names = (list: StatusPackage[]) =>
                      // Optional in the schema but always set by listPackages;
                      // filtered rather than emitted as a null.
-                     packages: packages
+                     list
                         .map((pkg) => pkg.name)
-                        .filter((name): name is string => name !== undefined),
+                        .filter((name): name is string => name !== undefined);
+                  const loading = names(packages.filter(firstLoad));
+                  return {
+                     name: environment.name,
+                     packages: names(packages.filter((pkg) => !firstLoad(pkg))),
+                     ...(loading.length > 0 && { loading }),
                      ...(materialization.length > 0 && { materialization }),
                   };
                }),
@@ -144,13 +161,14 @@ export function registerGetStatusTool(
 /**
  * Whether the server knows the package URL's package: it serves it, is
  * loading it, failed to load it or its environment, or has not finished
- * starting and so cannot say yet.
+ * starting and so cannot say yet. `status` must be read with
+ * `includeLoading`, or a first load reads as unknown. `list_packages` asks
+ * the same question, so the two answer not found alike.
  */
-async function scopedPackageKnown(
-   environmentStore: StatusReader,
+export function scopedPackageKnown(
+   status: ServerStatusBody,
    scope: PackageUrlScope,
-): Promise<boolean> {
-   const status = await environmentStore.getStatus({ includeLoading: true });
+): boolean {
    if (!status.initialized) return true;
    const listed = status.environments.some(
       (environment) =>

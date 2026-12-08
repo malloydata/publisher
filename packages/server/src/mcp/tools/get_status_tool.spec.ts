@@ -171,6 +171,38 @@ describe("get_status", () => {
       );
    });
 
+   it("on a package URL, names a package on its first load in `loading`, from the snapshot it checked", async () => {
+      const handler = captureHandler(
+         {
+            getStatus: async (options) =>
+               ({
+                  initialized: true,
+                  operationalState: "serving",
+                  version: "9.9.9",
+                  environments: [
+                     {
+                        name: "local",
+                        packages: options?.includeLoading
+                           ? [
+                                {
+                                   name: "orders",
+                                   status: { loading: true, serving: false },
+                                },
+                             ]
+                           : [],
+                     },
+                  ],
+               }) as never,
+         },
+         { environment: "local", package: "orders" },
+      );
+      const result = await handler();
+      expect(result.isError).not.toBe(true);
+      expect(parse(result).environments).toEqual([
+         { name: "local", packages: [], loading: ["orders"] },
+      ]);
+   });
+
    it("on a package URL, does not answer not found for a package that failed to load", async () => {
       const handler = captureHandler(
          {

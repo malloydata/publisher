@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { EnvironmentCatalog } from "../../service/environment_ports";
+import type {
+   EnvironmentCatalog,
+   StatusReader,
+} from "../../service/environment_ports";
+import { scopedPackageKnown } from "./get_status_tool";
 import { compareNamesIgnoringCase } from "../../compare_text";
 import {
    type CatalogEnvironment,
@@ -41,12 +45,14 @@ Takes no arguments.`;
  * Alphabetical, ignoring case, as get_context lists: environments by name,
  * and each environment's packages by name, those that failed among the rest.
  *
- * With `scope` (a package URL), it lists only that package, and answers
- * not found when the server lists that environment cleanly without it.
+ * With `scope` (a package URL), it lists only that package, marked
+ * `loading: true` on its first load. It answers not found only when neither
+ * the catalog nor `get_status`'s check (`scopedPackageKnown`) knows the
+ * package, so the two tools answer not found alike.
  */
 export function registerListPackagesTool(
    mcpServer: McpServer,
-   environmentStore: EnvironmentCatalog,
+   environmentStore: EnvironmentCatalog & StatusReader,
    scope?: PackageUrlScope,
 ): void {
    registerGuardedTool(mcpServer, {
@@ -59,12 +65,19 @@ export function registerListPackagesTool(
       identifier: () => "environments",
       errorPayload: { environments: [] },
       run: async (_params, uri) => {
-         // On a package URL, loading packages too, so one on its first load
-         // is not answered as not found; they are not listed.
+         // On a package URL, loading packages too: one on its first load is
+         // listed with `loading: true`, not answered as an empty environment.
          const catalog = await readPackageCatalog(environmentStore, {
             includeLoading: scope !== undefined,
          });
-         if (scope && !scopedPackageListed(catalog, scope)) {
+         if (
+            scope &&
+            !scopedPackageListed(catalog, scope) &&
+            !scopedPackageKnown(
+               await environmentStore.getStatus({ includeLoading: true }),
+               scope,
+            )
+         ) {
             return jsonToolError(
                uri,
                getNotFoundError(packageNotFoundContext(scope)),
@@ -77,11 +90,7 @@ export function registerListPackagesTool(
                .map((env) => ({
                   ...env,
                   packages: env.packages
-                     .filter(
-                        (pkg) =>
-                           (scope === undefined || !pkg.loading) &&
-                           inPackageScope(scope, env.name, pkg.name),
-                     )
+                     .filter((pkg) => inPackageScope(scope, env.name, pkg.name))
                      .sort((a, b) => compareNamesIgnoringCase(a.name, b.name)),
                }))
                .sort((a, b) => compareNamesIgnoringCase(a.name, b.name)),

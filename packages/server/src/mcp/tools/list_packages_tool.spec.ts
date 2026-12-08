@@ -101,6 +101,12 @@ describe("list_packages", () => {
                getFailedPackages: () => new Map([["broken", "bad manifest"]]),
             };
          },
+         getStatus: async () => ({
+            initialized: true,
+            environments: [
+               { name: "ok", packages: [{ name: "sales" }, { name: "other" }] },
+            ],
+         }),
       };
 
       it("lists only that package", async () => {
@@ -135,6 +141,49 @@ describe("list_packages", () => {
                `Resource not found: package '${scope.package}' in environment '${scope.environment}'`,
             );
          }
+      });
+
+      it("lists the package on its first load as loading, not as an empty environment", async () => {
+         const loadingStore = {
+            ...store,
+            getEnvironment: async () => ({
+               getStaleCompileErrors: () => new Map(),
+               listPackages: async ({ includeLoading = false } = {}) =>
+                  includeLoading
+                     ? [
+                          {
+                             name: "sales",
+                             status: { loading: true, serving: false },
+                          },
+                       ]
+                     : [],
+               getFailedPackages: () => new Map(),
+            }),
+         };
+         const result = await listPackages(loadingStore, {
+            environment: "ok",
+            package: "sales",
+         });
+         expect(parse(result)).toEqual({
+            environments: [
+               { name: "ok", packages: [{ name: "sales", loading: true }] },
+            ],
+         });
+      });
+
+      // The same check get_status makes, so the two answer not found alike.
+      it("does not answer not found before the server has initialized", async () => {
+         const result = await listPackages(
+            {
+               ...store,
+               getStatus: async () => ({
+                  initialized: false,
+                  environments: [],
+               }),
+            },
+            { environment: "ok", package: "nope" },
+         );
+         expect(result.isError).toBe(false);
       });
 
       it("keeps an environment whose listing failed, since it cannot say", async () => {
