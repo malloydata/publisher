@@ -1,5 +1,5 @@
 ---
-"@malloy-publisher/server": patch
+"@malloy-publisher/server": minor
 ---
 
 A rollup's container follows the same rule as a `#(materialize)` table's
