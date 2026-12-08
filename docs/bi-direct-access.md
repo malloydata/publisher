@@ -40,7 +40,9 @@ without re-modelling them in the tool, and without a second copy in another ware
 - **Tables in the author's own warehouse.** A `#(materialize)` table built in Snowflake, BigQuery or
   Postgres is already reachable by any BI tool with that warehouse's credentials. This design covers
   only the managed DuckLake catalog, which no BI tool can reach today.
-- **Origins.** Nothing here exposes the tables an extract or a stored source reads from.
+- **Origins.** Nothing here exposes the tables an extract or a stored source reads from. They
+  appear in this design only as what an exposed copy is traced back to, to compare it with gated
+  sources ([rule 2](#which-tables)).
 - **A gated table read past its gate.** See [section 6](#6-exposure-and-security).
 
 ## 2. What each BI tool needs
@@ -145,7 +147,9 @@ credentials, and the physical names, inside a component Publisher controls.
   serving, and its failure takes no package down.
 - **Publisher owns what it exposes**: the exposure policy ([section 6](#6-exposure-and-security)),
   the stable names ([section 7](#7-naming)), and the manifest the sidecar reads them from. The
-  sidecar decides nothing about which tables exist.
+  sidecar decides nothing about which tables exist. The one judgement it makes is per credential:
+  it evaluates the `#(authorize)` predicates Publisher compiles into the manifest against the
+  credential's attributes ([Gated tables](#gated-tables)).
 - **Credentials are per user and read-only**, issued by the control plane in the managed offering
   and listed by the operator in open source. Postgres wire cannot sit behind the HTTP gateway that
   fronts Publisher, so the sidecar authenticates its own connections
@@ -287,8 +291,8 @@ cannot build or serve. The exposure is left out of the manifest, the package loa
 the package carries a warning (sketch: `expose-not-served`, with a reason naming the cause). Only
 what is wrong in the author's text fails the load: a malformed `expose=` (`expose-invalid`) and two
 exposures that take one view name (`expose-name-collision`). An exposure that was served and later
-fails a check is withdrawn the same way: its view leaves the next manifest version, with the same
-warning.
+fails a check is withdrawn the same way, with the same warning; the withdrawal takes effect at once,
+without waiting for a credential's pin ([Consistency](#consistency)).
 
 An exposure is served only when all of these hold:
 
@@ -304,11 +308,16 @@ An exposure is served only when all of these hold:
    physical relations they read, and any overlap refuses the exposure, naming the gated source:
    - **Copies expand to their origins, on both sides and transitively.** An extract's copy, a stored
      table, a rollup and a chained extract each stand for the relations their build reads, expanded
-     until only origin relations remain. A gated source over a copy of `public.orders` therefore
-     overlaps an exposure over `public.orders` itself, and over any other copy of it.
+     until only origin relations remain. An exposed extract of `public.orders` therefore overlaps a
+     gated source over `public.orders` itself, and one over any other copy of it.
    - **Joins count as reads.** A gate follows the entry point's chain and never a join, so a source
      that joins a gated source reads the gated source's rows ungated; every relation a join reaches
      is in the set.
+   - **Names are compared resolved and fully qualified**: catalog (or project or database), schema
+     and table, after the connection's default schema, search path and case folding, with the
+     connection's identity. So `pg.table('orders')` and `pg.table('public.orders')` overlap when
+     the connection's search path puts `orders` in `public`. A name that cannot be resolved is
+     refused (reason `reads_undetermined`).
    - **`.sql()` is reduced to the tables its SQL names**, parsed, with the connection's identity
      (as [extracts.md](extracts.md#the-tables-name) identifies a connection), not to the SQL text.
      When the tables cannot be determined (the parse fails, a table function, a dynamic name), the
@@ -358,8 +367,11 @@ gate per credential, never an operator override ([open question 2](#10-open-ques
 step relaxes rule 2 for one credential, never for the exposure as a whole:
 
 - **First, `#(authorize)`.** Each credential carries attributes (the givens a gateway would set for
-  that person: role, organization, region). The sidecar evaluates every `#(authorize)` among the
-  gated sources that overlap the exposure (rule 2) against those attributes, when the credential is
+  that person: role, organization, region). Publisher compiles every `#(authorize)` among the gated
+  sources that overlap the exposure (rule 2) into a boolean expression over those givens, and the
+  manifest carries it with the names of the givens it reads; a gate that reads anything but givens
+  is not compiled, and the exposure stays refused. The sidecar evaluates the expressions in its own
+  DuckDB, with the credential's attributes bound as values, when the credential is
   issued and whenever the manifest or the credential changes. If all admit it, the credential may be
   granted the view; if any does not, or one cannot be evaluated from the attributes alone, it may
   not. No row is filtered, so the view is the same table for everyone admitted.
@@ -376,11 +388,12 @@ offering only issues credentials whose attributes come from the identity provide
 ### Audit: the access record
 
 The sidecar writes one [access record](access-record.md) per statement it runs or refuses, in the
-same format: `event: access`, the credential's user as the caller, `decision: "ungated"` (or
-`filtered` for a per-credential view), the views read, `rowCount`, `durationMs`, and an outcome for
-a refusal. Sketch: a new `route: "bi"` so a record can be told from the raw-SQL route's. Catalog
-introspection queries are counted, not recorded one by one, or a single Power BI refresh writes
-hundreds of lines.
+same format: `event: access`, the credential's user as the caller, and the existing `decision`
+values: `ungated` for an exposure no gate overlaps, `admitted` for a credential an `#(authorize)`
+admitted with no row filter, and `filtered` for a per-credential view; the views read, `rowCount`,
+`durationMs`, and an outcome for a refusal. Sketch: a new `route: "bi"` so a record can be told from
+the raw-SQL route's. Catalog introspection queries are counted, not recorded one by one, or a single
+Power BI refresh writes hundreds of lines.
 
 ### Limits on query cost
 
@@ -459,15 +472,20 @@ one view name fail the load (sketch code: `expose-name-collision`).
   `?since=<version>`) and reports the versions its credentials pin. Until a pin moves, its views
   read the previous generation, which still exists: Publisher's reclaimer keeps every generation
   and snapshot that a pinned version refers to, plus the sidecar's statement timeout. So lag costs
-  freshness, by at most one poll plus the pin's hold, and never a query. A withdrawn exposure leaves
-  at the next pin, the same way.
+  freshness, by at most one poll plus the pin's hold, and never a query.
+- **Withdrawal does not wait for a pin.** Only additive changes (a new generation, a new column, a
+  new view) wait for the next pin. A withdrawal for security (a gate added that overlaps the
+  exposure, a grant or credential revoked, a check that now fails) takes effect at once: the sidecar
+  drops the view from every pin and refuses any statement that names it, mid-session and
+  mid-refresh. A broken refresh is the right outcome there. A statement already running finishes,
+  bounded by the statement timeout.
 - **Columns are a contract.** An Import model, a Tableau extract and a Looker explore all fix the
   columns they read. The manifest records each view's columns and types. A change that adds a column
   changes the view in place. One that removes, renames or retypes a column refuses that exposure
   (reason `contract_changed`, naming the column) and keeps the package loading. The view is
   withdrawn until the author either restores the column or changes the exposed name, which
-  publishes a new view and drops the old one, on purpose. The contract is checked at load, and again at bind, because an upstream type change surfaces only
-  when a build reads it ([open question 11](#10-open-questions)).
+  publishes a new view and drops the old one, on purpose. The contract is checked at load, and
+  again at bind, because an upstream type change surfaces only when a build reads it ([open question 11](#10-open-questions)).
 
 ## 8. Open source and the managed offering
 
