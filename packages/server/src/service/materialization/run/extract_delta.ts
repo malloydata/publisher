@@ -46,7 +46,11 @@ import {
    refuseOnFindings,
    type ExtractOriginRead,
 } from "./extract_origin_read";
-import { replaceStatements } from "./incremental_apply";
+import {
+   isMergeKeyGuardFailure,
+   isMergeKeyNullFailure,
+   replaceStatements,
+} from "./incremental_apply";
 import {
    inTransaction,
    type IsolatedSessionConnection,
@@ -263,41 +267,29 @@ export async function commitDelta(
             addedColumns(read),
             order,
          );
-         if (incremental.mergeKey !== undefined) {
-            await refuseBadMergeKeys(
-               session,
-               staged,
-               quoteIdentifier(incremental.mergeKey, STORAGE_DIALECT),
-               `${planned.label ?? planned.queryName}'s merge_key="${incremental.mergeKey}"`,
-               order.generation,
-            );
-         }
-         // By merge_key=, else the range it read, NULL watermarks included:
-         // a row gone at the origin goes from the copy too.
+         // By merge_key=, its MERGE refusing a NULL or repeated key, else
+         // the range it read, NULL watermarks included: a row gone at the
+         // origin goes from the copy too.
+         const mergeKeys = incremental.mergeKey ? [incremental.mergeKey] : [];
+         const replaced =
+            text === undefined
+               ? undefined
+               : deltaPredicate(
+                    watermark,
+                    { after: watermarkLiteralSql(kind, text, STORAGE_DIALECT) },
+                    boundOf(kind, watermark, STORAGE_DIALECT),
+                 );
          for (const statement of replaceStatements({
             dialect: STORAGE_DIALECT,
             quotedTablePath: target,
             deltaSQL: `SELECT * FROM ${staged}`,
             columns,
-            mergeKeys:
-               incremental.mergeKey !== undefined ? [incremental.mergeKey] : [],
-            ...(text !== undefined
-               ? {
-                    replaced: deltaPredicate(
-                       watermark,
-                       {
-                          after: watermarkLiteralSql(
-                             kind,
-                             text,
-                             STORAGE_DIALECT,
-                          ),
-                       },
-                       boundOf(kind, watermark, STORAGE_DIALECT),
-                    ),
-                 }
-               : {}),
+            mergeKeys,
+            ...(replaced ? { replaced } : {}),
          })) {
-            await session.runSQL(statement);
+            await session.runSQL(statement).catch((error: unknown) => {
+               throw mergeKeyRefusal(error, order) ?? error;
+            });
          }
       } finally {
          await session.runSQL(`DROP TABLE IF EXISTS ${staged}`).catch(() => {});
@@ -386,28 +378,20 @@ async function reachedAt(
 }
 
 /**
- * Refuse a delta whose merge keys are NULL or repeated: replacing by such a
- * key would drop or double rows (`extract-merge-key-invalid`).
+ * The refusal (`extract-merge-key-invalid`) of a delta whose merge's guard
+ * found a NULL or repeated key: replacing by such a key would drop or double
+ * rows. Undefined for any other failure.
  */
-async function refuseBadMergeKeys(
-   session: DuckDBConnection,
-   staged: string,
-   key: string,
-   /** `<q>'s merge_key="<column>"`. */
-   named: string,
-   generation: number,
-): Promise<void> {
-   const [row] = await rowsOf(
-      session,
-      `SELECT count(*) FILTER (WHERE ${key} IS NULL) AS nulls, count(${key}) - count(DISTINCT ${key}) AS repeats FROM ${staged}`,
+function mergeKeyRefusal(
+   error: unknown,
+   order: ExtractBuildOrder,
+): ExtractReseedError | undefined {
+   const nullKey = isMergeKeyNullFailure(error);
+   if (!nullKey && !isMergeKeyGuardFailure(error)) return undefined;
+   const { planned, generation } = order;
+   return new ExtractReseedError(
+      `${planned.label ?? planned.queryName}'s merge_key="${planned.incremental!.mergeKey}" is ${nullKey ? "null" : "not unique"} in the delta of generation ${generation}: a merge needs a key that is non-null and unique within each delta, so ${generation} was not written`,
+      "merge_key_invalid",
+      "extract-merge-key-invalid",
    );
-   const nulls = Number(row?.nulls ?? 0);
-   const repeats = Number(row?.repeats ?? 0);
-   if (nulls > 0 || repeats > 0) {
-      throw new ExtractReseedError(
-         `${named} is ${nulls > 0 ? "null" : "not unique"} in the delta of generation ${generation}: a merge needs a key that is non-null and unique within each delta, so ${generation} was not written`,
-         "merge_key_invalid",
-         "extract-merge-key-invalid",
-      );
-   }
 }

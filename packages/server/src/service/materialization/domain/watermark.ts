@@ -203,13 +203,12 @@ export type DeltaRange =
 
 /** `compared` (a column, as compared) inside `range`. */
 export function rangeSql(compared: string, range: DeltaRange): string {
-   const terms = [
-      ...(range.after !== undefined ? [`${compared} > ${range.after}`] : []),
-      ...(range.through !== undefined
-         ? [`${compared} <= ${range.through}`]
-         : []),
-   ];
-   return terms.join(" AND ");
+   return [
+      range.after !== undefined && `${compared} > ${range.after}`,
+      range.through !== undefined && `${compared} <= ${range.through}`,
+   ]
+      .filter(Boolean)
+      .join(" AND ");
 }
 
 /**
