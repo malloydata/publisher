@@ -10,11 +10,11 @@ SPDX-License-Identifier: MIT
 
 # A delta writes a row that lands late, and counts one it cannot reach
 
-A `timestamp` watermark's range ends at the run's own clock. Its START used to
-be the previous run's clock too, so a row stamped before that run started but
-loaded after it sat below every later range: never written, while the source
-kept refreshing by delta and serving an undercount. A delta now starts at the
-newest watermark the TABLE holds, so such a row is read however late it lands.
+
+A `timestamp` watermark's delta starts at the newest watermark the TABLE holds
+at or below the boundary the previous run recorded, and reads through the
+source's newest value. A row stamped before the previous run but loaded after
+it is above that start, so it is read however late it lands.
 
 A row stamped below even that point is out of every delta's reach. The run
 counts it (`lateRows` on its manifest entry, a `persist-incremental-late-rows`
@@ -22,8 +22,11 @@ warning on the package), and a `reseed` recovers it. (`lookback=`, which starts
 deltas far enough back to read such rows themselves, is
 `incremental-delta-lookback`.)
 
-The timestamps are relative to the clock (`now()` in UTC), since what matters
-is where each row sits against the runs' own start times.
+The recorded boundary of a zone-less `timestamp` is capped at the run's clock
+less twelve hours, so a row stamped within half a day of a run is read again by
+the next one. The rows here are stamped days apart, so where each delta starts
+is decided by the stored rows and not by that cap. The timestamps are relative
+to the clock (`now()` in UTC).
 
 ## Publisher
 
@@ -36,11 +39,11 @@ is where each row sits against the runs' own start times.
 
 ## Mutate orders_pg.ivl_events
 
-Stamped three and two hours ago, well before the first run.
+Stamped three and two days ago, well before the first run.
 
 ```sql
-UPDATE ivl_events SET loaded_at = (now() AT TIME ZONE 'UTC') - INTERVAL '3 hours' WHERE id = 1;
-UPDATE ivl_events SET loaded_at = (now() AT TIME ZONE 'UTC') - INTERVAL '2 hours' WHERE id = 2;
+UPDATE ivl_events SET loaded_at = (now() AT TIME ZONE 'UTC') - INTERVAL '3 days' WHERE id = 1;
+UPDATE ivl_events SET loaded_at = (now() AT TIME ZONE 'UTC') - INTERVAL '2 days' WHERE id = 2;
 ```
 
 ## Model ivl.malloy
@@ -56,24 +59,24 @@ source: events is ev -> { select: id, amount, loaded_at }
 
 ## Publish
 
-Build 1 seeds both rows. Its boundary is its own start time.
+Build 1 seeds both rows. Its boundary is the newest stored row, two days ago.
 
 ## Mutate orders_pg.ivl_events
 
-**The late row.** Stamped an hour ago: above the newest stored row (two hours
-ago), below build 1's start. It lands only now. Row 9 is stamped tomorrow: a
-delta's range ends at its run's clock, so it leaves row 9 for later, where a
-rebuild would store it. Its absence below is what shows build 2 was a delta.
+**The late row.** Row 3 is stamped thirty-six hours ago: above the newest stored
+row, below build 1's start. It lands only now. Row 9 is stamped tomorrow: a delta
+reads through the source's newest value, so it is copied at once, but the
+boundary a run records never passes its clock, so row 9 moves no delta's start.
 
 ```sql
-INSERT INTO ivl_events (id, amount, loaded_at) VALUES (3, 300, (now() AT TIME ZONE 'UTC') - INTERVAL '1 hour');
+INSERT INTO ivl_events (id, amount, loaded_at) VALUES (3, 300, (now() AT TIME ZONE 'UTC') - INTERVAL '36 hours');
 INSERT INTO ivl_events (id, amount, loaded_at) VALUES (9, 900, (now() AT TIME ZONE 'UTC') + INTERVAL '1 day');
 ```
 
 ## Publish
 
-Build 2 is a delta from the newest stored row, so it reads the late row. From
-build 1's start time it would have read nothing.
+Build 2 is a delta from the newest stored row, two days ago, so it reads the late
+row. Had it started at build 1's start time, it would have missed it.
 
 ## SQL the delta wrote the late row
 
@@ -88,10 +91,11 @@ Expect:
 | 1  | 10     |
 | 2  | 20     |
 | 3  | 300    |
+| 9  | 900    |
 
 ## Query served equals live
 
-Up to the clock, which is all a delta has been asked to cover.
+Up to the clock.
 
 ```malloy
 run: events -> { where: loaded_at < now; aggregate: n is count(), total is amount.sum() }
@@ -105,17 +109,18 @@ Expect:
 
 ## Mutate orders_pg.ivl_events
 
-**A row below the newest stored one.** Stamped ninety minutes ago, under the
-hour-old row the table now holds, so the next delta starts above it.
+**A row below the newest stored one.** Stamped forty hours ago, under row 3, the
+newest stored row at or below the boundary build 2 recorded, so the next delta
+starts above it.
 
 ```sql
-INSERT INTO ivl_events (id, amount, loaded_at) VALUES (4, 400, (now() AT TIME ZONE 'UTC') - INTERVAL '90 minutes');
+INSERT INTO ivl_events (id, amount, loaded_at) VALUES (4, 400, (now() AT TIME ZONE 'UTC') - INTERVAL '40 hours');
 ```
 
 ## Publish
 
-Build 3's delta cannot reach row 4, and its late-row check finds it in the
-window just below the delta's start.
+Build 3's delta starts at row 3 and cannot reach row 4. Its late-row check finds
+row 4 in the window just below the delta's start.
 
 ## Warns ivl
 
@@ -124,19 +129,21 @@ cites: persist-incremental-late-rows
 ## SQL the stored table still lacks it
 
 ```sql
-SELECT count(*) AS n FROM ivl_rows;
+SELECT id, amount FROM ivl_rows ORDER BY id;
 ```
 
 Expect:
 
-| n |
-| - |
-| 3 |
+| id | amount |
+| -- | ------ |
+| 1  | 10     |
+| 2  | 20     |
+| 3  | 300    |
+| 9  | 900    |
 
 ## Publish (reseed)
 
-Build 4 rebuilds the table in full, which recovers row 4 (and stores row 9,
-since a rebuild reads every row).
+Build 4 rebuilds the table in full, which recovers row 4.
 
 ## SQL a reseed recovers it
 
