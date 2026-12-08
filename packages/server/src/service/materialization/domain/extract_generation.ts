@@ -76,6 +76,12 @@ export interface PlannedExtract {
    sourceName?: string;
    /** A view target's view. */
    viewName?: string;
+   /**
+    * A named query target's source: the one its compiled query reads
+    * (`structRef`), as the query path names a `queryName` run's source.
+    * Never on the wire.
+    */
+   runTargetSource?: string;
    /** How a message names it: its query, or a view as `s.v`; absent, `queryName`. */
    label?: string;
    /** Package-relative path of the file that declares it. */
@@ -87,8 +93,8 @@ export interface PlannedExtract {
     */
    modelQueryMetadata?: Record<string, string>;
    /**
-    * The `#@ query_metadata` of the source it reads by name (a view's or a
-    * query-shaped source's `sourceName`), as a query against that source
+    * The `#@ query_metadata` of the source it reads (`sourceName`, else a
+    * named query's `runTargetSource`), as a query against that source
     * reads it (`Model.getDeclaredSourceQueryMetadata`): over its file's.
     * Never on the wire.
     */

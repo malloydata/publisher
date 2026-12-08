@@ -15,13 +15,9 @@ import { Package } from "./package";
 function plannedIn(
    modelPath: string,
    queryName: string,
-   sourceName?: string,
+   names: { sourceName?: string; runTargetSource?: string } = {},
 ): PlannedExtract {
-   return {
-      modelPath,
-      queryName,
-      ...(sourceName ? { sourceName } : {}),
-   } as PlannedExtract;
+   return { modelPath, queryName, ...names } as PlannedExtract;
 }
 
 interface Declared {
@@ -93,7 +89,7 @@ describe("a package's extract plan", () => {
       ]);
    });
 
-   it("carries the #@ query_metadata of the source it reads, and no other source's", async () => {
+   it("carries the #@ query_metadata of the source it reads, a named query's run-target source included, and no other source's", async () => {
       const plan = await planOver(
          {
             "a.malloy": {
@@ -103,10 +99,14 @@ describe("a package's extract plan", () => {
             "b.malloy": { model: null, sources: { orders: { tier: "b" } } },
          },
          [
-            plannedIn("a.malloy", "orders", "orders"),
-            plannedIn("a.malloy", "orders.by_day", "orders"),
-            plannedIn("a.malloy", "named_query"),
-            plannedIn("b.malloy", "events", "events"),
+            plannedIn("a.malloy", "orders", { sourceName: "orders" }),
+            plannedIn("a.malloy", "orders.by_day", { sourceName: "orders" }),
+            // `query: q is orders -> { … }` and `query: q2 is users -> v`:
+            // the source each compiled query reads, as a queryName run's.
+            plannedIn("a.malloy", "q", { runTargetSource: "orders" }),
+            plannedIn("a.malloy", "q2", { runTargetSource: "users" }),
+            plannedIn("a.malloy", "sql_query"),
+            plannedIn("b.malloy", "events", { sourceName: "events" }),
          ],
       );
       expect(
@@ -114,7 +114,9 @@ describe("a package's extract plan", () => {
       ).toEqual([
          ["orders", { tier: "gold" }],
          ["orders.by_day", { tier: "gold" }],
-         ["named_query", null],
+         ["q", { tier: "gold" }],
+         ["q2", { tier: "pii" }],
+         ["sql_query", null],
          ["events", null],
       ]);
    });

@@ -2427,11 +2427,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             // that source carries the same layers.
             const model = this.getModel(planned.modelPath);
             const modelQueryMetadata = model?.getDeclaredQueryMetadata();
-            const sourceQueryMetadata = planned.sourceName
+            const sourceName = planned.sourceName ?? planned.runTargetSource;
+            const sourceQueryMetadata = sourceName
                ? model
                     ?.getDeclaredSourceQueryMetadata()
-                    .find((s) => s.sourceName === planned.sourceName)
-                    ?.queryMetadata
+                    .find((s) => s.sourceName === sourceName)?.queryMetadata
                : undefined;
             return {
                ...planned,
