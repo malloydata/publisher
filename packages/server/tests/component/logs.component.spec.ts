@@ -63,7 +63,12 @@ async function start(
    const server = await spawnServer({
       serverRoot: root,
       config: options.config,
-      env: { PUBLISHER_MCP_CONFIG_FILE_ENABLED: "false", ...options.env },
+      env: {
+         PUBLISHER_MCP_CONFIG_FILE_ENABLED: "false",
+         // The test preload turns the store off; these specs are about it.
+         PUBLISHER_LOGS_ENABLED: "true",
+         ...options.env,
+      },
    });
    cleanups.push(() => server.stop());
    await server.waitUntilServing(120_000);
@@ -351,23 +356,41 @@ describe("logs store", () => {
       expect(stored).toEqual([{ n: 1 }]);
    }, 300_000);
 
-   it("with logs off, has no logs environment and no store", async () => {
+   it("with the Docker image's setting, has no logs environment and opens no store", async () => {
+      // The value the image ships, read from the Dockerfile, so the two cannot drift.
+      const dockerfile = fs.readFileSync(
+         path.join(import.meta.dir, "../../../../Dockerfile"),
+         "utf8",
+      );
+      const shipped = /^ENV PUBLISHER_LOGS_ENABLED=(\S+)$/m.exec(
+         dockerfile,
+      )?.[1];
+      expect(shipped).toBe("false");
       const { dir: root, cleanup } = tempDir("logs-component-disabled-");
       cleanups.push(cleanup);
       const server = await start(root, {
          config: config(source()),
-         env: { PUBLISHER_LOGS_ENABLED: "false" },
+         env: { PUBLISHER_LOGS_ENABLED: shipped as string },
       });
       const environments = await fetch(
          `${server.baseUrl}/api/v0/environments`,
       ).then((r) => r.json() as Promise<{ name: string }[]>);
       expect(environments.map((e) => e.name)).toEqual([ENV]);
-      await stopGracefully(server);
       expect(
-         fs.existsSync(
-            path.join(root, "publisher_data", "logs", "logs.duckdb"),
-         ),
-      ).toBe(false);
+         (
+            await restQuery(
+               server,
+               ENV,
+               PKG,
+               "nums.malloy",
+               "run: nums -> { aggregate: c }",
+            )
+         ).status,
+      ).toBe(200);
+      await stopGracefully(server);
+      expect(fs.existsSync(path.join(root, "publisher_data", "logs"))).toBe(
+         false,
+      );
    }, 300_000);
 
    it("lets a configured environment named logs win, stores nothing, and warns", async () => {

@@ -156,8 +156,15 @@ export function assertNotBuiltinEnvironment(
 const RETENTION_INTERVAL_MS = 6 * 60 * 60 * 1000;
 let retentionTimer: ReturnType<typeof setInterval> | undefined;
 
-/** Delete Publisher's own rows older than `logs.retentionDays`, now and every six hours. */
-function startRetention(sink: LogSink): void {
+/**
+ * Delete Publisher's own rows older than `logs.retentionDays`, now and every
+ * `intervalMs` (six hours). Returns the first prune, and what stops the timer.
+ * One timer per process: a second call replaces the first.
+ */
+export function startRetention(
+   sink: LogSink,
+   intervalMs = RETENTION_INTERVAL_MS,
+): { first: Promise<void>; stop: () => void } {
    const prune = async () => {
       const days = settings.get("logs.retentionDays");
       try {
@@ -174,9 +181,16 @@ function startRetention(sink: LogSink): void {
       }
    };
    if (retentionTimer) clearInterval(retentionTimer);
-   retentionTimer = setInterval(() => void prune(), RETENTION_INTERVAL_MS);
-   retentionTimer.unref?.();
-   void prune();
+   const timer = setInterval(() => void prune(), intervalMs);
+   timer.unref?.();
+   retentionTimer = timer;
+   return {
+      first: prune(),
+      stop: () => {
+         clearInterval(timer);
+         if (retentionTimer === timer) retentionTimer = undefined;
+      },
+   };
 }
 
 /**

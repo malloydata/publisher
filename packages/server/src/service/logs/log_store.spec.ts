@@ -21,6 +21,9 @@ import {
 } from "../../test_helpers/metrics_harness";
 import type { AccessRecord } from "../access_record";
 import { DUCKDB_STATEMENT_SEPARATOR } from "../single_select";
+import { pollUntil } from "../../test_helpers/poll";
+import { withSettings } from "../../test_helpers/settings_env";
+import { startRetention } from "./builtin_environment";
 import { jsonAttribute } from "./events";
 import {
    LocalSink,
@@ -295,5 +298,39 @@ describe("logs store", () => {
              WHERE table_schema = 'server' AND table_name = 'tool_call' AND column_name = 'result_chars'`,
          ),
       ).toHaveLength(1);
+   });
+
+   it("prunes on its timer, not only at startup", async () => {
+      const sink = await LocalSink.open(db);
+      const oldRow = () =>
+         db.runSQL(
+            `INSERT INTO "server"."tool_call" (event_id, recorded_at, tool)
+             VALUES ('old-${++id}', TIMESTAMPTZ '2000-01-01 00:00:00+00', 'old')`,
+         );
+      const count = async () =>
+         Number(
+            (
+               await rows(
+                  `SELECT count(*)::INTEGER AS n FROM "server"."tool_call"`,
+               )
+            )[0].n,
+         );
+      await withSettings(
+         { env: { PUBLISHER_LOGS_RETENTION_DAYS: "1" } },
+         async () => {
+            const retention = startRetention(sink, 50);
+            try {
+               await retention.first;
+               // Written after the startup prune: only the timer can delete it.
+               await oldRow();
+               expect(await count()).toBe(1);
+               expect(
+                  await pollUntil(async () => (await count()) === 0, 5_000, 20),
+               ).toBe(true);
+            } finally {
+               retention.stop();
+            }
+         },
+      );
    });
 });
