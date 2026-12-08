@@ -42,7 +42,7 @@ import {
    markedStagesOf,
    type ExtractQueryTarget,
 } from "./extract_query_checks";
-import { GENERATED_PREFIX } from "./extract_scan";
+import { GENERATED_PREFIX, isGeneratedExtractName } from "./extract_scan";
 
 export type { NameAt } from "../view_call";
 
@@ -139,7 +139,7 @@ export function refinementRefused(
 }
 
 /** A refined call of a named query target in a query's text. */
-export interface RefinedQueryCall {
+interface RefinedQueryCall {
    target: ExtractQueryTarget;
    /** The name the call uses. */
    name: string;
@@ -262,7 +262,7 @@ export function rerootViewCall(
       request.queryName,
       ...(request.query !== undefined ? malloyIdentifiers(request.query) : []),
    ];
-   if (names.some((n) => n?.toLowerCase().startsWith(GENERATED_PREFIX))) {
+   if (names.some(isGeneratedExtractName)) {
       throw refused(
          `A query may not name ${GENERATED_PREFIX}…: those names are the extracts compile's own`,
       );

@@ -70,6 +70,7 @@ import {
    DATA_AS_OF_SKEW_MS,
 } from "./extract_binding";
 import { snapshotsChanging } from "../materialization/run/extract_catalog";
+import { NO_EXTRACTS, type ExtractScan } from "./extract_scan";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "extract-binding-"));
 const lake = path.join(tmp, "data") + "/";
@@ -395,6 +396,26 @@ describe("a package's extract-bound connection", () => {
       expect([...theirs.addresses][0]).not.toBe(address);
       // The same binding, asked again, is the same object.
       expect(await sales.lookup("credible")).toBe(bound);
+   });
+
+   it("scrubs a served text: its own extract named by its target, another package's by no name", async () => {
+      const other = binderFor(
+         "other_scrub",
+         writePackage("other_scrub", { "o.malloy": SALES }),
+      );
+      const theirs = [
+         ...((await other.lookup("credible")) as ExtractBoundConnection)
+            .addresses,
+      ][0];
+      const shown = sales.scrubbed(
+         `{"tablePath":"credible.extracts.${address}__g2","other":"credible.extracts.${theirs}"}`,
+      );
+      expect(shown).toBe(
+         `{"tablePath":"credible.orders","other":"a table that is not one of this package's extracts"}`,
+      );
+      expect(other.scrubbed(`credible.extracts.${address}`)).toBe(
+         "a table that is not one of this package's extracts",
+      );
    });
 
    it("is undefined for a connection the package declares no extract into", async () => {
@@ -726,6 +747,21 @@ describe("a package's declarations an environment cannot place", () => {
       );
    });
 
+   it("fails the load when an extract reads a connection no configuration names", async () => {
+      const binder = binderFor(
+         "noorigin",
+         writePackage("noorigin", {
+            "o.malloy": `#(extract) into="credible.orders"
+query: orders_extract is nope.table('main.src_orders') -> { select: id }
+`,
+         }),
+      );
+      expect(await loadErrorOf(binder)).toBe(
+         "The package's #(extract) declarations cannot be bound:\n" +
+            "o.malloy:2: [extract-origin-unconfigured] orders_extract reads nope, which is not a connection this environment configures: configure nope, or read the extract's origin through one that is",
+      );
+   });
+
    it("fails the load when into= names a connection that is not a managed database", async () => {
       const binder = binderFor(
          "notmanaged",
@@ -847,31 +883,79 @@ query: stale_extract is pg.table('main.src_orders') -> { select: id }
       ).toEqual([{ id: 5 }]);
    });
 
-   it("fails the load for a column that maps to no DuckDB type with no generation bound; with one bound, it keeps serving it, warned", async () => {
+   it("refuses alone a column that maps to no DuckDB type with no generation bound, its sibling serving; with one bound, it keeps serving it, warned", async () => {
       await origin.runSQL(
          "CREATE OR REPLACE TABLE src_tags AS SELECT 1::BIGINT AS id, MAP {'a': 'b'} AS tags",
       );
       const dir = writePackage("refused", {
          "r.malloy": `#(extract) into="credible.tagged" freshness.window="1h"
 query: tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
+#(extract) into="credible.sibling" freshness.window="1h"
+query: sibling_extract is pg.table('main.src_orders') -> { select: id }
 `,
       });
-      // A finding of the origin's state, with no generation bound.
-      expect(await loadErrorOf(binderFor("refused", dir))).toContain(
-         "r.malloy:2: [extract-type-unmapped] tagged_extract.tags is sql native on pg; no DuckDB type holds it exactly",
+      const addresses = (
+         (await mappingBinderFor("refused", dir).lookup(
+            "credible",
+         )) as ExtractBoundConnection
+      ).addresses;
+      const [t, sibling] = ["tagged", "sibling"].map(
+         (name) => [...addresses].find((a) => a.startsWith(`${name}__x`))!,
       );
-      const t = [
-         ...(
-            (await mappingBinderFor("refused", dir).lookup(
-               "credible",
-            )) as ExtractBoundConnection
-         ).addresses,
-      ][0];
+      await generation(sibling, 1, `SELECT 1 AS id`);
+      // A finding of the origin's state, with no generation bound: the
+      // load succeeds, and the extract alone is refused.
+      const alone = binderFor("refused", dir);
+      manifestOf(alone).push(entryOf("credible.sibling", sibling, 1));
+      await alone.adopt(await alone.scan());
+      const served = (await alone.lookup("credible")) as ExtractBoundConnection;
+      const error = await failureOf(
+         served.runSQL(`SELECT id FROM credible.extracts.${t}`),
+      );
+      expect(errorReason(error)).toBe("EXTRACT_REFUSED");
+      expect((error as Error).message).toContain(
+         "(extract-type-unmapped: tagged_extract.tags is sql native on pg; no DuckDB type holds it exactly",
+      );
+      expect(
+         (await served.runSQL(`SELECT id FROM credible.extracts.${sibling}`))
+            .rows,
+      ).toEqual([{ id: 1 }]);
+      // /status reports it refused, carrying its finding.
+      expect(
+         (await served.statuses())
+            .map((s) => [
+               s.target,
+               s.state,
+               s.finding?.code,
+               s.finding?.message,
+            ])
+            .sort(),
+      ).toEqual([
+         ["credible.sibling", "bound", undefined, undefined],
+         [
+            "credible.tagged",
+            "refused",
+            "extract-type-unmapped",
+            "tagged_extract.tags is sql native on pg; no DuckDB type holds it exactly",
+         ],
+      ]);
+      // Nothing builds it: its plan entry carries the refusal.
+      expect(
+         (await alone.planExtracts())
+            .map((p) => [p.target, p.refusal?.code])
+            .sort(),
+      ).toEqual([
+         ["credible.sibling", undefined],
+         ["credible.tagged", "extract-type-unmapped"],
+      ]);
       await generation(t, 1, `SELECT 1 AS id`);
       // A bound generation outlasts it, serving, with a package warning
       // naming the finding.
       const binder = binderFor("refused", dir);
-      manifestOf(binder).push(entryOf("credible.tagged", t, 1));
+      manifestOf(binder).push(
+         entryOf("credible.tagged", t, 1),
+         entryOf("credible.sibling", sibling, 1),
+      );
       await binder.adopt(await binder.scan());
       const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
       expect(
@@ -1895,9 +1979,17 @@ source: x_orders is pg.table('main.src_orders') -> {
 }
 `;
       const addressOf = async (text: string) => {
-         const binder = binderFor(
-            "xjoin",
-            writePackage("xjoin", { "x.malloy": text }),
+         const binder = new ExtractBinder(
+            {
+               packageName: "xjoin",
+               packagePath: writePackage("xjoin", { "x.malloy": text }),
+            },
+            env,
+            async (n) => {
+               if (n === "credible") return managed;
+               if (n === "pg") return origin;
+               throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
+            },
          );
          const scan = await binder.scan();
          const orders = scan.declarations.find((d) => d.target === "x_orders")!;
@@ -2857,7 +2949,7 @@ query: p_ok is pg.table('main.src_orders') -> { select: id }
             "origin_state",
             [],
             false,
-            "fails_load extract-type-unmapped",
+            "refused extract-type-unmapped",
          ],
          [
             "an origin-state finding, a generation bound",
@@ -2961,7 +3053,7 @@ query: p_plain is pg.table('main.src_orders') -> { select: id }
             "ci",
             [],
             false,
-            "fails_load extract-collation-unacknowledged",
+            "refused extract-collation-unacknowledged",
          ],
          [
             "a case-insensitive column, a generation bound",
@@ -3004,7 +3096,7 @@ query: p_plain is pg.table('main.src_orders') -> { select: id }
       }
    });
 
-   it("computes an extract's address from its connection's configuration: an outage holds what is bound there, a connection the environment lacks is refused alone, and one whose configuration names no dataset fails the load", async () => {
+   it("computes an extract's address from its connection's configuration: an outage holds what is bound there, a connection the environment lacks or whose configuration names no dataset fails the load", async () => {
       const dir = writePackage("parity_outage", {
          "p.malloy": `#(extract) into="credible.p_down"
 query: p_down is pg.table('main.src_orders') -> { select: id }
@@ -3083,7 +3175,7 @@ query: p_down is pg.table('main.src_orders') -> { select: id }
             bound,
             "unconfigured",
             [],
-            "refused extract-origin-unreachable",
+            "fails_load extract-origin-unconfigured",
          ],
          [
             "its configuration names no dataset, a generation bound",
@@ -3419,5 +3511,62 @@ query: w_ok is pg.table('main.src_orders') -> { select: ${select} }
       expect(asked[1].timeoutMs).toBeLessThanOrEqual(
          WHAT_IF_DESCRIBE_TIMEOUT_MS,
       );
+   });
+});
+
+describe("the re-root splice of a declaring file", () => {
+   it("keeps every line of a file with two view targets, one called, and appends both generated queries", async () => {
+      const text = `source: s is pg.table('main.src_orders') extend {
+  #(extract) into="credible.splice_a"
+  view: va is { group_by: name }
+  #(extract) into="credible.splice_b"
+  view: vb is { group_by: id }
+}
+#(extract) into="credible.splice_d"
+query: splice_d is s -> va -> { select: name }
+source: after is pg.table('main.src_orders')
+`;
+      const dir = writePackage("splice", { "a.malloy": text });
+      const binder = mappingBinderFor("splice", dir);
+      const [file, ...others] = await binder.rerootedFiles(await binder.scan());
+      expect(others).toEqual([]);
+      expect(file.modelPath).toBe("a.malloy");
+      const lines = file.source.split("\n");
+      const written = text.split("\n");
+      // Every line but the called extract's own keeps its text and number.
+      for (const n of [0, 1, 2, 3, 4, 5, 6, 8]) {
+         expect([n, lines[n]]).toEqual([n, written[n]]);
+      }
+      expect(lines[7]).toStartWith(
+         "query: splice_d is credible.table('splice_d') -> {",
+      );
+      // Both view targets' generated queries are added past the file's end.
+      const tail = lines.slice(written.length - 1).join("\n");
+      expect(tail).toContain(
+         "query: __publisher_extract__credible__splice_a is credible.table('splice_a') -> {",
+      );
+      expect(tail).toContain(
+         "query: __publisher_extract__credible__splice_b is credible.table('splice_b') -> {",
+      );
+   });
+
+   it("fails a re-root that would move a line rather than compile it", async () => {
+      const binder = binderFor("splicemove", writePackage("splicemove", {}));
+      const scan: ExtractScan = {
+         ...NO_EXTRACTS,
+         texts: new Map([["m.malloy", "line one\nline two\n"]]),
+         rewrites: new Map([["m.malloy", [{ start: 4, end: 4, text: "\n" }]]]),
+      };
+      await expect(binder.rerootedFiles(scan)).rejects.toThrow(
+         "m.malloy: re-rooting its extract targets would move its lines",
+      );
+      // An edit past the file's end moves no line.
+      const [kept] = await binder.rerootedFiles({
+         ...scan,
+         rewrites: new Map([
+            ["m.malloy", [{ start: 18, end: 18, text: "query: x\n" }]],
+         ]),
+      });
+      expect(kept.source).toBe("line one\nline two\nquery: x\n");
    });
 });

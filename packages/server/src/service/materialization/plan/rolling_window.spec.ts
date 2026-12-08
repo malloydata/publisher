@@ -581,6 +581,10 @@ describe("the incremental delete, run on DuckDB", () => {
          if (/ <= (DATE|TIMESTAMP) '/.test(sql)) {
             return { rows: [{ watermark_max: "2026-11-08 23:00:00" }] };
          }
+         // The source's newest value, where it ends.
+         if (sql.includes("watermark_max")) {
+            return { rows: [{ watermark_max: "2026-11-09 22:00:00" }] };
+         }
          throw new Error(`unexpected probe: ${sql}`);
       };
       const step = await planIncrementalStep({

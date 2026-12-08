@@ -507,6 +507,15 @@ export function capabilitiesOf(dialect: unknown): Capabilities {
 }
 
 /**
+ * Whether `dialect` reads string collations per dataset (BigQuery's
+ * `INFORMATION_SCHEMA`), not off a statement or the instance: a table's are
+ * read from its dataset's catalog, and a build SQL's from a dry run.
+ */
+export function readsCollationsPerDataset(dialect: unknown): boolean {
+   return capabilitiesOf(dialect).stringCollation === "dataset";
+}
+
+/**
  * `dialect` as a registered dialect, or undefined for one this table does not
  * name. A caller holding a connection's own `dialectName` (a string) narrows
  * it here once, so its branches compare a `DialectName` and a switch over it

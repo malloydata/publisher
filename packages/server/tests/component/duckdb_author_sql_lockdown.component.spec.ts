@@ -21,6 +21,7 @@ import {
    runAsInternalStatement,
    sandboxedDuckDBOptions,
 } from "../../src/service/duckdb_lockdown";
+import { authorSqlInventory } from "../../src/service/author_sql_inventory";
 import { Environment } from "../../src/service/environment";
 import { parsePackageName } from "../../src/service/identity";
 import { DuckDBConnection } from "../../src/storage/duckdb/DuckDBConnection";
@@ -76,7 +77,10 @@ describe("the load check reads each argument back as a value", () => {
          ["1 -- ", "\n"],
       ]) {
          expect(
-            await authorSqlRefusals("m.malloy", expression(src, 1)),
+            await authorSqlRefusals(
+               "m.malloy",
+               authorSqlInventory(expression(src, 1)),
+            ),
          ).toHaveLength(1);
       }
    });
@@ -92,7 +96,10 @@ describe("the load check reads each argument back as a value", () => {
          [["1 - ", ""], 1],
       ] as const) {
          expect(
-            await authorSqlRefusals("m.malloy", expression([...src], args)),
+            await authorSqlRefusals(
+               "m.malloy",
+               authorSqlInventory(expression([...src], args)),
+            ),
          ).toEqual([]);
       }
    });

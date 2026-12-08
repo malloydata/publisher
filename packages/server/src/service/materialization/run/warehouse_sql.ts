@@ -28,7 +28,11 @@ import { MOTHERDUCK } from "../../dialects/motherduck";
 import { sqlLiteral } from "../../introspection_sql";
 import { fromSubselect, plainSubselect, type SqlSubselect } from "../subselect";
 import { SQLSERVER } from "../../dialects/sqlserver";
-import { deltaPredicate, type DeltaBound } from "../domain/watermark";
+import {
+   deltaPredicate,
+   type DeltaBound,
+   type DeltaRange,
+} from "../domain/watermark";
 import { quoteIdentifier, quotePathParts, quoteTablePath } from "../../quoting";
 import {
    bigqueryColumnCollation,
@@ -472,7 +476,7 @@ export function probeSelect(dialect: string, innerSelect: string): string {
  *    anything runs (0A000), so the text check only saves a round trip.
  *
  * Any other statement (CREATE, a plain INSERT, SET, ...) is tried only as
- * sent, as before the wrapper: it returns no rows, so it answers 200 with
+ * sent: it returns no rows, so it answers 200 with
  * none, where wrapped it would be a syntax error. Other dialects try every
  * statement only as sent.
  *
@@ -647,7 +651,7 @@ export function watermarkTextSql(
          return malloyType === "date"
             ? `TO_CHAR(${expression}, 'YYYY-MM-DD')`
             : `TO_CHAR(CONVERT_TIMEZONE('UTC', ${expression})::TIMESTAMP_NTZ, ` +
-                 `'YYYY-MM-DD HH24:MI:SS')`;
+                 `'YYYY-MM-DD HH24:MI:SS.FF9')`;
       case "standardsql":
          return `CAST(${expression} AS STRING)`;
       case "postgres":
@@ -657,7 +661,7 @@ export function watermarkTextSql(
          // source is rebuilt rather than started an hour late.
          return malloyType === "date"
             ? `to_char(${expression}, 'YYYY-MM-DD')`
-            : `to_char(${expression}, 'YYYY-MM-DD HH24:MI:SSOF')`;
+            : `to_char(${expression}, 'YYYY-MM-DD HH24:MI:SS.USOF')`;
       case "duckdb":
       case "databricks":
       case "trino":
@@ -2448,7 +2452,9 @@ export function watermarkLiteralSql(
          if (!MARK_NUMBER.test(text)) {
             throw new Error(`not a number mark: ${text}`);
          }
-         return text;
+         // Exact in the dialect: a BigQuery mark past INT64, or one a
+         // FLOAT64 does not hold exactly, is a NUMERIC literal.
+         return numberLiteralSql(text, dialect);
       default:
          return sqlString(text, dialect);
    }
@@ -2537,22 +2543,22 @@ export function bytewiseWatermarkSql(
 
 /**
  * The rows of `selectSQL` (in `dialect`) an extract's delta reads: those
- * at or past `literal` on `column`, and every one whose watermark no mark
- * bounds (domain/watermark.ts, `deltaPredicate`). With no mark
- * (every stored watermark NULL), every row. Nested by the dialect's
- * `subselect` (subselect.ts), so a trailing `--` comment or `;` in the
- * extract's SQL cannot break it, and a dialect that hoists a WITH can.
+ * inside `range` on `column`, and every one whose watermark no range
+ * bounds (domain/watermark.ts, `deltaPredicate`). With no range (every
+ * stored watermark NULL), every row. Nested by the dialect's `subselect`
+ * (subselect.ts), so a trailing `--` comment or `;` in the extract's SQL
+ * cannot break it, and a dialect that hoists a WITH can.
  */
 export function extractDeltaSql(
    selectSQL: string,
    quotedColumn: string,
-   literal: string | undefined,
+   range: DeltaRange | undefined,
    bound: DeltaBound = {},
    subselect: SqlSubselect = plainSubselect,
 ): string {
-   if (literal === undefined) return selectSQL;
+   if (range === undefined) return selectSQL;
    const nested = subselect(selectSQL, "__d");
-   return `${nested.with}SELECT * ${nested.from} WHERE ${deltaPredicate(quotedColumn, literal, bound)}`;
+   return `${nested.with}SELECT * ${nested.from} WHERE ${deltaPredicate(quotedColumn, range, bound)}`;
 }
 
 /** {@link watermarkLiteralSql}'s timestamp: a UTC instant when `zoned`. */

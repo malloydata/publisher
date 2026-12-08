@@ -14,9 +14,7 @@
  *
  * What a shape expects when that does not hold is recorded with it
  * (conformance/extract_expectations.ts): a load refusal the extracts contract
- * requires, checked by its text, or a known bug, whose test asserts the wrong
- * output it gives today (`KnownBug.today`), so a fix, or a different wrong
- * output, turns it red. A metadata difference from live is allowed only where
+ * requires, checked by its text. A metadata difference from live is allowed only where
  * a case names it (`tolerate`, field_difference.ts); none is by default.
  *
  * Each origin is a run of its own (ORIGINS): the package sandbox's DuckDB,
@@ -69,9 +67,7 @@ import {
 } from "./conformance/data";
 import {
    type ExtractOrigin,
-   type KnownBug,
    refusalOn,
-   todayOn,
 } from "./conformance/extract_expectations";
 import {
    EXTRACT_SHAPES,
@@ -154,7 +150,6 @@ interface Case {
    givens?: Record<string, GivenValue>;
    expect: NonNullable<ExtractQuery["expect"]>;
    refusal?: string;
-   bug?: KnownBug;
    /** Metadata differences it may have from live's, each named. */
    tolerate?: Tolerance[];
 }
@@ -171,12 +166,12 @@ interface Unit {
     * with any error (a real warehouse, whose refusal may be its own).
     */
    loadRefusal?: string | true;
+   /** The extract package loads, and its extract is refused alone with this finding code. */
+   refusedAlone?: string;
    /** Why, when the refusal is a corpus shape's. */
    reason?: string;
    /** Every build fails each extract with this text. */
    buildFailure?: string;
-   /** A known bug keeps it from loading. */
-   bug?: KnownBug;
    rounds?: ExtractShape["rounds"];
    check?: ExtractShape["check"];
 }
@@ -184,6 +179,8 @@ interface Unit {
 interface UnitResult {
    loadError?: string;
    liveLoadError?: string;
+   /** The finding code of each extract `/status` reports refused, after the load. */
+   refusedCodes: string[];
    /** What each build failed, or the run's error. */
    buildProblems: string[];
    /** Each round's outcomes, by case. */
@@ -213,6 +210,7 @@ function unitsFor(origin: RunOrigin): {
          skipped.push(shape.name);
          continue;
       }
+      const refusedAlone = shape.extract?.refusedAlone;
       units.push({
          name: shape.name,
          extract: { ...DATA_FILES, ...renderFiles(shape, "extract", raw) },
@@ -224,10 +222,12 @@ function unitsFor(origin: RunOrigin): {
             ...(q.givens
                ? { givens: q.givens as Record<string, GivenValue> }
                : {}),
-            expect: "extract",
-            ...(q.extractBug ? { bug: q.extractBug } : {}),
+            // Refused, by EXTRACT_REFUSED or by a query its copy's shape
+            // cannot answer; the golden pins which.
+            expect: refusedAlone ? ("refused" as const) : ("extract" as const),
             ...(q.extractTolerate ? { tolerate: q.extractTolerate } : {}),
          })),
+         ...(refusedAlone ? { refusedAlone } : {}),
          loadRefusal:
             origin === "duckdb" || origin === "postgres"
                ? refusalOn(shape.extract, origin)
@@ -236,7 +236,6 @@ function unitsFor(origin: RunOrigin): {
                  ? true
                  : undefined,
          reason: shape.extract?.reason,
-         bug: shape.extract?.bug,
       });
    }
    for (const shape of EXTRACT_SHAPES) {
@@ -254,9 +253,12 @@ function unitsFor(origin: RunOrigin): {
                model: q.model ?? "m.malloy",
                malloy: q.malloy,
                ...(q.givens ? { givens: q.givens } : {}),
-               expect: q.expect ?? "extract",
-               ...(q.refusal ? { refusal: q.refusal } : {}),
-               ...(q.bug ? { bug: q.bug } : {}),
+               ...(shape.refusedAlone
+                  ? { expect: "refused" as const, refusal: shape.refusedAlone }
+                  : {
+                       expect: q.expect ?? "extract",
+                       ...(q.refusal ? { refusal: q.refusal } : {}),
+                    }),
                ...(q.tolerate ? { tolerate: q.tolerate } : {}),
             })),
          ...(origin === "postgres" && shape.seed ? { seed: shape.seed } : {}),
@@ -264,8 +266,8 @@ function unitsFor(origin: RunOrigin): {
             typeof shape.loadRefusal === "string"
                ? shape.loadRefusal
                : shape.loadRefusal?.[origin],
+         ...(shape.refusedAlone ? { refusedAlone: shape.refusedAlone } : {}),
          buildFailure: shape.buildFailure,
-         bug: shape.bug,
          rounds: shape.rounds,
          check: shape.check,
       });
@@ -429,10 +431,14 @@ for (const origin of ORIGINS) {
             const result: UnitResult = {
                loadError: await lake.addPackage(pkg, unit.extract),
                liveLoadError: await lake.addPackage(livePkg, unit.live),
+               refusedCodes: [],
                buildProblems: [],
                rounds: [],
             };
             results.set(unit.name, result);
+            if (!result.loadError) {
+               result.refusedCodes = await lake.refusedCodes(pkg);
+            }
             if (!result.loadError && !result.liveLoadError) {
                const rounds = [undefined, ...(unit.rounds ?? [])];
                for (const [r, change] of rounds.entries()) {
@@ -542,30 +548,6 @@ for (const origin of ORIGINS) {
                expect(r?.liveLoadError).toBeUndefined();
                return r!;
             };
-            /** What a known bug answers today on this origin, if recorded. */
-            const todayOf = (bug: KnownBug | undefined) =>
-               bug && (origin === "duckdb" || origin === "postgres")
-                  ? todayOn(bug, origin)
-                  : undefined;
-            /**
-             * `test`, which asserts `expected` of what it checks. Under a known
-             * bug, `expected` is today's wrong output when recorded, so a fix
-             * or a different wrong output turns it red; without one it runs
-             * as `test.failing`.
-             */
-            const check = (
-               title: string,
-               test: (expected: string | undefined) => void,
-               bug?: KnownBug,
-            ) => {
-               const today = todayOf(bug);
-               if (!bug) it(title, () => test(undefined));
-               else if (today !== undefined) {
-                  it(`${title} [${bug.bug}; asserts today's output]`, () =>
-                     test(today));
-               } else
-                  it.failing(`${title} [${bug.bug}]`, () => test(undefined));
-            };
             const titleOf = (c: Case, round: number) => {
                const verdict =
                   c.expect === "refused" || c.expect === "denied"
@@ -586,65 +568,47 @@ for (const origin of ORIGINS) {
                });
                return;
             }
-            const loadBug = todayOf(unit.bug);
-            if (unit.bug && loadBug !== undefined) {
-               // A bug keeps it from loading: today's load error is asserted,
-               // and its queries wait for the fix.
-               it(`the load fails today: ${loadBug} [${unit.bug.bug}]`, () => {
-                  expect(loaded().loadError ?? "").toContain(loadBug);
+            if (unit.buildFailure) {
+               it(`every build fails: ${unit.buildFailure}`, () => {
+                  const r = loaded();
+                  expect(r.loadError).toBeUndefined();
+                  // A run whose every extract failed fails as a run:
+                  // each extract's failure names the code.
+                  expect(
+                     r.buildProblems.filter(
+                        (p) =>
+                           !p.startsWith("run ") &&
+                           !p.includes(`[${unit.buildFailure}]`),
+                     ),
+                  ).toEqual([]);
+                  expect(
+                     r.buildProblems.some((p) =>
+                        p.includes(`[${unit.buildFailure}]`),
+                     ),
+                  ).toBe(true);
                });
-               for (const c of unit.cases) {
-                  it.skip(`${titleOf(c, 0)} [${unit.bug.bug}: it does not load]`, () => {});
-               }
+            } else if (unit.refusedAlone) {
+               it(`loads, its extract refused alone: ${unit.refusedAlone}`, () => {
+                  const r = loaded();
+                  expect(r.loadError).toBeUndefined();
+                  expect(r.refusedCodes).toEqual([unit.refusedAlone!]);
+               });
             } else {
-               if (unit.buildFailure) {
-                  check(
-                     `every build fails: ${unit.buildFailure}`,
-                     () => {
-                        const r = loaded();
-                        expect(r.loadError).toBeUndefined();
-                        // A run whose every extract failed fails as a run:
-                        // each extract's failure names the code.
-                        expect(
-                           r.buildProblems.filter(
-                              (p) =>
-                                 !p.startsWith("run ") &&
-                                 !p.includes(`[${unit.buildFailure}]`),
-                           ),
-                        ).toEqual([]);
-                        expect(
-                           r.buildProblems.some((p) =>
-                              p.includes(`[${unit.buildFailure}]`),
-                           ),
-                        ).toBe(true);
-                     },
-                     unit.bug,
-                  );
-               } else {
-                  check(
-                     "loads and builds every extract",
-                     () => {
-                        const r = loaded();
-                        expect(r.loadError).toBeUndefined();
-                        expect(r.buildProblems).toEqual([]);
-                     },
-                     unit.bug,
-                  );
-               }
-               for (let round = 0; round < rounds; round++) {
-                  for (const [j, c] of unit.cases.entries()) {
-                     check(
-                        titleOf(c, round),
-                        (expected) => {
-                           const r = loaded();
-                           expect(r.loadError).toBeUndefined();
-                           const o = r.rounds[round]?.[j];
-                           expect(o).toBeDefined();
-                           expect(failure(c, o.live, o.served)).toBe(expected);
-                        },
-                        c.bug ?? unit.bug,
-                     );
-                  }
+               it("loads and builds every extract", () => {
+                  const r = loaded();
+                  expect(r.loadError).toBeUndefined();
+                  expect(r.buildProblems).toEqual([]);
+               });
+            }
+            for (let round = 0; round < rounds; round++) {
+               for (const [j, c] of unit.cases.entries()) {
+                  it(titleOf(c, round), () => {
+                     const r = loaded();
+                     expect(r.loadError).toBeUndefined();
+                     const o = r.rounds[round]?.[j];
+                     expect(o).toBeDefined();
+                     expect(failure(c, o.live, o.served)).toBeUndefined();
+                  });
                }
             }
             if (origin !== "duckdb" && origin !== "postgres") return;

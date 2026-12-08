@@ -15,6 +15,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { FixedConnectionMap, Runtime } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { BoundCatalogScope } from "../connection_type";
+import { authorSqlInventory } from "../author_sql_inventory";
 import { authorSqlRefusals } from "../duckdb_lockdown";
 import {
    boundCatalogReadsInParse,
@@ -50,7 +51,7 @@ afterAll(async () => {
 
 async function refusalsOf(text: string, bound: boolean): Promise<string[]> {
    const modelDef = (await runtime.loadModel(text).getModel())._modelDef;
-   return authorSqlRefusals("m.malloy", modelDef, {
+   return authorSqlRefusals("m.malloy", authorSqlInventory(modelDef), {
       extractScope: async (name) =>
          bound && name === "credible" ? SCOPE : undefined,
       modelPathOf: () => "m.malloy",

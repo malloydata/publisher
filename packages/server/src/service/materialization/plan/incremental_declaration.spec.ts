@@ -7,7 +7,7 @@
 // incremental_compiler_contract.spec.ts; these tests cover the resolution itself.
 import type { FixedConnectionMap, PersistSource } from "@malloydata/malloy";
 import { beforeAll, describe, expect, it } from "bun:test";
-import { deriveAnnotationFields } from "./build_plan";
+import { deriveAnnotationFields } from "./persist_source_fields";
 import { resolveIncrementalDeclaration } from "./incremental_declaration";
 import type { IncrementalDeclaration } from "../domain/incremental";
 import {

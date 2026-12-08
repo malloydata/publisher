@@ -13,9 +13,8 @@ import {
 } from "../constants";
 import { PackageManifestError } from "../errors";
 import {
-   FRESHNESS_WINDOW_PROBLEM,
    freshnessFallbackProblem,
-   freshnessWindowSeconds,
+   freshnessKeyProblem,
    type FreshnessFallback,
    isFreshnessFallback,
 } from "./materialization/domain/freshness";
@@ -233,15 +232,13 @@ function parseFreshness(raw: unknown): PackageFreshnessConfig | null {
    const { window, fallback } = raw as { window?: unknown; fallback?: unknown };
    const freshness: PackageFreshnessConfig = {};
    if (window !== undefined && window !== null) {
-      if (
-         typeof window !== "string" ||
-         freshnessWindowSeconds(window) === undefined
-      ) {
+      const problem = freshnessKeyProblem("window", window);
+      if (problem !== undefined) {
          throw new PackageManifestError(
-            `materialization.freshness in ${PACKAGE_MANIFEST_NAME}: ${FRESHNESS_WINDOW_PROBLEM}`,
+            `materialization.freshness in ${PACKAGE_MANIFEST_NAME}: ${problem}`,
          );
       }
-      freshness.window = window;
+      freshness.window = window as string;
    }
    if (fallback !== undefined && fallback !== null) {
       if (!isFreshnessFallback(fallback)) {

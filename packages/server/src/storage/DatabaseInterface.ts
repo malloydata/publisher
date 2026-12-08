@@ -6,6 +6,7 @@ import type {
    IncrementalStrategy,
    MaterializationStatus,
 } from "../service/materialization/domain/types";
+import type { TransactionQueries } from "./duckdb/DuckDBConnection";
 
 // The materialization domain types moved to service/materialization/domain/types.ts;
 // re-exported here so the store and its repositories keep compiling unchanged.
@@ -40,7 +41,16 @@ export interface ResourceRepository {
       id: string,
       updates: Partial<EnvironmentRecord>,
    ): Promise<EnvironmentRecord>;
-   deleteEnvironment(id: string): Promise<void>;
+   /**
+    * Deletes the environment and everything keyed by it. `within` runs on the
+    * transaction that deletes the rows keyed by it, so what it deletes commits
+    * or rolls back with them; the environment's own row goes after that
+    * transaction commits (DuckDB's foreign-key limitation).
+    */
+   deleteEnvironment(
+      id: string,
+      within?: (tx: TransactionQueries) => Promise<void>,
+   ): Promise<void>;
 
    // Packages
    listPackages(environmentId: string): Promise<PackageRecord[]>;
@@ -59,9 +69,14 @@ export interface ResourceRepository {
    /**
     * Deletes the package's row and everything keyed by it, versions included,
     * in one transaction. Returns the ids of the versions it deleted (none when
-    * the package has no row), which their reclaim needs.
+    * the package has no row), which their reclaim needs. `within` runs on that
+    * transaction when the package has a row, so what it deletes (retrieval's
+    * rows for the package) commits or rolls back with the package's row.
     */
-   deletePackage(id: string): Promise<string[]>;
+   deletePackage(
+      id: string,
+      within?: (tx: TransactionQueries) => Promise<void>,
+   ): Promise<string[]>;
    /**
     * Set a package's own description (null clears it) on its existing row,
     * in one statement. Never creates the row: false when there is none (the
@@ -98,12 +113,15 @@ export interface ResourceRepository {
     * row throws, writing nothing, unless `createPackage` is set: then the
     * package's row is written in the same transaction, so a package's first
     * version and its row commit together and a crash cannot leave one
-    * without the other.
+    * without the other. `packageDescription`, when given (null clears it),
+    * is written to the package's row in the same transaction, so a crash
+    * cannot keep the old description beside the new version; it never creates
+    * a row.
     */
    commitPublish(
       version: NewVersion,
       promote: PromoteRule,
-      options?: { createPackage?: boolean },
+      options?: { createPackage?: boolean; packageDescription?: string | null },
    ): Promise<{ version: Version; promoted: boolean }>;
    /**
     * Whether a publish of `versionId` would clear run records: the settled
@@ -178,15 +196,32 @@ export interface ResourceRepository {
       environmentId: string,
       packageName: string,
       versionId: string,
-   ): Promise<{ version: Version; wasLast: boolean }>;
+      /**
+       * Given, and the version is the package's only one: the package's own
+       * rows (as deletePackageIfNoVersions deletes them) go in this same
+       * transaction, then `within` runs on it, so a crash cannot leave a
+       * package row with no versions. `packageRemoved` then says so.
+       */
+      removePackageIfLast?: {
+         within?: (tx: TransactionQueries) => Promise<void>;
+         /**
+          * Asked right before the package's rows are deleted, inside the
+          * transaction: false leaves them (a publish of the package started).
+          */
+         allowed?: () => boolean;
+      },
+   ): Promise<{ version: Version; wasLast: boolean; packageRemoved?: boolean }>;
    /**
     * Delete a package left with no versions: its row, its ledger and its runs,
     * apart from its deleted versions' own `scope: version` auto-runs, which
     * their reclaim deletes. False, deleting nothing, when it has a version.
+    * `within` runs on the same transaction, after the deletes, only when the
+    * package was deleted.
     */
    deletePackageIfNoVersions(
       environmentId: string,
       packageName: string,
+      within?: (tx: TransactionQueries) => Promise<void>,
    ): Promise<boolean>;
 
    // Connections
@@ -204,6 +239,8 @@ export interface ResourceRepository {
       updates: Partial<ConnectionRecord>,
    ): Promise<ConnectionRecord>;
    deleteConnection(id: string): Promise<void>;
+   /** Deletes the rows in one transaction: all of them, or none if a delete fails. */
+   deleteConnections(ids: string[]): Promise<void>;
 
    // Storage destinations
    listStorageDestinations(
@@ -217,6 +254,8 @@ export interface ResourceRepository {
       destination: Omit<StorageDestination, "id" | "createdAt" | "updatedAt">,
    ): Promise<StorageDestination>;
    deleteStorageDestination(id: string): Promise<void>;
+   /** Deletes the rows in one transaction: all of them, or none if a delete fails. */
+   deleteStorageDestinations(ids: string[]): Promise<void>;
    deleteStorageDestinationsByEnvironmentId(id: string): Promise<void>;
 
    // Materializations
@@ -224,6 +263,28 @@ export interface ResourceRepository {
       environmentId: string,
       packageName: string,
       options?: MaterializationListOptions,
+   ): Promise<Materialization[]>;
+   /**
+    * Drop any cached run history: for a writer outside this repository (the
+    * lease sweep and the open-time sweep write runs directly).
+    */
+   forgetRunHistory?(): void;
+   /**
+    * A slot's whole run history, newest first, for the callers that fold it
+    * (what a package serves, what a run owns, what a reclaim may drop). Kept
+    * in memory until a write that can change it, so a burst of loads, commits
+    * and scans reads the store once. `version` and `includeUnversioned` narrow
+    * it as in {@link listMaterializations}; there is no page. A store that
+    * keeps no such copy omits it, and callers read the whole list instead (see
+    * `readRunHistory`).
+    */
+   listRunHistory?(
+      environmentId: string,
+      packageName: string,
+      options?: Pick<
+         MaterializationListOptions,
+         "version" | "includeUnversioned"
+      >,
    ): Promise<Materialization[]>;
    /** Every run of an environment, across its packages, newest first. */
    listEnvironmentMaterializations(
@@ -266,6 +327,12 @@ export interface ResourceRepository {
       updates: MaterializationUpdate,
       fromStatuses: readonly MaterializationStatus[],
    ): Promise<Materialization | null>;
+   /**
+    * Extend the lease of a run this process owns, while the run is still
+    * active: false when it is not (it was stopped, failed by a sweep, or is
+    * gone), so its owner knows to stop.
+    */
+   renewMaterializationLease(id: string): Promise<boolean>;
    deleteMaterialization(id: string): Promise<void>;
 
    // Incremental ledger
@@ -430,6 +497,34 @@ export interface Materialization {
    version: string | null;
    createdAt: Date;
    updatedAt: Date;
+   /**
+    * The lease a non-terminal run holds, `<hostname>:<pid>:<bootId>` and
+    * when it lapses unless renewed. Null on a run written by a release
+    * without leases. Internal: no API response carries them.
+    */
+   leaseOwner?: string | null;
+   leaseExpiresAt?: Date | null;
+}
+
+/** The error a run the store's open sweep settles is FAILED with. */
+export const INTERRUPTED_RUN_ERROR =
+   "Interrupted: the server restarted during this run";
+
+/** The error a run the lease sweep settles is FAILED with. */
+export const LEASE_EXPIRED_RUN_ERROR =
+   "Interrupted: the run stopped renewing its lease and was failed so its slot is free";
+
+/**
+ * Whether a sweep settled `m`: the open sweep (its process died mid-run) or
+ * the lease sweep (it stopped renewing its lease). Its tables are reclaimed
+ * the next time its package's build plan is derived
+ * (Reclaimer.reclaimSweptRunTables), never by the sweep.
+ */
+export function isSweptRun(m: Materialization): boolean {
+   return (
+      m.status === "FAILED" &&
+      (m.error === INTERRUPTED_RUN_ERROR || m.error === LEASE_EXPIRED_RUN_ERROR)
+   );
 }
 
 /** Narrows a materialization listing to one version's runs. */

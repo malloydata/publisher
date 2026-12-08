@@ -114,6 +114,8 @@ import {
 } from "../managed_catalog_scope";
 import { destinationTablePath } from "../materialization/domain/destination_table_path";
 import {
+   generationPrefix,
+   generationTable,
    tableGeneration,
    type PlannedExtract,
 } from "../materialization/domain/extract_generation";
@@ -161,7 +163,11 @@ import {
    type SourceRoot,
 } from "../governance/ir/source_root";
 import { identifier } from "../malloy_text";
-import { SNAPSHOT_AUTHOR } from "../materialization/domain/extract_snapshots";
+import {
+   readSnapshotTag,
+   SNAPSHOT_AUTHOR,
+   type SnapshotTag,
+} from "../materialization/domain/extract_snapshots";
 import { duckdbString } from "../materialization/domain/duckdb_sql";
 import {
    ORIGIN_STATE_CODES,
@@ -175,7 +181,7 @@ import {
    extractQueryShape,
    type ExtractQueryShape,
 } from "./extract_target_shape";
-import { extractPhysicalName } from "./extract_name";
+import { extractPhysicalName, scrubPhysicalNames } from "./extract_name";
 import { renameIdentifiers } from "./extract_rename";
 import { snowflakeNameParts } from "./snowflake_table_path";
 import { sqlserverTableParts } from "./sqlserver_table_path";
@@ -297,7 +303,7 @@ export interface ExtractEnvironment {
 }
 
 /** The package a binder binds. */
-export interface ExtractPackage {
+interface ExtractPackage {
    packageName: string;
    packagePath: string;
 }
@@ -310,6 +316,12 @@ export class ExtractDeclarationError extends BadRequestError {
       );
    }
 }
+
+/** The origin-state codes of an origin that could not be described. */
+const UNDESCRIBED_CODES: ReadonlySet<string> = new Set([
+   "extract-origin-unreachable",
+   "extract-origin-incompatible",
+]);
 
 /** A refusal of one extract at load: its finding's code, message and, when known, why. */
 interface ExtractRefusal {
@@ -381,7 +393,7 @@ function fieldColumns(
  * (`ExtractUnavailableDetails`): a named query, a view of a source, or a
  * query-shaped source, and its file.
  */
-export function extractTargetForm(d: ExtractDeclaration): ExtractTargetForm {
+function extractTargetForm(d: ExtractDeclaration): ExtractTargetForm {
    if (d.targetKind === "view" && d.sourceName && d.viewName) {
       return {
          sourceName: d.sourceName,
@@ -543,7 +555,7 @@ interface BoundTarget {
 }
 
 /** The generation a statement reads in place of a target's address. */
-export interface ServedGeneration {
+interface ServedGeneration {
    generation: number;
    /**
     * The table it is read from, lower case, in the destination's schema:
@@ -816,7 +828,7 @@ function globRe(pattern: string): RegExp {
 }
 
 /** The largest package file an extract names by content: hashed at load. */
-export const PACKAGE_FILE_HASH_CAP = 4 * 1024 ** 3;
+const PACKAGE_FILE_HASH_CAP = 4 * 1024 ** 3;
 
 /** The most files one declaration's package-file patterns may match. */
 export const PACKAGE_FILE_COUNT_CAP = 10_000;
@@ -942,6 +954,11 @@ const literal = (value: string) => `'${value.replace(/'/g, "''")}'`;
 const INTO_INVALID =
    'into= must name a managed database\'s connection and a table on it, each a letter or underscore followed by letters, digits and underscores, as into="credible.orders"';
 
+/** `extract-origin-unconfigured`'s message for `q`, which reads connection `c`. */
+function originUnconfigured(q: string, c: string): string {
+   return `${q} reads ${c}, which is not a connection this environment configures: configure ${c}, or read the extract's origin through one that is`;
+}
+
 /** `extract-destination-unconfigured`'s message for `<connection>.<name>` `declared`. */
 function destinationUnconfigured(declared: string, connection: string): string {
    return `${declared}: no storage destination builds extracts for ${connection}: configure one over its catalog whose destinationSchema is not main or a schema ${connection} reads`;
@@ -996,7 +1013,7 @@ export interface ExtractManifestEntry {
  * no table comment, catalog snapshot or other source stands in for a
  * missing `dataAsOf`.
  */
-export function generationOf(
+function generationOf(
    entries: readonly ExtractManifestEntry[],
    target: { declared: string; address: string },
    destination: string,
@@ -1046,7 +1063,7 @@ export function generationOf(
          problem: `its entry's snapshot ${String(snapshot)} is not a DuckLake snapshot id, an integer of 0 or more`,
       };
    }
-   let table = `${target.address}__g${generation}`;
+   let table = generationTable(target.address, generation);
    if (entry.extract?.base === undefined) {
       if (entry.physicalTableName !== table) {
          return {
@@ -1201,6 +1218,14 @@ export class ExtractBoundConnection implements Connection {
 
    getDigest(): string {
       return this.args.digest;
+   }
+
+   /** Each target this connection binds: its address and its declared target. */
+   get targetNames(): { address: string; declared: string }[] {
+      return [...this.args.targets.values()].map((t) => ({
+         address: t.address,
+         declared: t.declared,
+      }));
    }
 
    /** The addresses this binding binds, lower case: what its readers compile to. */
@@ -2005,26 +2030,13 @@ export class ExtractBoundConnection implements Connection {
    private asWritten(text: string): string {
       // DuckDB echoes the statement it ran, renamed and cut at a width, as
       // `LINE <n>: …` and a caret: never the caller's text, so never shown.
-      let shown = text
+      const shown = text
          .replace(/^[ \t]*LINE \d+:.*$/gm, "")
          .replace(/^[ \t]*\^[ \t]*$/gm, "")
          .replace(/\n{3,}/g, "\n\n")
          .trimEnd();
-      for (const t of this.args.targets.values()) {
-         shown = shown.replace(
-            new RegExp(
-               `(?:[A-Za-z0-9_]+\\.){0,2}${t.address}(?:__g[0-9]+)?\\b`,
-               "g",
-            ),
-            t.declared,
-         );
-      }
       return (
-         shown
-            .replace(
-               /(?:[A-Za-z0-9_]+\.){0,2}[A-Za-z0-9_]+__x[0-9a-f]{16}(?:__g[0-9]+)?\b/g,
-               "a table that is not one of this package's extracts",
-            )
+         scrubPhysicalNames(shown, this.args.targets.values())
             // A name cut short anywhere else still names no physical table.
             .replace(
                /[A-Za-z0-9_]*__x(?:[0-9a-f]+|refused)(?:__g[0-9]*)?/g,
@@ -2148,7 +2160,7 @@ export class ExtractBoundConnection implements Connection {
    /** The bound target whose generation `table` is, this binding's. */
    private targetByGeneration(table: string): BoundTarget | undefined {
       for (const t of this.args.targets.values()) {
-         if (table.startsWith(`${t.address}__g`)) return t;
+         if (table.startsWith(generationPrefix(t.address))) return t;
       }
       return undefined;
    }
@@ -2220,26 +2232,21 @@ export class ExtractBoundConnection implements Connection {
    }
 
    /**
-    * The address and generation each of `snapshots` is tagged with: its
-    * commit's `commit_extra_info`, `{"publisherExtract":{"address",
-    * "generation"}}`, as an extract's build writes it, under its author
+    * The tag of each of `snapshots`: its
+    * commit's `commit_extra_info` ({@link readSnapshotTag}), as an
+    * extract's build writes it, under its author
     * (`SNAPSHOT_AUTHOR`). A snapshot that does not exist, carries no such
     * tag, or was committed by another author, is absent.
     */
    private async snapshotTags(
       snapshots: readonly number[],
       destination: Connection,
-   ): Promise<
-      Map<number, { address: string; generation: number; decision?: string }>
-   > {
+   ): Promise<Map<number, SnapshotTag>> {
       const d = this.args.destination!;
       const ids = [...new Set(snapshots)].filter((s) =>
          Number.isSafeInteger(s),
       );
-      const tags = new Map<
-         number,
-         { address: string; generation: number; decision?: string }
-      >();
+      const tags = new Map<number, SnapshotTag>();
       if (ids.length === 0) return tags;
       const rows = (
          await this.internalSQL(
@@ -2248,31 +2255,8 @@ export class ExtractBoundConnection implements Connection {
          )
       ).rows as { snapshot_id?: unknown; commit_extra_info?: unknown }[];
       for (const row of rows) {
-         try {
-            const tag = (
-               JSON.parse(String(row.commit_extra_info)) as {
-                  publisherExtract?: {
-                     address?: unknown;
-                     generation?: unknown;
-                     decision?: unknown;
-                  };
-               }
-            ).publisherExtract;
-            if (
-               typeof tag?.address === "string" &&
-               typeof tag.generation === "number"
-            ) {
-               tags.set(Number(row.snapshot_id), {
-                  address: tag.address,
-                  generation: tag.generation,
-                  ...(typeof tag.decision === "string"
-                     ? { decision: tag.decision }
-                     : {}),
-               });
-            }
-         } catch {
-            // Untagged: no generation of this address.
-         }
+         const tag = readSnapshotTag(row.commit_extra_info);
+         if (tag) tags.set(Number(row.snapshot_id), tag);
       }
       return tags;
    }
@@ -2878,6 +2862,21 @@ export class ExtractBinder {
    }
 
    /**
+    * `text` naming no physical extract table ({@link scrubPhysicalNames}):
+    * this package's extracts, as the served scan bound them, by their
+    * targets, and any other package's by no name.
+    */
+   scrubbed(text: string): string {
+      const byName = this.adopted ? this.resolved.get(this.adopted) : undefined;
+      return scrubPhysicalNames(
+         text,
+         [...(byName?.values() ?? [])].flatMap(({ bound }) =>
+            bound instanceof ExtractBoundConnection ? bound.targetNames : [],
+         ),
+      );
+   }
+
+   /**
     * The served scan's view targets: what a query's call of a view is
     * re-rooted on (extract_reroot_query.ts). Empty before a scan is served.
     */
@@ -3337,6 +3336,27 @@ export class ExtractBinder {
                   : destinationUnconfigured(declared, d.connection),
          });
       }
+      // A connection no configuration names leaves its dataset identity
+      // unknown, so no address can be computed: the load fails, as for a
+      // destination. One that is configured but down is the origin's state.
+      const configured = new Map<string, boolean>();
+      for (const d of scan.declarations) {
+         for (const c of d.readsConnections) {
+            if (!configured.has(c)) {
+               configured.set(
+                  c,
+                  !("unknown" in (await this.connectionConfig(c))),
+               );
+            }
+            if (configured.get(c)) continue;
+            findings.push({
+               code: "extract-origin-unconfigured",
+               modelPath: d.modelPath,
+               line: d.at.line,
+               message: originUnconfigured(d.queryName, c),
+            });
+         }
+      }
       if (findings.length > 0) {
          throw new ExtractDeclarationError(findings);
       }
@@ -3486,10 +3506,10 @@ export class ExtractBinder {
     * extracts.md, "Rewritten `storage=` declarations"): `compare="exact"`
     * inferred on each column its describe finds case-insensitive or
     * unread, a cast on each unconstrained numeric, and the connection's
-    * default project on a BigQuery table that names none. Anything else
-    * that would refuse one fails the load ({@link ExtractDeclarationError}),
-    * but a finding of the origin's state on one with a generation bound at
-    * its address, which keeps serving it, warned.
+    * default project on a BigQuery table that names none. A finding from
+    * the text fails the load ({@link ExtractDeclarationError}); one of the
+    * origin's state is left to the outcome rule ({@link assertLoadOutcomes}),
+    * which refuses that extract alone, or holds a bound generation.
     */
    private async deriveGenerated(
       scan: ExtractScan,
@@ -3531,7 +3551,7 @@ export class ExtractBinder {
          if (rewritten?.undecided !== undefined) {
             // Undecided: its origin could not be read to decide the rewrite.
             // A generation bound at its address (built when it was decided)
-            // keeps serving, warned; with none, the load fails, on the
+            // keeps serving, warned; with none, it is refused alone, on the
             // origin's state.
             derived.set(
                d,
@@ -4141,7 +4161,7 @@ export class ExtractBinder {
     * a compile under it, so its queries now look their connections up
     * through it.
     */
-   async adopt(scan: ExtractScan): Promise<void> {
+   adopt(scan: ExtractScan): void {
       this.adopted = scan;
    }
 
@@ -4187,8 +4207,8 @@ export class ExtractBinder {
    /** The adopted scan, read from disk once when no compile has adopted one. */
    private async current(): Promise<ExtractScan> {
       if (this.adopted) return this.adopted;
-      this.first ??= this.scan().then(async (scan) => {
-         if (!this.adopted) await this.adopt(scan);
+      this.first ??= this.scan().then((scan) => {
+         if (!this.adopted) this.adopt(scan);
          return this.adopted ?? scan;
       });
       // A failed read is not kept: the next lookup reads again.
@@ -4285,9 +4305,11 @@ export class ExtractBinder {
          for (const c of d.readsConnections) {
             const looked = await this.connectionConfig(c);
             if ("unknown" in looked) {
+               // The load refuses it (extract-origin-unconfigured); here only
+               // when the environment changed since.
                unconfigured ??= {
                   code: "extract-origin-unreachable",
-                  message: `${d.queryName} reads ${c}, which is not a connection this environment configures`,
+                  message: originUnconfigured(d.queryName, c),
                };
                configs.set(c, undefined);
                continue;
@@ -4358,11 +4380,9 @@ export class ExtractBinder {
             // One that does not resolve, or has none, is never hashed: the
             // address would move when it did.
             // One the environment does not configure is refused below.
-            if (!configs.get(c)) continue;
             const config = configs.get(c);
-            const found = config
-               ? connectionIdentityOf(c, config.config)
-               : { missing: ["a configuration (it does not resolve)"] };
+            if (!config) continue;
+            const found = connectionIdentityOf(c, config.config);
             if ("unsupported" in found) {
                continue;
             } else if ("missing" in found) {
@@ -4683,12 +4703,27 @@ export class ExtractBinder {
       const bound = await this.boundConnections(scan);
       const all: { target: BoundTarget; refusal?: ExtractRefusal }[] = [];
       const destinationOf = new Map<string, ExtractDestination | undefined>();
-      for (const [name, connection] of bound) {
+      const entries = this.manifestEntries();
+      for (const connection of bound.values()) {
+         // A finding about what the origin holds, with no generation bound,
+         // refuses the extract alone (`loadOutcome`), and nothing builds it
+         // until a load no longer finds it. An origin that could not be
+         // described is built once it answers.
+         const refusedAlone = new Map(
+            (await connection.loadVerdicts(entries))
+               .filter(
+                  (v) =>
+                     v.finding &&
+                     !UNDESCRIBED_CODES.has(v.finding.code) &&
+                     loadOutcome(v.finding, v.generationBound) === "refused",
+               )
+               .map((v) => [v.declaration, v.finding!]),
+         );
          for (const t of await connection.boundTargets()) {
-            all.push(t);
+            const refusal = t.refusal ?? refusedAlone.get(t.target.declaration);
+            all.push({ target: t.target, ...(refusal ? { refusal } : {}) });
             destinationOf.set(t.target.address, connection.destination);
          }
-         void name;
       }
       const planned: PlannedExtract[] = [];
       for (const { target, refusal } of all) {
@@ -5134,7 +5169,7 @@ function copyStage(
  * definition's text (`<name> is <expression>`, token for token) without its
  * name. Undefined when the text does not start that way.
  */
-export function queryExpressionOf(
+function queryExpressionOf(
    d: Pick<ExtractDeclaration, "queryText">,
 ): string | undefined {
    const named = /^(?:`(?:[^`]|``)*`|[^\s`]+)\s+is\s+/.exec(d.queryText);

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The near-miss scan (materialization v2, D5): annotations that read as an
+ * The near-miss scan: annotations that read as an
  * attempt at a route Publisher owns, but that Malloy routes somewhere nothing
  * reads, so they silently do nothing. `#(clasification) "phi"`, `# (doc) …`,
  * `#@persist`, `# persist`, `#(persist)`, `#@ persits`.
@@ -175,7 +175,7 @@ const BARE_ROUTE_WORDS: ReadonlySet<string> = new Set(
 const PERSIST_DIRECTIVES: readonly string[] = ["persist", "preaggregate"];
 
 /** One annotation as the scan reads it. */
-export interface ScannedNote extends PlacedNote {
+interface ScannedNote extends PlacedNote {
    text: string;
    at?: DocumentLocation;
    /** The source, or `source.field`, the note is on, when known. */
@@ -918,7 +918,8 @@ export function authoredNotes(
    // copy of a field is never where that field's note is placed. Every join
    // is read, at any depth; a struct's fields are read once, which also
    // ends a cycle. A walk past its budget stops reading fields and says so
-   // with an error finding (`unread`), so no note goes unchecked unseen.
+   // with an error finding (`unread`), so no note goes unchecked unseen; a
+   // list it skips for carrying none of this file's notes takes none of it.
    let level: {
       owner: string;
       fields: readonly FieldDef[];
@@ -936,6 +937,41 @@ export function authoredNotes(
    // are both read.
    const walked = new Set<string>();
    const walkedLists = new Set<readonly FieldDef[]>();
+   // Whether anything the walk reads below a field list (its fields' notes,
+   // its joins' fields, its views' outputs) carries a note this file wrote.
+   // Most such lists come from imported files; but a note written here can
+   // sit inside one (`extend`, `include`), so the test is the notes, not
+   // where the list was declared.
+   const ownIn = (annotations: AnnotationsDef | undefined) =>
+      (annotations?.blockNotes?.some(own) ?? false) ||
+      (annotations?.notes?.some(own) ?? false);
+   const outputsCarryOwn = (pipeline: readonly PipeSegment[]): boolean =>
+      pipeline.some(
+         (segment) =>
+            "queryFields" in segment &&
+            segment.queryFields.some(
+               (field) =>
+                  ownIn(field.annotations) ||
+                  (field.type === "turtle" && outputsCarryOwn(field.pipeline)),
+            ),
+      );
+   const carries = new Map<readonly FieldDef[], boolean>();
+   const carriesOwn = (fields: readonly FieldDef[]): boolean => {
+      let found = carries.get(fields);
+      if (found === undefined) {
+         carries.set(fields, false); // a cycle back to this list adds nothing
+         found = fields.some(
+            (field) =>
+               ownIn(field.annotations) ||
+               (field.type === "turtle" && outputsCarryOwn(field.pipeline)) ||
+               ("join" in field &&
+                  "fields" in field &&
+                  carriesOwn(field.fields)),
+         );
+         carries.set(fields, found);
+      }
+      return found;
+   };
    const position = (at: DocumentLocation | undefined) =>
       at ? `${at.url}#${at.range.start.line}:${at.range.start.character}` : "";
    const keyOf = (fields: readonly FieldDef[]) =>
@@ -951,19 +987,20 @@ export function authoredNotes(
          )
          .join("\u0000");
    let budget = fieldBudget;
-   for (let depth = 0; level.length > 0 && budget > 0; depth++) {
+   walk: for (let depth = 0; level.length > 0; depth++) {
       const next: typeof level = [];
       for (const { owner, fields, statements } of level) {
          // The same list again is skipped before its key is built.
          if (walkedLists.has(fields)) continue;
          walkedLists.add(fields);
+         // A list with none of this file's notes below it adds nothing.
+         if (!carriesOwn(fields)) continue;
          const key = keyOf(fields);
          if (walked.has(key)) continue;
          walked.add(key);
          if (budget < fields.length) {
             out.push({ text: "", subject: owner, unread: true });
-            budget = 0;
-            break;
+            break walk;
          }
          budget -= fields.length;
          const declared = statementFields(fields);
@@ -1011,7 +1048,7 @@ export function authoredNotes(
       level = next;
    }
    for (const { name, pipeline, input } of outputs) {
-      addOutputs(pipeline, name, input);
+      if (outputsCarryOwn(pipeline)) addOutputs(pipeline, name, input);
    }
    return out;
 }

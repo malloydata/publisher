@@ -54,6 +54,7 @@ import { HackyDataStylesAccumulator } from "../data_styles";
 import { overlayKey } from "../service/overlay_key";
 import { PackageManifestError } from "../errors";
 import { deserializeError, serializeError } from "./error_wire";
+import { workerLoadRefusal } from "./load_refusal";
 import {
    compileOrder,
    dataStylesForModel,
@@ -122,6 +123,7 @@ import {
 import { plainLogEntry } from "./worker_log";
 import { renderTagTargets } from "../service/render_tag_targets";
 import { modelAnnotationFindings } from "../service/model_annotation_findings";
+import { authorSqlInventory } from "../service/author_sql_inventory";
 import { governsAccess } from "../service/governance/ir/array_query";
 import { recordConnectionType } from "../service/connection_type";
 import type { EligibilityRefusals } from "../service/materialization/domain/package_plan";
@@ -1299,6 +1301,7 @@ async function compileMalloyModel(
       entities,
       governsAccess: governsAccess(modelDef),
       annotationFindings: [...modelAnnotationFindings(modelDef)],
+      authorSql: authorSqlInventory(modelDef),
    };
 }
 
@@ -1582,6 +1585,7 @@ async function compileNotebookModel(
       annotationFindings: modelDef
          ? [...modelAnnotationFindings(modelDef)]
          : undefined,
+      authorSql: modelDef ? authorSqlInventory(modelDef) : undefined,
    };
 }
 
@@ -1744,17 +1748,45 @@ async function loadPackage(
    const schemaFetchDurationMs = schemaWait.waitMs;
    const schemaFetchCount = schemaWait.fetches;
    const schemaCacheHits = schemaCache.hits - schemaCacheHitsAtStart;
+   // Only a published version's tables are named per version.
+   const versionScoped =
+      !!job.publishedVersion && packageMetadata.scope === "version";
    const buildPlan = await finishWorkerBuildPlan(
       malloyConfig,
       modelPaths,
       load,
       packageMetadata.materialization ?? null,
-      // Only a published version's tables are named per version.
-      !!job.publishedVersion && packageMetadata.scope === "version",
+      versionScoped,
       job.requestId,
       job.planProxiesAsHost === true,
       job.extractReaderStored ?? [],
    );
+   const timings = {
+      // Clamped: rounding can nudge it slightly negative.
+      compileDurationMs: Math.max(
+         0,
+         compileEnd - compileRegionStart - schemaFetchDurationMs,
+      ),
+      schemaFetchDurationMs,
+      schemaFetchCount,
+      schemaCacheHits,
+      translationsStored: files.stats.stored,
+      translationsReused: files.stats.reused,
+   };
+   const refused = workerLoadRefusal(job, models, buildPlan, versionScoped);
+   if (refused) {
+      return {
+         type: "load-package-result",
+         requestId: job.requestId,
+         protocolVersion: PACKAGE_LOAD_PROTOCOL_VERSION,
+         packageMetadata,
+         models: [],
+         loadDurationMs: performance.now() - loadStart,
+         timings,
+         buildPlan,
+         refused,
+      };
+   }
    const indexReach = workerIndexReach(job.packagePath, models, buildPlan);
    const loadEnd = performance.now();
    const fileDigests = fileTextDigests(files);
@@ -1779,18 +1811,7 @@ async function loadPackage(
            }
          : {}),
       loadDurationMs: loadEnd - loadStart,
-      timings: {
-         // Clamped: rounding can nudge it slightly negative.
-         compileDurationMs: Math.max(
-            0,
-            compileEnd - compileRegionStart - schemaFetchDurationMs,
-         ),
-         schemaFetchDurationMs,
-         schemaFetchCount,
-         schemaCacheHits,
-         translationsStored: files.stats.stored,
-         translationsReused: files.stats.reused,
-      },
+      timings,
       buildPlan,
       ...(indexReach ? { indexReach } : {}),
    };

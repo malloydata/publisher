@@ -504,6 +504,97 @@ query: q is orders -> by_b
       expect(messages.every((m) => m.severity === "warn" && m.at)).toBe(true);
    });
 
+   // An imported file's notes are that file's to report, but a note this file
+   // writes can sit on an imported source's fields: through `extend`,
+   // `include`, and a join of either.
+   const IMPORTED = `#(doc) the base
+source: base is duckdb.sql("SELECT 1 AS a, 2 AS b, 3 AS c, 4 AS d, 5 AS e") extend {
+  primary_key: a
+  #(doc) a count
+  measure: n is count()
+  #(doc) a view
+  view: v is { group_by: a; aggregate: n }
+}
+source: other is duckdb.sql("SELECT 1 AS a") extend {
+  join_one: base with a
+}
+`;
+
+   it("reads a note this file wrote on an imported source's fields, through extend, include and joins", async () => {
+      const modelDef = await compile(
+         {
+            "base.malloy": IMPORTED,
+            "m.malloy": `##! experimental.access_modifiers
+import "base.malloy"
+source: inc is base include {
+  #(secrue)
+  public: a
+  public: b, n
+}
+source: joiner is other extend {
+  join_one: inc on a = inc.a
+  join_one: ext is base extend {
+    #(scure)
+    dimension: f is a
+    view: w is {
+      group_by:
+        #(colum) compare="exact"
+        b
+    }
+  } on a = ext.a
+  join_one: hidden is base include {
+    public: a
+    #(secrue)
+    public: c
+  } on a = hidden.a
+}
+`,
+         },
+         "m.malloy",
+      );
+      const notes = authoredNotes(modelDef);
+      expect(
+         notes.map((n) => [n.subject, n.text.trim(), n.nested ?? false]),
+      ).toEqual([
+         [undefined, "##! experimental.access_modifiers", false],
+         ["inc.a", "#(secrue)", false],
+         ["joiner.ext.f", "#(scure)", true],
+         ["joiner.hidden.c", "#(secrue)", true],
+         ["joiner.ext.w.b", '#(colum) compare="exact"', false],
+      ]);
+      expect(
+         annotationNearMisses(notes).map((f) => [f.code, f.subject]),
+      ).toEqual([
+         [ANNOTATION_NEAR_MISS_CODE, "inc.a"],
+         [ANNOTATION_NEAR_MISS_CODE, "joiner.ext.f"],
+         [ANNOTATION_NEAR_MISS_CODE, "joiner.hidden.c"],
+         [MATERIALIZATION_NEAR_MISS_CODE, "joiner.ext.w.b"],
+      ]);
+   });
+
+   it("does not read a field list that carries none of this file's notes", async () => {
+      const modelDef = await compile(
+         {
+            "base.malloy": IMPORTED,
+            "m.malloy": `import "base.malloy"
+source: s is duckdb.sql("SELECT 1 AS a") extend {
+  join_one: base with a
+  #(scure)
+  dimension: z is a
+}
+`,
+         },
+         "m.malloy",
+      );
+      // s's three fields fit the budget; the imported base and other, and
+      // the join to base, are not read, so they take none of it.
+      const notes = authoredNotes(modelDef, 3);
+      expect(notes.some((n) => n.unread)).toBe(false);
+      expect(notes.map((n) => [n.subject, n.text.trim()])).toEqual([
+         ["s.z", "#(scure)"],
+      ]);
+   });
+
    it("tells the editor a misspelled materialization directive is an error, the load's outcome", async () => {
       const modelDef = await compile(
          {

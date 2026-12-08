@@ -404,7 +404,7 @@ export class ServeVerdicts {
 
    /**
     * The tables no query can be answered from, for the path report: keyed by
-    * tier and `sourceEntityId` ({@link liveVerdictKey}), a table only when
+    * `sourceEntityId` ({@link liveVerdictKey}), a table only when
     * every planned source sharing it on that tier is `live`. Staleness is left
     * out (the report decides it per query), and every other reason reads no
     * clock, so this is memoized on the facts the verdicts read.
@@ -452,7 +452,7 @@ export class ServeVerdicts {
             }
             const entityId = sources[verdict.sourceID]?.sourceEntityId;
             if (!entityId) continue;
-            const tableKey = liveVerdictKey(verdict.tier, entityId);
+            const tableKey = liveVerdictKey(entityId);
             const list = perTable.get(tableKey) ?? [];
             list.push(verdict);
             perTable.set(tableKey, list);

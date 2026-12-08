@@ -374,3 +374,129 @@ package directory and the rollup companion model, so they come with the variant 
 
 [performance-profile.md](performance-profile.md) attributes each of these to code, with the tooling
 to reproduce it, and ranks what to change.
+
+## Storage destinations: memory, threads and cache validation
+
+How a storage destination's own DuckDB settings change a read of a large stored table from object
+storage: `duckdb.destinationMemoryLimit`, `duckdb.destinationThreads` and
+`duckdb.destinationCacheValidation` (see [configuration.md](configuration.md)). Each sets one value on
+the destination's DuckDB instance only, so it can be raised without raising every package sandbox.
+
+### Run it
+
+From `packages/server/k6-tests`:
+
+```bash
+bun run perf:destination-read --rows 45000000 --delay-ms 100
+```
+
+It drives DuckDB directly with the statements Publisher issues on a destination's instance; the server
+is not involved. It writes a Parquet file shaped like a stored table (`--rows` rows, about 91k a row
+group, the shape 32MB row groups give a narrow table) and serves it over HTTP with `--delay-ms` before
+every request, standing in for an object store's round trip. It reads the file on a fresh DuckDB
+instance per configuration, so each starts with an empty cache: a distinct count over a 2M-value
+column, one over the unique column, then both again. Each output line is one statement, a JSON
+object with its `config` and `statement` labels, its time in `seconds`, the `get` and `head` requests it
+made, and `peakSpillMB`, the most spill seen in its temp directory; the table below uses those labels. It needs
+about 1 GB of free disk for the file and the spill.
+
+### Result
+
+DuckDB 1.5.5, Apple M-series host (18 CPUs), 45M rows in 489 row groups (645 MB), 100 ms a request.
+
+| config | statement | seconds | get | head | peakSpillMB |
+| --- | --- | --- | --- | --- | --- |
+| 768MB, 4 threads | distinct sub_id (2M values), first | 14.23 | 490 | 1 | 154 |
+| 768MB, 4 threads | distinct obs_id (every row), first | 14.53 | 490 | 1 | 150 |
+| 768MB, 4 threads | distinct sub_id, again | 14.82 | 490 | 1 | 155 |
+| 768MB, 4 threads | distinct obs_id, again | 14.42 | 490 | 1 | 147 |
+| 768MB, 16 threads | distinct sub_id (2M values), first | 4.24 | 490 | 1 | 122 |
+| 768MB, 16 threads | distinct obs_id (every row), first | 5.46 | 490 | 1 | 262 |
+| 768MB, 16 threads | distinct sub_id, again | 4.49 | 490 | 1 | 133 |
+| 768MB, 16 threads | distinct obs_id, again | 6.28 | 490 | 1 | 283 |
+| 2GB, 16 threads | distinct sub_id (2M values), first | 3.75 | 490 | 1 | 0 |
+| 2GB, 16 threads | distinct obs_id (every row), first | 3.77 | 489 | 1 | 0 |
+| 2GB, 16 threads | distinct sub_id, again | 0.38 | 0 | 1 | 0 |
+| 2GB, 16 threads | distinct obs_id, again | 0.49 | 0 | 1 | 0 |
+| 2GB, 16 threads, NO_VALIDATION | distinct sub_id (2M values), first | 3.62 | 490 | 1 | 0 |
+| 2GB, 16 threads, NO_VALIDATION | distinct obs_id (every row), first | 3.72 | 489 | 16 | 0 |
+| 2GB, 16 threads, NO_VALIDATION | distinct sub_id, again | 0.27 | 0 | 0 | 0 |
+| 2GB, 16 threads, NO_VALIDATION | distinct obs_id, again | 0.32 | 0 | 0 | 0 |
+
+- **At 768MB nothing stays cached.** Even the 2M-value distinct count spills, and every repeat read
+  fetches all 490 ranges again, so a repeat costs what a first read does. A table read this way is slow
+  on every statement, not only the first.
+- **Threads put more requests in flight.** At 16 a first read takes 4.2 s instead of 14.2 s, the same
+  490 requests. The time is the round trips, not CPU.
+- **At 2GB nothing spills and the cache holds.** A repeat read makes no range request, the distinct
+  count over all 45M values included.
+- **Validation is one request per file per statement** even when everything is cached; `NO_VALIDATION`
+  drops it. At 100 ms a request that is about a third of what a cached read has left.
+
+Fewer, larger row groups cut the request count itself; this run does not vary them.
+
+## DuckDB memory: the limit and the process
+
+`duckdb.memoryLimit` (and an admin load's `admin.memoryLimit`) bounds what DuckDB holds, as
+`duckdb_memory()` reports it. It does not bound the process. On Linux DuckDB allocates through its
+bundled jemalloc, and memory DuckDB frees goes back to jemalloc, not to the operating system. DuckDB
+returns it in three ways:
+
+- each of its own worker threads flushes its allocator after it has been idle for half a second;
+- a single release larger than `allocator_bulk_deallocation_flush_threshold` flushes every allocator
+  arena in the process and trims the system heap;
+- jemalloc's background threads, which DuckDB leaves off by default, and turns off for the whole
+  process whenever any DuckDB instance closes.
+
+A session that runs with one thread, as an admin table load does, has no worker threads, so the first
+never happens, and DuckDB's default threshold of 512 MiB is rarely crossed by one release. Each
+statement's hash tables are freed after it and stay resident, so the process grows statement by
+statement while DuckDB's own accounting stays under the limit, until the kernel kills it.
+`duckdb.bulkDeallocationFlushThreshold` sets the threshold (64MB by default) on every session Publisher
+opens through its session setup and on the metadata store. Connections Malloy locks as they open, with
+only the options it passes, keep DuckDB's default: package sandboxes, and an environment `duckdb`
+connection that has `setupSQL` and no attached database (its configuration is locked around that setup,
+so no `SET` reaches it). They run with the general thread pool, whose idle worker threads flush. macOS and Windows use the system allocator, so the effect, and the run below, are Linux's.
+
+### Run it
+
+From `packages/server`, in a Linux container capped as a pod is, so an over-limit run is killed rather
+than swapped:
+
+```bash
+docker run --rm --memory=4g --memory-swap=4g \
+  -e PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD -v "$PWD/../..":/src -w /src/packages/server \
+  oven/bun:1.4.4 bun run perf:keyed-replace-memory --stored 18558380 --replace 4940000
+```
+
+It builds a keyed DuckLake table of `--stored` rows and a Parquet object holding `--replace` of them,
+then, in a fresh process, runs the load Publisher runs for a keyed `replace` (`mergeIntoTable`) on a
+session set up as an admin load's is: the session funnel, `applyLoadSessionSettings`, one thread,
+`--memory-limit` (2GB). A second connection polls `duckdb_memory()` while it runs. It prints the load's
+time, the most memory the process held (and of that, anonymous memory), and the most DuckDB accounted
+for. Set `PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD` to compare thresholds.
+
+### Result
+
+DuckDB 1.5.5, linux/arm64 container capped at 4 GiB on an Apple M-series host, `memory_limit` 2GB, one
+thread. A keyed `replace` of 8M rows into a 14M-row table, a fresh table each run:
+
+| flush threshold | outcome | most memory the process held | load time |
+| --- | --- | --- | --- |
+| 512MB (DuckDB's default) | killed at the 4 GiB cap, twice | over 4.0 GiB | — |
+| 256MB | killed at the 4 GiB cap | over 4.0 GiB | — |
+| 128MB | finished | 2.7 GiB | 20.4 s |
+| 64MB | finished | 2.5 GiB | 20.2 s |
+| 32MB | finished | 2.7 GiB | 22.2 s |
+
+- **DuckDB stayed within its limit throughout.** `duckdb_memory()` peaked at 1.9 GiB in every run; the
+  process went from 1.5 GiB after staging the object to over 4 GiB, a step a statement. With no cap
+  the same default run reached 7.6 GiB.
+- **The allocator, not the operating system's malloc, keeps it.** Changing glibc's mmap threshold or
+  arena count, or preloading a separate jemalloc, left the run killed: DuckDB's allocations never pass
+  through them. `allocator_flush_threshold` did not help either; only worker threads read it.
+- **Flushing cost nothing measurable** between 32MB and 128MB.
+
+At the bench's default size, 18,558,380 stored rows and a 4,940,000-row replace (the command above), in
+the same container: at 512MB the load was killed at the 4 GiB cap; at 64MB it deleted 13,618,380 rows in
+19.4 s, the process peaking at 2.8 GiB while `duckdb_memory()` peaked at 1.9 GiB.

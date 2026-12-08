@@ -26,32 +26,48 @@
  */
 
 import { commitMessageSql, duckdbString } from "./duckdb_sql";
+import { generationTable } from "./extract_generation";
 
 /** The author every build's commit names. */
 export const SNAPSHOT_AUTHOR = "malloy-publisher";
 
 /**
- * The tag of a generation's snapshot: its commit's `commit_extra_info`, and
- * a generated extract's decision digest, which a load reads back.
+ * The tag of a generation's snapshot: its commit's `commit_extra_info`, a
+ * generated extract's decision digest, which a load reads back, and an
+ * incremental extract's recorded boundary, where its next delta starts.
  */
 export function snapshotTag(
    address: string,
    generation: number,
    decision?: string,
+   boundary?: string | null,
 ): string {
    return JSON.stringify({
       publisherExtract: {
          address,
          generation,
          ...(decision !== undefined ? { decision } : {}),
+         ...(boundary !== undefined ? { boundary } : {}),
       },
    });
 }
 
-/** The address and generation a commit's `commit_extra_info` tags, or undefined. */
-export function readSnapshotTag(
-   extraInfo: unknown,
-): { address: string; generation: number } | undefined {
+/** What a generation's snapshot is tagged with ({@link snapshotTag}). */
+export interface SnapshotTag {
+   address: string;
+   generation: number;
+   decision?: string;
+   /**
+    * An incremental extract's boundary: the newest watermark its copy holds,
+    * no later than its build's clock for a date or timestamp, as a mark's
+    * text; null when every watermark is NULL. Absent from a generation an
+    * earlier release built.
+    */
+   boundary?: string | null;
+}
+
+/** The tag of a commit's `commit_extra_info`, or undefined. */
+export function readSnapshotTag(extraInfo: unknown): SnapshotTag | undefined {
    if (typeof extraInfo !== "string") return undefined;
    let parsed: unknown;
    try {
@@ -60,7 +76,12 @@ export function readSnapshotTag(
       return undefined;
    }
    const tag = (parsed as { publisherExtract?: unknown } | null)
-      ?.publisherExtract as { address?: unknown; generation?: unknown } | null;
+      ?.publisherExtract as {
+      address?: unknown;
+      generation?: unknown;
+      decision?: unknown;
+      boundary?: unknown;
+   } | null;
    if (
       !tag ||
       typeof tag.address !== "string" ||
@@ -70,7 +91,14 @@ export function readSnapshotTag(
    ) {
       return undefined;
    }
-   return { address: tag.address, generation: tag.generation };
+   return {
+      address: tag.address,
+      generation: tag.generation,
+      ...(typeof tag.decision === "string" ? { decision: tag.decision } : {}),
+      ...(typeof tag.boundary === "string" || tag.boundary === null
+         ? { boundary: tag.boundary }
+         : {}),
+   };
 }
 
 /**
@@ -86,12 +114,13 @@ export function tagCommitSql(
    generation: number,
    nonce?: string,
    decision?: string,
+   boundary?: string | null,
 ): string {
    return commitMessageSql(
       catalog,
       SNAPSHOT_AUTHOR,
-      `extract ${address}__g${generation}${nonce ? ` build ${nonce}` : ""}`,
-      snapshotTag(address, generation, decision),
+      `extract ${generationTable(address, generation)}${nonce ? ` build ${nonce}` : ""}`,
+      snapshotTag(address, generation, decision, boundary),
    );
 }
 
@@ -145,7 +174,12 @@ export async function taggedSnapshots(
          continue;
       }
       const nonce = commitNonce(item?.m);
-      tagged.push({ ...tag, snapshot, ...(nonce ? { nonce } : {}) });
+      tagged.push({
+         address: tag.address,
+         generation: tag.generation,
+         snapshot,
+         ...(nonce ? { nonce } : {}),
+      });
    }
    return tagged;
 }

@@ -32,7 +32,9 @@ import type { AnnotationFinding } from "./annotation_reader";
 import { Model } from "./model";
 import {
    annotationFindingsCacheStats,
+   atFileLine,
    modelAnnotationFindings,
+   type FindingCell,
 } from "./model_annotation_findings";
 import { ModelPolicy } from "./model_policy";
 import { Package } from "./package";
@@ -115,13 +117,11 @@ function bothWays(dir: string, sm: SerializedModel) {
    const shipped = hydrate(dir, sm).annotationNearMisses();
    const withoutModel = hydrate(dir, { ...sm, annotationFindings: undefined });
    // The main thread's own scan, placed as it always placed it.
-   const atFileLine = (
-      withoutModel as unknown as {
-         atFileLine(f: AnnotationFinding): AnnotationFinding;
-      }
-   ).atFileLine.bind(withoutModel);
+   const cells = (
+      withoutModel as unknown as { runnableNotebookCells?: FindingCell[] }
+   ).runnableNotebookCells;
    const recomputed = sm.modelDef
-      ? mainThreadScan(sm.modelDef as ModelDef).map(atFileLine)
+      ? mainThreadScan(sm.modelDef as ModelDef).map((f) => atFileLine(f, cells))
       : [];
    return {
       shipped,
@@ -141,14 +141,18 @@ describe("the worker's annotation findings", () => {
 
    /**
     * The worker's outcome for a load of `packagePath`, as a package load
-    * asks for it. A load the gate refuses still has its outcome.
+    * asks for it, with its models even when the gate refuses it (a refused
+    * load's result otherwise carries none: load_refusal.ts).
     */
    async function loadInWorker(packagePath: string) {
       const pool = loads.pool;
       const loadPackage = pool.loadPackage.bind(pool);
       let outcome: Awaited<ReturnType<typeof loadPackage>> | undefined;
       pool.loadPackage = async (request) =>
-         (outcome = await loadPackage(request));
+         (outcome = await loadPackage({
+            ...request,
+            refuseInvalidAnnotations: false,
+         }));
       try {
          const { malloyConfig, duckdb } = duckdbMalloyConfig();
          duckdbs.push(duckdb);

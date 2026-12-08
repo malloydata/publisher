@@ -13889,7 +13889,7 @@ components:
 
             A synthesized rollup (`origin: rollup`) is declared by no model,
             so this is the model of its base — the file holding the
-            `#@ preaggregate` annotations it was synthesized from, which is where
+            `#(rollup)` annotations it was synthesized from, which is where
             an author would go to change it.
 
     UpstreamTableSchema:
@@ -13957,8 +13957,8 @@ components:
     PreaggregatePlan:
       type: object
       description: >-
-        Provenance for a rollup source synthesized from `#@ preaggregate`
-        annotations. A query never names a rollup, never changes shape because one
+        Provenance for a rollup source synthesized from `#(rollup)`
+        annotations (the deprecated `#@ preaggregate` is read as one). A query never names a rollup, never changes shape because one
         exists, and gets the same answer whether one is used or not, so this is
         the only place the set of rollups and the coverage of each is visible at
         all.
@@ -13971,7 +13971,7 @@ components:
 
 
         That inverts how the grain was authored, which is worth knowing before
-        reading a plan. The modeler declares per measure — `#@ preaggregate
+        reading a plan. The modeler declares per measure — `#(rollup)
         grain="order_day, category"` — and may declare a measure at SEVERAL grains
         by writing several annotation lines on it, each of which is its own rollup.
         The publisher then packs every measure declaring the same (grain,
@@ -13982,7 +13982,7 @@ components:
         annotations: a measure declared at two grains appears in two entries, and
         two measures sharing a grain appear in one. To recover the per-measure view
         that was written, iterate `buildPlan.sources`, keep the `origin:
-        preaggregate` entries, and invert each entry's grain-to-measures pairing.
+        rollup` entries (`preaggregate` from releases that wrote it), and invert each entry's grain-to-measures pairing.
 
 
         Choosing between two rollups and one at the combined grain is a size
@@ -13992,7 +13992,7 @@ components:
         baseSourceName:
           type: string
           description: >-
-            The source whose measures carry the `#@ preaggregate` annotations this
+            The source whose measures carry the `#(rollup)` annotations this
             rollup was synthesized from. Queries name THIS source; the rollup is
             selected behind it, or bypassed, per grain coverage.
         grainDimensions:
@@ -14056,7 +14056,7 @@ components:
             this rollup covers, is eligible to be served from its table.
 
 
-            These are the measures whose `#@ preaggregate` named THIS grain. A
+            These are the measures whose `#(rollup)` named THIS grain. A
             measure declared at a different grain is not missing: it is in the
             plan entry for that grain. Do not read this list as the base source's
             full set of pre-aggregated measures — that is the union of these lists
@@ -14357,8 +14357,13 @@ components:
         coveredThrough:
           type: string
           description: >-
-            Exclusive upper end of the watermark range the table holds, as
-            canonical scalar text. The next delta starts here.
+            Where the next delta starts from: for a number or string the
+            newest watermark the source held; for a date or timestamp the
+            newest at or below a cap twelve hours behind the run's UTC clock,
+            which may be the cap itself, a value no row holds, and is never
+            past the source's newest. As canonical scalar text
+            (`YYYY-MM-DD HH:MM:SS[.f]` for a timestamp). The next delta reads
+            from here, inclusive.
         coveredThroughType:
           type: string
           description: >-
@@ -14787,8 +14792,13 @@ components:
             with a full generation). `extract-generation-unconfirmed` (in
             development: the build's transaction committed but its snapshot
             could not be confirmed; not `retryable`, since the generation may
-            exist: the host builds the next generation). `extract-build-conflict` (a concurrent build of the address committed first, so nothing was written; `retryable`, its `reason` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`). None of the three carries `extractFinding`. An open set; absent for a failure that has
-            none.
+            exist: the host builds the next generation). `extract-build-conflict` (a concurrent build of the address committed first, so nothing was written; `retryable`, its `reason` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`). None of the three carries `extractFinding`.
+            `incremental-merge-key-null` (a stored incremental build's delta
+            held a NULL merge key, which no merge can match to a stored row,
+            so nothing was written and the table is left as it was;
+            not `retryable`, and never rebuilt in full: filter NULL keys out
+            of the source, or merge on a key that is never null). An open
+            set; absent for a failure that has none.
         staleUpstreams:
           type: array
           items:
@@ -15253,8 +15263,9 @@ components:
             to:
               type: string
               description: >-
-                Where it ends (exclusive): the delta's lower bound, spelled as
-                `from` is.
+                Where it ends (inclusive): the delta's lower bound, spelled as
+                `from` is. The delta reads that value itself, so no row at it
+                is counted.
 
     ExtractPlan:
       type: object
@@ -15285,7 +15296,7 @@ components:
         `freshness.max=`, read from the tag only and never inherited, is the
         plan entry's own max (v0
         `PersistSourcePlan.freshnessMaxSeconds`, v1
-        `PersistSourcePlan.freshness.maxSeconds`). An extract never answers
+        `BuildPlanEntry.freshness.maxSeconds`). An extract never answers
         live, so a `freshness.fallback=` written on `#(extract)` is refused
         (`extract-unknown-key`, failing the load), and one inherited from the
         model file or the package is ignored. The plan entry's
@@ -15443,9 +15454,14 @@ components:
         back to a full one, and why. No finding code is reported for it. So the next build after a rollback to an
         older generation is a full reseed. Two builds of one address never
         both commit. The delta
-        starts from a high-water mark Publisher derives from the data,
-        `max(<watermark column>)` read `AT (VERSION => <base snapshot>)`,
-        never from the echoed `watermark`, which is informational; a
+        starts from the boundary the base generation recorded in its
+        snapshot's tag, the newest watermark its copy held at or below
+        a cap on that build's clock for a date or timestamp (for a generation an
+        earlier release built, the same `max(<watermark column>)` read
+        `AT (VERSION => <base snapshot>)` at or below the cap on that
+        snapshot's commit time), less `lookback=`, and reads
+        through the origin's newest value; never from the echoed `watermark`,
+        which is informational; a
         chained extract's delta likewise reads its upstream's rows at or past
         that mark, less `lookback=`, and trusts no echoed upstream snapshot
         for where to start. A row whose watermark is NULL, or non-finite (NaN, `Infinity`, `-Infinity`), is in every delta, and a non-finite value never counts toward the high-water mark:
@@ -15537,7 +15553,7 @@ components:
         derives it from the compiled model), and no freshness values:
         Publisher enforces only the declaration's
         (v0 `PersistSourcePlan.freshnessMaxSeconds`, v1
-        `PersistSourcePlan.freshness.maxSeconds`).
+        `BuildPlanEntry.freshness.maxSeconds`).
 
 
         A manifest with no entries (v0 `{"entries": {}}`, v1 an external
@@ -15778,19 +15794,19 @@ components:
               or not tagged with this address and generation) with none bound
               before, or its entry was not accepted (`problem`). Readers fail 409
               `EXTRACT_AWAITING_BUILD`.
-            * `refused`: the extract's origin could not be reached when this
-              version loaded (`finding`, `extract-origin-unreachable`), with
-              no generation bound. Readers fail 409 `EXTRACT_REFUSED`; the
-              file's other sources still serve. Every other load finding
-              fails the package's load instead (`ExtractFindingCode`), except
-              a finding from the origin's state (`extract-origin-unreachable`,
-              `extract-origin-incompatible`, `extract-type-unmapped`,
-              `extract-numeric-unconstrained`,
+            * `refused`: a finding from the origin's state
+              (`extract-origin-unreachable`, `extract-origin-incompatible`,
+              `extract-type-unmapped`, `extract-numeric-unconstrained`,
               `extract-collation-unacknowledged`,
               `extract-collation-unsupported` and
-              `extract-watermark-unsupported`) on an extract with a generation
-              bound at its current address in the manifest bound at (re)load:
-              it stays `bound` and keeps serving that generation, with
+              `extract-watermark-unsupported`) when this version loaded
+              (`finding`), with no generation bound, or
+              `extract-upstream-refused`. Readers fail 409 `EXTRACT_REFUSED`;
+              the file's other sources still serve. A finding from the
+              author's text or the configuration fails the package's load
+              instead (`ExtractFindingCode`). With a generation bound at its
+              current address in the manifest bound at (re)load, an extract
+              carrying a finding from the origin's state stays `bound` and keeps serving that generation, with
               `finding` set and a package warning naming it, and the next
               build fails without changing what serves. Such an extract is
               not a `refusedSources` entry.
@@ -15882,16 +15898,15 @@ components:
         `extract-file-outside-package`,
         `extract-connection-identity-incomplete`,
         `extract-origin-unsupported`) fails the package's load. A finding of
-        the origin's state (`extract-type-unmapped`,
+        the origin's state (`extract-origin-unreachable`,
+        `extract-origin-incompatible`, `extract-type-unmapped`,
         `extract-numeric-unconstrained`, `extract-collation-unacknowledged`,
-        `extract-collation-unsupported`, `extract-watermark-unsupported`,
-        `extract-origin-incompatible`) fails the load with no generation
-        bound at the extract's address, and with one bound leaves it serving
-        that generation, warned, while its builds fail.
-        `extract-origin-unreachable` never fails the load: with nothing bound
-        the extract alone is refused (`error`), its readers failing
-        `EXTRACT_REFUSED` while the rest of the package serves; with a
-        generation bound it keeps serving. `extract-upstream-refused` never
+        `extract-collation-unsupported`, `extract-watermark-unsupported`)
+        never fails the load: with no generation bound at the extract's
+        address the extract alone is refused (`error`), its readers failing
+        `EXTRACT_REFUSED` while the rest of the package serves; with one
+        bound it keeps serving that generation, warned, while its builds
+        fail. `extract-upstream-refused` never
         fails the load either: the build plan refused a stored table the
         extract's query reads (a `#(materialize)` or `#@ persist` source, a
         rollup's base, a persisted view or query), and an extract is built

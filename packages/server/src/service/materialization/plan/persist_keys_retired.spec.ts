@@ -10,6 +10,11 @@
  */
 
 import { describe, expect, it } from "bun:test";
+import fs from "fs/promises";
+import os from "os";
+import path from "path";
+import { Environment } from "../../environment";
+import { writePackageFiles } from "../../../test_helpers/temp_package";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
 import { sourcesIn } from "../../../test_helpers/materialization_test_fixtures";
 import { derivePackagePlan } from "./build_plan";
@@ -123,6 +128,95 @@ query: q is raw -> { group_by: c }
       expect(String(got.find(([s]) => s === "t -> v")?.[2])).toContain(
          '`#(materialize) name="v"`',
       );
+   });
+
+   it("reports the same codes for one line on a view and a named query, each malformed", async () => {
+      const codesOf = async (line: string) => {
+         const c = await compiled(`${RAW}source: t is raw extend {
+  ${line}
+  view: v is { group_by: c }
+}
+${line}
+query: q is raw -> { group_by: c }
+`);
+         const of = (subject: string) =>
+            (c.annotationFindings ?? [])
+               .filter((f) => f.subject === subject)
+               .map((f) => [f.code, f.outcome]);
+         // `persist-view-invalid` and `persist-query-invalid` are one
+         // finding, named for where it is.
+         const kind = (rows: string[][]) =>
+            rows.map(([code, outcome]) => [
+               code.replace(/-(view|query)-/, "-<result>-"),
+               outcome,
+            ]);
+         return { view: kind(of("t -> v")), query: kind(of("q")) };
+      };
+      for (const line of [
+         '#@ persist partition="x" name="a b"',
+         '#@ persist nmae="x"',
+         '#@ persist partition="x"',
+         "#@ persist name=@env.T",
+      ]) {
+         const { view, query } = await codesOf(line);
+         expect([line, view.map(([code]) => code).sort()]).toEqual([
+            line,
+            query.map(([code]) => code).sort(),
+         ]);
+         expect(view.length).toBeGreaterThan(0);
+         expect(
+            [...view, ...query].every(([, outcome]) => outcome === "malformed"),
+         ).toBe(true);
+      }
+   });
+
+   it("fails storage= on a view and a named query, with the #(extract) line in its place", async () => {
+      const c = await compiled(`${RAW}source: t is raw extend {
+  #@ persist storage="lake"
+  view: v is { group_by: c }
+}
+#@ persist { storage="lake" }
+query: q is raw -> { group_by: c }
+`);
+      const got = retired(c);
+      expect(got.map(([subject]) => subject).sort()).toEqual(["q", "t -> v"]);
+      for (const [, outcome, rewrite] of got) {
+         expect(outcome).toBe("malformed");
+         expect(String(rewrite)).toContain(
+            'write `#(extract) into="<connection>.<table>"` in place of the `#@ persist` line',
+         );
+      }
+   });
+
+   it("fails the load of a package whose view or named query writes #@ persist storage=", async () => {
+      for (const text of [
+         `source: t is duckdb.sql("select 1 as id, 'a' as c") extend {\n  #@ persist storage="lake"\n  view: v is { group_by: c }\n}\n`,
+         `source: t is duckdb.sql("select 1 as id, 'a' as c")\n#@ persist storage="lake"\nquery: q is t -> { group_by: c }\n`,
+      ]) {
+         const root = await fs.mkdtemp(
+            path.join(os.tmpdir(), "persist-storage-"),
+         );
+         try {
+            const envPath = path.join(root, "env");
+            await fs.mkdir(envPath, { recursive: true });
+            const env = await Environment.create("e", envPath, []);
+            const loaded = await env
+               .installPackage("pkg", async (staging) =>
+                  writePackageFiles(staging, { "m.malloy": text }),
+               )
+               .then(
+                  () => "loaded",
+                  (e: unknown) => String((e as Error).message),
+               );
+            expect([text, loaded]).toEqual([
+               text,
+               expect.stringContaining("[persist-retired-key]"),
+            ]);
+            await env.closeAllConnections().catch(() => undefined);
+         } finally {
+            await fs.rm(root, { recursive: true, force: true });
+         }
+      }
    });
 
    it("keeps a bare #@ persist valid, and plans it", async () => {

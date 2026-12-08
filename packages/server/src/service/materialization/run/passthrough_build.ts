@@ -7,8 +7,7 @@
  * Malloy's dialect: how a read is prepared and, where it can be, labelled;
  * what a session needs before the read and after the build; what a read
  * cost; how a cancelled build's warehouse jobs are cancelled; which columns
- * are read and stored as the warehouse holds them; and whether the late-row
- * check reads a stored source's window. The engines' own
+ * are read and stored as the warehouse holds them. The engines' own
  * modules (passthrough/) implement them; the build session and incremental
  * storage read them here, and never branch on a source type themselves.
  *
@@ -140,11 +139,6 @@ interface PassthroughBuild {
     * `interval`), rather than cast it.
     */
    readonly keepsWarehouseTypes?: true;
-   /**
-    * Whether the late-row check reads a stored source's window through this
-    * engine's passthrough (DeltaTarget.windowRows).
-    */
-   readonly windowRows: boolean;
 }
 
 /** A read sent as the build wrote it. */
@@ -161,8 +155,7 @@ const PASSTHROUGH_BUILDS: Readonly<
    Record<FederatedSourceType, PassthroughBuild>
 > = Object.freeze({
    // A billed job the session's interrupt does not stop: marked, labelled
-   // through the split, and cancelled in BigQuery. Its window is read by a
-   // billed job outside the late-row check's abort, so it is not read.
+   // through the split, and cancelled in BigQuery.
    bigquery: {
       prepareRead: prepareBigQueryRead,
       splitRead: splitBigQueryRead,
@@ -174,7 +167,6 @@ const PASSTHROUGH_BUILDS: Readonly<
             connection,
             deps.bigQueryJobs,
          ),
-      windowRows: false,
    },
    // ONE session across the passthrough's calls, so a session tag reaches
    // the read, and its cost is read back from the session's history.
@@ -183,7 +175,6 @@ const PASSTHROUGH_BUILDS: Readonly<
       beforeRead: tagSnowflakeSession,
       readCost: snowflakeReadCostAfterBuild,
       release: clearSnowflakeSessionTag,
-      windowRows: true,
    },
    // Its numerics, and a column its dialect declares `string`, kept as the
    // warehouse holds them.
@@ -198,7 +189,6 @@ const PASSTHROUGH_BUILDS: Readonly<
             deps.numericColumns,
          ),
       keepsWarehouseTypes: true,
-      windowRows: true,
    },
 });
 

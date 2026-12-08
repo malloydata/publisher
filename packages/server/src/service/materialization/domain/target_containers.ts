@@ -39,7 +39,14 @@ export function targetContainerKey(target: TargetContainer): string {
  * connection's can write into.
  */
 export type TargetContainerReading =
-   | { found: true }
+   | {
+        found: true;
+        /**
+         * BigQuery: the dataset's default collation (`und:ci`), which a
+         * table created in it without one takes; absent when it sets none.
+         */
+        defaultCollation?: string;
+     }
    | { unread: true }
    | {
         notFound: true;

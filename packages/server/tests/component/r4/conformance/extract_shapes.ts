@@ -14,7 +14,7 @@
 import type { GivenValue } from "@malloydata/malloy";
 import type { Materialization } from "../../../../src/storage/DatabaseInterface";
 import { DATA_FILES, POSTGRES_RAW_MODEL, RAW_MODEL } from "./data";
-import { type ExtractOrigin, type KnownBug } from "./extract_expectations";
+import { type ExtractOrigin } from "./extract_expectations";
 import type { Tolerance } from "./field_difference";
 
 export interface ExtractQuery {
@@ -31,8 +31,6 @@ export interface ExtractQuery {
    expect?: "extract" | "live" | "refused" | "denied";
    /** With `refused` or `denied`: text the served refusal's message holds. */
    refusal?: string;
-   /** A known bug its answer shows. */
-   bug?: KnownBug;
    /** Metadata differences it may have from live's, each named; none by default. */
    tolerate?: Tolerance[];
    /** The origins it runs on (default the shape's). */
@@ -53,8 +51,11 @@ export interface ExtractShape {
    queries: ExtractQuery[];
    /** The extract package must fail to load, its error holding this text. */
    loadRefusal?: string | Partial<Record<ExtractOrigin, string>>;
-   /** A known bug keeps it from loading. */
-   bug?: KnownBug;
+   /**
+    * The extract package loads, and its extract is refused alone with this
+    * finding code: every query of it answers 409 `EXTRACT_REFUSED`.
+    */
+   refusedAlone?: string;
    /** Each build must fail every extract with this text, and nothing else. */
    buildFailure?: string;
    /**
@@ -345,7 +346,7 @@ source: arrs is arrs_raw -> { select: id, nums${origin === "duckdb" ? ", rec" : 
    },
    {
       name: "an unconstrained numeric",
-      about: "A Postgres numeric with no precision: no DECIMAL is sure to hold it, so the load fails extract-numeric-unconstrained",
+      about: "A Postgres numeric with no precision: no DECIMAL is sure to hold it, so the extract is refused alone (extract-numeric-unconstrained)",
       origins: ["postgres"],
       seed: [
          "CREATE TABLE public.loose (id bigint, amount numeric)",
@@ -361,14 +362,14 @@ ${x('#(extract) into="credible.loose"')}
 source: loose is loose_raw -> { select: id, amount }
 `,
          ),
-      loadRefusal: "[extract-numeric-unconstrained]",
+      refusedAlone: "extract-numeric-unconstrained",
       queries: [
          { name: "the column", malloy: "run: loose -> { select: id, amount }" },
       ],
    },
    {
       name: "a case-insensitive collation, unacknowledged",
-      about: "A column under a case-insensitive collation (Postgres: a nondeterministic ICU collation; DuckDB: NOCASE) with no compare=: the copy compares exactly, which the author has not acknowledged, so the load fails",
+      about: "A column under a case-insensitive collation (Postgres: a nondeterministic ICU collation; DuckDB: NOCASE) with no compare=: the copy compares exactly, which the author has not acknowledged, so the extract is refused alone",
       origins: ["duckdb", "postgres"],
       seed: [
          "CREATE COLLATION IF NOT EXISTS ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)",
@@ -395,7 +396,7 @@ ${x('#(extract) into="credible.people"')}
 source: people is people_raw -> { select: id, name }
 `,
          ),
-      loadRefusal: "[extract-collation-unacknowledged]",
+      refusedAlone: "extract-collation-unacknowledged",
       queries: [
          {
             name: "grouped by the column",
@@ -526,7 +527,7 @@ source: coded is coded_raw -> {
    },
    {
       name: "a padded char(n), unacknowledged",
-      about: "The char(4) column copied as it is, with no cast and no compare=: refused",
+      about: "The char(4) column copied as it is, with no cast and no compare=: refused alone",
       origins: ["postgres"],
       seed: [
          "CREATE TABLE public.coded_raw (id bigint, code char(4))",
@@ -542,7 +543,7 @@ ${x('#(extract) into="credible.codes"')}
 source: codes is raw_codes -> { select: id, code }
 `,
          ),
-      loadRefusal: "[extract-collation-unacknowledged]",
+      refusedAlone: "extract-collation-unacknowledged",
       queries: [
          { name: "the column", malloy: "run: codes -> { select: id, code }" },
       ],

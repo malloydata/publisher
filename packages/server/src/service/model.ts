@@ -37,6 +37,7 @@ import {
 } from "../constants";
 import {
    BadRequestError,
+   ExtractRefinementRefusedError,
    ModelCompilationError,
    ModelNotFoundError,
    NotQueryableError,
@@ -201,9 +202,20 @@ import {
    type QueryBoundaryPolicy,
 } from "./model_policy";
 import { QueryPrivileges, type QueryRequest } from "./model_query_request";
-import { modelAnnotationFindings } from "./model_annotation_findings";
+import {
+   atFileLine,
+   modelAnnotationFindings,
+} from "./model_annotation_findings";
+import {
+   authorSqlInventory,
+   type AuthorSqlInventory,
+} from "./author_sql_inventory";
 import { extractBinderOf } from "./extracts/extract_binding";
-import { GENERATED_PREFIX } from "./extracts/extract_scan";
+import { scrubPhysicalNames } from "./extracts/extract_name";
+import {
+   GENERATED_PREFIX,
+   isGeneratedExtractName,
+} from "./extracts/extract_scan";
 import {
    compiledLiveCall,
    LiveCallCache,
@@ -1168,6 +1180,7 @@ export class Model {
       model.workerAnnotationFindings = data.annotationFindings as
          | AnnotationFinding[]
          | undefined;
+      model.authorSql = data.authorSql as AuthorSqlInventory | undefined;
       return model;
    }
 
@@ -1411,35 +1424,19 @@ export class Model {
             this.workerAnnotationFindings ??
             (this.modelDef ? modelAnnotationFindings(this.modelDef) : []);
          this.nearMissFindings = findings.map((finding) =>
-            this.atFileLine(finding),
+            atFileLine(finding, this.runnableNotebookCells),
          );
       }
       return this.nearMissFindings;
    }
 
-   /**
-    * A finding's position in the file: a `.malloynb` cell compiles as a
-    * document of its own, so a note in one is placed at its cell's line.
-    */
-   private atFileLine(finding: AnnotationFinding): AnnotationFinding {
-      const at = finding.at;
-      const cell = at
-         ? this.runnableNotebookCells?.find(
-              (c) => c.line !== undefined && c.modelDef?.modelID === at.url,
-           )
-         : undefined;
-      if (!at || cell?.line === undefined) return finding;
-      const shift = (p: { line: number; character: number }) => ({
-         ...p,
-         line: p.line + cell.line!,
-      });
-      return {
-         ...finding,
-         at: {
-            ...at,
-            range: { start: shift(at.range.start), end: shift(at.range.end) },
-         },
-      };
+   /** {@link authorSqlInventory}'s memo, or `SerializedModel.authorSql`: the worker's read of this IR. */
+   private authorSql: AuthorSqlInventory | undefined;
+
+   /** The author SQL this model holds (author_sql_inventory.ts); none when it did not compile. */
+   public authorSqlInventory(): AuthorSqlInventory {
+      this.authorSql ??= authorSqlInventory(this.modelDef ?? {});
+      return this.authorSql;
    }
 
    /** The compiled query of each notebook cell that runs one, with the model state its query compiled in. */
@@ -3579,8 +3576,18 @@ export class Model {
       privileges: QueryPrivileges = QueryPrivileges.none,
    ): Promise<ModelQueryResults> {
       // A call of an extract's view target answers from its stored copy,
-      // never live (extracts/extract_reroot_query.ts).
-      const rerooted = this.rerootExtractViewCall(request);
+      // never live (extracts/extract_reroot_query.ts). A refusal naming the
+      // target waits for the boundary and the gates, so a caller they deny
+      // learns nothing of it.
+      let rerooted: ReturnType<typeof rerootViewCall>;
+      let refused: ExtractRefinementRefusedError | undefined;
+      try {
+         rerooted = this.rerootExtractViewCall(request);
+      } catch (error) {
+         if (!(error instanceof ExtractRefinementRefusedError)) throw error;
+         if (!error.declaredBy) throw error;
+         refused = error;
+      }
       return withSpan(
          "publisher.query",
          {
@@ -3596,8 +3603,12 @@ export class Model {
                        audit,
                        { ...request, ...rerooted.request },
                        privileges,
-                       // Read while the query runs, not before it.
-                       this.viewCallLive(request),
+                       {
+                          // Read while the query runs, not before it.
+                          live: this.viewCallLive(request),
+                          source: rerooted.target.sourceName,
+                          view: rerooted.target.viewName,
+                       },
                     )
                     .then((results) =>
                        withViewNamed(
@@ -3607,12 +3618,19 @@ export class Model {
                        ),
                     )
                     .catch((error: unknown) => {
-                       throw rerooted.refined && error instanceof MalloyError
+                       // A #(filter) value refines the call as a where: would.
+                       throw (rerooted.refined || request.filterParams) &&
+                          error instanceof MalloyError
                           ? refinementRefused(rerooted.target, error)
                           : error;
                     })
                : this.serving
-                    .run(audit, request, privileges)
+                    .run(
+                       audit,
+                       request,
+                       privileges,
+                       refused ? { refused } : undefined,
+                    )
                     .catch(async (error: unknown) => {
                        throw error instanceof MalloyError
                           ? await this.refinedQueryRefusal(request, error)
@@ -4015,14 +4033,10 @@ export class Model {
    }
 
    /**
-    * `modelDef` with every top-level list of named definitions limited to
-    * `published`: a whole-file import carries unexported sources in `contents`,
-    * which the response must not name. Other keys are kept.
-    */
-   /**
     * `json` (a served modelDef) naming no physical extract table and no
-    * generated query: each table as its target, each generated query as the
-    * view it re-roots, and no generated definition of its own.
+    * generated query: this package's extracts by their targets, any other
+    * package's by no name ({@link ExtractBinder.scrubbed}), each generated
+    * query as the view it re-roots, and no generated definition of its own.
     */
    private withoutExtractInternals<T extends string | undefined>(json: T): T {
       if (
@@ -4045,21 +4059,22 @@ export class Model {
             (name) => !isGeneratedExtractName(name),
          );
       }
+      const binder = extractBinderOf(this.servedCopyContext?.[1]);
       let out = JSON.stringify(parsed);
-      for (const t of extractBinderOf(
-         this.servedCopyContext?.[1],
-      )?.viewTargets() ?? []) {
+      for (const t of binder?.viewTargets() ?? []) {
          out = out.replaceAll(
             t.generatedQuery,
             `${t.sourceName}.${t.viewName}`,
          );
       }
-      return out.replace(
-         /(?:[A-Za-z0-9_]+\.){0,2}([A-Za-z0-9_]+)__x(?:[0-9a-f]{16}|refused)(?:__g[0-9]+)?/g,
-         "$1",
-      ) as T;
+      return (binder ? binder.scrubbed(out) : scrubPhysicalNames(out, [])) as T;
    }
 
+   /**
+    * `modelDef` with every top-level list of named definitions limited to
+    * `published`: a whole-file import carries unexported sources in `contents`,
+    * which the response must not name. Other keys are kept.
+    */
    private publishedModelDef(
       published: Set<string> | undefined,
    ): ModelDef | undefined {
@@ -4424,11 +4439,6 @@ function malloynbRunQuery(
    cell: Pick<RunnableNotebookCell, "type" | "text"> | undefined,
 ): string | undefined {
    return cell?.type === "code" ? lastRunStatementText(cell.text) : undefined;
-}
-
-/** Whether `name` is one the extracts compile generates (never discovered). */
-function isGeneratedExtractName(name: string | undefined): boolean {
-   return !!name && name.toLowerCase().startsWith(GENERATED_PREFIX);
 }
 
 /** `info` without the entries the extracts compile generates. */

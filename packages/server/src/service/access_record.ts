@@ -117,7 +117,7 @@ interface QueryAccessSummary {
    /** Rows returned, after the cap. */
    rowCount: number;
    /**
-    * The query's workload shape, literals replaced (materialization v2, T1):
+    * The query's workload shape, literals replaced:
     * what the workload log groups by. Absent when the compiled query could
     * not be read.
     */
@@ -530,7 +530,7 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
     */
    scannedBytes?: number;
    /**
-    * What answered the query, from its path report (materialization v2, D1),
+    * What answered the query, from its path report,
     * kept compact: the table that answered and each table considered, with
     * why it was skipped, which is what a workload analysis counts. The query's
     * shape is `shape`; the report's nearby tables and skip details stay on the

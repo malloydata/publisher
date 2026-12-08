@@ -1761,6 +1761,10 @@ export const SERVER_VALUE_FLAGS = new Set([
    "--mcp-app-origin",
    "--duckdb-threads",
    "--duckdb-sessions-per-destination",
+   "--duckdb-destination-memory-limit",
+   "--duckdb-destination-threads",
+   "--duckdb-destination-cache-validation",
+   "--duckdb-bulk-deallocation-flush-threshold",
    // Retired, but the server still takes the argument after each as its value.
    "--persist-storage-mode",
    "--materialization-scheduler-max-fires-per-tick",

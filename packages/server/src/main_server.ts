@@ -35,6 +35,9 @@ import { getPrometheusMetricsHandler } from "./instrumentation";
 import { logger } from "./logger";
 import {
    assertDuckDBResourceConfig,
+   getDuckDBDestinationCacheValidation,
+   getDuckDBDestinationMemoryLimit,
+   getDuckDBDestinationThreads,
    getDuckDBMemoryLimit,
    getDuckDBTempDirectory,
    getEmbeddingSettings,
@@ -66,7 +69,14 @@ import {
    resolveClientHost,
 } from "./mcp_config";
 import { observePackageStates } from "./package_state_metrics";
-import { observeDuckDBAbandonedInstances } from "./duckdb_instance_metrics";
+import {
+   observeDuckDBAbandonedInstances,
+   observeDuckDBInstances,
+} from "./duckdb_instance_metrics";
+import {
+   dbDuckDBInternalsMatch,
+   openDuckDBInstancesByOwner,
+} from "./service/duckdb_instance_sharing";
 import { abandonedDuckDBInstanceCount } from "./service/duckdb_hard_close";
 import { removeRetiredSharedSecretDirectory } from "./service/duckdb_lockdown";
 import { EnvironmentStore } from "./service/environment_store";
@@ -276,6 +286,32 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
             `temp_directory=${getDuckDBTempDirectory() ?? "<duckdb default>"}`,
       );
    }
+   // A storage destination's instance can be bounded apart from the rest.
+   const destinationLimits = [
+      settings.get("duckdb.destinationMemoryLimit") !== undefined
+         ? `memory_limit=${getDuckDBDestinationMemoryLimit()}`
+         : undefined,
+      getDuckDBDestinationThreads() !== undefined
+         ? `threads=${getDuckDBDestinationThreads()}`
+         : undefined,
+      getDuckDBDestinationCacheValidation() !== undefined
+         ? `validate_external_file_cache=${getDuckDBDestinationCacheValidation()}`
+         : undefined,
+   ].filter((part) => part !== undefined);
+   if (destinationLimits.length > 0) {
+      // A destination's instance is told apart by the isolation scope
+      // duckdb_instance_sharing.ts records, which it skips when db-duckdb's
+      // internals changed shape: destinations then take the general limits.
+      if (dbDuckDBInternalsMatch()) {
+         logger.info(
+            `DuckDB storage destination limits: ${destinationLimits.join(" ")}`,
+         );
+      } else {
+         logger.warn(
+            `DuckDB storage destination limits are set but not applied: @malloydata/db-duckdb's internals changed shape, so a storage destination's instance cannot be told apart and takes the general limits (${destinationLimits.join(" ")} ignored)`,
+         );
+      }
+   }
    // Every blocking DuckDB call waits on this one process-wide pool, so it
    // caps how many statements run at once across every instance.
    logger.info(
@@ -338,6 +374,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    environmentStore.setMemoryGovernor(memoryGovernor);
    observePackageStates(environmentStore);
    observeDuckDBAbandonedInstances(abandonedDuckDBInstanceCount);
+   observeDuckDBInstances(openDuckDBInstancesByOwner);
    // The one query-slot pool: every gated REST route, the MCP tools that take a
    // slot, the query use case and retrieval's value lookups share it, so the
    // cap bounds the process's aggregate query load.
@@ -356,15 +393,12 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          queryModelResolver: getModelForQuery,
       }),
    );
-   environmentStore.setPackageLoadedHook((environmentName, pkg) =>
-      retrieval.onPackageLoaded(environmentName, pkg),
-   );
    // A deleted package or environment takes what retrieval derived from it along.
-   environmentStore.setPackageDeletedHook((environmentName, packageName) =>
-      retrieval.purge(environmentName, packageName),
+   environmentStore.setPackageDeletedHook((environmentName, packageName, tx) =>
+      retrieval.purge(environmentName, packageName, tx),
    );
-   environmentStore.setEnvironmentDeletedHook((environmentName) =>
-      retrieval.purge(environmentName),
+   environmentStore.setEnvironmentDeletedHook((environmentName, tx) =>
+      retrieval.purge(environmentName, undefined, tx),
    );
    const packageController = new PackageController(environmentStore, retrieval);
    const reportController = new ReportController(environmentStore);
@@ -376,6 +410,20 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const queryController = new QueryController(queryUseCase);
    const compileController = new CompileController(environmentStore);
    const materializationService = new MaterializationService(environmentStore);
+   environmentStore.setPackageLoadedHook((environmentName, pkg) => {
+      retrieval.onPackageLoaded(environmentName, pkg);
+      // A load derived the package's build plan: what its swept runs owe
+      // goes, once every environment has loaded, so each loaded copy can
+      // say which tables it is bound to.
+      void environmentStore.finishedInitialization.then(
+         () =>
+            materializationService.reclaimSweptRunTables(
+               environmentName,
+               pkg.getPackageName(),
+            ),
+         () => undefined,
+      );
+   });
    const storageDestinationController = new StorageDestinationController(
       environmentStore,
    );
