@@ -13,10 +13,8 @@ import {
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
-import {
-   plannedSources,
-   type BuildPlanPackage,
-} from "../service/materialization/plan/build_plan";
+import { plannedSources } from "../service/materialization/plan/addressing";
+import { type BuildPlanPackage } from "../service/materialization/domain/plan_input";
 
 /**
  * Shared real-compile harness for the incremental specs (declaration,

@@ -15,7 +15,7 @@ import {
 } from "../../../test_helpers/materialization_fixture";
 import { Runtime } from "@malloydata/malloy";
 import { duckdbTestConnections } from "../../../test_helpers/incremental_test_harness";
-import { addressSQL, buildSQLOf, computeSourceEntityId } from "./build_plan";
+import { addressSQL, buildSQLOf, computeSourceEntityId } from "./addressing";
 import {
    compilePackageBuildPlan,
    computePackageBuildPlan,

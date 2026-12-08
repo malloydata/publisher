@@ -44,7 +44,7 @@
  * The review then covers that consistent behaviour. The rollup leg's join
  * branch over an ungated base's database rollup answers past a gated query
  * source on the existing rollup row (a database table), its gate grafted on
- * the variant (`joinGateDecline` in rollup_variants.ts). Pending that review's
+ * the variant (`joinGateDecline` in rollup_gates.ts). Pending that review's
  * sign-off: a rollup keeps a base gate set made only of `#(authorize)` locks
  * reading no row field, own or inherited (`lockOnly`).
  * Extracts have a row of their own ({@link extractKeepsGate}), decided by

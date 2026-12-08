@@ -34,7 +34,7 @@ export const ANNOTATION_OLD_KEY_FORM_CODE = "annotation-old-key-form";
 export type OldFormPlacement = "model" | "given" | "field";
 
 /** One old form in a note: what was written, and what to write instead. */
-export interface OldKeyForm {
+interface OldKeyForm {
    /** The old form, as `key=value`. */
    written: string;
    /** The fix: `write \`…\`` or `remove \`…\``. */

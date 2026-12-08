@@ -103,6 +103,19 @@ describe("a package with no extract, and text that looks like one", () => {
       });
    }
 
+   it("serves a model naming another package's extract table by no name", async () => {
+      const pkg = await install({
+         "m.malloy": `source: t is duckdb.sql("SELECT 'credible.extracts.orders__x0123456789abcdef__g2' AS a")\n`,
+      });
+      const served = (await pkg.getModel("m.malloy")!.getModel()) as {
+         modelDef?: string;
+      };
+      expect(served.modelDef).not.toContain("orders__x");
+      expect(served.modelDef).toContain(
+         "a table that is not one of this package's extracts",
+      );
+   });
+
    it("fails the load on a malformed #(extract), a near miss of the route", async () => {
       await expect(
          install({ "m.malloy": `#(extract into="duckdb.x")\n${MODEL}` }),

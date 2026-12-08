@@ -19,7 +19,8 @@ import { beforeAll, describe, expect, it, spyOn } from "bun:test";
 import * as gatePolicy from "../domain/gate_policy";
 import { gateKindsName } from "../domain/gate_refusal";
 import { MaterializationEligibilityError } from "../../../errors";
-import { deriveAnnotationFields, plannedSources } from "./build_plan";
+import { deriveAnnotationFields } from "./persist_source_fields";
+import { plannedSources } from "./addressing";
 import {
    assertDatabasePersistNotAuthorizeGated,
    assertNoUnboundParameter,

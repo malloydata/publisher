@@ -7,7 +7,7 @@
  * Operators need to answer "are builds completing, how long do they take, and
  * where are they failing?" without grepping logs. The run counter and the
  * run-duration histogram both carry `mode` (`auto`|`orchestrated`) and
- * `outcome` (`success`|`partial`|`failed`|`cancelled`), so a dashboard can
+ * `outcome` (`success`|`partial`|`failed`|`cancelled`|`swept`), so a dashboard can
  * render auto-run vs orchestrated latency side by side, and a failed run's
  * time apart from a successful one's.
  *
@@ -140,7 +140,7 @@ export const ANNOTATION_FINDING_CODES = [
 ] as const;
 
 /**
- * `publisher_storage_column_type_mismatch_total{declared}`: the Malloy types a
+ * `publisher_extract_column_type_mismatch_total{declared}`: the Malloy types a
  * stored column is checked against, and `cast_failed` (a build's cast of a
  * column to its declared type failed); any other counted `other`.
  */
@@ -258,6 +258,7 @@ export const MATERIALIZATION_OUTCOMES = [
    "partial",
    "failed",
    "cancelled",
+   "swept",
 ] as const;
 export type MaterializationOutcome = (typeof MATERIALIZATION_OUTCOMES)[number];
 /**
@@ -387,11 +388,11 @@ export type EligibilityRefusalReason =
    components["schemas"]["RefusedSource"]["reason"];
 const runCounter = lazyCounter(
    "publisher_materialization_runs_total",
-   "Materialization runs finished. Labels: mode ('auto'|'orchestrated'), outcome ('success'|'partial'|'failed'|'cancelled').",
+   "Materialization runs finished. Labels: mode ('auto'|'orchestrated'), outcome ('success'|'partial'|'failed'|'cancelled'|'swept': settled FAILED by the lease or restart sweep).",
 );
 const runDuration = lazyHistogram(
    "publisher_materialization_run_duration_ms",
-   "Wall-clock duration of a materialization run. Labels: mode ('auto'|'orchestrated'), outcome ('success'|'partial'|'failed'|'cancelled').",
+   "Wall-clock duration of a materialization run. Labels: mode ('auto'|'orchestrated'), outcome ('success'|'partial'|'failed'|'cancelled'|'swept': settled FAILED by the lease or restart sweep).",
 );
 const buildCounter = lazyCounter(
    "publisher_materialization_build_total",
@@ -599,7 +600,7 @@ const queryWalkCounter = lazyCounter(
       "is deleted, and this counter with the last of them.",
 );
 const attributionSkippedCounter = lazyCounter(
-   "publisher_storage_build_attribution_skipped_total",
+   "publisher_extract_build_attribution_skipped_total",
    "Extract builds whose warehouse read went out UNATTRIBUTED while tagging was " +
       "on. Label: reason ('job_listing_unavailable'|'tag_failed'|" +
       "'read_row_not_found'|'read_row_ambiguous'|'cost_query_failed'). " +
@@ -618,7 +619,7 @@ const eligibilityRefusedCounter = lazyCounter(
       "longer produced).",
 );
 const storedColumnTypeMismatchCounter = lazyCounter(
-   "publisher_storage_column_type_mismatch_total",
+   "publisher_extract_column_type_mismatch_total",
    "Stored columns whose DuckDB type does not serve as the type Malloy " +
       "declares for them. Labels: stage ('build' = " +
       "found after an extract build; 'serve' = found when a model's bindings " +
@@ -646,6 +647,34 @@ export function recordScheduledFire(
    outcome: "fired" | "conflict" | "error",
 ): void {
    scheduledFireCounter().add(1, { outcome });
+}
+
+/**
+ * Why a query an extract would answer was refused at serve time: its
+ * extract's state (`awaiting_build`, `expired`, `refused`, the 409s) or what
+ * the query asked of the copy (`refinement`, `timezone`, `sql`, the 400s).
+ */
+export const EXTRACT_REFUSAL_REASONS = [
+   "awaiting_build",
+   "expired",
+   "refused",
+   "refinement",
+   "timezone",
+   "sql",
+] as const;
+export type ExtractRefusalReason = (typeof EXTRACT_REFUSAL_REASONS)[number];
+
+const extractRefusalsCounter = lazyCounter(
+   "publisher_extract_refusals_total",
+   "Queries an extract would answer, refused at serve time. Label: reason " +
+      "('awaiting_build'|'expired'|'refused': the extract's state, a 409; " +
+      "'refinement'|'timezone'|'sql': what the query asked of the " +
+      "copy, a 400).",
+);
+
+/** Record a query an extract would answer, refused at serve time. */
+export function recordExtractRefusal(reason: ExtractRefusalReason): void {
+   extractRefusalsCounter().add(1, { reason });
 }
 
 /** Record a due standalone-scheduler fire skipped while its previous fire ran. */

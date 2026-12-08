@@ -308,7 +308,7 @@ export function tableHolderOf(
  * renamed, moved or copied table carries the mark of the table it came from,
  * which names another place; a mark an earlier release wrote names none, and
  * a row with no location (the probe could not read one) proves nothing. A
- * build and a reclaim read the owner alone, as before.
+ * build and a reclaim read the owner alone.
  */
 export function markedFor(
    rows: Record<string, unknown>[],

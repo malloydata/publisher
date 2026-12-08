@@ -66,8 +66,8 @@ import { assertNoOwnedNameHeld, LockOrderError } from "./table_ownership";
  * that moves sweeps into the run lifecycle and folds the per-run registries:
  *
  * - a swept run (lease expired, or interrupted by a restart): FAILED with
- *   its sweep's error, visible in the run history, but not counted in
- *   `publisher_materialization_runs_total`, with no
+ *   its sweep's error, visible in the run history, counted in
+ *   `publisher_materialization_runs_total` as `outcome="swept"` with a
  *   `materialization.run.finished`, and its tables left in place;
  * - the lock order package -> version -> table -> owned-name;
  * - `holdBindingState` / `releaseBindingState`;
@@ -105,7 +105,7 @@ function finishedEvents(spies: ReturnType<typeof spyOn>[]): unknown[] {
       .filter((args) => args[0] === "materialization.run.finished");
 }
 
-describe("a swept run, as it is settled today", () => {
+describe("a swept run", () => {
    let dir: string;
    let dbPath: string;
    const managers: StorageManager[] = [];
@@ -149,6 +149,14 @@ describe("a swept run, as it is settled today", () => {
       );
       managers.push(manager);
       await manager.initialize();
+      // As a server does: the run layer listens for the runs a sweep settles.
+      new MaterializationService({
+         storageManager: manager,
+         getEnvironment: async () => {
+            throw new Error("not used");
+         },
+         getLoadedEnvironments: () => [],
+      } as never);
       return {
          manager,
          tick: async () => {
@@ -168,7 +176,7 @@ describe("a swept run, as it is settled today", () => {
       return env.id;
    }
 
-   it("lease expired: FAILED with the lease error, in the history, its metadata kept; not counted in runs_total and no run.finished", async () => {
+   it("lease expired: FAILED with the lease error, in the history, its metadata kept; counted in runs_total as swept, with a run.finished", async () => {
       const clock = { ms: Date.parse("2030-01-01T00:00:00Z") };
       const { manager, tick } = await open(policyAt(clock));
       const repo = manager.getRepository();
@@ -189,8 +197,24 @@ describe("a swept run, as it is settled today", () => {
       const history = await repo.listRunHistory!(envId, "pkg");
       expect(history.find((r) => r.id === hung.id)?.status).toBe("FAILED");
 
-      expect(await harness.collectCounter(RUNS_TOTAL)).toBe(0);
-      expect(finishedEvents(logs)).toEqual([]);
+      expect(
+         await harness.collectCounter(RUNS_TOTAL, {
+            mode: "auto",
+            outcome: "swept",
+         }),
+      ).toBe(1);
+      expect(await harness.collectCounter(RUNS_TOTAL)).toBe(1);
+      expect(finishedEvents(logs)).toEqual([
+         [
+            "materialization.run.finished",
+            expect.objectContaining({
+               runId: hung.id,
+               packageName: "pkg",
+               mode: "auto",
+               outcome: "swept",
+            }),
+         ],
+      ]);
       const warned = (logs[1].mock.calls as unknown[][]).find(
          (c) => c[0] === "Marked a materialization FAILED: its lease expired",
       );
@@ -201,7 +225,7 @@ describe("a swept run, as it is settled today", () => {
       });
    });
 
-   it("restart-interrupted: FAILED with the interrupted error at the next open; not counted in runs_total and no run.finished", async () => {
+   it("restart-interrupted: FAILED with the interrupted error at the next open, and counted as swept once the run layer listens", async () => {
       const first = await open(policyAt({ ms: Date.now() }));
       const envId = await newEnvironment(first.manager);
       const left = await first.manager
@@ -219,8 +243,69 @@ describe("a swept run, as it is settled today", () => {
       expect(swept.status).toBe("FAILED");
       expect(swept.error).toBe(INTERRUPTED_RUN_ERROR);
 
+      // The open sweep ran before the run layer listened: it is held for it.
+      expect(
+         await harness.collectCounter(RUNS_TOTAL, {
+            mode: "auto",
+            outcome: "swept",
+         }),
+      ).toBe(1);
+      expect(finishedEvents(logs)).toHaveLength(1);
+   });
+
+   it("does not count a listener that throws as a failed sweep", async () => {
+      const clock = { ms: Date.parse("2030-01-01T00:00:00Z") };
+      const { manager, tick } = await open(policyAt(clock));
+      manager.onRunsSwept(() => {
+         throw new Error("listener broke");
+      });
+      const envId = await newEnvironment(manager);
+      await manager
+         .getRepository()
+         .createMaterialization(envId, "pkg", "PENDING", { mode: "auto" });
+      clock.ms += LEASE_VALIDITY_MS + 1_000;
+      await tick();
+      expect(
+         await harness.collectCounter(
+            "publisher_interrupted_run_sweep_failures_total",
+         ),
+      ).toBe(0);
+      const warned = (logs[1].mock.calls as unknown[][]).find(
+         (c) => c[0] === "Could not record the runs a sweep settled",
+      );
+      expect(warned?.[1]).toEqual({ code: expect.any(String) });
+   });
+
+   it("counts nothing while no run layer listens, and hands the held runs over once one does", async () => {
+      const clock = { ms: Date.parse("2030-01-01T00:00:00Z") };
+      const manager = new StorageManager(
+         { type: "duckdb", duckdb: { path: dbPath } },
+         { policy: policyAt(clock), every: () => () => undefined },
+      );
+      managers.push(manager);
+      await manager.initialize();
+      const envId = await newEnvironment(manager);
+      await manager
+         .getRepository()
+         .createMaterialization(envId, "pkg", "PENDING", {
+            mode: "orchestrated",
+         });
+      await manager.close();
+      managers.splice(managers.indexOf(manager), 1);
+
+      const reopened = new StorageManager(
+         { type: "duckdb", duckdb: { path: dbPath } },
+         {
+            policy: policyAt(clock, { bootId: "boot-2" }),
+            every: () => () => undefined,
+         },
+      );
+      managers.push(reopened);
+      await reopened.initialize();
       expect(await harness.collectCounter(RUNS_TOTAL)).toBe(0);
-      expect(finishedEvents(logs)).toEqual([]);
+      const heard: string[] = [];
+      reopened.onRunsSwept((runs) => heard.push(...runs.map((r) => r.id)));
+      expect(heard).toHaveLength(1);
    });
 });
 

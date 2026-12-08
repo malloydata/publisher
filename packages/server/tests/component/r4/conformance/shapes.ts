@@ -40,7 +40,6 @@ import { RAW_MODEL } from "./data";
 import {
    CROSS_CONNECTION,
    type ExtractExpect,
-   type KnownBug,
    NESTED_REFUSED,
    NOT_QUERY,
 } from "./extract_expectations";
@@ -81,8 +80,6 @@ export interface ConformanceQuery {
     * Parquet run (`<variant>@parquet`) when that differs again.
     */
    expect?: Expect | Partial<Record<Variant | `${Variant}@parquet`, Expect>>;
-   /** The `extract` variant: a known bug its answer shows. */
-   extractBug?: KnownBug;
    /**
     * The `extract` variant: metadata differences its answer may have from
     * live's, each named (field_difference.ts); none by default.

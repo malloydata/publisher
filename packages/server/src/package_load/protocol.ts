@@ -338,7 +338,7 @@ export interface SerializedModel {
     * SHA-256 of `renderTagResults` as JSON, set only when they cover every
     * render-tag target. The results are the whole input of the tag check, so
     * the main thread keys its findings cache on this digest and skips the
-    * check for a model it has already judged (ms2data/service#7795). It
+    * check for a model it has already judged. It
     * covers what model text alone would miss: a table whose schema changed
     * under the same text prepares different results.
     */
@@ -450,7 +450,7 @@ export interface LoadPackageResult {
       schemaFetchCount: number;
       /** Schema requests answered from the worker's own cache. */
       schemaCacheHits?: number;
-      /** Translations the load stored for its models' imports (#1566). */
+      /** Translations the load stored for its models' imports. */
       translationsStored?: number;
       /** Imports answered from a translation the load had stored. */
       translationsReused?: number;

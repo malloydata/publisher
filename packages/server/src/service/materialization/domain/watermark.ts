@@ -87,7 +87,7 @@ export function watermarkType(
 }
 
 /** A watermark's `lookback=`, read for its type. */
-export type Lookback = { seconds?: number; number?: string };
+type Lookback = { seconds?: number; number?: string };
 
 /**
  * What an extract's column of Malloy type `type` takes as a watermark with `lookback`

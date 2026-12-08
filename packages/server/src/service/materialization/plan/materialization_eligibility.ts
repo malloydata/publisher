@@ -429,11 +429,7 @@ const MAX_AUTHORIZE_WALK_DEPTH = 200;
  * They are different rules and should not be merged.
  */
 function referencesAuthorize(persistSource: PersistSource): boolean {
-   try {
-      return walkForAuthorize(sourceDefOf(persistSource), new WeakSet(), 0);
-   } catch {
-      return true;
-   }
+   return irCarriesAGate(sourceDefOf(persistSource));
 }
 
 /**
@@ -442,72 +438,13 @@ function referencesAuthorize(persistSource: PersistSource): boolean {
  * reads as gated.
  */
 export function irCarriesAGate(def: unknown): boolean {
+   let found = false;
    try {
-      return walkForAuthorize(def, new WeakSet(), 0);
+      walkGateNotes(def, true, () => (found = true));
    } catch {
       return true;
    }
-}
-
-/**
- * True if an annotation note is an authorize gate, via
- * {@link parseAuthorizeAnnotation}. Must share the enforcement path's parser: a
- * spelling enforcement gates on but this misses (e.g. the block form
- * `#|(authorize)` under a prefix regex) would be frozen and served to everyone.
- */
-function isAuthorizeAnnotation(text: string): boolean {
-   try {
-      return parseAuthorizeAnnotation(text) !== null;
-   } catch {
-      // A malformed authorize annotation still means the author intended a gate.
-      return true;
-   }
-}
-
-/** A note entry's text: entries are strings or `{ text }`; anything else has none. */
-function noteText(note: unknown): string | undefined {
-   if (typeof note === "string") return note;
-   if (note === null || typeof note !== "object") return undefined;
-   const text = (note as { text?: unknown }).text;
-   return typeof text === "string" ? text : undefined;
-}
-
-function walkForAuthorize(
-   node: unknown,
-   seen: WeakSet<object>,
-   depth: number,
-): boolean {
-   if (depth > MAX_AUTHORIZE_WALK_DEPTH) {
-      throw new Error("authorize-usage walk exceeded max depth");
-   }
-   if (node === null || typeof node !== "object") return false;
-   if (seen.has(node as object)) return false;
-   seen.add(node as object);
-
-   if (Array.isArray(node)) {
-      for (const item of node) {
-         if (walkForAuthorize(item, seen, depth + 1)) return true;
-      }
-      return false;
-   }
-
-   const record = node as Record<string, unknown>;
-
-   // `blockNotes` and `notes` are both per-item slots, keyed by the author's
-   // syntax rather than scope, so both are read. Entries are strings or `{ text }`.
-   for (const key of ["blockNotes", "notes"]) {
-      const arr = record[key];
-      if (!Array.isArray(arr)) continue;
-      for (const n of arr) {
-         const text = noteText(n);
-         if (text !== undefined && isAuthorizeAnnotation(text)) return true;
-      }
-   }
-
-   for (const value of Object.values(record)) {
-      if (walkForAuthorize(value, seen, depth + 1)) return true;
-   }
-   return false;
+   return found;
 }
 
 /**
@@ -524,58 +461,27 @@ function gateKindsOf(persistSource: PersistSource): string {
    return gateKindsName(gateRoutesOf(persistSource));
 }
 
-/** Each gate note's route beneath a source; a walk that fails is a lock. */
-function gateRoutesOf(persistSource: PersistSource): Set<string> {
+/**
+ * Each gate note's route beneath a source, crossing joins; a walk that
+ * fails adds a lock to the routes it read before failing.
+ */
+export function gateRoutesOf(persistSource: {
+   _sourceDef: unknown;
+}): Set<string> {
    const routes = new Set<string>();
    try {
-      walkForGateRoutes(sourceDefOf(persistSource), new WeakSet(), 0, routes);
+      walkGateNotes(sourceDefOf(persistSource), true, (gate) => {
+         routes.add(gate.route);
+      });
    } catch {
       routes.add("authorize");
    }
    return routes;
 }
 
-/** {@link walkForAuthorize}, collecting each gate note's route. */
-function walkForGateRoutes(
-   node: unknown,
-   seen: WeakSet<object>,
-   depth: number,
-   routes: Set<string>,
-): void {
-   if (depth > MAX_AUTHORIZE_WALK_DEPTH) {
-      throw new Error("authorize-usage walk exceeded max depth");
-   }
-   if (node === null || typeof node !== "object") return;
-   if (seen.has(node as object)) return;
-   seen.add(node as object);
-   if (Array.isArray(node)) {
-      for (const item of node) walkForGateRoutes(item, seen, depth + 1, routes);
-      return;
-   }
-   const record = node as Record<string, unknown>;
-   for (const key of ["blockNotes", "notes"]) {
-      const arr = record[key];
-      if (!Array.isArray(arr)) continue;
-      for (const n of arr) {
-         const text = noteText(n);
-         if (text === undefined) continue;
-         try {
-            const parsed = parseAuthorizeAnnotation(text);
-            if (parsed) routes.add(parsed.route);
-         } catch {
-            // A malformed gate still means a gate: fail closed to a lock.
-            routes.add("authorize");
-         }
-      }
-   }
-   for (const value of Object.values(record)) {
-      walkForGateRoutes(value, seen, depth + 1, routes);
-   }
-}
-
 /**
- * Whether every `#(authorize)` note beneath the compiled source (crossing
- * joins) is also reachable WITHOUT crossing a join. `false` means some gate is
+ * Whether every gate note beneath the compiled source (crossing joins) is
+ * also reachable WITHOUT crossing a join. `false` means some gate is
  * reachable only through a join, which a row-level classification of the entry
  * point's gate says nothing about, so relaxing the database refusal requires
  * `true` as well as `row_level`.
@@ -583,29 +489,22 @@ function walkForGateRoutes(
  * The no-joins walk is believed to cover what `collectEntryPointGates`
  * (`./gate_classification`) reaches along identity edges, but the two are not
  * proven equivalent. Notes are compared by object identity, not text (two
- * gates can share text). Fails closed: any failure is unattributed.
+ * gates can share text), so a gate written as a bare string is never counted.
+ * Fails closed: any failure is unattributed.
  */
 export function isAuthorizeAttributedToEntryPoint(persistSource: {
    _sourceDef: unknown;
 }): boolean {
+   const notesOf = (crossJoins: boolean): Set<AnnotationNote> => {
+      const notes = new Set<AnnotationNote>();
+      walkGateNotes(sourceDefOf(persistSource), crossJoins, (gate) => {
+         if (gate.note !== undefined) notes.add(gate.note);
+      });
+      return notes;
+   };
    try {
-      const deep = new Set<AnnotationNote>();
-      walkForAuthorizeNotes(
-         sourceDefOf(persistSource),
-         new WeakSet(),
-         0,
-         deep,
-         true,
-      );
-      const noJoins = new Set<AnnotationNote>();
-      walkForAuthorizeNotes(
-         sourceDefOf(persistSource),
-         new WeakSet(),
-         0,
-         noJoins,
-         false,
-      );
-      for (const note of deep) {
+      const noJoins = notesOf(false);
+      for (const note of notesOf(true)) {
          if (!noJoins.has(note)) return false;
       }
       return true;
@@ -614,56 +513,79 @@ export function isAuthorizeAttributedToEntryPoint(persistSource: {
    }
 }
 
+/** One gate note met by {@link walkGateNotes}. */
+interface GateNote {
+   /**
+    * The gate's annotation route (`access_filter` or `authorize`), parsed
+    * with the enforcement path's parser ({@link parseAuthorizeAnnotation}),
+    * so no spelling enforcement gates on is missed here. A malformed gate
+    * still means the author intended one, so it reads as a lock.
+    */
+   route: string;
+   /** The note object, when the entry is one rather than a bare string. */
+   note?: AnnotationNote;
+}
+
 /**
- * Deep walk collecting authorize NOTE objects (by identity), unlike
- * {@link walkForAuthorize}'s early-returning boolean. `crossJoins=false` stops
- * at a join field, detected like Malloy's `isJoined` (`'join' in sd`);
- * `crossJoins=true` matches `walkForAuthorize`'s reach.
+ * Visit every gate note beneath a slice of compiled IR, in its `blockNotes`
+ * and `notes` (both per-item slots, keyed by the author's syntax rather than
+ * scope; entries are strings or `{ text }`). `crossJoins=false` stops at a
+ * join field, detected like Malloy's `isJoined` (`'join' in sd`). `visit`
+ * returns true to stop the walk early.
+ *
+ * @throws past {@link MAX_AUTHORIZE_WALK_DEPTH}; every caller fails closed.
  */
-function walkForAuthorizeNotes(
-   node: unknown,
-   seen: WeakSet<object>,
-   depth: number,
-   found: Set<AnnotationNote>,
+function walkGateNotes(
+   def: unknown,
    crossJoins: boolean,
+   visit: (gate: GateNote) => boolean | void,
 ): void {
-   if (depth > MAX_AUTHORIZE_WALK_DEPTH) {
-      throw new Error("authorize-usage walk exceeded max depth");
-   }
-   if (node === null || typeof node !== "object") return;
-   if (seen.has(node as object)) return;
-   seen.add(node as object);
-
-   if (Array.isArray(node)) {
-      for (const item of node) {
-         walkForAuthorizeNotes(item, seen, depth + 1, found, crossJoins);
+   const seen = new WeakSet<object>();
+   const walk = (node: unknown, depth: number): boolean => {
+      if (depth > MAX_AUTHORIZE_WALK_DEPTH) {
+         throw new Error("authorize-usage walk exceeded max depth");
       }
-      return;
-   }
-
-   const record = node as Record<string, unknown>;
-   if (!crossJoins && "join" in record) return;
-
-   for (const key of ["blockNotes", "notes"]) {
-      const arr = record[key];
-      if (!Array.isArray(arr)) continue;
-      for (const n of arr) {
-         const text = noteText(n);
-         // Strings are excluded: Set membership is by value for a string, so
-         // two gates sharing text could make a join-only gate read attributed.
-         if (
-            text !== undefined &&
-            isAuthorizeAnnotation(text) &&
-            typeof n === "object"
-         ) {
-            found.add(n as AnnotationNote);
+      if (node === null || typeof node !== "object") return false;
+      if (seen.has(node)) return false;
+      seen.add(node);
+      if (Array.isArray(node)) {
+         return node.some((item) => walk(item, depth + 1));
+      }
+      const record = node as Record<string, unknown>;
+      if (!crossJoins && "join" in record) return false;
+      for (const key of ["blockNotes", "notes"]) {
+         const arr = record[key];
+         if (!Array.isArray(arr)) continue;
+         for (const n of arr) {
+            const text = noteText(n);
+            if (text === undefined) continue;
+            const route = gateRouteOf(text);
+            if (route === undefined) continue;
+            const note =
+               typeof n === "object" ? (n as AnnotationNote) : undefined;
+            if (visit({ route, ...(note ? { note } : {}) })) return true;
          }
       }
-   }
+      return Object.values(record).some((value) => walk(value, depth + 1));
+   };
+   walk(def, 0);
+}
 
-   for (const value of Object.values(record)) {
-      walkForAuthorizeNotes(value, seen, depth + 1, found, crossJoins);
+/** A note's gate route, `authorize` when it is a malformed gate, or undefined. */
+function gateRouteOf(text: string): string | undefined {
+   try {
+      return parseAuthorizeAnnotation(text)?.route;
+   } catch {
+      return "authorize";
    }
+}
+
+/** A note entry's text: entries are strings or `{ text }`; anything else has none. */
+function noteText(note: unknown): string | undefined {
+   if (typeof note === "string") return note;
+   if (note === null || typeof note !== "object") return undefined;
+   const text = (note as { text?: unknown }).text;
+   return typeof text === "string" ? text : undefined;
 }
 
 /**
@@ -968,7 +890,7 @@ export function assertTierEligible(
  * window at read; the build this checks is the rest of its relation, the
  * query of a query-shaped source above all, which nothing re-applies.
  */
-export function assertBuildReadsNoCurrentTime(
+function assertBuildReadsNoCurrentTime(
    source: PersistSource,
    plan: TierGateInputs | undefined,
 ): void {

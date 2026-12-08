@@ -10,6 +10,7 @@
 
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type {
+   Materialization,
    ResourceRepository,
    Version,
 } from "../../storage/DatabaseInterface";
@@ -375,7 +376,14 @@ export type RunStore = Pick<
  */
 export interface MaterializationHost {
    /** The handle the run store (materializations, ledgers, versions) is read through. */
-   readonly storageManager: { getRepository(): RunStore };
+   readonly storageManager: {
+      getRepository(): RunStore;
+      /**
+       * Hand each run a store sweep settles (lease lapsed, or interrupted by
+       * a restart) to the run lifecycle. Absent: such runs are not counted.
+       */
+      onRunsSwept?(listener: (runs: readonly Materialization[]) => void): void;
+   };
    getEnvironment(
       environmentName: EnvironmentName,
       reload?: boolean,

@@ -318,12 +318,11 @@ export function sharedTables(
  * collision. What still shares a table afterwards (v1 sources only) is
  * {@link sharedTables}', served live, and a load failure.
  */
-export function refuseCollidingMaterialize<
-   T extends EligibilityPlan & {
-      builds: SourceBuild[];
+export function collidingMaterialize(
+   compiled: EligibilityPlan & {
       annotationFindings?: PackageAnnotationFinding[];
    },
->(compiled: T): T {
+): Refusals {
    const refused = new Map<string, PackageAnnotationFinding>();
    for (const { table, destination, members } of sharedTableGroups(compiled)) {
       // Only a group a `#(materialize)` source is in: one of v1 sources alone
@@ -378,12 +377,7 @@ export function refuseCollidingMaterialize<
          );
       }
    }
-   if (refused.size === 0) return compiled;
-   return withoutSources(
-      compiled,
-      [...refused.values()],
-      new Set(refused.keys()),
-   );
+   return { findings: [...refused.values()], dropped: new Set(refused.keys()) };
 }
 
 /**
@@ -398,13 +392,12 @@ export function refuseCollidingMaterialize<
  * (rollup_container.ts). Elsewhere a `name=` is the table's exact
  * name and is not rewritten.
  */
-export function refuseRewrittenNames<
-   T extends EligibilityPlan & {
-      builds: SourceBuild[];
+export function rewrittenNames(
+   compiled: EligibilityPlan & {
       annotationFindings?: PackageAnnotationFinding[];
    },
->(compiled: T): T {
-   if (!compiled.versionScoped) return compiled;
+): Refusals {
+   if (!compiled.versionScoped) return NO_REFUSALS;
    const findings: PackageAnnotationFinding[] = [];
    const drop = new Set<string>();
    for (const [sourceID, table] of Object.entries(compiled.tables)) {
@@ -481,8 +474,17 @@ export function refuseRewrittenNames<
       });
       drop.add(sourceID);
    }
-   return withoutSources(compiled, findings, drop);
+   return { findings, dropped: drop };
 }
+
+/** What one refusal pass refuses: the sources it drops, and why. */
+export interface Refusals {
+   findings: PackageAnnotationFinding[];
+   dropped: ReadonlySet<string>;
+}
+
+/** A pass that refuses nothing. */
+export const NO_REFUSALS: Refusals = { findings: [], dropped: new Set() };
 
 /**
  * The compiled plan less the sources in `drop` (neither built nor served:

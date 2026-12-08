@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { extractPhysicalName, type ExtractNameInput } from "./extract_name";
+import {
+   extractPhysicalName,
+   scrubPhysicalNames,
+   type ExtractNameInput,
+} from "./extract_name";
 
 const BASE: ExtractNameInput = {
    environmentName: "prod",
@@ -94,5 +98,57 @@ describe("an extract's physical name", () => {
             declaration: { ...i.declaration, target: "orders2" },
          })),
       ).not.toBe(same);
+   });
+});
+
+describe("a text scrubbed of physical extract names", () => {
+   const own = {
+      address: "orders__x0123456789abcdef",
+      declared: "credible.orders",
+   };
+   const theirs = "orders__xfedcba9876543210";
+
+   it("names this package's extract by its declared target, at its address or any generation", () => {
+      expect(
+         scrubPhysicalNames(
+            `"tablePath":"credible.extracts.${own.address}__g3" FROM extracts.${own.address} JOIN ${own.address}__g12`,
+            [own],
+         ),
+      ).toBe(
+         '"tablePath":"credible.orders" FROM credible.orders JOIN credible.orders',
+      );
+   });
+
+   it("names another package's extract by no name, its address, a generation or a refused one", () => {
+      for (const table of [
+         `credible.extracts.${theirs}`,
+         `extracts.${theirs}__g2`,
+         theirs,
+         "credible.extracts.orders__xrefused",
+      ]) {
+         const shown = scrubPhysicalNames(`SELECT * FROM ${table}`, [own]);
+         expect(shown, table).toBe(
+            "SELECT * FROM a table that is not one of this package's extracts",
+         );
+         expect(shown).not.toContain("orders");
+      }
+   });
+
+   it("names no table when an address runs into more name", () => {
+      for (const [table, own_] of [
+         [`orders__x0123456789abcdef__g`, [own]],
+         [`extracts.${theirs}_tmp`, [own]],
+         [`${theirs}__g3_x`, [own]],
+         [`${own.address}_tmp`, [own]],
+      ] as const) {
+         const shown = scrubPhysicalNames(`SELECT * FROM ${table}`, own_);
+         expect(shown, table).not.toMatch(/__x[0-9a-f]{16}/);
+         expect(shown, table).not.toContain("__g");
+      }
+   });
+
+   it("leaves a name that is no extract's as it is", () => {
+      const text = "SELECT tax__xfee, orders FROM credible.main.orders";
+      expect(scrubPhysicalNames(text, [own])).toBe(text);
    });
 });

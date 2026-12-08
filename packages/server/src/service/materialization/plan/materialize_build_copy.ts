@@ -225,7 +225,7 @@ export function buildCopyDeclarationAt(
 const LIFT_INHERITED = " include { public: * }";
 
 /** The compiler flag `include { … }` needs, as the build copy's first line. */
-export const ACCESS_FLAG = "##! experimental.access_modifiers";
+const ACCESS_FLAG = "##! experimental.access_modifiers";
 
 const ACCESS_NOT_LIFTED =
    "the source's declaration could not be read to lift its access " +
@@ -242,7 +242,7 @@ const ACCESS_NOT_LIFTED =
  * extension's build sees its hidden fields lifted over its parent's re-root
  * exactly as over the raw chain.
  */
-export function copyEdits(
+function copyEdits(
    text: string,
    plan: MaterializePlan,
    parent?: RerootParent,
@@ -255,7 +255,7 @@ export function copyEdits(
 }
 
 /** {@link copyEdits}, which may be none. */
-export function ownAndParentEdits(
+function ownAndParentEdits(
    text: string,
    plan: MaterializePlan,
    parent?: RerootParent,
@@ -326,7 +326,7 @@ export function ownAndParentEdits(
  * that declares it, on the parent's build source ({@link rerootOnBuildSource});
  * undefined when it is not where the plan says or does not re-root.
  */
-export function parentRerootEdit(
+function parentRerootEdit(
    text: string,
    plan: MaterializePlan,
    parent: RerootParent,

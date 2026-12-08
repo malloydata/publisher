@@ -269,7 +269,7 @@ export function columnCode(column: {
 }
 
 /** Malloy text `code` with `cast` applied: its template, or its suffix cast. */
-export function castText(code: string, cast: OriginCast): string {
+function castText(code: string, cast: OriginCast): string {
    // A function replacement: `code` is inserted as written, never read as
    // a replacement pattern (`$&`, `$1`).
    if (cast.template !== undefined) {

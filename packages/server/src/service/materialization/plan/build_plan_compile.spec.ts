@@ -13,7 +13,7 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../../../test_helpers/metrics_harness";
-import { computeSourceEntityId } from "./build_plan";
+import { computeSourceEntityId } from "./addressing";
 import {
    compilePackageBuildPlan,
    computePackageBuildPlan,

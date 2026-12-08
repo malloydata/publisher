@@ -14,18 +14,22 @@ import { afterEach, describe, expect, it } from "bun:test";
 import * as sinon from "sinon";
 import {
    collectModelBuildPlan,
-   computeSourceEntityId,
-   deriveAnnotationFields,
    deriveBuildPlan as wirePlanOf,
-   planAddresses,
    emptyBuildPlanParts,
+   resolvePackageConnections,
+} from "./materialization/plan/build_plan";
+import {
+   computeSourceEntityId,
+   planAddresses,
    plannedSources,
+   sourceBuildsOf,
+} from "./materialization/plan/addressing";
+import { deriveAnnotationFields } from "./materialization/plan/persist_source_fields";
+import {
    resolveFreshness,
    resolveQueryMetadata,
-   resolvePackageConnections,
-   sourceBuildsOf,
-   type SourceBuild,
-} from "./materialization/plan/build_plan";
+} from "./materialization/plan/plan_layers";
+import { type SourceBuild } from "./materialization/domain/compiled_build_plan";
 import { sourcesInBuildOrder } from "./materialization/domain/compiled_build_plan";
 import { computePackageBuildPlan } from "./materialization/plan/build_plan_compile";
 import {

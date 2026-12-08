@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The near-miss scan (materialization v2, D5): annotations that read as an
+ * The near-miss scan: annotations that read as an
  * attempt at a route Publisher owns, but that Malloy routes somewhere nothing
  * reads, so they silently do nothing. `#(clasification) "phi"`, `# (doc) …`,
  * `#@persist`, `# persist`, `#(persist)`, `#@ persits`.
@@ -175,7 +175,7 @@ const BARE_ROUTE_WORDS: ReadonlySet<string> = new Set(
 const PERSIST_DIRECTIVES: readonly string[] = ["persist", "preaggregate"];
 
 /** One annotation as the scan reads it. */
-export interface ScannedNote extends PlacedNote {
+interface ScannedNote extends PlacedNote {
    text: string;
    at?: DocumentLocation;
    /** The source, or `source.field`, the note is on, when known. */

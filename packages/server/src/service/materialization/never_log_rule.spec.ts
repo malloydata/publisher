@@ -3,9 +3,12 @@
 
 /**
  * The never-log rule, read from the source: a log call anywhere in
- * materialization carries an error's code (`errorCodeOf`), never its text.
- * A driver's message can quote SQL or a row value, and an error's stack
- * starts with its message, so neither may reach a log line in any form.
+ * materialization, and in the modules that load a package and serve its
+ * queries (package_load/, model_serving.ts, query_serving.ts) and settle its
+ * runs (StorageManager.ts), carries an error's code (`errorCodeOf`), never
+ * its text. A driver's message can quote SQL or a row value, and an error's
+ * stack starts with its message, so neither may reach a log line in any
+ * form. The code goes in the field `code`.
  */
 
 import { describe, expect, it } from "bun:test";
@@ -107,10 +110,18 @@ function loggerCalls(text: string): { text: string; line: number }[] {
    return calls;
 }
 
-/** Every non-spec module under materialization/, relative to it. */
+/** Every module the rule covers, relative to materialization/. */
 function modules(): string[] {
-   return fs
-      .readdirSync(__dirname, { recursive: true, encoding: "utf8" })
+   const packageLoad = path.join(__dirname, "../../package_load");
+   return [
+      ...fs.readdirSync(__dirname, { recursive: true, encoding: "utf8" }),
+      ...fs
+         .readdirSync(packageLoad, { recursive: true, encoding: "utf8" })
+         .map((f) => path.join("../../package_load", f)),
+      "../model_serving.ts",
+      "../query_serving.ts",
+      "../../storage/StorageManager.ts",
+   ]
       .filter((f) => f.endsWith(".ts") && !f.endsWith(".spec.ts"))
       .sort();
 }
@@ -131,6 +142,19 @@ describe("materialization logs an error's code, never its text", () => {
          }
       }
       expect(offenders).toEqual([]);
+   });
+
+   it("names an error's code `code`, never `errorCode`", () => {
+      const misnamed: string[] = [];
+      for (const file of modules()) {
+         const text = fs.readFileSync(path.join(__dirname, file), "utf8");
+         for (const call of loggerCalls(text)) {
+            if (/\berrorCode\s*:/.test(call.text)) {
+               misnamed.push(`${file}:${call.line}`);
+            }
+         }
+      }
+      expect(misnamed).toEqual([]);
    });
 
    it("logs through the logger, never the console", () => {

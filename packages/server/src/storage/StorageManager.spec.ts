@@ -78,7 +78,11 @@ describe("StorageManager.initialize when the interrupted-run sweep throws", () =
          String(message).includes("materialization runs a restart interrupted"),
       );
       expect(logged).toBeDefined();
-      expect(JSON.stringify(logged?.[1])).toContain("unparseable metadata row");
+      // Its code, never its text, which can quote a stored row.
+      expect(logged?.[1]).toEqual({ code: expect.any(String) });
+      expect(JSON.stringify(logged?.[1])).not.toContain(
+         "unparseable metadata row",
+      );
       expect(
          await harness.collectCounter(
             "publisher_interrupted_run_sweep_failures_total",

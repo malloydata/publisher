@@ -77,7 +77,7 @@ export interface RootReachInputs {
 }
 
 /** What the reach of a load's dimensions is computed against. */
-export interface IndexReachInputs extends RootReachInputs {
+interface IndexReachInputs extends RootReachInputs {
    /** The load's wire plan; null when it plans nothing. */
    plan: BuildPlan | null;
    /** The compiler key each address is filed under, where the two differ. */
@@ -245,7 +245,7 @@ export class RootReaches {
  * The distinct indexed sources of `dimensions`, as {@link RootReaches.of}
  * takes them, each once.
  */
-export function indexedRoots(
+function indexedRoots(
    dimensions: readonly { modelPath: string; sourceName: string }[],
 ): { modelPath: string; sourceName: string }[] {
    const seen = new Set<string>();
@@ -440,7 +440,7 @@ function buildIdMatcher(
 }
 
 /** What {@link renderIndexes} reads of the plan in force besides the wire plan. */
-export interface IndexRenderInputs {
+interface IndexRenderInputs {
    /**
     * The connections the plan resolved (its digests' keys): a source on any
     * other was skipped, so no run builds it.

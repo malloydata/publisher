@@ -86,7 +86,7 @@ import type { PlannedTable } from "../../../src/service/materialization/serve/qu
 import {
    buildSQLOf,
    plannedSources,
-} from "../../../src/service/materialization/plan/build_plan";
+} from "../../../src/service/materialization/plan/addressing";
 import { computePackageBuildPlan } from "../../../src/service/materialization/plan/build_plan_compile";
 import {
    addressSQL,

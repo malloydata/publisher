@@ -472,7 +472,7 @@ export function probeSelect(dialect: string, innerSelect: string): string {
  *    anything runs (0A000), so the text check only saves a round trip.
  *
  * Any other statement (CREATE, a plain INSERT, SET, ...) is tried only as
- * sent, as before the wrapper: it returns no rows, so it answers 200 with
+ * sent: it returns no rows, so it answers 200 with
  * none, where wrapped it would be a syntax error. Other dialects try every
  * statement only as sent.
  *
