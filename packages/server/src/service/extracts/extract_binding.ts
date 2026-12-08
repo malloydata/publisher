@@ -114,7 +114,6 @@ import {
 } from "../managed_catalog_scope";
 import { destinationTablePath } from "../materialization/domain/destination_table_path";
 import {
-   EXTRACT_TABLE_NAME,
    generationPrefix,
    generationTable,
    tableGeneration,
@@ -182,7 +181,7 @@ import {
    extractQueryShape,
    type ExtractQueryShape,
 } from "./extract_target_shape";
-import { extractPhysicalName } from "./extract_name";
+import { extractPhysicalName, scrubPhysicalNames } from "./extract_name";
 import { renameIdentifiers } from "./extract_rename";
 import { snowflakeNameParts } from "./snowflake_table_path";
 import { sqlserverTableParts } from "./sqlserver_table_path";
@@ -1215,6 +1214,14 @@ export class ExtractBoundConnection implements Connection {
       return this.args.digest;
    }
 
+   /** Each target this connection binds: its address and its declared target. */
+   get targetNames(): { address: string; declared: string }[] {
+      return [...this.args.targets.values()].map((t) => ({
+         address: t.address,
+         declared: t.declared,
+      }));
+   }
+
    /** The addresses this binding binds, lower case: what its readers compile to. */
    get addresses(): ReadonlySet<string> {
       return new Set([...this.args.targets.values()].map((t) => t.address));
@@ -2017,26 +2024,13 @@ export class ExtractBoundConnection implements Connection {
    private asWritten(text: string): string {
       // DuckDB echoes the statement it ran, renamed and cut at a width, as
       // `LINE <n>: …` and a caret: never the caller's text, so never shown.
-      let shown = text
+      const shown = text
          .replace(/^[ \t]*LINE \d+:.*$/gm, "")
          .replace(/^[ \t]*\^[ \t]*$/gm, "")
          .replace(/\n{3,}/g, "\n\n")
          .trimEnd();
-      for (const t of this.args.targets.values()) {
-         shown = shown.replace(
-            new RegExp(
-               `(?:[A-Za-z0-9_]+\\.){0,2}${t.address}(?:__g[0-9]+)?\\b`,
-               "g",
-            ),
-            t.declared,
-         );
-      }
       return (
-         shown
-            .replace(
-               EXTRACT_TABLE_NAME,
-               "a table that is not one of this package's extracts",
-            )
+         scrubPhysicalNames(shown, this.args.targets.values())
             // A name cut short anywhere else still names no physical table.
             .replace(
                /[A-Za-z0-9_]*__x(?:[0-9a-f]+|refused)(?:__g[0-9]*)?/g,
@@ -2859,6 +2853,21 @@ export class ExtractBinder {
       }
       out.push(...this.filtersOutputWarnings());
       return out;
+   }
+
+   /**
+    * `text` naming no physical extract table ({@link scrubPhysicalNames}):
+    * this package's extracts, as the served scan bound them, by their
+    * targets, and any other package's by no name.
+    */
+   scrubbed(text: string): string {
+      const byName = this.adopted ? this.resolved.get(this.adopted) : undefined;
+      return scrubPhysicalNames(
+         text,
+         [...(byName?.values() ?? [])].flatMap(({ bound }) =>
+            bound instanceof ExtractBoundConnection ? bound.targetNames : [],
+         ),
+      );
    }
 
    /**

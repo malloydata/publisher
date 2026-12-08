@@ -187,11 +187,11 @@ export function namesExtractGeneration(table: string | undefined): boolean {
 
 /**
  * Every extract table a statement or its text names, qualified up to
- * `catalog.schema.`: an address (`<target>__x<16 hex>`) or a generation of
- * one (`…__g<n>`).
+ * `catalog.schema.`: an address (`<target>__x<16 hex>`, or `__xrefused`
+ * for one refused at load) or a generation of one (`…__g<n>`).
  */
 export const EXTRACT_TABLE_NAME =
-   /(?:[A-Za-z0-9_]+\.){0,2}[A-Za-z0-9_]+__x[0-9a-f]{16}(?:__g[0-9]+)?\b/g;
+   /(?:[A-Za-z0-9_]+\.){0,2}[A-Za-z0-9_]+__x(?:[0-9a-f]{16}|refused)(?:__g[0-9]+)?\b/g;
 
 /** What every generation table of `address` begins with: `<address>__g`. */
 export function generationPrefix(address: string): string {
