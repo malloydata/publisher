@@ -101,12 +101,13 @@ class Kinds(unittest.TestCase):
             r["reason"])
         self.assertLess(r["reason"].index("Search found"), r["reason"].index("Pass rate: 1 of 2"))
         # A run that stored no split says only the pass rate.
+        shutil.rmtree(self.run_dir)
+        (self.work / "routines" / "n.json").unlink()
         _, _, r, _ = self.go("quality", on={"run": lambda: self.answer_run(self.run_dir)})
         self.assertTrue(r["reason"].startswith("Pass rate: 1 of 2 decided cases passed"), r["reason"])
 
     def test_no_pages_skips_the_run_page_and_the_history(self):
-        self.answer_run(self.run_dir)
-        code, ran, _, _ = self.go("quality", None, None, "--no-pages")
+        code, ran, _, _ = self.go("quality", None, {"run": lambda: self.answer_run(self.run_dir)}, "--no-pages")
         self.assertEqual(code, routine.DONE)
         self.assertIn("diagnose", ran)
         self.assertNotIn("package", ran)
@@ -231,6 +232,29 @@ class Kinds(unittest.TestCase):
             "query-replay": lambda: self.replay_run(self.run_dir, "aborted", errors=2)})
         self.assertEqual((code, ran[-1]), (5, "query-replay"))
 
+    def test_a_reused_label_is_refused_before_anything_runs(self):
+        # The old run would be reported as today's: the replay refuses the
+        # directory, and its number was read anyway.
+        self.replay_run(self.run_dir)
+        ran = []
+        with mock.patch.object(routine, "step", side_effect=lambda n, *a: ran.append(n) or 0), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            code = routine.main(["--set", str(self.set), "--kind", "speed", "--label", "n"])
+        self.assertEqual((code, ran), (3, []))
+        self.assertIn("Invalid --label 'n': it is already used", err.getvalue())
+        self.assertFalse((self.work / "routines" / "n.json").exists())
+
+    def test_the_default_label_names_the_second(self):
+        with mock.patch.object(routine, "Routine") as R:
+            routine.main(["--set", str(self.set), "--kind", "speed"])
+        self.assertRegex(R.call_args.args[2], r"^speed-\d{8}-\d{6}$")
+
+    def test_a_replay_that_failed_after_writing_a_complete_run_is_a_failed_step(self):
+        self.answer_run(self.work / "runs" / "base")
+        code, ran, _, _ = self.go("speed", {"query-replay": 2},
+                                  {"query-replay": lambda: self.replay_run(self.run_dir)})
+        self.assertEqual((code, ran), (1, ["check", "query-replay"]))
+
     def test_a_replay_that_wrote_nothing_is_a_failed_step(self):
         self.answer_run(self.work / "runs" / "base")
         code, _, _, _ = self.go("speed", {"query-replay": 1})
@@ -276,23 +300,21 @@ class Kinds(unittest.TestCase):
 
     def test_run_mode_does_not_ask_about_the_repository(self):
         with mock.patch("improve_mode.repo_not_ready", side_effect=AssertionError("asked")):
-            self.answer_run(self.run_dir)
-            code, _, _, _ = self.go("quality")
+            code, _, _, _ = self.go("quality", None, {"run": lambda: self.answer_run(self.run_dir)})
         self.assertEqual(code, routine.DONE)
 
     def test_with_no_truth_package_the_keys_go_unchecked_and_the_routine_says_so(self):
         (self.set / "eval.toml").write_text(
             (self.set / "eval.toml").read_text().replace("[truth]\n", ""))
-        self.answer_run(self.run_dir)
-        code, ran, result, calls = self.go("quality", {"verify": 3})
+        code, ran, result, calls = self.go("quality", {"verify": 3},
+                                           {"run": lambda: self.answer_run(self.run_dir)})
         self.assertEqual(code, routine.DONE)
         self.assertIn("--skip-golden-check", calls[ran.index("run")])
         self.assertIs(result["keysVerified"], False)
         self.assertIn("the answer keys were not re-derived", result["reason"])
 
     def test_with_a_truth_package_the_run_checks_its_keys(self):
-        self.answer_run(self.run_dir)
-        _, ran, _, calls = self.go("quality")
+        _, ran, _, calls = self.go("quality", None, {"run": lambda: self.answer_run(self.run_dir)})
         self.assertNotIn("--skip-golden-check", calls[ran.index("run")])
 
     def test_a_truth_server_that_could_not_check_still_stops_the_routine(self):

@@ -443,6 +443,11 @@ class Routine:
         status = read_json(self.run_dir / "run.json").get("status")
         if status is None:
             return STEP_FAILED, f"stopped at query-replay (exit {code}); it wrote no run"
+        # The replay exits 1 for a run it wrote and judged: every query errored,
+        # or the comparison blocked. Any other failure is the step failing.
+        blocked = (read_json(self.run_dir / "summary.json").get("compare") or {}).get("blocked")
+        if code != 0 and not (code == 1 and (status != "complete" or blocked)):
+            return STEP_FAILED, f"stopped at query-replay (exit {code}); nothing after it ran"
         self.result["number"] = n = speed_number(self.run_dir)
         if status != "complete":
             return NO_NUMBER, (f"the replay is {status}: {n['errors']} of {n['queries']} "
@@ -523,7 +528,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="improve mode: stop trying edits after this many in a row were "
                          "not accepted, and say so. 0 means never stop for that")
     ap.add_argument("--label", default=None,
-                    help="default: <kind>-<UTC date and time>")
+                    help="default: <kind>-<UTC date and time, to the second>. A label "
+                         "already used is refused")
     ap.add_argument("--serve", action="store_true",
                     help="start the servers this kind needs, and stop the ones it started")
     ap.add_argument("--queries", default=None,
@@ -546,7 +552,17 @@ def main(argv: list[str] | None = None) -> int:
     import config
     cfg = config.load(pathlib.Path(a.set_dir))
     label = a.label or f"{a.kind}-" + datetime.datetime.now(
-        datetime.timezone.utc).strftime("%Y%m%d-%H%M")
+        datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
+    # A label names one routine and its run. Reused, a step refuses the
+    # directory that is already there and the routine reported the old run's
+    # number as today's.
+    held = [p for p in (cfg.workdir() / "runs" / label, cfg.workdir() / "routines" / f"{label}.json")
+            if p.exists()]
+    if held:
+        print(f"Invalid --label {label!r}: it is already used ({', '.join(map(str, held))}). "
+              f"Fix: pass a new --label, or leave it out for one with the date and time",
+              file=sys.stderr)
+        return CANNOT_START
     return Routine(a, cfg, label).go()
 
 

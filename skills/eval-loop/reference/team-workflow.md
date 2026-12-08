@@ -127,7 +127,9 @@ can pass it by what one edit costs. Each edit's cost is in the result file.
 A routine shares its run last, after the diagnosis is written into it, and
 writes what happened to `<workdir>/routines/<label>.json`: the kind, the
 number, each step with its exit code and seconds, whether the run was shared,
-and the reason it ended. Its exit status says whether the number can be used:
+and the reason it ended. A label already used (a run or a routine of that name)
+is refused before anything runs, exit 3; the default label is the kind and the
+UTC time to the second. Its exit status says whether the number can be used:
 
 A quality routine answers a voided case once more before it scores: one cut
 off at the turn cap (at double the cap), or one whose isolation broke. A case
