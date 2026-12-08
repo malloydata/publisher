@@ -676,7 +676,8 @@ its place. On a view or a named query `storage=` already fails the load, as
   they would on `#(extract)`. Every `lookback=` a source's own route accepted (a whole number and one
   unit) is one `#(extract)` accepts, so none is translated.
 - **Query metadata.** A declaration's `query_metadata` properties ride its extract's origin reads,
-  over the package's `queryMetadata` property by property, as a source's own do over its package's
+  over its file's `## query_metadata` and the package's `queryMetadata` property by property, as a
+  source's own do over its file's and its package's
   (the connection's enforced layer and the run's context still win: [query-metadata.md](query-metadata.md)).
   They are carried beside the `#(extract)` note, never in it: `#(extract)` takes no
   `query_metadata`, and a hand-written one fails the load (`extract-unknown-key`). The camelCase

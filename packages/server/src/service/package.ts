@@ -2421,7 +2421,18 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    public async refreshExtracts(): Promise<void> {
       const binder = extractBinderOf(this.malloyConfig);
       if (!binder) return;
-      await this.mz.refreshExtractPlan(() => binder.planExtracts());
+      await this.mz.refreshExtractPlan(async () =>
+         (await binder.planExtracts()).map((planned) => {
+            // Its own file's, never another's: a query against that file
+            // carries the same layer.
+            const modelQueryMetadata = this.getModel(
+               planned.modelPath,
+            )?.getDeclaredQueryMetadata();
+            return modelQueryMetadata
+               ? { ...planned, modelQueryMetadata }
+               : planned;
+         }),
+      );
       await this.refreshExtractStatuses();
    }
 

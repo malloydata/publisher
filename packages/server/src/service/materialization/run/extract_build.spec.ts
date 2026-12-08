@@ -899,6 +899,40 @@ describe("an extract build's origin reads", () => {
       expect(built.failure).toBeUndefined();
       expect(bags).toEqual([{ ...expected, team: "growth" }]);
    });
+
+   it("carry their file's ## query_metadata as a query against it does: over the package's, under a generated extract's own, the enforced layer still winning", async () => {
+      const bags: unknown[] = [];
+      const built = await build(
+         planned({
+            modelQueryMetadata: {
+               team: "ops",
+               surface: "marts",
+               tier: "model",
+               billing: "model",
+            },
+            queryMetadata: { tier: "source" },
+         }),
+         1,
+         tagged(bags),
+      );
+      expect(built.failure).toBeUndefined();
+      expect(bags).toEqual([
+         { ...expected, team: "ops", surface: "marts", tier: "source" },
+      ]);
+   });
+
+   it("carry a hand-written extract's file's ## query_metadata, a context name in it dropped", async () => {
+      const bags: unknown[] = [];
+      const built = await build(
+         planned({
+            modelQueryMetadata: { surface: "marts", run_id: "forged" },
+         }),
+         1,
+         tagged(bags),
+      );
+      expect(built.failure).toBeUndefined();
+      expect(bags).toEqual([{ ...expected, surface: "marts" }]);
+   });
 });
 
 describe("a destination's configured metadata schema", () => {

@@ -9,6 +9,7 @@
 
 import type { PersistSource } from "@malloydata/malloy";
 import { components } from "../../../api";
+import { layerDeclaredQueryMetadata } from "../../query_metadata";
 import { readRoute } from "./declaration";
 import {
    isFreshnessFallback,
@@ -212,12 +213,9 @@ export function composeDeclaredQueryMetadata(layers: {
    modelTag?: ReadableTag;
    sourceTag?: ReadableTag;
 }): QueryMetadata | null {
-   // Least specific first, so later layers overwrite property by property.
-   const ordered: QueryMetadata[] = [
-      layers.packageDeclaration ?? {},
+   return layerDeclaredQueryMetadata(
+      layers.packageDeclaration,
       tagQueryMetadataLayer(layers.modelTag),
       tagQueryMetadataLayer(layers.sourceTag),
-   ];
-   const resolved: QueryMetadata = Object.assign({}, ...ordered);
-   return Object.keys(resolved).length > 0 ? resolved : null;
+   );
 }

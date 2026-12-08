@@ -80,6 +80,12 @@ export interface PlannedExtract {
    label?: string;
    /** Package-relative path of the file that declares it. */
    modelPath: string;
+   /**
+    * The `## query_metadata` of the file that declares it, as a query
+    * against that file reads it (`Model.getDeclaredQueryMetadata`): its
+    * origin reads carry it over the package's. Never on the wire.
+    */
+   modelQueryMetadata?: Record<string, string>;
    /** 0-based line of its declaration. */
    line: number;
    /** The storage destination over its connection's catalog, when one is configured. */
