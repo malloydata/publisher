@@ -356,9 +356,6 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
          queryModelResolver: getModelForQuery,
       }),
    );
-   environmentStore.setPackageLoadedHook((environmentName, pkg) =>
-      retrieval.onPackageLoaded(environmentName, pkg),
-   );
    // A deleted package or environment takes what retrieval derived from it along.
    environmentStore.setPackageDeletedHook((environmentName, packageName, tx) =>
       retrieval.purge(environmentName, packageName, tx),
@@ -376,6 +373,20 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    const queryController = new QueryController(queryUseCase);
    const compileController = new CompileController(environmentStore);
    const materializationService = new MaterializationService(environmentStore);
+   environmentStore.setPackageLoadedHook((environmentName, pkg) => {
+      retrieval.onPackageLoaded(environmentName, pkg);
+      // A load derived the package's build plan: what its swept runs owe
+      // goes, once every environment has loaded, so each loaded copy can
+      // say which tables it is bound to.
+      void environmentStore.finishedInitialization.then(
+         () =>
+            materializationService.reclaimSweptRunTables(
+               environmentName,
+               pkg.getPackageName(),
+            ),
+         () => undefined,
+      );
+   });
    const storageDestinationController = new StorageDestinationController(
       environmentStore,
    );
