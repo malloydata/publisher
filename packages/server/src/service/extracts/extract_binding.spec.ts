@@ -883,31 +883,79 @@ query: stale_extract is pg.table('main.src_orders') -> { select: id }
       ).toEqual([{ id: 5 }]);
    });
 
-   it("fails the load for a column that maps to no DuckDB type with no generation bound; with one bound, it keeps serving it, warned", async () => {
+   it("refuses alone a column that maps to no DuckDB type with no generation bound, its sibling serving; with one bound, it keeps serving it, warned", async () => {
       await origin.runSQL(
          "CREATE OR REPLACE TABLE src_tags AS SELECT 1::BIGINT AS id, MAP {'a': 'b'} AS tags",
       );
       const dir = writePackage("refused", {
          "r.malloy": `#(extract) into="credible.tagged" freshness.window="1h"
 query: tagged_extract is pg.table('main.src_tags') -> { select: id, tags }
+#(extract) into="credible.sibling" freshness.window="1h"
+query: sibling_extract is pg.table('main.src_orders') -> { select: id }
 `,
       });
-      // A finding of the origin's state, with no generation bound.
-      expect(await loadErrorOf(binderFor("refused", dir))).toContain(
-         "r.malloy:2: [extract-type-unmapped] tagged_extract.tags is sql native on pg; no DuckDB type holds it exactly",
+      const addresses = (
+         (await mappingBinderFor("refused", dir).lookup(
+            "credible",
+         )) as ExtractBoundConnection
+      ).addresses;
+      const [t, sibling] = ["tagged", "sibling"].map(
+         (name) => [...addresses].find((a) => a.startsWith(`${name}__x`))!,
       );
-      const t = [
-         ...(
-            (await mappingBinderFor("refused", dir).lookup(
-               "credible",
-            )) as ExtractBoundConnection
-         ).addresses,
-      ][0];
+      await generation(sibling, 1, `SELECT 1 AS id`);
+      // A finding of the origin's state, with no generation bound: the
+      // load succeeds, and the extract alone is refused.
+      const alone = binderFor("refused", dir);
+      manifestOf(alone).push(entryOf("credible.sibling", sibling, 1));
+      await alone.adopt(await alone.scan());
+      const served = (await alone.lookup("credible")) as ExtractBoundConnection;
+      const error = await failureOf(
+         served.runSQL(`SELECT id FROM credible.extracts.${t}`),
+      );
+      expect(errorReason(error)).toBe("EXTRACT_REFUSED");
+      expect((error as Error).message).toContain(
+         "(extract-type-unmapped: tagged_extract.tags is sql native on pg; no DuckDB type holds it exactly",
+      );
+      expect(
+         (await served.runSQL(`SELECT id FROM credible.extracts.${sibling}`))
+            .rows,
+      ).toEqual([{ id: 1 }]);
+      // /status reports it refused, carrying its finding.
+      expect(
+         (await served.statuses())
+            .map((s) => [
+               s.target,
+               s.state,
+               s.finding?.code,
+               s.finding?.message,
+            ])
+            .sort(),
+      ).toEqual([
+         ["credible.sibling", "bound", undefined, undefined],
+         [
+            "credible.tagged",
+            "refused",
+            "extract-type-unmapped",
+            "tagged_extract.tags is sql native on pg; no DuckDB type holds it exactly",
+         ],
+      ]);
+      // Nothing builds it: its plan entry carries the refusal.
+      expect(
+         (await alone.planExtracts())
+            .map((p) => [p.target, p.refusal?.code])
+            .sort(),
+      ).toEqual([
+         ["credible.sibling", undefined],
+         ["credible.tagged", "extract-type-unmapped"],
+      ]);
       await generation(t, 1, `SELECT 1 AS id`);
       // A bound generation outlasts it, serving, with a package warning
       // naming the finding.
       const binder = binderFor("refused", dir);
-      manifestOf(binder).push(entryOf("credible.tagged", t, 1));
+      manifestOf(binder).push(
+         entryOf("credible.tagged", t, 1),
+         entryOf("credible.sibling", sibling, 1),
+      );
       await binder.adopt(await binder.scan());
       const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
       expect(
@@ -2901,7 +2949,7 @@ query: p_ok is pg.table('main.src_orders') -> { select: id }
             "origin_state",
             [],
             false,
-            "fails_load extract-type-unmapped",
+            "refused extract-type-unmapped",
          ],
          [
             "an origin-state finding, a generation bound",
@@ -3005,7 +3053,7 @@ query: p_plain is pg.table('main.src_orders') -> { select: id }
             "ci",
             [],
             false,
-            "fails_load extract-collation-unacknowledged",
+            "refused extract-collation-unacknowledged",
          ],
          [
             "a case-insensitive column, a generation bound",

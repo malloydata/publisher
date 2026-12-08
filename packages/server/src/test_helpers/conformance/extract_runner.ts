@@ -72,6 +72,8 @@ export interface ExtractEnvironment {
    ): Promise<Outcome>;
    /** Package `name`'s extract plan, as its load planned it. */
    extractPlan(name: string): Promise<readonly PlannedExtract[]>;
+   /** The finding code of each extract of package `name` that `/status` reports refused. */
+   refusedCodes(name: string): Promise<string[]>;
    /** A standalone run of package `name`, settled: what it built and failed. */
    build(name: string): Promise<Materialization>;
    /** Statements on the origin connection, `pg` or `wh` (none without one). */
@@ -235,6 +237,13 @@ export async function openExtractEnvironment(options: {
          }
       },
       extractPlan: async (name) => (await packageOf(name)).getExtractPlan(),
+      async refusedCodes(name) {
+         const pkg = await packageOf(name);
+         await pkg.refreshExtractStatuses();
+         return (pkg.extractStatusesNow() ?? [])
+            .filter((s) => s.state === "refused")
+            .map((s) => s.finding?.code ?? "(no finding)");
+      },
       build: (name) => runToSettled(service, repo, "e1", name),
       async origin(...statements) {
          if (statements.length === 0) return;

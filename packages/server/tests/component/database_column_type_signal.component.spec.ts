@@ -110,7 +110,7 @@ describe("a database table whose column type moved outside a build", () => {
          observed.set(source.sourceEntityId, { columns: now });
       }
       expect(Object.keys(moved)).toHaveLength(3);
-      pkg.materialization().bind({
+      await pkg.materialization().bindCompiled({
          database: entries as never,
          databaseAsGiven: true,
          observed,
@@ -194,7 +194,7 @@ describe("a database table read again after a transient failure", () => {
                { columns: asBuilt.get(id) ?? [] },
             ]),
          );
-      mz.bind({
+      await mz.bindCompiled({
          database: entries as never,
          databaseAsGiven: true,
          observed,
