@@ -19,8 +19,7 @@
  *   cross-check that each one's ID could be computed at all.
  * - The declared reach: every sourceID the indexed source reaches by its edges
  *   ({@link reachableSourceIDs}): the tables only Publisher reads
- *   (`#(materialize)`, `storage=`, which the served copy re-roots, joins
- *   included), and every rollup over any of them.
+ *   (`#(materialize)`, which the served copy re-roots, joins included), and every rollup over any of them.
  *
  * The first two give build IDs, matched to planned sources as the bind matches
  * them (an address, or the compiler key it is filed under); one that matches
@@ -28,35 +27,39 @@
  * connection edit's re-derived plan renders each source's new address
  * without walking again ({@link renderIndexes}).
  *
- * Pure.
+ * Where it is computed: the load worker computes each indexed source's reach
+ * ({@link RootReaches}) and sends it with the load; the main thread matches
+ * it against the plan in force ({@link indexReaches}) and renders it
+ * ({@link renderIndexes}). A load whose reach the worker did not compute
+ * walks here, one source per task ({@link indexReachesYielding}). A plan
+ * that stores nothing walks nothing ({@link planStoresNothing}).
+ *
+ * Pure, but for {@link indexReachesYielding}'s yields.
  */
 
 import type { ModelDef } from "@malloydata/malloy";
+import path from "path";
+import { fileURLToPath } from "url";
+import { splitSourceID } from "../domain/table_plans";
 import { resolveStructRefSource } from "../../governance/ir/prepared_query";
 import type {
    IndexedDimension,
    IndexReach,
    IndexUpstreamsEntry,
    IndexUpstreamsUnknown,
+   RootReach,
+   WorkerIndexReach,
 } from "../domain/index_upstreams";
 import type { BuildPlan } from "../domain/types";
-import {
-   buildIdOf,
-   findsComposite,
-   persistentStructs,
-} from "../text/persist_build_ids";
+import { buildIdOf, scanStruct } from "../text/persist_build_ids";
 import { reachableSourceIDs } from "../text/source_map";
 
 type WireIndexUpstreams = NonNullable<BuildPlan["indexes"]>[number];
 
-/** What the reach of a load's dimensions is computed against. */
-export interface IndexReachInputs {
+/** What an indexed source's reach is computed against ({@link RootReaches}). */
+export interface RootReachInputs {
    /** Each model file's compiled model, by package-relative path. */
    modelDefOf(modelPath: string): ModelDef | undefined;
-   /** The load's wire plan; null when it plans nothing. */
-   plan: BuildPlan | null;
-   /** The compiler key each address is filed under, where the two differ. */
-   compilerKeys: Readonly<Record<string, string>>;
    /** Each build connection's digest, as the plan addressed by. */
    connectionDigests: Readonly<Record<string, string>>;
    /**
@@ -66,6 +69,19 @@ export interface IndexReachInputs {
    declaredSource(
       sourceID: string,
    ): { struct: object; modelDef: ModelDef } | undefined;
+   /**
+    * The plan holds no stored source of any kind ({@link planStoresNothing}):
+    * no table any run builds, so every reach is empty and nothing is walked.
+    */
+   storesNothing: boolean;
+}
+
+/** What the reach of a load's dimensions is computed against. */
+export interface IndexReachInputs extends RootReachInputs {
+   /** The load's wire plan; null when it plans nothing. */
+   plan: BuildPlan | null;
+   /** The compiler key each address is filed under, where the two differ. */
+   compilerKeys: Readonly<Record<string, string>>;
 }
 
 type BoundSource = Extract<IndexReach, { bound: unknown }>["bound"][number];
@@ -73,44 +89,70 @@ type BoundSource = Extract<IndexReach, { bound: unknown }>["bound"][number];
 /** The planned sources one build ID matched, or why none did. */
 type Matched = { bound: BoundSource[] } | { unknown: IndexUpstreamsUnknown };
 
-/** What the indexed source itself reaches, whatever field is indexed. */
-type RootReach =
-   | { buildIds: string[]; reachable: string[] }
-   | { unknown: IndexUpstreamsUnknown };
+/**
+ * Whether a derived plan holds no stored source of any kind: nothing
+ * planned, refused, skipped (`buildConnectionNames` names every connection a
+ * persist source builds on, skipped and refused ones included), omitted or
+ * lost to a failed file, and no rollup. Then no run builds any table, so no
+ * index's reach can name one, and the struct walks are skipped. False for a
+ * plan that was not derived (`derived` false): what it holds is not known.
+ *
+ * Every kind of stored table the plan can hold must count here: once
+ * `#(extract)` targets reach the build plan, a plan holding one stores
+ * something, and this must say so, or an index reading an extract would
+ * list `[]` and never be re-embedded.
+ */
+export function planStoresNothing(
+   derived: boolean,
+   plan: BuildPlan | null,
+   buildConnectionNames: Iterable<string>,
+   rollupBases: Readonly<Record<string, unknown>>,
+): boolean {
+   if (!derived) return false;
+   const empty = (o: object | undefined) =>
+      o === undefined || Object.keys(o).length === 0;
+   return (
+      (plan === null ||
+         (empty(plan.sources) &&
+            empty(plan.refusedSources) &&
+            (plan.omittedSources ?? []).length === 0 &&
+            (plan.omittedFiles ?? []).length === 0)) &&
+      [...buildConnectionNames].length === 0 &&
+      empty(rollupBases)
+   );
+}
 
 /**
- * Each dimension's reach, against the plan of the load that compiled it.
- * Never throws: a reach that could not be read is unknown.
+ * A sourceID's declaration in the model file its URL names, by its name
+ * there, among the package's models at `packagePath`; undefined when no
+ * model of the package declares it ({@link RootReachInputs.declaredSource}).
  */
-export function indexReaches(
-   dimensions: readonly IndexedDimension[],
-   inputs: IndexReachInputs,
-): IndexUpstreamsEntry[] {
-   const roots = new Map<string, RootReach>();
-   const declared = new Map<string, StructReach>();
-   const match = buildIdMatcher(inputs);
-   return dimensions.map((dim) => {
-      const { recorded, ...dimension } = dim;
-      let reach: IndexReach;
-      try {
-         const root = rootSourceOf(dim.sourceName);
-         const key = `${dim.modelPath}\0${root}`;
-         let rootReach = roots.get(key);
-         if (!rootReach) {
-            rootReach = rootReachOf(
-               inputs.modelDefOf(dim.modelPath),
-               root,
-               inputs,
-               declared,
-            );
-            roots.set(key, rootReach);
-         }
-         reach = reachOf(recorded, rootReach, match);
-      } catch {
-         reach = { unknown: "threw" };
-      }
-      return { dimension, reach };
-   });
+export function declaredSourceIn(
+   packagePath: string,
+   sourceID: string,
+   modelDefOf: (modelPath: string) => ModelDef | undefined,
+): { struct: object; modelDef: ModelDef } | undefined {
+   const at = splitSourceID(sourceID);
+   if (!at) return undefined;
+   let modelPath: string;
+   try {
+      modelPath = path
+         .relative(path.resolve(packagePath), fileURLToPath(at.url))
+         .split(path.sep)
+         .join("/");
+   } catch {
+      return undefined;
+   }
+   const modelDef = modelDefOf(modelPath);
+   const struct = modelDef?.contents[at.name];
+   return modelDef && struct && typeof struct === "object"
+      ? { struct, modelDef }
+      : undefined;
+}
+
+/** The key one indexed source's reach is held under: its model and its root source. */
+export function rootReachKey(modelPath: string, sourceName: string): string {
+   return `${modelPath}\0${rootSourceOf(sourceName)}`;
 }
 
 /** The runnable source a (possibly dotted, join-only) source name is under. */
@@ -119,48 +161,200 @@ function rootSourceOf(sourceName: string): string {
    return dot === -1 ? sourceName : sourceName.slice(0, dot);
 }
 
-/** The struct walk and the declared reach of `rootName` in `modelDef`. */
-function rootReachOf(
-   modelDef: ModelDef | undefined,
-   rootName: string,
-   inputs: IndexReachInputs,
-   declared: Map<string, StructReach>,
-): RootReach {
-   const root = modelDef
-      ? resolveStructRefSource<object>(rootName, modelDef)
-      : undefined;
-   if (!modelDef || !root) return { unknown: "unresolved_root" };
-   const first = structReachOf(root, modelDef, inputs);
-   if ("unknown" in first) return first;
-   const buildIds = new Set(first.buildIds);
-   const reachable = new Set(first.reachable);
-   // Each reached source again, in the file that declares it: a file that
-   // only imports an extension's base (an import of an import) holds no
-   // definition of it, so its own edges are read only there. To a fixpoint.
-   const queue = [...reachable];
-   const expanded = new Set<string>();
-   while (queue.length > 0) {
-      const sourceID = queue.pop()!;
-      if (expanded.has(sourceID)) continue;
-      expanded.add(sourceID);
-      let reach = declared.get(sourceID);
+/**
+ * The reach of each indexed source, computed once per source however many
+ * of its dimensions are indexed, with each source reached on the way read
+ * once for all of them. Never throws: a reach that could not be read is
+ * unknown.
+ */
+export class RootReaches {
+   private readonly roots = new Map<string, RootReach>();
+   private readonly declared = new Map<string, RootReach>();
+
+   constructor(private readonly inputs: RootReachInputs) {}
+
+   /** Whether `key` ({@link rootReachKey}) is computed already. */
+   has(key: string): boolean {
+      return this.roots.has(key);
+   }
+
+   /** `modelPath`'s `sourceName`'s reach, computed on first ask. */
+   of(modelPath: string, sourceName: string): RootReach {
+      const key = rootReachKey(modelPath, sourceName);
+      let reach = this.roots.get(key);
       if (!reach) {
-         const source = inputs.declaredSource(sourceID);
-         reach = source
-            ? structReachOf(source.struct, source.modelDef, inputs)
-            : { unknown: "unresolved_source" };
-         declared.set(sourceID, reach);
+         try {
+            reach = this.compute(modelPath, rootSourceOf(sourceName));
+         } catch {
+            reach = { unknown: "threw" };
+         }
+         this.roots.set(key, reach);
       }
-      if ("unknown" in reach) return reach;
-      for (const id of reach.buildIds) buildIds.add(id);
-      for (const next of reach.reachable) {
-         if (!reachable.has(next)) {
-            reachable.add(next);
-            queue.push(next);
+      return reach;
+   }
+
+   /** Every reach computed, by {@link rootReachKey}. */
+   entries(): [string, RootReach][] {
+      return [...this.roots];
+   }
+
+   /** The struct walk and the declared reach of `rootName` in its model. */
+   private compute(modelPath: string, rootName: string): RootReach {
+      const modelDef = this.inputs.modelDefOf(modelPath);
+      const root = modelDef
+         ? resolveStructRefSource<object>(rootName, modelDef)
+         : undefined;
+      if (!modelDef || !root) return { unknown: "unresolved_root" };
+      // Nothing is stored, so nothing is reached: no walk.
+      if (this.inputs.storesNothing) return { buildIds: [], reachable: [] };
+      const first = structReachOf(root, modelDef, this.inputs);
+      if ("unknown" in first) return first;
+      const buildIds = new Set(first.buildIds);
+      const reachable = new Set(first.reachable);
+      // Each reached source again, in the file that declares it: a file that
+      // only imports an extension's base (an import of an import) holds no
+      // definition of it, so its own edges are read only there. To a fixpoint.
+      const queue = [...reachable];
+      const expanded = new Set<string>();
+      while (queue.length > 0) {
+         const sourceID = queue.pop()!;
+         if (expanded.has(sourceID)) continue;
+         expanded.add(sourceID);
+         let reach = this.declared.get(sourceID);
+         if (!reach) {
+            const source = this.inputs.declaredSource(sourceID);
+            reach = source
+               ? structReachOf(source.struct, source.modelDef, this.inputs)
+               : { unknown: "unresolved_source" };
+            this.declared.set(sourceID, reach);
+         }
+         if ("unknown" in reach) return reach;
+         for (const id of reach.buildIds) buildIds.add(id);
+         for (const next of reach.reachable) {
+            if (!reachable.has(next)) {
+               reachable.add(next);
+               queue.push(next);
+            }
          }
       }
+      return { buildIds: [...buildIds], reachable: [...reachable].sort() };
    }
-   return { buildIds: [...buildIds], reachable: [...reachable].sort() };
+}
+
+/**
+ * The distinct indexed sources of `dimensions`, as {@link RootReaches.of}
+ * takes them, each once.
+ */
+export function indexedRoots(
+   dimensions: readonly { modelPath: string; sourceName: string }[],
+): { modelPath: string; sourceName: string }[] {
+   const seen = new Set<string>();
+   const roots: { modelPath: string; sourceName: string }[] = [];
+   for (const { modelPath, sourceName } of dimensions) {
+      const key = rootReachKey(modelPath, sourceName);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      roots.push({ modelPath, sourceName });
+   }
+   return roots;
+}
+
+/**
+ * Each dimension's reach, against the plan of the load that compiled it.
+ * `computed` holds root reaches already computed (the load worker's), by
+ * {@link rootReachKey}; a root it lacks is computed here. Never throws: a
+ * reach that could not be read is unknown.
+ */
+export function indexReaches(
+   dimensions: readonly IndexedDimension[],
+   inputs: IndexReachInputs,
+   computed?: ReadonlyMap<string, RootReach>,
+): IndexUpstreamsEntry[] {
+   const roots = new RootReaches(inputs);
+   const match = buildIdMatcher(inputs);
+   return dimensions.map((dim) => {
+      const { recorded, ...dimension } = dim;
+      let reach: IndexReach;
+      try {
+         const rootReach =
+            computed?.get(rootReachKey(dim.modelPath, dim.sourceName)) ??
+            roots.of(dim.modelPath, dim.sourceName);
+         reach = reachOf(recorded, rootReach, match);
+      } catch {
+         reach = { unknown: "threw" };
+      }
+      return { dimension, reach };
+   });
+}
+
+/**
+ * {@link indexReaches} on the main thread, for the roots `computed` lacks (a
+ * load whose entities the main thread planned, or whose worker plan it
+ * replaced): each such root is walked in a task of its own, so a package of
+ * many indexed sources never holds the event loop for more than one.
+ */
+export async function indexReachesYielding(
+   dimensions: readonly IndexedDimension[],
+   inputs: IndexReachInputs,
+   computed: ReadonlyMap<string, RootReach> = new Map(),
+): Promise<IndexUpstreamsEntry[]> {
+   const roots = new RootReaches(inputs);
+   const all = new Map(computed);
+   for (const { modelPath, sourceName } of indexedRoots(dimensions)) {
+      const key = rootReachKey(modelPath, sourceName);
+      if (all.has(key)) continue;
+      // Nothing to walk when nothing is stored: no task needed.
+      if (!inputs.storesNothing) await yieldToEventLoop();
+      all.set(key, roots.of(modelPath, sourceName));
+   }
+   return indexReaches(dimensions, inputs, all);
+}
+
+/**
+ * The worker's root reaches, when they were computed against the digests
+ * and the stored-nothing verdict in force here, so using them changes no
+ * entry; otherwise none, and every root is walked on this thread. The
+ * models are the worker's own (the main thread hydrates them from the same
+ * load), so those are the only inputs that can differ: a plan the main
+ * thread derived itself (the worker left it, or it failed there).
+ */
+export function workerRootReaches(
+   computed: WorkerIndexReach | undefined,
+   inForce: Pick<RootReachInputs, "connectionDigests" | "storesNothing">,
+): ReadonlyMap<string, RootReach> | undefined {
+   if (!computed || computed.storesNothing !== inForce.storesNothing) {
+      return undefined;
+   }
+   const a = computed.connectionDigests;
+   const b = inForce.connectionDigests;
+   const keys = Object.keys(a);
+   if (
+      keys.length !== Object.keys(b).length ||
+      keys.some((k) => !Object.hasOwn(b, k) || a[k] !== b[k])
+   ) {
+      return undefined;
+   }
+   return new Map(computed.roots);
+}
+
+/**
+ * The reach of every indexed source among `dimensions`, as the load worker
+ * computes it for {@link WorkerIndexReach}: synchronously, since the worker
+ * has no event loop to keep.
+ */
+export function computeRootReaches(
+   dimensions: readonly { modelPath: string; sourceName: string }[],
+   inputs: RootReachInputs,
+): [string, RootReach][] {
+   const roots = new RootReaches(inputs);
+   for (const { modelPath, sourceName } of indexedRoots(dimensions)) {
+      roots.of(modelPath, sourceName);
+   }
+   return roots.entries();
+}
+
+function yieldToEventLoop(): Promise<void> {
+   return new Promise((resolve) => setImmediate(resolve));
 }
 
 /** What one struct reaches in `modelDef`: its persistent structs' build IDs and the sourceIDs it reads. */
@@ -169,12 +363,10 @@ type StructReach = RootReach;
 function structReachOf(
    struct: object,
    modelDef: ModelDef,
-   inputs: IndexReachInputs,
+   inputs: Pick<RootReachInputs, "connectionDigests">,
 ): StructReach {
-   const composite = findsComposite(struct);
-   if (composite === undefined) return { unknown: "depth_limit" };
+   const { structs, tooDeep, composite } = scanStruct(struct);
    if (composite) return { unknown: "composite" };
-   const { structs, tooDeep } = persistentStructs(struct);
    if (tooDeep) return { unknown: "depth_limit" };
    const buildIds: string[] = [];
    for (const persistent of structs) {

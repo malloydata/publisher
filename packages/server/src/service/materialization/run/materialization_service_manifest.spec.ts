@@ -85,7 +85,7 @@ function loader(
    const calls: {
       packageName: string;
       database: Record<string, unknown>;
-      storage: Record<string, unknown>;
+      extracts: Record<string, unknown>;
    }[] = [];
    return {
       calls,
@@ -93,7 +93,7 @@ function loader(
          loadRunManifest: async (params: {
             packageName: string;
             database: Record<string, unknown>;
-            storage: Record<string, unknown>;
+            extracts: Record<string, unknown>;
             commit: (o: typeof outcome) => Promise<void>;
          }) => {
             calls.push(params);
@@ -144,7 +144,7 @@ describe("autoLoadManifest", () => {
          },
       });
       expect(Object.keys(calls[0].database)).toEqual(["ok"]);
-      expect(Object.keys(calls[0].storage)).toEqual(["ok"]);
+      expect(Object.keys(calls[0].extracts)).toEqual(["ok"]);
    });
 
    it("finishes the run with the load that took", async () => {

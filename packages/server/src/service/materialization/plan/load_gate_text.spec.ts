@@ -38,7 +38,7 @@ function planOf(
 
 const COLLISION: PackageAnnotationFinding = {
    route: "materialize",
-   tier: "malformed",
+   outcome: "malformed",
    code: "materialization-table-collision",
    message: '#(materialize) on source "x" is invalid: its name= `t` is a table',
    subject: "x",
@@ -66,7 +66,7 @@ describe("loadGateText", () => {
                COLLISION,
                {
                   route: "@",
-                  tier: "unservable",
+                  outcome: "unservable",
                   code: "persist-not-built",
                   message: "valid, refused alone",
                },
@@ -130,7 +130,8 @@ describe("loadGateText over files a run compiles", () => {
             { versionScoped: false },
          );
          expect(text).toContain(`[${code}]`);
-         expect(text).toContain("model.malloy: ");
+         // A near miss names its line after the file; other lines name the file alone.
+         expect(text).toMatch(/^model\.malloy( line \d+)?: /m);
       });
    }
 });

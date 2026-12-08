@@ -9,15 +9,12 @@
  * outcome on the {@link InstructedRun}. Called by the materialization service;
  * {@link tableSiteContext} is also read by the service and the reclaimer.
  *
- * Effects: warehouse and destination SQL through the tier adapters, the key
- * checks and the table marks; build telemetry and logs. A run that commits
- * nothing gives back the storage tables it wrote. It never commits a run
- * manifest; the committer does.
+ * Effects: warehouse SQL through the tier adapter, the key checks and the
+ * table marks; build telemetry and logs. It never commits a run manifest; the
+ * committer does.
  */
 
-import type { StringReads } from "../domain/string_reads";
 import { rollupLabel } from "../domain/rollup_measures";
-import { upstreamTypesOf } from "../domain/upstream_schemas";
 import { tableNamesFoldCase } from "../domain/storage_table_path";
 import { errorCodeOf } from "../../../error_code";
 import {
@@ -28,7 +25,6 @@ import {
 } from "../domain/column_contract";
 import { packageRelativeSourceID } from "../text/read_text";
 import { assertPairLeafKeysPassed } from "./pair_leaf_gate";
-import { entryStorageTier, instructionTier } from "../domain/placement";
 import {
    instructedTable,
    placedLeafKey,
@@ -39,15 +35,15 @@ import { keyCheckCompilerKey } from "../domain/key_check";
 import {
    assertInlinedJoinsUnique,
    pairLeafKeyChecksOf,
+   runGrainJoinKeyCheck,
    tableIdentityKey,
    keyCollationReader,
    type StoredJoin,
    type UniquenessLedger,
 } from "./inline_uniqueness";
-import { movedSinceBuild, storedUpstreamMove } from "./database_column_read";
-import { readStoredEntries } from "./stored_table_read";
+import { movedSinceBuild } from "./database_column_read";
+import { assertManagedWriteResolvable } from "./managed_build";
 import type {
-   StoredInDestination,
    GrainJoinKeyCheck,
    ParentKeyCheck,
    RollupKeyCheck,
@@ -92,14 +88,6 @@ import {
 } from "../../quoting";
 import { DatabaseTier } from "./database_build_strategy";
 import {
-   StorageBuildStrategy,
-   type StoredRollupBase,
-} from "./storage_build_strategy";
-import {
-   storageBuildCasts,
-   storedColumnTypeMismatches,
-} from "../stored_column_types";
-import {
    edgesBySourceID,
    materializePlansOf,
    sourcesInDependencyOrder,
@@ -109,10 +97,10 @@ import {
    ManifestEntry,
    RefusedSource,
    SourceFailure,
+   entryDestination,
 } from "../domain/types";
 import { sourceIncrementalRefresh } from "./incremental_build";
 import {
-   assertInstructedDestinationWritable,
    assertNoTableCollisions,
    indexInstructions,
    recordInstructedBuildFailure,
@@ -124,13 +112,11 @@ import {
    type ResolvedInstruction,
 } from "./materialization_instructed_run";
 import { pastDeclaredWindow } from "./freshness_stamp";
-import { STORAGE_DIALECT } from "../domain/dialect";
 import {
    allSourcesRefusedError,
    refusalRecord,
 } from "./materialization_instructed_run";
 import {
-   BuildEnvironment,
    chainedPlanFacts,
    HostSuppliedWrongTierError,
    manifestExcludingStorage,
@@ -139,10 +125,6 @@ import {
    refuseUnprovenUpstreams,
    wrongTierDetail,
 } from "./build_upstreams";
-import {
-   isReclaimableStorageTable,
-   reportRetainedStorageTables,
-} from "./reclaimer";
 import { selfAssignTableName } from "./build_table_names";
 import { statementRunOptions } from "./build_query_tag";
 import { packageOwner } from "./table_mark_sql";
@@ -165,24 +147,19 @@ import {
 import type { KeyCheckRecord } from "./tier";
 import {
    buildKindOf,
-   buildTierOf,
    reportSourceBuilt,
    reportSourceFailed,
    reportSourceRefused,
 } from "./run_telemetry";
 import { splitSourceID } from "../domain/table_plans";
 
-/** The tiers a key check runs through, where its table lives. */
+/** The tier a key check runs through, where its table lives. */
 const DATABASE = new DatabaseTier();
-// Only its key checks. A build goes through the service's adapter, which
-// routes a chained build through the run's collaborators; this one would not.
-const STORAGE: Pick<StorageBuildStrategy, "checkKey" | "keyCheckSql"> =
-   new StorageBuildStrategy();
 
 /**
  * The key checks every build runs over a table once it is written, a host's
- * included: a rollup's key and its query sources' keys, and a stored
- * source's own key. None fails the build. What each found goes in the
+ * included: a rollup's key and its query sources' keys. None fails the
+ * build. What each found goes in the
  * table's contract (`ColumnContract.keys`, returned here), the one store of
  * key verdicts a bind reads; a pair table's leaf checks are already in it
  * (`withLeafKeys`).
@@ -204,40 +181,6 @@ async function checkBuiltKeys(
       graphConnectionName,
       relative,
    );
-   // A source stored in a destination, read there beside a joined
-   // source's rollup through a join keyed on its primary key:
-   // check that key over the rows its table holds.
-   const stored = entry.storageDestinationName
-      ? storedKeyCheckOf(run, persistSource.sourceID, entry)
-      : undefined;
-   if (stored) {
-      const record = await checkKeyAndWarn(
-         "stored",
-         () =>
-            STORAGE.checkKey(
-               {
-                  destinationName: stored.destinationName,
-                  destinationConnection: stored.destinationConnection,
-                  environmentPath: run.environment.getEnvironmentPath(),
-               },
-               stored,
-            ),
-         {
-            notRun:
-               "A stored source's primary key check did not run; its queries through a storage #(rollup) rollup read as a join_many are answered live",
-            notUnique:
-               "A stored source holds its primary key more than once or NULL; its queries through a storage #(rollup) rollup read as a join_many are answered live",
-         },
-         { sourceName: persistSource.name, keyColumn: stored.keyColumn },
-      );
-      const subject = relative?.(persistSource.sourceID);
-      if (record && subject) {
-         keys[contractKeyName("stored", subject, stored.keyColumn)] = {
-            unique: record.unique,
-            level: "stored",
-         };
-      }
-   }
    return keys;
 }
 
@@ -289,14 +232,13 @@ interface GatedSource {
 
 /**
  * The database table a build wrote, for its ownership mark: undefined for a
- * `storage=` table (a destination's tables are not marked) or a run that
- * names no package to mark it as.
+ * run that names no package to mark it as.
  */
 function builtDatabaseTarget(
    run: InstructedRun,
    built: ManifestEntry,
 ): OwnedTableTarget | undefined {
-   if (built.storageDestinationName || !built.connectionName) return undefined;
+   if (!built.connectionName) return undefined;
    if (!runPackageOf(run)) return undefined;
    return {
       physicalTableName: built.physicalTableName,
@@ -311,8 +253,16 @@ async function markBuiltOwnedTable(
    ownedTarget: OwnedTableTarget,
    connection: MalloyConnection,
 ): Promise<void> {
-   await atTableSite(ownedTarget, tableSiteContext(run, connection), (site) =>
-      markOwnedTable(site, ownedTarget.physicalTableName, packageOwnerOf(run)),
+   await atTableSite(
+      ownedTarget,
+      tableSiteContext(run, connection),
+      (site) =>
+         markOwnedTable(
+            site,
+            ownedTarget.physicalTableName,
+            packageOwnerOf(run),
+         ),
+      { write: true },
    ).catch((err) =>
       logger.warn("Could not reach a built table to mark it", {
          sourceName: persistSource.name,
@@ -335,8 +285,6 @@ function recordGatedSourceFailure(
    buildErr: unknown,
    buildStartedAt: number | undefined,
 ): void {
-   const refused = { run, persistSource, instruction, sourceEntityId };
-   if (refusedForItsConnection(refused, buildErr)) return;
    if (
       buildStartedAt !== undefined ||
       buildErr instanceof TableOwnershipError
@@ -351,13 +299,12 @@ function recordGatedSourceFailure(
       buildErr,
       {
          kind: buildKindOf(run.compiled, persistSource.sourceID),
-         tier: buildTierOf(instruction),
+         tier: "database",
          // The method the build would have taken: a delta for a source whose
          // incremental refresh this run can act on.
          method:
             sourceIncrementalRefresh(run.incremental, persistSource, {
                physicalTableName: instruction.physicalTableName,
-               storageDestinationName: instruction.destination,
                sourceEntityId,
             }) !== undefined
                ? "delta"
@@ -373,23 +320,18 @@ function recordGatedSourceFailure(
  * The instructed tier: a run's build loop, shared by auto-run and orchestrated
  * builds. It walks the instructions in dependency order, gates each source,
  * hands it to its tier (source_build.ts) and records what came of it on the
- * run; a run that commits nothing gives back the storage tables it wrote.
+ * run.
  */
 export class InstructedBuild {
    constructor(
       private readonly seams: {
          /**
-          * One source's build. The service passes this, and the failed-run
-          * reclaim, from its run collaborators, so a spec can hand it either.
+          * One source's build. The service passes this from its run
+          * collaborators, so a spec can hand it.
           */
          buildOneSource: (
             options: SourceBuildOptions,
          ) => Promise<ManifestEntry>;
-         reclaimStorageTablesFromFailedRun: (
-            builtThisRun: ManifestEntry[],
-            environment: BuildEnvironment,
-            owner: { environmentId: string; packageName: string },
-         ) => Promise<void>;
          /**
           * An auto-run refused a table at the author's `name=` because it is
           * not provably this package's (table_ownership.ts): the package's
@@ -523,21 +465,12 @@ export class InstructedBuild {
          index,
          // Once per run: it depends only on the plan.
          planFacts: {
-            ...chainedPlanFacts(
-               compiled,
-               // A host can imply a destination the annotation does not declare,
-               // so the instruction decides a source's current tier.
-               (sourceID, sourceEntityId) =>
-                  index.bySourceID.get(sourceID) ??
-                  index.bySourceEntityId.get(sourceEntityId),
-            ),
+            ...chainedPlanFacts(compiled),
             hostInstructed,
             materializePlans: materializePlansOf(tables),
             digestSharedConnections: digestPeers,
          },
          ...this.seedInstructedRun(seedEntries, connections),
-         builtThisRun: [],
-         retainedThisRun: [],
          failures: {},
          resolvedInstructions: new Set(),
          failedBySourceID: new Map(),
@@ -556,72 +489,52 @@ export class InstructedBuild {
       };
       assertNoTableCollisions(builds, compiled, index);
 
-      let settled: ReturnType<typeof settleRefusals> = {
-         refusalsInFailures: 0,
-         refusedSources: {},
-      };
-      try {
-         await this.buildEveryTable(run, builds, tables, connections);
-         // Stopped during the last source: the loop has nothing left to
-         // check before, so the run settles CANCELLED here rather than
-         // committing a partial manifest that would serve.
-         if (run.signal?.aborted) throw new BuildCancelledError();
-         recordUnresolvedInstructions(run, instructions, options.refusedAtPlan);
+      await this.buildEveryTable(run, builds, tables, connections);
+      // Stopped during the last source: the loop has nothing left to check
+      // before, so the run settles CANCELLED here rather than committing a
+      // partial manifest that would serve.
+      if (run.signal?.aborted) throw new BuildCancelledError();
+      recordUnresolvedInstructions(run, instructions, options.refusedAtPlan);
 
-         settled = settleRefusals(run);
+      const settled = settleRefusals(run);
 
-         // A run that produced nothing must not report success with errors
-         // attached. Thrown inside the try so it takes the same cleanup path as
-         // any other total failure.
-         if (run.builtSources.length === 0 && run.failedReasons.length > 0) {
-            throw failedRunError(
-               run,
-               settled,
-               new BuildRunFailedError(
-                  [
-                     ...run.failedReasons,
-                     ...run.refusals.map((e) => e.message),
-                     ...priorRefusals.map((r) => r.message),
-                  ].join("; "),
-                  // Every source's own answer (a refusal is recorded in
-                  // `failures` as `false` too), plus auto-run's refusals, which
-                  // never reached this loop and are deterministic.
-                  combineRetryable([
-                     ...Object.values(run.failures).map((f) => f.retryable),
-                     ...priorRefusals.map(() => false),
-                  ]),
-               ),
-            );
-         }
-         // Every instructed source was refused by its own gate: the refusal is
-         // the answer. Not when a source its own gate admits was held back only
-         // because a database sibling on its table is refused: the address
-         // fails in `failures`, as an address with a refused source always
-         // has, and the run is not failed for it.
-         if (
-            run.builtSources.length === 0 &&
-            run.refusals.length > 0 &&
-            !run.heldBackBySibling
-         ) {
-            throw failedRunError(
-               run,
-               settled,
-               allSourcesRefusedError(run.refusals),
-            );
-         }
-      } catch (err) {
-         // A failed run's manifest records no entry, so its written tables are
-         // unreachable to manifest-driven GC: reclaim them before rethrowing.
-         // Best-effort: the build's own failure is what the caller needs.
-         if (owner) {
-            reportRetainedStorageTables(run.retainedThisRun, owner.packageName);
-            await this.seams.reclaimStorageTablesFromFailedRun(
-               run.builtThisRun,
-               environment,
-               owner,
-            );
-         }
-         throw err;
+      // A run that produced nothing must not report success with errors
+      // attached.
+      if (run.builtSources.length === 0 && run.failedReasons.length > 0) {
+         throw failedRunError(
+            run,
+            settled,
+            new BuildRunFailedError(
+               [
+                  ...run.failedReasons,
+                  ...run.refusals.map((e) => e.message),
+                  ...priorRefusals.map((r) => r.message),
+               ].join("; "),
+               // Every source's own answer (a refusal is recorded in
+               // `failures` as `false` too), plus auto-run's refusals, which
+               // never reached this loop and are deterministic.
+               combineRetryable([
+                  ...Object.values(run.failures).map((f) => f.retryable),
+                  ...priorRefusals.map(() => false),
+               ]),
+            ),
+         );
+      }
+      // Every instructed source was refused by its own gate: the refusal is
+      // the answer. Not when a source its own gate admits was held back only
+      // because a database sibling on its table is refused: the address
+      // fails in `failures`, as an address with a refused source always
+      // has, and the run is not failed for it.
+      if (
+         run.builtSources.length === 0 &&
+         run.refusals.length > 0 &&
+         !run.heldBackBySibling
+      ) {
+         throw failedRunError(
+            run,
+            settled,
+            allSourcesRefusedError(run.refusals),
+         );
       }
 
       return {
@@ -828,16 +741,12 @@ export class InstructedBuild {
       if (!gated) return;
       const { instruction, sourceEntityId, target } = gated;
       const { compiled } = run;
-      // Set by the `storage=` build when it grouped the base's stored table.
-      let stacked = false;
       const overStored = overStoredUpstreamSource(run, persistSource);
       // A rollup the plan built over its base's table, over the table this
       // run holds for it: refused, as the source's own failure, when there
       // is none it can read.
-      let offered: StoredRollupBase | undefined;
       let overBase: PersistSource | undefined;
       try {
-         offered = await storedRollupBase(run, persistSource, gated);
          overBase =
             overStored === undefined
                ? await overStoredBaseSource(
@@ -851,27 +760,15 @@ export class InstructedBuild {
          recordGatedSourceFailure(run, persistSource, gated, err, undefined);
          return;
       }
-      const storedBase = offered && {
-         ...offered,
-         onStacked: () => {
-            stacked = true;
-         },
-      };
       const built = await this.buildGatedSource(
          run,
          overStored ?? overBase ?? persistSource,
          graphConnectionName,
          connection,
          gated,
-         storedBase,
          overStored !== undefined,
       );
       if (!built) return;
-      // A `storage=` rollup that grouped its base's stored table is anchored
-      // at that table, as a database one is.
-      if (storedBase && stacked) {
-         (run.readFrom ??= new Map()).set(sourceEntityId, [storedBase.address]);
-      }
       const materialize = compiled.tables[persistSource.sourceID]?.materialize;
       const leafChecks = await runPairLeafKeyChecks(
          pairLeafKeyChecksOf(materialize),
@@ -903,7 +800,7 @@ export class InstructedBuild {
       reportSourceBuilt(
          {
             kind: buildKindOf(compiled, persistSource.sourceID),
-            tier: entryStorageTier(entry),
+            tier: "database",
             sourceEntityId,
             sourceName: persistSource.name,
             physicalTableName: instruction.physicalTableName,
@@ -916,17 +813,11 @@ export class InstructedBuild {
          sourceEntityId,
          sourceName: persistSource.name,
       });
-      if (isReclaimableStorageTable(entry)) {
-         run.builtThisRun.push(entry);
-      } else if (entry.storageDestinationName) {
-         // Recorded, not logged: only a failed run leaves these behind.
-         run.retainedThisRun.push(entry);
-      }
    }
 
    /**
     * The gates before one instructed source's build: its instruction, its
-    * eligibility (its tier's gate), a database sibling's refusal, and
+    * eligibility, a database sibling's refusal, and
     * another route to a table this run built or failed. What the build needs,
     * or undefined when the source is not built (any refusal recorded).
     */
@@ -982,32 +873,30 @@ export class InstructedBuild {
       // (collectDatabaseSourceEligibility). Building it would write a table
       // nothing serves; refuse this source with its sibling's reason instead,
       // so every source on the address gets one outcome whatever the order.
-      if (!instruction.destination) {
-         const sibling = databaseRefusalOn(
+      const sibling = databaseRefusalOn(
+         run,
+         sourceEntityId,
+         persistSource.sourceID,
+      );
+      if (sibling) {
+         recordPendingRefusal(
             run,
+            persistSource,
+            instruction,
             sourceEntityId,
-            persistSource.sourceID,
+            new MaterializationEligibilityError({
+               reason: sibling.reason,
+               message:
+                  `'${persistSource.name}' is not built: it shares its ` +
+                  `table with '${sibling.name}', which the eligibility ` +
+                  `gate refuses for a database build, and a database ` +
+                  `table is served to every source on it. ` +
+                  sibling.message,
+            }),
+            false,
          );
-         if (sibling) {
-            recordPendingRefusal(
-               run,
-               persistSource,
-               instruction,
-               sourceEntityId,
-               new MaterializationEligibilityError({
-                  reason: sibling.reason,
-                  message:
-                     `'${persistSource.name}' is not built: it shares its ` +
-                     `table with '${sibling.name}', which the eligibility ` +
-                     `gate refuses for a database build, and a database ` +
-                     `table is served to every source on it. ` +
-                     sibling.message,
-               }),
-               false,
-            );
-            run.heldBackBySibling = true;
-            return undefined;
-         }
+         run.heldBackBySibling = true;
+         return undefined;
       }
 
       // One physical table, written once. A base and its extension (`#@
@@ -1017,10 +906,7 @@ export class InstructedBuild {
       // refused by assertNoTableCollisions.
       const target = tableKey(
          instructedTable(instruction, graphConnectionName),
-         tableNamesFoldCase(
-            persistSource.dialectName,
-            !!instruction.destination,
-         ),
+         tableNamesFoldCase(persistSource.dialectName),
       );
       const written = run.writtenTargets.get(target);
       if (written && written.sourceEntityId === sourceEntityId) {
@@ -1045,7 +931,7 @@ export class InstructedBuild {
             failedHere.err,
             {
                kind: buildKindOf(compiled, persistSource.sourceID),
-               tier: buildTierOf(instruction),
+               tier: "database",
                method: "full",
             },
          );
@@ -1065,7 +951,6 @@ export class InstructedBuild {
       graphConnectionName: string,
       connection: MalloyConnection,
       { instruction, orchestrated, sourceEntityId, target }: GatedSource,
-      storedBase?: StoredRollupBase,
       /** `persistSource` is a view or query compiled over its upstreams' tables. */
       overStoredUpstreams = false,
    ): Promise<ManifestEntry | undefined> {
@@ -1149,11 +1034,7 @@ export class InstructedBuild {
             // boundary can never be read against different SQL.
             contentSourceEntityId: sourceEntityId,
             planFacts: run.planFacts,
-            ...(storedBase ? { storedBase } : {}),
             ...(overStoredUpstreams ? { overStoredUpstreams } : {}),
-            ...storedInDestinationOf(compiled.tables[persistSource.sourceID]),
-            ...stringReadsOf(compiled.tables[persistSource.sourceID]),
-            ...upstreamTypesOption(compiled, persistSource.sourceID),
             ...rollupOptions(compiled.tables[persistSource.sourceID]),
             ...(run.signal ? { signal: run.signal } : {}),
          });
@@ -1163,8 +1044,8 @@ export class InstructedBuild {
          if (compiled.tables[persistSource.sourceID]?.rollup) {
             built = { ...built, origin: "rollup" as const };
          }
-         // The upstream tables' column types its address folds in, on both
-         // tiers, so a host keeps what each table was built from.
+         // The upstream tables' column types its address folds in, so a host
+         // keeps what each table was built from.
          const upstreamSchemas = upstreamSchemasOfSource(
             persistSource,
             compiled.upstreamSchemas,
@@ -1187,14 +1068,6 @@ export class InstructedBuild {
          return built;
       };
       try {
-         // An instructed destination that cannot be honored REFUSES, never
-         // falls through to a database build: that would write the caller's
-         // name into the source's own warehouse and answer success.
-         assertInstructedDestinationWritable(
-            persistSource,
-            instruction,
-            compiled,
-         );
          // At an author's `name=`, held from the ownership check until the
          // mark is written, so another package building the same name at
          // once waits, then sees the mark.
@@ -1242,28 +1115,19 @@ export class InstructedBuild {
       // instructs a refused source, so reaching the catch means the plan and
       // this gate disagreed.
       try {
-         // Every instruction into storage, however it was found, takes the
-         // storage gate the plan uses, so no path into a storage build is
-         // ungated; host-supplied ones are gated too, not trusted. Skipped
-         // when the mode is off: the destination refusal owns that.
-         const storage = instructionTier(instruction) === "storage";
-         // Every other instruction (database, or any build while the mode is
-         // off) takes the database gate, unless auto-run already cleared the
-         // source for this tier. Never both: the storage gate already runs
-         // the same IR walk.
-         // Its own placement and parameters, never a sibling's
+         // Every instruction, host-supplied ones included (gated, not
+         // trusted), takes the database gate, unless auto-run already cleared
+         // the source. Its own placement and parameters, never a sibling's
          // (assertPlacementNamed, assertNoUnboundParameter).
          assertPlacementNamed(persistSource);
          assertNoUnboundParameter(persistSource);
          assertKeyable(persistSource);
-         const cleared = run.clearedTiers?.get(persistSource.sourceID);
-         if (storage ? cleared !== "storage" : cleared === undefined) {
-            assertTierEligible(
-               persistSource,
-               storage,
-               tierGateInputs(compiled),
-            );
+         if (!run.clearedTiers?.has(persistSource.sourceID)) {
+            assertTierEligible(persistSource, tierGateInputs(compiled));
          }
+         // Read from the configuration now: a destination added since the
+         // plan can make a managed connection's write credentials ambiguous.
+         assertManagedWriteResolvable(run.environment, persistSource);
       } catch (err) {
          if (!(err instanceof MaterializationEligibilityError)) throw err;
          // Keyed by the caller's address: a refused source may have no
@@ -1309,9 +1173,6 @@ function authorNamedTarget(
    return {
       physicalTableName: instruction.physicalTableName,
       connectionName: persistSource.connectionName,
-      ...(instruction.destination
-         ? { storageDestinationName: instruction.destination }
-         : {}),
    };
 }
 
@@ -1403,6 +1264,9 @@ export function tableSiteContext(
          }
       },
       environmentPath: run.environment.getEnvironmentPath(),
+      apiConnectionFor: (name) => run.environment.getApiConnection(name),
+      storageDestinations: () =>
+         run.environment.listStorageDestinations?.() ?? [],
    };
 }
 
@@ -1523,10 +1387,7 @@ function recordUnresolvedInstructions(
             : run.builtAddresses.has(key) || pending.has(key)
       )
          continue;
-      const tier = buildTierOf(instruction);
-      const destination = instruction.destination
-         ? { storageDestinationName: instruction.destination }
-         : {};
+      const tier = "database";
       if (refused) {
          const reason =
             `'${refused.name}' is not built: the build plan refuses it ` +
@@ -1561,7 +1422,6 @@ function recordUnresolvedInstructions(
                refused: true,
                refusalReason: refused.reason,
                retryable: false,
-               ...destination,
             },
             errorEntry: {
                sourceEntityId: key,
@@ -1594,9 +1454,6 @@ function recordUnresolvedInstructions(
                     instruction.sourceID)
                   : undefined) ?? key,
             method: "full",
-            ...(instruction.destination
-               ? { destination: instruction.destination }
-               : {}),
          },
          new Error(reason),
          false,
@@ -1609,7 +1466,6 @@ function recordUnresolvedInstructions(
          reason,
          code: INSTRUCTION_UNRESOLVED_CODE,
          retryable: false,
-         ...destination,
       };
    }
 }
@@ -1636,41 +1492,8 @@ function failedRunError<
 }
 
 /**
- * Record a `storage=` source whose connection the build cannot read as
- * refused, as the plan's gate would have (storage_build_strategy.ts), so the
- * run goes on. Returns whether `err` was that refusal.
- */
-function refusedForItsConnection(
-   source: {
-      run: InstructedRun;
-      persistSource: PersistSource;
-      instruction: BuildInstruction;
-      sourceEntityId: string;
-   },
-   err: unknown,
-): boolean {
-   if (
-      !(err instanceof MaterializationEligibilityError) ||
-      err.reason !== "storage_source_unsupported"
-   ) {
-      return false;
-   }
-   const { run, persistSource, instruction, sourceEntityId } = source;
-   recordPendingRefusal(
-      run,
-      persistSource,
-      instruction,
-      sourceEntityId,
-      err,
-      true,
-   );
-   return true;
-}
-
-/**
- * Why `instruction`'s table name cannot be quoted for the dialect it is
- * written in (the source's own, or the storage destination's), or undefined
- * when it can.
+ * Why `instruction`'s table name cannot be quoted for its source's dialect,
+ * or undefined when it can.
  */
 function unquotableTargetName(
    persistSource: PersistSource,
@@ -1679,7 +1502,7 @@ function unquotableTargetName(
    try {
       quoteManifestTablePath(
          instruction.physicalTableName,
-         instruction.destination ? STORAGE_DIALECT : persistSource.dialectName,
+         persistSource.dialectName,
       );
       return undefined;
    } catch (err) {
@@ -1706,7 +1529,7 @@ function recordPendingRefusal(
    reportSourceRefused(
       {
          kind: buildKindOf(run.compiled, persistSource.sourceID),
-         tier: buildTierOf(instruction),
+         tier: "database",
          sourceEntityId: instruction.sourceEntityId,
          sourceName: persistSource.name,
       },
@@ -1731,9 +1554,6 @@ function recordPendingRefusal(
          ...(err.reason ? { refusalReason: err.reason } : {}),
          retryable: false,
          connectionName: persistSource.connectionName,
-         ...(instruction.destination
-            ? { storageDestinationName: instruction.destination }
-            : {}),
       },
       // Mirrored into `entries` for the `ManifestEntry.error` deprecation
       // window, as the build-failure path does.
@@ -1747,7 +1567,7 @@ function recordPendingRefusal(
       refused: refusalRecord(
          persistSource,
          err,
-         instructionTier(instruction),
+         "database",
          run.compiled.tables[persistSource.sourceID]?.modelPath,
          run.compiled.tables[persistSource.sourceID]?.kind,
       ),
@@ -1795,7 +1615,7 @@ function databaseRefusalOn(
          const source = compiled.tables[id]?.source;
          if (!source) continue;
          try {
-            assertTierEligible(source, false, tierGateInputs(compiled));
+            assertTierEligible(source, tierGateInputs(compiled));
          } catch (err) {
             if (!(err instanceof MaterializationEligibilityError)) {
                logger.warn(
@@ -1839,7 +1659,8 @@ function writtenTableIdentity(
  * - the joined source is itself a persist source of this plan, and not an
  *   incremental one (whose table changes in place under one address);
  * - the run holds a warehouse table for its address on the connection the
- *   check runs on (a `storage=` table is never read by a warehouse build);
+ *   check runs on (a table in a storage destination is never read by a
+ *   warehouse build);
  * - the parent's build SQL changes when that table is taken out of the
  *   manifest, so the parent's build reads it;
  * - the check, compiled over the same manifest, reads it too (its SQL differs
@@ -1870,7 +1691,7 @@ async function storedJoinOf(
       const entry = run.entries[address];
       if (
          !entry?.physicalTableName ||
-         entry.storageDestinationName ||
+         entryDestination(entry) ||
          entry.connectionName !== connectionName
       ) {
          return undefined;
@@ -1994,7 +1815,7 @@ async function checkRollupKeys(
       if (check.connectionName !== connectionName) continue;
       const record = await checkKeyAndWarn(
          "grain_join",
-         () => DATABASE.checkKey({ connection }, check),
+         () => runGrainJoinKeyCheck(check, connection),
          {
             notRun:
                "A #(rollup) rollup's grain join key check did not run; queries that read nothing through the join are answered live",
@@ -2196,63 +2017,9 @@ export function withLeafKeys(
 }
 
 /**
- * The check of a stored table's declared primary key, when the plan asks for
- * one (the table's `storedKeyCheck`) and the table holds that column: one row when a
- * value repeats or is NULL. Over every row the table holds: a term the
- * served copy applies at read only narrows them, so a key unique here is
- * unique in whatever a caller reads.
- */
-function storedKeyCheckOf(
-   run: InstructedRun,
-   sourceID: string,
-   entry: ManifestEntry,
-):
-   | {
-        keyColumn: string;
-        sql: string;
-        table: string;
-        destinationName: string;
-        destinationConnection: ReturnType<
-           InstructedRun["environment"]["getStorageDestination"]
-        >;
-     }
-   | undefined {
-   const keyColumn = run.compiled.tables[sourceID]?.storedKeyCheck;
-   const destinationName = entry.storageDestinationName;
-   if (!keyColumn || !destinationName || !entry.physicalTableName) {
-      return undefined;
-   }
-   if (!(entry.schema ?? []).some((c) => c.name === keyColumn)) {
-      return undefined;
-   }
-   let destinationConnection;
-   try {
-      destinationConnection =
-         run.environment.getStorageDestination(destinationName);
-   } catch {
-      return undefined;
-   }
-   return {
-      keyColumn,
-      sql: STORAGE.keyCheckSql(
-         { destinationName, destinationConnection },
-         entry.physicalTableName,
-         keyColumn,
-      ),
-      table: tableIdentityKey(
-         "destination",
-         destinationName,
-         entry.physicalTableName,
-      ),
-      destinationName,
-      destinationConnection,
-   };
-}
-
-/**
  * Run one key check, warn when it did not run or found the key repeated, and
  * return what it found, for the table's contract. A check that does not
- * run, or throws, on either tier, reads as unknown: it warns, returns
+ * run, or throws, reads as unknown: it warns, returns
  * nothing, and never fails the build.
  */
 export async function checkKeyAndWarn(
@@ -2306,12 +2073,10 @@ function baseFreshEnough(
 /**
  * Why a rollup the plan built over its base's table cannot read the table
  * the run holds for it, or undefined when it can: none is built in this run
- * or carried into it, it is at another tier or destination than the base
- * declares now, or, with a declared window, it is of unknown age or past it
- * ({@link baseFreshEnough}). `destination`: a `storage=` rollup's, whose
- * base's table must be in it, with the column list its build reads it by.
- * A host's reference at the wrong tier is refused as the host's
- * (HostSuppliedWrongTierError).
+ * or carried into it, it is not a current warehouse table
+ * ({@link upstreamEntryIsCurrent}), or, with a declared window, it is of
+ * unknown age or past it ({@link baseFreshEnough}). A host's reference that
+ * is not current is refused as the host's (HostSuppliedWrongTierError).
  */
 function rollupBaseUnusable(
    run: InstructedRun,
@@ -2319,7 +2084,6 @@ function rollupBaseUnusable(
    names: { sourceName: string; baseName: string },
    baseAddress: string,
    baseEntry: ManifestEntry | undefined,
-   destination?: string,
 ): string | undefined {
    const { sourceName, baseName } = names;
    if (!baseEntry?.physicalTableName) {
@@ -2336,10 +2100,10 @@ function rollupBaseUnusable(
       },
    );
    if (
-      (baseEntry.storageDestinationName ?? undefined) !== destination ||
+      entryDestination(baseEntry) ||
       !upstreamEntryIsCurrent(baseAddress, baseEntry, run.planFacts)
    ) {
-      // A host's reference at the wrong tier: the host must change it.
+      // A host's reference the build cannot use: the host must change it.
       if (
          run.planFacts.hostInstructed &&
          !run.builtAddresses.has(baseAddress)
@@ -2358,14 +2122,11 @@ function rollupBaseUnusable(
       }
       return (
          `its table ${baseEntry.physicalTableName} is ` +
-         (baseEntry.storageDestinationName
-            ? `in destination '${baseEntry.storageDestinationName}'`
+         (entryDestination(baseEntry)
+            ? `in destination '${entryDestination(baseEntry)}'`
             : `in its warehouse`) +
          `, not where the plan builds over it`
       );
-   }
-   if (destination !== undefined && !baseEntry.schema?.length) {
-      return `its table ${baseEntry.physicalTableName} carries no column list`;
    }
    if (!baseFreshEnough(run, gated.sourceEntityId, baseAddress, baseEntry)) {
       return (
@@ -2400,11 +2161,10 @@ function refusedRollupBase(
  * The source a persisted view or named query builds from when the plan
  * decided it builds over its upstreams' warehouse tables: its build source
  * compiled over them, proven at plan time to build the planned table
- * (over_stored_proof.ts). In either tier its build runs in the warehouse and
- * reads each upstream's table through the build manifest as any chained
- * build does (a `storage=` one then copies the result into its
- * destination), so a moved, missing or wrong-tier upstream takes the
- * ordinary chained path, which refuses it. Undefined when the plan did not
+ * (over_stored_proof.ts). Its build runs in the warehouse and reads each
+ * upstream's table through the build manifest as any chained build does, so
+ * a moved, missing or unusable upstream takes the ordinary chained path,
+ * which refuses it. Undefined when the plan did not
  * decide so: it builds from its definition.
  */
 function overStoredUpstreamSource(
@@ -2522,12 +2282,11 @@ function assertPairLeafKeysOfParent(
  * manifest as any chained build does. Only when every one of these holds,
  * otherwise undefined and the rollup builds from the warehouse as planned:
  *
- *  - its base is a database `#@ persist` source or a database
- *    `#(materialize)` plain table (the plan offers the compile only then),
- *    in either tier: a `storage=` rollup's build runs in the warehouse too;
+ *  - its base is a `#@ persist` source or a `#(materialize)` plain table
+ *    (the plan offers the compile only then);
  *  - the run's entries hold the base's table at the address the plan gives
- *    it, built this run or carried under the reuse rules, database and at
- *    the tier the base declares now. The database gate refused nothing on
+ *    it, built this run or carried under the reuse rules, a current
+ *    warehouse table. The database gate refused nothing on
  *    that address, or it would not be built or carried, and a table's rows
  *    do not depend on any gate: each is applied when a query reads it;
  *  - with a declared window, the base's table is new enough
@@ -2615,140 +2374,9 @@ async function overStoredBaseSource(
 }
 
 /**
- * The base a `storage=` rollup may build over in its destination
- * (storage_build_strategy.ts), or undefined, and the rollup builds from the
- * warehouse as planned. Only when every one of these holds:
- *
- *  - the plan offers it: a `storage=` rollup over a base whose own
- *    `#@ persist`, or `#(materialize)` planned as a plain table, stores it
- *    in the same destination, with no gate (rollup_compile.ts);
- *  - the run's entries hold the base's table at the address the plan gives
- *    it, built this run or carried, in that destination, at the tier the
- *    base declares now, with the column list its build reads it by. A
- *    rollup over a gated base is never planned there: it builds from the
- *    warehouse (rollup_compile.ts's `baseGated` guard);
- *  - with a declared window, the base's table is new enough
- *    ({@link baseFreshEnough}), whoever instructed the run;
- *  - a table this run did not build still matches the column contract its
- *    build recorded, read in its destination now ({@link storedUpstreamMove}).
- *
- * The build keeps the table only when it has the columns, and their types,
- * the planned build writes; the address is the planned one either way.
- */
-async function storedRollupBase(
-   run: InstructedRun,
-   persistSource: PersistSource,
-   gated: Pick<GatedSource, "instruction" | "sourceEntityId">,
-): Promise<StoredRollupBase | undefined> {
-   const { compiled } = run;
-   const table = compiled.tables[persistSource.sourceID];
-   if (table?.kind !== "rollup" || !table.storedBase) return undefined;
-   const destination = gated.instruction.destination;
-   if (!destination) return undefined;
-   // An extension that only inherits `#@ persist` reads its owner's table.
-   const base =
-      compiled.tables[
-         table.storedBase.tableSourceID ?? table.storedBase.baseSourceID
-      ];
-   // A `#@ persist` base, or a `#(materialize)` base's plain table (a pair
-   // table holds a row per pair, never the base's rows).
-   if (!base || (base.kind !== "persist" && base.kind !== "materialize")) {
-      return undefined;
-   }
-   let address: string;
-   try {
-      address = plannedAddressOf(
-         compiled,
-         table.storedBase.tableSourceID ?? table.storedBase.baseSourceID,
-         base.source,
-         base.target,
-      );
-   } catch {
-      return undefined;
-   }
-   const entry = run.entries[address];
-   const unusable = rollupBaseUnusable(
-      run,
-      gated,
-      { sourceName: persistSource.name, baseName: base.source.name },
-      address,
-      entry,
-      destination,
-   );
-   if (unusable !== undefined) {
-      throw refusedRollupBase(persistSource.name, base.source.name, unusable);
-   }
-   // The table must hold every column the base's current build writes, each
-   // of a physical type that serves as its declared type: a carried table
-   // whose types drifted is not grouped as if it were the base, and is
-   // handed to the drift handler.
-   const declared = storageBuildCasts(base.source).declaredColumns;
-   const stored = entry!.schema!.flatMap((c) =>
-      c.name && c.type ? [{ name: c.name, type: c.type }] : [],
-   );
-   const storedNames = new Set(stored.map((c) => c.name));
-   const gone = declared.filter((c) => !storedNames.has(c.name));
-   const retyped = storedColumnTypeMismatches(stored, declared);
-   if (gone.length > 0 || retyped.length > 0) {
-      run.environment.reportIncompatible?.([address]);
-      throw new SchemaIncompatibleError(
-         `'${persistSource.name}' was not built over its base ` +
-            `'${base.source.name}''s table ${entry!.physicalTableName} in ` +
-            `'${destination}': ` +
-            [
-               ...gone.map((c) => `it holds no column '${c.name}'`),
-               ...retyped.map(
-                  (m) =>
-                     `column '${m.column}' is ${m.storedType}, not ${m.declaredType}`,
-               ),
-            ].join(", ") +
-            `. A rollup is never built by recomputing its base from raw; ` +
-            `the package reads its tables and derives its plan again.`,
-         [address],
-      );
-   }
-   // A table altered in its destination since its build (a column dropped
-   // and added back as another type) is not the base's rows, whatever its
-   // entry records: refused before the engine meets it, and handed to the
-   // drift handler; a standalone run then rebuilds it.
-   if (!run.builtAddresses.has(address)) {
-      const read = await readStoredEntries(run.environment, {
-         [address]: entry!,
-      }).catch(() => new Map());
-      const move = storedUpstreamMove(entry!, read.get(address));
-      if (move) {
-         run.environment.reportIncompatible?.([address]);
-         throw new SchemaIncompatibleError(
-            `${rollupLabel(table.rollup)} was not built: persisted upstream ` +
-               `'${entry!.sourceName ?? base.source.name}' was not read from ` +
-               `its table, since ` +
-               `${move.reason}, and a rollup is never built by recomputing ` +
-               `its base from raw. The package reads its tables and derives ` +
-               `its plan again.`,
-            [address],
-         );
-      }
-   }
-   return {
-      baseSourceID: table.storedBase.baseSourceID,
-      // Bound under the base's own name: an inheriting extension's, when it
-      // reads its owner's table.
-      baseName:
-         table.storedBase.tableSourceID !== undefined
-            ? table.rollup.baseSourceName
-            : base.source.name,
-      address,
-      entry: entry!,
-      companion: table.storedBase.companion,
-      grain: table.rollup.grainDimensions,
-      measures: table.rollup.measures.map((m) => m.name),
-   };
-}
-
-/**
  * A built entry with its provenance: `builtAt`, now, and in `builtFrom` each
- * stored table a build read that the database build did not already name
- * (a `storage=` rollup that grouped its base's table, `readFrom`).
+ * stored table a build read that its SQL did not already name (a rollup
+ * built over its base's table, `readFrom`).
  */
 function withBuiltProvenance(
    run: InstructedRun,
@@ -2763,8 +2391,8 @@ function withBuiltProvenance(
       builtFrom.push({
          sourceEntityId: upstream,
          physicalTableName: read.physicalTableName,
-         ...(read.storageDestinationName
-            ? { storageDestinationName: read.storageDestinationName }
+         ...(entryDestination(read)
+            ? { storageDestinationName: entryDestination(read) }
             : {}),
          ...(read.builtAt ? { builtAt: read.builtAt } : {}),
          ...(read.ledger ? { coveredThrough: read.ledger.coveredThrough } : {}),
@@ -2793,13 +2421,7 @@ function withRollupUpstreamReuse(
    address: string,
    entry: ManifestEntry,
 ): ManifestEntry {
-   // A `storage=` build reports what it read itself (`reused` when it
-   // stacked on a stored table, storage_build_strategy.ts), unless it read
-   // its database base's table in the warehouse, as a database rollup does.
-   if (
-      run.compiled.tables[persistSource.sourceID]?.kind !== "rollup" ||
-      (entry.storageDestinationName && !run.readFrom?.has(address))
-   ) {
+   if (run.compiled.tables[persistSource.sourceID]?.kind !== "rollup") {
       return entry;
    }
    const { upstreamReuse: _reuse, ...rest } = entry;
@@ -2817,43 +2439,5 @@ function rollupOptions(
 ): { rollup?: true; presentedName?: string } {
    return table?.kind === "rollup"
       ? { rollup: true, presentedName: rollupLabel(table.rollup) }
-      : {};
-}
-
-/**
- * The strings a `storage=` build over stored tables compares, as its plan
- * recorded them, as a build option.
- */
-function stringReadsOf(
-   table: InstructedRun["compiled"]["tables"][string] | undefined,
-): { stringReads?: StringReads } {
-   return table?.stringReads ? { stringReads: table.stringReads } : {};
-}
-
-/**
- * The warehouse type of each column the table of `sourceID` stores as a plain
- * copy of one warehouse column (its plan's `columnOrigins`), from the plan's
- * own upstream readings, as a build option; absent when none is known.
- */
-function upstreamTypesOption(
-   compiled: RunPlan,
-   sourceID: string,
-): {
-   upstreamTypes?: ReadonlyMap<string, { dialect: string; nativeType: string }>;
-} {
-   const upstreamTypes = upstreamTypesOf(
-      compiled.tables[sourceID]?.columnOrigins,
-      compiled.upstreamSchemas,
-   );
-   return upstreamTypes ? { upstreamTypes } : {};
-}
-
-/** A view's, query's or `#@ persist` source's proven build in its destination, as a build option. */
-function storedInDestinationOf(
-   table: InstructedRun["compiled"]["tables"][string] | undefined,
-): { storedInDestination?: StoredInDestination } {
-   return (table?.kind === "view" || table?.kind === "persist") &&
-      table.storedInDestination
-      ? { storedInDestination: table.storedInDestination }
       : {};
 }

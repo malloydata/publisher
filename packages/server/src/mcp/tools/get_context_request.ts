@@ -20,6 +20,12 @@ import {
  */
 const DEFAULT_RANKED_LIMIT = 20;
 
+/** Most `scopes` entries a call may send; a search still covers one package. */
+const MAX_SCOPES = 20;
+
+/** Most `example_values` one `dimension` target may carry. */
+export const MAX_EXAMPLE_VALUES = 5;
+
 /**
  * Which indexed entity kinds a target selects. `view` covers named queries, as
  * the published shape defines it. `dimensional_value` selects nothing: with
@@ -42,21 +48,30 @@ export const convergedContextShape = {
             target_type: z
                .enum(SEARCH_TARGET_TYPES)
                .describe(
-                  "What to look for. `dimension`/`measure`/`view` match fields and the response groups them by source; `source` matches or lists sources; `join` matches a declared relationship; `dimensional_value` matches one literal value against the values stored in `#(index)` dimensions.",
+                  "What to look for. `dimension`/`measure`/`view` match fields and the response groups them by source; `source` matches or lists sources by what they hold (at most one `source` target per call); `join` matches a declared relationship; `dimensional_value` matches one literal value against the values stored in `#(index)` dimensions.",
                ),
             search_text: z
                .string()
                .max(500)
                .nullish()
                .describe(
-                  'Plain-English description of what you need, e.g. "the total revenue". For a `dimensional_value` target, one value exactly as the user typed it, e.g. "Denvr": it is matched by spelling, typos included, and with an embedding provider by meaning, and the stored string ("Denver") returns in `entities[].values` on the dimension that holds it. Send each value as its own target beside the `dimension` target for its field ("the city of the store"), and keep it out of that target\'s text. Once you know the field, scope the value search to it with `scopes[].source` and `entity_name`: an unscoped value search is allowed but slower, and can return look-alike values from other fields. Omit or null to enumerate this type instead of ranking it.',
+                  'Plain-English description of ONE field or concept, e.g. "the total revenue". A text that lists several ("revenue, orders and margin") is searched as one phrase and finds few of them: send one target each. Keep a value the user named out of a `dimension` target\'s text: put it in that target\'s `example_values`. For a `dimensional_value` target, one value exactly as the user typed it, e.g. "Denvr": it is matched by spelling, typos included, and with an embedding provider by meaning, and the stored string ("Denver") returns in `entities[].values` on the dimension that holds it. Use one only while the field is unknown; once you know it, scope the value search to it with `scopes[].source` and `entity_name`: an unscoped value search is allowed but slower, and can return look-alike values from other fields. Omit or null to enumerate this type instead of ranking it.',
+               ),
+            example_values: z
+               .array(z.string().max(200))
+               .max(MAX_EXAMPLE_VALUES, {
+                  message: `example_values takes at most ${MAX_EXAMPLE_VALUES} values per dimension target.`,
+               })
+               .nullish()
+               .describe(
+                  `For a \`dimension\` target only: up to ${MAX_EXAMPLE_VALUES} values the user named that the field should hold, as typed, e.g. ["beer"] beside "the category of the drink". Each is matched against stored values by spelling (and by meaning with an embedding provider), so a dimension that holds one ranks higher, and the stored strings an example matched come back in that dimension's \`values\`, each with the example as its \`search_text\`. Only \`#(index)\` dimensions are searched; a warning names a picked dimension whose values were not checked. Needs \`search_text\` describing the field; a blank example, or example_values on another target type, is refused.`,
                ),
          }),
       )
       .min(1)
       .nullish()
       .describe(
-         "What to find. One target per concept; several targets of different types answer one question in one call. Omit to list instead: a source in `scopes` lists its fields, a package its sources; with no `scopes`, `environment` lists that environment's packages, and nothing at all lists the environments.",
+         "What to find. One target per field or concept; several targets of different types answer one question in one call, with at most one `source` target. The response is in ranked order and carries no score. Omit to list instead: a source in `scopes` lists its fields (its own, then its record members, then those reached through joins), a package its sources; with no `scopes`, `environment` lists that environment's packages, and nothing at all lists the environments. Every listing is alphabetical, ignoring case.",
       ),
    scopes: z
       .array(
@@ -81,16 +96,19 @@ export const convergedContextShape = {
                .describe("Narrow to one entity within the source."),
          }),
       )
-      .length(1)
+      .min(1)
+      .max(MAX_SCOPES, {
+         message: `scopes takes at most ${MAX_SCOPES} entries, and a search covers one package: name one, e.g. [{"environment": "<environment>", "package": "<package>"}].`,
+      })
       .nullish()
       .describe(
-         "Exactly one when given: the environment and package to search or list, optionally narrowed to a model, source, or entity. Omit it to find those names: the response lists environments, or `environment`'s packages. A search needs it, unless only one package is served.",
+         'One entry when given: the environment and package to search or list, optionally narrowed to a model, source, or entity. Omit it to find those names: the response lists environments, or `environment`\'s packages. A search covers one package and needs it unless only one is served: a search without it when several are, or with entries naming several packages, searches nothing and returns those packages, with a warning that starts "Search requires a package scope."',
       ),
    environment: z
       .string()
       .nullish()
       .describe(
-         "With no `scopes`: list this environment's packages. A level with one choice is entered, so an environment with one package returns that package's sources (or searches it). Must match `scopes[0].environment` when both are given.",
+         "With no `scopes`: list this environment's packages. A level with one choice is entered, so an environment with one package returns that package's sources (or searches it); a search in an environment with several returns its packages instead, searching nothing. Must match `scopes[0].environment` when both are given.",
       ),
    filter_params: z
       .record(z.union([z.string(), z.array(z.string())]))
@@ -108,7 +126,7 @@ export const convergedContextShape = {
       .string()
       .nullish()
       .describe(
-         "The user's question that led to this call, verbatim on the first turn. Used for observability; does not affect matching.",
+         "The user's question that led to this call, verbatim on the first turn. The final ranking step reads it to choose fields the targets imply (the date for a period it names, a field it filters by) and to put the sources in order; it does not change what search finds.",
       ),
    include_code: z
       .boolean()
@@ -142,6 +160,32 @@ export const convergedContextShape = {
          "Fields to skip in one source's field listing (dimension, measure, view or join targets with no search_text, and scopes[].source set): a previous response's next_entity_offset, sent with every other argument unchanged, returns the next page. A field listing across a package is capped and does not page; a search or a source listing pages with offset.",
       ),
 };
+
+/**
+ * Why the targets' `example_values` cannot be searched, or undefined when
+ * they can: only a `dimension` target with `search_text` may carry them, and
+ * each must be a value, not blank. Refused rather than dropped, since a
+ * dropped example would read as "searched, not found".
+ */
+export function exampleValuesError(
+   targets: GetContextParams["search_targets"],
+): string | undefined {
+   for (const [i, t] of (targets ?? []).entries()) {
+      const examples = t.example_values;
+      if (!examples || examples.length === 0) continue;
+      if (t.target_type !== "dimension") {
+         return `Invalid search_targets[${i}]: example_values is for a dimension target only, and this one is ${t.target_type}. Fix: move the values to the dimension target for their field, or send each as its own dimensional_value target.`;
+      }
+      if (!t.search_text?.trim()) {
+         return `Invalid search_targets[${i}]: a dimension target with example_values needs search_text describing the field, e.g. "the category of the drink".`;
+      }
+      const blank = examples.findIndex((v) => !v.trim());
+      if (blank >= 0) {
+         return `Invalid search_targets[${i}].example_values[${blank}]: an example value must be a value, not blank.`;
+      }
+   }
+   return undefined;
+}
 
 export type GetContextParams = z.infer<
    z.ZodObject<typeof convergedContextShape>
@@ -184,11 +228,17 @@ export function resolveRequest(params: ScopedParams): ResolvedRequest {
       // that type rather than ranking every entity against nothing.
       const text = target.search_text?.trim();
       if (text) {
+         const examples = (target.example_values ?? [])
+            .map((v) => v.trim())
+            .filter((v) => v !== "");
          searches.push({
             targetIndex,
             targetType: target.target_type,
             text,
             kinds: targetKinds,
+            ...(target.target_type === "dimension" && examples.length > 0
+               ? { exampleValues: [...new Set(examples)] }
+               : {}),
          });
       }
    });
@@ -215,6 +265,9 @@ export function resolveRequest(params: ScopedParams): ResolvedRequest {
       // Pinning an entity by name turns code on, even over an explicit
       // `include_code: false`, matching the hosted retrieval API.
       includeCode: (params.include_code ?? false) || Boolean(scope.entity_name),
+      ...(params.user_prompt?.trim()
+         ? { userPrompt: params.user_prompt.trim() }
+         : {}),
       unsupported,
       limit: params.limit ?? (listingOnly ? MAX_LIMIT : DEFAULT_RANKED_LIMIT),
       offset: params.offset ?? 0,

@@ -10,6 +10,7 @@ import { dbDuckDBInternalsMatch } from "./duckdb_instance_sharing";
 import {
    timingFields,
    withStatementTiming,
+   type StatementTiming,
    type StatementTimingFields,
 } from "./statement_timing";
 
@@ -216,7 +217,12 @@ export async function meterStatement<T>(
    base: UsageBase,
    body: () => Promise<T>,
    rowsOf?: (result: T) => number | undefined,
-): Promise<{ result: T; usage: PendingStatementUsage }> {
+): Promise<{
+   result: T;
+   usage: PendingStatementUsage;
+   /** What the gate observed, for a reader of the sessions the run held. */
+   timing: StatementTiming;
+}> {
    const { timing, result: running } = withStatementTiming(body);
    const start = timing.startedAt;
    const split = (durationMs: number) =>
@@ -259,7 +265,7 @@ export async function meterStatement<T>(
          });
       },
    };
-   return { result, usage };
+   return { result, usage, timing };
 }
 
 /**

@@ -1,0 +1,370 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Two checks every route Publisher owns gets from the registry
+ * (`PUBLISHER_ROUTES`), whether or not its own reader makes them:
+ *
+ *  - **Placement.** A note on a route outside the placements the route
+ *    attaches to (`attachesTo`) is read by nothing, so it fails the load as
+ *    `<route>-invalid`: `#(secure)` on a source, `#(materialize)` on a view.
+ *  - **Parse.** A `tag` payload the tag parser cannot read fails the load as
+ *    `<route>-unparseable`, where a reader would otherwise drop it.
+ *  - **Statement.** A note written before a statement that declares two or
+ *    more fields (`#(index)` over `dimension: c is d, e is f`) applies to
+ *    each of them, so it fails the load as `<route>-invalid`: written before
+ *    each field, it says which.
+ *
+ * A route with a check of its own keeps it, and this one skips what that
+ * check reports, so a note gets one finding: see {@link OWN_PLACEMENT_CHECKS}
+ * and {@link OWN_PARSE_CHECKS}. A reserved route is read by nothing yet, and
+ * is never checked.
+ */
+
+import type { DocumentLocation } from "@malloydata/malloy";
+import {
+   EVERY_PLACEMENT,
+   PUBLISHER_ROUTES,
+   payloadsOnRoute,
+   publisherRouteOf,
+   routeCodeWord,
+   routeSpelling,
+   attachesToOf,
+   sigilLineNames,
+   type AnnotationFinding,
+   type Placement,
+} from "./annotation_reader";
+import { hasEnvReference, parseBounded } from "./motly";
+
+/** A note and the place it was written. */
+export interface PlacedNote {
+   text: string;
+   at?: DocumentLocation;
+   subject?: string;
+   /** Where the note was written; unknown, it is not checked. */
+   placement?: Placement;
+   /**
+    * Written on a field inside a join or an inline query source, which a
+    * route's own reader of a source's fields does not read.
+    */
+   nested?: true;
+   /**
+    * Written before the statement that declares the field, not on the
+    * field: Malloy applies it to every field the statement declares.
+    */
+   statement?: NoteStatement;
+}
+
+/** The statement a statement-level note was written before. */
+export interface NoteStatement {
+   /** As written: `dimension:`, `group_by:`, `join_one:`. */
+   keyword: string;
+   /** The fields it declares, by name. */
+   fields: readonly string[];
+}
+
+/** A check a route's own reader makes, which this module leaves to it. */
+export interface OwnCheck<T> {
+   /** What it refuses. */
+   covers: T;
+   /** The notes it reads, when not every note on the route. */
+   reads?: (text: string) => boolean;
+   /** It reads a source's own fields only, never those inside a join. */
+   topLevel?: true;
+   /** What it reports, as the reference page names it. */
+   reports: string;
+}
+
+/**
+ * The placements a route's own reader already refuses, with its own message
+ * and code, so this check leaves them to it.
+ */
+export const OWN_PLACEMENT_CHECKS: Readonly<
+   Record<string, OwnCheck<readonly Placement[]>>
+> = {
+   authorize: {
+      covers: ["model", "query", "dimension", "measure", "view", "join"],
+      reports:
+         "the gate check's refusal (`assertNoMisplacedAuthorizeAnnotations`)",
+      topLevel: true,
+   },
+   access_filter: {
+      covers: ["model", "query", "dimension", "measure", "view", "join"],
+      reports:
+         "the gate check's refusal (`assertNoMisplacedAuthorizeAnnotations`)",
+      topLevel: true,
+   },
+   "@": {
+      covers: ["source", "dimension", "view", "join"],
+      reads: (text) => sigilLineNames(text, "@", "preaggregate"),
+      reports: "`rollup-not-a-measure` for a `#@ preaggregate` line",
+      topLevel: true,
+   },
+   rollup: {
+      covers: ["source", "dimension", "view", "join"],
+      reports: "`rollup-not-a-measure`",
+      topLevel: true,
+   },
+   preaggregate: {
+      covers: ["source", "dimension", "view", "join"],
+      reports: "`rollup-not-a-measure`",
+      topLevel: true,
+   },
+   extract: {
+      covers: ["model", "given", "dimension", "measure", "join"],
+      reports: "`extract-invalid`",
+   },
+};
+
+/**
+ * The routes whose own reader reports a payload that does not parse:
+ * Malloy's build log for `#@` (`persist-unparseable` and its view and query
+ * forms), the materialize and rollup planners, the extract scan, and the
+ * `#(column)` reader, and the index rule (index_note.ts).
+ */
+export const OWN_PARSE_CHECKS: Readonly<Record<string, OwnCheck<true>>> = {
+   "@": { covers: true, reports: "`persist-unparseable`" },
+   materialize: { covers: true, reports: "`materialize-unparseable`" },
+   rollup: { covers: true, reports: "`rollup-unparseable`" },
+   preaggregate: { covers: true, reports: "`rollup-unparseable`" },
+   extract: { covers: true, reports: "`extract-unparseable`" },
+   column: { covers: true, reports: "`column-unparseable`" },
+   index: {
+      covers: true,
+      reports: "`index-unparseable`, or `index-invalid` for a value list",
+   },
+   index_values: { covers: true, reports: "`index-invalid`" },
+};
+
+/** A misplaced note's code: `secure-invalid`. */
+export function invalidCode(route: string): string {
+   return `${routeCodeWord(route)}-invalid`;
+}
+
+/** An unparseable note's code: `dbmeta-unparseable`. */
+export function unparseableCode(route: string): string {
+   return `${routeCodeWord(route)}-unparseable`;
+}
+
+/** How a placement is named in a message. */
+export const PLACEMENT_WORDS: Readonly<Record<Placement, string>> = {
+   model: "the model file (`##`)",
+   source: "a source",
+   query: "a named query",
+   given: "a given",
+   dimension: "a dimension",
+   measure: "a measure",
+   view: "a view",
+   join: "a join",
+};
+
+/** `a source, a view or a named query`. */
+export function listed(placements: readonly Placement[]): string {
+   const words = placements.map((p) => PLACEMENT_WORDS[p]);
+   return words.length <= 1
+      ? (words[0] ?? "nothing")
+      : `${words.slice(0, -1).join(", ")} or ${words.at(-1)}`;
+}
+
+/** The owned route a note is on, and its spec, when the route is read. */
+function ownedRoute(text: string) {
+   const route = publisherRouteOf(text.trimStart());
+   if (route === undefined || route === "" || route === "!") return undefined;
+   const spec = PUBLISHER_ROUTES[route];
+   if (!spec || spec.reserved) return undefined;
+   return { route, spec };
+}
+
+/** How the note spells its route: `##(secure)` on the model, `#(secure)` elsewhere. */
+function spellingOf(note: PlacedNote, route: string): string {
+   const spelled = routeSpelling(route);
+   return note.text.trimStart().startsWith("##") ? `#${spelled}` : spelled;
+}
+
+/** Where a finding points: the note's subject and position. */
+function whereOf(note: PlacedNote) {
+   return {
+      ...(note.subject ? { subject: note.subject } : {}),
+      ...(note.at ? { at: note.at } : {}),
+   };
+}
+
+/**
+ * Whether `route`'s own reader refuses `note` where it was written, so this
+ * check leaves it alone.
+ */
+function ownCheckCovers(route: string, note: PlacedNote): boolean {
+   const own = OWN_PLACEMENT_CHECKS[route];
+   return (
+      own !== undefined &&
+      note.placement !== undefined &&
+      own.covers.includes(note.placement) &&
+      (own.reads?.(note.text) ?? true) &&
+      !(own.topLevel && note.nested)
+   );
+}
+
+/**
+ * A `<route>-invalid` finding for each note on an owned route written where
+ * the route, or the directive the note names, does not attach.
+ */
+export function misplacedRouteFindings(
+   notes: Iterable<PlacedNote>,
+): AnnotationFinding[] {
+   const findings: AnnotationFinding[] = [];
+   for (const note of notes) {
+      const owned = ownedRoute(note.text);
+      if (!owned || note.placement === undefined) continue;
+      const { route } = owned;
+      const attaches = attachesToOf(route, note.text);
+      if (attaches.placements.includes(note.placement)) continue;
+      if (ownCheckCovers(route, note)) continue;
+      const spelled = attaches.directive
+         ? `#${route} ${attaches.directive}`
+         : spellingOf(note, route);
+      findings.push({
+         route,
+         outcome: "malformed",
+         code: invalidCode(route),
+         message:
+            `\`${spelled}\` is misplaced: it is on ` +
+            `${PLACEMENT_WORDS[note.placement]}, where nothing reads it, and ` +
+            `it attaches to ${listed(attaches.placements)}`,
+         rewrite: `move it onto ${listed(attaches.placements)}, or remove it`,
+         ...whereOf(note),
+      });
+   }
+   return findings;
+}
+
+/** An include's access lists, which name fields rather than declare them. */
+const ACCESS_LISTS: ReadonlySet<string> = new Set([
+   "public:",
+   "private:",
+   "internal:",
+]);
+
+/**
+ * A `<route>-invalid` finding for each note on an owned route written before
+ * a statement that declares two or more fields (`#(classification) "pii"`
+ * over `dimension: x is …, y is …`), which applies it to each of them. A
+ * note before a statement that declares one field is that field's. A note whose route does not attach there at all is
+ * left to {@link misplacedRouteFindings}, so it gets one finding.
+ */
+export function statementRouteFindings(
+   notes: Iterable<PlacedNote>,
+): AnnotationFinding[] {
+   const findings: AnnotationFinding[] = [];
+   for (const note of notes) {
+      const { statement } = note;
+      if (!statement || statement.fields.length < 2) continue;
+      const owned = ownedRoute(note.text);
+      if (!owned) continue;
+      if (
+         note.placement !== undefined &&
+         !attachesToOf(owned.route, note.text).placements.includes(
+            note.placement,
+         )
+      ) {
+         continue;
+      }
+      const line = note.text.trim().split(/\r?\n/, 1)[0] ?? "";
+      const shown = line.length > 80 ? `${line.slice(0, 77)}...` : line;
+      const names = statement.fields;
+      const listedNames =
+         names.length > 4
+            ? `${names.slice(0, 3).join(", ")}, …`
+            : names.join(", ");
+      findings.push({
+         route: owned.route,
+         outcome: "malformed",
+         code: invalidCode(owned.route),
+         message:
+            `\`${shown}\` before \`${statement.keyword}\` applies to all ` +
+            `${names.length} fields it ${ACCESS_LISTS.has(statement.keyword) ? "names" : "declares"} (${listedNames})`,
+         rewrite: "write it before each field",
+         ...whereOf(note),
+      });
+   }
+   return findings;
+}
+
+/**
+ * A `<route>-unparseable` finding for each note on an owned `tag` route
+ * whose payload the tag parser cannot read. A note that reads the
+ * environment (`@env.`) is left to the warning that drops it.
+ */
+export function unparseableRouteFindings(
+   notes: Iterable<PlacedNote>,
+): AnnotationFinding[] {
+   const findings: AnnotationFinding[] = [];
+   for (const note of notes) {
+      const owned = ownedRoute(note.text);
+      if (!owned || owned.spec.payload !== "tag") continue;
+      if (Object.hasOwn(OWN_PARSE_CHECKS, owned.route)) continue;
+      if (hasEnvReference(note.text)) continue;
+      const [payload = ""] = payloadsOnRoute(
+         [note.text.trimStart()],
+         owned.route,
+      );
+      const { messages } = parseBounded([`# ${payload}`]);
+      if (messages.length === 0) continue;
+      const spelled = spellingOf(note, owned.route);
+      findings.push({
+         route: owned.route,
+         outcome: "malformed",
+         code: unparseableCode(owned.route),
+         message:
+            `\`${spelled}\` does not parse (${messages[0]}), so what it ` +
+            `declares cannot be read`,
+         rewrite: "fix the annotation's syntax",
+         ...whereOf(note),
+      });
+   }
+   return findings;
+}
+
+/** Every `<route>-invalid` code {@link misplacedRouteFindings} can write. */
+export function placementCodes(): string[] {
+   const codes = Object.entries(PUBLISHER_ROUTES).flatMap(([route, spec]) => {
+      if (spec.reserved || route === "" || route === "!") return [];
+      const own = OWN_PLACEMENT_CHECKS[route];
+      const ownCheck = own && !own.reads ? own.covers : [];
+      const reported = EVERY_PLACEMENT.filter(
+         (p) => !spec.attachesTo.includes(p) && !ownCheck.includes(p),
+      );
+      return reported.length > 0 ? [invalidCode(route)] : [];
+   });
+   return [...new Set(codes)].sort();
+}
+
+/** Whether {@link statementRouteFindings} checks notes on `route`. */
+export function checksStatementNotes(route: string): boolean {
+   const spec = PUBLISHER_ROUTES[route];
+   return spec !== undefined && !spec.reserved && route !== "" && route !== "!";
+}
+
+/**
+ * Every `<route>-invalid` code: {@link placementCodes}, and those
+ * {@link statementRouteFindings} can write.
+ */
+export function invalidCodes(): string[] {
+   const statement = Object.keys(PUBLISHER_ROUTES)
+      .filter(checksStatementNotes)
+      .map(invalidCode);
+   return [...new Set([...placementCodes(), ...statement])].sort();
+}
+
+/** Every `<route>-unparseable` code {@link unparseableRouteFindings} can write. */
+export function parseCodes(): string[] {
+   const codes = Object.entries(PUBLISHER_ROUTES).flatMap(([route, spec]) =>
+      spec.reserved ||
+      spec.payload !== "tag" ||
+      route === "" ||
+      route === "!" ||
+      Object.hasOwn(OWN_PARSE_CHECKS, route)
+         ? []
+         : [unparseableCode(route)],
+   );
+   return [...new Set(codes)].sort();
+}

@@ -472,6 +472,8 @@ export interface EmbeddingConfig {
    /** Put before a search query / before indexed text. Default ''. */
    queryPrefix?: string;
    documentPrefix?: string;
+   /** Extra request headers, from a credential file; never replace the client's own. */
+   headers?: Record<string, string>;
 }
 
 const DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small";
@@ -520,7 +522,8 @@ function googleEmbeddingValue<K extends EmbeddingFileKey>(
 
 /**
  * Embedding-provider settings for semantic `get_context` retrieval, or `null`
- * when disabled (no `EMBEDDING_API_KEY`), leaving lexical ranking.
+ * when disabled (no `EMBEDDING_API_KEY` and no credential file), leaving
+ * lexical ranking.
  *
  * An ambient key such as `OPENAI_API_KEY` is deliberately NOT read: this
  * sends entity names, `#(doc)` text and queries to the endpoint, and that
@@ -537,8 +540,9 @@ export const getEmbeddingConfig = (
    if (provider === "google" || provider === "vertex") return null;
    const envKey = settings.get("retrieval.embedding.apiKey");
    // Ollama serves without a key; for every other provider no key means the
-   // feature is off, never an error.
-   if (!envKey && provider !== "ollama") {
+   // feature is off, never an error. A credential file turns it on whatever
+   // the file holds now: its key is read at each call.
+   if (!envKey && provider !== "ollama" && !file?.credentialFile) {
       return null;
    }
    const apiKey = envKey || "ollama";
@@ -591,7 +595,9 @@ function embeddingMinSimilarity(): number {
  * The embedding provider settings in force, for every provider, or `null`
  * when the feature is off. On iff the provider is named and has what it needs
  * (a key in `EMBEDDING_API_KEY`, or the provider is Ollama or Vertex, which
- * need none), or, with no provider named, `EMBEDDING_API_KEY` is set.
+ * need none), or, with no provider named, `EMBEDDING_API_KEY` is set. A
+ * credential file (`retrieval.embedding.credentialFile`) also turns it on: the
+ * key it holds is read at each call, not here.
  */
 export function getEmbeddingSettings(
    file?: RetrievalEmbeddingConfig,
@@ -601,7 +607,11 @@ export function getEmbeddingSettings(
    const provider = file?.provider;
    if (provider === "google" || provider === "vertex") {
       const apiKey = settings.get("retrieval.embedding.apiKey") || undefined;
-      if (provider === "google" && !apiKey) return null;
+      // Vertex authenticates with Application Default Credentials, so it has
+      // no key for a credential file to hold.
+      const credentialFile =
+         provider === "google" ? file?.credentialFile : undefined;
+      if (provider === "google" && !apiKey && !credentialFile) return null;
       const model = googleEmbeddingValue("retrieval.embedding.model");
       if (!model) return null;
       return {
@@ -616,21 +626,30 @@ export function getEmbeddingSettings(
          minSimilarity: embeddingMinSimilarity(),
          queryPrefix,
          documentPrefix,
+         ...(credentialFile ? { credentialFile } : {}),
       };
    }
    const config = getEmbeddingConfig(file);
    if (!config) return null;
-   const keyless =
-      provider === "ollama" && !settings.get("retrieval.embedding.apiKey");
+   const envKey = settings.get("retrieval.embedding.apiKey");
+   const keyless = provider === "ollama" && !envKey;
+   const credentialFile = file?.credentialFile;
    return {
       provider: config.provider ?? "openai-compatible",
       model: config.model,
       dimensions: config.dimensions,
       baseUrl: config.baseUrl,
-      apiKey: keyless ? undefined : config.apiKey,
+      // With a credential file the configured key is only the fallback for a
+      // file that names none.
+      apiKey: credentialFile
+         ? envKey || undefined
+         : keyless
+           ? undefined
+           : config.apiKey,
       minSimilarity: config.minSimilarity,
       queryPrefix,
       documentPrefix,
+      ...(credentialFile ? { credentialFile } : {}),
    };
 }
 
@@ -652,8 +671,8 @@ const hostOf = (url: string): string => {
  * What the startup log should say about the embedding settings that would
  * otherwise act silently:
  *
- * - a provider that needs a key is named but `EMBEDDING_API_KEY` is unset, so
- *   semantic search is off.
+ * - a provider that needs a key is named but `EMBEDDING_API_KEY` is unset and
+ *   no credential file is set, so semantic search is off.
  * - a variable or flag overrides a different value in the file, and a changed
  *   model or dimensions re-embeds every package.
  *
@@ -666,8 +685,11 @@ export function embeddingStartupNotices(
    const notices: StartupNotice[] = [];
    const key = settings.get("retrieval.embedding.apiKey");
    const provider = file.provider;
+   // A credential file turns semantic search on whatever it holds now, so
+   // its key is not missing here.
    if (
       !key &&
+      !file.credentialFile &&
       (provider === "openai" ||
          provider === "openai-compatible" ||
          provider === "google")
@@ -732,7 +754,9 @@ function overriddenFileValue(
 /**
  * The LLM settings in force, or `null` when every LLM feature is off. On iff
  * `retrieval.llm.provider` is set and either `LLM_API_KEY` is present or the
- * provider needs none (Ollama, Vertex). The key is a variable, or in the file
+ * provider needs none (Ollama, Vertex), or a credential file
+ * (`retrieval.llm.credentialFile`) holds it, read at each call. The key is a
+ * variable, or in the file
  * one `${VAR}` reference, never a literal. An ambient `OPENAI_API_KEY`-style variable is not read,
  * for the reason {@link getEmbeddingConfig} gives.
  */
@@ -740,8 +764,14 @@ export function getLlmSettings(file?: RetrievalLlmConfig): LlmSettings | null {
    if (!file) return null;
    const apiKey = settings.get("retrieval.llm.apiKey") || undefined;
    const needsKey = file.provider !== "ollama" && file.provider !== "vertex";
-   if (needsKey && !apiKey) return null;
+   // Vertex has no key for a credential file to hold. Any other provider with
+   // a credential file is on whatever the file holds now: its key is read at
+   // each call.
+   const credentialFile =
+      file.provider === "vertex" ? undefined : file.credentialFile;
+   if (needsKey && !apiKey && !credentialFile) return null;
    return {
+      ...(credentialFile ? { credentialFile } : {}),
       provider: file.provider,
       model: file.model,
       baseUrl: file.baseUrl,
@@ -938,15 +968,6 @@ export type ConnectionOrigin = "connection" | "storage-destination";
  */
 export const getS3CredentialChainPolicy = (): S3CredentialChainPolicy =>
    settings.get("allow.s3CredentialChain");
-
-/**
- * Whether a `storage=` source's destination is folded into its content
- * address (materialization v2's P12), from
- * `PUBLISHER_PERSIST_ADDRESS_INCLUDES_DESTINATION` (default `false`). Turning
- * it on re-addresses every `storage=` table once, so it is a scheduled rollout.
- */
-export const getPersistAddressIncludesDestination = (): boolean =>
-   settings.get("persist.addressIncludesDestination");
 
 /**
  * Which origins may read a cross-origin response from the MCP endpoint, from

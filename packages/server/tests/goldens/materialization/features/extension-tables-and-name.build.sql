@@ -314,26 +314,26 @@ source: orders is orders_raw extend {
     total is amount.sum()
 }
 
-#(materialize) storage="lake" name="stored_t"
+#(materialize) name="stored_t"
 source: stored is stored__mat extend {
 }
 
-#(materialize) storage="lake" name="east_t"
+#(materialize) name="east_t"
 source: east is stored extend {
   where: region = 'east'
 }
 
-#(materialize) storage="lake" name="east_big_t"
+#(materialize) name="east_big_t"
 source: east_big is east extend {
   where: is_big
 }
 
-#(materialize) storage="lake" name="by_given_t"
+#(materialize) name="by_given_t"
 source: by_given is stored extend {
   where: true
 }
 
-#(materialize) storage="lake" name="renamed_t"
+#(materialize) name="renamed_t"
 source: renamed is stored extend {
   rename: order_id is id
   measure: id_total is order_id.sum()
@@ -363,7 +363,7 @@ source: database_ext__mat is database_ext__mat__base -> {
     order
 }
 
-#@ persist name="stored_t" storage="lake"
+#@ persist name="stored_t"
 source: stored__mat is stored__mat__base -> {
   select:
     id,
@@ -391,26 +391,26 @@ source: orders is orders_raw extend {
     total is amount.sum()
 }
 
-#(materialize) storage="lake" name="stored_t"
+#(materialize) name="stored_t"
 source: stored is stored__mat extend {
 }
 
-#(materialize) storage="lake" name="east_t"
+#(materialize) name="east_t"
 source: east is stored extend {
   where: region = 'east'
 }
 
-#(materialize) storage="lake" name="east_big_t"
+#(materialize) name="east_big_t"
 source: east_big is east extend {
   where: is_big
 }
 
-#(materialize) storage="lake" name="by_given_t"
+#(materialize) name="by_given_t"
 source: by_given is stored extend {
   where: region = $REGION
 }
 
-#(materialize) storage="lake" name="renamed_t"
+#(materialize) name="renamed_t"
 source: renamed is stored extend {
   rename: order_id is id
   measure: id_total is order_id.sum()
@@ -428,7 +428,7 @@ import { east__mat__base is east } from 'm.malloy.1.materialize-build.malloy'
 import { renamed__mat__base is renamed } from 'm.malloy.2.materialize-build.malloy'
 import { REGION } from 'm.malloy'
 
-#@ persist name="by_given_t" storage="lake"
+#@ persist name="by_given_t"
 source: by_given__mat is by_given__mat__base -> {
   select:
     id,
@@ -445,7 +445,7 @@ source: by_given__mat is by_given__mat__base -> {
   where: region = $REGION
 }
 
-#@ persist name="east_t" storage="lake"
+#@ persist name="east_t"
 source: east__mat is east__mat__base -> {
   select:
     id,
@@ -460,7 +460,7 @@ source: east__mat is east__mat__base -> {
     is_big
 }
 
-#@ persist name="renamed_t" storage="lake"
+#@ persist name="renamed_t"
 source: renamed__mat is renamed__mat__base -> {
   select:
     customer_id,
@@ -488,26 +488,26 @@ source: orders is orders_raw extend {
     total is amount.sum()
 }
 
-#(materialize) storage="lake" name="stored_t"
+#(materialize) name="stored_t"
 source: stored is stored__mat extend {
 }
 
-#(materialize) storage="lake" name="east_t"
+#(materialize) name="east_t"
 source: east is stored extend {
   where: region = 'east'
 }
 
-#(materialize) storage="lake" name="east_big_t"
+#(materialize) name="east_big_t"
 source: east_big is east extend {
   where: is_big
 }
 
-#(materialize) storage="lake" name="by_given_t"
+#(materialize) name="by_given_t"
 source: by_given is stored extend {
   where: region = $REGION
 }
 
-#(materialize) storage="lake" name="renamed_t"
+#(materialize) name="renamed_t"
 source: renamed is stored extend {
   rename: order_id is id
   measure: id_total is order_id.sum()
@@ -522,7 +522,7 @@ source: database_ext is orders extend {
 ##! experimental.persistence
 import { east_big__mat__base is east_big } from 'm.malloy.3.materialize-build.malloy'
 
-#@ persist name="east_big_t" storage="lake"
+#@ persist name="east_big_t"
 source: east_big__mat is east_big__mat__base -> {
   select:
     id,
@@ -550,27 +550,27 @@ source: orders is orders_raw extend {
     total is amount.sum()
 }
 
-#(materialize) storage="lake" name="stored_t"
+#(materialize) name="stored_t"
 source: stored is orders extend {
   dimension: is_big is amount > 100
 }
 
-#(materialize) storage="lake" name="east_t"
+#(materialize) name="east_t"
 source: east is east__mat extend {
   where: region = 'east'
 }
 
-#(materialize) storage="lake" name="east_big_t"
+#(materialize) name="east_big_t"
 source: east_big is east extend {
   where: is_big
 }
 
-#(materialize) storage="lake" name="by_given_t"
+#(materialize) name="by_given_t"
 source: by_given is stored extend {
   where: region = $REGION
 }
 
-#(materialize) storage="lake" name="renamed_t"
+#(materialize) name="renamed_t"
 source: renamed is stored extend {
   rename: order_id is id
   measure: id_total is order_id.sum()

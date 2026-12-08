@@ -5,7 +5,8 @@
  * Who may drop a table a run built, over time: the rules the reclaim
  * executes, as total functions of facts it gathers. A table is dropped only
  * when every rule says nothing still reads it; any doubt keeps it, so each
- * rule's safety direction is "keep". Two rules:
+ * rule's safety direction is "keep". Three rules, the last for an extract's
+ * generations:
  *
  * - {@link renameVerdict}: a table a readable name replaced (the run built
  *   its source under a new name or in a new place). Kept until the
@@ -13,12 +14,27 @@
  *   the old name; an author's own `name=` is never dropped.
  * - {@link dropVerdict}: a table a run being given back named. Kept while a
  *   committed run names it, there or (by its table segment) anywhere.
+ * - {@link generationKept}: an extract's generation, which its entry's
+ *   `extract` names, or its table's name for a target a run recorded
+ *   writing without an entry ({@link isExtractGeneration}).
+ *   Its claim is its address's head row in the destination's catalog, taken
+ *   in the generation's own transaction, and its owner is the build that
+ *   committed it under its tagged snapshot (run/extract_catalog.ts); neither
+ *   is a run-store claim or an ownership mark. It is given back only with
+ *   its version, and then by {@link dropVerdict} as any table is, its
+ *   snapshot expired with it unless another run names that snapshot
+ *   ({@link droppedGenerationSnapshots}).
  *
  * Pure: the reclaimer gathers the facts (the run store, the serving line)
  * and acts on the verdict (the drop, the record of what it kept).
  */
 
-import type { KeptTableReason } from "./types";
+import { namesExtractGeneration } from "./extract_generation";
+import {
+   entryDestination,
+   type KeptTableReason,
+   type ManifestEntry,
+} from "./types";
 
 /**
  * Why a table a readable name replaced is kept, in the order the rules ask.
@@ -111,4 +127,59 @@ export function dropVerdict(facts: {
    if (facts.referencedThere) return "still_referenced";
    if (facts.referencedByLeaf) return "may_be_served";
    return "drop";
+}
+
+/**
+ * Whether a manifest entry is an extract's generation: its `extract` says
+ * so, or, for a table a run recorded writing (a write target, which carries
+ * no `extract`), its name is a generation's. A drop cannot be undone, so a
+ * recorded target named as a generation is kept as one.
+ */
+export function isExtractGeneration(
+   entry: Pick<ManifestEntry, "extract" | "physicalTableName">,
+): boolean {
+   return (
+      entry.extract !== undefined ||
+      namesExtractGeneration(entry.physicalTableName)
+   );
+}
+
+/**
+ * Whether a reclaim keeps an extract's generation without asking
+ * {@link dropVerdict}: every reclaim but an archived or deleted version's
+ * own (`versionReclaimed`). Deleting a run is record-only for an extract, a
+ * host's generations are the host's, and an incremental generation's table
+ * is an earlier one's.
+ */
+export function generationKept(facts: { versionReclaimed: boolean }): boolean {
+   return !facts.versionReclaimed;
+}
+
+/**
+ * The snapshots of the generations a reclaim dropped (`dropped`), by
+ * destination, less each one a run's entries in `others` still name: a drop
+ * alone frees no files, and a snapshot another run names stays readable.
+ */
+export function droppedGenerationSnapshots(
+   dropped: readonly ManifestEntry[],
+   others: readonly (readonly ManifestEntry[])[],
+): { byDestination: Map<string, number[]>; keep: Set<number> } {
+   const keep = new Set<number>();
+   for (const entries of others) {
+      for (const e of entries) {
+         if (typeof e.extract?.snapshot === "number") {
+            keep.add(e.extract.snapshot);
+         }
+      }
+   }
+   const byDestination = new Map<string, number[]>();
+   for (const e of dropped) {
+      const snapshot = e.extract?.snapshot;
+      const destination = entryDestination(e);
+      if (!destination || typeof snapshot !== "number") continue;
+      const list = byDestination.get(destination) ?? [];
+      list.push(snapshot);
+      byDestination.set(destination, list);
+   }
+   return { byDestination, keep };
 }

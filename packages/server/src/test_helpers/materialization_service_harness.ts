@@ -4,7 +4,10 @@
 import { afterEach, beforeEach } from "bun:test";
 import * as sinon from "sinon";
 import { ConnectionNotFoundError, DestinationNotFoundError } from "../errors";
-import type { ResourceRepository } from "../storage/DatabaseInterface";
+import type {
+   Materialization,
+   ResourceRepository,
+} from "../storage/DatabaseInterface";
 import type { Environment } from "../service/environment";
 import type { EnvironmentStore } from "../service/environment_store";
 import {
@@ -145,6 +148,42 @@ export function serviceOverEnvironment(
 }
 
 /**
+ * Start a standalone run of `packageName` on `service` and wait until it has
+ * settled and released its slot; returns its record as it ended.
+ */
+export async function runToSettled(
+   service: MaterializationService,
+   repository: ResourceRepository,
+   environmentName: string,
+   packageName: string,
+   timeoutMs = 240_000,
+): Promise<Materialization> {
+   const created = await service.createMaterialization(
+      environmentName,
+      packageName,
+      {},
+   );
+   const running = (
+      service as unknown as { runningAbortControllers: Map<string, unknown> }
+   ).runningAbortControllers;
+   const deadline = Date.now() + timeoutMs;
+   for (;;) {
+      const m = await repository.getMaterializationById(created.id);
+      if (
+         m &&
+         ["MANIFEST_FILE_READY", "FAILED", "CANCELLED"].includes(m.status)
+      ) {
+         while (running.has(created.id)) {
+            await new Promise((r) => setTimeout(r, 10));
+         }
+         return (await repository.getMaterializationById(created.id)) ?? m;
+      }
+      if (Date.now() > deadline) throw new Error("run never settled");
+      await new Promise((r) => setTimeout(r, 20));
+   }
+}
+
+/**
  * A stub of the environment surface the build path depends on, with the two
  * lookups kept as disjoint as the real Environment keeps them: connection names
  * resolve only through `getApiConnection` and destination names only through
@@ -224,10 +263,6 @@ export function setPackage(
       getMaterializationConfig: () => null,
       whenBuildPlanCurrent: async () => undefined,
       isBuildPlanUnavailable: () => false,
-      // No served copy, so a chained build recomputes its upstreams.
-      chainBuildText: () => ({
-         declined: "the test double has no served copy",
-      }),
       // Binds no key check, so there is none to forget.
       forgetKeyUniqueness: () => undefined,
       ...pkgOverrides,

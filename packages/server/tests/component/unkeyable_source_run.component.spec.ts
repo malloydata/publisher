@@ -69,12 +69,12 @@ source: r is raw extend {
 // A persisted view on an extension of a bound invocation.
 source: bad is reads_x(x is 5) extend {
   dimension: kk is 1
-  #@ persist name="bad_v"
+  #(materialize) name="bad_v"
   view: v is { group_by: cat; aggregate: c is count() }
 }
 
 // A persisted named query over it.
-#@ persist name="bad_q"
+#(materialize) name="bad_q"
 query: bad_query is bad -> { group_by: cat; aggregate: c is count() }
 
 // Normal, but forced unkeyable at run through the addressing seam.
@@ -240,8 +240,8 @@ describe("a self-instructed run with sources that cannot be keyed", () => {
          .map((w) => w.code)
          .sort();
       expect(warned).toEqual([
-         "persist-query-not-built",
-         "persist-view-not-built",
+         "materialize-query-not-built",
+         "materialize-view-not-built",
       ]);
    });
 

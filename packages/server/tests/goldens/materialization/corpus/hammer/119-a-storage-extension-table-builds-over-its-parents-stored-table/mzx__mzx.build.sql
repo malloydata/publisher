@@ -107,18 +107,18 @@ AND (base."big")
 import { orders__mat } from 'mzx.malloy.0.materialize-level.malloy'
 source: orders_raw is orders_pg.table('public.mzx_orders')
 
-#(materialize) storage="lake"
+#(materialize)
 source: orders is orders__mat extend {
   measure: total is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: us_orders is orders extend {
   where: region = 'US'
   dimension: big is amount > 100
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: us_big is us_orders extend {
   where: big
 }
@@ -127,7 +127,7 @@ source: us_big is us_orders extend {
 ##! experimental.persistence
 import { orders__mat__base is orders } from 'mzx.malloy'
 
-#@ persist name="orders" storage="lake"
+#@ persist name="orders"
 source: orders__mat is orders__mat__base -> {
   select:
     order_id,
@@ -141,18 +141,18 @@ source: orders__mat is orders__mat__base -> {
 import { us_orders__mat } from 'mzx.malloy.1.materialize-level.malloy'
 source: orders_raw is orders_pg.table('public.mzx_orders')
 
-#(materialize) storage="lake"
+#(materialize)
 source: orders is orders_raw extend {
   dimension: order_month is order_date.month
   measure: total is amount.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: us_orders is us_orders__mat extend {
   where: region = 'US'
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: us_big is us_orders extend {
   where: big
 }
@@ -161,7 +161,7 @@ source: us_big is us_orders extend {
 ##! experimental.persistence
 import { us_orders__mat__base is us_orders } from 'mzx.malloy.0.materialize-build.malloy'
 
-#@ persist name="us_orders" storage="lake"
+#@ persist name="us_orders"
 source: us_orders__mat is us_orders__mat__base -> {
   select:
     order_id,
@@ -176,7 +176,7 @@ source: us_orders__mat is us_orders__mat__base -> {
 ##! experimental.persistence
 import { us_big__mat__base is us_big } from 'mzx.malloy.1.materialize-build.malloy'
 
-#@ persist name="us_big" storage="lake"
+#@ persist name="us_big"
 source: us_big__mat is us_big__mat__base -> {
   select:
     order_id,

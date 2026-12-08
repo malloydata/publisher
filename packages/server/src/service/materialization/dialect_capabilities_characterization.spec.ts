@@ -85,14 +85,12 @@ const ID_KEY = { name: "id", kind: "dimension", malloyType: "number" };
 
 function lineageFor(
    dialect: string,
-   targetDialect: string,
    d: IncrementalDeclaration = declaration(),
 ): boolean {
    return (
       incrementalLineage({
          declaration: d,
          dialect,
-         targetDialect,
          physicalTableName: "orders_v1",
          connectionName: "wh",
          sourceEntityId: "addr-1",
@@ -295,7 +293,7 @@ function databaseCast(dialect: string, nativeType: string): string | null {
    const read = bigIntegerReadOf(
       { name: "n", type: "number", numberType: "bigint" },
       { name: "n", type: "BIGINT" },
-      { dialect, database: true, nativeTypeOf: () => nativeType },
+      { dialect, nativeTypeOf: () => nativeType },
    );
    return read?.castTo ?? null;
 }
@@ -330,12 +328,6 @@ async function observe(): Promise<Record<string, Record<Dialect, unknown>>> {
       mergeKeys: [ID_KEY],
       strategy: "merge",
    } as Partial<IncrementalDeclaration>);
-   const pair = declaration({
-      declaredMergeKey: true,
-      mergeKeys: [ID_KEY],
-      strategy: "merge",
-      pair: { parentKey: "id", parentRow: "__parent_row" },
-   } as Partial<IncrementalDeclaration>);
    return {
       sourceRangeSet: await per((d) =>
          (dialectsWith("incrementalSourceRange") as ReadonlySet<string>).has(d),
@@ -346,9 +338,7 @@ async function observe(): Promise<Record<string, Record<Dialect, unknown>>> {
       mergeSet: await per((d) =>
          (dialectsWith("merge") as ReadonlySet<string>).has(d),
       ),
-      lineageAsSource: await per((d) => lineageFor(d, "duckdb")),
-      lineageAsTarget: await per((d) => lineageFor("postgres", d)),
-      pairLineageAsTarget: await per((d) => lineageFor("postgres", d, pair)),
+      lineage: await per((d) => lineageFor(d)),
       policyRange: await per((d) => policy(d, declaration())),
       policyMerge: await per((d) => policy(d, merge)),
       probesServerVersion: await per(probesServerVersion),
@@ -362,7 +352,7 @@ async function observe(): Promise<Record<string, Record<Dialect, unknown>>> {
       liveKeepsBigIntegers: await per((d) => liveKeepsBigIntegers(d)),
       databaseCastBigint: await per((d) => databaseCast(d, "bigint")),
       databaseCastDecimal: await per((d) => databaseCast(d, "decimal(38,0)")),
-      tableNamesFoldCase: await per((d) => tableNamesFoldCase(d, false)),
+      tableNamesFoldCase: await per((d) => tableNamesFoldCase(d)),
    };
 }
 
@@ -373,7 +363,7 @@ async function observe(): Promise<Record<string, Record<Dialect, unknown>>> {
  */
 const DECIDED: Record<string, Record<Dialect, unknown>> = {
    sourceRangeSet: {
-      duckdb: false,
+      duckdb: true,
       postgres: true,
       standardsql: true,
       snowflake: true,
@@ -408,35 +398,11 @@ const DECIDED: Record<string, Record<Dialect, unknown>> = {
       sqlserver: false,
       unknown_dialect: false,
    },
-   lineageAsSource: {
-      duckdb: false,
-      postgres: true,
-      standardsql: true,
-      snowflake: true,
-      databricks: false,
-      trino: false,
-      presto: false,
-      mysql: false,
-      sqlserver: false,
-      unknown_dialect: false,
-   },
-   lineageAsTarget: {
+   lineage: {
       duckdb: true,
       postgres: true,
       standardsql: true,
       snowflake: true,
-      databricks: false,
-      trino: false,
-      presto: false,
-      mysql: false,
-      sqlserver: false,
-      unknown_dialect: false,
-   },
-   pairLineageAsTarget: {
-      duckdb: true,
-      postgres: false,
-      standardsql: false,
-      snowflake: false,
       databricks: false,
       trino: false,
       presto: false,
@@ -445,7 +411,7 @@ const DECIDED: Record<string, Record<Dialect, unknown>> = {
       unknown_dialect: false,
    },
    policyRange: {
-      duckdb: "no range",
+      duckdb: "accepted",
       postgres: "accepted",
       standardsql: "accepted",
       snowflake: "accepted",
@@ -457,7 +423,7 @@ const DECIDED: Record<string, Record<Dialect, unknown>> = {
       unknown_dialect: "no range",
    },
    policyMerge: {
-      duckdb: "no range",
+      duckdb: "accepted",
       postgres: "accepted",
       standardsql: "accepted",
       snowflake: "accepted",

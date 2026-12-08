@@ -75,6 +75,7 @@ import {
 } from "./duckdb_instance_metrics";
 import { openDuckDBInstancesByOwner } from "./service/duckdb_instance_sharing";
 import { abandonedDuckDBInstanceCount } from "./service/duckdb_hard_close";
+import { removeRetiredSharedSecretDirectory } from "./service/duckdb_lockdown";
 import { EnvironmentStore } from "./service/environment_store";
 import { removeStaleBuildDirs } from "./service/materialization";
 import { MaterializationScheduler } from "./service/materialization/run/materialization_scheduler";
@@ -264,6 +265,7 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
    // reporting ready while every query failed. `SET temp_directory` accepts a
    // missing directory and fails only at the first spill.
    assertDuckDBResourceConfig();
+   removeRetiredSharedSecretDirectory();
    const duckDBMemoryLimit = getDuckDBMemoryLimit();
    if (duckDBMemoryLimit === undefined && !isDuckDBMemoryLimitDisabled()) {
       // Warned rather than defaulted: no flat value suits every container size,
@@ -383,11 +385,11 @@ export async function buildApp(settings: AppSettings): Promise<BuiltApp> {
       retrieval.onPackageLoaded(environmentName, pkg),
    );
    // A deleted package or environment takes what retrieval derived from it along.
-   environmentStore.setPackageDeletedHook((environmentName, packageName) =>
-      retrieval.purge(environmentName, packageName),
+   environmentStore.setPackageDeletedHook((environmentName, packageName, tx) =>
+      retrieval.purge(environmentName, packageName, tx),
    );
-   environmentStore.setEnvironmentDeletedHook((environmentName) =>
-      retrieval.purge(environmentName),
+   environmentStore.setEnvironmentDeletedHook((environmentName, tx) =>
+      retrieval.purge(environmentName, undefined, tx),
    );
    const packageController = new PackageController(environmentStore, retrieval);
    const reportController = new ReportController(environmentStore);

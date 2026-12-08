@@ -10,7 +10,7 @@
  * is exact and nothing is compiled for real.
  */
 
-import { describe, expect, it, spyOn } from "bun:test";
+import { describe, expect, it, mock, spyOn } from "bun:test";
 import { type Binding, makeSnapshot, type Pinned } from "../domain/binding";
 import { CompiledCopyLanes, type LaneCompiled } from "./served_copy_lanes";
 import { ServedCopyServe } from "./served_copy_serve";
@@ -22,7 +22,7 @@ function binding(name: string, fresh = "2026-11-01T00:00:00Z"): Binding {
       tier: "database",
       sourceName: name,
       sourceIDs: [`${name}@m.malloy`],
-      destinationName: "duckdb",
+      connectionName: "duckdb",
       virtualHandle: `addr-${name}`,
       tablePath: `t_${name}`,
       schema: [{ name: "id", type: "BIGINT" }],
@@ -72,7 +72,6 @@ function servedCopy() {
                      over: bindings,
                      lane,
                      rerooted: [],
-                     aliased: [],
                      modelDef: { tag },
                   }),
                fail: reject,
@@ -281,7 +280,8 @@ describe("CompiledCopyLanes", () => {
       const a = [binding("a")];
       const judged = () => serve.judged(0)?.modelDef.tag;
       expect(judged()).toBeUndefined();
-      // Never judged: nothing to compile again.
+      // Never judged: nothing to compile again, known without the bindings.
+      expect(serve.mayBeStale(0)).toBe(false);
       expect(serve.stale(0, a)).toBe(false);
       const first = compiled(pinned(a));
       await ticks();
@@ -373,7 +373,6 @@ describe("CompiledCopyLanes", () => {
                      generation,
                      over: bindings,
                      rerooted: [],
-                     aliased: [],
                      ...(escaped ? { escaped: true } : {}),
                   }),
                );
@@ -429,5 +428,19 @@ describe("ServedCopyServe", () => {
       const invalidate = spyOn(serve, "invalidate");
       serve.setContext("/pkg", {} as never);
       expect(invalidate).toHaveBeenCalledTimes(1);
+   });
+
+   it("answers not stale without pinning the tables while its copy has never judged", () => {
+      const pinNow = mock(() => {
+         throw new Error("pinned the tables");
+      });
+      const serve = new ServedCopyServe({
+         modelPath: () => "m.malloy",
+         modelDef: () => ({ contents: {} }),
+         serveDestinationConfig: () => undefined,
+         pinned: pinNow,
+      } as never);
+      expect(serve.isStale()).toBe(false);
+      expect(pinNow).not.toHaveBeenCalled();
    });
 });

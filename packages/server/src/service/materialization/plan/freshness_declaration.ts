@@ -13,8 +13,8 @@
  */
 
 import {
-   FRESHNESS_FALLBACKS,
    FRESHNESS_WINDOW_PROBLEM,
+   freshnessFallbackProblem,
    freshnessWindowSeconds,
    isFreshnessFallback,
    type DeclaredFreshness,
@@ -39,7 +39,7 @@ type FreshnessGroupRead =
  * not written; its unknown keys; or why a value is unusable (a window that is
  * not a whole number greater than zero and one unit of `s`, `m`, `h`, `d`,
  * `w`, a fallback
- * outside `live`, `stale_ok`, `fail`, or a group written as a plain value).
+ * outside `live`, `stale_ok`, or a group written as a plain value).
  */
 export function readFreshnessGroup(
    tag: RouteTag,
@@ -70,9 +70,7 @@ export function readFreshnessGroup(
    if (keys.includes("fallback")) {
       const fallback = tag.text(...path, "fallback");
       if (!isFreshnessFallback(fallback)) {
-         return {
-            invalid: `has a freshness.fallback= that is not one of ${FRESHNESS_FALLBACKS.join(", ")}`,
-         };
+         return { invalid: freshnessFallbackProblem(fallback)! };
       }
       freshness.fallback = fallback;
    }

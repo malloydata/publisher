@@ -18,6 +18,7 @@
  * (`ExtractNotice`), never a finding, unless the column is declared exact.
  */
 
+import { identifier } from "../malloy_text";
 import { quoteIdentifier } from "../quoting";
 import {
    castAndCompareFix,
@@ -185,8 +186,11 @@ export function originColumn(
    };
 }
 
-/** What a cast does to a value: keeps it as text, as a decimal, or as a double. */
-export type CastFamily = "text" | "numeric" | "float";
+/**
+ * What a cast does to a value: keeps it as text, as a decimal, as a double,
+ * or as a timestamp at the cast's precision.
+ */
+export type CastFamily = "text" | "numeric" | "float" | "timestamp";
 
 /** Widest DECIMAL DuckDB holds. */
 export const DUCKDB_MAX_PRECISION = 38;
@@ -245,10 +249,23 @@ export function duckdbTypeOf(t: OriginType): string | undefined {
 
 /**
  * The head a suffix cast of Malloy `code` is written on: `code` when it is a
- * name or a call, `(code)` otherwise.
+ * name (quoted or not) or a call, `(code)` otherwise.
  */
 export function castHead(code: string): string {
-   return /^[A-Za-z_][\w.]*(\([^()]*\))?$/.test(code) ? code : `(${code})`;
+   return /^(?:[A-Za-z_][\w.]*|`(?:[^`\\]|\\.)*`)(\([^()]*\))?$/.test(code)
+      ? code
+      : `(${code})`;
+}
+
+/**
+ * A column's Malloy text: its own code, else its name as Malloy reads it,
+ * quoted when it is no bare name (`order date`, a keyword such as `select`).
+ */
+export function columnCode(column: {
+   readonly name: string;
+   readonly code?: string;
+}): string {
+   return column.code ?? identifier(column.name);
 }
 
 /** Malloy text `code` with `cast` applied: its template, or its suffix cast. */
@@ -260,6 +277,13 @@ export function castText(code: string, cast: OriginCast): string {
    }
    return `${castHead(code)}${cast.cast}`;
 }
+
+/** The cast a 128-bit integer column takes: the BIGINT an extract holds integers as. */
+const HUGEINT_FIX: OriginCast = {
+   cast: '::"bigint"',
+   changesValues: true,
+   note: "the extract holds the value as a BIGINT, since DuckLake holds no 128-bit integer exactly; a value outside BIGINT's range cannot be held",
+};
 
 /** The fix a numeric with no fixed scale takes when nothing fixes one. */
 const UNCONSTRAINED_NUMERIC_FIX: OriginCast = {
@@ -303,7 +327,7 @@ function memberFix(
    return castFix(
       target,
       own,
-      castText(path, fix),
+      castText(path.split(".").map(identifier).join("."), fix),
       true,
       `adds the member as its own column, ${own}; it does not remove ${column}, which still refuses the extract until it is taken out of the query${fix.note ? `; ${fix.note}` : ""}`,
    );
@@ -335,7 +359,16 @@ export function judgeExtractColumns(
       let refused = false;
       const strings: ExtractStringPath[] = [];
       for (const leaf of leavesOf(column.type, column.name)) {
-         const t = leaf.type;
+         // No describer may store a 128-bit integer: DuckLake writes one as a
+         // double. Refused, with a cast to BIGINT.
+         const t: OriginType =
+            leaf.type.kind === "scalar" && /^U?HUGEINT$/i.test(leaf.type.duckdb)
+               ? {
+                    kind: "unmapped",
+                    origin: leaf.type.origin,
+                    fix: HUGEINT_FIX,
+                 }
+               : leaf.type;
          const top = leaf.path === column.name;
          if (t.kind === "unmapped") {
             refused = true;
@@ -350,7 +383,7 @@ export function judgeExtractColumns(
                       castFix(
                          ctx.target,
                          column.name,
-                         castText(column.code ?? column.name, t.fix),
+                         castText(columnCode(column), t.fix),
                          t.fix.changesValues,
                          t.fix.note,
                       ),
@@ -384,7 +417,7 @@ export function judgeExtractColumns(
                        castFix(
                           ctx.target,
                           column.name,
-                          castText(column.code ?? column.name, numericFix),
+                          castText(columnCode(column), numericFix),
                           true,
                           numericFix.note,
                        ),
@@ -441,10 +474,7 @@ export function judgeExtractColumns(
                              castAndCompareFix(
                                 ctx.target,
                                 column.name,
-                                castText(
-                                   column.code ?? column.name,
-                                   t.textCast,
-                                ),
+                                castText(columnCode(column), t.textCast),
                                 t.textCast.note,
                              ),
                           ]

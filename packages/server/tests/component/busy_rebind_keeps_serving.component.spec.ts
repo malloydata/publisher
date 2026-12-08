@@ -52,7 +52,7 @@ const BUSY = "canceling statement due to statement timeout";
 const MODEL = `##! experimental.persistence
 source: base is duckdb.table('t.csv')
 
-#@ persist name="summary"
+#(materialize) name="summary"
 source: summary is base -> {
   group_by: a
   aggregate: n is count()
@@ -181,7 +181,7 @@ describe("a rebind that finds its database busy", () => {
             await fs.promises.cp(location, stagingPath, { recursive: true });
          },
       });
-      env.setStorageBindingResolver(async () => localStore);
+      env.setRunStoreBindingResolver(async () => localStore);
    }, 120_000);
 
    afterAll(async () => {

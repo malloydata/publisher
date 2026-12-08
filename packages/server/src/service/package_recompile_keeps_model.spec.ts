@@ -31,13 +31,13 @@ import { parsePackageName } from "./identity";
 import { MODEL_RECOMPILE_FAILED, type Package } from "./package";
 
 const MODEL = `##! experimental.persistence
-#@ persist name="gone_summary"
+#(materialize) name="gone_summary"
 source: gone is duckdb.table('gone.csv') -> {
   group_by: a
   aggregate: n is count()
 }
 
-#@ persist name="kept_summary"
+#(materialize) name="kept_summary"
 source: kept is duckdb.table('kept.csv') -> {
   group_by: b
   aggregate: n is count()

@@ -10,7 +10,7 @@ SPDX-License-Identifier: MIT
 
 # A persisted extension builds its own table under strict
 
-`daily_wide is daily extend { … }` inherits `#@ persist` and shares `daily`'s
+`daily_wide is daily extend { … }` inherits `#(materialize)` and shares `daily`'s
 table: one address, two names. The build is instructed by address, and when
 several names share it the plan may hand the build to either — here the
 extension, declared last. Building the extension runs the defining query; it
@@ -35,7 +35,7 @@ succeed, not refuse itself as "missing `daily`".
 
 source: orders is orders_pg.table('public.pex_orders')
 
-#@ persist name="pex_daily" storage=lake
+#(materialize) name="pex_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate:
@@ -52,7 +52,7 @@ source: daily_wide is daily extend {
 
 The shared address, strict, nothing by reference.
 
-- daily -> pex_daily__g1 @ lake
+- daily -> pex_daily__g1
 
 ## Bind pex
 
@@ -62,7 +62,7 @@ The shared address, strict, nothing by reference.
 run: daily_wide -> { select: order_date, total_amount, avg_order; order_by: order_date asc }
 ```
 
-servedFrom: storage
+servedFrom: database
 
 Expect:
 

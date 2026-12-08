@@ -204,7 +204,7 @@ describe("runContainedLeg", () => {
             p.tables[`half@${M}`] = { kind: "persist" } as never;
             p.builds.push({ order: [] } as never);
             p.accessReads = ["t0", "t1"];
-            p.stringCapabilityReads["x"] = "y";
+            p.persistedViews["x"] = {} as never;
             throw new Error("leg failed");
          },
       );
@@ -294,7 +294,7 @@ describe("runContainedLeg", () => {
       const p = parts();
       const malformed = {
          route: "@",
-         tier: "malformed",
+         outcome: "malformed",
          code: "persist-not-materializable",
          message: "bad",
       };
@@ -303,7 +303,7 @@ describe("runContainedLeg", () => {
             malformed as never,
             {
                route: "@",
-               tier: "unservable",
+               outcome: "unservable",
                code: "persist-not-built",
                message: "refused",
             } as never,
@@ -332,7 +332,7 @@ describe("runContainedLeg", () => {
 describe("a model file whose #(materialize) leg throws", () => {
    const C = `source: ops is duckdb.sql("select 1 as id, 'aa' as carrier") extend {
   measure: n is count()
-  #@ persist name="ops_by_carrier"
+  #(materialize) name="ops_by_carrier"
   view: by_carrier is { group_by: carrier; aggregate: n }
 }
 #(materialize) name="ops_t"

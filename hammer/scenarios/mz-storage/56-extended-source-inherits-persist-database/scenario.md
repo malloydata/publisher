@@ -10,9 +10,9 @@ SPDX-License-Identifier: MIT
 
 # An extension reads the base's database table, and builds none of its own — DATABASE
 
-The database (in-warehouse, no `storage=`) twin of `extended-source-inherits-persist`.
+The database (in-warehouse) reading of one persisted table by its extensions.
 
-`daily_with_avg` extends the persisted `daily` and has no `#@ persist` of its own. Under
+`daily_with_avg` extends the persisted `daily` and has no `#(materialize)` of its own. Under
 the persist flip (rule E1, `docs/persist-v2-native-design.md` §3.3, "An extension with no
 annotation of its own … leaves the plan"), such an extension is not a build target: it is
 served through its base's table, with its own refinements (the query-time average) applied
@@ -21,8 +21,7 @@ warehouse gets ONE table.
 
 Both queries assert `servedFrom: database`, so the extension is proven a reader of the
 base's database table on its own, not a live recompute that happens to return the same
-rows. The storage-tier twin is `extended-source-inherits-persist`;
-`extend-routes-to-the-base-table` proves the routing on storage by mutating the warehouse.
+rows. `extend-routes-to-the-base-table` proves the routing by mutating the warehouse.
 
 ## Publisher
 
@@ -36,14 +35,14 @@ rows. The storage-tier twin is `extended-source-inherits-persist`;
 
 ## Model esc.malloy
 
-A plain database `#@ persist` (no `storage=`).
+A plain database `#(materialize)`.
 
 ```malloy
 ##! experimental.persistence
 
 source: orders is orders_pg.table('public.esc_orders')
 
-#@ persist name="esc_daily"
+#(materialize) name="esc_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate:

@@ -7,9 +7,20 @@
  * fail-closed rules for a source the plan no longer plans.
  */
 import { describe, expect, it } from "bun:test";
-import type { IndexUpstreamsEntry } from "../domain/index_upstreams";
+import type {
+   IndexUpstreamsEntry,
+   WorkerIndexReach,
+} from "../domain/index_upstreams";
 import type { BuildPlan } from "../domain/types";
-import { indexReaches, renderIndexes } from "./index_upstreams";
+import {
+   computeRootReaches,
+   indexReaches,
+   indexReachesYielding,
+   planStoresNothing,
+   renderIndexes,
+   type RootReachInputs,
+   workerRootReaches,
+} from "./index_upstreams";
 import { testFileURL, testSourceID } from "../../../test_helpers/test_file_url";
 
 const A = testSourceID("a", "p", "m.malloy");
@@ -155,7 +166,7 @@ describe("renderIndexes", () => {
       ).toBeNull();
    });
 
-   it("lists a reachable planned source (a #(materialize) or storage= table) and every rollup over the reach", () => {
+   it("lists a reachable planned source (a #(materialize) table) and every rollup over the reach", () => {
       const e = entry({
          bound: [],
          reachable: [A, testSourceID("plain", "p", "m.malloy")],
@@ -223,6 +234,7 @@ describe("indexReaches", () => {
             compilerKeys: {},
             connectionDigests: {},
             declaredSource: () => undefined,
+            storesNothing: false,
          },
       );
       expect(reaches.map((r) => r.reach)).toEqual([
@@ -263,6 +275,7 @@ describe("indexReaches", () => {
             declared[id]
                ? { struct: declared[id], modelDef: { contents: {} } as never }
                : undefined,
+         storesNothing: false,
       });
       const [found] = indexReaches(
          [dimension],
@@ -281,5 +294,207 @@ describe("indexReaches", () => {
          inputs({ [root.sourceID]: root, [B]: base }),
       );
       expect(lost.reach).toEqual({ unknown: "unresolved_source" });
+   });
+});
+
+/** A model of `n` sources `s0`…, each extending `b` (declared in `base`). */
+function chainModel(n: number) {
+   const base = { type: "table", name: "b", sourceID: B, fields: [] };
+   const contents: Record<string, object> = {};
+   for (let i = 0; i < n; i++) {
+      contents[`s${i}`] = {
+         type: "table",
+         name: `s${i}`,
+         sourceID: testSourceID(`s${i}`, "p", "m.malloy"),
+         extends: B,
+         fields: [],
+      };
+   }
+   return { base, contents };
+}
+
+function countingInputs(
+   n: number,
+   over: Partial<RootReachInputs> = {},
+): RootReachInputs & { calls: { modelDefOf: number; declared: number } } {
+   const { base, contents } = chainModel(n);
+   const calls = { modelDefOf: 0, declared: 0 };
+   return {
+      calls,
+      modelDefOf: () => {
+         calls.modelDefOf++;
+         return { contents } as never;
+      },
+      connectionDigests: {},
+      declaredSource: (id: string) => {
+         calls.declared++;
+         const struct =
+            id === B
+               ? base
+               : Object.values(contents).find(
+                    (s) => (s as { sourceID: string }).sourceID === id,
+                 );
+         return struct
+            ? { struct, modelDef: { contents } as never }
+            : undefined;
+      },
+      storesNothing: false,
+      ...over,
+   };
+}
+
+const dim = (sourceName: string, fieldName: string) => ({
+   modelPath: "m.malloy",
+   sourceName,
+   fieldName,
+   sqlHash: "h",
+   requiredFilterDimensions: [],
+   recorded: { buildIds: [] },
+});
+
+describe("the reach of each indexed source", () => {
+   it("is computed once per source, however many of its dimensions are indexed", () => {
+      const inputs = countingInputs(2);
+      const dims = ["a", "b", "c", "d"].flatMap((f) => [
+         dim("s0", f),
+         dim("s1", f),
+      ]);
+      const reaches = indexReaches(dims, {
+         ...inputs,
+         plan: null,
+         compilerKeys: {},
+      });
+      expect(inputs.calls.modelDefOf).toBe(2);
+      // Each source reached (`s0`, `s1`, and `b` for both) is read once.
+      expect(inputs.calls.declared).toBe(3);
+      expect(reaches.every((r) => "bound" in r.reach)).toBe(true);
+   });
+
+   it("walks nothing when the plan stores nothing: every reach is empty", () => {
+      const inputs = countingInputs(3, { storesNothing: true });
+      const roots = computeRootReaches(
+         [dim("s0", "f"), dim("s2", "f")],
+         inputs,
+      );
+      expect(roots.map(([, reach]) => reach)).toEqual([
+         { buildIds: [], reachable: [] },
+         { buildIds: [], reachable: [] },
+      ]);
+      expect(inputs.calls.declared).toBe(0);
+      // A source its model does not hold is still unresolved.
+      expect(computeRootReaches([dim("nope", "f")], inputs)).toEqual([
+         ["m.malloy\0nope", { unknown: "unresolved_root" }],
+      ]);
+   });
+
+   it("is what the main thread computes, when the worker's is used (worker and fallback agree)", async () => {
+      const worker = computeRootReaches(
+         [dim("s0", "f"), dim("s1", "f")],
+         countingInputs(2),
+      );
+      const inputs = countingInputs(2);
+      const used = workerRootReaches(
+         { connectionDigests: {}, storesNothing: false, roots: worker },
+         inputs,
+      );
+      expect(used).toBeDefined();
+      const dims = [dim("s0", "f"), dim("s1", "g")];
+      const fromWorker = indexReaches(
+         dims,
+         { ...inputs, plan: null, compilerKeys: {} },
+         used,
+      );
+      // Nothing walked on this thread.
+      expect(inputs.calls.modelDefOf).toBe(0);
+      const fallback = await indexReachesYielding(dims, {
+         ...countingInputs(2),
+         plan: null,
+         compilerKeys: {},
+      });
+      expect(fromWorker).toEqual(fallback);
+   });
+
+   it("is not taken from the worker when its digests or its stored-nothing verdict differ from the plan in force", () => {
+      const roots: [string, never][] = [];
+      const inForce = { connectionDigests: { c: "d1" }, storesNothing: false };
+      expect(
+         workerRootReaches(
+            { connectionDigests: { c: "d1" }, storesNothing: false, roots },
+            inForce,
+         ),
+      ).toBeDefined();
+      const variants: WorkerIndexReach[] = [
+         { connectionDigests: { c: "d2" }, storesNothing: false, roots },
+         { connectionDigests: {}, storesNothing: false, roots },
+         {
+            connectionDigests: { c: "d1", e: "d" },
+            storesNothing: false,
+            roots,
+         },
+         { connectionDigests: { c: "d1" }, storesNothing: true, roots },
+      ];
+      for (const computed of variants) {
+         expect(workerRootReaches(computed, inForce)).toBeUndefined();
+      }
+      expect(workerRootReaches(undefined, inForce)).toBeUndefined();
+   });
+
+   it("on the main thread, walks one source per task, so other work runs between them", async () => {
+      const inputs = countingInputs(5);
+      const seen: number[] = [];
+      const pending = indexReachesYielding(
+         [0, 1, 2, 3, 4].map((i) => dim(`s${i}`, "f")),
+         { ...inputs, plan: null, compilerKeys: {} },
+      );
+      // Queued before the walk starts; each runs between two sources.
+      for (let i = 0; i < 4; i++) {
+         setImmediate(() => seen.push(inputs.calls.modelDefOf));
+      }
+      await pending;
+      expect(inputs.calls.modelDefOf).toBe(5);
+      expect(seen.some((n) => n > 0 && n < 5)).toBe(true);
+   });
+});
+
+describe("planStoresNothing", () => {
+   it("is true only for a derived plan with no stored source of any kind", () => {
+      expect(planStoresNothing(true, null, [], {})).toBe(true);
+      expect(planStoresNothing(true, plan(), [], {})).toBe(true);
+      expect(planStoresNothing(false, null, [], {})).toBe(false);
+      expect(
+         planStoresNothing(
+            true,
+            plan({ sources: planned({ [A]: "x" }) }),
+            [],
+            {},
+         ),
+      ).toBe(false);
+      expect(
+         planStoresNothing(
+            true,
+            plan({ refusedSources: { [A]: { reason: "x" } as never } }),
+            [],
+            {},
+         ),
+      ).toBe(false);
+      expect(
+         planStoresNothing(
+            true,
+            plan({ omittedSources: [{ sourceID: A } as never] }),
+            [],
+            {},
+         ),
+      ).toBe(false);
+      expect(
+         planStoresNothing(
+            true,
+            plan({ omittedFiles: [{ file: "m.malloy" } as never] }),
+            [],
+            {},
+         ),
+      ).toBe(false);
+      // A source skipped because its connection did not resolve.
+      expect(planStoresNothing(true, null, ["warehouse"], {})).toBe(false);
+      expect(planStoresNothing(true, null, [], { [R]: A })).toBe(false);
    });
 });

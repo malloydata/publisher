@@ -1,0 +1,460 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * An extract query's result columns as a DuckDB origin types them, read at
+ * load with `DESCRIBE`, which plans the query and reads no row.
+ *
+ * DuckDB to DuckDB: every type the copy can hold is kept as DuckDB spells
+ * it, `DECIMAL(p,s)`, lists and structs included, but `TIMESTAMP_NS`, which
+ * maps to `TIMESTAMP` (timestamps are stored to the microsecond), and
+ * `HUGEINT` and `UHUGEINT`, which map to `BIGINT` (DuckLake writes neither
+ * exactly, and Malloy reads a `DECIMAL(38,0)` as a float, so an integer
+ * past 2^53 would round). A build that meets a value its stored type cannot hold,
+ * or an infinite date or timestamp, fails `extract-precision-lost`
+ * (materialization/run/duckdb_origin_read.ts). Refused, each with a cast to
+ * `VARCHAR`: what Malloy cannot declare on a reader (`MAP`, `UNION`,
+ * `ENUM`, `BLOB`, `INTERVAL`; `docs/materialization.md`, "Columns with no
+ * Malloy basic type"), what a build cannot stage (`BIT`, `BIGNUM`), what
+ * DuckLake does not store as it is (`TIME WITH TIME ZONE`, normalized to
+ * UTC) and a fixed-size array, which DuckLake does not store.
+ *
+ * Collation: the copy lands in DuckLake, whose storage refuses collations,
+ * so it compares every text column exactly. A DuckDB column under `NOCASE`,
+ * `NOACCENT` or any other collation therefore compares differently once
+ * extracted, as any origin's case- or accent-insensitive column does, and
+ * needs `#(column) compare="exact"`. What decides a column's collation is
+ * its own `COLLATE`, else the instance's `default_collation`. A column's
+ * own is read from its table's definition when the column is a plain
+ * projection of a table, and a file's columns carry none; any other text
+ * column has the instance's default unless a `COLLATE` could reach it (in
+ * the query's SQL, or in any table or view the instance holds), when it
+ * reads as unknown.
+ */
+
+import type { Connection } from "@malloydata/malloy";
+import type { ExtractDescribeColumn } from "../governance/ir/extract_query_shape";
+import {
+   BINARY_COLLATION,
+   collationOf,
+   DUCKDB_COLLATE_DEFINITIONS,
+   duckdbDefaultCollation,
+   duckdbTableCollations,
+} from "../materialization/domain/collation";
+import { sqlStringLiteral, tablePathParts } from "../quoting";
+import { hasUrlScheme } from "../duckdb_lockdown";
+import { catalogIO } from "../materialization";
+import { assertSingleSelect, serializeSQL } from "../single_select";
+import {
+   type DescribeDeadline,
+   DescribeTimeoutError,
+} from "./describe_timeout";
+import type {
+   CastFamily,
+   OriginColumn,
+   OriginType,
+   TextComparison,
+} from "./extract_types";
+import { type DuckdbType, parseDuckdbType } from "./duckdb_type";
+
+/**
+ * The type of every cast this describe writes in a fix (`::"<type>"`), by
+ * what it does to the value.
+ */
+export const DUCKDB_CAST_TYPES: Readonly<Record<string, CastFamily>> = {
+   VARCHAR: "text",
+};
+
+/** The cast an undeclarable DuckDB type takes. */
+export const TO_VARCHAR = {
+   cast: '::"VARCHAR"',
+   changesValues: true,
+   note: "the extract holds the value's text, which a reader cannot compare or aggregate as the original type",
+} as const;
+
+/**
+ * The types the copy stores narrower than DuckDB names them, each read at
+ * build as its stored type, a value it cannot hold failing the build
+ * (duckdb_origin_read.ts): timestamps map to microseconds, and no extract
+ * column is a `HUGEINT` or `UHUGEINT`, which DuckLake writes as a double.
+ */
+const NARROWED_TYPES: Readonly<Record<string, string>> = {
+   TIMESTAMP_NS: "TIMESTAMP",
+   HUGEINT: "BIGINT",
+   UHUGEINT: "BIGINT",
+};
+
+/** `t` as an {@link OriginType}, each text leaf compared as `text` says. */
+export function duckdbOriginType(
+   t: DuckdbType,
+   text: (top: boolean) => TextComparison,
+   top = true,
+): OriginType {
+   switch (t.kind) {
+      case "struct":
+         return {
+            kind: "struct",
+            origin: t.text,
+            fields: t.fields.map((f) => ({
+               name: f.name,
+               type: duckdbOriginType(f.type, text, false),
+            })),
+         };
+      case "list":
+         // DuckLake stores no fixed-size array.
+         if (t.size !== undefined) {
+            return { kind: "unmapped", origin: t.text, fix: TO_VARCHAR };
+         }
+         return {
+            kind: "list",
+            origin: t.text,
+            element: duckdbOriginType(t.element, text, false),
+            ...(t.size !== undefined ? { size: t.size } : {}),
+         };
+      case "opaque":
+         return { kind: "unmapped", origin: t.text, fix: TO_VARCHAR };
+      default:
+         return {
+            kind: "scalar",
+            origin: t.text,
+            duckdb: NARROWED_TYPES[t.name] ?? t.text,
+            ...(t.name === "VARCHAR" ? { text: text(top) } : {}),
+         };
+   }
+}
+
+/**
+ * How a column compares, from its collation identity as
+ * `materialization/domain/collation.ts` reads one: `binary` (or a declared
+ * `COLLATE binary`) byte for byte; `duckdb:unplaced`, a `COLLATE` in the
+ * table's definition no column can be given, unknown; any other
+ * `duckdb:<name>` changes equality, as {@link collationReason} says.
+ */
+function comparisonOf(identity: string | null): TextComparison {
+   const name =
+      identity === null ? "unplaced" : identity.replace(/^duckdb:/, "");
+   if (identity === BINARY_COLLATION || name === "binary") {
+      return { kind: "bytewise" };
+   }
+   if (name === "unplaced") {
+      return {
+         kind: "unknown",
+         reason:
+            "its table's definition holds a COLLATE that cannot be placed on one column",
+      };
+   }
+   return { kind: "equality", reason: collationReason(name) };
+}
+
+/**
+ * How a DuckDB collation changes equality, as a finding's reason says it:
+ * `nocase` ignores case, `noaccent` accents, and any other (an ICU locale,
+ * `nfc`) compares under rules the copy's exact comparison does not keep.
+ */
+function collationReason(collation: string): string {
+   const parts = collation.toLowerCase().split(".");
+   const ignores = [
+      ...(parts.includes("nocase") ? ["case"] : []),
+      ...(parts.includes("noaccent") ? ["accents"] : []),
+   ];
+   return ignores.length > 0
+      ? `compares under the collation ${collation}, which ignores ${ignores.join(" and ")}`
+      : `compares under the collation ${collation}`;
+}
+
+/**
+ * `running` within the describe's budget. Past it the shared connection is
+ * never interrupted (another caller's statement may be on it): the describe
+ * waits for `running` to settle, then reports the timeout, so the query slot
+ * its caller holds is never freed while the statement still runs.
+ */
+async function settledThenBounded<T>(
+   deadline: DescribeDeadline,
+   running: Promise<T>,
+): Promise<T> {
+   try {
+      return await deadline.bound("the describe", running);
+   } catch (err) {
+      if (err instanceof DescribeTimeoutError) {
+         await running.catch(() => undefined);
+      }
+      throw err;
+   }
+}
+
+/**
+ * Throws unless `sql` is exactly one SELECT, by Publisher's lockdown parse
+ * (`single_select.ts`: DuckDB's own parser, the connector's statement
+ * separator refused, introspection names refused), before anything runs it.
+ */
+async function assertDuckdbOneSelect(
+   connectionName: string,
+   sql: string,
+): Promise<void> {
+   try {
+      await assertSingleSelect(
+         connectionName,
+         sql,
+         "locked-down DuckDB connection",
+      );
+   } catch (err) {
+      throw new Error(
+         `the extract query is not one SELECT: ${err instanceof Error ? err.message : String(err)}`,
+      );
+   }
+}
+
+/**
+ * The first file, or name that is not a catalog entry, `sql` reads, by
+ * DuckDB's own parse: a table function (`read_csv`, `read_parquet`,
+ * `read_text`, `glob`, …), which reads at bind to learn its columns; a table
+ * whose name, any part of it, or its parts joined with dots names a file
+ * (`FROM 'x.csv'`, `FROM x.csv`, `FROM "x"."csv"`); or, when `isCatalogEntry`
+ * is given, any other table that is neither one of the query's own `WITH`
+ * names nor a table or view the catalog lists, which DuckDB would try as a
+ * file. Undefined when it reads none. Throws when the SQL does not parse, or
+ * nests deeper than the walk reads: a query it cannot read whole is refused,
+ * never passed.
+ */
+export async function duckdbFileReadIn(
+   sql: string,
+   isCatalogEntry?: (parts: readonly string[]) => Promise<boolean>,
+): Promise<string | undefined> {
+   const { reads, ctes } = await readsIn(sql);
+   const tables: string[][] = [];
+   for (const r of reads) {
+      if (r.kind === "function") return `the table function ${r.name}`;
+      if (r.parts.some(nameIsFile) || nameIsFile(r.parts.join("."))) {
+         return r.parts.join(".");
+      }
+      tables.push(r.parts);
+   }
+   if (!isCatalogEntry) return undefined;
+   for (const parts of tables) {
+      if (parts.length === 1 && ctes.has(parts[0].toLowerCase())) continue;
+      if (!(await isCatalogEntry(parts))) return parts.join(".");
+   }
+   return undefined;
+}
+
+/** A table a query reads: its parts as DuckDB's parse holds them, and where its name starts. */
+interface TableRef {
+   readonly parts: string[];
+   /** The byte offset in the SQL (UTF-8) where the table's name starts. */
+   readonly location: number | undefined;
+}
+
+/**
+ * Every table `sql` reads, by DuckDB's parse (whose grammar is Postgres's):
+ * none of the query's own `WITH` names, and no table function. Throws when
+ * the SQL does not parse or nests deeper than the walk reads.
+ */
+export async function tablesReadIn(sql: string): Promise<TableRef[]> {
+   const { reads, ctes } = await readsIn(sql);
+   return reads.flatMap((r) =>
+      r.kind === "table" &&
+      !(r.parts.length === 1 && ctes.has(r.parts[0].toLowerCase()))
+         ? [{ parts: r.parts, location: r.location }]
+         : [],
+   );
+}
+
+type ParsedRead =
+   | { readonly kind: "function"; readonly name: string }
+   | {
+        readonly kind: "table";
+        readonly parts: string[];
+        readonly location: number | undefined;
+     };
+
+/** What `sql` reads, in its parse's order, and its `WITH` names (lowercased). */
+async function readsIn(
+   sql: string,
+): Promise<{ reads: ParsedRead[]; ctes: Set<string> }> {
+   const parsed = await serializeSQL(sql);
+   if (parsed.error || parsed.statements === undefined) {
+      throw new Error(parsed.errorMessage ?? "the SQL does not parse");
+   }
+   const ctes = new Set<string>();
+   const reads: ParsedRead[] = [];
+   const walk = (node: unknown, depth: number): void => {
+      if (depth > 10_000) {
+         throw new Error("the SQL nests deeper than its check reads");
+      }
+      if (Array.isArray(node)) {
+         for (const n of node) walk(n, depth + 1);
+         return;
+      }
+      if (node === null || typeof node !== "object") return;
+      const n = node as Record<string, unknown>;
+      const map = (n.cte_map as { map?: unknown } | undefined)?.map;
+      if (Array.isArray(map)) {
+         for (const entry of map) {
+            const key = (entry as { key?: unknown } | null)?.key;
+            if (typeof key === "string") ctes.add(key.toLowerCase());
+         }
+      }
+      if (n.type === "TABLE_FUNCTION") {
+         const fn = (n.function as { function_name?: unknown } | undefined)
+            ?.function_name;
+         reads.push({ kind: "function", name: String(fn) });
+      } else if (n.type === "BASE_TABLE") {
+         reads.push({
+            kind: "table",
+            parts: [n.catalog_name, n.schema_name, n.table_name].filter(
+               (x): x is string => typeof x === "string" && x !== "",
+            ),
+            location:
+               typeof n.query_location === "number"
+                  ? n.query_location
+                  : undefined,
+         });
+      }
+      for (const v of Object.values(n)) walk(v, depth + 1);
+   };
+   walk(parsed.statements, 0);
+   return { reads, ctes };
+}
+
+const FILE_EXTENSION =
+   /\.(parquet|csv|tsv|json|jsonl|ndjson|xlsx|txt|gz|zst|arrow|avro)$/i;
+/** A glob's characters. */
+const GLOB_CHARS = /[*?[\]{}]/;
+
+/** Whether one name names a file or a URL. */
+function nameIsFile(name: string): boolean {
+   return (
+      hasUrlScheme(name) ||
+      /[\\/]/.test(name) ||
+      GLOB_CHARS.test(name) ||
+      FILE_EXTENSION.test(name)
+   );
+}
+
+/**
+ * Whether a DuckDB `.table()` path names a file (or a URL) rather than a
+ * table: the path as written, any part of it, or its parts joined with dots
+ * unquoted, as DuckDB's replacement scan joins `"x"."csv"` into `x.csv`.
+ */
+export function namesFile(tablePath: string): boolean {
+   if (nameIsFile(tablePath)) return true;
+   const parts = tableParts(tablePath);
+   return parts.some(nameIsFile) || nameIsFile(parts.join("."));
+}
+
+/** A table path's parts, unquoted: `db.schema.t` → [db, schema, t]. */
+function tableParts(path: string): string[] {
+   const parts = path.match(/"(?:[^"]|"")*"|[^.]+/g) ?? [path];
+   return parts.map((p) =>
+      p.startsWith('"') ? p.slice(1, -1).replace(/""/g, '"') : p.trim(),
+   );
+}
+
+/**
+ * Each output column of `sql` (Malloy's compiled SQL for a DuckDB origin) as
+ * `DESCRIBE` types it on `connection`, with the collation each text column
+ * keeps in the copy. `shapes` are the query's IR, by output name.
+ */
+export async function describeDuckdbColumns(
+   connection: Connection,
+   sql: string,
+   shapes: ReadonlyMap<string, ExtractDescribeColumn>,
+   deadline: DescribeDeadline,
+): Promise<OriginColumn[]> {
+   await assertDuckdbOneSelect(connection.name, sql);
+   // DESCRIBE of the checked statement itself, never wrapped: it plans the
+   // query and reads no row. As the caller's SQL, under the lockdown gate,
+   // on the shared connection, whose session holds what the setup set (the
+   // package's file search path, the time zone, its views and macros).
+   const described = await settledThenBounded(
+      deadline,
+      connection
+         .runSQL(`DESCRIBE ${sql}`, { rowLimit: 100_000 })
+         .then((r) => (r as { rows?: Record<string, unknown>[] }).rows ?? []),
+   );
+   const io = catalogIO(connection);
+   const [setting] = await deadline.bound(
+      "the collation read",
+      io.rows("SELECT current_setting('default_collation') AS c"),
+   );
+   const instanceDefault = duckdbDefaultCollation(setting?.c);
+   const [defs] = await deadline.bound(
+      "the collation read",
+      io.rows(DUCKDB_COLLATE_DEFINITIONS),
+   );
+   // A COLLATE that could reach a column the table read cannot place.
+   const collateReachable =
+      /\bcollate\b/i.test(sql) || Number(defs?.n ?? 1) !== 0;
+
+   const tableSql = new Map<string, Promise<string | undefined>>();
+   // A table's definition by its parts, matched case-blind as DuckDB
+   // resolves a name; undefined unless exactly one table answers.
+   const definitionOf = (path: string) => {
+      let p = tableSql.get(path);
+      if (!p) {
+         const parts = tablePathParts(path, "duckdb", { strict: true });
+         if (parts === undefined) return Promise.resolve(undefined);
+         const where = ["table_name", "schema_name", "database_name"]
+            .slice(0, parts.length)
+            .map(
+               (column, i) =>
+                  `lower(${column}) = lower(${sqlStringLiteral(parts[parts.length - 1 - i])})`,
+            )
+            .join(" AND ");
+         p = io
+            .rows(`SELECT sql FROM duckdb_tables() WHERE ${where}`)
+            .then((r) =>
+               r.length === 1 && typeof r[0].sql === "string"
+                  ? (r[0].sql as string)
+                  : undefined,
+            )
+            .catch(() => undefined);
+         tableSql.set(path, p);
+      }
+      return p;
+   };
+
+   const out: OriginColumn[] = [];
+   for (const row of described) {
+      const name = String(row.column_name);
+      const shape = shapes.get(name);
+      const parsed = parseDuckdbType(String(row.column_type));
+      let comparison: TextComparison;
+      const projection =
+         shape?.projection?.kind === "table" ? shape.projection : undefined;
+      const definition =
+         projection && !namesFile(projection.tablePath)
+            ? await deadline.bound(
+                 "the collation read",
+                 definitionOf(projection.tablePath),
+              )
+            : undefined;
+      if (projection && namesFile(projection.tablePath)) {
+         // A file's columns carry no COLLATE: the instance's default applies.
+         comparison = comparisonOf(instanceDefault);
+      } else if (definition !== undefined && projection) {
+         // A column with no COLLATE of its own compares under the default.
+         const declared = collationOf(
+            duckdbTableCollations(definition),
+            projection.column,
+         );
+         comparison = comparisonOf(
+            declared === BINARY_COLLATION ? instanceDefault : declared,
+         );
+      } else if (collateReachable) {
+         comparison = {
+            kind: "unknown",
+            reason:
+               "a COLLATE in the query or in a table it may read could apply, and the column is not a plain projection of a table",
+         };
+      } else {
+         comparison = comparisonOf(instanceDefault);
+      }
+      out.push({
+         name,
+         type: duckdbOriginType(parsed, () => comparison),
+         ...(shape?.code !== undefined ? { code: shape.code } : {}),
+      });
+   }
+   return out;
+}

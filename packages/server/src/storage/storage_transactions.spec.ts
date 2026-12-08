@@ -1,0 +1,132 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+import { describe, expect, it } from "bun:test";
+import * as fs from "fs";
+import * as path from "path";
+
+/**
+ * Every DELETE in `storage/` runs inside `transaction()`, except the ones named
+ * below. A DELETE outside one is a statement that is atomic on its own, but a
+ * second statement added beside it (a child row, a ledger entry) would not be,
+ * and a crash between the two leaves a half-deleted record that the next boot
+ * reads back. Putting the DELETE on `tx` makes the second statement join the
+ * first's commit by construction.
+ *
+ * A DELETE is inside a transaction when the call that carries it is made on
+ * `tx` (the parameter `DuckDBConnection.transaction` hands its callback). One
+ * on `this.db` or `db` is outside, and fails here unless it is in ALLOWED.
+ *
+ * ALLOWED is exact (a stale entry fails too, so it only shrinks). Each entry
+ * is one statement that is the whole write, and says why that is enough. Add
+ * to it only for the same reason; a delete beside another write goes on `tx`.
+ *
+ * Only DELETE is checked: an UPDATE or INSERT is one row's write, and the
+ * multi-row ones that matter here are deletes. retrieval/ is outside this
+ * scan (its own deletes are the subject of its transactional_writes.spec.ts).
+ */
+
+type Source = { file: string; text: string };
+
+/** The ways a DELETE in `sources` runs outside a transaction, as `file :: statement`. */
+export function bareDeletes(sources: Source[]): string[] {
+   const found: string[] = [];
+   for (const { file, text } of sources) {
+      for (const match of text.matchAll(/DELETE\s+FROM\s+[^"`]*/g)) {
+         const before = text.slice(0, match.index);
+         const call = [
+            ...before.matchAll(/([\w$.]+)\s*\.\s*(?:run|all|get)\s*\(/g),
+         ].pop();
+         const receiver = call?.[1].split(".").pop();
+         if (receiver === "tx") continue;
+         found.push(`${file} :: ${match[0].replace(/\s+/g, " ").trim()}`);
+      }
+   }
+   return found.sort();
+}
+
+const ALLOWED: Array<{ delete: string; why: string }> = [
+   // The child tables' own deletes. Each is one statement, and a parent's
+   // cascade (deleteEnvironmentCascade, deletePackage) runs them on `tx`
+   // instead; these are for a caller that removes only that table's rows.
+   ...[
+      "storage/duckdb/ConnectionRepository.ts :: DELETE FROM connections WHERE id = ?",
+      "storage/duckdb/ConnectionRepository.ts :: DELETE FROM connections WHERE environment_id = ?",
+      "storage/duckdb/StorageDestinationRepository.ts :: DELETE FROM storage_destinations WHERE id = ?",
+      "storage/duckdb/StorageDestinationRepository.ts :: DELETE FROM storage_destinations WHERE environment_id = ?",
+      "storage/duckdb/MaterializationRepository.ts :: DELETE FROM materializations WHERE id = ?",
+      "storage/duckdb/MaterializationRepository.ts :: DELETE FROM materializations WHERE environment_id = ?",
+      "storage/duckdb/IncrementalLedgerRepository.ts :: DELETE FROM incremental_ledger WHERE environment_id = ? AND connection_name = ? AND storage_destination_name = ? AND physical_table_name = ?",
+      "storage/duckdb/IncrementalLedgerRepository.ts :: DELETE FROM incremental_ledger WHERE environment_id = ?",
+      "storage/duckdb/VersionRepository.ts :: DELETE FROM versions WHERE environment_id = ?",
+      "storage/duckdb/PackageRepository.ts :: DELETE FROM packages WHERE id = ?",
+      "storage/duckdb/PackageRepository.ts :: DELETE FROM packages WHERE environment_id = ?",
+   ].map((statement) => ({
+      delete: statement,
+      why: "a single statement that is the whole write; its multi-statement cascades run on tx",
+   })),
+   {
+      // F5. DuckDB refuses to delete a row in the transaction that deleted the
+      // rows referencing it (its foreign-key limitation), so the environment's
+      // row goes after the cascade transaction commits. A crash between leaves
+      // an empty environment, which deleting it again removes.
+      delete:
+         "storage/duckdb/EnvironmentRepository.ts :: DELETE FROM environments WHERE id = ?",
+      why: "the environment-row delete DuckDB's foreign-key limitation forces outside the cascade transaction (F5)",
+   },
+   {
+      // --init only: one delete per cache table, each independent and each
+      // falling back to emptying that table, so one failing must not undo the
+      // others. Rerunning it at the next --init finishes whatever a crash left.
+      delete:
+         "storage/duckdb/schema.ts :: DELETE FROM ${table} WHERE NOT ${keep}",
+      why: "per-table, independent, idempotent clean-up at --init",
+   },
+   {
+      delete: "storage/duckdb/schema.ts :: DELETE FROM ${table}",
+      why: "the per-table fallback of the delete above",
+   },
+];
+
+const STORAGE_DIR = __dirname;
+
+function storageSources(): Source[] {
+   return fs
+      .readdirSync(STORAGE_DIR, { recursive: true, encoding: "utf8" })
+      .map((f) => f.split(path.sep).join("/"))
+      .filter((f) => f.endsWith(".ts") && !f.endsWith(".spec.ts"))
+      .sort()
+      .map((f) => ({
+         file: `storage/${f}`,
+         text: fs.readFileSync(path.join(STORAGE_DIR, f), "utf8"),
+      }));
+}
+
+describe("DELETE statements in storage/", () => {
+   it("run inside transaction(), except the allow-listed single statements", () => {
+      const allowed = ALLOWED.map((a) => a.delete).sort();
+      const found = bareDeletes(storageSources());
+      expect(found).toEqual(allowed);
+   });
+
+   it("every allow-list entry says why", () => {
+      for (const entry of ALLOWED) expect(entry.why.length).toBeGreaterThan(10);
+   });
+
+   it("flags a DELETE planted outside a transaction, and not one on tx", () => {
+      const planted = bareDeletes([
+         {
+            file: "storage/planted.ts",
+            text: `
+               async a() { await this.db.run("DELETE FROM widgets WHERE id = ?", [id]); }
+               async b() { await this.db.transaction(async (tx) => { await tx.run(\`DELETE FROM gadgets WHERE id = ?\`, [id]); }); }
+               async c() { await db.all("DELETE FROM gizmos WHERE id = ? RETURNING id", [id]); }
+            `,
+         },
+      ]);
+      expect(planted).toEqual([
+         "storage/planted.ts :: DELETE FROM gizmos WHERE id = ? RETURNING id",
+         "storage/planted.ts :: DELETE FROM widgets WHERE id = ?",
+      ]);
+   });
+});

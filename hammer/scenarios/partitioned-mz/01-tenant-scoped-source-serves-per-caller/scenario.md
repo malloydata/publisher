@@ -11,14 +11,10 @@ SPDX-License-Identifier: MIT
 # One artifact for every tenant, read per caller
 
 `orders` is scoped to the caller's org by an extend-block `where: org_id =
-$ORG_ID`. Materialized into the lake it becomes ONE table holding every org's
+$ORG_ID`. Materialized it becomes ONE table holding every org's
 rows — Malloy leaves an extend-block `where:` out of the build — and each caller
 is answered from their own slice of it, because the served copy keeps the term as
 the author wrote it and applies it with the value that caller supplied.
-
-Before this, the storage tier refused the source outright: any given reference
-was a refusal, which took the tier away from every tenant-scoped model, i.e.
-every multi-tenant model worth materializing.
 
 The refusal was aimed at the right danger and drawn in the wrong place. A given
 whose value the BUILD substitutes really is frozen into the artifact and served
@@ -50,7 +46,7 @@ given:
 
 source: raw is orders_pg.sql('SELECT order_id, org_id, amount FROM public.tsp_orders')
 
-#@ persist name="tsp_orders" storage=lake
+#@ persist name="tsp_orders_t"
 source: orders is raw -> { select: * } extend {
   where: org_id = $ORG_ID
 }
@@ -58,16 +54,16 @@ source: orders is raw -> { select: * } extend {
 
 ## Publish
 
-expect binding: orders -> lake
+expect binding: orders -> orders_pg
 
-## Operator lake
+## Operator orders_pg
 
 The artifact holds EVERY org's rows — the half that makes the rest meaningful.
 The per-caller answers below are filtered at read rather than built per tenant,
 so there is exactly one table here and one build behind it.
 
 ```sql
-SELECT count(*) AS n FROM lake.tsp_orders;
+SELECT count(*) AS n FROM tsp_orders_t;
 ```
 
 Expect:
@@ -98,7 +94,7 @@ run: orders -> { aggregate: total is amount.sum() }
 ```
 
 givens: ORG_ID=1
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -116,7 +112,7 @@ run: orders -> { aggregate: total is amount.sum() }
 ```
 
 givens: ORG_ID=2
-servedFrom: storage
+servedFrom: database
 
 Expect:
 
@@ -135,7 +131,7 @@ quietly losing the tier.
 run: orders -> { aggregate: total is amount.sum() }
 ```
 
-servedFrom: storage
+servedFrom: database
 
 Expect:
 

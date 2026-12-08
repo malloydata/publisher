@@ -6,20 +6,17 @@
  * facts ({@link ChainedPlanFacts}, {@link chainedPlanFacts}) and the manifest
  * the compiler renders over ({@link manifestForCompiler},
  * {@link upstreamReuseFromManifest}); which upstream entries are current for
- * their declared tier, and the refusal of one a host supplied at the wrong
- * tier ({@link HostSuppliedWrongTierError}); the environment surface a build
- * reads ({@link BuildEnvironment}); the destination a declared `storage=`
- * builds into; and a run's results named package-relative.
+ * their source, and the refusal of one a host supplied that the build cannot
+ * use ({@link HostSuppliedWrongTierError}); the environment surface a build
+ * reads ({@link BuildEnvironment}); and a run's results named
+ * package-relative.
  */
 
-import type { BigQueryBuildUnread } from "../domain/collation";
 import { underCompilerKeys } from "../domain/binding";
 import { readsTable } from "../domain/table_name";
 import {
-   buildSQLOf,
    compiledSourceIDOf,
    compilerBuildId,
-   declaredStorage,
    generatedNameOwner,
    plannedAddressOf,
    type PlanAddresses,
@@ -27,19 +24,22 @@ import {
    withoutWithheldKeys,
 } from "./run_plan";
 import { type MaterializePlan } from "../domain/table_plans";
-import type { ChainBuildRequest, ChainBuildText } from "../domain/chain_build";
-import type { Connection, PersistSource } from "@malloydata/malloy";
+import type { PersistSource } from "@malloydata/malloy";
 import { Manifest } from "@malloydata/malloy";
 import {
    ChainedShapeNotCarriedError,
    UpstreamConnectionUnprovenError,
 } from "../../../errors";
 import { logger } from "../../../logger";
-import { ManifestEntry, RefusedSource, SourceFailure } from "../domain/types";
+import {
+   ManifestEntry,
+   RefusedSource,
+   SourceFailure,
+   entryDestination,
+} from "../domain/types";
 import { groupAliasesByName, planSourceIds } from "../domain/source_aliases";
 import type { ApiConnection } from "../../model";
 import { packageRelativeText } from "../../../package_relative_text";
-import { splitSourceID } from "../domain/table_plans";
 
 /**
  * What a build needs from the plan about stored tables: which reached sources
@@ -63,10 +63,9 @@ export interface ChainedPlanFacts {
     */
    addressBySourceId: Record<string, string | undefined>;
    /**
-    * Each source's key as the compiler computes it (`compilerBuildId`): the
-    * address without the publisher's folded `storage=` destination, so it
-    * differs only for a source that has one, whose entry the compiler finds
-    * only under it.
+    * Each source's key as the compiler computes it (`compilerBuildId`),
+    * which differs from its address only where the publisher folds more into
+    * the address, and under which alone the compiler finds its entry.
     */
    compilerKeyBySourceId: Record<string, string | undefined>;
    /**
@@ -77,19 +76,10 @@ export interface ChainedPlanFacts {
     */
    sourceIDsFor?: (sourceName: string, sourceEntityId: string) => string[];
    /**
-    * Where the plan's sources at each content address live NOW: a storage
-    * destination's name, or null for the source's own warehouse. Read from the
-    * run's instruction for the source when there is one (a host can imply a
-    * destination the annotation does not declare), else from `storage=`. A
-    * destination that is the source's own connection counts as null: the same
-    * database (see {@link normalizedTier}).
-    * The address does not include the destination, so a source that moved
-    * tier keeps its address, and an entry for it may describe the table it had
-    * before the move. {@link upstreamEntryIsCurrent} reads this. Absent without
-    * a plan, which leaves every entry trusted.
+    * The plan's source names at each content address, for messages; an
+    * address it holds is one the plan knows ({@link upstreamEntryIsCurrent}).
+    * Absent without a plan, which leaves every entry trusted.
     */
-   declaredTiersByAddress?: Record<string, readonly (string | null)[]>;
-   /** The plan's source names at each content address, for messages. */
    namesByAddress?: Record<string, readonly string[]>;
    /**
     * The connections the plan's sources at each content address are on. An
@@ -115,19 +105,15 @@ export interface ChainedPlanFacts {
    };
    /**
     * Whether the host instructed this run (orchestrated), supplying its
-    * manifest and references. A host-supplied upstream entry at the wrong tier
-    * is then refused by name ({@link HostSuppliedWrongTierError}): a host
-    * that hands a build another tier's table (two workers with separate
+    * manifest and references. A host-supplied upstream entry the build
+    * cannot use is then refused by name ({@link HostSuppliedWrongTierError}):
+    * a host that hands a build such a table (two workers with separate
     * stores sharing one config) is a case the host must prevent. A
     * self-instructed run's build that reads one fails its strict render.
     * Absent means self-instructed.
     */
    hostInstructed?: boolean;
-   /**
-    * The plan's `#(materialize)` plans by sourceID. A `storage=` extension
-    * table among them (one with `buildsOver.overStored`) builds over its
-    * parent's stored table from its own chain, not by lifting author text.
-    */
+   /** The plan's `#(materialize)` plans by sourceID. */
    materializePlans?: Readonly<Record<string, MaterializePlan>>;
 }
 
@@ -149,8 +135,8 @@ export const NO_PLAN_FACTS: ChainedPlanFacts = {
  * sources the rendered source can read (by sourceID, through every upstream
  * the render may inline: {@link persistedReach}), decides which of them may
  * fill it: a key a reached source maps to holds only a reached source's own
- * entry, or none, never a same-SQL sibling's, whose table may be in another
- * tier or of another age. Absent, the first source with an entry fills it.
+ * entry, or none, never a same-SQL sibling's, whose table may be of another
+ * age. Absent, the first source with an entry fills it.
  */
 export function manifestForCompiler(
    given: Manifest["buildManifest"],
@@ -216,30 +202,21 @@ export function manifestForCompiler(
  * address is in `substituted` (the manifest the build SQL was rendered with),
  * whatever the entry is called (a by-reference entry has no `sourceName`).
  *
- * - `inManifestOnly`: upstreams held only by a `storage=` destination, which
- *   `manifestExcludingStorage` drops. Parents to stack on for a `storage=`
- *   build; a database one that read one would recompute it (`inlined`).
- * - `missing`: upstreams the SQL reads that no manifest holds, from the
- *   compiler (`compilerMissing`, {@link compilerMissingUpstream}) rather than
- *   the walk, which both over-reaches (joins the query never reads) and
- *   under-reaches (joins declared on a stop itself). A walk stop no manifest
- *   holds and the compiler did not miss is not read at all.
- *
+ * - `inManifestOnly`: upstreams whose entry `manifestExcludingStorage`
+ *   drops (one in a storage destination, or one that is not current); a
+ *   build that read one would recompute it (`inlined`).
  * A stop at `rootAddress` is the table being built (an extension shares its
  * base's address), not an upstream. An upstream with no address is skipped;
  * a build that truly reads it fails on its own render.
  *
  * - `inlined`: why the build SQL would recompute an upstream from its
  *   definition rather than read its table. No build may: the caller refuses
- *   the build when any is listed ({@link refuseInlinedUpstreams}). A
- *   `storage=` build lists only an upstream read through its definition: its
- *   stored parents are read by stacking on them, not by this SQL.
+ *   the build when any is listed ({@link refuseInlinedUpstreams}).
  *
  * `sqlInlinesStored` is a floor under the walk: it compares the build SQL with
  * one rendered with every stored entry available, catching a join declared on
  * a stored stop itself (`daily` with `join_one: c is daily_counts`, the latter
- * in storage) that only the compiler reaches. It gates a `storage=` build's
- * stack-on-parent attempt, and inlines an upstream for a database one.
+ * excluded) that only the compiler reaches.
  *
  * `upstreamReuse` is `reused` whenever the build reads a stored upstream;
  * nothing writes `recomputed` (retained in the schema for older entries).
@@ -247,17 +224,14 @@ export function manifestForCompiler(
 export function upstreamReuseFromManifest(params: {
    reached: readonly { name: string; sourceID: string }[];
    addressBySourceId: Record<string, string | undefined>;
-   /** The manifest the compiler substituted from (storage entries excluded). */
+   /** The manifest the compiler substituted from (excluded entries left out). */
    substituted: Record<string, unknown>;
-   /** The run's whole manifest, storage entries included. */
+   /** The run's whole manifest, excluded entries included. */
    full: Record<string, unknown>;
    /** The run's entries so far, by id, for a storage entry's destination. */
    builtEntries: Record<string, ManifestEntry>;
-   tier: "database" | "storage";
    /** The build SQL differs from the SQL rendered with every stored entry available. */
    sqlInlinesStored: boolean;
-   /** The persisted source the SQL reads that no manifest holds, per the compiler's strict render. */
-   compilerMissing: readonly { name: string; sourceID: string }[];
    /** The content address of the source being built; a stop sharing it is its own table. */
    rootAddress?: string;
    /**
@@ -277,13 +251,10 @@ export function upstreamReuseFromManifest(params: {
 }): {
    fields: Pick<ManifestEntry, "upstreamReuse">;
    inManifestOnly: string[];
-   missing: string[];
    inlined: string[];
 } {
    const inManifestOnly: string[] = [];
-   const missing: string[] = [];
    const inlined: string[] = [];
-   const database = params.tier === "database";
    let upstreams = 0;
    for (const { name, sourceID } of params.reached) {
       const address = params.addressBySourceId[sourceID];
@@ -303,40 +274,31 @@ export function upstreamReuseFromManifest(params: {
          // Its table moved since its build: the build refused it if read
          // (refuseMovedRead), else it is unused.
          const why = params.moved.get(address);
-         if (why !== undefined && database) inlined.push(why);
+         if (why !== undefined) inlined.push(why);
          continue;
       }
       if (address in params.full) {
-         // Storage-held, excluded from the warehouse manifest. Read only if the
-         // compare says a stored table was inlined; otherwise an unused join.
+         // Excluded from the warehouse manifest. Read only if the compare
+         // says a stored table was inlined; otherwise an unused join.
          if (!params.sqlInlinesStored) continue;
          inManifestOnly.push(name);
-         if (database) {
-            const destination =
-               params.builtEntries[address]?.storageDestinationName;
-            inlined.push(
-               destination
-                  ? `persisted upstream '${name}' is materialized in storage ` +
-                       `destination '${destination}', which a warehouse build cannot read`
-                  : // A warehouse entry for a source now declared `storage=`:
-                    // the table from before it moved, or a stored table a
-                    // reference did not label. Neither is read here.
-                    `persisted upstream '${name}' is declared in a storage ` +
-                       `destination, and its manifest entry is not a table a ` +
-                       `warehouse build can read`,
-            );
-         }
+         const built = params.builtEntries[address];
+         const destination = built && entryDestination(built);
+         inlined.push(
+            destination
+               ? `persisted upstream '${name}' is materialized in storage ` +
+                    `destination '${destination}', which a warehouse build cannot read`
+               : `persisted upstream '${name}''s manifest entry is not a ` +
+                    `table a warehouse build can read`,
+         );
          continue;
       }
-      // In no manifest and not missed by the compiler: a join the query never
-      // reads.
+      // In no manifest: a join the query never reads, or one a strict
+      // render misses.
    }
-   // Refused by the caller as missing, before anything is written.
-   for (const { name } of params.compilerMissing) missing.push(name);
    // A stored table was inlined and no walk stop accounts for it: a join on a
    // stored stop's own definition, which only the compiler reached.
    if (
-      database &&
       params.sqlInlinesStored &&
       inlined.length === 0 &&
       inManifestOnly.length === 0
@@ -347,12 +309,10 @@ export function upstreamReuseFromManifest(params: {
       );
    }
    const fields: Pick<ManifestEntry, "upstreamReuse"> =
-      upstreams === 0 &&
-      !params.sqlInlinesStored &&
-      params.compilerMissing.length === 0
+      upstreams === 0 && !params.sqlInlinesStored
          ? {}
          : { upstreamReuse: "reused" };
-   return { fields, inManifestOnly, missing, inlined };
+   return { fields, inManifestOnly, inlined };
 }
 
 /**
@@ -420,58 +380,19 @@ export function presentedSourceName(
 }
 
 /**
- * The persisted source this build's SQL reads that no manifest holds, found by
- * rendering with the run's whole manifest and `strict: true`, so only sources
- * the SQL actually reads can miss. The compiler stops at the first miss, so
- * this names at most one source per build.
- */
-export function compilerMissingUpstream(
-   persistSource: PersistSource,
-   fullManifest: Manifest["buildManifest"],
-   sourceNameById: ReadonlyMap<string, string>,
-): { name: string; sourceID: string }[] {
-   try {
-      buildSQLOf(persistSource, { ...fullManifest, strict: true });
-      return [];
-   } catch (err) {
-      const miss = strictMissSourceId(err);
-      if (miss === undefined) throw err;
-      const sourceID = miss.sourceID ?? "";
-      // A reason names a source, never the server's path to its model file.
-      const name =
-         sourceNameById.get(sourceID) ??
-         (sourceID
-            ? (splitSourceID(sourceID)?.name ?? sourceID)
-            : "a persisted source the SQL reads");
-      return [{ name, sourceID }];
-   }
-}
-
-/**
  * Derive {@link ChainedPlanFacts} from the compiled plan.
  *
  * Each source is addressed as its plan recorded it (`plannedAddressOf`),
  * which `build_targets_address_equality.spec.ts` pins equal to
- * `target.buildId` for a source whose address folds in no destination. A folded `storage=`
- * destination moves the address but not the key the compiler files the table
- * under, so the compiler's key is kept beside it (`compilerKeyBySourceId`, read
- * by `manifestForCompiler`).
+ * `target.buildId` where the address folds in nothing more. The compiler's
+ * key is kept beside it (`compilerKeyBySourceId`, read by
+ * `manifestForCompiler`).
  */
 export function chainedPlanFacts(
    /** The plan's tables, with what it addresses them by. */
    plan: Parameters<typeof plannedAddressOf>[0] & {
       tables: Readonly<Record<string, { source: PersistSource }>>;
    },
-   /**
-    * The run's instruction for a source, when it has one: its `destination`
-    * decides the source's current tier over the `storage=` annotation, since a
-    * host can imply one (a source on a database connection built into that
-    * database). Absent outside an instructed run.
-    */
-   instructionFor?: (
-      sourceID: string,
-      sourceEntityId: string,
-   ) => { destination?: string } | undefined,
 ): ChainedPlanFacts {
    const planSources: { name: string; sourceEntityId?: string }[] = [];
    const planSourcesById: Record<
@@ -480,7 +401,6 @@ export function chainedPlanFacts(
    > = {};
    const addressBySourceId: Record<string, string | undefined> = {};
    const compilerKeyBySourceId: Record<string, string | undefined> = {};
-   const declaredTiersByAddress: Record<string, (string | null)[]> = {};
    const namesByAddress: Record<string, string[]> = {};
    const connectionsByAddress: Record<string, string[]> = {};
    const { tables } = plan;
@@ -507,20 +427,6 @@ export function chainedPlanFacts(
          compilerKeyBySourceId[compiledID] = compilerKeyBySourceId[sourceID];
       }
       if (sourceEntityId !== undefined) {
-         let tier: string | null = null;
-         const instructed = instructionFor?.(sourceID, sourceEntityId);
-         if (instructed) {
-            tier = instructed.destination ?? null;
-         } else {
-            try {
-               tier = declaredStorage(source) ?? null;
-            } catch {
-               // Unreadable annotations: the database reading, as the build does.
-            }
-         }
-         tier = normalizedTier(tier, source.connectionName);
-         const tiers = (declaredTiersByAddress[sourceEntityId] ??= []);
-         if (!tiers.includes(tier)) tiers.push(tier);
          (namesByAddress[sourceEntityId] ??= []).push(source.name);
          const connections = (connectionsByAddress[sourceEntityId] ??= []);
          if (!connections.includes(source.connectionName)) {
@@ -535,7 +441,6 @@ export function chainedPlanFacts(
       addressBySourceId,
       compilerKeyBySourceId,
       sourceIDsFor: planSourceIds(planSourcesById),
-      declaredTiersByAddress,
       namesByAddress,
       connectionsByAddress,
       withheldKeys: withheldKeysOf(
@@ -545,22 +450,22 @@ export function chainedPlanFacts(
 }
 
 /**
- * Whether a manifest entry describes the table its source is declared to have
- * NOW (pinned by build_upstreams.spec.ts). An entry's tier is its
- * `storageDestinationName`, or null for a warehouse table. A source moved to
- * or from `storage=` keeps its content address, so a carried or referenced
- * entry can be the table from before the move: a warehouse table for a source
- * now stored, or a stored table for a source now database or in another
- * destination. Such an entry is stale and is never used as an upstream: not
- * rendered into warehouse SQL, and not stacked on. An address the plan does
- * not know, or a run with no plan, keeps every entry.
+ * Whether a manifest entry describes the table its source has NOW (pinned by
+ * build_upstreams.spec.ts): a warehouse table on a connection the address's
+ * sources are on. An entry that names a storage destination (written by an
+ * older release, or a host's) keeps its source's content address but is no
+ * table a warehouse build reads, so it is never used as an upstream. An
+ * address the plan does not know, or a run with no plan, keeps every entry.
  */
 export function upstreamEntryIsCurrent(
    address: string,
-   entry: Pick<ManifestEntry, "storageDestinationName" | "connectionName">,
+   entry: Pick<
+      ManifestEntry,
+      "destination" | "storageDestinationName" | "connectionName"
+   >,
    planFacts: Pick<
       ChainedPlanFacts,
-      | "declaredTiersByAddress"
+      | "namesByAddress"
       | "connectionsByAddress"
       | "withheldKeys"
       | "digestSharedConnections"
@@ -586,45 +491,8 @@ export function upstreamEntryIsCurrent(
    ) {
       return false;
    }
-   const tiers = planFacts.declaredTiersByAddress?.[address];
-   if (!tiers || tiers.length === 0) return true;
-   return tiers.includes(entryTier(entry));
-}
-
-/**
- * A tier as {@link upstreamEntryIsCurrent} compares it: a storage destination's
- * name, or null for the source's own warehouse. A destination that IS the
- * source's own connection is null too: a host that implies a destination for a
- * source on a database connection builds into that same database, so its table
- * is the warehouse table, not one that moved.
- */
-export function normalizedTier(
-   destination: string | null | undefined,
-   connectionName: string | undefined,
-): string | null {
-   return destination && destination !== connectionName ? destination : null;
-}
-
-/** An entry's tier (see {@link normalizedTier}). */
-export function entryTier(
-   entry: Pick<ManifestEntry, "storageDestinationName" | "connectionName">,
-): string | null {
-   return normalizedTier(entry.storageDestinationName, entry.connectionName);
-}
-
-/**
- * The entries a chained `storage=` build may stack on: only those at the tier
- * their source is declared on now (see {@link upstreamEntryIsCurrent}).
- */
-export function currentUpstreamEntries(
-   builtEntries: Record<string, ManifestEntry>,
-   planFacts: Pick<ChainedPlanFacts, "declaredTiersByAddress">,
-): Record<string, ManifestEntry> {
-   return Object.fromEntries(
-      Object.entries(builtEntries).filter(([address, entry]) =>
-         upstreamEntryIsCurrent(address, entry, planFacts),
-      ),
-   );
+   if (!planFacts.namesByAddress?.[address]) return true;
+   return !entryDestination(entry);
 }
 
 /**
@@ -633,7 +501,7 @@ export function currentUpstreamEntries(
  * undefined when it does or the plan does not know the address: it names
  * another connection, or none while another configured connection may share
  * that connection's digest, or the address is withheld. The cases
- * {@link upstreamEntryIsCurrent} leaves out for their connection, not tier.
+ * {@link upstreamEntryIsCurrent} leaves out for their connection.
  */
 export function upstreamConnectionUnproven(
    name: string,
@@ -758,7 +626,8 @@ export function refuseUnprovenUpstreams(
 
 /**
  * A host-instructed build refused because the host supplied an upstream's
- * entry at the wrong tier for the upstream as declared now. Deterministic:
+ * entry that is not a table the build can use ({@link wrongTierDetail}).
+ * Deterministic:
  * the same instructions fail the same way, so `retryable: false`
  * (build_failure_class.ts), and the host sees why.
  */
@@ -775,7 +644,7 @@ export class HostSuppliedWrongTierError extends Error {
             upstreams.map((u) => u.detail).join("; ") +
             `. An instructed build refuses rather than recomputing that ` +
             `upstream from raw; supply the entry for the table the upstream ` +
-            `is declared to have now (with its storageDestinationName).`,
+            `has now.`,
       );
       this.name = "HostSuppliedWrongTierError";
       this.missing = upstreams.map((u) => u.name);
@@ -783,50 +652,31 @@ export class HostSuppliedWrongTierError extends Error {
 }
 
 /**
- * A chained `storage=` build could not stack on its parents because its
- * package serves a model older than its files (its last reload did not
- * compile): the build text is read from those files, which the plan's content
- * addresses do not describe. A shape not carried, with its own code, so the
- * caller refuses it as such.
- */
-export class ChainedPackageStaleError extends ChainedShapeNotCarriedError {
-   /** The code a log or metric carries for it (errorCodeOf). */
-   readonly reason = "package_stale" as const;
-
-   constructor(detail: string) {
-      super(detail);
-      this.name = "ChainedPackageStaleError";
-   }
-}
-
-/** The phrase every wrong-tier detail carries, for a caller that classifies one. */
-export const WRONG_TIER_MARKER = "supplied at the wrong tier";
-
-function tierLabel(tier: string | null): string {
-   return tier === null ? "its warehouse" : `storage destination '${tier}'`;
-}
-
-/**
- * Why an upstream's entry is not used because it is at the wrong tier: where
- * the entry is, and where the upstream is declared now. An unlabeled entry (no
- * `storageDestinationName`) is a warehouse table or a reference that does not
- * say where it lives; until a host labels its references that is every
- * reference to a stored table, so the message says so rather than calling it
- * the table from before a move.
+ * Why an upstream's entry is not current ({@link upstreamEntryIsCurrent}): it
+ * names a storage destination, shares its address with a source on another
+ * connection, names another connection, or names none where another
+ * connection may share its connection's digest.
  */
 export function wrongTierDetail(
    name: string,
    address: string,
-   entry: Pick<ManifestEntry, "storageDestinationName" | "connectionName">,
+   entry: Pick<
+      ManifestEntry,
+      "destination" | "storageDestinationName" | "connectionName"
+   >,
    planFacts: Pick<
       ChainedPlanFacts,
-      | "declaredTiersByAddress"
-      | "connectionsByAddress"
-      | "withheldKeys"
-      | "digestSharedConnections"
+      "connectionsByAddress" | "withheldKeys" | "digestSharedConnections"
    >,
 ): string {
-   // Not current for its connection, not its tier: say so.
+   const destination = entryDestination(entry);
+   if (destination) {
+      return (
+         `'${name}''s manifest entry is a table in storage destination ` +
+         `'${destination}', which a warehouse build cannot ` +
+         `read, so this build does not use it`
+      );
+   }
    if (planFacts.withheldKeys?.has(address)) {
       return (
          `'${name}' shares its content address with a source on another ` +
@@ -846,28 +696,10 @@ export function wrongTierDetail(
          `this build does not use it`
       );
    }
-   if (
-      entry.connectionName === undefined &&
-      connections?.some((c) => planFacts.digestSharedConnections?.has(c))
-   ) {
-      return (
-         `'${name}''s manifest entry names no connection, and another ` +
-         `configured connection may share its connection's digest, so this ` +
-         `build does not use it`
-      );
-   }
-   const declared = planFacts.declaredTiersByAddress?.[address] ?? [];
-   const where = declared.length
-      ? declared.map(tierLabel).join(" or ")
-      : "another tier";
-   const tier = entryTier(entry);
-   const at =
-      tier === null
-         ? "a warehouse table, or a reference that does not say where it lives"
-         : `a table in ${tierLabel(tier)}`;
    return (
-      `'${name}' is declared in ${where}, but its manifest entry is ${at}: ` +
-      `${WRONG_TIER_MARKER}, so this build does not use it`
+      `'${name}''s manifest entry names no connection, and another ` +
+      `configured connection may share its connection's digest, so this ` +
+      `build does not use it`
    );
 }
 
@@ -877,12 +709,18 @@ export function wrongTierDetail(
  *
  * The two lookups are separate on purpose, and that is the security property:
  * `getApiConnection` resolves the SOURCE read from, `getStorageDestination`
- * where the table is WRITTEN. They read disjoint lists, so a `storage=` build
- * can never be steered into a connection by naming it.
+ * where an extract or an admin drop WRITES. They read disjoint lists, so a
+ * write can never be steered into a connection by naming it.
  */
 export interface BuildEnvironment {
    getApiConnection(connectionName: string): ApiConnection;
    getStorageDestination(destinationName: string): ApiConnection;
+   /**
+    * Every configured storage destination: a managed connection's tables
+    * are written with the credentials of the one over its catalog
+    * (managed_build.ts). Absent in test doubles: none.
+    */
+   listStorageDestinations?(): readonly ApiConnection[];
    getEnvironmentPath(): string;
    /**
     * The configured connections that may share a digest with another
@@ -895,36 +733,15 @@ export interface BuildEnvironment {
    /**
     * The scope managed connection `connectionName`'s storage secret was built
     * with when it attached (`managedScopeOf`), attaching it first; undefined
-    * when none is recorded. A same-catalog build holds the files it reads to
-    * it. Absent in test doubles: such a build is refused.
+    * when none is recorded. A build on a managed catalog holds the files it
+    * reads to it (managed_build.ts). Absent in test doubles: such a build
+    * that reads a table is refused.
     */
    managedStorageScope?(
       connectionName: string,
    ): Promise<readonly string[] | undefined>;
    /** For the usage record a metered build emits. */
    getEnvironmentName(): string;
-   /**
-    * The package's text for a chained `storage=` build (the host port's
-    * `chainBuildText`). Absent, a chained build cannot stack on its parents
-    * and is refused.
-    */
-   chainBuildText?(request: ChainBuildRequest): ChainBuildText;
-   /**
-    * Whether a `storage=` build's BigQuery SQL reads only strings compared
-    * byte-exact, read from the catalog as an answer's check reads it (the
-    * host port's; serve/admission_lookup.ts), for its column contract; for
-    * author SQL, each of `columns` judged from a dry run (a column left out
-    * is unproved). Absent, its strings are recorded compared `none`.
-    * `onUnread` is told why when the read failed or saw too little.
-    */
-   bigqueryBuildCompareBinary?(args: {
-      connection: Connection;
-      source: PersistSource;
-      sql: string;
-      /** The build's string output columns, which author SQL is judged by. */
-      columns?: readonly string[];
-      onUnread?: (unread: BigQueryBuildUnread) => void;
-   }): Promise<boolean | ReadonlyMap<string, boolean>>;
    /**
     * The root of the package being built, which the build's reads of author
     * files stay inside. Absent in test doubles: those reads are then confined
@@ -940,52 +757,29 @@ export interface BuildEnvironment {
 }
 
 /**
- * `environment` with the package's `chainBuildText`, for one run of that package. The environment
- * itself is left as it is.
+ * `environment` scoped to one run of `pkg`: its root and its drift handler.
+ * The environment itself is left as it is.
  */
-export function withChainBuildText<E extends BuildEnvironment>(
+export function withPackageScope<E extends BuildEnvironment>(
    environment: E,
    pkg: {
-      chainBuildText(request: ChainBuildRequest): ChainBuildText;
-      bigqueryBuildCompareBinary?: BuildEnvironment["bigqueryBuildCompareBinary"];
       getPackagePath(): string;
       reportIncompatible?(handles: readonly string[]): void;
    },
-   /**
-    * Whether the package serves a model older than its files (a reload that
-    * did not compile), asked at each build: its files are not what the plan's
-    * addresses describe, so no chained build is written from them.
-    */
-   isStale: () => boolean = () => false,
 ): E {
    const scoped = Object.create(environment) as E;
    const packagePath = pkg.getPackagePath();
    scoped.getPackagePath = () => packagePath;
-   scoped.chainBuildText = (request) =>
-      isStale()
-         ? {
-              declined:
-                 `its package ${PACKAGE_STALE_MARKER}: its last reload did ` +
-                 `not compile, so the files a chained build is written from ` +
-                 `are not the model this build was planned from`,
-              code: "package_stale",
-           }
-         : pkg.chainBuildText(request);
-   if (pkg.bigqueryBuildCompareBinary) {
-      scoped.bigqueryBuildCompareBinary = pkg.bigqueryBuildCompareBinary;
-   }
    if (pkg.reportIncompatible) {
       scoped.reportIncompatible = (handles) => pkg.reportIncompatible!(handles);
    }
    return scoped;
 }
 
-/** The phrase a stale package's recompute reason carries, for a reader that classifies one. */
-export const PACKAGE_STALE_MARKER = "serves a model older than its files";
-
 /**
- * The build manifest for a `storage=` build, with storage-held entries removed.
- * The build runs in the source warehouse, so dropping them makes the compiler
+ * The build manifest a warehouse build renders over, with every entry it
+ * cannot read removed: one in a storage destination, or one that is not
+ * current ({@link upstreamEntryIsCurrent}). Dropping them makes the compiler
  * INLINE the upstream (or strictly miss) instead of emitting a cross-engine
  * reference. Database entries keep their dialect-quoted table path so the
  * downstream FROM resolves a case-preserved table on a case-folding engine.
@@ -994,26 +788,25 @@ export const PACKAGE_STALE_MARKER = "serves a model older than its files";
 export function manifestExcludingStorage(
    manifest: Manifest,
    builtEntries: Record<string, ManifestEntry>,
-   planFacts: Pick<ChainedPlanFacts, "declaredTiersByAddress"> = NO_PLAN_FACTS,
+   planFacts: Pick<
+      ChainedPlanFacts,
+      | "namesByAddress"
+      | "connectionsByAddress"
+      | "withheldKeys"
+      | "digestSharedConnections"
+   > = NO_PLAN_FACTS,
 ): Manifest["buildManifest"] {
    const reduced = new Manifest();
    reduced.strict = manifest.strict;
    // Reuse the already dialect-quoted names, not the raw physical names.
    const quoted = manifest.buildManifest.entries;
    for (const [id, entry] of Object.entries(builtEntries)) {
-      // A warehouse entry for a source now declared `storage=` is either the
-      // table from before the move or a stored table a reference did not label
-      // (a reference that omits `storageDestinationName` reads as a warehouse
-      // table): either way its name must never reach warehouse SQL.
       if (
-         !entry.storageDestinationName &&
+         !entryDestination(entry) &&
          quoted[id] &&
          upstreamEntryIsCurrent(id, entry, planFacts)
       ) {
-         if (
-            planFacts.declaredTiersByAddress &&
-            !(id in planFacts.declaredTiersByAddress)
-         ) {
+         if (planFacts.namesByAddress && !(id in planFacts.namesByAddress)) {
             // Kept: the plan does not know this address, so nothing
             // says whether it is current. Logged, since an unlabeled reference
             // here could still be a stored table's name.
@@ -1026,17 +819,6 @@ export function manifestExcludingStorage(
       }
    }
    return reduced.buildManifest;
-}
-
-/**
- * The `storage=` destination name for a build, or undefined for the
- * database path. Managed-tier aliases are resolved by the host and arrive on
- * the wire instruction's `destination`, never here.
- */
-export function resolveStorageDestination(
-   persistSource: PersistSource,
-): string | undefined {
-   return declaredStorage(persistSource);
 }
 
 /**
@@ -1104,11 +886,10 @@ export function builtFromOf(
 
 /**
  * `ManifestEntry.builtFrom` for the stored tables at `addresses` a build
- * read (a `storage=` build that read its upstreams' tables in its
- * destination names them itself), each with its entry's `builtAt`. Sorted by
- * address. Undefined when none has a table.
+ * read, each with its entry's `builtAt`. Sorted by address. Undefined when
+ * none has a table.
  */
-export function builtFromAddresses(
+function builtFromAddresses(
    addresses: readonly string[],
    builtEntries: Readonly<Record<string, ManifestEntry>>,
 ): ManifestEntry["builtFrom"] {
@@ -1119,8 +900,8 @@ export function builtFromAddresses(
       out.push({
          sourceEntityId: address,
          physicalTableName: entry.physicalTableName,
-         ...(entry.storageDestinationName
-            ? { storageDestinationName: entry.storageDestinationName }
+         ...(entryDestination(entry)
+            ? { storageDestinationName: entryDestination(entry) }
             : {}),
          ...(entry.builtAt ? { builtAt: entry.builtAt } : {}),
          // An incremental upstream's boundary as read: an extension's range

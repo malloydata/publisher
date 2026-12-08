@@ -13,7 +13,7 @@ SPDX-License-Identifier: MIT
 What decides whether an intermediate can be carried is not whether it joins,
 but what it reaches. `an-intermediate-reaching-the-warehouse-…` joins a table
 nothing materializes and is recomputed. Here `joined` joins `daily` to
-`daily_counts`, and both are stored in the destination — so the join runs over
+`daily_counts`, and both are stored — so the join runs over
 two stored tables, and `rollup` is built from them, under strict, reading
 neither from the warehouse.
 
@@ -35,13 +35,13 @@ neither from the warehouse.
 
 source: orders is orders_pg.table('public.ctp_orders')
 
-#@ persist name="ctp_daily" storage=lake
+#@ persist name="ctp_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
 }
 
-#@ persist name="ctp_daily_counts" storage=lake
+#@ persist name="ctp_daily_counts"
 source: daily_counts is orders -> {
   group_by: order_date
   aggregate: order_count is count()
@@ -51,7 +51,7 @@ source: joined is daily extend {
   join_one: c is daily_counts on order_date = c.order_date
 }
 
-#@ persist name="ctp_rollup" storage=lake
+#@ persist name="ctp_rollup"
 source: rollup is joined -> {
   aggregate:
     grand_total is total_amount.sum()
@@ -61,9 +61,9 @@ source: rollup is joined -> {
 
 ## Publish
 
-expect binding: daily -> lake
-expect binding: daily_counts -> lake
-expect binding: rollup -> lake
+expect binding: daily -> orders_pg
+expect binding: daily_counts -> orders_pg
+expect binding: rollup -> orders_pg
 expect upstreams: rollup -> reused
 
 ## Query rollup
@@ -88,7 +88,7 @@ Expect:
 
 Rebuild `rollup` alone, reusing both stored parents.
 
-- rollup -> ctp_rollup__g2 @ lake (reused)
+- rollup -> ctp_rollup__g2 (reused)
   reference: daily
   reference: daily_counts
 

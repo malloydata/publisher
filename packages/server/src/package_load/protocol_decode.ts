@@ -80,6 +80,7 @@ const OPTIONAL_MODEL_FIELDS: ReadonlyArray<[keyof SerializedModel, Expect]> = [
    ["givens", "array"],
    ["notebookCells", "array"],
    ["modelSourceText", "string"],
+   ["modelCompiledText", "string"],
    ["dataStyles", "object"],
    ["compileDurationMs", "number"],
    ["problems", "array"],
@@ -89,6 +90,8 @@ const OPTIONAL_MODEL_FIELDS: ReadonlyArray<[keyof SerializedModel, Expect]> = [
    ["renderTagResultsDigest", "string"],
    ["entities", "object"],
    ["governsAccess", "boolean"],
+   ["annotationFindings", "array"],
+   ["authorSql", "object"],
 ];
 
 /** The arrays a planned `SerializedModel.entities` carries. */
@@ -324,6 +327,19 @@ export function checkLoadPackageResult(raw: unknown): LoadPackageResult {
          `a load-package-result has a sourceContentSha that is not a string`,
       );
    }
+   if (
+      raw.indexReach !== undefined &&
+      !(
+         isRecord(raw.indexReach) &&
+         isRecord(raw.indexReach.connectionDigests) &&
+         typeof raw.indexReach.storesNothing === "boolean" &&
+         Array.isArray(raw.indexReach.roots)
+      )
+   ) {
+      throw new PackageLoadProtocolError(
+         `a load-package-result has an indexReach that is not a reach`,
+      );
+   }
    const workflowsRead = raw.packageMetadata.workflowsRead;
    if (
       workflowsRead !== undefined &&
@@ -336,6 +352,19 @@ export function checkLoadPackageResult(raw: unknown): LoadPackageResult {
    ) {
       throw new PackageLoadProtocolError(
          `a load-package-result has a workflowsRead that is not a walk`,
+      );
+   }
+   if (
+      raw.refused !== undefined &&
+      !(
+         isRecord(raw.refused) &&
+         typeof raw.refused.gateText === "string" &&
+         raw.refused.gateText !== "" &&
+         Array.isArray(raw.refused.authorSql)
+      )
+   ) {
+      throw new PackageLoadProtocolError(
+         `a load-package-result has a refused that is not a refusal`,
       );
    }
    for (const model of raw.models) decodeSerializedModel(model);

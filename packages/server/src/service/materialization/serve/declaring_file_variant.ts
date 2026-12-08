@@ -185,34 +185,20 @@ export async function compileDeclaringFileVariant(args: {
       ...(source !== "" ? [source] : []),
       ...(args.alsoRedeclared ?? []),
    ]);
-   // Every other author file that imports the declaring file reads its copy,
-   // so a declaration there (a sibling extension of the redeclared source
-   // that reads a column the stored table lacks) compiles as the author's
-   // model does, and only the query model's run target reads the stored
-   // table. The author's model is left alone when it exports a
-   // redeclared name: the query model imports that name from it.
-   const exported = new Set(
-      (namesModel as { exports?: string[] }).exports ?? [],
-   );
-   const modelHref = overlayKey(pathToFileURL(modelFile));
-   for (const importer of importersOf(namesModel, declaringURL)) {
-      if (
-         overlayKey(importer) === modelHref &&
-         [...redeclared].some((n) => exported.has(n))
-      ) {
-         continue;
-      }
-      const text =
-         overlay.get(overlayKey(importer)) ??
-         (await authorFiles.readIfAny(importer.href));
-      if (text === undefined) continue;
-      const retargeted = importsRetargeted(
-         text,
-         importer,
-         declaringURL,
-         copyURL,
-      );
-      if (retargeted !== undefined) overlay.set(importer.href, retargeted);
+   // The files this variant writes at an author file's URL, from the text
+   // the compile read: read as written, so a file an extract's compile
+   // re-roots is not refused as an edit of it.
+   const written = new Set<string>([overlayKey(declaringURL)]);
+   for (const importer of await retargetImporters({
+      namesModel,
+      modelFile,
+      redeclared,
+      declaringURL,
+      copyURL,
+      overlay,
+      authorFiles,
+   })) {
+      written.add(overlayKey(importer));
    }
    const declaration = await args.declare({
       declaringURL,
@@ -279,12 +265,62 @@ ${extra}`,
       modelPath,
       args.config,
       compiledTextsOf(modelDef),
+      written,
    ).compile(args.queryModelURL, overlay);
    return {
       materializer,
       modelDef: modelDefOf(model as unknown as { _modelDef: ModelDef }),
       runtime: runtime as unknown as GraftRuntime,
    };
+}
+
+/**
+ * Every other author file that imports the declaring file reads its copy,
+ * so a declaration there (a sibling extension of the redeclared source that
+ * reads a column the stored table lacks) compiles as the author's model
+ * does, and only the query model's run target reads the stored table. The
+ * author's model is left alone when it exports a redeclared name: the query
+ * model imports that name from it. Each retargeted file is set in
+ * `overlay`; returns their URLs.
+ */
+async function retargetImporters(args: {
+   namesModel: ModelDef;
+   modelFile: string;
+   redeclared: ReadonlySet<string>;
+   declaringURL: URL;
+   copyURL: URL;
+   overlay: Map<string, string>;
+   authorFiles: GeneratedFiles;
+}): Promise<URL[]> {
+   const { namesModel, redeclared, declaringURL, copyURL, overlay } = args;
+   const exported = new Set(
+      (namesModel as { exports?: string[] }).exports ?? [],
+   );
+   const modelHref = overlayKey(pathToFileURL(args.modelFile));
+   const retargetedURLs: URL[] = [];
+   for (const importer of importersOf(namesModel, declaringURL)) {
+      if (
+         overlayKey(importer) === modelHref &&
+         [...redeclared].some((n) => exported.has(n))
+      ) {
+         continue;
+      }
+      const text =
+         overlay.get(overlayKey(importer)) ??
+         (await args.authorFiles.readIfAny(importer.href));
+      if (text === undefined) continue;
+      const retargeted = importsRetargeted(
+         text,
+         importer,
+         declaringURL,
+         copyURL,
+      );
+      if (retargeted !== undefined) {
+         overlay.set(importer.href, retargeted);
+         retargetedURLs.push(importer);
+      }
+   }
+   return retargetedURLs;
 }
 
 /**

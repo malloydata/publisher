@@ -3,7 +3,7 @@
 
 /**
  * The binding's lifecycle, through the facade, on a fake clock: the commit at
- * a freshness edge, the `storage=` tier's unread retry, the order commits
+ * a freshness edge, the unread retry, the order commits
  * run in, a released package's timers, and simulation answering every read
  * the lifecycle makes on its own (a retry, the rebind after a failed stored
  * read), not only the bind's.
@@ -17,11 +17,7 @@ import {
 } from "../../test_helpers/materialization_test_fixtures";
 import { contractFor } from "../../test_helpers/contract_fixture";
 import type { Model } from "../model";
-import type {
-   FreshnessManifest,
-   ManifestEntry,
-   ObservedColumns,
-} from "./domain/types";
+import type { FreshnessManifest, ObservedColumns } from "./domain/types";
 import { PackageMaterialization } from "./package_materialization";
 
 const ADDRESS = "build-orders";
@@ -37,7 +33,6 @@ function fakeModel() {
       setStringCapabilityReader: () => {},
       setScopeFactsRecorder: () => {},
       setServedCopyContext: () => {},
-      setServeDestinationConfig: () => {},
       refreshStringCapabilities: async () => {},
       recordScopeFactsOver: async () => {},
       persistedViewBuilds: () => [],
@@ -71,7 +66,7 @@ function fakeModel() {
  * `#(materialize)` table and eligible, whose warehouse read counts and fails.
  */
 async function facade(models: Map<string, Model> = new Map()) {
-   const state = { warehouseReads: 0, storageReads: 0 };
+   const state = { warehouseReads: 0 };
    const failing = (count: () => void) => ({
       dialectName: "duckdb",
       runSQL: async () => {
@@ -112,15 +107,6 @@ async function facade(models: Map<string, Model> = new Map()) {
          }),
       ),
    );
-   m.setServeDestinationConfig(
-      () =>
-         ({
-            connections: {
-               lookupConnection: async () =>
-                  failing(() => state.storageReads++),
-            },
-         }) as never,
-   );
    return { m, state };
 }
 
@@ -144,16 +130,6 @@ const database = (windowSeconds?: number): FreshnessManifest =>
 
 const readAs = (o: ObservedColumns): ReadonlyMap<string, ObservedColumns> =>
    new Map([[ADDRESS, o]]);
-
-const storageEntries = (): Record<string, ManifestEntry> => ({
-   "stored-orders": {
-      sourceEntityId: "stored-orders",
-      sourceName: "orders",
-      physicalTableName: "orders_s",
-      storageDestinationName: "lake",
-      contract: contractFor(),
-   } as unknown as ManifestEntry,
-});
 
 async function settle(): Promise<void> {
    for (let i = 0; i < 200; i++) await Promise.resolve();
@@ -206,41 +182,38 @@ describe("the commit at a freshness edge", () => {
    });
 });
 
-describe("the storage= tier's unread retry", () => {
-   it("reads again with the database tier's backoff while the read fails", async () => {
+describe("the unread retry", () => {
+   it("reads again with a backoff while the read fails", async () => {
       const { m, state } = await facade();
       m.bind({
-         storage: storageEntries(),
-         storageObserved: new Map([
-            ["stored-orders", { unread: "catalog_query_failed" as const }],
-         ]),
+         database: database(),
+         databaseAsGiven: true,
+         observed: readAs({ unread: "catalog_query_failed" }),
       });
       const at: number[] = [];
       let elapsed = 0;
       for (let step = 0; step < 40; step++) {
-         const before = state.storageReads;
+         const before = state.warehouseReads;
          await advance(1_000);
          elapsed += 1_000;
-         if (state.storageReads > before) {
+         if (state.warehouseReads > before) {
             at.push(elapsed);
             elapsed = 0;
          }
       }
       expect(at.slice(0, 4)).toEqual([1_000, 2_000, 4_000, 8_000]);
-      expect(state.warehouseReads).toBe(0);
    });
 
    it("schedules nothing once the package is released", async () => {
       const { m, state } = await facade();
       m.bind({
-         storage: storageEntries(),
-         storageObserved: new Map([
-            ["stored-orders", { unread: "catalog_query_failed" as const }],
-         ]),
+         database: database(),
+         databaseAsGiven: true,
+         observed: readAs({ unread: "catalog_query_failed" }),
       });
       m.dispose();
       await advance(120_000);
-      expect(state.storageReads).toBe(0);
+      expect(state.warehouseReads).toBe(0);
    });
 });
 

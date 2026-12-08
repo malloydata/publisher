@@ -1,0 +1,58 @@
+CLEAN org/env/clean
+FAILS org/env/mixed
+  org/env/mixed/model.malloy:3 index-retired-key
+  org/env/mixed/model.malloy:5 doc-invalid
+  org/env/mixed/model.malloy:7 carries-invalid
+  org/env/mixed/model.malloy:11 annotation-old-key-form
+  org/env/mixed/model.malloy:14 materialize-invalid
+FAILS org/env/near-miss
+  org/env/near-miss/model.malloy:2 materialization-near-miss
+  org/env/near-miss/model.malloy:3 materialization-near-miss
+  org/env/near-miss/model.malloy:5 materialization-near-miss
+  org/env/near-miss/model.malloy:7 materialization-near-miss
+  org/env/near-miss/model.malloy:9 materialization-near-miss
+  org/env/near-miss/model.malloy:11 materialization-near-miss
+  org/env/near-miss/model.malloy:13 annotation-gate-near-miss
+  org/env/near-miss/model.malloy:15 test-invalid
+FAILS org/env/persist-keys
+  org/env/persist-keys/positions.malloy:1 deprecated-persist-keys
+  org/env/persist-keys/positions.malloy:5 deprecated-persist-keys
+  org/env/persist-keys/positions.malloy:10 persist-retired-key
+  org/env/persist-keys/positions.malloy:16 persist-retired-key
+  org/env/persist-keys/positions.malloy:25 persist-retired-key
+  org/env/persist-keys/positions.malloy:28 persist-retired-key
+  org/env/persist-keys/positions.malloy:33 persist-retired-key
+  org/env/persist-keys/rules.malloy:1 deprecated-persist-keys
+  org/env/persist-keys/rules.malloy:5 persist-retired-key
+  org/env/persist-keys/rules.malloy:7 storage-rewritten
+  org/env/persist-keys/rules.malloy:9 storage-rewritten
+  org/env/persist-keys/rules.malloy:12 storage-rewritten
+  org/env/persist-keys/rules.malloy:14 doc-invalid
+  org/env/persist-keys/rules.malloy:16 index-invalid
+  org/env/persist-keys/rules.malloy:19 materialize-invalid
+  org/env/persist-keys/rules.malloy:24 persist-retired-key
+  org/env/persist-keys/rules.malloy:28 rollup-invalid
+  org/env/persist-keys/rules.malloy:30 materialize-retired-key
+  org/env/persist-keys/rules.malloy:34 storage-rewritten
+FAILS org/env/statement-notes
+  org/env/statement-notes/statements.malloy:7 classification-invalid
+  org/env/statement-notes/statements.malloy:11 doc-invalid
+  org/env/statement-notes/statements.malloy:16 index-invalid
+  org/env/statement-notes/statements.malloy:18 index-invalid
+  org/env/statement-notes/statements.malloy:20 doc-invalid
+  org/env/statement-notes/statements.malloy:24 doc-invalid
+  org/env/statement-notes/statements.malloy:28 column-invalid
+  org/env/statement-notes/statements.malloy:32 doc-invalid
+  org/env/statement-notes/statements.malloy:36 doc-invalid
+  org/env/statement-notes/statements.malloy:39 doc-invalid
+  org/env/statement-notes/statements.malloy:43 classification-invalid
+  org/env/statement-notes/statements.malloy:47 doc-invalid
+  org/env/statement-notes/statements.malloy:51 doc-invalid
+  org/env/statement-notes/statements.malloy:57 doc-invalid
+  org/env/statement-notes/trailing.malloy:17 doc-invalid
+  org/env/statement-notes/trailing.malloy:19 doc-invalid
+  org/env/statement-notes/trailing.malloy:25 classification-invalid
+  org/env/statement-notes/trailing.malloy:35 doc-invalid
+  org/env/statement-notes/trailing.malloy:39 doc-invalid
+WARNS org/env/warns
+  org/env/warns/model.malloy:2 deprecated-persist-keys

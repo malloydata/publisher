@@ -238,9 +238,9 @@ The running server serves its full OpenAPI spec at `http://localhost:4000/api-do
   [docs/materialization.md](docs/materialization.md).
 - **Roll up.** `#(rollup)` rolls a measure up to a coarse grain so covered queries read a
   small table instead of the fact table — [docs/preaggregation.md](docs/preaggregation.md).
-- **Store it where you like.** Materialize into a [DuckLake](docs/ducklake.md) storage tier, attach a
-  DuckLake catalog read-only, and run offline or air-gapped —
-  [docs/persist-storage-tutorial.md](docs/persist-storage-tutorial.md).
+- **Store it where you like.** Attach a [DuckLake](docs/ducklake.md) catalog read-only and run
+  offline or air-gapped, or copy a query's rows into a lake with an
+  [extract](docs/extracts.md) (in development).
 - **Attribute every query.** [Query metadata](docs/query-metadata.md) tags each statement with a team,
   a workload, a request id, so the warehouse's own reporting can say who asked.
 

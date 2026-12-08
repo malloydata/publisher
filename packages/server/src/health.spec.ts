@@ -337,6 +337,40 @@ describe("performGracefulShutdownAfterDrain", () => {
       expect(calls.slice(close + 1)).toEqual(["exit:0"]);
    });
 
+   it("writes an access record still waiting for its storage read before it closes the logger", async () => {
+      const { withAccessRecord } = await import("./service/access_record");
+      let settle: (outcome: {
+         storageReadUnavailable: "log_emptied";
+      }) => void = () => undefined;
+      await withAccessRecord(
+         { environment: "env", package: "pkg", adHoc: true },
+         undefined,
+         async (audit) => {
+            audit.storageRead = new Promise((resolve) => (settle = resolve));
+         },
+      );
+      // The read settles a little after the last step before the logger
+      // closes, so only a shutdown that waits for the record writes it.
+      (logger.info as unknown as ReturnType<typeof spyOn>).mockImplementation(((
+         msg: string,
+      ) => {
+         calls.push(`info:${msg}`);
+         if (msg === "Package-load worker pool shut down") {
+            setTimeout(
+               () => settle({ storageReadUnavailable: "log_emptied" }),
+               20,
+            );
+         }
+         return logger;
+      }) as never);
+      const health = await freshHealth();
+      await health.performGracefulShutdownAfterDrain(idle(), idle(), 0);
+
+      const record = calls.indexOf("info:Access record");
+      expect(record).toBeGreaterThanOrEqual(0);
+      expect(record).toBeLessThan(calls.indexOf("close"));
+   });
+
    it("skips the wait when the graceful-close timeout is 0", async () => {
       const health = await freshHealth();
       await health.performGracefulShutdownAfterDrain(idle(), idle(), 0);

@@ -15,7 +15,10 @@
  */
 
 export { PackageMaterialization } from "./package_materialization";
-export { BUILD_PLAN_REFRESH_WAIT_MS } from "./plan_lifecycle";
+export {
+   BUILD_PLAN_REFRESH_WAIT_MS,
+   reportRefusedLoadPlan,
+} from "./plan_lifecycle";
 export { withNameProblems } from "./plan/load_gate_text";
 export { withheldKeysOf, withoutWithheldKeys } from "./plan/addressing";
 export { connectionMismatch, connectionsByAddress } from "./serve/bind";
@@ -27,10 +30,21 @@ export {
 export { removeStaleBuildDirs } from "./run/materialization_build_session";
 export { MaterializationService } from "./run/materialization_service";
 export { keptTablesResolverFor, Reclaimer } from "./run/reclaimer";
+// The extract binding confirms a generation's snapshot as its build does.
+export { snapshotsChanging } from "./run/extract_catalog";
+// A generated extract refuses an inferred-exact column its readers' gates read.
+export { gateReadsOfSource, queryFilterReadsOfQuery } from "./reads/gate_reads";
+// The package supplies the describe a staged extract build reads.
+export type { OriginDescribe } from "./host";
 export { isUsableTableName } from "./run/manifest_loader";
 export { MaterializationScheduler } from "./run/materialization_scheduler";
 // The statements the raw-SQL route tries, in order (Postgres needs row_to_json).
-export { driverStatements, wrappedRows } from "./run/warehouse_sql";
+export {
+   driverStatements,
+   field as resultField,
+   wrappedRows,
+} from "./run/warehouse_sql";
+export { fromSubselect } from "./subselect";
 export {
    readUpstreamSchemas,
    type UpstreamReadFailure,
@@ -38,15 +52,7 @@ export {
 export { readTargetContainers } from "./run/target_container_read";
 export type * from "./host";
 export type { SynthesizedRuntimeFactory } from "./text/generated_files";
-export { chainBuildStringReads } from "./reads/chain_string_reads";
-export { planChainBuildText } from "./serve/served_copy_serve";
-export { destinationOfAlias } from "./serve/served_copy_config";
-export { bigqueryBuildCompareBinary } from "./serve/collation/bigquery_build";
-export {
-   type DestinationAbsence,
-   SimulationCache,
-   simulateBuild,
-} from "./simulated_build";
+export { SimulationCache, simulateBuild } from "./simulated_build";
 export { simulationNoteMessage } from "./simulation_facts";
 export {
    readColumnCollations,

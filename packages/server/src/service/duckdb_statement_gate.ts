@@ -185,14 +185,16 @@ let active = false;
 async function acquireUnlessAborted(
    connection: object,
    signal: AbortSignal | undefined,
-): Promise<(() => void) | undefined> {
+): Promise<(() => Promise<void>) | undefined> {
    if (signal?.aborted) return undefined;
    const ticket = gateRequested(connection);
    const acquired = gateOf(connection)
       .acquire()
       .then((release) => {
          ticket.granted();
-         return () => {
+         return async () => {
+            const finishing = ticket.finishing(inHoldOf(connection));
+            if (finishing) await finishing;
             ticket.released();
             release();
          };
@@ -235,12 +237,36 @@ async function exclusive<T>(
       throw error;
    }
    ticket.granted();
+   // The result, or the error, goes back now; the session is handed on only
+   // once the run's own work on it after the statement (statement_timing.ts's
+   // `beforeRelease`) is done, so that work delays the next statement on the
+   // session, never this one's caller. It runs after a failed statement too,
+   // which may have read storage before it failed. `finishing` never rejects.
+   const handOn = () => {
+      const finishing = ticket.finishing(inHoldOf(connection));
+      if (!finishing) {
+         ticket.released();
+         release();
+         return;
+      }
+      void finishing.then(() => {
+         ticket.released();
+         release();
+      });
+   };
    try {
-      return await fn();
-   } finally {
-      ticket.released();
-      release();
+      const result = await fn();
+      handOn();
+      return result;
+   } catch (error) {
+      handOn();
+      throw error;
    }
+}
+
+/** Runs its argument as part of a hold of `connection`'s gate: a statement it runs there passes straight through. */
+function inHoldOf(connection: object): <T>(fn: () => Promise<T>) => Promise<T> {
+   return (fn) => holding.run({ connection, held: true }, fn);
 }
 
 function gateOf(connection: object): Mutex {
@@ -335,7 +361,9 @@ export function installDuckDBStatementGate(): void {
          }
       } finally {
          hold.held = false;
-         release();
+         // Not awaited: the stream's caller does not wait for the work after
+         // it, which holds the session until it is done.
+         void release();
       }
    };
    active = true;

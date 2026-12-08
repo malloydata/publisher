@@ -24,6 +24,8 @@ export type BuildPlan = components["schemas"]["BuildPlan"];
 export type BuildManifestResult = components["schemas"]["BuildManifest"];
 export type ManifestEntry = components["schemas"]["ManifestEntry"];
 
+export { entryDestination } from "./physical_table";
+
 /**
  * What an incremental refresh's late-row check found below one delta's lower
  * bound (run/incremental_apply.ts, `countLateRows`): rows the source holds,
@@ -137,7 +139,7 @@ export interface FreshnessAwareManifestEntry {
     * since its build: the columns it holds now, on its connection, but those
     * the bind left out. Its leg reads it through a typed `virtual()` source
     * over them, each moved column read by the one stored-column read plan (a
-    * faithful cast, or left out), as a `storage=` table is read; Malloy's
+    * faithful cast, or left out); Malloy's
     * substitution, which no cast reaches, is never used for it. Internal,
     * never on the wire.
     */
@@ -166,7 +168,7 @@ export interface FreshnessAwareManifestEntry {
    connectionName?: string;
    dataAsOf?: string;
    freshnessWindowSeconds?: number;
-   freshnessFallback?: "live" | "stale_ok" | "fail";
+   freshnessFallback?: "live" | "stale_ok";
    /**
     * The database table's columns as its build captured them (the wire
     * entry's `schema`), in DuckDB's spelling; absent for a table whose
@@ -334,8 +336,8 @@ export type KeptTableReason =
  * reused: one at an author's exact `name=` (`author_name`), which Publisher
  * never drops; one in a storage destination that is no longer configured
  * (`destination_missing`), which it cannot reach; or one at the name the
- * source is served under now, left in its old place by a `storage=` or tier
- * move (`may_be_served`), which may be the very table served.
+ * source is served under now, left in its old place by a move
+ * (`may_be_served`), which may be the very table served.
  */
 export interface KeptTable extends TableRecord {
    sourceEntityId: string;
@@ -355,4 +357,25 @@ const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set([
 /** Whether a run with `status` has not settled: it may still write. */
 export function isActiveRun(status: string): boolean {
    return !TERMINAL_RUN_STATUSES.has(status);
+}
+
+/**
+ * A build-plan source's `annotationFields`: each top-level key of its `#@`
+ * route, a string, or a list of strings for a list-valued key
+ * (`merge_key=["a","b"]`). The keys the control plane reads (`name`,
+ * `refresh`) are always strings: a list written there is left out.
+ */
+export type AnnotationFields = Record<string, string | string[]> & {
+   name?: string;
+   refresh?: string;
+};
+
+/** The columns an {@link AnnotationFields} `merge_key` names, a string standing for one; undefined when it names none. */
+export function mergeKeyColumns(
+   value: string | string[] | undefined,
+): string[] | undefined {
+   const names = (typeof value === "string" ? [value] : (value ?? []))
+      .map((n) => n.trim())
+      .filter((n) => n.length > 0);
+   return names.length > 0 ? names : undefined;
 }

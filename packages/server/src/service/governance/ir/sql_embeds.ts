@@ -6,8 +6,8 @@
  * `sql_select` under a node, and the source struct(s) each embed reads.
  *
  * One reading, shared by the load's gate check (`sql_embed_gates.ts`), the
- * reach walk (`reachableSourceIDs`) and the served copy's cross-connection
- * check (`serve/sql_embed_reads.ts`), so none of them can disagree on what an
+ * reach walk (`reachableSourceIDs`) and the served copy's bare-embed check
+ * (`serve/sql_embed_reads.ts`), so none of them can disagree on what an
  * embed reads. The IR shape relied on is pinned in `sql_embed_gates.spec.ts`.
  *
  * Pure.
