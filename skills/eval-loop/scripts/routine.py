@@ -75,6 +75,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 EVAL = HERE / "eval.py"
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
+import ledger  # noqa: E402
 from score_retrieval import split_line  # noqa: E402
 
 DONE, STEP_FAILED, CANNOT_START, NEEDS_A_LOOK, NO_NUMBER = 0, 1, 3, 4, 5
@@ -102,7 +103,7 @@ def by_split(run: pathlib.Path, set_dir: pathlib.Path | None) -> dict[str, dict[
     if set_dir is None or not (run / "events.jsonl").is_file():
         return {}
     split = {c.get("qid"): c.get("split") or "dev"
-             for c in read_jsonl(set_dir / "cases.jsonl")}
+             for c in ledger.read_cases(set_dir)}
     out: dict[str, dict[str, Any]] = {}
     for q, v in verdicts(run).items():
         if v["passed"] is None:
@@ -152,7 +153,7 @@ def secondary(run: pathlib.Path, set_dir: pathlib.Path | None) -> dict[str, Any]
     from flip_table import passed
     from ledger import read_jsonl
     events = read_jsonl(run / "events.jsonl") if (run / "events.jsonl").is_file() else []
-    cases = {c["qid"]: c for c in read_jsonl(set_dir / "cases.jsonl")} if (
+    cases = {c["qid"]: c for c in ledger.read_cases(set_dir)} if (
         set_dir and (set_dir / "cases.jsonl").is_file()) else {}
     scores = {e["qid"]: e.get("verdict") for e in events if e.get("kind") == "score"
               and passed(e.get("verdict")) is not None}

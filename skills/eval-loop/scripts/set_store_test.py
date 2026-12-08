@@ -54,7 +54,7 @@ class RoundTrip(unittest.TestCase):
         self.assertEqual((len(rows["case"]), len(rows["golden"]), len(rows["set_meta"])), (4, 3, 1))
         counts = set_store.write_set("t", rows, self.tmp / "b")
         self.assertEqual((counts["cases"], counts["goldens"]), (4, 3))
-        back = {json.loads(l)["qid"]: json.loads(l) for l in (self.tmp / "b" / "cases.jsonl").read_text().splitlines()}
+        back = {c["qid"]: c for c in set_store.read_cases(self.tmp / "b")}
         for c in CASES:
             got = dict(back[c["qid"]])
             got.pop("caseRevision")
@@ -68,6 +68,38 @@ class RoundTrip(unittest.TestCase):
         self.assertEqual(json.loads((self.tmp / "b" / "set.json").read_text())["conventions"], ["c"])
         sl = json.loads((self.tmp / "b" / "slices.json").read_text())
         self.assertEqual(sorted(sl["half-a"]["qids"] + sl["half-b"]["qids"]), sorted(c["qid"] for c in CASES))
+
+    def test_the_held_out_keys_are_sealed_and_read_back(self):
+        make_set(self.tmp / "a")
+        (self.tmp / "a" / "gold" / "t-gap.json").write_text(json.dumps({"qid": "t-gap", "truthQuery": "run: g"}))
+        rows = set_store.rows_from_set(self.tmp / "a", "t", "w", "2026-12-02T00:00:00")
+        b = self.tmp / "b"
+        set_store.write_set("t", rows, b)
+        working = {json.loads(l)["qid"]: json.loads(l) for l in (b / "cases.jsonl").read_text().splitlines()}
+        # The working copy holds every question, and the dev keys only.
+        self.assertEqual(sorted(working), sorted(c["qid"] for c in CASES))
+        self.assertIn("golden", working["t-scalar"])
+        for q in ("t-rows", "t-gap"):
+            self.assertNotIn("golden", working[q])
+            self.assertTrue(working[q]["keySealed"])
+            self.assertEqual(working[q]["question"], next(c["question"] for c in CASES if c["qid"] == q))
+        self.assertNotIn("says no", (b / "cases.jsonl").read_text())
+        self.assertTrue((b / "gold" / "t-scalar.json").is_file())
+        self.assertFalse((b / "gold" / "t-gap.json").exists())
+        self.assertTrue((b / "held-out" / "gold" / "t-gap.json").is_file())
+        self.assertIn("says no", (b / "held-out" / "cases.jsonl").read_text())
+        # A reader that scores puts them back, and the set's version is the
+        # unsealed file's.
+        back = {c["qid"]: c for c in set_store.read_cases(b)}
+        self.assertEqual(back["t-gap"]["golden"]["rubric"], "says no")
+        self.assertNotIn("keySealed", back["t-gap"])
+        self.assertEqual(set_store.ledger.gold_record(b, "t-gap"), b / "held-out" / "gold" / "t-gap.json")
+        unsealed = "".join(set_store.ledger.json.dumps(c, ensure_ascii=False) + "\n" for c in set_store.read_cases(b))
+        self.assertEqual(set_store.ledger.cases_bytes(b), unsealed.encode())
+        # Sealing again changes nothing.
+        before = (b / "cases.jsonl").read_bytes()
+        self.assertEqual(set_store.ledger.seal_set(b), 0)
+        self.assertEqual((b / "cases.jsonl").read_bytes(), before)
 
     def test_eval_toml_is_kept(self):
         make_set(self.tmp / "a")

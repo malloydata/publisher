@@ -121,6 +121,7 @@ def holds_value(golden: dict[str, Any]) -> bool:
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]
                        / "eval-answer" / "scripts"))
 from score_retrieval import KINDS_BY_TARGET  # noqa: E402
+import ledger  # noqa: E402
 
 TARGET_TYPES = tuple(KINDS_BY_TARGET)
 
@@ -217,6 +218,9 @@ def read_cases(path: pathlib.Path) -> tuple[list[dict[str, Any]], list[str]]:
     """
     cases: list[dict[str, Any]] = []
     findings: list[str] = []
+    # A set's own file keeps its holdout and test keys sealed (ledger.seal_set):
+    # they are read back in, so a sealed case is checked with its key.
+    sealed = ledger.sealed_keys(path.parent) if path.name == "cases.jsonl" else {}
     for n, line in enumerate(path.read_text().splitlines(), start=1):
         if not line.strip():
             continue
@@ -228,7 +232,7 @@ def read_cases(path: pathlib.Path) -> tuple[list[dict[str, Any]], list[str]]:
         if not isinstance(parsed, dict):
             findings.append(f"{path.name}:{n}: not a JSON object")
             continue
-        cases.append(parsed)
+        cases.append(ledger.unseal(parsed, sealed))
     return cases, findings
 
 
@@ -496,6 +500,10 @@ def main() -> int:
 
     if a.stamp:
         stamped = stamp_cases(cases_path, cases)
+        if a.cases == "cases.jsonl":
+            # The holdout and test keys go to the sealed folder, from the
+            # first write of the set (a stamp writes a sealed case whole).
+            ledger.seal_set(a.set_dir)
         print(f"stamped {stamped} question(s)"
               + (" (existing stamps left alone)" if stamped < len(cases) else ""))
 

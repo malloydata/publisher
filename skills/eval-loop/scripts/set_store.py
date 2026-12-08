@@ -33,6 +33,10 @@ Rules, each defined here once:
   `verified` and `reject` to `invalid`. `record.py review` is the only writer
   of a review.
 
+- The keys of the holdout and test questions are not in the working copy.
+  `write_set` moves them to `<set>/held-out/` (ledger.seal_set), and
+  `rows_from_set` reads them back from there (ledger.read_cases).
+
 `pull_set.py` reads the rows through the history package's Malloy model and calls
 `write_set`; `record.py` calls `rows_from_set` to store new cases.
 """
@@ -41,7 +45,13 @@ from __future__ import annotations
 import hashlib
 import json
 import pathlib
+import sys
 from typing import Any, Iterable
+
+# ledger.py owns where a set's keys are (the working copy, and the sealed
+# held-out folder).
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
+import ledger  # noqa: E402
 
 # The case fields that have a column of their own. Every other field of a case
 # is kept whole in `extra_json`, so a set goes in and comes out the same.
@@ -96,6 +106,12 @@ def read_jsonl(path: pathlib.Path) -> list[dict]:
     return [json.loads(l) for l in path.read_text().splitlines() if l.strip()]
 
 
+def read_cases(set_dir: pathlib.Path) -> list[dict]:
+    """The set's cases with every key in place, the sealed held-out keys
+    included (ledger.read_cases)."""
+    return ledger.read_cases(set_dir)
+
+
 # ---------------------------------------------------------------- set -> rows
 
 def case_row(c: dict, target: str, wf: str, at: str, state: str | None = None) -> dict:
@@ -141,11 +157,11 @@ def rows_from_set(set_dir: pathlib.Path, target: str, wf: str, at: str,
     a qid to the golden status to store, over the one the case carries."""
     keep = set(only) if only is not None else None
     out: dict[str, list[dict]] = {"case": [], "golden": [], "set_meta": []}
-    for c in read_jsonl(set_dir / "cases.jsonl"):
+    for c in read_cases(set_dir):
         if keep is not None and c.get("qid") not in keep:
             continue
         out["case"].append(case_row(c, target, wf, at))
-        rec_path = set_dir / "gold" / f"{c['qid']}.json"
+        rec_path = ledger.gold_record(set_dir, c["qid"])
         rec = json.loads(rec_path.read_text()) if rec_path.is_file() else None
         g = golden_row(c, rec, target, wf, at, (statuses or {}).get(c["qid"]))
         if g:
@@ -257,8 +273,7 @@ def halves(qids: list[str]) -> dict[str, dict[str, list[str]]]:
 
 
 # The package that holds every target's history and truth model, one per
-# environment. Named here, not imported, to keep this module free of the
-# eval-answer path; check_contamination.HISTORY_PACKAGE is the same name.
+# environment. check_contamination.HISTORY_PACKAGE is the same name.
 HISTORY_PACKAGE = "optimization"
 
 
@@ -293,9 +308,11 @@ def write_set(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path) -
     reviews = mine.get("review", [])
     set_dir.mkdir(parents=True, exist_ok=True)
     gold = set_dir / "gold"
-    if gold.is_dir():
-        for f in gold.glob("*.json"):
-            f.unlink()
+    for d in (gold, set_dir / ledger.SEALED / "gold"):
+        if d.is_dir():
+            for f in d.glob("*.json"):
+                f.unlink()
+    (set_dir / ledger.SEALED / "cases.jsonl").unlink(missing_ok=True)
     gold.mkdir(exist_ok=True)
     counts = {"cases": 0, "goldens": 0, "not_selected": 0}
     out, rest = [], []
@@ -321,4 +338,7 @@ def write_set(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path) -
     set_json = moved_truth(target, loads(next(iter(meta.values()))["set_json"]))
     (set_dir / "set.json").write_text(json.dumps(set_json, indent=2, ensure_ascii=False) + "\n")
     (set_dir / "slices.json").write_text(json.dumps(halves([c["qid"] for c in out]), indent=1) + "\n")
+    # The holdout and test keys go to the sealed folder: the conductor reads
+    # the working copy, and never those.
+    ledger.seal_set(set_dir)
     return counts

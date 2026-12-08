@@ -57,6 +57,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 
 import config  # noqa: E402
+import ledger  # noqa: E402
 from optimization_package import install_for, read, read_actual  # noqa: E402
 from workload_from_logs import workload  # noqa: E402
 import attempts  # noqa: E402
@@ -83,15 +84,14 @@ def judged_keys(workdir: pathlib.Path) -> tuple[dict[str, Key], set[str]]:
     keys: dict[str, Key] = {}
     seen: set[str] = set()
     for f in sorted((workdir / "judging").glob("*/cases.jsonl")):
-        for line in f.read_text(encoding="utf-8").splitlines():
-            c = json.loads(line) if line.strip() else {}
+        for c in ledger.read_cases(f.parent):
             if not c.get("source"):
                 continue
             seen.add(str(c["source"]))
             g = c.get("golden") or {}
             if g.get("status") == "verified":
                 keys.setdefault(str(c["source"]),
-                                (f.parent.name, g, f.parent / "gold" / f"{c.get('qid')}.json", c))
+                                (f.parent.name, g, ledger.gold_record(f.parent, str(c.get("qid"))), c))
     return keys, seen - set(keys)
 
 

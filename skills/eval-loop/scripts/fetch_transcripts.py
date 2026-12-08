@@ -72,6 +72,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 import hosted_query  # noqa: E402
+import ledger  # noqa: E402
 import log_transcript as lt  # noqa: E402
 
 # A logged get_context call and the retrieval service's own row for it are
@@ -531,7 +532,7 @@ def main(argv: list[str] | None = None) -> int:
                          f"<package>, got {a.logs_scope!r}")
     a.logs_organization, a.logs_environment, a.logs_package = [p.strip() for p in parts]
 
-    cases = read_jsonl(a.set_dir / "cases.jsonl")
+    cases = ledger.read_cases(a.set_dir)
     if a.only:
         want = {q.strip() for q in a.only.split(",")}
         cases = [c for c in cases if c["qid"] in want]

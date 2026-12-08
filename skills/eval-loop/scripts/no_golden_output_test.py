@@ -164,7 +164,10 @@ class NoGoldenIsPrinted(unittest.TestCase):
                                                        "https://d", "--environment", "demo"]))
         self.assertEqual(rc, 0)
         self.assertNoGolden(text)
-        self.assertIn(ROW_NAME, (self.tmp / "set" / "cases.jsonl").read_text())  # the set itself holds the keys
+        # The set holds the keys: the holdout key in the sealed folder, never
+        # in the working copy the conductor reads.
+        self.assertNotIn(ROW_NAME, (self.tmp / "set" / "cases.jsonl").read_text())
+        self.assertIn(ROW_NAME, (self.tmp / "set" / "held-out" / "cases.jsonl").read_text())
 
 
 class TheScriptsSayWhatTheyPrint(unittest.TestCase):

@@ -337,7 +337,8 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
 
 
 def dataset_sha(set_dir: pathlib.Path) -> str | None:
-    """Content hash of the set: `cases.jsonl` plus `set.json`.
+    """Content hash of the set: `cases.jsonl` plus `set.json`, with the sealed
+    held-out keys read back in (`cases_bytes`).
 
     Separate from the model's sha ON PURPOSE. A golden repair is not a model
     change, and one pin covering both would make every answer-key fix read as an
@@ -353,7 +354,7 @@ def dataset_sha(set_dir: pathlib.Path) -> str | None:
         f = set_dir / name
         h.update(name.encode())
         h.update(b"\0")
-        h.update(f.read_bytes() if f.exists() else b"")
+        h.update(cases_bytes(set_dir) if name == "cases.jsonl" else f.read_bytes() if f.exists() else b"")
         h.update(b"\0")
     return h.hexdigest()
 
@@ -426,6 +427,142 @@ def run_config(**fields: Any) -> dict[str, Any]:
 
 def read_jsonl(p: pathlib.Path) -> list[dict[str, Any]]:
     return [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
+
+
+# --- the sealed held-out keys -------------------------------------------------
+#
+# A set's working copy (`cases.jsonl`, `gold/`) holds every question, and the
+# keys of its dev questions only. The keys of the holdout and test questions
+# are kept in `<set>/held-out/`: its `cases.jsonl` holds each question's key
+# fields and nothing else, and its `gold/` the derivation records. The
+# conductor may read the working copy and never the sealed folder
+# (eval-loop's concepts.md, "Who reads which key"). Every script that scores or
+# checks a key reads the set through `read_cases` and `gold_record`, which put
+# the sealed keys back.
+#
+# A working line that carries a key wins over the seal: a writer that read the
+# set through `read_cases` and wrote it back whole puts held-out keys in the
+# working file again, and `seal_set` moves them out the next time it runs.
+
+SEALED = "held-out"
+HELD_OUT_SPLITS = ("holdout", "test")
+# A case's key fields, in the order set_store.to_case writes them (last).
+KEY_FIELDS = ("golden", "goldenRevision", "goldenSha")
+
+
+def is_held_out(case: dict[str, Any]) -> bool:
+    return str(case.get("split") or "") in HELD_OUT_SPLITS
+
+
+def sealed_keys(set_dir: pathlib.Path) -> dict[str, dict[str, Any]]:
+    f = set_dir / SEALED / "cases.jsonl"
+    return {c["qid"]: c for c in read_jsonl(f) if c.get("qid")} if f.is_file() else {}
+
+
+def unseal(case: dict[str, Any], sealed: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    if not case.get("keySealed"):
+        return case
+    out = {k: v for k, v in case.items() if k != "keySealed"}
+    if not any(k in case for k in KEY_FIELDS):
+        key = sealed.get(case.get("qid")) or {}
+        out.update({k: key[k] for k in KEY_FIELDS if k in key})
+    return out
+
+
+def read_cases(set_dir: pathlib.Path) -> list[dict[str, Any]]:
+    """The set's cases with every key in place, the sealed ones included. For
+    scripts only: what a script prints about a held-out case is a status."""
+    f = set_dir / "cases.jsonl"
+    if not f.is_file():
+        return []
+    sealed = sealed_keys(set_dir)
+    return [unseal(c, sealed) for c in read_jsonl(f)]
+
+
+def gold_record(set_dir: pathlib.Path, qid: str) -> pathlib.Path:
+    """Where a question's derivation record is: `gold/<qid>.json`, else the
+    sealed `held-out/gold/<qid>.json`. The path may not exist."""
+    work = set_dir / "gold" / f"{qid}.json"
+    sealed = set_dir / SEALED / "gold" / f"{qid}.json"
+    return sealed if not work.is_file() and sealed.is_file() else work
+
+
+def cases_bytes(set_dir: pathlib.Path) -> bytes:
+    """The bytes `dataset_sha` hashes for `cases.jsonl`: the file as it reads
+    with every sealed key back in place. Sealing a set written by
+    set_store.write_set does not change its version, and a held-out key
+    repair does."""
+    f = set_dir / "cases.jsonl"
+    if not f.is_file():
+        return b""
+    sealed = sealed_keys(set_dir)
+    if not sealed:
+        return f.read_bytes()
+    out = []
+    for line in f.read_text().splitlines(keepends=True):
+        c = json.loads(line) if line.strip() else None
+        if isinstance(c, dict) and c.get("keySealed"):
+            out.append(json.dumps(unseal(c, sealed), ensure_ascii=False) + "\n")
+        else:
+            out.append(line)
+    return "".join(out).encode()
+
+
+def seal_set(set_dir: pathlib.Path) -> int:
+    """Move the keys of the holdout and test questions out of the working
+    copy into `<set>/held-out/`. Idempotent; a line it does not change keeps
+    its bytes. Returns how many keys and records it moved; prints nothing."""
+    work = set_dir / "cases.jsonl"
+    if not work.is_file():
+        return 0
+    old = sealed_keys(set_dir)
+    sealed: dict[str, dict[str, Any]] = {}
+    lines, moved, held = [], 0, set()
+    for line in work.read_text().splitlines(keepends=True):
+        c = json.loads(line) if line.strip() else None
+        if not isinstance(c, dict) or not c.get("qid") or not is_held_out(c):
+            lines.append(line)
+            continue
+        qid = c["qid"]
+        held.add(qid)
+        if any(k in c for k in KEY_FIELDS):
+            key = {k: c[k] for k in KEY_FIELDS if k in c}
+            moved += 1
+            # A long rows key keeps its rows in a file the golden names by a
+            # path under the set (golden_rows.py): that file is sealed too,
+            # at the same path under the sealed folder.
+            rel = (c.get("golden") or {}).get("path") if isinstance(c.get("golden"), dict) else None
+            src = (set_dir / rel).resolve() if isinstance(rel, str) and rel else None
+            if src and src.is_file() and src.is_relative_to(set_dir.resolve()):
+                dst = set_dir / SEALED / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                src.replace(dst)
+        elif c.get("keySealed") and qid in old:
+            key = {k: old[qid][k] for k in KEY_FIELDS if k in old[qid]}
+        else:
+            lines.append(line)  # a held-out question with no key: nothing to seal
+            continue
+        sealed[qid] = {"qid": qid, **key}
+        rest = {k: v for k, v in c.items() if k not in KEY_FIELDS and k != "keySealed"}
+        lines.append(json.dumps({**rest, "keySealed": True}, ensure_ascii=False) + "\n")
+    gold, sgold = set_dir / "gold", set_dir / SEALED / "gold"
+    for qid in sorted(held):
+        g = gold / f"{qid}.json"
+        if g.is_file():
+            sgold.mkdir(parents=True, exist_ok=True)
+            g.replace(sgold / g.name)
+            moved += 1
+    if sgold.is_dir():
+        for g in sgold.glob("*.json"):
+            if g.stem not in held:
+                g.unlink()
+    if sealed or old:
+        (set_dir / SEALED).mkdir(exist_ok=True)
+        (set_dir / SEALED / "cases.jsonl").write_text(
+            "".join(json.dumps(k, ensure_ascii=False) + "\n" for k in sealed.values()))
+    if moved:
+        work.write_text("".join(lines))
+    return moved
 
 
 def write_events(path: pathlib.Path, events: Iterable[dict[str, Any]]) -> None:

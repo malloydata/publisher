@@ -1320,7 +1320,19 @@ def repo_guard(a) -> None:
                       "point repo at the target package's folder (relative to eval.toml), or remove the line")
 
 
+def seal_held_out(a) -> None:
+    """Move the set's holdout and test keys out of its working copy, before
+    the conductor reads it (ledger.seal_set): a set imported or built here,
+    rather than pulled, still holds them. Says how many it moved, no more."""
+    import ledger
+    n = ledger.seal_set(a.set_dir)
+    if n:
+        print(f"# sealed {n} held-out key(s) and record(s) of {a.set_dir} in {a.set_dir / ledger.SEALED}: "
+              f"the conductor reads the dev keys only", file=sys.stderr)
+
+
 def cmd_begin(a) -> int:
+    seal_held_out(a)
     if a.mark:
         st = State.load(a.out)
         st.wf
@@ -1751,7 +1763,7 @@ def audit_transcripts(a) -> list[str]:
 
 
 def key_audit_gate(a, st: State) -> list[dict]:
-    """Audit the run's transcripts since it began for reads of an answer key
+    """Audit the run's transcripts since it began for reads of a held-out answer key
     (the blind rule, concepts.md). A strong hit voids every candidate of the
     run that is not void yet: a `key_read` event naming the agent and call.
     The report goes to <out>/audit/<workflow>.json. Returns the strong hits."""
@@ -2090,7 +2102,8 @@ def quality_summary(run: pathlib.Path, set_dir: pathlib.Path) -> dict:
     from ledger import read_jsonl
     meta = json.loads((run / "run.json").read_text())
     events = read_jsonl(run / "events.jsonl") if (run / "events.jsonl").is_file() else []
-    cases = {c["qid"]: c for c in read_jsonl(set_dir / "cases.jsonl")} if (set_dir / "cases.jsonl").is_file() else {}
+    import set_store
+    cases = {c["qid"]: c for c in set_store.read_cases(set_dir)}
     rows = ex.rows_attempts(run, events, cases)
     # A case whose golden is missing or not established gets no verdict by
     # design: that is the set's gap, not the run's, so it is counted apart.
@@ -2311,7 +2324,7 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         q = quality_summary(run, a.set_dir)
         rows = q["rows"]
         import set_store
-        sc = {c["qid"]: c for c in set_store.read_jsonl(a.set_dir / "cases.jsonl")} \
+        sc = {c["qid"]: c for c in set_store.read_cases(a.set_dir)} \
             if (a.set_dir / "cases.jsonl").is_file() else {}
         shas = measured_set(a, st, meta.get("datasetSha"))
         # Which key scored it: the run's own record, else the set it was run against
@@ -2534,7 +2547,7 @@ def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
         return {}
     target, at = st["target"], now()
     rows = set_store.rows_from_set(a.set_dir, target, st.wf, at, meta=False)
-    cases = {c["qid"]: c for c in set_store.read_jsonl(a.set_dir / "cases.jsonl")}
+    cases = {c["qid"]: c for c in set_store.read_cases(a.set_dir)}
     # A set pulled from storage names the stored rows' hashes; a set written
     # here has its hashes computed as check_row will.
     members: dict[str, dict] = {}
@@ -3136,8 +3149,7 @@ def cmd_check(a) -> int:
 def repaired_keys(set_dir: pathlib.Path) -> list[str]:
     """The questions whose key an agent repaired and no person has reviewed."""
     import set_store
-    path = set_dir / "cases.jsonl"
-    return sorted(c["qid"] for c in (set_store.read_jsonl(path) if path.is_file() else [])
+    return sorted(c["qid"] for c in set_store.read_cases(set_dir)
                   if (c.get("golden") or {}).get("status") == "repaired")
 
 
@@ -3184,12 +3196,11 @@ def unscorable_in_set(set_dir: pathlib.Path, members: list[str] | None = None) -
     Read from the set rather than from the runs, so a check rebuilt from
     stored rows on another machine counts them the same way. Only qids leave
     this function; no key value does."""
-    from ledger import read_jsonl
+    from ledger import read_cases
     from run_baseline import golden_refusal
-    path = set_dir / "cases.jsonl"
-    if not path.is_file():
+    cases = read_cases(set_dir)
+    if not cases:
         return []
-    cases = read_jsonl(path)
     keep = set(members) if members else None
     gaps = sorted(c["qid"] for c in cases if (keep is None or c["qid"] in keep) and golden_refusal(c.get("golden")))
     # skip_unscorable answers every case when none is scorable (a set being
@@ -3756,12 +3767,13 @@ def cmd_sample_logs(a) -> int:
     # kept in state until their rows are written: a seal that fails after the
     # append must not leave them in <set> and out of storage.
     if not st.get("keys_to_store"):
-        had = {c.get("qid") for c in set_store.read_jsonl(a.set_dir / "cases.jsonl")}
+        had = {c.get("qid") for c in set_store.read_cases(a.set_dir)}
         st["keys_to_store"] = [c["qid"] for c in set_store.read_jsonl(a.logs / "new_cases.jsonl")
                                if c.get("qid") not in had]
         st.save()
     new = st["keys_to_store"]
     added = append_cases(a.logs / "new_cases.jsonl", a.set_dir / "cases.jsonl")
+    set_store.ledger.seal_set(a.set_dir)  # a new holdout or test key goes to the sealed folder
     rc2, _ = call([sys.executable, str(HERE.parent.parent / "eval-import" / "scripts" / "import_cases.py"),
                    "--set", str(a.set_dir), "--stamp"], a.env_file)
     print(f"# {added} new case(s) appended to the set and sealed (exit {rc2}).", file=sys.stderr)
@@ -3840,7 +3852,7 @@ def store_new_cases(a, st: State, qids: list[str]) -> None:
     import set_store
     if not qids:
         return
-    cases = {c["qid"]: c for c in set_store.read_jsonl(a.set_dir / "cases.jsonl")}
+    cases = {c["qid"]: c for c in set_store.read_cases(a.set_dir)}
     statuses = {q: s for q in qids if q in cases for s in (golden_status_to_store(cases[q]),) if s}
     rows = set_store.rows_from_set(a.set_dir, st["target"], st.wf, now(), only=qids, statuses=statuses,
                                    meta=False)
@@ -3982,7 +3994,7 @@ def cmd_review(a) -> int:
     if (accept or reject) and not a.reviewer:
         raise Refused("a review names who decided.", "--reviewer <the person's name or email>")
     target = st["target"]
-    measured = {c["qid"]: c for c in set_store.read_jsonl(a.set_dir / "cases.jsonl")}
+    measured = {c["qid"]: c for c in set_store.read_cases(a.set_dir)}
     held = {c["qid"]: c for c in set_store.read_jsonl(a.set_dir / set_store.NOT_SELECTED)}
     wrong = [f"{q} is not a measured question of {a.set_dir}" for q in accept + reject + retire if q not in measured]
     wrong += [f"{q} is not a retired question of {a.set_dir}" for q in select if q not in held]
@@ -4140,9 +4152,7 @@ def cmd_backfill(a) -> int:
     for r in read_rows(rows_dir, "answer", target=a.target):
         answered.setdefault(r["run_id"], r)
     import set_store
-    cases_file = a.set_dir / "cases.jsonl" if a.set_dir else None
-    cases = {c["qid"]: c for c in set_store.read_jsonl(cases_file)} \
-        if cases_file and cases_file.is_file() else {}
+    cases = {c["qid"]: c for c in set_store.read_cases(a.set_dir)} if a.set_dir else {}
     searched, tool_rows = [], 0
     for rid, r in sorted(answered.items()):
         run = runs / rid
@@ -4327,7 +4337,7 @@ def cmd_repair(a) -> int:
         raise Refused("retiring a question is a person's call.",
                       "--hold it for a person; with their go-ahead, --retire --decide")
     path = a.set_dir / "cases.jsonl"
-    cases = set_store.read_jsonl(path)
+    cases = set_store.read_cases(a.set_dir)
     old = next((c for c in cases if c.get("qid") == a.qid), None)
     if old is None:
         raise Refused(f"{a.qid} is not a measured question of {a.set_dir}.", "pull the set again (pull_set.py)")
@@ -4416,7 +4426,7 @@ def cmd_repair(a) -> int:
         case.update(golden=golden, goldenRevision=rev)
         rec = record
         if rec is None:
-            gp = a.set_dir / "gold" / f"{a.qid}.json"
+            gp = set_store.ledger.gold_record(a.set_dir, a.qid)
             rec = json.loads(gp.read_text()) if gp.is_file() else None
         row = set_store.golden_row(case, rec, target, wf, at)
         case["goldenSha"] = check_row("golden", dict(row))["content_sha"]
@@ -4440,13 +4450,18 @@ def cmd_repair(a) -> int:
     if a.retire:
         path.write_text("".join(json.dumps(c, ensure_ascii=False) + "\n" for c in cases if c.get("qid") != a.qid))
         with (a.set_dir / set_store.NOT_SELECTED).open("a") as f:
-            f.write(json.dumps({**case, "state": "retired"}, ensure_ascii=False) + "\n")
+            kept = {k: v for k, v in case.items()
+                    if not (set_store.ledger.is_held_out(case) and k in set_store.ledger.KEY_FIELDS)}
+            f.write(json.dumps({**kept, "state": "retired"}, ensure_ascii=False) + "\n")
     else:
         path.write_text("".join(json.dumps(case if c.get("qid") == a.qid else c, ensure_ascii=False) + "\n"
                                 for c in cases))
     if record is not None:
         (a.set_dir / "gold").mkdir(exist_ok=True)
         (a.set_dir / "gold" / f"{a.qid}.json").write_text(json.dumps(record, indent=1, ensure_ascii=False) + "\n")
+    # The cases were written back whole, with every key in place: a held-out
+    # key goes back to the sealed folder.
+    set_store.ledger.seal_set(a.set_dir)
     if changed in ("key", "rubric"):
         rejudge_base(a, st, a.qid, k, changed, reason)
     said = {"held": "held for a person: not scored until a person decides it, or lets an agent decide "

@@ -198,12 +198,16 @@ class FakeEval:
         if len(words) > 1 and str(words[1]).endswith("verify_goldens.py"):
             # The promoter: a refusal key has nothing to re-derive and is
             # verified; a key with a value stays provisional (no truth here).
-            path = pathlib.Path(flag("--set")) / "cases.jsonl"
-            cases = [json.loads(l) for l in path.read_text().splitlines() if l.strip()]
+            # Like the real one, it reads the sealed held-out keys back in and
+            # seals them again after writing.
+            import ledger
+            set_dir = pathlib.Path(flag("--set"))
+            cases = ledger.read_cases(set_dir)
             for c in cases:
                 if (c.get("golden") or {}).get("kind") == "unanswerable":
                     c["golden"]["status"] = "verified"
-            path.write_text("".join(json.dumps(c) + "\n" for c in cases))
+            (set_dir / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+            ledger.seal_set(set_dir)
             return 0, ""
         if words[:2] == ["EVAL", "diagnose"]:
             d = self.work / "runs" / flag("--run")

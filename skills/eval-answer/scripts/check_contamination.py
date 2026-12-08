@@ -51,6 +51,7 @@ DEFAULT_GOLD_PATHS = (
     "evals/",
     "results/gold/",
     "gold/",
+    "held-out/",  # a set's sealed holdout and test keys (ledger.SEALED)
     "cases.jsonl",
     "intents.jsonl",
     "set.json",

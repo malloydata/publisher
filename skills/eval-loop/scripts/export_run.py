@@ -300,7 +300,7 @@ def rows_summary(run: pathlib.Path, meta: dict[str, Any], index_row: dict[str, A
 def export_summary(run: pathlib.Path, set_dir: pathlib.Path, out: pathlib.Path) -> dict[str, Any]:
     """Write eval_summary.csv and manifest.json; return the manifest."""
     meta = json.loads((run / "run.json").read_text())
-    case_list = read_jsonl(set_dir / "cases.jsonl")
+    case_list = ledger.read_cases(set_dir)
     index_row = next((r for r in index_runs(run.parent.parent, len(case_list))
                       if r["run"] == run.name), {})
     rows = rows_summary(run, meta, index_row, {c.get("qid"): c for c in case_list})
@@ -324,7 +324,7 @@ def export_summary_all(runs_dir: pathlib.Path, set_dir: pathlib.Path,
     A run of an experiment (served as `<package>.<name>`) measured a candidate
     edit, often on a few cases, so it is left out of the package's history.
     """
-    case_list = read_jsonl(set_dir / "cases.jsonl")
+    case_list = ledger.read_cases(set_dir)
     cases = {c.get("qid"): c for c in case_list}
     index = {r["run"]: r for r in index_runs(runs_dir.parent, len(case_list))}
     from run_index import experiment_of
@@ -439,7 +439,7 @@ def export(run: pathlib.Path, set_dir: pathlib.Path, out: pathlib.Path) -> dict[
     """Write the eight files and manifest.json; return the manifest."""
     meta = json.loads((run / "run.json").read_text())
     events = read_jsonl(run / "events.jsonl") if (run / "events.jsonl").is_file() else []
-    case_list = read_jsonl(set_dir / "cases.jsonl")
+    case_list = ledger.read_cases(set_dir)
     cases = {c.get("qid"): c for c in case_list}
     n_cases = len(case_list)
     index_row = next((r for r in index_runs(run.parent.parent, n_cases) if r["run"] == run.name), {})

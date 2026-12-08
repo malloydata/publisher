@@ -41,6 +41,7 @@ sys.path.insert(0, str(HERE))
 import accept  # noqa: E402
 import config  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
+import ledger  # noqa: E402
 import rules  # noqa: E402
 
 IDENTITY = ("-c", "user.name=eval-loop", "-c", "user.email=eval-loop@localhost")
@@ -88,7 +89,7 @@ def candidate_cases(set_dir: pathlib.Path, targets: list[str]) -> list[str]:
     wrote before launch, has nothing else that would catch an edit breaking an
     unrelated question, so every case but `test` is re-asked.
     """
-    cases = read_jsonl(set_dir / "cases.jsonl")
+    cases = ledger.read_cases(set_dir)
     if not any(c.get("split") == "holdout" or "control" in (c.get("tags") or []) for c in cases):
         return [c["qid"] for c in cases if c.get("split") != "test"]
     want = set(targets)
@@ -567,7 +568,7 @@ def for_a_person(run: pathlib.Path, set_dir: pathlib.Path,
     """What only a person can settle, one line each: keys nobody verified,
     verdicts the judge would not decide, keys the judge or the improving agent
     doubted, and failures diagnosed as the eval's own (dataset)."""
-    cases = {c["qid"]: c for c in read_jsonl(set_dir / "cases.jsonl")} if (
+    cases = {c["qid"]: c for c in ledger.read_cases(set_dir)} if (
         set_dir / "cases.jsonl").is_file() else {}
     events = read_jsonl(run / "events.jsonl") if (run / "events.jsonl").is_file() else []
     out = []
@@ -601,7 +602,7 @@ def pr_body(R: Any, imp: dict[str, Any]) -> str:
     settle. Plain Markdown, no answer values."""
     set_dir = R.cfg.set_dir
     meta = R.cfg.set_meta
-    cases = {c["qid"]: c for c in read_jsonl(set_dir / "cases.jsonl")} if (
+    cases = {c["qid"]: c for c in ledger.read_cases(set_dir)} if (
         set_dir / "cases.jsonl").is_file() else {}
     n = R.result.get("number") or {}
     lines = [f"Eval routine `{R.label}` on set `{R.cfg.set_name}`"

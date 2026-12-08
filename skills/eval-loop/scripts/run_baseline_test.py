@@ -608,6 +608,44 @@ class JudgeCostAcrossARebuild(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class HeldOutKeysAreScored(unittest.TestCase):
+    """A holdout or test key lives in the set's sealed folder, not its working
+    copy (ledger.seal_set), and is still scored with its key."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.set = self.tmp / "set"
+        (self.set / "rows").mkdir(parents=True)
+        (self.set / "rows" / "q-rows.csv").write_text("region,n\nNorth,1830001\n")
+        cases = [{"qid": "q-hold", "question": "How many?", "split": "holdout",
+                  "golden": {"kind": "scalar", "status": "verified", "value": {"n": 4711931}}},
+                 {"qid": "q-rows", "question": "By region?", "split": "test",
+                  "golden": {"kind": "rows", "status": "verified", "path": "rows/q-rows.csv"}}]
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+        rb.ledger.seal_set(self.set)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_a_holdout_question_is_still_scored_with_its_key(self):
+        working = (self.set / "cases.jsonl").read_text()
+        self.assertNotIn("4711931", working)
+        self.assertFalse((self.set / "rows" / "q-rows.csv").exists())
+        cases = {c["qid"]: c for c in rb.ledger.read_cases(self.set)}  # as main() reads the set
+        self.assertIn("4711931", rb.golden_for_judge(cases["q-hold"]["golden"], self.set, "q-hold"))
+        self.assertIn("1830001", rb.golden_for_judge(cases["q-rows"]["golden"], self.set, "q-rows"))
+        # The saved verdict is reached, so the key passed the golden gate.
+        art = self.tmp / "art"
+        (art / "q-hold").mkdir(parents=True)
+        (art / "q-hold" / "judge.md").write_text('{"why": "same", "verdict": "match", "confidence": 9}')
+        v = rb.run_judge(cases["q-hold"], {"answer_text": "4,711,931", "submitted": True},
+                         argparse.Namespace(rebuild=True, rejudge=False, set_dir=self.set), art, "", "", False)
+        self.assertEqual(v["verdict"], "match")
+        # main() reads the set through ledger.read_cases, never the raw file.
+        src = (pathlib.Path(__file__).resolve().parent / "run_baseline.py").read_text()
+        self.assertNotIn('read_jsonl(a.set_dir / "cases.jsonl")', src)
+
+
 class TruncatedAttempt(unittest.TestCase):
     """An attempt the turn cap cut off is not judged.
 

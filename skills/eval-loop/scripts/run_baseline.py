@@ -4615,7 +4615,7 @@ def main(argv: list[str] | None = None) -> int:
     imply_flags(a)
     # A slice becomes `--only` here, before anything reads `a.only` (the
     # coverage check, the rebuild, the case list), and run.json records it.
-    a.slice_used = (slices.narrow(a, a.set_dir, read_jsonl(a.set_dir / "cases.jsonl"))
+    a.slice_used = (slices.narrow(a, a.set_dir, ledger.read_cases(a.set_dir))
                     if (a.slice or a.tag) else None)
     # Resolved once here rather than per attempt: the answerer's granted tool
     # list is part of what a run measured, so it must not vary within a run.
@@ -4739,7 +4739,7 @@ def main(argv: list[str] | None = None) -> int:
           + (f"{a.answerer_manifest} ({len(a.answerer_skills)} skills)"
              if a.answerer_skills else "NONE -- measuring the model, not the product"))
 
-    cases = read_jsonl(a.set_dir / "cases.jsonl")
+    cases = ledger.read_cases(a.set_dir)
     total_cases = len(cases)
     if a.only:
         want = {q.strip() for q in a.only.split(",")}

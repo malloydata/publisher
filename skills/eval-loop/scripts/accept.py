@@ -84,6 +84,7 @@ import run_index  # noqa: E402
 from flip_table import (COMPARABLE, MODEL_PINS, SET_PINS, config as run_config,  # noqa: E402
                         incomparable, verdicts)
 from ledger import read_jsonl  # noqa: E402
+import ledger  # noqa: E402
 
 
 class CannotCheck(Exception):
@@ -225,7 +226,7 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
           aa: pathlib.Path | None = None, final: bool = False) -> dict[str, Any]:
     bases = list(baseline) if isinstance(baseline, list) else [baseline]
     bases += [aa] if aa is not None else []
-    split = {c["qid"]: c.get("split") for c in read_jsonl(cfg.set_dir / "cases.jsonl")}
+    split = {c["qid"]: c.get("split") for c in ledger.read_cases(cfg.set_dir)}
     held_out = {q for q, s in split.items() if s == "test"}
 
     def decided_on(v: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:

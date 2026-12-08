@@ -46,6 +46,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 import agent_harness  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
+import ledger  # noqa: E402
 
 from record import FLIP_CLASSES as CLASSES, FLIP_OWNER  # noqa: E402  (one definition of the classes)
 
@@ -168,7 +169,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--parallel", type=int, default=4)
     a = ap.parse_args(argv)
 
-    cases = {c["qid"]: c for c in read_jsonl(a.set_dir / "cases.jsonl")}
+    cases = {c["qid"]: c for c in ledger.read_cases(a.set_dir)}
     ra, rb = by_qid(a.a), by_qid(a.b)
     model = model_text(a.set_dir, a.b)
     import flip_table  # one definition of a flip: a move between pass and fail
@@ -185,7 +186,7 @@ def main(argv: list[str]) -> int:
                "verdict_a": sa["verdict"], "verdict_b": sb["verdict"]}
         if failed_run(sa) or failed_run(sb):
             return {**row, "class": "run_failed", "dimension": "", "owner": OWNERS["run_failed"]}
-        gold = a.set_dir / "gold" / f"{qid}.json"
+        gold = ledger.gold_record(a.set_dir, qid)
         evidence = {"question": cases.get(qid, {}).get("question"),
                     "answer_key": json.loads(gold.read_text()) if gold.is_file() else cases.get(qid, {}).get("golden"),
                     "run_a": sa, "run_b": sb}

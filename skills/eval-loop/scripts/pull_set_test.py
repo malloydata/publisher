@@ -20,6 +20,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import pull_set  # noqa: E402
 import record  # noqa: E402
+import set_store  # noqa: E402
 import set_store_test  # noqa: E402
 
 
@@ -65,7 +66,7 @@ class PullTest(unittest.TestCase):
         return rc, json.loads(out.getvalue().splitlines()[-1])
 
     def cases(self, d="set"):
-        return {json.loads(l)["qid"]: json.loads(l) for l in (self.tmp / d / "cases.jsonl").read_text().splitlines()}
+        return {c["qid"]: c for c in set_store.read_cases(self.tmp / d)}
 
     def test_through_the_model_with_this_runs_rows_on_top(self):
         model = FakeModel(self.stored)

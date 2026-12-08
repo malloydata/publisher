@@ -1241,7 +1241,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     apply_as_of(queries, getattr(a, "as_of", None), getattr(a, "time_field", None) or [])
     picked = None
     if a.slice or a.tag:
-        picked = slices.narrow(a, a.set_dir, ledger.read_jsonl(a.set_dir / "cases.jsonl"),
+        picked = slices.narrow(a, a.set_dir, ledger.read_cases(a.set_dir),
                                joined=False)
     if a.only:
         queries = [q for q in queries if q["qid"] in set(a.only)]
@@ -1252,7 +1252,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     if missing:
         raise SystemExit(f"no model path for {', '.join(missing)}. Fix: --model-path <file>.malloy")
     tags = {c.get("qid"): c.get("tags") or [] for c in (
-        ledger.read_jsonl(a.set_dir / "cases.jsonl") if (a.set_dir / "cases.jsonl").is_file() else [])}
+        ledger.read_cases(a.set_dir) if (a.set_dir / "cases.jsonl").is_file() else [])}
     version = pin_version(a)
     vid = version["id"] if version else None
     mat = materialization_state(a.publisher, a.environment, a.package, vid)

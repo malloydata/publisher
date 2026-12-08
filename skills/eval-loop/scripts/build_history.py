@@ -29,6 +29,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 
 import config  # noqa: E402
+import ledger  # noqa: E402
 import rules  # noqa: E402
 import run_index  # noqa: E402
 import export_run  # noqa: E402
@@ -54,7 +55,7 @@ def all_cases(cfg: config.Config) -> dict[str, dict[str, Any]]:
     for f in [cfg.set_dir / "cases.jsonl",
               *sorted((cfg.optimization_dir() / "sets").glob("*/cases.jsonl"))]:
         if f.is_file():
-            for c in read_jsonl(f):
+            for c in ledger.read_cases(f.parent):  # the held-out keys too: the app shows them to a person
                 out.setdefault(c["qid"], c)
     return out
 

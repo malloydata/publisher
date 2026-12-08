@@ -1036,7 +1036,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     events = read_jsonl(a.run / "events.jsonl")
-    cases = {c["qid"]: c for c in read_jsonl(a.set_dir / "cases.jsonl")}
+    cases = {c["qid"]: c for c in ledger.read_cases(a.set_dir)}
     slices.narrow(a, a.set_dir, list(cases.values()))
     codes = skill_codes()
 

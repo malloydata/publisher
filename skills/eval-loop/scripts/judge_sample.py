@@ -85,6 +85,7 @@ import config  # noqa: E402
 import flip_table  # noqa: E402
 from optimization_package import APPENDED, append, install_for, metric_version, read, read_actual  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
+import ledger  # noqa: E402
 from score_retrieval import score_case  # noqa: E402
 from build_set import normal  # noqa: E402
 import hashlib  # noqa: E402
@@ -289,7 +290,7 @@ def share_keys(set_dir: pathlib.Path) -> tuple[int, int]:
     """Give every case of a group the verified key derived on its first case
     (`sourceFields.keyHere`), with its expected entities and derivation
     record. Returns (cases given a key, groups whose first case has none)."""
-    cases = read_jsonl(set_dir / "cases.jsonl")
+    cases = ledger.read_cases(set_dir)
     keyed = {(c.get("sourceFields") or {}).get("group"): c for c in cases
              if (c.get("sourceFields") or {}).get("keyHere")
              and (c.get("golden") or {}).get("status") == "verified"}
@@ -306,13 +307,14 @@ def share_keys(set_dir: pathlib.Path) -> tuple[int, int]:
         for k in ("expectedEntities", "expectedSearches"):
             if k in src:
                 c[k] = src[k]
-        gold = set_dir / "gold" / f"{src['qid']}.json"
+        gold = ledger.gold_record(set_dir, src["qid"])
         if gold.is_file():
             rec = json.loads(gold.read_text())
             rec["qid"] = c["qid"]
             (set_dir / "gold" / f"{c['qid']}.json").write_text(json.dumps(rec, indent=1) + "\n")
         given += 1
     (set_dir / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in cases))
+    ledger.seal_set(set_dir)  # written whole: the held-out keys go back to the sealed folder
     return given, len(missing)
 
 
@@ -462,7 +464,7 @@ def main(argv: list[str] | None = None) -> int:
     if not (run / "run.json").is_file():
         raise SystemExit(f"No judging run at {run}. Fix: eval.py run --set {set_dir} "
                          f"--label {a.label} --rejudge")
-    cases = read_jsonl(set_dir / "cases.jsonl")
+    cases = ledger.read_cases(set_dir)
     done = {(r["turn_id"], r["metric_version"]) for r in read_actual(data / "prod_judgments.csv")}
     now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     rows = [r for r in judgments(run, cases, now)

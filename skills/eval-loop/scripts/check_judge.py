@@ -54,6 +54,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import run_baseline as rb  # noqa: E402
+import ledger  # noqa: E402
 
 
 # The judge decisions a run's verdicts actually turn on, and therefore the
@@ -158,7 +159,7 @@ def judge_sample(a: argparse.Namespace) -> int:
     a.model_path = a.model_path or meta.get("modelPath") or \
         conf.set_meta.get("targetModelPath") or "model.malloy"
     a.rebuild, a.rejudge = False, True
-    cases = {c["qid"]: c for c in read_jsonl(a.set_dir / "cases.jsonl")}
+    cases = {c["qid"]: c for c in ledger.read_cases(a.set_dir)}
     served = rb.served_model_path(a.publisher, a.environment, a.package, a.model_path)
     model_src = served.read_text() if served else ""
     rows = []
@@ -294,7 +295,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.only:
         want = {x.strip() for x in a.only.split(",")}
         fixtures = [f for f in fixtures if f["qid"] in want]
-    cases = {c["qid"]: c for c in read_jsonl(a.set_dir / "cases.jsonl")}
+    cases = {c["qid"]: c for c in ledger.read_cases(a.set_dir)}
 
     # Pinned from the root the judge will actually load, so a run against a
     # deliberately broken copy is not stamped with the repo's judge version.

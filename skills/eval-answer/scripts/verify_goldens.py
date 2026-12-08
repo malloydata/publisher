@@ -154,6 +154,7 @@ import config
 from check_must_not_use import candidate as must_not_use_candidate
 from json_scan import json_objects  # noqa: E402
 import golden_rows
+import ledger
 from publisher_rest import get_json, try_query  # the direct paths to a Publisher
 
 _TABLE_REF = re.compile(r"""duckdb\.table\(\s*['"](?:\.\./)?data/(\w+)\.\w+['"]\s*\)""")
@@ -629,7 +630,7 @@ def has_second_derivation(case: dict[str, Any], set_dir: pathlib.Path) -> bool:
     USEFUL axis is `axis_findings`' job.
     """
     ver = (case.get("golden") or {}).get("verification") or {}
-    side = set_dir / "gold" / f"{case['qid']}.json"
+    side = ledger.gold_record(set_dir, case["qid"])
     return bool(ver) or (side.exists()
                          and "verifyRows" in json.loads(side.read_text()))
 
@@ -796,7 +797,7 @@ def promotion_blocker(case: dict[str, Any], set_dir: pathlib.Path) -> str | None
     if not g.get("verification"):
         # The evidence is a stored record, not a query run now. It has to show
         # the same agreement a fresh verifyQuery would, on the value columns.
-        rec = json.loads((set_dir / "gold" / f"{case['qid']}.json").read_text())
+        rec = json.loads(ledger.gold_record(set_dir, case["qid"]).read_text())
         truth = rec.get("truthRows") or []
         try:
             key = golden_rows.key_value(g, set_dir, case["qid"])
@@ -1484,7 +1485,10 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
 
     path = set_dir / cases_file
     lines = path.read_text().splitlines()
-    cases = [json.loads(l) for l in lines if l.strip()]
+    # The set's own file holds the held-out keys sealed (ledger.seal_set):
+    # read them back in, and seal again after a rewrite.
+    sealed = ledger.sealed_keys(set_dir) if cases_file == "cases.jsonl" else {}
+    cases = [ledger.unseal(json.loads(l), sealed) for l in lines if l.strip()]
     chosen = [c for c in cases if not qids or c["qid"] in qids]
     # A case with no golden (a judging set has one per build request or
     # remark) is still audited, but has no value to check or promote.
@@ -1723,6 +1727,8 @@ def verify(set_dir: pathlib.Path, publisher: str, environment: str,
             q = json.loads(l)["qid"]
             out.append(json.dumps(by_qid[q]) if q in rewritten else l)
         path.write_text("\n".join(out) + "\n")
+    if cases_file == "cases.jsonl":
+        ledger.seal_set(set_dir)  # a new record in gold/ for a held-out key moves too
     if refreshed and not quiet:
         print(f"\n  refreshed {len(refreshed)} golden(s): {', '.join(refreshed)} "
               f"-- goldenRevision bumped; bump set.json datasetVersion and note "

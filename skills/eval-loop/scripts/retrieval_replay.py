@@ -577,7 +577,7 @@ def resolve(a: argparse.Namespace) -> config.Config:
 def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     picked = None
     if a.slice or a.tag:
-        picked = slices.narrow(a, a.set_dir, ledger.read_jsonl(a.set_dir / "cases.jsonl"),
+        picked = slices.narrow(a, a.set_dir, ledger.read_cases(a.set_dir),
                                joined=False)
     cases, skipped = read_cases(a.set_dir, a.only)
     if a.limit:

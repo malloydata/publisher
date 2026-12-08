@@ -337,8 +337,7 @@ def verify_goldens(a: argparse.Namespace, d: pathlib.Path,
                 "why": f"no verify_goldens.py at {script}"}
     if not diff.strip():
         return {"ran": False, "why": "no edit to invalidate anything"}
-    cases = a.set_dir / "cases.jsonl"
-    if not cases.is_file() or not any((c.get("golden") or {}) for c in read_jsonl(cases)):
+    if not any((c.get("golden") or {}) for c in ledger.read_cases(a.set_dir)):
         # A speed set made only of a logged workload holds no golden, so an
         # edit cannot invalidate one; the replay's own row check is what
         # guards it. Calling that "could not run" blocked every speed edit.
@@ -805,7 +804,7 @@ def run(argv: list[str] | None, started: dict[str, Any]) -> int:
             f"--experiment <name>, which needs neither")
 
     events = read_jsonl(a.run / "events.jsonl")
-    cases = {c["qid"]: c for c in read_jsonl(a.set_dir / "cases.jsonl")}
+    cases = {c["qid"]: c for c in ledger.read_cases(a.set_dir)}
     a.prior = attempts.read(a.set_dir)
     a.keys, a.golden_queries, a.accepted = golden_keys(cases, a.set_dir)
 

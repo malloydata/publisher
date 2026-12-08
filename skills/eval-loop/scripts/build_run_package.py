@@ -44,6 +44,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
 import config  # noqa: E402
 import golden_rows  # noqa: E402
+import ledger  # noqa: E402
 from score_retrieval import delivery, groups, score_case  # noqa: E402
 from flip_table import counts_toward_score, outcome  # noqa: E402  (same directory)
 
@@ -258,7 +259,7 @@ def build(run_dirs: list[pathlib.Path], set_dir: pathlib.Path,
     data = out / "data"
     data.mkdir(parents=True, exist_ok=True)
 
-    cases = read_jsonl(set_dir / "cases.jsonl")
+    cases = ledger.read_cases(set_dir)
     by_qid = {c["qid"]: c for c in cases}
 
     case_rows = []
