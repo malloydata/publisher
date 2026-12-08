@@ -85,13 +85,9 @@ and what an agent is told can be tested, not only tables.
      serving:   → shop.orders
    ```
 
-   It buys hermetic, fast tests with no warehouse; the same test run against different
-   implementations (`on="fixtures"`, `on="data"`, `on="both"`); substitutable test doubles
-   ([3.2](#32-fixtures-the-hermetic-mechanism)); a contract test for every binding, since each
-   bound relation is checked against the shape with the compiler's own codes
-   (`user-type-field-missing`, `user-type-type-mismatch`; the runner and the load make that check,
-   as [below](#declared-shapes-and-what-malloy-does-today) says); and models composed from other models' declared outputs, each one
-   injectable on its own. The first phase gets there by a cruder route, the connection swap
+   It gives hermetic tests, the same test run against several implementations (`on="both"`), and
+   a contract check of every binding against the shape
+   ([below](#declared-shapes-and-what-malloy-does-today)). The first phase gets there by a cruder route, the connection swap
    ([3.2](#32-fixtures-the-hermetic-mechanism)); declared shapes (T3) are the target.
 3. **One declaration, several checks.** A declared shape (a Malloy `type:`) is what the model
    compiles against, what fixtures are checked against, and what the warehouse relation is checked
@@ -165,8 +161,7 @@ As each project documents it in December 2026; re-verify before relying on a det
 Almost none of these needs a warehouse, because a code framework tests code. The
 [fixture connection](#32-fixtures-the-hermetic-mechanism) is what lets a Malloy model take the same
 practices: once the warehouse is replaced by in-process DuckDB, a test of a measure is as cheap as a
-unit test of a function. The dependency-injection row underlies the others: a model that
-depends on a declared shape, not on a relation, can be handed any implementation of that shape
+unit test of a function. The dependency-injection row is what makes that replacement possible
 ([principle 2](#1-goal)).
 
 ## 3. The design
@@ -191,9 +186,10 @@ depends on a declared shape, not on a relation, can be handed any implementation
 A fixture is an injected implementation of a declared shape
 ([principle 2](#1-goal)). The shape is the interface the model is written against; a fixture set,
 generated rows, a captured sample and the warehouse relation are each something a binding can
-supply. In the vocabulary Meszaros gives test doubles:
+supply. Stub and fake are Meszaros's test-double terms; the other rows name the remaining
+implementations a binding can supply:
 
-| Test double | Here | What it is for |
+| Implementation | Here | What it is for |
 |---|---|---|
 | stub | inline `fixture_rows=[…]`: fixed rows stated in the test | one case, stated where it is read |
 | fake | a fixture set: files loaded into an in-process DuckDB table, a working relation that is not the warehouse | most unit, field and access tests |
@@ -323,8 +319,10 @@ reads the same code and has the same findings):
   check depends on it.
 - **The compiler does not check a binding against the shape.** A `virtualMap` entry is substituted
   into the generated SQL as it stands. Bound to a table that lacks a declared column, or types it
-  differently, the query fails in the database (DuckDB's `Binder Error: … does not have a column
-  named "order_total"`), not in the compiler (probed on Malloy 0.0.436). The check exists one form
+  differently, the query fails, or answers wrongly, in the database, never in the compiler
+  (probed on Malloy 0.0.442). A missing column fails (DuckDB's `Binder Error: … does not have a
+  column named "order_total"`), as does `sum()` over a column the binding types as text; but a
+  plain `group_by:` on that column succeeds and returns null, a silent wrong answer. The check exists one form
   over: compiling `shop.table('<bound relation>')::OrdersT` reports `user-type-field-missing` and
   `user-type-type-mismatch`. So the contract test for each binding is Publisher's to run, through
   that form: the runner for each fixture table, the load for each warehouse relation (T3).
@@ -732,14 +730,13 @@ frameworks' ([2b](#2b-what-modern-test-frameworks-offer)).
 | Observability packages | later phase | results land where agents and reports read, not only in a report of their own |
 | — | new | access tests, join-integrity tests, stored-equals-live reconciliation, eval sets, generated and captured fixtures |
 
-**Explicit interfaces.** dbt's unit tests inject rows, but the interface they inject into is
-implicit: column types are read from the live relations, so a unit test needs the warehouse to know
-what its own fixture means, and nothing written down says what the model requires of its inputs.
+**Explicit interfaces.** dbt's model contracts (`contract: enforced`) do declare column names and
+types, but they check a built model's output. A unit test's inputs are still typed from the live
+relations, so a unit test needs the warehouse to know what its own fixture means, and nothing
+written down says what the model requires of its inputs.
 Here the interface is the declared shape ([principle 2](#1-goal)). It is in the repository, the
 model compiles against it with no warehouse, and every implementation bound to it, a fixture set,
 generated rows, a captured sample or the production relation, is checked against it the same way.
-A test that passes on fixtures and the serve that runs on the warehouse are then held to one
-contract, not to two sets of columns that happen to agree.
 
 The T1 and T1b practices map one to one onto keys and flags in
 [3.4](#34-configuration-parity-with-dbts-data-test-configs-and-test-framework-practice), at parity.
