@@ -14357,9 +14357,11 @@ components:
         coveredThrough:
           type: string
           description: >-
-            The newest watermark the table holds, for a date or timestamp the
+            Where the next delta starts from: for a number or string the
+            newest watermark the source held; for a date or timestamp the
             newest at or below a cap twelve hours behind the run's UTC clock,
-            as canonical scalar text
+            which may be the cap itself, a value no row holds, and is never
+            past the source's newest. As canonical scalar text
             (`YYYY-MM-DD HH:MM:SS[.f]` for a timestamp). The next delta reads
             from here, inclusive.
         coveredThroughType:

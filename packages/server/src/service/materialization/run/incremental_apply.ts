@@ -1473,9 +1473,9 @@ async function ownDeltaStart(
  *  - `startAtMost`: the parent's own delta start this run; the extension's
  *    range starts no later, so every row the parent restated is read again
  *    and written once by its range replace or merge;
- *  - `endAtMost`: the parent's coverage, for a time watermark; the range
- *    ends no later, so the extension never records coverage its parent's
- *    table lacks;
+ *  - `endAtMost`: the parent's coverage, for a time watermark; the mark the
+ *    extension records is no later, so it never records coverage its
+ *    parent's table lacks (its read still runs through its own frontier);
  *  - `reseed`: the extension rebuilds in full over the parent's table, with
  *    why (`upstream_generation_skipped`, `upstream_watermark_differs`).
  */
@@ -1541,7 +1541,7 @@ export interface DeltaTarget {
    /** The rows-yielding SELECT for one bounded range, executable on the TARGET. */
    deltaRows(start: WatermarkBound, end: WatermarkBound): Promise<string>;
    /**
-    * The SOURCE's rows in `[start, end)`, only `columns` of them (stored
+    * The SOURCE's rows from `start` through `end`, only `columns` of them (stored
     * names), as a SELECT executable on the TARGET: what the late-row check
     * ({@link countLateRows}) compares the stored table with. Its read is not
     * the delta's, so it is not counted in the delta's read cost. Absent: the
