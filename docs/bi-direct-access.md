@@ -508,7 +508,7 @@ fields under their Malloy names.
   none has for a quiet interval (sketch: 60 s), or when the pin reaches a maximum age (sketch: 1 h).
   The limit, stated: a refresh that pauses past the quiet interval, or runs past the maximum age, can
   read two versions. A pin names DuckLake snapshots, and a stored table that a refresh changes in
-  place (an incremental range replace or merge,
+  place (an incremental range replace or merge, in place from 0.22.0,
   [materialization.md](materialization.md#incremental-refresh)) is read `AT (VERSION => <snapshot>)`,
   so the snapshot pin is load-bearing there, not only for extracts' write-once generations.
 - **Reclaim and expiry honour pins.** The sidecar reports the pins it holds. Publisher's reclaimer and
