@@ -344,7 +344,7 @@ describe("a package that serves every table, then one gone stale", () => {
       );
       if (!entry) throw new Error("acc_db is not planned");
       const tableName = s.fixture?.tables[entry.sourceEntityId];
-      pkg.materialization().bind({
+      await pkg.materialization().bindCompiled({
          database: {
             [entry.sourceEntityId]: {
                tableName,

@@ -194,22 +194,18 @@ describe("extract generations in the snapshot", () => {
    });
 
    it("starts a rebind a query reports outside that query's pin", async () => {
-      const gate = deferred();
-      const compiling = deferred();
-      let rebinding = false;
-      let seen: (number | undefined)[] | undefined;
+      let armed = false;
       const read: { statement?: () => (number | undefined)[] } = {};
       const done = deferred();
+      let seen: (number | undefined)[] | undefined;
       const models = new Map<string, unknown>([
          [
             "m.malloy",
             fakeModel({
-               stale: () => rebinding,
+               stale: () => armed,
                prepare: async () => {
-                  if (!rebinding) return;
-                  rebinding = false;
-                  compiling.resolve();
-                  await gate.promise;
+                  if (!armed) return;
+                  armed = false;
                   seen = read.statement!();
                   done.resolve();
                },
@@ -219,24 +215,24 @@ describe("extract generations in the snapshot", () => {
       const binding = await lifecycle(models);
       read.statement = binderOver(binding);
       await binding.bindCompiled({ extracts: generation(1) });
-      rebinding = true;
       await withPinnedExtracts(binding.servedSnapshot().extracts, async () => {
+         // A bind lands while the query runs: it still reads generation 1.
+         await binding.bindCompiled({ extracts: generation(2) });
+         expect(read.statement!()).toEqual([1]);
+         armed = true;
          // A stored read failed: the drift handler fails it closed and
-         // rebinds, after the query is done.
+         // rebinds, over the generations bound, not the query's.
          binding.onIncompatible(["h"]);
       });
-      await compiling.promise;
-      binding.bind({ extracts: generation(2) });
-      gate.resolve();
       await done.promise;
       expect(seen).toEqual([2]);
    });
 
    it("compiles a publish a query starts over the generations bound, not its pin", async () => {
       let armed = false;
-      let seen: (number | undefined)[] | undefined;
       const read: { statement?: () => (number | undefined)[] } = {};
       const done = deferred();
+      let seen: (number | undefined)[] | undefined;
       const models = new Map<string, unknown>([
          [
             "m.malloy",
@@ -253,11 +249,11 @@ describe("extract generations in the snapshot", () => {
       const binding = await lifecycle(models);
       read.statement = binderOver(binding);
       await binding.bindCompiled({ extracts: generation(1) });
-      armed = true;
       await withPinnedExtracts(binding.servedSnapshot().extracts, async () => {
+         await binding.bindCompiled({ extracts: generation(2) });
+         expect(read.statement!()).toEqual([1]);
+         armed = true;
          binding.publish("installed");
-         // A bind lands before the publish's compile runs.
-         binding.bind({ extracts: generation(2) });
       });
       await done.promise;
       expect(seen).toEqual([2]);

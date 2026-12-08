@@ -321,7 +321,7 @@ describe("a stored query-shaped source reached through an import of an import", 
       const pkg = fixture?.pkg;
       if (!pkg) throw new Error("not loaded");
       const entry = planned(fixture, "q_db");
-      pkg.materialization().bind({
+      await pkg.materialization().bindCompiled({
          database: {
             [entry.sourceEntityId]: {
                tableName: fixture?.tables[entry.sourceEntityId],

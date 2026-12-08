@@ -1393,6 +1393,12 @@ export class MaterializationService {
          );
          const { instructions } = derived;
          await this.claimRunTables(run, target, instructions, state);
+         // This run derived the package's plan again, and has recorded what
+         // it writes: what the package's swept runs owe goes now.
+         await this.reclaimSweptRunTables(environmentName, packageName, {
+            id,
+            writes: instructions.map((i) => i.physicalTableName),
+         });
 
          telemetry.started(
             runTriggerOf({
@@ -1504,6 +1510,36 @@ export class MaterializationService {
          this.buildsInFlight.set(id, entry);
       }
       entry.tables.push(table);
+   }
+
+   /**
+    * Give back the tables the package's swept runs wrote
+    * (Reclaimer.reclaimSweptRunTables), keeping the ones this process's runs
+    * of it are writing. Called each time the package's build plan is
+    * derived: by its load (main_server.ts) and by each of its runs, `run`,
+    * whose own tables are kept whether or not its record names them (an
+    * orchestrated run's records none). Never throws.
+    */
+   reclaimSweptRunTables(
+      environmentName: string,
+      packageName: string,
+      run?: { id: string; writes: readonly string[] },
+   ): Promise<void> {
+      return this.reclaimer.reclaimSweptRunTables({
+         environmentName,
+         packageName,
+         ...(run ? { runId: run.id } : {}),
+         inFlight: () => [
+            ...(run?.writes ?? []),
+            ...[...this.buildsInFlight.values()]
+               .filter(
+                  (other) =>
+                     other.environmentName === environmentName &&
+                     other.packageName === packageName,
+               )
+               .flatMap((other) => other.tables),
+         ],
+      });
    }
 
    /**
@@ -1917,6 +1953,10 @@ export class MaterializationService {
                packageName,
                id,
                instructions,
+               {
+                  supersede: true,
+                  targets: writeTargetsFor(pkg.getBuildPlan(), instructions),
+               },
             );
          }
          state.markedShared = true;
@@ -1943,6 +1983,19 @@ export class MaterializationService {
                supersede: false,
                targets: writeTargetsFor(pkg.getBuildPlan(), instructions),
             },
+         );
+      } else if (!orchestrated && instructions.length > 0) {
+         // An unversioned package's auto-run holds the package's one slot,
+         // so no other run writes its tables. It records where each lives
+         // all the same, as every auto-run does: a sweep that fails the run
+         // mid-way leaves them to the next plan derivation
+         // (Reclaimer.reclaimSweptRunTables).
+         await this.claims.recordTargets(
+            environmentId,
+            packageName,
+            id,
+            instructions,
+            writeTargetsFor(pkg.getBuildPlan(), instructions),
          );
       }
    }

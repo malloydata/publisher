@@ -526,8 +526,8 @@ export function recordOmissions(
  * run's retired tables
  * (`retired_runs`), the tables a readable name replaced (`renamed`), an
  * archived version's (`version_archived`), the reclaim a version owed
- * (`owed`), a deleted version's (`version_deleted`), and the sweep at
- * startup (`startup`).
+ * (`owed`), a deleted version's (`version_deleted`), the sweep at
+ * startup (`startup`), and the tables swept runs wrote (`swept`).
  */
 export type ReclaimPass =
    | "retired_runs"
@@ -535,7 +535,8 @@ export type ReclaimPass =
    | "version_archived"
    | "owed"
    | "version_deleted"
-   | "startup";
+   | "startup"
+   | "swept";
 
 interface ReclaimTally {
    dropped: number;
