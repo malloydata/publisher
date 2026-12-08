@@ -304,7 +304,7 @@ export interface ExtractEnvironment {
 }
 
 /** The package a binder binds. */
-export interface ExtractPackage {
+interface ExtractPackage {
    packageName: string;
    packagePath: string;
 }
@@ -388,7 +388,7 @@ function fieldColumns(
  * (`ExtractUnavailableDetails`): a named query, a view of a source, or a
  * query-shaped source, and its file.
  */
-export function extractTargetForm(d: ExtractDeclaration): ExtractTargetForm {
+function extractTargetForm(d: ExtractDeclaration): ExtractTargetForm {
    if (d.targetKind === "view" && d.sourceName && d.viewName) {
       return {
          sourceName: d.sourceName,
@@ -550,7 +550,7 @@ interface BoundTarget {
 }
 
 /** The generation a statement reads in place of a target's address. */
-export interface ServedGeneration {
+interface ServedGeneration {
    generation: number;
    /**
     * The table it is read from, lower case, in the destination's schema:
@@ -823,7 +823,7 @@ function globRe(pattern: string): RegExp {
 }
 
 /** The largest package file an extract names by content: hashed at load. */
-export const PACKAGE_FILE_HASH_CAP = 4 * 1024 ** 3;
+const PACKAGE_FILE_HASH_CAP = 4 * 1024 ** 3;
 
 /** The most files one declaration's package-file patterns may match. */
 export const PACKAGE_FILE_COUNT_CAP = 10_000;
@@ -1008,7 +1008,7 @@ export interface ExtractManifestEntry {
  * no table comment, catalog snapshot or other source stands in for a
  * missing `dataAsOf`.
  */
-export function generationOf(
+function generationOf(
    entries: readonly ExtractManifestEntry[],
    target: { declared: string; address: string },
    destination: string,
@@ -4146,7 +4146,7 @@ export class ExtractBinder {
     * a compile under it, so its queries now look their connections up
     * through it.
     */
-   async adopt(scan: ExtractScan): Promise<void> {
+   adopt(scan: ExtractScan): void {
       this.adopted = scan;
    }
 
@@ -4192,8 +4192,8 @@ export class ExtractBinder {
    /** The adopted scan, read from disk once when no compile has adopted one. */
    private async current(): Promise<ExtractScan> {
       if (this.adopted) return this.adopted;
-      this.first ??= this.scan().then(async (scan) => {
-         if (!this.adopted) await this.adopt(scan);
+      this.first ??= this.scan().then((scan) => {
+         if (!this.adopted) this.adopt(scan);
          return this.adopted ?? scan;
       });
       // A failed read is not kept: the next lookup reads again.
@@ -4365,11 +4365,9 @@ export class ExtractBinder {
             // One that does not resolve, or has none, is never hashed: the
             // address would move when it did.
             // One the environment does not configure is refused below.
-            if (!configs.get(c)) continue;
             const config = configs.get(c);
-            const found = config
-               ? connectionIdentityOf(c, config.config)
-               : { missing: ["a configuration (it does not resolve)"] };
+            if (!config) continue;
+            const found = connectionIdentityOf(c, config.config);
             if ("unsupported" in found) {
                continue;
             } else if ("missing" in found) {
@@ -4690,12 +4688,11 @@ export class ExtractBinder {
       const bound = await this.boundConnections(scan);
       const all: { target: BoundTarget; refusal?: ExtractRefusal }[] = [];
       const destinationOf = new Map<string, ExtractDestination | undefined>();
-      for (const [name, connection] of bound) {
+      for (const connection of bound.values()) {
          for (const t of await connection.boundTargets()) {
             all.push(t);
             destinationOf.set(t.target.address, connection.destination);
          }
-         void name;
       }
       const planned: PlannedExtract[] = [];
       for (const { target, refusal } of all) {
@@ -5141,7 +5138,7 @@ function copyStage(
  * definition's text (`<name> is <expression>`, token for token) without its
  * name. Undefined when the text does not start that way.
  */
-export function queryExpressionOf(
+function queryExpressionOf(
    d: Pick<ExtractDeclaration, "queryText">,
 ): string | undefined {
    const named = /^(?:`(?:[^`]|``)*`|[^\s`]+)\s+is\s+/.exec(d.queryText);

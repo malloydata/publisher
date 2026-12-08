@@ -139,7 +139,7 @@ export function refinementRefused(
 }
 
 /** A refined call of a named query target in a query's text. */
-export interface RefinedQueryCall {
+interface RefinedQueryCall {
    target: ExtractQueryTarget;
    /** The name the call uses. */
    name: string;

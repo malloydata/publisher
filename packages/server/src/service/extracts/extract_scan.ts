@@ -207,8 +207,6 @@ export interface ExtractDeclaration {
    freshnessWindow?: string;
    /** `freshness.max=`, from the tag only. */
    freshnessMax?: string;
-   /** `refresh=`, `watermark=`, `merge_key=`, `lookback=`, kept for the build. */
-   incremental?: Record<string, string>;
    /**
     * Why it is refused as caller-dependent (`extract-caller-dependent`'s
     * message): its query, or something upstream of it, reads a given or
@@ -1768,7 +1766,7 @@ function referencesOf(
 }
 
 /** The name a generated extract query is compiled under (never an author's). */
-export const EXTRACT_QUERY_NAME = "__publisher_extract_query";
+const EXTRACT_QUERY_NAME = "__publisher_extract_query";
 
 /** The access gates a definition declares on itself: `#(authorize)`, `#(access_filter)`. */
 /**
@@ -2209,7 +2207,7 @@ export function isGeneratedExtractName(name: string | undefined): boolean {
  * extract per `<connection>.<name>` (extract-target-duplicate), and both
  * are identifiers (extract-into-invalid).
  */
-export function generatedQueryName(declared: {
+function generatedQueryName(declared: {
    connection: string;
    target: string;
 }): string {
@@ -3459,7 +3457,7 @@ function readIncremental(
 }
 
 /** The code of an extract `merge_key=` that names more than one column. */
-export const EXTRACT_MERGE_KEY_INVALID_CODE = "extract-merge-key-invalid";
+const EXTRACT_MERGE_KEY_INVALID_CODE = "extract-merge-key-invalid";
 
 /**
  * An extract's `merge_key=`: one plain output column, written as a one-item
@@ -3499,7 +3497,6 @@ function readDeclaration(
         | "target"
         | "freshnessWindow"
         | "freshnessMax"
-        | "incremental"
         | "incrementalBuild"
      >
    | undefined {
@@ -3555,19 +3552,9 @@ function readDeclaration(
          );
       }
    }
-   // Incremental keys are read and kept for the build (phase 3), which
-   // validates them as a stored table's are.
-   const incremental: NonNullable<ExtractDeclaration["incremental"]> = {};
-   for (const key of ["refresh", "watermark", "lookback"]) {
-      const value = tag.text(key);
-      if (value !== undefined) incremental[key] = value;
-   }
    const incrementalBuild = readIncremental(tag, (m, code) =>
       fail(code ?? "extract-invalid", m),
    );
-   if (incrementalBuild?.mergeKey !== undefined) {
-      incremental.merge_key = incrementalBuild.mergeKey;
-   }
    if (!ok || into === undefined) return undefined;
    return {
       connection: parts[0],
@@ -3575,7 +3562,6 @@ function readDeclaration(
       ...(incrementalBuild ? { incrementalBuild } : {}),
       ...(window !== undefined ? { freshnessWindow: window } : {}),
       ...(max !== undefined ? { freshnessMax: max } : {}),
-      ...(Object.keys(incremental).length > 0 ? { incremental } : {}),
    };
 }
 

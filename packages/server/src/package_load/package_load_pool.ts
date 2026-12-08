@@ -570,7 +570,7 @@ export class PackageLoadPool {
       ).catch((error: unknown) => {
          throw mapNames ? withNamesMapped(error, mapNames) : error;
       });
-      await adopt?.();
+      adopt?.();
       return mapNames ? withDiagnosticNamesMapped(outcome, mapNames) : outcome;
    }
 
@@ -1840,7 +1840,7 @@ function buildFetchOptions(options: {
  */
 async function compileConnections(request: LoadPackageJob): Promise<{
    connections: LookupConnection<InfoConnection>;
-   adopt?: () => Promise<void>;
+   adopt?: () => void;
    /** A diagnostic's text with the re-roots' generated query names mapped to the views they stand for. */
    mapNames?: (text: string) => string;
    /** The request, with each extract target it declares re-rooted on its table. */

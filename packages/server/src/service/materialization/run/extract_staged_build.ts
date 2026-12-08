@@ -27,7 +27,6 @@ import {
    StagedReadShortError,
    StagedValueNotUnicodeError,
    stagingDirectory,
-   type OriginRowStream,
    type StagedOrigin,
 } from "../../extracts/staged_origin_read";
 import { subselectFor } from "../subselect";
@@ -71,8 +70,6 @@ export async function buildStagedGeneration(
    options: {
       signal?: AbortSignal;
       originReads?: ExtractOriginReads;
-      /** Test seam: the registered row streamers. */
-      originStreams?: ReadonlyMap<string, OriginRowStream>;
    } = {},
 ): Promise<GenerationWritten> {
    const { planned } = order;
@@ -91,7 +88,6 @@ export async function buildStagedGeneration(
       stageOriginRead(origin, sql, columns, staging.dir, {
          subselect: subselectFor(order.planned.originDialect),
          ...(options.signal ? { signal: options.signal } : {}),
-         ...(options.originStreams ? { streams: options.originStreams } : {}),
       }).catch((error: unknown) => {
          // The stream, not the data, ended early: a retry is not the fix.
          throw error instanceof StagedReadShortError ||

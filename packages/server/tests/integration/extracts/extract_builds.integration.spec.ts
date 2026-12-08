@@ -1251,21 +1251,6 @@ describe.skipIf(!url)("extract builds", () => {
                },
             ],
          ]);
-         // A registered streamer, as an origin whose driver does not stream
-         // registers one: given the connection and its configuration.
-         const streamedWith: string[] = [];
-         const originStreams: ExtractBuildContext["originStreams"] = new Map([
-            [
-               "duckdb",
-               (connection, config, sql, signal) => {
-                  streamedWith.push(`${connection.name}/${config?.type}`);
-                  return duck.runSQLStream(sql, {
-                     rowLimit: Number.MAX_SAFE_INTEGER,
-                     ...(signal ? { abortSignal: signal } : {}),
-                  });
-               },
-            ],
-         ]);
          const saved = context;
          context = {
             ...context,
@@ -1277,7 +1262,6 @@ describe.skipIf(!url)("extract builds", () => {
                      : saved.environment.getApiConnection(name),
             },
             originReads,
-            originStreams,
             originConnection: async (name) => {
                if (name !== "duck") throw new Error(`no connection ${name}`);
                return duck;
@@ -1296,15 +1280,13 @@ describe.skipIf(!url)("extract builds", () => {
                physicalTableName: `${p.address}__g1`,
                rowCount: 2,
             });
-            // The read was given the origin's described types, and the
-            // streamer the connection and its configuration.
+            // The read was given the origin's described types.
             expect(describedTypes[0]).toEqual([
                "id BIGINT",
                "updated_at TIMESTAMP",
                "amount DECIMAL(38,10)",
                "big BIGINT",
             ]);
-            expect(streamedWith).toEqual(["duck/duckdb"]);
             expect(g1.entry.schema).toEqual([
                { name: "id", type: "BIGINT" },
                { name: "updated_at", type: "TIMESTAMP" },

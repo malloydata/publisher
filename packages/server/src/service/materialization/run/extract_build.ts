@@ -82,7 +82,6 @@ import {
    describedColumns,
 } from "./extract_staged_build";
 import type { OriginDescribe } from "../host";
-import type { OriginRowStream } from "../../extracts/staged_origin_read";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import {
    buildGeneration,
@@ -116,11 +115,6 @@ export interface ExtractBuildContext {
     */
    describeOrigin?: OriginDescribe;
    /**
-    * A generation of upstream `target` (lower case) the run neither wrote
-    * nor was given: a standalone run's newest of it. Absent: none.
-    */
-   upstreamGeneration?(target: string): EchoedGeneration | undefined;
-   /**
     * For an extract over stored tables (`PlannedExtract.storedUpstreams`):
     * its query routed over the stored tables of the run, and what it read
     * (materialization_service.ts). Throws `ExtractBuildRefusedError` when
@@ -133,8 +127,6 @@ export interface ExtractBuildContext {
    deps?: BuildSessionDeps;
    /** Test seam for the origins' exact reads. */
    originReads?: ExtractOriginReads;
-   /** Test seam for the staged origins' row streamers. */
-   originStreams?: ReadonlyMap<string, OriginRowStream>;
    /**
     * A standalone run: an incremental build that cannot extend its base
     * ({@link ExtractReseedError}) is built in full, in the same run, rather
@@ -287,7 +279,7 @@ async function buildOne(
    const site = siteOf(order.planned.destination!.name, context.environment);
    const nonce = randomUUID();
    const chained = order.planned.upstreams.length > 0;
-   const upstreams = chained ? upstreamsOf(order, written, context) : [];
+   const upstreams = chained ? upstreamsOf(order, written) : [];
    // Over stored tables, it reads their tables, never the origin's raw rows.
    const stored = (order.planned.storedUpstreams ?? []).length
       ? await storedReadOf(order, context)
@@ -369,17 +361,13 @@ async function storedReadOf(
    return read;
 }
 
-/** Each upstream generation a chained build reads: this run's, else the echoed, else the run's own record. */
+/** Each upstream generation a chained build reads: this run's, else the echoed. */
 function upstreamsOf(
    order: ExtractBuildOrder,
    written: ReadonlyMap<string, Written>,
-   context: ExtractBuildContext,
 ): EchoedGeneration[] {
    return order.planned.upstreams.map((target) => {
-      const generation =
-         written.get(target) ??
-         order.upstreamEntries[target] ??
-         context.upstreamGeneration?.(target);
+      const generation = written.get(target) ?? order.upstreamEntries[target];
       if (!generation) {
          throw new ExtractBuildRefusedError(
             `no generation of its upstream ${target} is built in this run or named in its instruction's extract.upstreams`,
@@ -451,7 +439,7 @@ async function buildFromOrigin(
       return buildStagedGeneration(
          order,
          site,
-         { connection, ...(config ? { config } : {}) },
+         { connection },
          staged,
          nonce,
          context.describeOrigin,
@@ -459,9 +447,6 @@ async function buildFromOrigin(
             ...(context.signal ? { signal: context.signal } : {}),
             ...(context.originReads
                ? { originReads: context.originReads }
-               : {}),
-            ...(context.originStreams
-               ? { originStreams: context.originStreams }
                : {}),
          },
       );
