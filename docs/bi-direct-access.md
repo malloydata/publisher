@@ -128,9 +128,10 @@ typed view over `duckdb.query(…)` and read it from a further new session. That
 
 So pg_duckdb gives BI tools real Postgres catalogs, but only over views whose backing attach every
 session must run first. A BI tool opens its own sessions and cannot be relied on to run it (Tableau
-has Initial SQL; Power BI's PostgreSQL connector documents no SQL run at session start). Making it work needs an attach hook in pg_duckdb,
-or a wrapper we would own, and `duckdb.unsafe_allow_execution_inside_functions` suggests the
-function route is one pg_duckdb discourages. It stays the fallback, with that gap stated.
+has Initial SQL; Power BI's PostgreSQL connector documents no SQL run at session start). Making it
+work needs an attach hook in pg_duckdb, or a wrapper we would own, and the setting
+`duckdb.unsafe_allow_execution_inside_functions` suggests the function route is one pg_duckdb
+discourages. It stays the fallback, with that gap stated.
 
 ## 4. Recommendation
 
@@ -270,11 +271,26 @@ still hand gated rows to a BI user:
 
 - an ungated source that reads a gated extract's copy by table name (`credible.table('orders')`),
   with its own `#(extract)` or `#(materialize)` on top;
-- a second, ungated source over the same origin table as a gated one, in the same package or
-  another.
+- a second, ungated source over the same origin table as a gated one, in the same package, another
+  package, or another environment.
 
-The rule has to follow the data. An exposure is admitted only when all of these hold (sketch codes,
-each an error that fails the load and names the cause):
+**Gated, defined.** A source is gated when anything a query entering it must satisfy depends on the
+caller: an `#(authorize)` or `#(access_filter)` on its `extend`/`->` chain, or a `where:` (on the
+chain, or in a joined source it reads) that reads a `#(secure)` given. The last counts even though it
+is a plain `where:`: a filter on a secure given is a per-caller filter, written another way, and a
+table read past it holds every caller's rows. A `where:` on a given that is not `#(secure)` does not
+make a source gated, since a caller may set that given to anything.
+
+**Outcomes.** Each check below is about whether a valid exposure can be served, so a failed check
+**refuses that exposure** and never fails the package load, as for any valid annotation Publisher
+cannot build or serve. The exposure is left out of the manifest, the package loads and serves, and
+the package carries a warning (sketch: `expose-not-served`, with a reason naming the cause). Only
+what is wrong in the author's text fails the load: a malformed `expose=` (`expose-invalid`) and two
+exposures that take one view name (`expose-name-collision`). An exposure that was served and later
+fails a check is withdrawn the same way: its view leaves the next manifest version, with the same
+warning.
+
+An exposure is served only when all of these hold:
 
 1. **Declared** with `expose=true` on the `#(extract)` or `#(materialize)` (sketch):
 
@@ -284,52 +300,78 @@ each an error that fails the load and names the cause):
    source: orders is pg.table('public.orders') -> { select: id, account_id, amount }
    ```
 
-2. **Ungated, by data and not by source** (`expose-gated`). Every physical relation the table reads,
-   transitively (each origin table, each `.sql()` text with its connection's identity, each upstream
-   copy), is compared with the relations every gated source in the environment reads. Any overlap
-   refuses the exposure, naming the gated source. This reuses what an extract's address already
-   computes (its reads, by connection identity; [extracts.md](extracts.md#the-tables-name)) and the
-   tables a stored source's build reads. It is checked again whenever any package in the
-   environment loads, so a gated source added later withdraws an exposure that was admitted
-   earlier, with a warning on both packages.
-3. **On the published surface** (`expose-not-published`). A source that `index.malloy` or
+2. **No gated source reads the same data** (reason `gated_data`). Both sides are reduced to the
+   physical relations they read, and any overlap refuses the exposure, naming the gated source:
+   - **Copies expand to their origins, on both sides and transitively.** An extract's copy, a stored
+     table, a rollup and a chained extract each stand for the relations their build reads, expanded
+     until only origin relations remain. A gated source over a copy of `public.orders` therefore
+     overlaps an exposure over `public.orders` itself, and over any other copy of it.
+   - **Joins count as reads.** A gate follows the entry point's chain and never a join, so a source
+     that joins a gated source reads the gated source's rows ungated; every relation a join reaches
+     is in the set.
+   - **`.sql()` is reduced to the tables its SQL names**, parsed, with the connection's identity
+     (as [extracts.md](extracts.md#the-tables-name) identifies a connection), not to the SQL text.
+     When the tables cannot be determined (the parse fails, a table function, a dynamic name), the
+     exposure is refused (reason `reads_undetermined`). So is any read through a connection with no
+     identity, such as a DuckDB connection with `setupSQL` (reason `connection_unidentified`).
+   - **Every environment on the server.** Two environments can name one warehouse; connection
+     identity is comparable across them, so the gated set is the union over all of them.
+   - **After everything has loaded.** The manifest is published only once every environment's boot
+     load has finished, and re-evaluated whenever any package loads, reloads or is removed. A
+     package that failed to load, or has not yet loaded, is treated as possibly gated over every
+     connection it declares or uses: exposures whose reads share a connection identity with it are
+     refused (reason `environment_incomplete`) until it loads cleanly. A gate added later withdraws
+     every exposure it overlaps.
+
+   What the check cannot see, stated in the warning's docs: another server's packages, the packages
+   behind a `publisher` proxy connection (which reads through a remote Publisher; the proxy's
+   identity is compared, the remote's sources are not), and views defined inside the warehouse,
+   which read other tables under one name. An operator whose gated data is reachable that way must
+   not grant the exposure.
+3. **On the published surface** (reason `not_published`). A source that `index.malloy` or
    `explores` leaves off the package's surface
    ([discovery-and-access.md](discovery-and-access.md)) cannot be exposed: curation already said no
    caller reaches it.
-4. **Classified** (`expose-unclassified`). The load does not know the access policy
-   ([classification.md](classification.md)), so it cannot judge which classes may leave. It requires
-   the exposed source to declare `#(carries)`, and the existing `#(carries)` check then refuses a
-   field that carries a class not on the list, or no class. The manifest lists each column's
-   classes, so the grant below is made knowing them. `#(carries)` is in preview and does not close
-   every path ([its known gaps](classification.md)); here it reads only the target's output fields,
-   which is the narrow case.
-5. **Granted by the operator.** `expose=true` is the author's offer; the operator's grant decides
-   which credentials see which exposed tables (sketch: a `bi.grants` list in the environment's
+4. **Classified** (reason `unclassified`). The load does not know the access policy
+   ([classification.md](classification.md)), so it cannot judge which classes may leave. The
+   exposed source must declare `#(carries)`, and the existing `#(carries)` check then holds every
+   field to the list. The manifest lists each column's classes, so the grant below is made knowing
+   them. `#(carries)` is in preview and does not close every path ([its known gaps](classification.md));
+   here it reads only the target's output fields, which is the narrow case.
+5. **Its column contract holds** (reason `contract_changed`; [Consistency](#consistency)).
+6. **Granted by the operator.** `expose=true` is the author's offer; the operator's grant decides
+   which credentials see which served exposures (sketch: a `bi.grants` list in the environment's
    config, or the control plane in the managed offering). Nothing is visible to a credential until
-   it is granted. An author alone can never publish data to an outside audience.
+   it is granted. An author alone can never publish data to an outside audience. A grant is never an
+   override: it cannot serve an exposure a check refused.
 
-Also unexposed, whatever the gates: **pair and multi-lane tables** of an `inline=` join_many
+Also never served, whatever the gates: **pair and multi-lane tables** of an `inline=` join_many
 ([materialization.md](materialization.md#the-served-copy-materialization-v2)). A parent counted with
 `count(*)` instead of `WHERE __parent_row` is counted once per child, and a BI user who never read
 that page gets wrong numbers with no error.
 
-Rule 2 is the strict reading, and it refuses tables an operator might reasonably share (a source
-gated only by `#(authorize)` for one audience, where a BI user is in that audience). That is what
-per-credential views are for, and it is [open question 2](#10-open-questions).
-
 ### Gated tables
 
-The database can enforce the table's own policy, per credential. The sidecar serves a gated table
-through a per-credential view: `#(authorize)` decides whether the credential gets the view at all,
-and the `#(access_filter)` becomes a `WHERE` with the givens fixed on the credential when it is
-issued (the credential's attributes, as the gateway's givens are a caller's today). Only gates that
-compile to a row predicate over stored columns qualify, and every gated source over the same data
-(rule 2) must admit the credential and contribute its filter. Anything else stays refused.
+Rule 2 refuses tables an operator might reasonably share, such as a source gated only by
+`#(authorize)` for an audience the BI user belongs to. The answer is the database enforcing the
+gate per credential, never an operator override ([open question 2](#10-open-questions)). Each
+step relaxes rule 2 for one credential, never for the exposure as a whole:
 
-This is a capability, so it belongs in open-source Publisher: the compile of a gate into a
-per-credential predicate, and the sidecar's filtered views, with the operator listing each
-credential's attributes in config. The managed offering only issues credentials whose attributes
-come from the identity provider. It is a later phase, after the ungated path has users.
+- **First, `#(authorize)`.** Each credential carries attributes (the givens a gateway would set for
+  that person: role, organization, region). The sidecar evaluates every `#(authorize)` among the
+  gated sources that overlap the exposure (rule 2) against those attributes, when the credential is
+  issued and whenever the manifest or the credential changes. If all admit it, the credential may be
+  granted the view; if any does not, or one cannot be evaluated from the attributes alone, it may
+  not. No row is filtered, so the view is the same table for everyone admitted.
+- **Then, row filters.** An `#(access_filter)`, or a `where:` on a `#(secure)` given, becomes a
+  `WHERE` in a per-credential view, with the givens fixed from the credential's attributes. Only
+  gates that compile to a row predicate over the stored table's own columns qualify, and every
+  overlapping gated source must contribute its filter; anything else stays refused.
+
+Both are capability, so they belong in open-source Publisher: evaluating a gate against a
+credential's attributes, compiling a filter into a per-credential predicate, and the sidecar's
+filtered views, with the operator listing each credential's attributes in config. The managed
+offering only issues credentials whose attributes come from the identity provider.
 
 ### Audit: the access record
 
@@ -397,25 +439,35 @@ one view name fail the load (sketch code: `expose-name-collision`).
 
 ### Consistency
 
-- **One snapshot per session.** A BI dashboard joins and compares several views, so they must agree.
-  Each manifest version records, per view, the physical table and the DuckLake snapshot it was bound
-  at. The sidecar pins a session to the manifest version current when the session starts, and
-  re-pins it only between statements outside a transaction, so the queries of one refresh see one
-  version. A view over a write-once generation (every extract generation, full or incremental) needs
-  nothing more; a view over a stored table that a refresh writes in place reads `AT (VERSION =>
-  <snapshot>)` from the manifest, which the statement check allows in the sidecar's own view
-  definitions and refuses in a user's SQL.
+- **One manifest version per credential, shared by its sessions.** A dashboard joins and compares
+  several views, so they must agree. Each manifest version records, per view, the physical table
+  and the DuckLake snapshot it was bound at. Pinning each session on its own is not enough: Power BI
+  and Tableau refresh over several parallel sessions, so sessions pinned one by one could straddle
+  a new version. Instead the sidecar holds one pinned manifest version per credential, and every
+  session of that credential reads it. It adopts a newer version only when no statement of the
+  credential is running and none has run for a quiet interval (sketch: 60 s), or when the pin
+  reaches a maximum age (sketch: 1 h). A view over a write-once generation (every extract
+  generation, full or incremental) needs nothing more; a view over a stored table that a refresh
+  writes in place reads `AT (VERSION => <snapshot>)` from the manifest, which the statement check
+  allows in the sidecar's own view definitions and refuses in a user's SQL.
+
+  **The limit, stated honestly:** the sidecar cannot tell one refresh from the next. A refresh that
+  pauses longer than the quiet interval, or runs past the maximum age, can read two versions, and
+  two credentials can read different versions at once. The recommendation is to accept that, with
+  both intervals as settings, rather than tie versions to a refresh the protocol cannot see.
 - **Manifest lag is safe, not instant.** The sidecar long-polls the manifest (sketch:
-  `?since=<version>`) and reports the version it serves. Until it moves, its views read the
-  previous generation, which still exists. Publisher's reclaimer keeps every generation and snapshot
-  that a version any sidecar still serves, or any session still pins, refers to, plus the sidecar's
-  statement timeout. So lag costs freshness by at most one poll, and never a query.
+  `?since=<version>`) and reports the versions its credentials pin. Until a pin moves, its views
+  read the previous generation, which still exists: Publisher's reclaimer keeps every generation
+  and snapshot that a pinned version refers to, plus the sidecar's statement timeout. So lag costs
+  freshness, by at most one poll plus the pin's hold, and never a query. A withdrawn exposure leaves
+  at the next pin, the same way.
 - **Columns are a contract.** An Import model, a Tableau extract and a Looker explore all fix the
-  columns they read. The manifest records each view's columns and types. A new version that adds a
-  column changes the view in place. One that removes, renames or retypes a column fails the load
-  (sketch: `expose-contract-changed`, naming the column), unless the author changes the exposed
-  name, which publishes a new view and drops the old one, on purpose
-  ([open question 11](#10-open-questions)).
+  columns they read. The manifest records each view's columns and types. A change that adds a column
+  changes the view in place. One that removes, renames or retypes a column refuses that exposure
+  (reason `contract_changed`, naming the column) and keeps the package loading. The view is
+  withdrawn until the author either restores the column or changes the exposed name, which
+  publishes a new view and drops the old one, on purpose. The contract is checked at load, and again at bind, because an upstream type change surfaces only
+  when a build reads it ([open question 11](#10-open-questions)).
 
 ## 8. Open source and the managed offering
 
@@ -424,11 +476,11 @@ operations in the managed offering.
 
 | Open-source Publisher | Managed offering |
 |---|---|
-| `expose=`, its load checks (`expose-gated`, `expose-not-published`, `expose-unclassified`, `expose-name-collision`, `expose-contract-changed`) and the column contract | Issuing, rotating and revoking per-user credentials, with attributes mapped from the identity provider |
+| `expose=`, its checks (`expose-invalid` and `expose-name-collision` fail the load; `expose-not-served` refuses one exposure) and the column contract | Issuing, rotating and revoking per-user credentials, with attributes mapped from the identity provider |
 | The exposure manifest, its endpoint, and reclaim that honours what sidecars serve | The public endpoint: TLS certificates, DNS, load balancing across sidecars, connection draining |
-| The sidecar itself: read-only attach, statement check, filtered catalog, session pinning, limits, access record | Scaling sidecars per organization, and per-organization limits |
+| The sidecar itself: read-only attach, statement check, filtered catalog, per-credential pinning, limits, access record | Scaling sidecars per organization, and per-organization limits |
 | Grants and a static credential list with attributes, for a single-node deployment | Grants managed in the control plane |
-| Per-credential filtered views for gated tables, when built | Usage metering on the access records |
+| Per-credential gates for gated tables, `#(authorize)` first, then row filters | Usage metering on the access records |
 
 PostHog's experience is the reason the endpoint operations sit on the managed side: Postgres
 connections are long-lived, hard to load-balance, and harder to scale than HTTP.
@@ -451,8 +503,10 @@ the sidecar's database. Run:
 
 For each: does it connect, list schemas, views and columns with the right types, show the view's
 comment, list nothing but the granted views (no `lake.*` table in any catalog query's answer), and
-return correct numbers, Power BI Import of a large table within the byte and time limits, including Looker's symmetric aggregates checked against a
-Malloy query of the same data. Record every catalog query each tool sends. Alongside, check
+return correct numbers, Looker's symmetric aggregates included, checked against a Malloy query of
+the same data. Check too that a Power BI Import of a large table completes within the byte and time
+limits, and which sessions a Power BI and a Tableau refresh open, in parallel and over time, to set
+the pin's quiet interval and maximum age. Record every catalog query each tool sends. Alongside, check
 option B with Tableau's DuckDB `.taco` and Initial SQL, to document what it costs; and if a tool
 fails on catalog emulation, retry it on pg_duckdb with a hand-run attach to see whether real Postgres
 catalogs fix it.
@@ -460,21 +514,24 @@ catalogs fix it.
 Exit: which of the four tools pass, the catalog queries each one needs, and the production base chosen
 ([open question 4](#10-open-questions)).
 
-**Phase 1: the exposure declaration and the manifest** (open source). `expose=`, its load checks,
+**Phase 1: the exposure declaration and the manifest** (open source). `expose=`, its checks (the
+data-level overlap across every environment, with copies expanded to origins and `.sql()` parsed),
 the column contract, the manifest built on bind with its versions and snapshots, its endpoint, and
 reclaim that keeps what a sidecar serves. Depends on extracts' binding ([extracts.md](extracts.md))
 and on the `/api/v1` surface ([publisher-v1.md](publisher-v1.md)) for the endpoint's shape.
 
 **Phase 2: the production sidecar** (open source). The chosen base, read-only at all three layers,
-the statement check, the catalog filtered to granted views, session pinning, the views from the
-manifest, grants, limits, the access record, a static credential
-list, and the catalog-query suites from phase 0 as its tests. Depends on phases 0 and 1.
+the statement check, the catalog filtered to granted views, per-credential pinning, the views from
+the manifest, grants, limits, the access record, a static credential list, and the catalog-query
+suites from phase 0 as its tests. Depends on phases 0 and 1.
 
 **Phase 3: the managed endpoint.** Credential issuance and revocation, the public endpoint, scaling,
 metering. Depends on phase 2.
 
-**Phase 4, only on demand: gated tables through per-credential views** (open source; the managed
-offering maps credential attributes from identity). Depends on phase 2.
+**Phase 4: `#(authorize)` evaluated against a credential's attributes** (open source; the managed
+offering maps the attributes from identity). Depends on phase 2.
+
+**Phase 5, on demand: row filters through per-credential views** (open source). Depends on phase 4.
 
 **Later: Quack for DuckDB-native clients.** Quack ships in DuckDB 2.0 and reads DuckLake, so the
 blocker is not availability but its defaults: a shared token, and authorization that allows
@@ -486,14 +543,13 @@ manifest and views. Depends on phase 2.
 
 1. **Who may connect: people, service accounts, or both?** Recommendation: both, each with its own
    credential; never a shared one, since the access record names the credential.
-2. **Which tables: the strict data-level rule, or gated ones the database enforces?** The rule must
-   follow the data, since a gate belongs to a source: an ungated source over a gated extract's copy,
-   or over the same origin table as a gated source, would otherwise leak. Recommendation: in the
-   first release, refuse any table whose reads overlap any gated source's in the environment
-   (`expose-gated`), and require an operator grant per table besides the author's `expose=`;
-   per-credential filtered views later, in open source, only for row-predicate gates. The open part
-   is whether the overlap check, or the operator grant alone, should be the line for a source gated
-   only by `#(authorize)`.
+2. **Which tables: the strict data-level rule, an operator override, or gated tables the
+   database enforces?** The rule must follow the data, since a gate belongs to a source.
+   Recommendation: no operator override; a grant never serves what a check refused. The first
+   release serves only exposures no gated source overlaps, across every environment. Then evaluate
+   `#(authorize)` against each credential's attributes (phase 4), which admits a credential to a
+   table gated only by `#(authorize)` without filtering rows; row filters through per-credential
+   views come after (phase 5), only for gates that compile to a predicate over stored columns.
 3. **Opt-in per declaration, or everything ungated by default?** Recommendation: opt-in
    twice. The author's `expose=true` puts the offer in the model, where a review sees it; the
    operator's grant decides which credentials see it, since exposure is a decision about an
@@ -521,11 +577,13 @@ manifest and views. Depends on phase 2.
     Recommendation: after phase 2, as a second front on the same sidecar, with per-user
     authentication and the statement check in its callbacks; never with its default shared token
     and allow-everything authorization. Until then DuckDB-native users can use option B by hand.
-11. **A column removed, renamed or retyped between generations: refuse the load, or publish a
-    versioned view?** Recommendation: refuse (`expose-contract-changed`), with additive changes
-    allowed in place; an author who means to break the contract changes the exposed name. Keeping an
-    old view alive beside a new one would need the old generation kept and refreshed, which is a
-    second copy.
+11. **A column removed, renamed or retyped between generations: fail the load, refuse the
+    exposure, or publish a versioned view?** Recommendation: refuse that exposure
+    (`expose-not-served`, reason `contract_changed`), never the package load, with additive changes
+    allowed in place; an author who means to break the contract changes the exposed name. Check it
+    at load and again at bind, since an upstream type change surfaces only when a build reads it.
+    Keeping an old view alive beside a new one would need the old generation kept and refreshed,
+    which is a second copy.
 
 ## Sources
 
