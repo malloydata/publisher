@@ -773,8 +773,8 @@ source: order_rows is orders -> {
          { order_id: 1, amount_total: 900 },
       ]);
 
-      // Org 1 restates ITS order 1; nothing about org 2 changes. Batch 3 is
-      // the newest watermark, which a numeric delta leaves to the next run.
+      // Org 1 restates ITS order 1 and adds order 9 at batch 3, the newest
+      // watermark, which the delta reads through; nothing about org 2 changes.
       await sql(
          `UPDATE xt_orders SET batch = 2, amount = 111 WHERE order_id = 1 AND org_id = 1`,
       );
@@ -792,6 +792,7 @@ source: order_rows is orders -> {
       expect(JSON.parse(org1.rows)).toEqual([
          { order_id: 1, amount_total: 111 },
          { order_id: 2, amount_total: 50 },
+         { order_id: 9, amount_total: 1 },
       ]);
       // And the stored table holds every tenant's row once, org 2's untouched.
       const table = Object.values(
@@ -810,6 +811,7 @@ source: order_rows is orders -> {
          { order_id: 1, org_id: 1, amount_total: 111 },
          { order_id: 1, org_id: 2, amount_total: 900 },
          { order_id: 2, org_id: 1, amount_total: 50 },
+         { order_id: 9, org_id: 1, amount_total: 1 },
       ]);
    });
 });
