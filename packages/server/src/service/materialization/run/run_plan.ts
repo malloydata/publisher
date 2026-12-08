@@ -162,6 +162,7 @@ export {
    collectIncrementalDeclarations,
    deriveAnnotationFields,
    deriveColumns,
+   layerDeclaredQueryMetadata,
    resolveQueryMetadata,
    sharedTables,
    tierGateInputs,

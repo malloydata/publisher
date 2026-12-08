@@ -28,11 +28,8 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
-import {
-   layerDeclaredQueryMetadata,
-   mergeQueryMetadata,
-   type QueryMetadata,
-} from "../../query_metadata";
+import { mergeQueryMetadata, type QueryMetadata } from "../../query_metadata";
+import { layerDeclaredQueryMetadata } from "./run_plan";
 import {
    connectionMetadataLayers,
    type BuildQueryMetadata,

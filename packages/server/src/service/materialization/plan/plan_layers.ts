@@ -9,7 +9,6 @@
 
 import type { PersistSource } from "@malloydata/malloy";
 import { components } from "../../../api";
-import { layerDeclaredQueryMetadata } from "../../query_metadata";
 import { readRoute } from "./declaration";
 import {
    isFreshnessFallback,
@@ -218,4 +217,16 @@ export function composeDeclaredQueryMetadata(layers: {
       tagQueryMetadataLayer(layers.modelTag),
       tagQueryMetadataLayer(layers.sourceTag),
    );
+}
+
+/**
+ * Author-declared bags (package, model file, source), least specific first,
+ * composed into the one `model` layer a merge takes: each later bag
+ * overwrites property by property. Null when none declares anything.
+ */
+export function layerDeclaredQueryMetadata(
+   ...layers: (QueryMetadata | null | undefined)[]
+): QueryMetadata | null {
+   const resolved: QueryMetadata = Object.assign({}, ...layers);
+   return Object.keys(resolved).length > 0 ? resolved : null;
 }

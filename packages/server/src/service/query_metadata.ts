@@ -316,18 +316,6 @@ export interface QueryMetadataLayers {
    context?: QueryContext;
 }
 
-/**
- * Author-declared bags (package, model file, source), least specific first,
- * composed into the one `model` layer: each later bag overwrites property
- * by property. Null when none declares anything.
- */
-export function layerDeclaredQueryMetadata(
-   ...layers: (QueryMetadata | null | undefined)[]
-): QueryMetadata | null {
-   const resolved: QueryMetadata = Object.assign({}, ...layers);
-   return Object.keys(resolved).length > 0 ? resolved : null;
-}
-
 /** How a property was lost, for the drop metric and the caller's log. */
 export type QueryMetadataDropReason =
    | "invalid_name"
