@@ -11,6 +11,10 @@
  * reason in /status `initError`, readiness 503, liveness 200, the process
  * still up, and publisher.db and its WAL byte-identical afterwards.
  *
+ * With `store.onUnusable: quarantine` the same damage is moved aside whole
+ * under `.quarantine/` and the boot reaches ready on an empty store, loaded
+ * from the config as a first boot is.
+ *
  * A missing or torn (truncated) WAL is not a case here, because it is not
  * refused: the boot applies the migrations again and reaches ready on an
  * empty store (a torn WAL replays only the entries before the tear), losing
@@ -202,6 +206,59 @@ describe.skipIf(process.platform === "win32")(
             }
             // Not repaired, not reset, not replaced.
             expect(snapshot(root)).toEqual(damaged);
+         }, 200_000);
+      }
+
+      for (const damage of DAMAGES) {
+         it(`with store.onUnusable=quarantine, moves it aside and boots on an empty store: ${damage.name}`, async () => {
+            fs.rmSync(root, { recursive: true, force: true });
+            fs.cpSync(pristine, root, { recursive: true });
+            const db = path.join(root, "publisher.db");
+            await damage.prepare?.(db);
+            damage.apply(db);
+            const damagedDb = sha(db);
+
+            const server = await boot(root, {
+               env: { PUBLISHER_STORE_ON_UNUSABLE: "quarantine" },
+            });
+            try {
+               expect((await settle(server)).state).toBe("ready");
+               const status = await get(server, "/api/v0/status");
+               expect(status.body.initError ?? null).toBeNull();
+               expect(server.output()).toContain("store_quarantined");
+               // An empty store boots from the config: the configured package
+               // serves again, the one published over the API is gone.
+               expect(
+                  (
+                     await query(
+                        server,
+                        ENV,
+                        "cfgpkg",
+                        "model.malloy",
+                        "run: base -> { select: n }",
+                     )
+                  ).body,
+               ).toEqual([{ n: 1 }]);
+               const listing = await get(
+                  server,
+                  `/api/v0/environments/${ENV}/packages`,
+               );
+               expect(
+                  listing.body.map((p: { name: string }) => p.name),
+               ).toEqual(["cfgpkg"]);
+            } finally {
+               await server.stop();
+            }
+            // The damaged store is kept, whole, for an operator to look at.
+            const [moved] = fs.readdirSync(path.join(root, ".quarantine"));
+            expect(
+               sha(path.join(root, ".quarantine", moved, "publisher.db")),
+            ).toBe(damagedDb);
+            expect(
+               fs.existsSync(
+                  path.join(root, ".quarantine", moved, "publisher_data"),
+               ),
+            ).toBe(true);
          }, 200_000);
       }
    },

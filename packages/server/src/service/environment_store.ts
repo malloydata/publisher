@@ -55,6 +55,12 @@ import {
    type ResourceRepository,
 } from "../storage/DatabaseInterface";
 import { StorageConfig, StorageManager } from "../storage/StorageManager";
+import {
+   countQuarantine,
+   quarantineStore,
+   recordQuarantine,
+   unusableStoreReason,
+} from "../storage/quarantine";
 import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
 import {
    storageDestinationRoot,
@@ -1247,12 +1253,33 @@ export class EnvironmentStore
       }
    }
 
+   /**
+    * Open publisher.db. With `store.onUnusable: quarantine`, a store the
+    * migration runner refuses or DuckDB cannot read is moved aside and an
+    * empty one opened, once; a second failure is the boot's. Anything else
+    * (a lock, a permission, a full disk) refuses as before.
+    */
+   private async openStore(reInit: boolean): Promise<void> {
+      try {
+         await this.storageManager.initialize(reInit);
+         countQuarantine();
+      } catch (error) {
+         const reason =
+            settings.get("store.onUnusable") === "quarantine"
+               ? unusableStoreReason(error)
+               : undefined;
+         if (!reason) throw error;
+         recordQuarantine(reason, await quarantineStore(this.serverRootPath));
+         await this.storageManager.initialize(reInit);
+      }
+   }
+
    private async initialize() {
       const reInit = settings.get("initializeStorage");
       const initialTime = performance.now();
 
       try {
-         await this.storageManager.initialize(reInit);
+         await this.openStore(reInit);
 
          // Re-read from the same settings the constructor read, so a store
          // built before its settings were installed (as tests do) still

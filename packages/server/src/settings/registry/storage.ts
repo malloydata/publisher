@@ -167,6 +167,14 @@ export const storage = [
       aliases: { env: ["PUBLISHER_DUCKLAKE_TARGET_FILE_SIZE_BYTES"] },
    }),
    setting({
+      key: "store.onUnusable",
+      type: oneOf(["refuse", "quarantine"]),
+      default: "refuse",
+      description:
+         "What a boot does with a publisher.db it cannot use: refuse (stay up, not ready, files untouched) or quarantine (move it aside and start on an empty store).",
+      notes: "`refuse` or `quarantine`: what a boot does with a `publisher.db` it cannot use. That is one the migration runner refuses (`PUBLISHER_STORE_TOO_NEW`, `PUBLISHER_STORE_MIGRATION_CHANGED`, `PUBLISHER_STORE_SCHEMA_MISMATCH`, see [migrations.md](migrations.md)), or one DuckDB cannot read (not a database file, cut short, a block or log that fails its checksum). `refuse` keeps the server up and not ready (`PUBLISHER_INIT_FAILED`, `/status` `initError`) and leaves the files exactly as they were, for an operator to restore or move. Liveness stays 200, so an orchestrator does not restart it. `quarantine` moves `publisher.db`, its `.wal` and `publisher_data/` into `<root>/.quarantine/<time>/`, removing any earlier quarantine first so the root holds at most one. It then opens an empty store and boots from the config as a first boot does, logging `store_quarantined` at `warn` with the reason and counting `publisher_store_quarantines_total{reason}`. **Everything created through the API is gone from the running server** (environments, connections, packages, versions, runs), so use it only where the store is a projection an orchestrator rebuilds, such as a worker pool whose control plane places packages again. A standalone server's store is the state of record: keep `refuse`. The quarantined store keeps what the live one held, connection credentials included, so delete `.quarantine/` once it has been looked at. Never quarantines a store another process has locked, or one that failed for a reason a fresh store would share (permissions, a full disk, memory). Any other value fails startup.",
+   }),
+   setting({
       key: "materialize.simulate",
       type: boolean(),
       default: false,

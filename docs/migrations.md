@@ -45,6 +45,13 @@ A refusal stops startup with `PUBLISHER_INIT_FAILED` and the code in its message
 `200`, and `publisher.db` is not changed by the refusal. The server stays up, not ready, with `publisher.db`
 closed, until it is restarted.
 
+That is the default, `store.onUnusable: refuse`. A deployment whose store is a projection an orchestrator
+rebuilds (a worker pool whose control plane places packages again) can set `store.onUnusable: quarantine`
+(`PUBLISHER_STORE_ON_UNUSABLE`). A refused store, or one DuckDB cannot read, is then moved whole into
+`<root>/.quarantine/<time>/`, and the boot starts on an empty store, logging `store_quarantined` and counting
+`publisher_store_quarantines_total{reason}`. What was created through the API is gone from the running server,
+so a standalone server keeps `refuse` ([configuration.md](configuration.md)).
+
 | Code | Means | What to do |
 |---|---|---|
 | `PUBLISHER_STORE_TOO_NEW` | A newer release migrated the store in a way this one cannot read. It names the migrations. | Run that release or a newer one. |

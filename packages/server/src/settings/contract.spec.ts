@@ -1825,6 +1825,41 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_DUCKDB_THREADS"),
       },
    ],
+   "store.onUnusable": [
+      { name: "unset", expect: value("refuse") },
+      {
+         name: "PUBLISHER_STORE_ON_UNUSABLE",
+         env: { PUBLISHER_STORE_ON_UNUSABLE: "quarantine" },
+         expect: value("quarantine"),
+      },
+      {
+         name: "any case, with surrounding space",
+         env: { PUBLISHER_STORE_ON_UNUSABLE: " Quarantine " },
+         expect: value("quarantine"),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_STORE_ON_UNUSABLE: " " },
+         expect: value("refuse"),
+      },
+      {
+         name: "a value outside the set fails",
+         env: { PUBLISHER_STORE_ON_UNUSABLE: "rebuild" },
+         expect: fails(
+            'store.onUnusable from PUBLISHER_STORE_ON_UNUSABLE: expected one of "refuse" or "quarantine", got "rebuild"',
+         ),
+      },
+      {
+         name: "the flag",
+         argv: ["--store-on-unusable", "quarantine"],
+         expect: value("quarantine"),
+      },
+      {
+         name: "the file, under its key",
+         file: { store: { onUnusable: "quarantine" } },
+         expect: value("quarantine"),
+      },
+   ],
    "duckdb.tempDirectory": [
       { name: "unset", expect: value(undefined) },
       {

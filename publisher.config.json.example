@@ -76,6 +76,9 @@
     "rowGroupSizeBytes": null,
     "targetFileSizeBytes": null
   },
+  "store": {
+    "onUnusable": "refuse"
+  },
   "materialization": {
     "schedulerEnabled": false,
     "schedulerIntervalMs": 60000

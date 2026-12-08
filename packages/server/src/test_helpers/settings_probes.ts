@@ -174,6 +174,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       assertDuckDBResourceConfig();
       return getDuckDBBulkDeallocationFlushThreshold();
    },
+   "store.onUnusable": () => settings.get("store.onUnusable"),
    "duckdb.tempDirectory": () => {
       assertDuckDBResourceConfig();
       return getDuckDBTempDirectory();

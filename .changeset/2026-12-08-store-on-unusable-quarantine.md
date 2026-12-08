@@ -1,0 +1,7 @@
+---
+"@malloy-publisher/server": patch
+---
+
+`store.onUnusable: quarantine` moves a publisher.db the server cannot use aside and boots on an empty store
+
+**A new setting, `store.onUnusable` (`PUBLISHER_STORE_ON_UNUSABLE`, `--store-on-unusable`), says what a boot does with a `publisher.db` it cannot use.** That is a store the migration runner refuses (`PUBLISHER_STORE_TOO_NEW`, `PUBLISHER_STORE_MIGRATION_CHANGED`, `PUBLISHER_STORE_SCHEMA_MISMATCH`), or one DuckDB cannot read (not a database file, cut short, a block or log that fails its checksum). `refuse`, the default, does what every release has done: the server stays up and not ready, liveness stays 200, and the files are left as they were. `quarantine` moves `publisher.db`, its `.wal` and `publisher_data/` into `<root>/.quarantine/<time>/`, keeping only the newest quarantine. It then opens an empty store and boots from the config as a first boot does, logging `store_quarantined` at `warn` and counting `publisher_store_quarantines_total{reason}`. A store another process has locked is never moved, and neither is one that failed for a reason a fresh store would share (permissions, a full disk, memory). **What to do:** nothing for a standalone server, whose store is the state of record. A deployment whose store is a projection its orchestrator rebuilds, such as a worker pool on a volume that outlives the container, can set `quarantine`, so a damaged or too-new store no longer leaves a pod unready until someone deletes the volume.

@@ -6,11 +6,12 @@
  * another server is running on.
  *
  * Server A runs on the root with a published package. Server B is started on
- * the same root, once plain and once with `--initialize-storage` (which would
- * empty the store if B got in). DuckDB's file lock keeps B out: B answers
+ * the same root, once plain, once with `--initialize-storage` (which would
+ * empty the store if B got in) and once with `store.onUnusable: quarantine`
+ * (which would move A's store aside if a lock counted as an unusable store). DuckDB's file lock keeps B out: B answers
  * PUBLISHER_INIT_FAILED naming the lock conflict, is never ready, and stays
  * up. A keeps serving, and what A has on disk (publisher.db and
- * publisher_data) is untouched by either B.
+ * publisher_data) is untouched by any B, and nothing is quarantined.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -84,13 +85,22 @@ describe.skipIf(process.platform === "win32")(
          scratch.cleanup();
       });
 
-      for (const init of [false, true]) {
-         it(`B ${init ? "with --initialize-storage" : "without it"} is refused on the lock and A is untouched`, async () => {
+      const variants = [
+         { name: "without --initialize-storage", init: false },
+         { name: "with --initialize-storage", init: true },
+         {
+            name: "with store.onUnusable=quarantine",
+            init: false,
+            env: { PUBLISHER_STORE_ON_UNUSABLE: "quarantine" },
+         },
+      ];
+      for (const { name, init, env } of variants) {
+         it(`B ${name} is refused on the lock and A is untouched`, async () => {
             const listingBefore = await listingOfA();
             expect(listingBefore).toEqual([PKG]);
             const before = onDisk();
 
-            const b = await boot(root, { init });
+            const b = await boot(root, { init, env });
             try {
                const outcome = await settle(b);
                expect(outcome.state).toBe("init-failed");
@@ -114,6 +124,7 @@ describe.skipIf(process.platform === "win32")(
             expect(await listingOfA()).toEqual(listingBefore);
             expect((await answerOfA()).body).toEqual([{ n: 5 }]);
             expect(onDisk()).toEqual(before);
+            expect(fs.existsSync(path.join(root, ".quarantine"))).toBe(false);
          }, 200_000);
       }
    },
