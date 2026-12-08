@@ -192,4 +192,70 @@ describe("extract generations in the snapshot", () => {
       expect(reads).toEqual([[2], [2]]);
       expect(statement()).toEqual([3]);
    });
+
+   it("starts a rebind a query reports outside that query's pin", async () => {
+      let armed = false;
+      const read: { statement?: () => (number | undefined)[] } = {};
+      const done = deferred();
+      let seen: (number | undefined)[] | undefined;
+      const models = new Map<string, unknown>([
+         [
+            "m.malloy",
+            fakeModel({
+               stale: () => armed,
+               prepare: async () => {
+                  if (!armed) return;
+                  armed = false;
+                  seen = read.statement!();
+                  done.resolve();
+               },
+            }),
+         ],
+      ]);
+      const binding = await lifecycle(models);
+      read.statement = binderOver(binding);
+      await binding.bindCompiled({ extracts: generation(1) });
+      await withPinnedExtracts(binding.servedSnapshot().extracts, async () => {
+         // A bind lands while the query runs: it still reads generation 1.
+         await binding.bindCompiled({ extracts: generation(2) });
+         expect(read.statement!()).toEqual([1]);
+         armed = true;
+         // A stored read failed: the drift handler fails it closed and
+         // rebinds, over the generations bound, not the query's.
+         binding.onIncompatible(["h"]);
+      });
+      await done.promise;
+      expect(seen).toEqual([2]);
+   });
+
+   it("compiles a publish a query starts over the generations bound, not its pin", async () => {
+      let armed = false;
+      const read: { statement?: () => (number | undefined)[] } = {};
+      const done = deferred();
+      let seen: (number | undefined)[] | undefined;
+      const models = new Map<string, unknown>([
+         [
+            "m.malloy",
+            fakeModel({
+               prepare: async () => {
+                  if (!armed) return;
+                  armed = false;
+                  seen = read.statement!();
+                  done.resolve();
+               },
+            }),
+         ],
+      ]);
+      const binding = await lifecycle(models);
+      read.statement = binderOver(binding);
+      await binding.bindCompiled({ extracts: generation(1) });
+      await withPinnedExtracts(binding.servedSnapshot().extracts, async () => {
+         await binding.bindCompiled({ extracts: generation(2) });
+         expect(read.statement!()).toEqual([1]);
+         armed = true;
+         binding.publish("installed");
+      });
+      await done.promise;
+      expect(seen).toEqual([2]);
+   });
 });
