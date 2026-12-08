@@ -16,8 +16,9 @@
  * The statements whose text differs by dialect (string literals, the probes'
  * wrapping, the transaction around a delta) are warehouse_sql.ts's.
  *
- * The range is HALF-OPEN, `[start, end)`, which makes a run idempotent: a crash
- * between the commit and the ledger advance costs a repeat, not a corruption.
+ * The range is HALF-OPEN, past `start` and through `end` (domain/watermark.ts),
+ * which makes a run idempotent: a crash between the commit and the ledger
+ * advance costs a repeat, not a corruption.
  */
 
 import { BuildCancelledError } from "../domain/build_cancelled";
@@ -67,8 +68,9 @@ export interface WatermarkBound {
  * `YYYY-MM-DD HH:MM:SS` from ISO-8601 text, truncated to whole seconds.
  *
  * Safe because the range is half-open and the ledger records the value actually
- * used: a truncated `end` leaves trailing sub-second rows for the next run. It
- * avoids depending on how each dialect spells fractional seconds.
+ * used: a truncated `end` leaves trailing sub-second rows for the next run, and
+ * a truncated `start` reads them again. It avoids depending on how each dialect
+ * spells fractional seconds.
  */
 function secondsPrecision(value: string): string {
    // Anchored at BOTH ends. A zone offset is refused rather than dropped: dropping
@@ -226,7 +228,7 @@ function decimalText(mantissa: bigint, exponent: number): string {
 
 /**
  * Canonical scalar text for a watermark value read back from a warehouse (a
- * `MAX(key)` probe) or produced by the run clock. Drivers return a `Date`,
+ * `MAX(key)` probe) or computed as a `Date`. Drivers return a `Date`,
  * number, string or bignum depending on dialect and column type.
  */
 export function canonicalBoundValue(
@@ -261,15 +263,7 @@ export function canonicalBoundValue(
    }
 }
 
-/**
- * The run's snapshot time as a bound, for a time-typed watermark. A date
- * watermark takes the UTC date, a timestamp watermark whole seconds.
- */
-export function snapshotBound(malloyType: string, now: Date): WatermarkBound {
-   return canonicalBoundValue(malloyType, now);
-}
-
-/** Whether a watermark type takes its range end from the run clock. */
+/** Whether a watermark type is a date or a timestamp. */
 function isTimeWatermark(malloyType: string): boolean {
    return malloyType === "date" || malloyType === "timestamp";
 }
@@ -305,21 +299,17 @@ export function boundMinusSeconds(
 /**
  * Where a delta of a date or timestamp watermark starts reading: the newest
  * watermark the stored table holds at or below the recorded boundary, moved
- * back by `lookback=` when one is declared.
+ * back by `lookback=` when one is declared. The delta reads past it.
  *
- * Not the recorded boundary itself. That is the previous run's START TIME (a
- * time watermark's range ends at the run clock), and a row stamped before it
- * but landing after it would be below every later range, never written
- *. The newest stored value is the highest point the table is known to
- * hold; anything stamped at or above it is read again. The range is
- * inclusive below (`>=`), so a row stamped in the very second of the newest
- * stored one is read too: a merge matches it by key, and a range replace
- * deletes the same range before it inserts, so neither writes it twice.
+ * The recorded boundary is the newest value the previous read found, which
+ * the table holds; a boundary an earlier release recorded may be that run's
+ * START TIME instead, and a row stamped before it but landing after it would
+ * be below every later range. The newest stored value is the highest point
+ * the table is known to hold, so starting there reads that row.
  *
  * Capped at the recorded boundary, which it may lag but never lead (see the
  * build path's invariant below). With nothing stored at or below it (every
- * stored watermark NULL, or past the clock when the table was seeded), the
- * recorded boundary stands.
+ * stored watermark NULL), the recorded boundary stands.
  */
 export function deltaLowerBound(params: {
    recorded: WatermarkBound;
@@ -429,15 +419,15 @@ function deltaRange(params: {
    );
 }
 
-/** The range `[start, end)` as literals in `dialect`. */
+/** The range past `start` and through `end`, as literals in `dialect`. */
 function boundRange(
    start: WatermarkBound,
    end: WatermarkBound,
    dialect: string,
 ): DeltaRange {
    return {
-      from: renderSqlBound(start, dialect),
-      before: renderSqlBound(end, dialect),
+      after: renderSqlBound(start, dialect),
+      through: renderSqlBound(end, dialect),
    };
 }
 
@@ -568,8 +558,9 @@ async function probeTargetNonEmpty(
 }
 
 /**
- * `MAX(watermark)` over a SELECT, as a canonical bound. Undefined (not an error)
- * when the result is NULL, i.e. the input is empty.
+ * `MAX(watermark)` over a SELECT, as a canonical bound: a new mark. Undefined
+ * (not an error) when the result is NULL, i.e. the input is empty. A value
+ * that is no finite date, timestamp or number (NaN, infinity) is an error.
  */
 export async function probeMaxWatermark(
    runner: SqlRunner,
@@ -579,16 +570,24 @@ export async function probeMaxWatermark(
    malloyType: string,
 ): Promise<{ bound?: WatermarkBound; error?: string; errorCode?: string }> {
    const column = quoteIdentifier(watermarkName, dialect);
-   // A number is read twice, as the driver's value and as text, so whichever
-   // is exact for its column type can be kept (numberFrontier).
+   const max = `MAX(${column})`;
+   // A date or timestamp is read as text (watermarkTextSql), so a zone-naive
+   // timestamp cannot be read in the process's zone, with its count: Postgres
+   // prints an infinite one as NULL. A number is read twice, as the driver's
+   // value and as text, so whichever is exact for its column type can be kept
+   // (numberFrontier).
+   const time = malloyType === "date" || malloyType === "timestamp";
+   const read = time ? watermarkTextSql(dialect, malloyType, max) : max;
    const asText =
       malloyType === "number"
-         ? `, ${numberTextSql(dialect, `MAX(${column})`)} AS ` +
+         ? `, ${numberTextSql(dialect, max)} AS ` +
            probeAlias("watermark_text", dialect)
-         : "";
+         : time
+           ? `, COUNT(${column}) AS ${probeAlias("watermark_rows", dialect)}`
+           : "";
    const sql = probeSelect(
       dialect,
-      `SELECT MAX(${column}) AS ${probeAlias("watermark_max", dialect)}` +
+      `SELECT ${read} AS ${probeAlias("watermark_max", dialect)}` +
          `${asText} ` +
          fromSubselect(innerSelect, "__w"),
    );
@@ -596,7 +595,12 @@ export async function probeMaxWatermark(
       const result = await runner(sql);
       const row = probeRows(result.rows)[0];
       const raw = row?.["watermark_max"];
-      if (raw === null || raw === undefined) return {};
+      if (raw === null || raw === undefined) {
+         if (Number(row?.["watermark_rows"] ?? 0) > 0) {
+            throw new Error("the newest watermark is not a finite value");
+         }
+         return {};
+      }
       return {
          bound:
             malloyType === "number"
@@ -706,8 +710,8 @@ export function compareBounds(a: WatermarkBound, b: WatermarkBound): number {
       const [x, y] = aligned(exactDecimal(a.value), exactDecimal(b.value));
       return x < y ? -1 : x > y ? 1 : 0;
    }
-   // A timestamp read back as text is spelled `YYYY-MM-DD HH:MM:SS`, one from
-   // the run clock `YYYY-MM-DDTHH:MM:SS`: one spelling, so they compare.
+   // A timestamp read back as text is spelled `YYYY-MM-DD HH:MM:SS`, one
+   // computed as a Date `YYYY-MM-DDTHH:MM:SS`: one spelling, so they compare.
    const text = (bound: WatermarkBound) =>
       bound.malloyType === "timestamp"
          ? bound.value.replace("T", " ")
@@ -1390,7 +1394,7 @@ export type IncrementalStep =
         mode: "delta";
         start: WatermarkBound;
         end: WatermarkBound;
-        /** The boundary to record once the DML commits (always `end`). */
+        /** The boundary to record once the DML commits (always `end`, the new mark). */
         coveredThrough: WatermarkBound;
         statements: string[];
         /** A merge's NULL-key read, run before its statements ({@link mergeKeyNullProbeSql}). */
@@ -1398,32 +1402,24 @@ export type IncrementalStep =
      };
 
 /**
- * The upper bound of a delta's range. A DATE or TIMESTAMP watermark uses the
- * run's snapshot time, for free. A NUMBER or STRING watermark has no clock, so
- * its frontier is read from the SOURCE (the target stops at the last boundary),
- * costing one extra pass over the source query per refresh.
+ * The upper bound of a delta's range, the new mark: the SOURCE's newest
+ * watermark, read before the delta (the target stops at the last boundary),
+ * one extra pass over the source query per refresh.
  */
 async function resolveDeltaEnd(
    target: DeltaTarget,
-   lineage: IncrementalLineage,
-   now: Date,
    /** An extension's parent's coverage ({@link UpstreamBounds}). */
    atMost?: WatermarkBound,
 ): Promise<{ bound?: WatermarkBound; error?: string }> {
-   const type = lineage.watermarkType;
-   if (type === "date" || type === "timestamp") {
-      return cappedEnd({ bound: snapshotBound(type, now) }, atMost);
-   }
-   return target.probeSourceFrontier();
+   return cappedEnd(await target.probeSourceFrontier(), atMost);
 }
 
 /**
- * The lower bound of a delta's range. A DATE or TIMESTAMP watermark starts at
- * the newest watermark the table holds, less `lookback=`
- * ({@link deltaLowerBound}), not at the recorded boundary, which is the
- * previous run's clock: one aggregate over the table's watermark column. A
- * NUMBER or STRING boundary is already the source's own frontier, read from
- * its rows, so it is where the delta starts.
+ * The lower bound of a delta's range, the previous mark less `lookback=`. A
+ * DATE or TIMESTAMP watermark starts at the newest watermark the table holds
+ * at or below the recorded boundary ({@link deltaLowerBound}): one aggregate
+ * over the table's watermark column. A NUMBER or STRING boundary is the
+ * source's own frontier, read from its rows, so it is where the delta starts.
  */
 async function resolveDeltaStart(
    target: DeltaTarget,
@@ -1574,10 +1570,7 @@ export interface DeltaTarget {
       /** The error's code (errorCodeOf), for a warning. */
       errorCode?: string;
    }>;
-   /**
-    * The SOURCE's watermark frontier, for a number or string watermark (see
-    * resolveDeltaEnd).
-    */
+   /** The SOURCE's watermark frontier, the new mark (see resolveDeltaEnd). */
    probeSourceFrontier(): Promise<{ bound?: WatermarkBound; error?: string }>;
 }
 
@@ -1689,7 +1682,7 @@ export async function planIncrementalStep(inputs: {
     */
    ledgerEntry: RecordedBoundary | null;
    forceRefresh: boolean;
-   /** The run's start time, used as the range end for a time watermark. */
+   /** The run's start time, which a rolling window's delete is measured from. */
    now: Date;
    /** The source's compiled output columns, which the delta's DML names. */
    columns: string[];
@@ -1783,12 +1776,7 @@ export async function planIncrementalStep(inputs: {
       };
    }
    const start = lower.bound;
-   const end = await resolveDeltaEnd(
-      target,
-      lineage,
-      inputs.now,
-      inputs.upstream?.endAtMost,
-   );
+   const end = await resolveDeltaEnd(target, inputs.upstream?.endAtMost);
    if (!end.bound) {
       return {
          mode: "skip",
@@ -1923,35 +1911,27 @@ async function storedColumnsNarrower(
 }
 
 /**
- * The boundary to record after a SEED, read from the freshly built TARGET (its
- * `MAX(watermark)` is the source's frontier, cheaper than re-running the source).
- *
- * A time watermark records the run's SNAPSHOT instead, because future-dated rows
- * must not make the boundary claim a range the clock has not reached.
+ * The boundary to record after a SEED, read from the freshly built TARGET: its
+ * `MAX(watermark)` is the source's newest value when the seed read it, cheaper
+ * than re-running the source.
  *
  * A NULL maximum records nothing, so the next run seeds again: a boundary from an
  * empty seed would exclude every historical row that arrives later.
  */
-export async function seedCoveredThrough(
+export function seedCoveredThrough(
    runner: SqlRunner,
    dialect: string,
    lineage: IncrementalLineage,
    quotedTablePath: string,
-   now: Date,
 ): Promise<{ bound?: WatermarkBound; error?: string; errorCode?: string }> {
    const watermark = lineage.watermarkName;
-   const frontier = await probeMaxWatermark(
+   return probeMaxWatermark(
       runner,
       dialect,
       `SELECT ${quoteIdentifier(watermark, dialect)} FROM ${quotedTablePath}`,
       watermark,
       lineage.watermarkType,
    );
-   if (frontier.error || !frontier.bound) return frontier;
-   const type = lineage.watermarkType;
-   return type === "date" || type === "timestamp"
-      ? { bound: snapshotBound(type, now) }
-      : frontier;
 }
 
 /**

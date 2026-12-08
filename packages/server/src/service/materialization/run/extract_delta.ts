@@ -5,10 +5,11 @@
  * An incremental generation's commit (docs/extracts.md, "Incremental
  * extracts"): one transaction on the base's table that checks the table's
  * head is the snapshot it extends, derives the high-water mark from the
- * data at that snapshot (less `lookback=`), reads the origin's rows at or
- * past it, NULL and non-finite watermarks included, replaces what they
- * replace (by `merge_key=`, else the range), and claims and tags its
- * generation.
+ * data at that snapshot (less `lookback=`), reads the origin's rows past
+ * it, NULL and non-finite watermarks included, replaces what they replace
+ * (by `merge_key=`, else the range), and claims and tags its generation.
+ * The read is one statement, so its own snapshot is the new mark: it needs
+ * no upper bound.
  */
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -229,7 +230,9 @@ export async function commitDelta(
             originColumn,
             text === undefined
                ? undefined
-               : { from: watermarkLiteralSql(kind, text, dialect, originType) },
+               : {
+                    after: watermarkLiteralSql(kind, text, dialect, originType),
+                 },
             boundOf(kind, originColumn, dialect),
             subselectFor(dialect),
          ),
@@ -283,7 +286,7 @@ export async function commitDelta(
                     replaced: deltaPredicate(
                        watermark,
                        {
-                          from: watermarkLiteralSql(
+                          after: watermarkLiteralSql(
                              kind,
                              text,
                              STORAGE_DIALECT,

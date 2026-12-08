@@ -546,6 +546,12 @@ describe("planIncrementalStep starts a time-watermark delta at the stored bounda
                if (stored instanceof Error) throw stored;
                return { rows: [{ watermark_max: stored }] };
             }
+            // The source's newest value, the new mark.
+            if (sql.includes("watermark_max")) {
+               return {
+                  rows: [{ watermark_max: "2026-11-18 13:00:00+00" }],
+               };
+            }
             throw new Error(`unexpected probe: ${sql}`);
          },
       };
@@ -571,16 +577,16 @@ describe("planIncrementalStep starts a time-watermark delta at the stored bounda
       return { step, seen };
    }
 
-   it("reads from the newest stored row, and records the run's clock", async () => {
+   it("reads past the newest stored row, and records the source's newest value", async () => {
       const { step, seen } = await plan("2026-11-18 10:00:00+00");
       expect(step).toMatchObject({
          mode: "delta",
          start: ts("2026-11-18 10:00:00"),
-         coveredThrough: ts("2026-11-18T13:00:00"),
+         coveredThrough: ts("2026-11-18 13:00:00"),
       });
       if (step.mode !== "delta") return;
       expect(step.statements[0]).toContain(
-         `"loaded_at" >= TIMESTAMP '2026-11-18 10:00:00'`,
+         `"loaded_at" > TIMESTAMP '2026-11-18 10:00:00'`,
       );
       // One aggregate over the stored column, capped at the boundary.
       expect(seen.find((s) => / <= (DATE|TIMESTAMP) '/.test(s))).toContain(
