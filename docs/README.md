@@ -105,7 +105,7 @@ there for the primitive, then follow the application you need.
 | [malloyyo-dashboards-design.md](malloyyo-dashboards-design.md) | _Design doc:_ the grammar and architecture behind Publisher's dashboards, now grid reports.                                                                                  |
 | [dashboard-builder-plan.md](dashboard-builder-plan.md)         | _Plan:_ reports and their builder — what is built, how the builder is put together, how it compares with the state of the art, and the improvements still to make, in order. |
 | [reports-design.md](reports-design.md)                         | _Design doc:_ dashboards and notebooks as one document type, the report, with a linear or grid layout, anywhere in a package.                                                |
-| [bi-direct-access.md](bi-direct-access.md)                     | _Design proposal, nothing shipped:_ letting BI tools (Power BI, Tableau, Looker) read the tables in Publisher's managed DuckLake storage through a read-only Postgres-wire sidecar: options, exposure and security, naming, phases. |
+| [bi-direct-access.md](bi-direct-access.md)                     | _Design proposal, nothing shipped:_ letting BI tools (Power BI, Tableau, Looker, Omni) read the tables in Publisher's managed DuckLake storage through a read-only Postgres-wire sidecar: options, exposure and security, naming, phases. |
 
 ## Full public docs
 

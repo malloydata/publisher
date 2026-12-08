@@ -17,7 +17,7 @@ SPDX-License-Identifier: MIT
 
 ## 1. Goal
 
-Let a BI tool (Power BI, Tableau, Looker) connect straight to the tables Publisher keeps in its
+Let a BI tool (Power BI, Tableau, Looker, Omni) connect straight to the tables Publisher keeps in its
 managed DuckLake storage, and query them with the tool's own SQL, without going through a Malloy
 model.
 
@@ -46,7 +46,7 @@ without re-modelling them in the tool, and without a second copy in another ware
 ## 2. What each BI tool needs
 
 A BI tool reaches a database through a driver it ships, or through a connector the user installs.
-For DuckDB data there are two ways in: the Postgres wire protocol, which every one of the three
+For DuckDB data there are two ways in: the Postgres wire protocol, which every one of the four
 tools speaks natively, and DuckDB's own drivers, which some can load.
 
 | Tool | Postgres wire (built-in connector) | DuckDB driver | Notes |
@@ -56,12 +56,14 @@ tools speaks natively, and DuckDB's own drivers, which some can load.
 | Tableau Desktop, Server | PostgreSQL connector | DuckDB JDBC driver plus the signed "DuckDB by MotherDuck" `.taco` connector | MotherDuck documents the JDBC route for these two |
 | Tableau Cloud | PostgreSQL connector, with Require SSL | Only through Tableau Bridge, which MotherDuck now calls legacy | |
 | Looker | PostgreSQL 9.5+ dialect (Supported, JDBC driver included) | None: DuckDB and MotherDuck are not in the original Looker dialect table | MotherDuck's guide requires `options=--compatibility-mode=looker`; without it "symmetric aggregate queries return incorrect results and PDT builds fail" |
+| Omni | PostgreSQL connection: a user with `CONNECT`, `USAGE` on schemas and `SELECT` on tables; username and password; Omni's IP addresses allowlisted. An upload schema (`USAGE, CREATE`) is optional | A native MotherDuck connection (database, MotherDuck token, MotherDuck 0.10.2+), which reaches MotherDuck only, not a self-hosted DuckLake | Omni's docs name no catalog queries, and neither Omni nor MotherDuck documents Omni over MotherDuck's Postgres endpoint (MotherDuck's Omni page uses the native connection). Over a Postgres connection Omni writes Postgres-dialect SQL, which a DuckDB-backed server must accept; Duckgres's client suites do not include Omni. Unverified until phase 0 |
 
 Two conclusions follow.
 
-- **Postgres wire is the one way in that reaches all three tools, and all of their cloud forms.**
-  Looker has no DuckDB route at all, Tableau Cloud and the Power BI Service reach a DuckDB driver
-  only through a gateway or Bridge the customer runs.
+- **Postgres wire is the one way in that reaches all four tools, and all of their cloud forms.**
+  Looker has no DuckDB route at all, and Omni's reaches MotherDuck only. Tableau Cloud and the Power
+  BI Service reach a DuckDB driver only through a gateway or Bridge the customer runs. Omni and the
+  cloud forms also connect from the vendor's network, so the endpoint must be reachable from there.
 - **Speaking the protocol is the easy part; the catalog is the hard part.** Each tool introspects
   through `pg_catalog` and `information_schema` before it runs a query, and Looker's symmetric
   aggregates depend on Postgres functions behaving as Postgres does. PostHog's account of running a
@@ -72,18 +74,18 @@ Two conclusions follow.
 work against DuckDB over Postgres wire, and its docs are not consistent: the per-tool guides give
 setup steps for Power BI (built-in PostgreSQL connector), Tableau Cloud and Looker, while its
 third-party-tools page lists Tableau as "Planned" and Looker as "Planned, under evaluation".
-Neither is a substitute for running the three tools against our own endpoint, which is why
+Neither is a substitute for running the tools against our own endpoint, which is why
 [phase 0](#9-phases) does exactly that.
 
 ## 3. The options
 
 | | Option | What it is | Reaches | Catalog emulation | Maintenance and licence | Credentials a BI user holds | Names a BI user sees |
 |---|---|---|---|---|---|---|---|
-| A | **Postgres-wire sidecar over DuckDB** (Duckgres-style) | A separate process that speaks Postgres wire, runs DuckDB, and attaches the managed catalog read-only | All three tools, desktop and cloud | Whatever the server implements (below) | Depends on the server chosen (below) | A per-user endpoint login; never the catalog's or the bucket's | Whatever the sidecar exposes: stable views |
-| B | **Direct DuckLake through the tool's DuckDB driver** | The BI tool's embedded DuckDB `ATTACH`es the catalog itself | Power BI Desktop, Tableau Desktop and Server; the cloud forms only through a gateway or Bridge; not Looker | DuckDB's own; no Postgres emulation needed | The DuckDB drivers and MotherDuck's connectors (MotherDuck calls both connectors legacy) | The catalog's Postgres role and the bucket's key, on every desktop | Physical names, every schema the role can read |
-| C | **pg_duckdb** | Real Postgres with DuckDB's engine as an extension | All three tools, as real Postgres | Real Postgres catalogs, but DuckLake tables are not in them (probe below) | `duckdb/pg_duckdb`, MIT, v1.2.2 (2026-11-23), active | A Postgres login | Postgres views we create |
+| A | **Postgres-wire sidecar over DuckDB** (Duckgres-style) | A separate process that speaks Postgres wire, runs DuckDB, and attaches the managed catalog read-only | All four tools, desktop and cloud | Whatever the server implements (below) | Depends on the server chosen (below) | A per-user endpoint login; never the catalog's or the bucket's | Whatever the sidecar exposes: stable views |
+| B | **Direct DuckLake through the tool's DuckDB driver** | The BI tool's embedded DuckDB `ATTACH`es the catalog itself | Power BI Desktop, Tableau Desktop and Server; the cloud forms only through a gateway or Bridge; not Looker or Omni | DuckDB's own; no Postgres emulation needed | The DuckDB drivers and MotherDuck's connectors (MotherDuck calls both connectors legacy) | The catalog's Postgres role and the bucket's key, on every desktop | Physical names, every schema the role can read |
+| C | **pg_duckdb** | Real Postgres with DuckDB's engine as an extension | All four tools, as real Postgres | Real Postgres catalogs, but DuckLake tables are not in them (probe below) | `duckdb/pg_duckdb`, MIT, v1.2.2 (2026-11-23), active | A Postgres login | Postgres views we create |
 | D | **Quack** | DuckDB's own client-server protocol | DuckDB clients only (CLI, Python, notebooks, DuckDB-Wasm) | Not applicable | DuckDB Labs; first production release planned with DuckDB 2.0 | A Quack token | Whatever the server attaches |
-| E | **MotherDuck's Postgres endpoint** | A hosted Postgres endpoint over MotherDuck databases | Per its docs, the three tools | Its own | Hosted service | A MotherDuck token | Its databases |
+| E | **MotherDuck's Postgres endpoint** | A hosted Postgres endpoint over MotherDuck databases | Per its docs, Power BI, Tableau and Looker; Omni connects to MotherDuck natively | Its own | Hosted service | A MotherDuck token | Its databases |
 
 Option E is evidence, not a candidate: it serves databases in a MotherDuck account, so using it
 would mean moving the catalog there. Option D does not reach BI tools at all; it is the later answer
@@ -125,7 +127,7 @@ function route is one pg_duckdb discourages. It stays the fallback, with that ga
 ## 4. Recommendation
 
 **Option A: a read-only Postgres-wire sidecar attached to the managed DuckLake catalog.** It is the
-only option that reaches all three tools and their cloud forms while keeping the catalog and bucket
+only option that reaches all four tools and their cloud forms while keeping the catalog and bucket
 credentials, and the physical names, inside a component Publisher controls.
 
 - **A separate process, not part of the Publisher server.** It listens on its own port, holds its
@@ -145,7 +147,7 @@ on 2026-10-08 and moved its warehouse off DuckDB. That does not change the archi
 what the production sidecar is built from. The plan is:
 
 1. **Prototype on Duckgres unchanged** (MIT, still builds), because its catalog emulation is the
-   most complete available and the prototype's whole question is whether the three tools'
+   most complete available and the prototype's whole question is whether the four tools'
    introspection passes.
 2. **Choose the production base after the prototype** ([open question 4](#10-open-questions)):
    a fork of Duckgres trimmed to read-only standalone mode, which keeps its catalog work and its
@@ -158,7 +160,7 @@ what the production sidecar is built from. The plan is:
 
 **Option B is the simplest and is not recommended as the product path.** Handing a BI user the
 catalog's Postgres role and the bucket's key puts both on every desktop that connects, shows every
-schema the role can read under physical names that change on every rebuild, cannot reach Looker,
+schema the role can read under physical names that change on every rebuild, cannot reach Looker or Omni,
 and reaches the cloud tools only through gateways the customer runs. It stays documented as what an
 operator can already do by hand, with those costs stated.
 
@@ -339,7 +341,7 @@ connections are long-lived, hard to load-balance, and harder to scale than HTTP.
 
 ## 9. Phases
 
-**Phase 0: prototype against the three tools.** Duckgres, unchanged, in read-only mode, attached to
+**Phase 0: prototype against the four tools.** Duckgres, unchanged, in read-only mode, attached to
 a managed DuckLake catalog that holds a few extract and stored tables, with hand-written views in
 the sidecar's database. Run:
 
@@ -347,7 +349,11 @@ the sidecar's database. Run:
   connection;
 - Tableau Desktop and Tableau Cloud, PostgreSQL connector, live and extract;
 - Looker, PostgreSQL 9.5+ dialect, a model with a fan-out join so symmetric aggregates run, without
-  PDTs.
+  PDTs;
+- Omni, PostgreSQL connection with no upload schema: schema and column discovery, a topic with a
+  join and a fan-out measure, a date-truncated time series and a filter on a string. Omni names no
+  catalog queries in its docs, so log what it sends, and every Postgres-dialect function in the SQL
+  it generates that DuckDB rejects or reads differently.
 
 For each: does it connect, list schemas, views and columns with the right types, show the view's
 comment, and return correct numbers, including Looker's symmetric aggregates checked against a
@@ -356,7 +362,7 @@ option B with Tableau's DuckDB `.taco` and Initial SQL, to document what it cost
 fails on catalog emulation, retry it on pg_duckdb with a hand-run attach to see whether real Postgres
 catalogs fix it.
 
-Exit: the tools that pass, the catalog queries each one needs, and the production base chosen
+Exit: which of the four tools pass, the catalog queries each one needs, and the production base chosen
 ([open question 4](#10-open-questions)).
 
 **Phase 1: the exposure declaration and the manifest** (open source). `expose=`, its load checks,
@@ -420,6 +426,9 @@ and its DuckLake integration lands. The exposure manifest and the views carry ov
   Power BI custom connector (legacy): <https://motherduck.com/docs/integrations/bi-tools/powerbi/powerbi-custom-connector/>.
 - Microsoft, Power Query PostgreSQL connector: <https://learn.microsoft.com/en-us/power-query/connectors/postgresql>.
 - Google, Looker dialects: <https://docs.cloud.google.com/looker/docs/dialects>.
+- Omni, Postgres connection: <https://docs.omni.co/connect-data/setup/postgres>; MotherDuck connection:
+  <https://docs.omni.co/connect-data/setup/motherduck>; MotherDuck's Omni page:
+  <https://motherduck.com/docs/integrations/bi-tools/omni/>.
 - MotherDuck, DuckDB Tableau connector: <https://github.com/MotherDuck-Open-Source/duckdb-tableau-connector/>;
   DuckDB Power Query connector: <https://github.com/motherduckdb/duckdb-power-query-connector>.
 - Duckgres: <https://github.com/PostHog/duckgres>, its compatibility matrix
