@@ -178,8 +178,9 @@ interface StoredCase {
    originShape?: Shape;
    mergeKeys?: string[];
    lookbackSeconds?: number;
-   /** The seed's and the refresh's run clock. */
+   /** The refresh's run clock, and the seed's unless `seedAt` is given. */
    runAt?: Date;
+   seedAt?: Date;
    /** Later refreshes: the origin each reads, at its own clock. */
    later?: { origin: Row[]; at: Date }[];
 }
@@ -229,7 +230,7 @@ async function storedRefresh(
       wh.dialect,
       lineage,
       wh.quoted(dst),
-      c.runAt ?? RUN_AT,
+      c.seedAt ?? c.runAt ?? RUN_AT,
    );
    await setTable(wh, src, c.originShape ?? c.shape, c.origin);
    if (!recorded.bound) {
@@ -312,6 +313,8 @@ interface ExtractCase {
    lookbackNumber?: string;
    /** The clock generations 1 and 2 build at; the real one when absent. */
    at?: Date;
+   /** Generation 2's clock, when not `at`'s. */
+   refreshAt?: Date;
    /** Later generations: the origin each reads, at its own clock. */
    later?: { origin: Row[]; at: Date }[];
 }
@@ -475,6 +478,7 @@ async function extractRefresh(
       expect(g1.failure).toBeUndefined();
       await setTable(wh, src, c.originShape ?? c.shape, c.origin);
       shape = c.originShape ?? c.shape;
+      if (c.refreshAt) setSystemTime(c.refreshAt);
       let g2 = await build(2, g1.entry);
       const first = g2;
       let generation = 2;
@@ -731,6 +735,45 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
             origin: first,
             at: new Date("2026-01-02T00:00:00Z"),
          });
+         expect(out.rows).toEqual(["1:1", "2:1", "3:1"]);
+      });
+   });
+
+   describe("a row the seed copied stamped in the future", () => {
+      // The seed runs at 04:00 and copies row 2, stamped 06:00. Row 3,
+      // stamped 05:00, lands after it; the refresh runs at 12:00.
+      const seed: Row[] = [
+         [1, ts("2026-01-01 03:00:00"), 1],
+         [2, ts("2026-01-01 06:00:00"), 1],
+      ];
+      const origin: Row[] = [...seed, [3, ts("2026-01-01 05:00:00"), 1]];
+      const seedAt = new Date("2026-01-01T04:00:00Z");
+      const refreshAt = new Date("2026-01-01T12:00:00Z");
+
+      it("stored: never becomes the mark, so the row stamped before it arrives", async () => {
+         const out = await storedRefresh(wh, {
+            shape: TS,
+            seed,
+            origin,
+            seedAt,
+            runAt: refreshAt,
+         });
+         expect(out.recorded?.value).toBe("2026-01-01 04:00:00");
+         expect(out.rows).toEqual(["1:1", "2:1", "3:1"]);
+      });
+
+      it("extract: never becomes the mark, so the row stamped before it arrives", async () => {
+         const out = await extractRefresh(lake, wh, {
+            shape: TS,
+            seed,
+            origin,
+            at: seedAt,
+            refreshAt,
+         });
+         // The seed recorded its clock, not row 2's stamp, as its boundary.
+         expect(out.read).toContain(
+            `"w" >= TIMESTAMP '2026-01-01 04:00:00.000000' AND "w" <= TIMESTAMP '2026-01-01 12:00:00.000'`,
+         );
          expect(out.rows).toEqual(["1:1", "2:1", "3:1"]);
       });
    });

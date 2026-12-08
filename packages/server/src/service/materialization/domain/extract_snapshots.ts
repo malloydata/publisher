@@ -32,19 +32,22 @@ import { generationTable } from "./extract_generation";
 export const SNAPSHOT_AUTHOR = "malloy-publisher";
 
 /**
- * The tag of a generation's snapshot: its commit's `commit_extra_info`, and
- * a generated extract's decision digest, which a load reads back.
+ * The tag of a generation's snapshot: its commit's `commit_extra_info`, a
+ * generated extract's decision digest, which a load reads back, and an
+ * incremental extract's recorded boundary, where its next delta starts.
  */
 export function snapshotTag(
    address: string,
    generation: number,
    decision?: string,
+   boundary?: string | null,
 ): string {
    return JSON.stringify({
       publisherExtract: {
          address,
          generation,
          ...(decision !== undefined ? { decision } : {}),
+         ...(boundary !== undefined ? { boundary } : {}),
       },
    });
 }
@@ -54,6 +57,13 @@ export interface SnapshotTag {
    address: string;
    generation: number;
    decision?: string;
+   /**
+    * An incremental extract's boundary: the newest watermark its copy holds,
+    * no later than its build's clock for a date or timestamp, as a mark's
+    * text; null when every watermark is NULL. Absent from a generation an
+    * earlier release built.
+    */
+   boundary?: string | null;
 }
 
 /** The tag of a commit's `commit_extra_info`, or undefined. */
@@ -70,6 +80,7 @@ export function readSnapshotTag(extraInfo: unknown): SnapshotTag | undefined {
       address?: unknown;
       generation?: unknown;
       decision?: unknown;
+      boundary?: unknown;
    } | null;
    if (
       !tag ||
@@ -84,6 +95,9 @@ export function readSnapshotTag(extraInfo: unknown): SnapshotTag | undefined {
       address: tag.address,
       generation: tag.generation,
       ...(typeof tag.decision === "string" ? { decision: tag.decision } : {}),
+      ...(typeof tag.boundary === "string" || tag.boundary === null
+         ? { boundary: tag.boundary }
+         : {}),
    };
 }
 
@@ -100,12 +114,13 @@ export function tagCommitSql(
    generation: number,
    nonce?: string,
    decision?: string,
+   boundary?: string | null,
 ): string {
    return commitMessageSql(
       catalog,
       SNAPSHOT_AUTHOR,
       `extract ${generationTable(address, generation)}${nonce ? ` build ${nonce}` : ""}`,
-      snapshotTag(address, generation, decision),
+      snapshotTag(address, generation, decision, boundary),
    );
 }
 

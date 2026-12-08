@@ -22,11 +22,9 @@ import type {
    StoredTableFacts,
 } from "../domain/extract_generation";
 import {
-   clockText,
    deltaPredicate,
    finiteMaxSql,
    markSql,
-   watermarkType,
    type DeltaBound,
 } from "../domain/watermark";
 import { fromSubselect, subselectFor } from "../subselect";
@@ -35,6 +33,9 @@ import {
    confirmedApart,
    settleCommit,
    quoted,
+   boundaryOf,
+   buildWatermark,
+   recordedBoundary,
    rowsOf,
    tableHead,
    type Site,
@@ -193,21 +194,16 @@ export async function commitDelta(
    const incremental = planned.incremental!;
    const target = quoted(site.destinationName, site.schema, order.table);
    const column = planned.columns.find((c) => c.name === incremental.watermark);
-   if (column === undefined) {
-      throw new ExtractBuildRefusedError(
-         `its watermark= ${incremental.watermark} is not an output column of ${planned.queryName}`,
-      );
-   }
-   const kind = watermarkType(column.type, column.originType);
+   // The run's clock, which caps a date or timestamp mark: a future-stamped
+   // row moves no mark, and is read once its time arrives.
+   const w = buildWatermark(order, new Date())!;
+   const { kind, clock } = w;
    const chained = planned.upstreams.length > 0;
    // The origin's own type decides its literal (a BigQuery DATETIME's is
    // `DATETIME '…'`); a chained delta reads the copy, which has none.
-   const originType = chained ? undefined : column.originType;
+   const originType = chained ? undefined : column?.originType;
    const dialect = chained ? STORAGE_DIALECT : planned.originDialect;
-   const watermark = quoteIdentifier(incremental.watermark, STORAGE_DIALECT);
-   // The run's clock, which caps a date or timestamp mark: a future-stamped
-   // row moves no mark, and is read once its time arrives.
-   const clock = clockText(kind, new Date());
+   const watermark = w.column;
    /** The range from `mark` through the clock, as literals in `inDialect`. */
    const pastMark = (mark: string, inDialect: string, origin?: string) => ({
       from: watermarkLiteralSql(kind, mark, inDialect, origin),
@@ -215,27 +211,40 @@ export async function commitDelta(
          ? { through: watermarkLiteralSql(kind, clock, inDialect, origin) }
          : {}),
    });
+   const lookback = {
+      seconds: incremental.lookbackSeconds,
+      number: incremental.lookbackNumber,
+   };
    /**
-    * The high-water mark, from the data the base holds at or below the
-    * clock, less lookback=; never the watermark an entry echoes. Undefined
-    * when no stored watermark is: the delta is then every origin row.
+    * The high-water mark, less lookback=: the boundary the base generation
+    * recorded, else (a generation an earlier release built) the copy's
+    * newest value at the base snapshot, no later than the clock; never the
+    * watermark an entry echoes. Undefined when there is none (every
+    * watermark NULL): the delta is then every origin row.
     */
    const markAt = async (baseSnapshot: number) => {
+      const recorded = await recordedBoundary(session, site, baseSnapshot);
+      if (recorded === null) return undefined;
       const [mark] = await rowsOf(
          session,
-         markSql(
-            target,
-            baseSnapshot,
-            incremental.watermark,
-            kind,
-            {
-               seconds: incremental.lookbackSeconds,
-               number: incremental.lookbackNumber,
-            },
-            clock === undefined
-               ? undefined
-               : watermarkLiteralSql(kind, clock, STORAGE_DIALECT),
-         ),
+         recorded !== undefined
+            ? markSql(
+                 watermarkLiteralSql(kind, recorded, STORAGE_DIALECT),
+                 kind,
+                 lookback,
+              )
+            : markSql(
+                 finiteMaxSql(
+                    watermark,
+                    kind,
+                    clock === undefined
+                       ? undefined
+                       : watermarkLiteralSql(kind, clock, STORAGE_DIALECT),
+                 ),
+                 kind,
+                 lookback,
+                 `FROM ${target} AT (VERSION => ${baseSnapshot})`,
+              ),
       );
       return mark?.mark === null || mark?.mark === undefined
          ? undefined
@@ -326,6 +335,7 @@ export async function commitDelta(
          order.generation,
          nonce,
          planned.decision,
+         await boundaryOf(session, target, w),
       );
       claimed = true;
    }).catch((error: unknown) =>

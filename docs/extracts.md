@@ -919,15 +919,19 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
   not exist on the table, or a failed merge-key check (below) ends the incremental build. In
   orchestrated mode the build fails in `failures`, and the host reseeds with a full generation. In `auto` mode Publisher reseeds: the run builds a full generation in the same run instead of failing. That reseed takes the same generation number N the incremental never committed; its entry is a full one, with no `base`, and the run logs a line saying the incremental build fell back to a full one, and why (a head mismatch, a missing base snapshot or a failed merge-key check). No finding code is reported for it. So the next build after a rollback is a full reseed. Two builds of one address never
   both commit ([Building a generation](#building-a-generation)).
-- The delta is the rows at or past a high-water mark Publisher derives from the data,
-  `max(<watermark column>)` read `AT (VERSION => <base snapshot>)`, less `lookback=`, on every
-  origin; the echoed `watermark` is informational and never read. A row stamped exactly at that
-  mark is read again, so one landing late at that instant arrives. The read is one statement, so the newest value it sees is its new mark;
-  for a `date` or `timestamp` watermark it reads through the run's clock and the mark is
-  derived from values at or below it, so a future-stamped row moves no mark and is read once its
-  time arrives. This is the stored-table range ([Incremental
+- The delta is the rows at or past a mark, less `lookback=`, on every origin: the boundary the
+  base generation recorded in its snapshot's tag. Every generation of an incremental extract,
+  full or delta, records one as it commits: the newest finite watermark its copy holds, and for a
+  `date` or `timestamp` watermark no later than the build's clock, taken when its read started. A
+  generation an earlier release built recorded none, so its mark is `max(<watermark column>)`
+  read `AT (VERSION => <base snapshot>)`, no later than the clock; the echoed `watermark` is
+  informational and never read. A row stamped exactly at the mark is read again, so one landing
+  late at that instant arrives. For a `date` or `timestamp` watermark the read and a range
+  replace end at the build's clock. So a row stamped in the future, whether the origin holds it
+  or a full generation copied it, never becomes a mark: a row stamped before it still arrives,
+  and it is read once its time does. This is the stored-table range ([Incremental
   refresh](materialization.md#incremental-refresh)). A chained extract's delta works the same way:
-  the mark is derived at the base snapshot, and the delta reads the upstream's rows at or past it, less
+  the mark is the base generation's, and the delta reads the upstream's rows at or past it, less
   `lookback=`. No echoed upstream snapshot decides where it starts; the upstream
   generation read is still recorded in `extract.upstreams` (`target`, `generation`).
 - **NULL watermarks.** A row whose watermark is NULL is in every delta. A non-finite value (NaN, `Infinity`, `-Infinity`) is treated like NULL: always in the delta, and never counted toward the high-water mark. A range replace deletes
@@ -995,7 +999,7 @@ version's included, as it does `ledger`.
 | `extract.generation` | required | as the instruction chose it. Publisher orders nothing by it, so echoing an older generation's entry rolls back to it |
 | `extract.snapshot` | required | the DuckLake snapshot readers read the generation at: for a full generation the snapshot that created its table, for an incremental one the snapshot holding its delta, either way the commit the build tagged with its address and generation ([Incremental extracts](#incremental-extracts)) |
 | `extract.base.generation` | exactly on an incremental generation | the generation it extends, whose table it shares |
-| `extract.watermark` | | the high-water mark an incremental extract reached, informational (the next delta derives its own from the data): Publisher's own rendering, echoed unchanged and never parsed by a host |
+| `extract.watermark` | | the high-water mark an incremental extract reached, informational (the next delta starts from the boundary its generation recorded in its snapshot's tag): Publisher's own rendering, echoed unchanged and never parsed by a host |
 | `extract.upstreams` | with a chained extract, or one over a stored source | each upstream read: an extract generation (`kind` `extract`) or a stored table (`kind` `stored`) |
 
 The entry carries no freshness values (Publisher enforces only the declaration's

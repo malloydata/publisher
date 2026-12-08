@@ -4,6 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import {
    deltaPredicate,
+   finiteMaxSql,
    markSql,
    watermarkLookback,
    watermarkType,
@@ -56,11 +57,22 @@ describe("watermark types and lookback", () => {
 
 describe("the mark and the delta", () => {
    it("subtracts a numeric lookback in the column's units, as text", () => {
-      expect(markSql("t", 7, "id", "number", { number: "100" })).toBe(
+      expect(
+         markSql(
+            finiteMaxSql('"id"', "number"),
+            "number",
+            { number: "100" },
+            "FROM t AT (VERSION => 7)",
+         ),
+      ).toBe(
          `SELECT (max("id") FILTER (WHERE isfinite("id"::DOUBLE)) - 100)::VARCHAR AS mark FROM t AT (VERSION => 7)`,
       );
-      expect(markSql("t", 7, "ts", "timestamptz", { seconds: 60 })).toContain(
-         "INTERVAL (60) SECOND",
+      expect(
+         markSql("TIMESTAMPTZ '2026-01-02 00:00:00+00'", "timestamptz", {
+            seconds: 60,
+         }),
+      ).toBe(
+         `SELECT strftime(timezone('UTC', TIMESTAMPTZ '2026-01-02 00:00:00+00') - INTERVAL (60) SECOND, '%Y-%m-%d %H:%M:%S.%f') AS mark`,
       );
    });
 
@@ -153,8 +165,12 @@ describe("the mark and the delta", () => {
    });
 
    it("marks over finite values only, and keeps every non-finite watermark in the delta", () => {
-      expect(markSql("t", 7, "ts", "timestamp", {})).toContain(
+      expect(finiteMaxSql('"ts"', "timestamp")).toBe(
          'max("ts") FILTER (WHERE isfinite("ts"))',
+      );
+      // No later than the clock, NULL when every value is.
+      expect(finiteMaxSql('"ts"', "timestamp", "TIMESTAMP '2026-01-02'")).toBe(
+         `CASE WHEN max("ts") FILTER (WHERE isfinite("ts")) IS NULL THEN NULL ELSE least(max("ts") FILTER (WHERE isfinite("ts")), TIMESTAMP '2026-01-02') END`,
       );
       expect(nonFiniteWatermarkSql("number", '"wm"', "postgres")).toBe(
          `"wm"::text IN ('NaN', 'Infinity', '-Infinity')`,

@@ -6305,9 +6305,13 @@ components:
         back to a full one, and why. No finding code is reported for it. So the next build after a rollback to an
         older generation is a full reseed. Two builds of one address never
         both commit. The delta
-        starts from a high-water mark Publisher derives from the data,
-        `max(<watermark column>)` read `AT (VERSION => <base snapshot>)`,
-        never from the echoed `watermark`, which is informational; a
+        starts from the boundary the base generation recorded in its
+        snapshot's tag, the newest watermark its copy held, no later than
+        that build's clock for a date or timestamp (for a generation an
+        earlier release built, `max(<watermark column>)` read
+        `AT (VERSION => <base snapshot>)`), less `lookback=`, and reads
+        through this build's clock; never from the echoed `watermark`,
+        which is informational; a
         chained extract's delta likewise reads its upstream's rows at or past
         that mark, less `lookback=`, and trusts no echoed upstream snapshot
         for where to start. A row whose watermark is NULL, or non-finite (NaN, `Infinity`, `-Infinity`), is in every delta, and a non-finite value never counts toward the high-water mark:

@@ -19,8 +19,8 @@
  * |---|---|---|
  * | watermark types | {@link STORED_WATERMARK_TYPES} | a date, timestamp or timestamptz, a number, or a `compare="exact"` string ({@link watermarkLookback}) |
  * | `lookback=` | a duration, on a date or timestamp watermark, with a `merge_key=` ({@link STORED_LOOKBACK_TYPES}, at most {@link MAX_LOOKBACK_SECONDS}; the planner's rule 13, plan/incremental_policy.ts) | a duration on a temporal watermark, a number in the column's own units on a numeric one, none on a string; no `merge_key=` needed |
- * | previous mark | the run store's recorded boundary, capped by the newest stored value (run/incremental_apply.ts) | the copy's newest value at the base snapshot ({@link markSql}) |
- * | new mark | the source's newest value, read before the delta and recorded once it commits; a non-finite one is refused | the read's own snapshot; NaN and ±Infinity rows are in every delta as NULL ones are |
+ * | previous mark | the run store's recorded boundary, capped by the newest stored value (run/incremental_apply.ts) | the boundary its base generation recorded in its snapshot's tag (domain/extract_snapshots.ts), else the copy's newest value at the base snapshot ({@link markSql}) |
+ * | new mark | the source's newest value, read before the delta and recorded once it commits; a non-finite one is refused | the read's own snapshot, and the copy's newest finite value recorded as the generation's boundary; NaN and ±Infinity rows are in every delta as NULL ones are |
  *
  * In both, a date or timestamp mark is no later than the run's clock
  * ({@link clockText}): a future-stamped row moves no mark.
@@ -37,7 +37,6 @@
  * Pure.
  */
 
-import { duckdbIdent } from "./duckdb_sql";
 import { freshnessWindowSeconds } from "./freshness";
 
 /**
@@ -134,8 +133,8 @@ export function watermarkLookback(
 
 /**
  * `max(column)` (`column` quoted, DuckDB) over the values a watermark of
- * Malloy type `type` can be bounded by: never NaN or ±Infinity, and none
- * past `atMost` (a DuckDB literal) when given.
+ * Malloy type `type` can be bounded by: never NaN or ±Infinity, and no later
+ * than `atMost` (a DuckDB literal, the run's clock) when given.
  */
 export function finiteMaxSql(
    column: string,
@@ -148,10 +147,12 @@ export function finiteMaxSql(
          : TEMPORAL.has(type)
            ? `isfinite(${column})`
            : undefined;
-   const terms = [finite, atMost && `${column} <= ${atMost}`].filter(Boolean);
-   return terms.length > 0
-      ? `max(${column}) FILTER (WHERE ${terms.join(" AND ")})`
+   const max = finite
+      ? `max(${column}) FILTER (WHERE ${finite})`
       : `max(${column})`;
+   return atMost === undefined
+      ? max
+      : `CASE WHEN ${max} IS NULL THEN NULL ELSE least(${max}, ${atMost}) END`;
 }
 
 /**
@@ -170,45 +171,42 @@ export function clockText(type: string, now: Date): string | undefined {
 }
 
 /**
- * The DuckDB statement answering one row, `mark`, the high-water mark of
- * `column` in `relation` (quoted, read at `snapshot`) less `lookback`, as
- * text: a date `YYYY-MM-DD`; a timestamp `YYYY-MM-DD HH:MM:SS.ffffff` (a
- * timestamptz in UTC); a number as DuckDB writes it exactly; a string as
- * it is. NULL when every value is NULL. Over values at or below `atMost` (a
- * DuckDB literal, the run's clock), when given. The session reads in UTC.
+ * The DuckDB statement answering one row, `mark`: `value` (a DuckDB
+ * expression of Malloy type `type`, read `from`, a FROM clause, when given)
+ * less `lookback`, as text: a date `YYYY-MM-DD`; a timestamp
+ * `YYYY-MM-DD HH:MM:SS.ffffff` (a timestamptz in UTC); a number as DuckDB
+ * writes it exactly; a string as it is. NULL when `value` is. The session
+ * reads in UTC.
  */
 export function markSql(
-   relation: string,
-   snapshot: number,
-   column: string,
+   value: string,
    type: string,
-   lookback: Lookback,
-   atMost?: string,
+   lookback: Lookback = {},
+   from = "",
 ): string {
-   const max = finiteMaxSql(duckdbIdent(column), type, atMost);
    const back = lookback.seconds ?? 0;
    let expr: string;
    switch (type) {
       case "date":
-         expr = `strftime(${max} - INTERVAL (${Math.ceil(back / 86400)}) DAY, '%Y-%m-%d')`;
+         expr = `strftime(${value} - INTERVAL (${Math.ceil(back / 86400)}) DAY, '%Y-%m-%d')`;
          break;
       case "timestamp":
-         expr = `strftime(${max} - INTERVAL (${back}) SECOND, '%Y-%m-%d %H:%M:%S.%f')`;
+         expr = `strftime(${value} - INTERVAL (${back}) SECOND, '%Y-%m-%d %H:%M:%S.%f')`;
          break;
       case "timestamptz":
-         expr = `strftime(timezone('UTC', ${max}) - INTERVAL (${back}) SECOND, '%Y-%m-%d %H:%M:%S.%f')`;
+         expr = `strftime(timezone('UTC', ${value}) - INTERVAL (${back}) SECOND, '%Y-%m-%d %H:%M:%S.%f')`;
          break;
       case "number":
          expr =
             lookback.number !== undefined &&
             NUMERIC_LOOKBACK.test(lookback.number)
-               ? `(${max} - ${lookback.number})::VARCHAR`
-               : `${max}::VARCHAR`;
+               ? `(${value} - ${lookback.number})::VARCHAR`
+               : `${value}::VARCHAR`;
          break;
       default:
-         expr = `${max}::VARCHAR`;
+         expr = `${value}::VARCHAR`;
    }
-   return `SELECT ${expr} AS mark FROM ${relation} AT (VERSION => ${snapshot})`;
+   return `SELECT ${expr} AS mark${from ? ` ${from}` : ""}`;
 }
 
 /** How a delta's bound reads its column, in the dialect it runs in. */

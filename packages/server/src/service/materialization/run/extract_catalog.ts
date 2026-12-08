@@ -22,12 +22,20 @@ import {
    type StoredTableFacts,
 } from "../domain/extract_generation";
 import {
+   readSnapshotTag,
    snapshotIdsOf,
    snapshotsChangingSql,
    tagCommitSql,
    taggedSnapshots,
    type TaggedSnapshot,
 } from "../domain/extract_snapshots";
+import {
+   clockText,
+   finiteMaxSql,
+   markSql,
+   watermarkType,
+} from "../domain/watermark";
+import { watermarkLiteralSql } from "./warehouse_sql";
 import {
    destinationSchemaOf,
    storageTablePath,
@@ -289,6 +297,8 @@ export async function claimGeneration(
    nonce: string,
    /** A generated extract's decision digest, recorded in the tag. */
    decision?: string,
+   /** An incremental extract's boundary, recorded in the tag. */
+   boundary?: string | null,
 ): Promise<void> {
    const tagged = await taggedSnapshots(
       (sql) => rowsOf(session, sql),
@@ -303,7 +313,14 @@ export async function claimGeneration(
       ),
    );
    await session.runSQL(
-      tagCommitSql(site.destinationName, address, generation, nonce, decision),
+      tagCommitSql(
+         site.destinationName,
+         address,
+         generation,
+         nonce,
+         decision,
+         boundary,
+      ),
    );
 }
 
@@ -462,21 +479,106 @@ async function landedWithoutReply(
    return verdict === "own";
 }
 
+/** An incremental extract's watermark, as one build reads it. */
+export interface BuildWatermark {
+   /** The watermark column, quoted for DuckDB. */
+   column: string;
+   /** Its watermark type (domain/watermark.ts, `watermarkType`). */
+   kind: string;
+   /** The build's clock as a mark's text; undefined for a number or string. */
+   clock?: string;
+}
+
+/**
+ * `order`'s watermark as a build that starts at `now` reads it, or undefined
+ * for an extract that is not incremental; throws when it names no column.
+ */
+export function buildWatermark(
+   order: ExtractBuildOrder,
+   now: Date,
+): BuildWatermark | undefined {
+   const { planned } = order;
+   const incremental = planned.incremental;
+   if (!incremental) return undefined;
+   const column = planned.columns.find((c) => c.name === incremental.watermark);
+   if (column === undefined) {
+      throw new ExtractBuildRefusedError(
+         `its watermark= ${incremental.watermark} is not an output column of ${planned.queryName}`,
+      );
+   }
+   const kind = watermarkType(column.type, column.originType);
+   const clock = clockText(kind, now);
+   return {
+      column: quoteIdentifier(incremental.watermark, STORAGE_DIALECT),
+      kind,
+      ...(clock !== undefined ? { clock } : {}),
+   };
+}
+
+/**
+ * The boundary a generation records (domain/extract_snapshots.ts): the
+ * newest finite watermark `target` holds, read in the build's transaction,
+ * no later than its clock; null when every watermark is NULL. A row the
+ * copy holds stamped in the future so never becomes a later delta's mark.
+ */
+export async function boundaryOf(
+   session: DuckDBConnection,
+   target: string,
+   w: BuildWatermark,
+): Promise<string | null> {
+   const atMost =
+      w.clock === undefined
+         ? undefined
+         : watermarkLiteralSql(w.kind, w.clock, STORAGE_DIALECT);
+   const [row] = await rowsOf(
+      session,
+      markSql(
+         finiteMaxSql(w.column, w.kind, atMost),
+         w.kind,
+         {},
+         `FROM ${target}`,
+      ),
+   );
+   return row?.mark === null || row?.mark === undefined
+      ? null
+      : String(row.mark);
+}
+
+/**
+ * The boundary `snapshot`'s generation recorded in its tag, null when it
+ * recorded none (every watermark NULL), or undefined when a generation an
+ * earlier release built recorded no boundary at all.
+ */
+export async function recordedBoundary(
+   session: DuckDBConnection,
+   site: Site,
+   snapshot: number,
+): Promise<string | null | undefined> {
+   const [row] = await rowsOf(
+      session,
+      `SELECT commit_extra_info FROM ducklake_snapshots(${duckdbString(site.destinationName)}) WHERE snapshot_id = ${snapshot}`,
+   );
+   return readSnapshotTag(row?.commit_extra_info)?.boundary;
+}
+
 /**
  * The commit step of `order`'s full generation, written once to `target`
  * from `read`: in the transaction, a finding of the read rolls the table
  * back, the read's added columns are dropped, and the generation is
- * claimed; a failure of the step is settled ({@link settleCommit}).
+ * claimed, an incremental one with its boundary ({@link boundaryOf}); a failure of the step is settled ({@link settleCommit}).
  */
 export function fullGenerationCommit(
    order: ExtractBuildOrder,
    site: Site,
    nonce: string,
    read: ExtractOriginRead,
+   /** When the generation's read started: its boundary's clock. */
+   readStarted: Date = new Date(),
 ) {
    const target = quoted(site.destinationName, site.schema, order.table);
    const added = addedColumns(read);
    const state = { claimed: false, committed: false };
+   const watermark = buildWatermark(order, readStarted);
    return {
       target,
       beforeCommit: async (session: DuckDBConnection) => {
@@ -493,6 +595,9 @@ export function fullGenerationCommit(
             order.generation,
             nonce,
             order.planned.decision,
+            watermark
+               ? await boundaryOf(session, target, watermark)
+               : undefined,
          );
          state.claimed = true;
       },
