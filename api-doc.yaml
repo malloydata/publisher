@@ -15452,10 +15452,11 @@ components:
         older generation is a full reseed. Two builds of one address never
         both commit. The delta
         starts from the boundary the base generation recorded in its
-        snapshot's tag, the newest watermark its copy held, no later than
+        snapshot's tag, the newest watermark its copy held at or below
         that build's clock for a date or timestamp (for a generation an
-        earlier release built, `max(<watermark column>)` read
-        `AT (VERSION => <base snapshot>)`), less `lookback=`, and reads
+        earlier release built, the same `max(<watermark column>)` read
+        `AT (VERSION => <base snapshot>)` at or below that snapshot's
+        commit time), less `lookback=`, and reads
         through this build's clock; never from the echoed `watermark`,
         which is informational; a
         chained extract's delta likewise reads its upstream's rows at or past

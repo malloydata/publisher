@@ -517,9 +517,11 @@ export function buildWatermark(
 
 /**
  * The boundary a generation records (domain/extract_snapshots.ts): the
- * newest finite watermark `target` holds, read in the build's transaction,
- * no later than its clock; null when every watermark is NULL. A row the
- * copy holds stamped in the future so never becomes a later delta's mark.
+ * newest finite watermark `target` holds at or below the build's clock,
+ * read in the build's transaction: always a value the copy holds, so a row
+ * it holds stamped in the future never becomes a later delta's mark, and no
+ * row stamped between the copy's real newest value and the clock is
+ * skipped. Null when there is none.
  */
 export async function boundaryOf(
    session: DuckDBConnection,
@@ -542,6 +544,23 @@ export async function boundaryOf(
    return row?.mark === null || row?.mark === undefined
       ? null
       : String(row.mark);
+}
+
+/**
+ * When `snapshot` was committed, as a Date: the clock a generation an
+ * earlier release built is capped at, since it recorded no boundary.
+ */
+export async function snapshotTime(
+   session: DuckDBConnection,
+   site: Site,
+   snapshot: number,
+): Promise<Date | undefined> {
+   const [row] = await rowsOf(
+      session,
+      `SELECT strftime(timezone('UTC', snapshot_time), '%Y-%m-%dT%H:%M:%S.%gZ') AS t FROM ducklake_snapshots(${duckdbString(site.destinationName)}) WHERE snapshot_id = ${snapshot}`,
+   );
+   const millis = Date.parse(String(row?.t));
+   return Number.isFinite(millis) ? new Date(millis) : undefined;
 }
 
 /**

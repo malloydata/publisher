@@ -921,10 +921,12 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
   both commit ([Building a generation](#building-a-generation)).
 - The delta is the rows at or past a mark, less `lookback=`, on every origin: the boundary the
   base generation recorded in its snapshot's tag. Every generation of an incremental extract,
-  full or delta, records one as it commits: the newest finite watermark its copy holds, and for a
-  `date` or `timestamp` watermark no later than the build's clock, taken when its read started. A
-  generation an earlier release built recorded none, so its mark is `max(<watermark column>)`
-  read `AT (VERSION => <base snapshot>)`, no later than the clock; the echoed `watermark` is
+  full or delta, records one as it commits: the newest finite watermark its copy holds, for a `date` or
+  `timestamp` watermark among the values at or below the build's clock, taken when its read
+  started (`max(<wm>) FILTER (WHERE <wm> is finite AND <wm> <= <clock>)`), so it is always a value
+  the copy holds. A generation an earlier release built recorded none, so its mark is the same
+  `max` read `AT (VERSION => <base snapshot>)` among the values at or below the time that snapshot
+  was committed; the echoed `watermark` is
   informational and never read. A row stamped exactly at the mark is read again, so one landing
   late at that instant arrives. For a `date` or `timestamp` watermark the read and a range
   replace end at the build's clock. So a row stamped in the future, whether the origin holds it

@@ -168,9 +168,9 @@ describe("the mark and the delta", () => {
       expect(finiteMaxSql('"ts"', "timestamp")).toBe(
          'max("ts") FILTER (WHERE isfinite("ts"))',
       );
-      // No later than the clock, NULL when every value is.
+      // Over the values at or below the clock: always one the data holds.
       expect(finiteMaxSql('"ts"', "timestamp", "TIMESTAMP '2026-01-02'")).toBe(
-         `CASE WHEN max("ts") FILTER (WHERE isfinite("ts")) IS NULL THEN NULL ELSE least(max("ts") FILTER (WHERE isfinite("ts")), TIMESTAMP '2026-01-02') END`,
+         `max("ts") FILTER (WHERE isfinite("ts") AND "ts" <= TIMESTAMP '2026-01-02')`,
       );
       expect(nonFiniteWatermarkSql("number", '"wm"', "postgres")).toBe(
          `"wm"::text IN ('NaN', 'Infinity', '-Infinity')`,

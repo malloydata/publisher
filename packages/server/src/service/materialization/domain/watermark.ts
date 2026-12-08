@@ -133,8 +133,10 @@ export function watermarkLookback(
 
 /**
  * `max(column)` (`column` quoted, DuckDB) over the values a watermark of
- * Malloy type `type` can be bounded by: never NaN or ±Infinity, and no later
- * than `atMost` (a DuckDB literal, the run's clock) when given.
+ * Malloy type `type` can be bounded by: never NaN or ±Infinity, and none
+ * past `atMost` (a DuckDB literal, a clock) when given, so the result is
+ * always a value the data holds, and a row stamped in the future is never
+ * it.
  */
 export function finiteMaxSql(
    column: string,
@@ -147,12 +149,10 @@ export function finiteMaxSql(
          : TEMPORAL.has(type)
            ? `isfinite(${column})`
            : undefined;
-   const max = finite
-      ? `max(${column}) FILTER (WHERE ${finite})`
+   const terms = [finite, atMost && `${column} <= ${atMost}`].filter(Boolean);
+   return terms.length > 0
+      ? `max(${column}) FILTER (WHERE ${terms.join(" AND ")})`
       : `max(${column})`;
-   return atMost === undefined
-      ? max
-      : `CASE WHEN ${max} IS NULL THEN NULL ELSE least(${max}, ${atMost}) END`;
 }
 
 /**

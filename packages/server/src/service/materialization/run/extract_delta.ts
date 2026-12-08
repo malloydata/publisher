@@ -22,6 +22,7 @@ import type {
    StoredTableFacts,
 } from "../domain/extract_generation";
 import {
+   clockText,
    deltaPredicate,
    finiteMaxSql,
    markSql,
@@ -36,6 +37,8 @@ import {
    boundaryOf,
    buildWatermark,
    recordedBoundary,
+   snapshotTime,
+   type BuildWatermark,
    rowsOf,
    tableHead,
    type Site,
@@ -95,6 +98,54 @@ function boundOf(type: string, column: string, dialect: string): DeltaBound {
       ...(nonFinite ? { nonFinite } : {}),
       ...(compared && compared !== column ? { compared } : {}),
    };
+}
+
+/**
+ * The high-water mark a delta of `target` from `baseSnapshot` starts at,
+ * less `lookback`: the boundary the base generation recorded; else, for a
+ * generation an earlier release built, the copy's newest finite value at
+ * the base snapshot at or below the time that snapshot was committed, so a
+ * row it copied stamped in the future never becomes the mark, however late
+ * this build runs. Never the watermark an entry echoes. Undefined when
+ * there is none (every watermark NULL): the delta is then every origin row.
+ */
+export async function previousMark(
+   session: DuckDBConnection,
+   site: Site,
+   target: string,
+   w: BuildWatermark,
+   baseSnapshot: number,
+   lookback: { seconds?: number; number?: string },
+): Promise<string | undefined> {
+   const recorded = await recordedBoundary(session, site, baseSnapshot);
+   if (recorded === null) return undefined;
+   let sql: string;
+   if (recorded !== undefined) {
+      sql = markSql(
+         watermarkLiteralSql(w.kind, recorded, STORAGE_DIALECT),
+         w.kind,
+         lookback,
+      );
+   } else {
+      const committed = await snapshotTime(session, site, baseSnapshot);
+      const cap = committed && clockText(w.kind, committed);
+      sql = markSql(
+         finiteMaxSql(
+            w.column,
+            w.kind,
+            cap === undefined
+               ? undefined
+               : watermarkLiteralSql(w.kind, cap, STORAGE_DIALECT),
+         ),
+         w.kind,
+         lookback,
+         `FROM ${target} AT (VERSION => ${baseSnapshot})`,
+      );
+   }
+   const [mark] = await rowsOf(session, sql);
+   return mark?.mark === null || mark?.mark === undefined
+      ? undefined
+      : String(mark.mark);
 }
 
 /**
@@ -215,41 +266,8 @@ export async function commitDelta(
       seconds: incremental.lookbackSeconds,
       number: incremental.lookbackNumber,
    };
-   /**
-    * The high-water mark, less lookback=: the boundary the base generation
-    * recorded, else (a generation an earlier release built) the copy's
-    * newest value at the base snapshot, no later than the clock; never the
-    * watermark an entry echoes. Undefined when there is none (every
-    * watermark NULL): the delta is then every origin row.
-    */
-   const markAt = async (baseSnapshot: number) => {
-      const recorded = await recordedBoundary(session, site, baseSnapshot);
-      if (recorded === null) return undefined;
-      const [mark] = await rowsOf(
-         session,
-         recorded !== undefined
-            ? markSql(
-                 watermarkLiteralSql(kind, recorded, STORAGE_DIALECT),
-                 kind,
-                 lookback,
-              )
-            : markSql(
-                 finiteMaxSql(
-                    watermark,
-                    kind,
-                    clock === undefined
-                       ? undefined
-                       : watermarkLiteralSql(kind, clock, STORAGE_DIALECT),
-                 ),
-                 kind,
-                 lookback,
-                 `FROM ${target} AT (VERSION => ${baseSnapshot})`,
-              ),
-      );
-      return mark?.mark === null || mark?.mark === undefined
-         ? undefined
-         : String(mark.mark);
-   };
+   const markAt = (baseSnapshot: number) =>
+      previousMark(session, site, target, w, baseSnapshot, lookback);
    // The mark and the delta's read come before the transaction, so a read
    // that stages the origin's rows holds no DuckLake transaction open; the
    // transaction checks the base is still the head, at the same mark.

@@ -750,6 +750,39 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
       const seedAt = new Date("2026-01-01T04:00:00Z");
       const refreshAt = new Date("2026-01-01T12:00:00Z");
 
+      // Row 4, stamped 03:30, after the copy's real newest value and before
+      // the seed's clock, lands later.
+      const between: Row[] = [...seed, [4, ts("2026-01-01 03:30:00"), 1]];
+      for (const mergeKeys of [[], ["id"]]) {
+         const how = mergeKeys.length > 0 ? "a merge" : "a range replace";
+         it(`stored, ${how}: a row stamped between the copy's newest value and the seed's clock arrives`, async () => {
+            const out = await storedRefresh(wh, {
+               shape: TS,
+               seed,
+               origin: between,
+               seedAt,
+               runAt: refreshAt,
+               mergeKeys,
+            });
+            expect(out.rows).toEqual(["1:1", "2:1", "4:1"]);
+         });
+         it(`extract, ${how}: a row stamped between the copy's newest value and the seed's clock arrives`, async () => {
+            const out = await extractRefresh(lake, wh, {
+               shape: TS,
+               seed,
+               origin: between,
+               at: seedAt,
+               refreshAt,
+               ...(mergeKeys.length > 0 ? { mergeKey: "id" } : {}),
+            });
+            // The seed recorded its newest value at or below its clock.
+            expect(out.read).toContain(
+               `"w" >= TIMESTAMP '2026-01-01 03:00:00.000000'`,
+            );
+            expect(out.rows).toEqual(["1:1", "2:1", "4:1"]);
+         });
+      }
+
       it("stored: never becomes the mark, so the row stamped before it arrives", async () => {
          const out = await storedRefresh(wh, {
             shape: TS,
@@ -770,9 +803,10 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
             at: seedAt,
             refreshAt,
          });
-         // The seed recorded its clock, not row 2's stamp, as its boundary.
+         // The seed recorded its newest value at or below its clock, not
+         // row 2's stamp, as its boundary.
          expect(out.read).toContain(
-            `"w" >= TIMESTAMP '2026-01-01 04:00:00.000000' AND "w" <= TIMESTAMP '2026-01-01 12:00:00.000'`,
+            `"w" >= TIMESTAMP '2026-01-01 03:00:00.000000' AND "w" <= TIMESTAMP '2026-01-01 12:00:00.000'`,
          );
          expect(out.rows).toEqual(["1:1", "2:1", "3:1"]);
       });

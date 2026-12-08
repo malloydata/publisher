@@ -16,7 +16,11 @@ import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import type { PlannedExtract } from "../domain/extract_generation";
 import { checkExtractInstructions } from "../domain/extract_instructions";
 import type { ManifestEntry } from "../domain/types";
+import { DuckDBConnection } from "@malloydata/db-duckdb";
+import * as connection from "../../connection";
+import { tagCommitSql } from "../domain/extract_snapshots";
 import { buildExtracts, type ExtractBuildContext } from "./extract_build";
+import { previousMark } from "./extract_delta";
 
 const ADDRESS = "events__x0123456789abcdef";
 const G1_TABLE = `${ADDRESS}__g1`;
@@ -476,5 +480,50 @@ describe("an incremental commit that must reseed", () => {
       expect(g2.failure?.reason).toBe(
          `extract credible.events generation 2: events_extract.note reads as no column where ${G1_TABLE} holds VARCHAR: a delta would change its values to fit, so reseed with a full generation`,
       );
+   });
+});
+
+describe("the mark of a generation an earlier release built", () => {
+   it("is the copy's newest value at or below the time its snapshot was committed, however late the build", async () => {
+      const session = new DuckDBConnection("old_gen", ":memory:");
+      try {
+         await connection.attachDuckLakeReadWrite(
+            session as never,
+            "lake",
+            {} as never,
+         );
+         // Built as an earlier release did: a tag with no boundary. Row 2 is
+         // stamped in the future of its commit.
+         await session.runSQL("BEGIN TRANSACTION");
+         await session.runSQL(
+            `CREATE TABLE lake.main.${G1_TABLE} AS SELECT * FROM (VALUES (1::BIGINT, (now() - INTERVAL 1 DAY)::TIMESTAMP), (2::BIGINT, TIMESTAMP '2099-01-01')) t(id, w)`,
+         );
+         await session.runSQL(tagCommitSql("lake", ADDRESS, 1));
+         await session.runSQL("COMMIT");
+         const [snap] = (
+            await session.runSQL(
+               `SELECT max(snapshot_id)::INTEGER AS s FROM ducklake_snapshots('lake')`,
+            )
+         ).rows as { s: number }[];
+         const [first] = (
+            await session.runSQL(
+               `SELECT strftime(w, '%Y-%m-%d %H:%M:%S.%f') AS w1 FROM lake.main.${G1_TABLE} WHERE id = 1`,
+            )
+         ).rows as { w1: string }[];
+         const row = { s: snap.s, w1: first.w1 };
+         // This build runs after row 2's time has come.
+         const mark = await previousMark(
+            session as never,
+            { destinationName: "lake", schema: "main" } as never,
+            `lake.main.${G1_TABLE}`,
+            { column: '"w"', kind: "timestamp", clock: "2100-01-01 00:00:00" },
+            row.s,
+            {},
+         );
+         expect(mark).toBe(row.w1);
+      } finally {
+         await session.runSQL('DETACH "lake"').catch(() => undefined);
+         await session.close();
+      }
    });
 });
