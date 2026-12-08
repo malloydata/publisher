@@ -57,6 +57,9 @@ describe("physical-table-read-by-name", () => {
          "orders__x0123456789abcdef",
          "orders__xrefused",
          "sales__m__orders__v1_0_0__p0123abcd",
+         // A rollup's name= prefix, and a legacy version's own table.
+         "orders_daily__p6791ff15",
+         "orders__v1_0_0_6791ff15",
          "sales__m__orders__g12__0123456789ab",
       ]) {
          expect([name, isPublisherTableName(name)]).toEqual([name, true]);
@@ -72,6 +75,11 @@ describe("physical-table-read-by-name", () => {
       ]) {
          expect([name, isPublisherTableName(name)]).toEqual([name, false]);
       }
+      // A reserved suffix whose hash is all digits counts only when known.
+      const known = new Set(["orders_daily__p12345678"]);
+      expect(isPublisherTableName("orders_daily__p12345678", known)).toBe(true);
+      expect(isPublisherTableName("orders_daily__p12345678")).toBe(false);
+      expect(isPublisherTableName("events__v2_20231231", known)).toBe(false);
    });
 
    it("finds a stored table and an extract read by name, in every form", async () => {

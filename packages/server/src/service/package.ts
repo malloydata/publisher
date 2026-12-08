@@ -233,6 +233,7 @@ import {
    recordDeprecatedFormatUsage,
 } from "./deprecated/lints";
 import {
+   isPublisherTableName,
    PHYSICAL_TABLE_READ_BY_NAME,
    physicalTableReadMessage,
 } from "./physical_table_reads";
@@ -3441,10 +3442,16 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const own =
          extractBinderOf(this.malloyConfig)?.ownAddresses() ??
          new Set<string>();
+      const known = new Set(
+         [...this.boundTableNames(), ...this.boundStorageTableNames()].map(
+            (name) => (name.split(".").pop() ?? name).toLowerCase(),
+         ),
+      );
       const seen = new Set<string>();
       const warnings: ApiPackageWarning[] = [];
       for (const [modelPath, model] of this.models) {
          for (const read of model.physicalTableReads()) {
+            if (!isPublisherTableName(read.table, known)) continue;
             if (
                read.what === "A .table() source" &&
                own.has(read.table.toLowerCase())

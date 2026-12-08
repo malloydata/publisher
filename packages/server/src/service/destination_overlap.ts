@@ -92,7 +92,7 @@ export function destinationOverlaps(
    return out;
 }
 
-/** Refuses a connection whose `readableSchemas` lists a schema a destination on its catalog builds into: a managed connection reads that schema already (`withExtractSchemas`), so the entry says nothing an operator should rely on. */
+/** Refuses a connection whose `readableSchemas` lists a schema a destination on its catalog builds into: a destination's schema is never listed there (a managed connection over the catalog reads it without the entry, `withExtractSchemas`). */
 export function refuseListedDestinationSchema(
    connections: readonly ApiConnection[],
    destinations: readonly ApiConnection[],
@@ -102,7 +102,7 @@ export function refuseListedDestinationSchema(
    );
    if (listed) {
       throw new BadRequestError(
-         `Connection "${listed.connection}" lists schema "${listed.listsDestinationSchema}" in readableSchemas, which storage destination "${listed.destination}" builds into: a managed connection reads that schema already, read-only, as the schema its destinations write into. Remove it from readableSchemas.`,
+         `Connection "${listed.connection}" lists schema "${listed.listsDestinationSchema}" in readableSchemas, which storage destination "${listed.destination}" builds into: a destination's schema is never listed in readableSchemas (a managed connection over its catalog reads it without the entry). Remove it from readableSchemas.`,
       );
    }
 }

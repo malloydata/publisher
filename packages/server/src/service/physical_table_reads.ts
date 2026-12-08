@@ -23,6 +23,7 @@ import {
    namesExtractAddress,
    namesExtractGeneration,
 } from "./materialization/domain/extract_generation";
+import { hasReservedTableSuffix } from "./materialization/domain/table_name";
 
 /** `PackageWarning.code` of a read of a Publisher-written table by its physical name. */
 export const PHYSICAL_TABLE_READ_BY_NAME = "physical-table-read-by-name";
@@ -36,13 +37,45 @@ export const PHYSICAL_TABLE_READ_BY_NAME = "physical-table-read-by-name";
 const STORED_TABLE_NAME =
    /^[a-z0-9]+(?:_[a-z0-9]+)*__[a-z0-9]+(?:_[a-z0-9]+)*__[a-z0-9_]+__(?:p[0-9a-f]{8}|g[0-9]+__[0-9a-f]{12})$/i;
 
-/** Whether `name`, one identifier, is a name Publisher gives a table it writes. */
-export function isPublisherTableName(name: string): boolean {
+/** The 8-hex hash a reserved stored-table suffix ends with (`__p<hash>`, `__v<ver>_<hash>`). */
+const RESERVED_HASH = /[0-9a-f]{8}$/i;
+
+/**
+ * Whether `name`, one identifier, may be a name Publisher gives a table it
+ * writes: an extract's, a readable stored name, or any name ending the way
+ * Publisher ends its own (`__p<8 hex>`, `__v<ver>_<8 hex>`, a rollup's
+ * `name=` prefix or a legacy table's included). What a model's IR is
+ * scanned for; {@link isPublisherTableName} decides.
+ */
+export function mayBePublisherTableName(name: string): boolean {
    return (
       namesExtractAddress(name) ||
       namesExtractGeneration(name) ||
-      STORED_TABLE_NAME.test(name)
+      STORED_TABLE_NAME.test(name) ||
+      hasReservedTableSuffix(name)
    );
+}
+
+/**
+ * Whether `name` is a name Publisher gave a table it writes: an extract's or
+ * a readable stored name; or a name with a reserved suffix whose hash has a
+ * letter, which a date or a counter does not (`events__v2_20231231`), or
+ * that `known` (tables Publisher holds, lower case) lists.
+ */
+export function isPublisherTableName(
+   name: string,
+   known: ReadonlySet<string> = new Set(),
+): boolean {
+   if (
+      namesExtractAddress(name) ||
+      namesExtractGeneration(name) ||
+      STORED_TABLE_NAME.test(name)
+   ) {
+      return true;
+   }
+   if (!hasReservedTableSuffix(name)) return false;
+   const hash = RESERVED_HASH.exec(name)?.[0] ?? "";
+   return /[a-f]/i.test(hash) || known.has(name.toLowerCase());
 }
 
 /** One read of a Publisher-written table by name. */
@@ -63,7 +96,7 @@ export function physicalTableReads(modelDef: unknown): PhysicalTableRead[] {
    const found = new Map<string, PhysicalTableRead>();
    const add = (connection: string | undefined, what: string, text: string) => {
       for (const token of text.match(/[A-Za-z0-9_]+/g) ?? []) {
-         if (!isPublisherTableName(token)) continue;
+         if (!mayBePublisherTableName(token)) continue;
          const read = { connection: connection ?? "", table: token, what };
          found.set(`${read.connection}\u0000${token}\u0000${what}`, read);
       }
