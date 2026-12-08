@@ -598,7 +598,16 @@ function writtenKeys(own: readonly StorageNote[], route: string): WrittenKey[] {
       if (!tag) continue;
       const walk = (t: Tag, inPersist: boolean) => {
          for (const [key, node] of t.entries()) {
-            if (!t.has(key)) continue;
+            if (!t.has(key)) {
+               // A deletion (`-refresh`) removes what an earlier note
+               // wrote there, as the tag parser reads the notes together.
+               for (let i = out.length - 1; i >= 0; i--) {
+                  if (out[i].key === key && out[i].inPersist === inPersist) {
+                     out.splice(i, 1);
+                  }
+               }
+               continue;
+            }
             if (route === "@" && key === "persist" && !inPersist) {
                // `persist`'s own value, if any, is a key nothing reads.
                if (written(node) !== undefined) {
@@ -627,7 +636,6 @@ function shown(w: WrittenKey, path: string[], node: Tag): string {
 }
 
 /**
- * A `merge_key=` naming one column/**
  * A `merge_key=` naming one column, in the one-item list form `#(extract)`
  * writes, when the declaration wrote it otherwise (a string, or a name with
  * space around it, which its own route trimmed); undefined when it is

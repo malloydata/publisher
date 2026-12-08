@@ -816,6 +816,30 @@ source: other is pg.table('public.orders') -> { select: id, seq }
       ]);
    });
 
+   it("honours a later note's deletion of a key, as the tag parser does", async () => {
+      for (const [notes, rest] of [
+         [
+            '#@ persist storage="lake" refresh="full" freshness.window="1h"\n#@ -refresh',
+            ' freshness.window="1h"',
+         ],
+         [
+            '#@ persist { storage="lake" refresh="full" }\n#@ persist { -refresh }',
+            "",
+         ],
+         [
+            '#(materialize) storage="lake" refresh="full"\n#(materialize) -refresh',
+            "",
+         ],
+      ]) {
+         const s = await scan({ "m.malloy": `${notes}\n${rows}\n` });
+         expect(s.findings).toEqual([]);
+         expect(s.storageWarnings ?? []).toEqual([]);
+         expect(s.texts?.get("m.malloy")?.split("\n")[0]).toBe(
+            `#(extract) into="credible.m__orders__${hex("m.malloy")}"${rest}`,
+         );
+      }
+   });
+
    it("cites a key's own note, never one where its name only appears in a value", async () => {
       const s = await scan({
          "m.malloy": `#@ persist storage="lake" watermark="refresh"
