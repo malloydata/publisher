@@ -192,14 +192,62 @@ export interface BoundReads {
    published: string[];
 }
 
-/** The names a node's own `WITH` declares (its `cte_map`), lower case. */
-function cteNamesOf(record: Record<string, unknown>): string[] {
+/** What a node's own `WITH` declares (its `cte_map`), in order: each name, lower case, and its body. */
+function ctesOf(
+   record: Record<string, unknown>,
+): { name: string; body: unknown }[] {
    const map = (record.cte_map as { map?: unknown } | undefined)?.map;
    if (!Array.isArray(map)) return [];
    return map.flatMap((entry) => {
-      const key = (entry as { key?: unknown })?.key;
-      return typeof key === "string" ? [key.toLowerCase()] : [];
+      const { key, value } = (entry ?? {}) as {
+         key?: unknown;
+         value?: unknown;
+      };
+      return typeof key === "string"
+         ? [{ name: key.toLowerCase(), body: value }]
+         : [];
    });
+}
+
+/** Whether `body`, the CTE `name`'s, is recursive: the one body that sees its own name. */
+function isRecursiveCte(body: unknown, name: string): boolean {
+   const node = (body as { query?: { node?: Record<string, unknown> } })?.query
+      ?.node;
+   return node?.type === "RECURSIVE_CTE_NODE" && str(node.cte_name) === name;
+}
+
+/**
+ * Walk `node`, a serialized parse, calling `visit` on each object with the
+ * CTE names in scope there, as DuckDB binds them: a CTE's body sees the CTEs
+ * its `WITH` declares before it (and itself when it is recursive), never a
+ * later one, which DuckDB reads as a table; the rest of the node sees them
+ * all, and a nested `WITH` adds its own. Stops when `visit` returns true.
+ */
+function walkScoped(
+   node: unknown,
+   visit: (
+      record: Record<string, unknown>,
+      ctes: ReadonlySet<string>,
+   ) => boolean,
+): void {
+   const walk = (at: unknown, ctes: ReadonlySet<string>): boolean => {
+      if (at === null || typeof at !== "object") return false;
+      if (Array.isArray(at)) return at.some((child) => walk(child, ctes));
+      const record = at as Record<string, unknown>;
+      let before = ctes;
+      for (const { name, body } of ctesOf(record)) {
+         const own = isRecursiveCte(body, name)
+            ? new Set([...before, name])
+            : before;
+         if (walk(body, own)) return true;
+         before = new Set([...before, name]);
+      }
+      if (visit(record, before)) return true;
+      return Object.entries(record).some(
+         ([key, child]) => key !== "cte_map" && walk(child, before),
+      );
+   };
+   walk(node, new Set());
 }
 
 /**
@@ -245,16 +293,7 @@ export function boundCatalogReadsInParse(
 ): { refused: string } | { reads: BoundReads } {
    const reads: BoundReads = { moved: [], extracts: [], published: [] };
    let refused: string | undefined;
-   const walk = (node: unknown, ctes: ReadonlySet<string>): void => {
-      if (refused || node === null || typeof node !== "object") return;
-      if (Array.isArray(node)) {
-         for (const child of node) walk(child, ctes);
-         return;
-      }
-      const record = node as Record<string, unknown>;
-      const declared = cteNamesOf(record);
-      const inScope =
-         declared.length > 0 ? new Set([...ctes, ...declared]) : ctes;
+   walkScoped(statements, (record, inScope) => {
       if (record.type === "BASE_TABLE") {
          const [c, s, t] = [
             str(record.catalog_name),
@@ -282,14 +321,13 @@ export function boundCatalogReadsInParse(
             scope.extracts.has(t) &&
             (bound === undefined ? !at : version === bound);
          if (at && !inExtractSchema) refused = `${shown} at another version`;
-         if (refused) return;
-         if (!isPlainTableName(t)) refused = shown;
+         else if (!isPlainTableName(t)) refused = shown;
          else if (!c && !s) {
             if (!inScope.has(t)) refused = shown;
          } else if (c !== scope.catalog) refused = shown;
-         else if (scope.schemas.has(s)) reads.moved.push([s, t]);
          else if (isExtract) reads.extracts.push(t);
          else if (inExtractSchema) reads.published.push(t);
+         else if (scope.schemas.has(s)) reads.moved.push([s, t]);
          else refused = shown;
       } else if (
          record.class === "FUNCTION" &&
@@ -307,10 +345,8 @@ export function boundCatalogReadsInParse(
       } else {
          refused = refusalOfNode(record, scope.catalog, scope.schemas);
       }
-      if (refused) return;
-      for (const child of Object.values(record)) walk(child, inScope);
-   };
-   walk(statements, new Set());
+      return refused !== undefined;
+   });
    return refused !== undefined ? { refused } : { reads };
 }
 
@@ -367,36 +403,22 @@ export async function moveTableReferences(
          : -1;
    const edits = new Map<number, { end: number; to: string }>();
    let refused: string | undefined;
-   const walk = (node: unknown, ctes: ReadonlySet<string>): void => {
-      if (refused || node === null || typeof node !== "object") return;
-      if (Array.isArray(node)) {
-         for (const child of node) walk(child, ctes);
-         return;
-      }
-      const record = node as Record<string, unknown>;
-      const declared = cteNamesOf(record);
-      const inScope =
-         declared.length > 0 ? new Set([...ctes, ...declared]) : ctes;
-      if (record.type === "BASE_TABLE") {
-         const parts = [
-            str(record.catalog_name),
-            str(record.schema_name),
-            str(record.table_name),
-         ].filter(Boolean);
-         const shown = `'${parts.join(".")}'`;
-         if (!(parts.length === 1 && inScope.has(parts[0]))) {
-            const start = charOffset(Number(record.query_location));
-            const end = pathEnd(sql, start, parts);
-            const move = place(parts);
-            if (end === undefined) refused = shown;
-            else if ("refused" in move) refused = move.refused;
-            else edits.set(start, { end, to: move.to });
-         }
-      }
-      if (refused) return;
-      for (const child of Object.values(record)) walk(child, inScope);
-   };
-   walk(parsed.statements, new Set());
+   walkScoped(parsed.statements, (record, inScope) => {
+      if (record.type !== "BASE_TABLE") return false;
+      const parts = [
+         str(record.catalog_name),
+         str(record.schema_name),
+         str(record.table_name),
+      ].filter(Boolean);
+      if (parts.length === 1 && inScope.has(parts[0])) return false;
+      const start = charOffset(Number(record.query_location));
+      const end = pathEnd(sql, start, parts);
+      const move = place(parts);
+      if (end === undefined) refused = `'${parts.join(".")}'`;
+      else if ("refused" in move) refused = move.refused;
+      else edits.set(start, { end, to: move.to });
+      return refused !== undefined;
+   });
    if (refused !== undefined) return { refused };
    let out = sql;
    for (const [start, { end, to }] of [...edits].sort((a, b) => b[0] - a[0])) {

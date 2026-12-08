@@ -181,4 +181,74 @@ source: s is credible.sql("SELECT 1 AS n") extend {
          expect([sql, "refused" in (await read(sql))]).toEqual([sql, true]);
       }
    });
+
+   it("scopes a WITH's names as DuckDB binds them: never a later CTE, a recursive one to itself, a nested one inward", async () => {
+      // What DuckDB itself reads, with a real table `b` beside a CTE `b`.
+      const duck = new DuckDBConnection("probe", ":memory:");
+      try {
+         await duck.runSQL("CREATE TABLE b AS SELECT 'TABLE_B' AS x");
+         const answer = async (sql: string) =>
+            (await duck.runSQL(sql)).rows.map((r) => String(r.x));
+         const cases: {
+            sql: string;
+            duckdb: string[];
+            /** Whether an unqualified `b` is a real table read. */
+            readsTable: boolean;
+         }[] = [
+            {
+               // A forward reference: DuckDB reads the table.
+               sql: "WITH a AS (SELECT * FROM b), b AS (SELECT 'CTE_B' AS x) SELECT * FROM a",
+               duckdb: ["TABLE_B"],
+               readsTable: true,
+            },
+            {
+               // A CTE that is not recursive does not see itself.
+               sql: "WITH b AS (SELECT * FROM b) SELECT * FROM b",
+               duckdb: ["TABLE_B"],
+               readsTable: true,
+            },
+            {
+               // A backward reference reads the CTE.
+               sql: "WITH b AS (SELECT 'CTE_B' AS x), a AS (SELECT * FROM b) SELECT * FROM a",
+               duckdb: ["CTE_B"],
+               readsTable: false,
+            },
+            {
+               // A recursive CTE sees itself.
+               sql: "WITH RECURSIVE b AS (SELECT 'CTE_B' AS x UNION ALL SELECT x FROM b WHERE false) SELECT * FROM b",
+               duckdb: ["CTE_B"],
+               readsTable: false,
+            },
+            {
+               // A nested WITH sees the outer one's names.
+               sql: "WITH b AS (SELECT 'CTE_B' AS x) SELECT * FROM (WITH a AS (SELECT * FROM b) SELECT * FROM a)",
+               duckdb: ["CTE_B"],
+               readsTable: false,
+            },
+            {
+               // A nested WITH shadows an outer name only after its own declaration.
+               sql: "WITH b AS (SELECT 'CTE_B' AS x) SELECT * FROM (WITH a AS (SELECT * FROM b), b AS (SELECT 'INNER' AS x) SELECT * FROM a)",
+               duckdb: ["CTE_B"],
+               readsTable: false,
+            },
+         ];
+         for (const { sql, duckdb, readsTable } of cases) {
+            expect([sql, await answer(sql)]).toEqual([sql, duckdb]);
+            const parsed = (await serializeSQL(sql)).statements;
+            expect([
+               sql,
+               "refused" in boundCatalogReadsInParse(parsed, SCOPE),
+            ]).toEqual([sql, readsTable]);
+            const moved = await moveTableReferences(sql, (parts) => ({
+               to: `credible.main.${parts.join("_")}`,
+            }));
+            expect([
+               sql,
+               "sql" in moved && moved.sql.includes("credible.main.b"),
+            ]).toEqual([sql, readsTable]);
+         }
+      } finally {
+         await duck.close();
+      }
+   });
 });
