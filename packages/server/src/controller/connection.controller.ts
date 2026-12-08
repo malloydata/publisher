@@ -265,18 +265,18 @@ function driverErrorToPublisherError(message: string): Error {
 /**
  * The database and schema a Snowflake connection's config names, so a
  * failure on them stays a 502 ({@link snowflakeObjectMissing}). Undefined for
- * any other connection, or one that cannot be found.
+ * a connection with no Snowflake config, or one that cannot be found.
+ *
+ * Read without testing the connection's type: the home is consulted only for
+ * an error carrying Snowflake's own code, and can only keep it a 502.
  */
 function snowflakeHome(
    environment: Pick<Environment, "getApiConnection">,
    connectionName: string,
 ): SnowflakeHome | undefined {
    try {
-      const connection = environment.getApiConnection(connectionName);
       const config =
-         connection.type === "snowflake"
-            ? connection.snowflakeConnection
-            : undefined;
+         environment.getApiConnection(connectionName).snowflakeConnection;
       return config
          ? { database: config.database, schema: config.schema }
          : undefined;
