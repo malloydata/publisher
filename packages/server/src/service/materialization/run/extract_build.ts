@@ -663,6 +663,8 @@ async function buildChained(
       },
    ).catch(async (error: unknown) => {
       await commit.settle(error);
+      // Landed with its reply lost: the DESCRIBE never answered, so the entry
+      // records no schema, as a staged build's does.
       return [];
    });
    if (!Array.isArray(written)) return confirmDelta(site, order, written);
