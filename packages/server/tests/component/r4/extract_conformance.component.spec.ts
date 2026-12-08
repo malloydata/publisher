@@ -179,6 +179,8 @@ interface Unit {
 interface UnitResult {
    loadError?: string;
    liveLoadError?: string;
+   /** The finding code of each extract `/status` reports refused, after the load. */
+   refusedCodes: string[];
    /** What each build failed, or the run's error. */
    buildProblems: string[];
    /** Each round's outcomes, by case. */
@@ -429,10 +431,14 @@ for (const origin of ORIGINS) {
             const result: UnitResult = {
                loadError: await lake.addPackage(pkg, unit.extract),
                liveLoadError: await lake.addPackage(livePkg, unit.live),
+               refusedCodes: [],
                buildProblems: [],
                rounds: [],
             };
             results.set(unit.name, result);
+            if (!result.loadError) {
+               result.refusedCodes = await lake.refusedCodes(pkg);
+            }
             if (!result.loadError && !result.liveLoadError) {
                const rounds = [undefined, ...(unit.rounds ?? [])];
                for (const [r, change] of rounds.entries()) {
@@ -583,7 +589,9 @@ for (const origin of ORIGINS) {
                });
             } else if (unit.refusedAlone) {
                it(`loads, its extract refused alone: ${unit.refusedAlone}`, () => {
-                  expect(loaded().loadError).toBeUndefined();
+                  const r = loaded();
+                  expect(r.loadError).toBeUndefined();
+                  expect(r.refusedCodes).toEqual([unit.refusedAlone!]);
                });
             } else {
                it("loads and builds every extract", () => {

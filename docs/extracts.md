@@ -1113,8 +1113,12 @@ hand-written extract and a generated one alike:
 
 An extract refused alone by a finding about what its origin holds (every origin-state code but
 `extract-origin-unreachable` and `extract-origin-incompatible`) carries that finding as its plan
-entry's `refusal`, so no build runs it until a load no longer finds it. One whose origin could not
-be described is built once the origin answers.
+entry's `refusal`, so no build runs it until a load no longer finds it. That refusal stays until
+the package loads again, even after the origin is fixed (a column retyped or recollated by its
+DBA): reload the package (`reload_package`, or `GET …/packages/<pkg>?reload=true`) once the origin
+holds what the extract needs (a published version, which a reload answers unchanged, loads again
+when the server restarts). One whose origin could not be described, unreachable or incompatible,
+does not wait for a reload: it is built once the origin answers.
 
 An extract's address is computed from its text and its connections' dataset identities, and a
 connection's dataset identity is read from the environment's configuration of it, never from the
