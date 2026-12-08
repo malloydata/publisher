@@ -27,7 +27,7 @@ is in the local CSVs and not yet in the model. Local rows are read last and
 win a tie.
 
 It writes the set in the shape every eval script reads: `cases.jsonl`,
-`gold/<qid>.json`, `set.json` and `slices.json` (set_store.write_set: the
+`gold/<qid>.json`, `set.json` and, when the set has none, `slices.json` (set_store.write_set: the
 highest revision per qid, the first split, only `selected` cases, a key that
 needs review not scored). `eval.toml` in `--out` is kept. It prints counts
 only; no golden value is printed.

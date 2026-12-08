@@ -295,7 +295,8 @@ def write_set(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path) -
     """Write the selected cases of `target` as a set directory, and the others
     to NOT_SELECTED with no golden: `sample_logs.py` reads them so a retired
     question is not sampled again, and `record.py review --select` brings one
-    back. Files the stored rows do not hold (eval.toml) are left alone.
+    back. Files the stored rows do not hold (eval.toml, and slices.json when
+    there is one) are left alone.
     Returns counts only: no golden value is printed by any caller."""
     mine = {t: [r for r in rs if str(r.get("target") or "") == target] for t, rs in rows.items()}
     meta = latest(mine.get("set_meta", []), ("target",))
@@ -337,7 +338,11 @@ def write_set(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path) -
     (set_dir / NOT_SELECTED).write_text("".join(json.dumps(c, ensure_ascii=False) + "\n" for c in rest))
     set_json = moved_truth(target, loads(next(iter(meta.values()))["set_json"]))
     (set_dir / "set.json").write_text(json.dumps(set_json, indent=2, ensure_ascii=False) + "\n")
-    (set_dir / "slices.json").write_text(json.dumps(halves([c["qid"] for c in out]), indent=1) + "\n")
+    # The set's own slices are not in storage, so they are kept: replacing them
+    # with the hash halves lost every slice a person or run_store had named.
+    # The halves are written only when the set has no slices.json yet.
+    if not (set_dir / "slices.json").exists():
+        (set_dir / "slices.json").write_text(json.dumps(halves([c["qid"] for c in out]), indent=1) + "\n")
     # The holdout and test keys go to the sealed folder: the conductor reads
     # the working copy, and never those.
     ledger.seal_set(set_dir)

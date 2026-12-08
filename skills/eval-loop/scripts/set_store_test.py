@@ -69,6 +69,16 @@ class RoundTrip(unittest.TestCase):
         sl = json.loads((self.tmp / "b" / "slices.json").read_text())
         self.assertEqual(sorted(sl["half-a"]["qids"] + sl["half-b"]["qids"]), sorted(c["qid"] for c in CASES))
 
+    def test_the_sets_own_slices_are_kept(self):
+        make_set(self.tmp / "a")
+        rows = set_store.rows_from_set(self.tmp / "a", "t", "w", "2026-12-02T00:00:00")
+        b = self.tmp / "b"
+        b.mkdir()
+        mine = {"hard": {"qids": ["t-scalar"]}}
+        (b / "slices.json").write_text(json.dumps(mine))
+        set_store.write_set("t", rows, b)
+        self.assertEqual(json.loads((b / "slices.json").read_text()), mine)
+
     def test_the_held_out_keys_are_sealed_and_read_back(self):
         make_set(self.tmp / "a")
         (self.tmp / "a" / "gold" / "t-gap.json").write_text(json.dumps({"qid": "t-gap", "truthQuery": "run: g"}))
