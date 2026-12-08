@@ -1,0 +1,102 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+#
+# CodeRabbit review settings for malloydata/publisher.
+# Settings not named here keep CodeRabbit's defaults; the schema above lists them all.
+# Reviews are advisory and on request only: nothing here approves, blocks or requests
+# changes on a PR, and nothing reviews a PR until someone asks.
+
+language: en-US
+
+reviews:
+  profile: chill
+
+  # The PR description is the author's: the title and body drive the release, so the
+  # summary goes in CodeRabbit's walkthrough comment instead of being appended to it.
+  high_level_summary: false
+  high_level_summary_in_walkthrough: true
+
+  in_progress_fortune: false
+  poem: false
+  auto_apply_labels: false
+  auto_assign_reviewers: false
+
+  # Advisory only: never approve or request changes, and never fail a commit status.
+  auto_approvals:
+    enabled: false
+  fail_commit_status: false
+
+  # No automatic reviews: CodeRabbit reviews a PR only when someone comments
+  # `@coderabbitai review` (new commits since its last review) or
+  # `@coderabbitai full review` (the whole PR), draft or not.
+  auto_review:
+    enabled: false
+    auto_incremental_review: false
+
+  # No `pre_merge_checks` block: on per-review (consumption) billing CodeRabbit refuses
+  # the whole review with "Consumption pre-merge execution is not available yet". The
+  # title rule it would have checked is in CLAUDE.md, which is read as a guideline below.
+
+  # Excluded from review. These are also left out of CodeRabbit's sparse checkout, so
+  # list only files nobody edits by hand: dependencies, build output, lockfiles,
+  # vendored third-party code, generated bundles, binary data and recorded test output.
+  path_filters:
+    - "!**/node_modules/**"
+    - "!**/dist/**"
+    - "!**/build/**"
+    - "!**/*.tsbuildinfo"
+    - "!**/bun.lock"
+    - "!**/package-lock.json"
+    - "!**/vendor/**"
+    - "!**/*.min.js"
+    - "!packages/sdk/src/client/**"
+    - "!packages/server/src/service/skills/skills_bundle.json"
+    - "!packages/server/src/mcp/tools/docs_search/malloy_docs_index.json"
+    - "!packages/server/tests/goldens/**"
+    - "!changelog/RELEASE_NOTES.md"
+    - "!**/*.parquet"
+    - "!**/*.xlsx"
+    - "!**/*.gif"
+    - "!**/*.png"
+
+  path_instructions:
+    - path: "packages/server/src/**/*.ts"
+      instructions: >-
+        Read a server setting with `settings.get("<key>")`. Flag any read of `process.env`,
+        `process.argv` or the config file outside `src/settings`, the specs and the test
+        helpers. A variable Publisher reads but does not own goes through `externalEnv()`
+        (declared in `src/settings/external.ts`), and a `${VAR}` the config file names is
+        read with `referencedVariable()`. Publisher does not authenticate anyone: its access
+        controls hold only behind the gateway (docs/security-posture.md), so do not suggest
+        adding authentication inside Publisher.
+    - path: "packages/server/src/settings/registry/**"
+      instructions: >-
+        A setting's key gives every name: the variable is `PUBLISHER_` plus the key in upper
+        snake case, the flag is `--` plus the key in kebab case (a boolean also gets `--no-`),
+        and the file key is the key. Flag a name chosen by hand. `aliases` is only for a
+        name that already shipped in a release. A `secret: true` setting has no flag, is
+        never logged, and in the file must be a whole `${VAR}` reference. A changed setting
+        needs `docs/configuration.md` and `publisher.config.json.example` regenerated
+        (`bun run generate-settings-reference`), and a new flag that takes a value needs
+        adding to `SERVER_VALUE_FLAGS` in `packages/create-malloy-package/src/scaffold.ts`.
+    - path: ".changeset/**"
+      instructions: >-
+        A changeset's level is `patch`, even for a feature, unless the PR title has `!`;
+        then it is `minor` and its note is the migration step. Flag a `minor` or `major`
+        level on a PR whose title has no `!`.
+
+# Only malloydata members can start a review or talk to CodeRabbit in a comment (this
+# repository is public), and it replies only when tagged. Nothing in this file can turn
+# off a review a member asks for; removing the repository from the CodeRabbit App does.
+chat:
+  art: false
+  allow_non_org_members: false
+  auto_reply: false
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "**/AGENTS.md"
+      - "**/CLAUDE.md"
+      - "CONTRIBUTING.md"
+      - "RELEASING.md"
