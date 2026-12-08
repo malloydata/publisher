@@ -1846,9 +1846,16 @@ ${sourceOverRollup(read.plan, use, servedName, "")}`;
             const rollupText = rollup;
             // malloy-text: the author's own gate notes, as gateLines writes them for every declaring-file variant
             const gateText = variant.gates;
+            // malloy-text: sourceOverRollup (rollup_variant_text.ts), every name through identifier
+            const overRollup = sourceOverRollup(
+               read.plan,
+               { ...use, localName: variant.sourceName },
+               servedName,
+               "",
+            );
             return `import { ${identifier(parent)} is ${identifier(variant.sourceName)} } from ${doubleQuotedString(variant.copyName)}
 ${rollupText}
-${gateText}${sourceOverRollup(read.plan, { ...use, localName: variant.sourceName }, servedName, "")}`;
+${gateText}${overRollup}`;
          },
       });
    }
