@@ -13,11 +13,12 @@
  *
  * Told by the name alone, read from the author's compiled IR (never a served
  * copy's): a `.table()` path, and every identifier in a `.sql()` source's text
- * or a raw SQL expression, on any connection. A package's own extracts, which
- * its readers compile to by their address, are not reads by name.
+ * or a raw SQL expression, on any connection. A package's own readers, which
+ * compile to its extracts' addresses as `.table()` sources, are not reads by
+ * name; its own address written in SQL is one, since it reads the copy
+ * without the gates of the target's source.
  */
 
-import { hasReservedTableSuffix } from "./materialization/domain/table_name";
 import {
    namesExtractAddress,
    namesExtractGeneration,
@@ -26,16 +27,21 @@ import {
 /** `PackageWarning.code` of a read of a Publisher-written table by its physical name. */
 export const PHYSICAL_TABLE_READ_BY_NAME = "physical-table-read-by-name";
 
-/** A hosted stored table's name: `…__g<seq>__<12 hex>`. */
-const HOSTED_TABLE_NAME = /__g[0-9]+__[0-9a-f]{12}$/i;
+/**
+ * A stored table's readable name (materialization/domain/table_name.ts):
+ * `<pkg>__<file>__<source>[__v<ver>]` then `__p<8 hex>` standalone or
+ * `__g<seq>__<12 hex>` hosted. At least three readable segments, so an
+ * author's `events__p20231231` or `events__v2_20231231` is not one.
+ */
+const STORED_TABLE_NAME =
+   /^[a-z0-9]+(?:_[a-z0-9]+)*__[a-z0-9]+(?:_[a-z0-9]+)*__[a-z0-9_]+__(?:p[0-9a-f]{8}|g[0-9]+__[0-9a-f]{12})$/i;
 
 /** Whether `name`, one identifier, is a name Publisher gives a table it writes. */
 export function isPublisherTableName(name: string): boolean {
    return (
       namesExtractAddress(name) ||
       namesExtractGeneration(name) ||
-      hasReservedTableSuffix(name) ||
-      HOSTED_TABLE_NAME.test(name)
+      STORED_TABLE_NAME.test(name)
    );
 }
 

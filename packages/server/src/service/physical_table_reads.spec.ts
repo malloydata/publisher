@@ -56,12 +56,20 @@ describe("physical-table-read-by-name", () => {
          EXTRACT,
          "orders__x0123456789abcdef",
          "orders__xrefused",
-         "sales__m__orders__v1_0_0_0123abcd",
+         "sales__m__orders__v1_0_0__p0123abcd",
          "sales__m__orders__g12__0123456789ab",
       ]) {
          expect([name, isPublisherTableName(name)]).toEqual([name, true]);
       }
-      for (const name of ["orders", "tax__xfee", "orders__p12", "o__g1"]) {
+      for (const name of [
+         "orders",
+         "tax__xfee",
+         "orders__p12",
+         "o__g1",
+         "events__p20231231",
+         "events__v2_20231231",
+         "a__b__v2_20231231",
+      ]) {
          expect([name, isPublisherTableName(name)]).toEqual([name, false]);
       }
    });

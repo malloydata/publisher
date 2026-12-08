@@ -3433,8 +3433,9 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /**
     * One per read of a Publisher-written table by its physical name
     * (physical_table_reads.ts), on the first model that makes it: a source
-    * several models import is read in each. This package's own extracts,
-    * which its readers compile to, are not reads by name.
+    * several models import is read in each. This package's own readers,
+    * which compile to its extracts' addresses as `.table()` sources, are not
+    * reads by name.
     */
    private physicalTableReadWarnings(): ApiPackageWarning[] {
       const own =
@@ -3444,7 +3445,12 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const warnings: ApiPackageWarning[] = [];
       for (const [modelPath, model] of this.models) {
          for (const read of model.physicalTableReads()) {
-            if (own.has(read.table.toLowerCase())) continue;
+            if (
+               read.what === "A .table() source" &&
+               own.has(read.table.toLowerCase())
+            ) {
+               continue;
+            }
             const key = `${read.connection}\u0000${read.table}\u0000${read.what}`;
             if (seen.has(key)) continue;
             seen.add(key);
