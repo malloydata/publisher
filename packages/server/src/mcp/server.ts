@@ -72,28 +72,34 @@ const ALL_PACKAGES_DISCOVERY = `Start with get_context. Called with no arguments
 const PACKAGE_URL_DISCOVERY = `This connection is to a package URL, so it serves one package: every tool answers for it, and a call that names another package is refused. Called with no arguments, get_context lists that package's sources; with scopes naming a source, its fields. To answer a question, send search_targets -- one per concept your question needs, each {target_type, search_text}; scopes may be left out, since they default to this package. Every listing is alphabetical, ignoring case. One call usually answers: the response is a sources array with the entities that matched nested inside each source, so there is no drill-down step. When a field you need is missing, a target is in unresolved_targets, or a warning says results were cut, call again with scopes[].source naming that source and one target per missing concept. Omit a target's search_text to enumerate that type instead of ranking it. list_packages and get_status report only this package, and list_packages is the only place it shows as failed to load rather than simply absent. Use the names the tools return verbatim and do not guess. `;
 const BUILD_FROM_DATABASE = `To build a model from a database rather than from an existing package, start with search_database_schema: it lists the connections, their schemas, and their tables, and ranks those tables against a plain-English description of the data you want. Each table it returns carries the source line to start from. It returns metadata only, never a row value: with tableName, that one table's columns with their native types and collations, and its stats, never computed by counting rows.`;
 
-const MCP_INSTRUCTIONS = `Malloy Publisher serves one or more Malloy semantic-model packages, so you can discover what data exists and answer questions against it, grounded in the names the model actually defines.
+// The paragraphs both orientations share. Only the discovery paragraph and
+// BUILD_FROM_DATABASE differ between /mcp and a package URL.
+const INTRO = `Malloy Publisher serves one or more Malloy semantic-model packages, so you can discover what data exists and answer questions against it, grounded in the names the model actually defines.`;
+const QUERY_AND_RELOAD = `Then run a query with execute_query. To change a model: validate the edit with compile_model, save it, then call reload_package so the new sources and views become queryable by name without restarting the server. ${RELOAD_NEEDS_WATCH_MODE} ${RELOAD_FAILURE_IS_SAFE} In a watched environment, after every model edit, call reload_package before querying: the server serves the model compiled at the last load, not your files, and a watch-mode save that fails to compile is otherwise silent. An empty get_context result does not mean the package is empty; check get_status for load errors and stale packages before concluding there is no data.`;
+const GUIDANCE = `Task-specific guidance is served two ways. As prompts you can fetch by name: malloy-getting-started to begin, malloy-modeling to build or change a model, malloy-analysis to explore and answer questions, and malloy-review to check correctness. And through get_skill, which serves the same built-in guides plus any a PACKAGE ships about itself: call it with a package scope before answering questions against a package you have not worked in, because a package can document its own conventions and can replace a built-in guide with its own version for that package, which the prompts do not reflect. A guide's relative paths (references/joins.md, scripts/check.py) are read with get_skill(skill_name, path).`;
+const REPORTS = `To show the user a report (a dashboard or a data story the package defines), call list_reports for its path, then show_report: a host that supports MCP Apps draws it, filters and all, in the conversation, and every host gets its address in the Publisher web UI.`;
+const REST_PORT = `Results and any charts render in the Publisher web UI on the REST port (4000 by default).`;
 
-${ALL_PACKAGES_DISCOVERY}Then run a query with execute_query. To change a model: validate the edit with compile_model, save it, then call reload_package so the new sources and views become queryable by name without restarting the server. ${RELOAD_NEEDS_WATCH_MODE} ${RELOAD_FAILURE_IS_SAFE} In a watched environment, after every model edit, call reload_package before querying: the server serves the model compiled at the last load, not your files, and a watch-mode save that fails to compile is otherwise silent. An empty get_context result does not mean the package is empty; check get_status for load errors and stale packages before concluding there is no data.
+function orientation(discovery: string, buildFromDatabase?: string): string {
+   return [
+      INTRO,
+      `${discovery}${QUERY_AND_RELOAD}`,
+      buildFromDatabase,
+      GUIDANCE,
+      REPORTS,
+      REST_PORT,
+   ]
+      .filter((paragraph) => paragraph !== undefined)
+      .join("\n\n");
+}
 
-${BUILD_FROM_DATABASE}
-
-Task-specific guidance is served two ways. As prompts you can fetch by name: malloy-getting-started to begin, malloy-modeling to build or change a model, malloy-analysis to explore and answer questions, and malloy-review to check correctness. And through get_skill, which serves the same built-in guides plus any a PACKAGE ships about itself: call it with a package scope before answering questions against a package you have not worked in, because a package can document its own conventions and can replace a built-in guide with its own version for that package, which the prompts do not reflect. A guide's relative paths (references/joins.md, scripts/check.py) are read with get_skill(skill_name, path).
-
-To show the user a report (a dashboard or a data story the package defines), call list_reports for its path, then show_report: a host that supports MCP Apps draws it, filters and all, in the conversation, and every host gets its address in the Publisher web UI.
-
-Results and any charts render in the Publisher web UI on the REST port (4000 by default).`;
+const MCP_INSTRUCTIONS = orientation(
+   ALL_PACKAGES_DISCOVERY,
+   BUILD_FROM_DATABASE,
+);
 
 // The orientation on a package URL. Static, like MCP_INSTRUCTIONS: it names no package.
-const PACKAGE_URL_MCP_INSTRUCTIONS = `Malloy Publisher serves one or more Malloy semantic-model packages, so you can discover what data exists and answer questions against it, grounded in the names the model actually defines.
-
-${PACKAGE_URL_DISCOVERY}Then run a query with execute_query. To change a model: validate the edit with compile_model, save it, then call reload_package so the new sources and views become queryable by name without restarting the server. ${RELOAD_NEEDS_WATCH_MODE} ${RELOAD_FAILURE_IS_SAFE} In a watched environment, after every model edit, call reload_package before querying: the server serves the model compiled at the last load, not your files, and a watch-mode save that fails to compile is otherwise silent. An empty get_context result does not mean the package is empty; check get_status for load errors and stale packages before concluding there is no data.
-
-Task-specific guidance is served two ways. As prompts you can fetch by name: malloy-getting-started to begin, malloy-modeling to build or change a model, malloy-analysis to explore and answer questions, and malloy-review to check correctness. And through get_skill, which serves the same built-in guides plus any a PACKAGE ships about itself: call it with a package scope before answering questions against a package you have not worked in, because a package can document its own conventions and can replace a built-in guide with its own version for that package, which the prompts do not reflect. A guide's relative paths (references/joins.md, scripts/check.py) are read with get_skill(skill_name, path).
-
-To show the user a report (a dashboard or a data story the package defines), call list_reports for its path, then show_report: a host that supports MCP Apps draws it, filters and all, in the conversation, and every host gets its address in the Publisher web UI.
-
-Results and any charts render in the Publisher web UI on the REST port (4000 by default).`;
+const PACKAGE_URL_MCP_INSTRUCTIONS = orientation(PACKAGE_URL_DISCOVERY);
 
 /**
  * Builds one MCP server over the services the composition root built. The
