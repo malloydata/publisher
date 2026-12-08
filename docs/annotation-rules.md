@@ -53,6 +53,7 @@ and `markdown` for its alias `#(text)`.
 | `#(materialize) storage=` on a view or named query | `materialize-retired-key`, with the `#(extract) into=` rewrite | fails the load |
 | `#@ persist storage=` on a view or named query | `persist-retired-key`, with the `#(extract) into=` rewrite | fails the load |
 | `storage=` on a source (`#(materialize)` or `#@ persist`) | `storage-rewritten`, with the `#(extract) into=` rewrite | warns, and is served as that extract; fails the load in the next release |
+| On a rewritten `storage=` source, `merge_key=` naming one column as a string, camelCase `queryMetadata`, or `freshness.fallback=` | `storage-rewritten-key` | warns: the first two are translated (`merge_key=["id"]`, `query_metadata`), the fallback is dropped |
 | `storage="<dest>"` on a rollup | `storage-rewritten` | warns, and is dropped: the rollup is built in its base's warehouse |
 | `storage=""` on a rollup | `rollup-invalid` | fails the load |
 | `#(extract)` beside `#(materialize)` or `#@ persist` on the same object | `extract-and-stored` | fails the load |

@@ -423,9 +423,11 @@ async function describedAtBuild(
 
 /**
  * The query metadata `order`'s origin reads carry: the origin connection's
- * default and enforced layers, the package's declared bag and the run's
- * context naming the extract. Fails open, as a stored build's does: a
- * dropped property is logged, never a failed build.
+ * default and enforced layers, the package's declared bag (under a
+ * generated extract's own `query_metadata`, which wins property by
+ * property, as a source's does over its package's) and the run's context
+ * naming the extract. Fails open, as a stored build's does: a dropped
+ * property is logged, never a failed build.
  */
 function originQueryMetadata(
    order: ExtractBuildOrder,
@@ -441,7 +443,12 @@ function originQueryMetadata(
    const resolved = mergeQueryMetadata({
       connection: layers.default,
       enforced: layers.enforced,
-      model: meta.packageMaterialization?.queryMetadata ?? null,
+      model: planned.queryMetadata
+         ? {
+              ...meta.packageMaterialization?.queryMetadata,
+              ...planned.queryMetadata,
+           }
+         : (meta.packageMaterialization?.queryMetadata ?? null),
       context: { ...meta.context, source: planned.queryName },
    });
    if (resolved.drops.length > 0) {

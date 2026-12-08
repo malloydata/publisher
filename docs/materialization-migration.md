@@ -129,6 +129,7 @@ package builds or serves: `#@ preaggregate` keeps working, and its rollups still
 | `persist-view-not-built` | A persisted view cannot be built. | See [persisted views](materialization.md#persisted-views-materialization-v2). |
 | `deprecated-preaggregate-annotation` | A measure still uses `#@ preaggregate`. | Rewrite it as `#(rollup)`. |
 | `storage-rewritten` | A `storage=` declaration on a source, view or named query was rewritten into an extract, read only from its copy ([below](#storage-a-copy-in-a-lake)); or a rollup's `storage=` was dropped, and the rollup builds in its base's warehouse. `storage=` fails the load in the next release. | Write the `#(extract)` the warning names, or drop `storage=`. |
+| `storage-rewritten-key` | A key on a rewritten `storage=` declaration was translated into the form its extract reads (`merge_key="id"` into `merge_key=["id"]`, `queryMetadata` into `query_metadata`), or dropped (`freshness.fallback=`, which an extract never applies) ([extracts.md](extracts.md#rewritten-storage-declarations)). | Write the key as the warning says, or remove it. |
 
 A run can also refuse one source before writing anything, in the run's `failures` rather than as a
 package warning: `table-owned-elsewhere` when its `name=` holds a table another package marked, or

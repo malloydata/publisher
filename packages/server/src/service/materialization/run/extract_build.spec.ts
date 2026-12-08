@@ -888,6 +888,17 @@ describe("an extract build's origin reads", () => {
       expect(second.failure).toBeUndefined();
       expect(bags).toEqual([expected, expected]);
    });
+
+   it("carry a rewritten storage= declaration's query_metadata over the package's, the enforced layer still winning", async () => {
+      const bags: unknown[] = [];
+      const built = await build(
+         planned({ queryMetadata: { team: "growth", billing: "mine" } }),
+         1,
+         tagged(bags),
+      );
+      expect(built.failure).toBeUndefined();
+      expect(bags).toEqual([{ ...expected, team: "growth" }]);
+   });
 });
 
 describe("a destination's configured metadata schema", () => {

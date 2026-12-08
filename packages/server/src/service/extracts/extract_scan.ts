@@ -63,6 +63,7 @@ import {
    freshnessWindowSeconds,
 } from "../materialization/domain/freshness";
 import { identifier, stringLiteral } from "../malloy_text";
+import type { QueryMetadata } from "../query_metadata";
 import { nameTokenPattern, viewCallPattern } from "../view_call";
 import { declares, readRoute } from "../materialization/plan/declaration";
 import {
@@ -126,6 +127,12 @@ export interface ExtractDeclaration {
     * and a finding that refuses it fails the package's load.
     */
    generatedFrom?: GeneratedFrom;
+   /**
+    * A generated extract's `query_metadata`, from the declaration it was
+    * generated from: its origin reads carry it. A hand-written `#(extract)`
+    * takes none.
+    */
+   queryMetadata?: QueryMetadata;
    /**
     * The names a query-shaped source target's access gates, and its
     * extension's given-reading `where:`, read: a generated extract refuses
@@ -1384,7 +1391,7 @@ export async function scanExtracts(
    const generated = new Map(
       (storage?.rewritten ?? []).map((r) => [
          `${r.modelPath}\u0000${r.line}`,
-         r.generatedFrom,
+         r,
       ]),
    );
 
@@ -2416,7 +2423,7 @@ function declarationsOf(
    files: FileStatements[],
    packageWindow: string | undefined,
    /** The retired storage= declarations rewritten into extracts, by file and line. */
-   generated: ReadonlyMap<string, GeneratedFrom> = new Map(),
+   generated: ReadonlyMap<string, StorageRewritten> = new Map(),
 ): ExtractScan {
    const byUrl = new Map(files.map((f) => [f.file.url, f]));
    const findings: ExtractFinding[] = [];
@@ -2518,13 +2525,17 @@ function declarationsOf(
                message,
                line,
             });
+         const rewrite = generated.get(`${file.file.modelPath}\u0000${line}`);
+         /** How a finding names the declaration: as its author wrote it. */
+         const declaredOn = (q: string) =>
+            rewrite
+               ? `${rewrite.authored} on ${q} (${rewrite.modelPath}:${rewrite.annotationLine + 1})`
+               : `#(extract) on ${q}`;
          // A rollup inside a hand-written extract: one inside a rewritten
          // storage= declaration is refused alone (readerStored).
          const stored =
             read.stored ??
-            (generated.has(`${file.file.modelPath}\u0000${line}`)
-               ? undefined
-               : innerRollupOf(file.file, def));
+            (rewrite ? undefined : innerRollupOf(file.file, def));
          if (stored) {
             finding(
                "extract-and-stored",
@@ -2536,7 +2547,7 @@ function declarationsOf(
          if ("notQuery" in target) {
             finding(
                "extract-not-query",
-               `#(extract) on source ${def.name}: an extract annotates a query-shaped target (a named query, a view, or a source written as a query, as source: ${def.name} is … -> { select: … }), never a table-shaped source`,
+               `${declaredOn(`source ${def.name}`)}: an extract annotates a query-shaped target (a named query, a view, or a source written as a query, as source: ${def.name} is … -> { select: … }), never a table-shaped source`,
             );
             continue;
          }
@@ -2547,12 +2558,12 @@ function declarationsOf(
                code: "extract-unparseable",
                modelPath: file.file.modelPath,
                line: problem.line ?? line,
-               message: `#(extract) on ${q}: the payload does not parse (${problem.message}), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"`,
+               message: `${declaredOn(q)}: the payload does not parse (${problem.message}), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"`,
             });
          }
          // A payload that does not parse has no keys to check.
          if (read.problems.length > 0) continue;
-         const declared = readDeclaration(read.tag, q, finding);
+         const declared = readDeclaration(read.tag, declaredOn(q), finding);
          if (!declared || findings.length > before) continue;
          // The window, most specific layer first: the tag's, the model
          // file's, the package's. An inherited value that is not a window
@@ -2571,7 +2582,7 @@ function declarationsOf(
          ) {
             finding(
                "extract-invalid",
-               `#(extract) on ${q}: freshness.max= is shorter than its freshness window (${window}): an extract would fail before it is ever stale`,
+               `${declaredOn(q)}: freshness.max= is shorter than its freshness window (${window}): an extract would fail before it is ever stale`,
             );
             continue;
          }
@@ -2672,9 +2683,7 @@ function declarationsOf(
                       def.name,
                    );
          }
-         const generatedFrom = generated.get(
-            `${file.file.modelPath}\u0000${line}`,
-         );
+         const generatedFrom = rewrite?.generatedFrom;
          const gateSource =
             target.kind === "view"
                ? sourceOf(def)
@@ -2695,6 +2704,9 @@ function declarationsOf(
                     generatedFrom,
                     gateReads: gateSource ? gateReadsOf(file, gateSource) : [],
                  }
+               : {}),
+            ...(rewrite?.queryMetadata
+               ? { queryMetadata: { ...rewrite.queryMetadata } }
                : {}),
             queryText,
             compileQueryName:
@@ -3492,7 +3504,8 @@ function readExtractMergeKey(
 /** The declaration's keys, or undefined with a finding for each that is wrong. */
 function readDeclaration(
    tag: Tag,
-   queryName: string,
+   /** How a finding names it: `#(extract) on <q>`, or the declaration it was generated from. */
+   declaredOn: string,
    finding: (code: string, message: string) => void,
 ):
    | Pick<
@@ -3507,7 +3520,7 @@ function readDeclaration(
    let ok = true;
    const fail = (code: string, message: string) => {
       ok = false;
-      finding(code, `#(extract) on ${queryName}: ${message}`);
+      finding(code, `${declaredOn}: ${message}`);
    };
    for (const [k] of tag.entries()) {
       if (!tag.has(k)) continue;

@@ -4969,6 +4969,9 @@ export class ExtractBinder {
             ...(d.generatedFrom
                ? { generatedFrom: { ...d.generatedFrom } }
                : {}),
+            ...(d.queryMetadata
+               ? { queryMetadata: { ...d.queryMetadata } }
+               : {}),
             ...(d.decisionDigest ? { decision: d.decisionDigest } : {}),
             ...(refusal
                ? {

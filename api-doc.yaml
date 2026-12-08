@@ -6972,7 +6972,8 @@ components:
             inline error at query time, or inert where it sits and silently
             ignored. Materialization
             findings: a `storage=` declaration rewritten into an extract
-            (`storage-rewritten`), a `#@ persist`
+            (`storage-rewritten`) and each key of it translated or dropped
+            (`storage-rewritten-key`), a `#@ persist`
             source that was not recognized as materializable, a `#@ persist`
             REFUSED by the compile-time eligibility gate (one entry per
             `BuildPlan.refusedSources` member, carrying that gate's own message),
