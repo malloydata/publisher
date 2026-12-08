@@ -17,6 +17,11 @@ export interface ExtractExpect {
     * origin, or per origin (an origin left out loads).
     */
    refusal?: string | Partial<Record<ExtractOrigin, string>>;
+   /**
+    * The extract package loads, and its extract is refused alone with this
+    * finding code: every query of it answers 409 `EXTRACT_REFUSED`.
+    */
+   refusedAlone?: string;
    /** Why the refusal is the contract's, in its words. */
    reason?: string;
 }
@@ -40,4 +45,4 @@ export const NOT_QUERY =
 
 /** `extract-type-unmapped`, on a `nest:` result. */
 export const NESTED_REFUSED =
-   "a nest: result in an extract's target is refused (extract-type-unmapped; docs/extracts.md, Origins)";
+   "a nest: result in an extract's target is refused alone (extract-type-unmapped; docs/extracts.md, Origins)";

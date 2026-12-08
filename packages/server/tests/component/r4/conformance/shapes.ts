@@ -428,9 +428,10 @@ source: daily_r3 is daily_r2 extend {
          refusal: {
             duckdb:
                "Cannot join 'cust', which is on connection 'duckdb', into a source on connection 'credible'",
-            postgres: "[extract-collation-unacknowledged]",
+            postgres:
+               "Cannot join 'cust', which is on connection 'pg', into a source on connection 'credible'",
          },
-         reason: `${CROSS_CONNECTION}; on Postgres the extract is refused first: a computed text column's collation cannot be read (docs/extracts.md, Collations)`,
+         reason: CROSS_CONNECTION,
       },
       about: "A persisted query that reads through a join to an inline-extended source; an extension, in another file, joining an inline-extended warehouse source",
       files: {
@@ -620,7 +621,10 @@ query: top_regions is from_view -> {
    },
    {
       name: "query-shaped: a nest",
-      extract: { refusal: "[extract-type-unmapped]", reason: NESTED_REFUSED },
+      extract: {
+         refusedAlone: "extract-type-unmapped",
+         reason: NESTED_REFUSED,
+      },
       about: "A persisted query with a nest: (a repeated record column)",
       files: {
          "m.malloy": `${HEADER}

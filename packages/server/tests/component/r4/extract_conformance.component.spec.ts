@@ -166,6 +166,8 @@ interface Unit {
     * with any error (a real warehouse, whose refusal may be its own).
     */
    loadRefusal?: string | true;
+   /** The extract package loads, and its extract is refused alone with this finding code. */
+   refusedAlone?: string;
    /** Why, when the refusal is a corpus shape's. */
    reason?: string;
    /** Every build fails each extract with this text. */
@@ -206,6 +208,7 @@ function unitsFor(origin: RunOrigin): {
          skipped.push(shape.name);
          continue;
       }
+      const refusedAlone = shape.extract?.refusedAlone;
       units.push({
          name: shape.name,
          extract: { ...DATA_FILES, ...renderFiles(shape, "extract", raw) },
@@ -217,9 +220,12 @@ function unitsFor(origin: RunOrigin): {
             ...(q.givens
                ? { givens: q.givens as Record<string, GivenValue> }
                : {}),
-            expect: "extract",
+            // Refused, by EXTRACT_REFUSED or by a query its copy's shape
+            // cannot answer; the golden pins which.
+            expect: refusedAlone ? ("refused" as const) : ("extract" as const),
             ...(q.extractTolerate ? { tolerate: q.extractTolerate } : {}),
          })),
+         ...(refusedAlone ? { refusedAlone } : {}),
          loadRefusal:
             origin === "duckdb" || origin === "postgres"
                ? refusalOn(shape.extract, origin)
@@ -245,8 +251,12 @@ function unitsFor(origin: RunOrigin): {
                model: q.model ?? "m.malloy",
                malloy: q.malloy,
                ...(q.givens ? { givens: q.givens } : {}),
-               expect: q.expect ?? "extract",
-               ...(q.refusal ? { refusal: q.refusal } : {}),
+               ...(shape.refusedAlone
+                  ? { expect: "refused" as const, refusal: shape.refusedAlone }
+                  : {
+                       expect: q.expect ?? "extract",
+                       ...(q.refusal ? { refusal: q.refusal } : {}),
+                    }),
                ...(q.tolerate ? { tolerate: q.tolerate } : {}),
             })),
          ...(origin === "postgres" && shape.seed ? { seed: shape.seed } : {}),
@@ -254,6 +264,7 @@ function unitsFor(origin: RunOrigin): {
             typeof shape.loadRefusal === "string"
                ? shape.loadRefusal
                : shape.loadRefusal?.[origin],
+         ...(shape.refusedAlone ? { refusedAlone: shape.refusedAlone } : {}),
          buildFailure: shape.buildFailure,
          rounds: shape.rounds,
          check: shape.check,
@@ -569,6 +580,10 @@ for (const origin of ORIGINS) {
                         p.includes(`[${unit.buildFailure}]`),
                      ),
                   ).toBe(true);
+               });
+            } else if (unit.refusedAlone) {
+               it(`loads, its extract refused alone: ${unit.refusedAlone}`, () => {
+                  expect(loaded().loadError).toBeUndefined();
                });
             } else {
                it("loads and builds every extract", () => {

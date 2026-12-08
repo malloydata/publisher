@@ -994,17 +994,44 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
          });
       });
 
-      it("fails the load of a package whose extract's column maps to no DuckDB type, with no generation bound, while the other packages serve", async () => {
+      it("refuses alone an extract whose column maps to no DuckDB type, with no generation bound: its package loads, /status names the finding, and the other packages serve", async () => {
          const status = (await (
             await fetch(`${server!.baseUrl}/api/v0/status`)
-         ).json()) as { loadErrors?: { package?: string; message?: string }[] };
-         const tagged = (status.loadErrors ?? []).filter(
-            (e) => e.package === "tagged",
-         );
+         ).json()) as {
+            loadErrors?: { package?: string }[];
+            environments?: {
+               packages?: {
+                  name?: string;
+                  extracts?: {
+                     target?: string;
+                     state?: string;
+                     finding?: { code?: string; message?: string };
+                  }[];
+               }[];
+            }[];
+         };
+         expect(
+            (status.loadErrors ?? []).filter((e) => e.package === "tagged"),
+         ).toEqual([]);
+         const extracts = (status.environments ?? [])
+            .flatMap((e) => e.packages ?? [])
+            .find((p) => p.name === "tagged")?.extracts;
          // `tags` is an interval: no exact DuckDB type in this release's map.
-         expect(tagged.map((e) => e.message ?? "").join("\n")).toContain(
-            "tagged.malloy:2: [extract-type-unmapped] tagged_extract.tags is",
+         expect(
+            extracts?.map((x) => [x.target, x.state, x.finding?.code]),
+         ).toEqual([["credible.tagged", "refused", "extract-type-unmapped"]]);
+         expect(extracts?.[0]?.finding?.message).toContain(
+            "tagged_extract.tags is",
          );
+         const refused = await run(
+            "tagged",
+            "tagged.malloy",
+            "run: tagged -> { aggregate: n }",
+         );
+         expect([refused.status, refused.body.reason]).toEqual([
+            409,
+            "EXTRACT_REFUSED",
+         ]);
          const other = await run(
             "edges",
             "edges.malloy",
