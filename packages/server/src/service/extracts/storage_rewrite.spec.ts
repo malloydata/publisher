@@ -243,7 +243,7 @@ source: fresh is orders extend { dimension: two is id * 2 }
          `#(extract) into="credible.m__orders__${hex("m.malloy")}" freshness.window="1h" refresh="incremental" watermark="updated_at"`,
       );
       expect(s.storageRewritten?.[0].notApplied).toEqual([
-         "its query_metadata (team) rides its extract's origin reads, and #(extract) takes no query_metadata: set it in publisher.json's queryMetadata when you write that note",
+         "its query_metadata (team) rides its extract's origin reads, and #(extract) takes no query_metadata: set it in publisher.json's queryMetadata, or in a ## query_metadata line of its file where a server's extracts read one, when you write that note",
          "#@ -persist on fresh is not applied: fresh reads the copy",
       ]);
       expect(s.storageWarnings).toEqual([

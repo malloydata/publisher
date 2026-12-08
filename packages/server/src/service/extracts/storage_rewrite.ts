@@ -741,7 +741,7 @@ function extractNote(
    const notApplied: string[] = [];
    if (Object.keys(queryMetadata).length > 0) {
       notApplied.push(
-         `its query_metadata (${Object.keys(queryMetadata).join(", ")}) rides its extract's origin reads, and #(extract) takes no query_metadata: set it in publisher.json's queryMetadata when you write that note`,
+         `its query_metadata (${Object.keys(queryMetadata).join(", ")}) rides its extract's origin reads, and #(extract) takes no query_metadata: set it in publisher.json's queryMetadata, or in a ## query_metadata line of its file where a server's extracts read one, when you write that note`,
       );
    }
    return {

@@ -768,8 +768,9 @@ its place. On a view or a named query `storage=` already fails the load, as
   order(s) by code point in the copy, not by the origin's collation.`; per cast `<column> is cast to
   <type>: the origin gives it no fixed scale.`; per BigQuery table `<table> is read in project
   <project>, the connection's default.`; then `its query_metadata (<names>) rides its extract's
-  origin reads, and #(extract) takes no query_metadata: set it in publisher.json's queryMetadata
-  when you write that note.` and, per reader, `#@ -persist on <reader> is not applied: <reader>
+  origin reads, and #(extract) takes no query_metadata: set it in publisher.json's queryMetadata,
+  or in a ## query_metadata line of its file where a server's extracts read one, when you write
+  that note.` (see [query-metadata.md](query-metadata.md) for which layers an extract reads) and, per reader, `#@ -persist on <reader> is not applied: <reader>
   reads the copy.` A
   `#(rollup) storage=` or `#@ preaggregate storage=` over a source that is not rewritten is not an
   extract: its `storage=` is dropped, and it raises `` <file>:<line>: [storage-rewritten] a rollup on
