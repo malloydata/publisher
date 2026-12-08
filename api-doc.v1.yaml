@@ -1716,8 +1716,7 @@ paths:
             database engine and must not be resent unchanged. `reason`: `INVALID_REQUEST`, `COMPILE_ERROR`,
             `QUERY_REJECTED`, `CONNECTION_CRASHED_BY_QUERY`.
             `EXTRACT_REFINEMENT_REFUSED`: a refinement of an extract's target that its stored copy cannot answer.
-            `EXTRACT_TIMEZONE_REFUSED`: a `timezone:` query reads a stored zone-dependent truncation that cannot be carried; the message names the field.
-            `EXTRACT_SQL_REFUSED`: SQL the query runs on an extract-bound connection reads past its extracts' scope."
+            `EXTRACT_TIMEZONE_REFUSED`: a `timezone:` query reads a stored zone-dependent truncation that cannot be carried; the message names the field."
         "409":
           $ref: "#/components/responses/Conflict"
           description: "An extract the query reads cannot answer. `reason`:
@@ -6042,15 +6041,13 @@ components:
         an extension of its source. EXTRACT_TIMEZONE_REFUSED (400) means a query that sets
         `timezone:` reads a stored zone-dependent truncation of an extract that cannot be carried to read time (an
         aggregated `group_by: d is ts.day`): the copy holds it in the build's zone; the message names the field.
-        EXTRACT_SQL_REFUSED (400) means SQL on a connection the package extracts into
-        that the package may not run: a model query's statement reading past its extracts' scope, or any statement on a
-        package-scoped raw-SQL route; its message names the tables as the caller or model wrote them, never a bound physical name (`<address>__g<n>`) or another
-        package's table. EXTRACT_TARGET_REFUSED (400) means a package-scoped read of a declared
+        EXTRACT_SQL_REFUSED is no longer returned: SQL on a managed connection a package extracts into reads its
+        `main`, its `readableSchemas` and the destinations' `destinationSchema`, read-only. The value stays for clients generated against it, until a later breaking release removes it.
+        EXTRACT_TARGET_REFUSED (400) means a package-scoped read of a declared
         target's table in `main` (columns, collations, stats), which is not the extract; listings leave the target
-        out.  In v1 only `query-model` answers EXTRACT_SQL_REFUSED, in its model-query
-        form, and no operation answers EXTRACT_TARGET_REFUSED: a version's connection routes reach only its `duckdb`
-        sandbox, which binds no extract. v0's package-scoped connection routes and MCP answer both. EXTRACT_DESCRIBE_ORIGIN_REFUSED (400) means the proxy describe route (`describe-extract`) was asked about a DuckDB, DuckLake or
-        MotherDuck connection, which it never describes. None of these is retried: EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED, EXTRACT_SQL_REFUSED, EXTRACT_TARGET_REFUSED and EXTRACT_DESCRIBE_ORIGIN_REFUSED."
+        out. In v1 no operation answers EXTRACT_TARGET_REFUSED: a version's connection routes reach only its `duckdb`
+        sandbox, which binds no extract. v0's package-scoped connection routes and MCP answer it. EXTRACT_DESCRIBE_ORIGIN_REFUSED (400) means the proxy describe route (`describe-extract`) was asked about a DuckDB, DuckLake or
+        MotherDuck connection, which it never describes. None of these is retried: EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED, EXTRACT_TARGET_REFUSED and EXTRACT_DESCRIBE_ORIGIN_REFUSED."
       enum:
         - INVALID_REQUEST
         - ACCESS_DENIED

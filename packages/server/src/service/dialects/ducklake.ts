@@ -52,7 +52,11 @@ import {
    createPgAttachSecret,
    validatePostgresSslmode,
 } from "../postgres_conninfo";
-import { managedSchemas, normalizeReadableSchemas } from "../connection_type";
+import {
+   managedReadableSchemas,
+   managedReadSchemas,
+   type HeldConnection,
+} from "../connection_type";
 import { managedCatalogMessage } from "../managed_catalog_scope";
 import { quoteIdentifier } from "../quoting";
 import { assertAttachableCatalogName } from "../reserved_catalog_names";
@@ -280,8 +284,8 @@ function buildDuckLakeEntry(connection: NamedConnection): CoreConnectionEntry {
             ducklakeConnection: connection.ducklakeConnection
                ? {
                     ...connection.ducklakeConnection,
-                    readableSchemas: normalizeReadableSchemas(
-                       connection.ducklakeConnection.readableSchemas,
+                    readableSchemas: managedReadableSchemas(
+                       connection as HeldConnection,
                     ),
                  }
                : null,
@@ -740,7 +744,10 @@ async function attachDuckLakeWithMode(
    await secureCatalogStorage(connection, dbName, storage, {
       dataPath,
       metadataSchema,
-      readableSchemas: normalizeReadableSchemas(ducklakeConfig.readableSchemas),
+      readableSchemas: managedReadableSchemas({
+         ducklakeConnection: ducklakeConfig,
+         extractSchemas: options.extractSchemas,
+      }),
       options,
    });
    return true;
@@ -1028,7 +1035,7 @@ async function getSchemasForDuckLake(
          // schemas (managed_catalog_scope.ts): the others are not listed to it.
          const readable =
             connection.managed === true
-               ? managedSchemas(connection.ducklakeConnection?.readableSchemas)
+               ? managedReadSchemas(connection)
                : undefined;
          const rows = standardizeRunSQLResult(result).filter(
             (row) =>
@@ -1072,7 +1079,7 @@ async function listTablesForDuckLake(
    if (
       connection.managed === true &&
       (catalogName.toLowerCase() !== (connection.name ?? "").toLowerCase() ||
-         !managedSchemas(connection.ducklakeConnection?.readableSchemas).has(
+         !managedReadSchemas(connection).has(
             actualSchemaName?.toLowerCase() ?? "",
          ) ||
          schemaName.split(".").length !== 2)

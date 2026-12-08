@@ -75,7 +75,6 @@ import {
 } from "./duckdb_introspection";
 import type { AuthorSqlInventory } from "./author_sql_inventory";
 import type { BoundCatalogScope } from "./connection_type";
-import { extractRawSqlMessage } from "./extracts/extract_scan";
 import {
    boundCatalogReads,
    managedCatalogMessage,
@@ -1472,15 +1471,13 @@ export async function authorSqlRefusals(
       /**
        * What SQL on the connection of that name may name when it is a
        * package's extract-bound connection (extracts/extract_binding.ts),
-       * undefined when it is not. Author SQL on one is refused outright: a
-       * `.sql()` source or a `sql_*` expression would run on the storage
-       * destination's session, which reads every package's tables.
+       * undefined when it is not. Its `.table()` paths are held to it here;
+       * a `.sql()` source is held to it by the connection as it compiles,
+       * and a `sql_*` expression as each statement runs.
        */
       extractScope?: (
          connectionName: string,
       ) => Promise<BoundCatalogScope | undefined>;
-      /** The package-relative path of a model file URL, when it is the package's. */
-      modelPathOf?: (url: string) => string | undefined;
    } = {},
 ): Promise<string[]> {
    const { sqlSources, tablePaths, expressions, byConnection } = inventory;
@@ -1493,17 +1490,9 @@ export async function authorSqlRefusals(
          }
       }
    }
-   for (const { connection, what, sql, at } of byConnection) {
+   for (const { connection, what, sql } of byConnection) {
       const scope = bound.get(connection);
-      if (!scope) continue;
-      if (what !== "A .table() source") {
-         // A declaration finding's load line (docs/extracts.md, "Findings").
-         const file = (at && options.modelPathOf?.(at.url)) ?? modelPath;
-         refusals.push(
-            `${file}${at ? `:${at.line + 1}` : ""}: [extract-raw-sql] ${extractRawSqlMessage(what, connection)}`,
-         );
-         continue;
-      }
+      if (!scope || what !== "A .table() source") continue;
       const read = await boundCatalogReads(sql, scope);
       if ("refused" in read) {
          refusals.push(

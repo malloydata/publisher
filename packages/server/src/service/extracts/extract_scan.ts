@@ -94,11 +94,6 @@ const EXTRACT_FRESHNESS_KEYS: ReadonlySet<string> = new Set(["window", "max"]);
  */
 const PLAIN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-/** `extract-raw-sql`'s message for author SQL (`what`) on a connection a package extracts into. */
-export function extractRawSqlMessage(what: string, connection: string): string {
-   return `${what} on '${connection}' is refused in a package that declares extracts into '${connection}': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with ${connection}.table() instead.`;
-}
-
 /** A definition a declaration reads, by name. */
 export interface ExtractAncestor {
    name: string;
@@ -240,11 +235,13 @@ export interface ExtractDeclaration {
     */
    tableReads?: { connection: string; path?: string }[];
    /**
-    * The first `.table()` the query and its ancestors read on a connection
-    * the package extracts into that names none of its extracts' targets: a
-    * DuckLake read outside a chain, which refuses the extract.
+    * The first read the query and its ancestors make on a connection the
+    * package extracts into that is not a `.table()` of one of its extracts'
+    * targets (another `.table()`, a `.sql()` or a `.virtual()`), as its
+    * author wrote it: a DuckLake read outside a chain, which refuses the
+    * extract.
     */
-   unchainedRead?: { connection: string; path: string };
+   unchainedRead?: { connection: string; shown: string };
    /**
     * A model that defines the query alone: the compiler flags of the files
     * it reads, its ancestors (each before what reads it), and the query.
@@ -2771,35 +2768,16 @@ function declarationsOf(
    // its table in full for its connection's dialect, which the binding checks
    // (extract-table-unqualified). A `.sql()` origin is read by its SQL text,
    // which the address hashes. A connection the package extracts into is
-   // bound, and places a bare name in its catalog's main itself.
+   // bound, and places a bare name in its catalog's main itself; an extract
+   // reads it only as a chain, through another extract's target.
    const bound = new Set(declarations.map((d) => d.connection));
-   // Author SQL on a connection the package extracts into would run on the
-   // storage destination's session, which reads every package's tables.
-   // A .sql() in a statement that is not a definition is refused when it
-   // compiles, by the bound connection itself.
-   for (const file of files) {
-      for (const def of file.definitions) {
-         if (def.kind === "view") continue;
-         for (const r of referencesOf(file.file, def.node).reads) {
-            if (!bound.has(r.connection) || r.method === "table") continue;
-            findings.push({
-               code: "extract-raw-sql",
-               modelPath: file.file.modelPath,
-               line: (def.node.start?.line ?? 1) - 1,
-               message: extractRawSqlMessage(
-                  `A .${r.method}() source`,
-                  r.connection,
-               ),
-            });
-         }
-      }
-   }
    for (const [d, reads] of readsOf) {
       d.tableReads = reads.filter(
          (r) => r.method === "table" && !bound.has(r.connection),
       );
       const unchained = reads.find((r) => {
-         if (r.method !== "table" || !bound.has(r.connection)) return false;
+         if (!bound.has(r.connection)) return false;
+         if (r.method !== "table") return true;
          const named = extractTargetTableOf(r.connection, r.path ?? "");
          return !declarations.some(
             (u) =>
@@ -2810,7 +2788,11 @@ function declarationsOf(
       if (unchained) {
          d.unchainedRead = {
             connection: unchained.connection,
-            path: unchained.path ?? "",
+            // malloy-text: a refusal's message, naming the read as its author wrote it
+            shown:
+               unchained.method === "table"
+                  ? `${unchained.connection}.table('${unchained.path ?? ""}')`
+                  : `${unchained.connection}.${unchained.method}(…)`,
          };
       }
    }
