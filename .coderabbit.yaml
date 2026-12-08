@@ -1,0 +1,99 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+#
+# CodeRabbit review settings for malloydata/publisher.
+# Settings not named here keep CodeRabbit's defaults; the schema above lists them all.
+# Reviews are advisory: nothing here approves, blocks or requests changes on a PR.
+
+language: en-US
+
+reviews:
+  profile: chill
+
+  # The PR description is the author's: the title and body drive the release, so the
+  # summary goes in CodeRabbit's walkthrough comment instead of being appended to it.
+  # An author who wants it in the description writes `@coderabbitai summary` there.
+  high_level_summary: false
+  high_level_summary_in_walkthrough: true
+
+  in_progress_fortune: false
+  poem: false
+  auto_apply_labels: false
+  auto_assign_reviewers: false
+
+  # Advisory only: never approve or request changes, and never fail a commit status.
+  auto_approvals:
+    enabled: false
+  fail_commit_status: false
+
+  auto_review:
+    enabled: true
+    drafts: false # comment `@coderabbitai review` on a draft to review it early
+    auto_incremental_review: true
+
+  pre_merge_checks:
+    title:
+      mode: warning
+      requirements: >-
+        A conventional-commit title, `type(scope): summary` (for example `fix(server): …`
+        or `feat(sdk): …`), because the title sets how the PR releases. A `!` after the
+        type or scope (`feat!: …`) is only for a change RELEASING.md calls breaking.
+
+  # Excluded from review. These are also left out of CodeRabbit's sparse checkout, so
+  # list only files nobody edits by hand: dependencies, build output, lockfiles,
+  # vendored third-party code, generated bundles, binary data and recorded test output.
+  path_filters:
+    - "!**/node_modules/**"
+    - "!**/dist/**"
+    - "!**/build/**"
+    - "!**/*.tsbuildinfo"
+    - "!**/bun.lock"
+    - "!**/package-lock.json"
+    - "!**/vendor/**"
+    - "!**/*.min.js"
+    - "!packages/sdk/src/client/**"
+    - "!packages/server/src/service/skills/skills_bundle.json"
+    - "!packages/server/src/mcp/tools/docs_search/malloy_docs_index.json"
+    - "!packages/server/tests/goldens/**"
+    - "!changelog/RELEASE_NOTES.md"
+    - "!**/*.parquet"
+    - "!**/*.xlsx"
+    - "!**/*.gif"
+    - "!**/*.png"
+
+  path_instructions:
+    - path: "packages/server/src/**/*.ts"
+      instructions: >-
+        Read a server setting with `settings.get("<key>")`. Flag any read of `process.env`,
+        `process.argv` or the config file outside `src/settings`, the specs and the test
+        helpers. A variable Publisher reads but does not own goes through `externalEnv()`
+        (declared in `src/settings/external.ts`), and a `${VAR}` the config file names is
+        read with `referencedVariable()`. Publisher does not authenticate anyone: its access
+        controls hold only behind the gateway (docs/security-posture.md), so do not suggest
+        adding authentication inside Publisher.
+    - path: "packages/server/src/settings/registry/**"
+      instructions: >-
+        A setting's key gives every name: the variable is `PUBLISHER_` plus the key in upper
+        snake case, the flag is `--` plus the key in kebab case (a boolean also gets `--no-`),
+        and the file key is the key. Flag a name chosen by hand. `aliases` is only for a
+        name that already shipped in a release. A `secret: true` setting has no flag, is
+        never logged, and in the file must be a whole `${VAR}` reference. A changed setting
+        needs `docs/configuration.md` and `publisher.config.json.example` regenerated
+        (`bun run generate-settings-reference`), and a new flag that takes a value needs
+        adding to `SERVER_VALUE_FLAGS` in `packages/create-malloy-package/src/scaffold.ts`.
+    - path: ".changeset/**"
+      instructions: >-
+        A changeset's level is `patch`, even for a feature, unless the PR title has `!`;
+        then it is `minor` and its note is the migration step. Flag a `minor` or `major`
+        level on a PR whose title has no `!`.
+
+chat:
+  art: false
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "**/AGENTS.md"
+      - "**/CLAUDE.md"
+      - "CONTRIBUTING.md"
+      - "RELEASING.md"
