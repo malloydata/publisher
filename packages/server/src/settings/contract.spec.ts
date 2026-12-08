@@ -1759,6 +1759,41 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_DUCKDB_DESTINATION_CACHE_VALIDATION"),
       },
    ],
+   "duckdb.bulkDeallocationFlushThreshold": [
+      { name: "unset is 64MB", expect: value("64MB") },
+      {
+         name: "PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD",
+         env: { PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD: "256MiB" },
+         expect: value("256MiB"),
+      },
+      {
+         name: "short unit",
+         env: { PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD: "64M" },
+         expect: value("64M"),
+      },
+      {
+         name: "non-breaking space is refused",
+         env: {
+            PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD: "64\u00a0MB",
+         },
+         expect: fails("PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD"),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD: "" },
+         expect: value("64MB"),
+      },
+      {
+         name: "zero is refused",
+         env: { PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD: "0MB" },
+         expect: fails("PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD"),
+      },
+      {
+         name: "not a size",
+         env: { PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD: "often" },
+         expect: fails("PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD"),
+      },
+   ],
    "duckdb.threads": [
       {
          name: "unset: 4, or fewer on a smaller host",

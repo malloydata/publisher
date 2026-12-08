@@ -68,6 +68,7 @@
     "destinationMemoryLimit": null,
     "destinationThreads": null,
     "destinationCacheValidation": null,
+    "bulkDeallocationFlushThreshold": "64MB",
     "storageReadStats": true,
     "tempDirectory": null
   },
