@@ -4,11 +4,19 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { EnvironmentCatalog } from "../../service/environment_ports";
 import { compareNamesIgnoringCase } from "../../compare_text";
-import { readPackageCatalog } from "../../retrieval/model/package_catalog";
+import {
+   type CatalogEnvironment,
+   readPackageCatalog,
+} from "../../retrieval/model/package_catalog";
+import { getNotFoundError } from "../error_messages";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
-import { jsonResource } from "../tool_response";
-import { inPackageScope, type PackageScope } from "../package_scope";
+import { jsonResource, jsonToolError } from "../tool_response";
+import {
+   inPackageScope,
+   packageNotFoundContext,
+   type PackageUrlScope,
+} from "../package_scope";
 
 const LIST_ENVIRONMENTS_DESCRIPTION = `List what this Publisher serves: every environment, and the packages in each, alphabetically.
 
@@ -33,12 +41,13 @@ Takes no arguments.`;
  * Alphabetical, ignoring case, as get_context lists: environments by name,
  * and each environment's packages by name, those that failed among the rest.
  *
- * With `scope` (a package URL), it lists only that package.
+ * With `scope` (a package URL), it lists only that package, and answers
+ * not found when the server lists that environment cleanly without it.
  */
 export function registerListPackagesTool(
    mcpServer: McpServer,
    environmentStore: EnvironmentCatalog,
-   scope?: PackageScope,
+   scope?: PackageUrlScope,
 ): void {
    registerGuardedTool(mcpServer, {
       name: "list_packages",
@@ -49,17 +58,50 @@ export function registerListPackagesTool(
       uri: () => buildMalloyUri({}, "list-environments"),
       identifier: () => "environments",
       errorPayload: { environments: [] },
-      run: async (_params, uri) =>
-         jsonResource(uri, {
-            environments: (await readPackageCatalog(environmentStore))
+      run: async (_params, uri) => {
+         // On a package URL, loading packages too, so one on its first load
+         // is not answered as not found; they are not listed.
+         const catalog = await readPackageCatalog(environmentStore, {
+            includeLoading: scope !== undefined,
+         });
+         if (scope && !scopedPackageListed(catalog, scope)) {
+            return jsonToolError(
+               uri,
+               getNotFoundError(packageNotFoundContext(scope)),
+               { environments: [] },
+            );
+         }
+         return jsonResource(uri, {
+            environments: catalog
                .filter((env) => inPackageScope(scope, env.name))
                .map((env) => ({
                   ...env,
                   packages: env.packages
-                     .filter((pkg) => inPackageScope(scope, env.name, pkg.name))
+                     .filter(
+                        (pkg) =>
+                           (scope === undefined || !pkg.loading) &&
+                           inPackageScope(scope, env.name, pkg.name),
+                     )
                      .sort((a, b) => compareNamesIgnoringCase(a.name, b.name)),
                }))
                .sort((a, b) => compareNamesIgnoringCase(a.name, b.name)),
-         }),
+         });
+      },
    });
+}
+
+/**
+ * Whether the catalog lists the package URL's package, or could not say: an
+ * environment whose packages could not be listed carries its own `error`.
+ */
+function scopedPackageListed(
+   catalog: CatalogEnvironment[],
+   scope: PackageUrlScope,
+): boolean {
+   const environment = catalog.find((env) => env.name === scope.environment);
+   if (environment === undefined) return false;
+   return (
+      environment.error !== undefined ||
+      environment.packages.some((pkg) => pkg.name === scope.package)
+   );
 }

@@ -11,7 +11,8 @@ import {
 } from "../../harness/mcp_test_setup";
 
 /**
- * A package URL, /mcp/package/{environment}/{package}, holds every tool to
+ * A package URL, /mcp/environments/{environmentName}/packages/{packageName},
+ * holds every tool to
  * that one package. The server loads several packages in `examples`; the
  * scoped client is connected to `storefront`, and `html-data-app` is the other
  * package it must not reach. The plain /mcp client still reaches both.
@@ -36,11 +37,19 @@ function payload(result: unknown): Record<string, unknown> {
    return JSON.parse(block!.resource!.text);
 }
 
-const SCOPED_TO = `This MCP URL is scoped to package '${ENV}/${PKG}'`;
+// A client branches on the reason, not the message, so the reason is what is
+// pinned; the message is only checked to name the package the call asked for.
+const PACKAGE_OUT_OF_SCOPE = "PACKAGE_OUT_OF_SCOPE";
 
-const OTHER_NAMES_REFUSAL = `${SCOPED_TO}, but the call names '${ENV}/${OTHER}'. Fix: pass environmentName='${ENV}' and packageName='${PKG}', or connect to a URL for the other package.`;
+function expectRefused(result: unknown, names: string) {
+   expect((result as { isError?: boolean }).isError).toBe(true);
+   const body = payload(result);
+   expect(body.reason).toBe(PACKAGE_OUT_OF_SCOPE);
+   expect(body.error).toContain(names);
+}
 
-const OTHER_SCOPES_REFUSAL = `${SCOPED_TO}, so every scope must have environment '${ENV}' and package '${PKG}'. Got '${ENV}/${OTHER}'. Fix: drop those scopes, or connect to a URL for the other package.`;
+const packageUrl = (serverUrl: string, pkg: string) =>
+   `${serverUrl}/mcp/environments/${ENV}/packages/${pkg}`;
 
 async function connect(url: string): Promise<Client> {
    const client = new Client({ name: "package-scope-test", version: "1.0" });
@@ -56,7 +65,7 @@ describe.serial("MCP package URL", () => {
    beforeAll(async () => {
       env = await setupE2ETestEnvironment();
       unscoped = env.mcpClient;
-      scoped = await connect(`${env.serverUrl}/mcp/package/${ENV}/${PKG}`);
+      scoped = await connect(packageUrl(env.serverUrl, PKG));
    });
 
    afterAll(async () => {
@@ -127,17 +136,13 @@ describe.serial("MCP package URL", () => {
          name: "get_context",
          arguments: { scopes: [{ environment: ENV, package: OTHER }] },
       });
-      expect(otherScope.isError).toBe(true);
-      expect(payload(otherScope).error).toBe(OTHER_SCOPES_REFUSAL);
+      expectRefused(otherScope, `'${ENV}/${OTHER}'`);
 
       const otherEnvironment = await scoped.callTool({
          name: "get_context",
          arguments: { environment: "elsewhere" },
       });
-      expect(otherEnvironment.isError).toBe(true);
-      expect(payload(otherEnvironment).error).toBe(
-         `${SCOPED_TO}, so \`environment\` must be '${ENV}'. Got 'elsewhere'. Fix: leave \`environment\` out.`,
-      );
+      expectRefused(otherEnvironment, "'elsewhere'");
 
       // The plain endpoint still lists the other package's sources.
       const unscopedOther = await unscoped.callTool({
@@ -158,8 +163,7 @@ describe.serial("MCP package URL", () => {
          name: "execute_query",
          arguments: args,
       });
-      expect(refused.isError).toBe(true);
-      expect(payload(refused).error).toBe(OTHER_NAMES_REFUSAL);
+      expectRefused(refused, `'${ENV}/${OTHER}'`);
 
       const unscopedOther = await unscoped.callTool({
          name: "execute_query",
@@ -190,8 +194,7 @@ describe.serial("MCP package URL", () => {
          name: "compile_model",
          arguments: args,
       });
-      expect(refused.isError).toBe(true);
-      expect(payload(refused).error).toBe(OTHER_NAMES_REFUSAL);
+      expectRefused(refused, `'${ENV}/${OTHER}'`);
 
       const unscopedOther = await unscoped.callTool({
          name: "compile_model",
@@ -205,14 +208,14 @@ describe.serial("MCP package URL", () => {
          name: "get_skill",
          arguments: { scopes: [{ environment: ENV, package: OTHER }] },
       });
-      expect(refused.isError).toBe(true);
-      expect(payload(refused).error).toBe(OTHER_SCOPES_REFUSAL);
+      expectRefused(refused, `'${ENV}/${OTHER}'`);
    });
 
-   it("a URL naming no served package answers each call with the tool's own error", async () => {
-      const ghost = await connect(`${env!.serverUrl}/mcp/package/${ENV}/nope`);
+   it("a URL naming no served package answers not found, from every tool", async () => {
+      const ghost = await connect(packageUrl(env!.serverUrl, "nope"));
+      const notFound = `Resource not found: package 'nope' in environment '${ENV}'`;
       try {
-         const result = await ghost.callTool({
+         const query = await ghost.callTool({
             name: "execute_query",
             arguments: {
                environmentName: ENV,
@@ -221,10 +224,14 @@ describe.serial("MCP package URL", () => {
                query: "run: order_items -> { aggregate: c is count() }",
             },
          });
-         expect(result.isError).toBe(true);
-         expect(payload(result).error).toBe(
-            `Resource not found: package 'nope' in environment '${ENV}'`,
-         );
+         expect(query.isError).toBe(true);
+         expect(payload(query).error).toBe(notFound);
+
+         for (const name of ["list_packages", "get_status"]) {
+            const result = await ghost.callTool({ name, arguments: {} });
+            expect(result.isError).toBe(true);
+            expect(payload(result).error).toBe(notFound);
+         }
       } finally {
          await ghost.close().catch(() => undefined);
       }

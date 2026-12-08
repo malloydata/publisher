@@ -6,8 +6,13 @@ import type { components } from "../../api";
 import type { StatusReader } from "../../service/environment_ports";
 import { buildMalloyUri } from "../handler_utils";
 import { registerGuardedTool } from "../register_tool";
-import { jsonResource } from "../tool_response";
-import { inPackageScope, type PackageScope } from "../package_scope";
+import { jsonResource, jsonToolError } from "../tool_response";
+import { getNotFoundError } from "../error_messages";
+import {
+   inPackageScope,
+   packageNotFoundContext,
+   type PackageUrlScope,
+} from "../package_scope";
 
 const GET_STATUS_DESCRIPTION = `Report the server's health: its state and every configured package or environment that failed to load or serves a stale model. The only MCP surface showing a load failure: call it before concluding a package is empty or missing, and after a model edit whose reload you did not run yourself (e.g. you rely on watch mode).
 
@@ -61,12 +66,14 @@ function materializationCounts(packages: readonly StatusPackage[]) {
  * With `scope` (a package URL), it reports only that package: its
  * environment's entry with only that package in it, the load errors for that
  * package or its whole environment, and the connections and destinations
- * held down in that environment, with that package's own sandbox.
+ * held down in that environment, with that package's own sandbox. Once the
+ * server has initialized, a package it neither serves, loads nor failed to
+ * load answers not found, as `list_packages` does.
  */
 export function registerGetStatusTool(
    mcpServer: McpServer,
    environmentStore: StatusReader,
-   scope?: PackageScope,
+   scope?: PackageUrlScope,
 ): void {
    registerGuardedTool(mcpServer, {
       name: "get_status",
@@ -78,6 +85,12 @@ export function registerGetStatusTool(
       identifier: () => "server",
       run: async (_params, uri) => {
          const status = await environmentStore.getStatus();
+         if (scope && !(await scopedPackageKnown(environmentStore, scope))) {
+            return jsonToolError(
+               uri,
+               getNotFoundError(packageNotFoundContext(scope)),
+            );
+         }
          const loadErrors = status.loadErrors?.filter((e) =>
             inPackageScope(scope, e.environment, e.package),
          );
@@ -126,4 +139,28 @@ export function registerGetStatusTool(
          return jsonResource(uri, payload);
       },
    });
+}
+
+/**
+ * Whether the server knows the package URL's package: it serves it, is
+ * loading it, failed to load it or its environment, or has not finished
+ * starting and so cannot say yet.
+ */
+async function scopedPackageKnown(
+   environmentStore: StatusReader,
+   scope: PackageUrlScope,
+): Promise<boolean> {
+   const status = await environmentStore.getStatus({ includeLoading: true });
+   if (!status.initialized) return true;
+   const listed = status.environments.some(
+      (environment) =>
+         environment.name === scope.environment &&
+         (environment.packages ?? []).some((pkg) => pkg.name === scope.package),
+   );
+   const failed = (status.loadErrors ?? []).some(
+      (e) =>
+         e.environment === scope.environment &&
+         (e.package === undefined || e.package === scope.package),
+   );
+   return listed || failed;
 }

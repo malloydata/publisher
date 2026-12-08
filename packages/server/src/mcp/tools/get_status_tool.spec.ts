@@ -4,7 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import { registerGetStatusTool } from "./get_status_tool";
 import type { EnvironmentStore } from "../../service/environment_store";
-import type { PackageScope } from "../package_scope";
+import type { PackageUrlScope } from "../package_scope";
 
 type Content = Array<{
    type?: string;
@@ -16,7 +16,7 @@ type Handler = () => Promise<{ isError?: boolean; content: Content }>;
 
 function captureHandler(
    store: Partial<EnvironmentStore>,
-   scope?: PackageScope,
+   scope?: PackageUrlScope,
 ): Handler {
    let handler: Handler | undefined;
    const fakeServer = {
@@ -126,7 +126,9 @@ describe("get_status", () => {
                   initialized: true,
                   operationalState: "serving",
                   version: "9.9.9",
-                  environments: [],
+                  environments: [
+                     { name: "local", packages: [{ name: "orders" }] },
+                  ],
                   unrecoverable: [
                      { environment: "local", kind: "connection", name: "lake" },
                      { environment: "local", kind: "package", name: "orders" },
@@ -144,6 +146,51 @@ describe("get_status", () => {
       expect(parse(await handler()).unrecoverable).toEqual([
          { environment: "local", kind: "connection", name: "lake" },
          { environment: "local", kind: "package", name: "orders" },
+      ]);
+   });
+
+   it("on a package URL for a package the server does not know, answers not found", async () => {
+      const handler = captureHandler(
+         {
+            getStatus: async () =>
+               ({
+                  initialized: true,
+                  operationalState: "serving",
+                  version: "9.9.9",
+                  environments: [
+                     { name: "local", packages: [{ name: "orders" }] },
+                  ],
+               }) as never,
+         },
+         { environment: "local", package: "nope" },
+      );
+      const result = await handler();
+      expect(result.isError).toBe(true);
+      expect(parse(result).error).toBe(
+         "Resource not found: package 'nope' in environment 'local'",
+      );
+   });
+
+   it("on a package URL, does not answer not found for a package that failed to load", async () => {
+      const handler = captureHandler(
+         {
+            getStatus: async () =>
+               ({
+                  initialized: true,
+                  operationalState: "serving",
+                  version: "9.9.9",
+                  environments: [{ name: "local", packages: [] }],
+                  loadErrors: [
+                     { environment: "local", package: "broken", message: "x" },
+                  ],
+               }) as never,
+         },
+         { environment: "local", package: "broken" },
+      );
+      const result = await handler();
+      expect(result.isError).not.toBe(true);
+      expect(parse(result).loadErrors).toEqual([
+         { environment: "local", package: "broken", message: "x" },
       ]);
    });
 
