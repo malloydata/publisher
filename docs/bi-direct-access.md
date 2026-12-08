@@ -251,9 +251,10 @@ README, security model and settings:
   is in no category, so refused, until it is put in one;
 - **listings replaced** by the principal's own: `information_schema.tables|columns|schemata`,
   `duckdb_tables`, `duckdb_views` and the rest show only what the role may read;
-- a principal may `SET` only `TimeZone` and `Calendar`, and nothing that changes name resolution,
-  what is read, or what a statement costs (`search_path`, `file_search_path`,
-  `enable_external_access`, `threads`);
+- a principal may `SET` only `TimeZone` and `Calendar`, and only on a session (a door's bound
+  connection, or `ACL SESSION`); a gateway's connection bound with `acl_bind_role` is not a session,
+  so there it may `SET` nothing. Never anything that changes name resolution, what is read, or what
+  a statement costs (`search_path`, `file_search_path`, `enable_external_access`, `threads`);
 - doors of its own: an Arrow Flight SQL server and an embedded Quack server, each binding a client's
   connection to a session (`acl_bind_role` binds a gateway's connection).
 
@@ -264,16 +265,23 @@ The trust boundary is the connection. So:
 
 - only the sidecar's front ever opens a connection, and it binds each one to the credential's role
   (`acl_bind_role`, or our equivalent) before reading a byte of client SQL, and checks that
-  `active_grammar_extensions` lists `acl` on it;
+  `active_grammar_extensions` lists `acl_bound` on it (binding swaps acl's ordinary grammar, `acl`,
+  for `acl_bound`). A bound connection fails closed: acl refuses any statement its grammar did not
+  decide. The hazard is a connection the front has not bound, which runs SQL natively;
 - the policy and every setting are written before the bind, then `lock_configuration` is set. In
   DuckDB 2.0.1 a locked instance refuses any change to `lock_configuration`, `allowed_directories`,
   `enable_external_access`, `allow_parser_override_extension` and `active_grammar_extensions` (`SET`
   and `RESET` alike), so no client can switch the grammar off (probed locally, below). There is no
   `disable_peg_parser()` in 2.0.1 to worry about: the call is a catalog error;
-- the lock also refuses `SET TimeZone`, which a BI driver may send when it connects (as a startup
-  parameter or a `SET TimeZone` statement). The sidecar sets the instance's zone before locking
-  (UTC, sketched), and the front answers a client's `SET TimeZone` to that same zone itself rather
-  than passing it on; phase 0 tests each driver against that. `search_path` stays settable after the
+- the lock also refuses `SET TimeZone`, and acl refuses every `SET` on a connection bound with
+  `acl_bind_role`. A BI driver's startup sends several (`TimeZone`, `DateStyle`,
+  `extra_float_digits`, `search_path` or a current schema, `application_name`, as startup parameters
+  or `SET` statements). The front answers or emulates the harmless ones itself and never passes them
+  to DuckDB. The time zone is a credential setting (UTC by default), set on the credential's
+  instance before locking: the front acknowledges a request for that zone, and **refuses a request
+  for any other zone** with an error naming the credential's zone, rather than acknowledging a zone
+  the instance does not use, which would show every `timestamptz` value in the wrong zone. Phase 0
+  tests each driver's whole startup handshake against that. `search_path` stays settable after the
   lock, which does not matter: acl refuses it from a principal, and even set natively it changes
   only how a name resolves, never what the grants and the folder allowlist let a statement read;
 - the instance belongs to one credential ([section 7](#7-the-storage-boundary)), so a failure of the
@@ -519,8 +527,7 @@ When this ships, [security-posture.md](security-posture.md) gains a section for 
 - it authenticates its own connections (SCRAM over TLS), the one Publisher component that does, and
   its port is usually internet-reachable;
 - gates are enforced in-process, by a grammar extension that rewrites a statement before bind; a
-  connection without acl's grammar would be
-  unrestricted, so only the front opens one;
+  connection the front has not bound is unrestricted, so only the front opens one;
 - the storage boundary is `allowed_directories` and a locked configuration in a per-credential
   instance, with no ambient cloud identity;
 - catalog metadata stays readable past the rewrite except where the functions are denied, and
@@ -601,9 +608,11 @@ output fields under their Malloy names.
   after `lock_configuration` (the lock refuses `active_grammar_extensions` changes, and acl adds its
   grammar as each connection opens), that the lock holds the grammar and the file settings, and what
   `stats()`, `EXPLAIN`, binder errors and the DuckLake metadata functions reveal about a
-  row-filtered table. Test each BI driver's time-zone handshake against a locked instance. Run the
-  predicate conformance cases. Then decide: fork and pin duckdb-acl, or write our own grammar
-  extension. Until this passes, the fallback is to refuse gated tables.
+  row-filtered table. Test each BI driver's whole startup handshake (`TimeZone`, `DateStyle`,
+  `extra_float_digits`, `search_path` or current schema, and whatever else it sends) against a
+  bound, locked instance, with the front answering the harmless ones. Run the predicate conformance
+  cases. Then decide: fork and pin duckdb-acl, or write our own grammar extension. Until this
+  passes, the fallback is to refuse gated tables.
 - *Do the tools work?* Duckgres unchanged, its catalog emulation on the layer's filtered listings
   and its `pg_catalog` macros granted explicitly (acl refuses a macro in no category), in front of
   that instance, with Power BI Desktop (Import and DirectQuery) and the Service, Tableau Desktop and
