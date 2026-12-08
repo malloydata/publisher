@@ -329,7 +329,12 @@ const FILESYSTEM_ACCESS_DESCRIPTIONS: Record<string, string> = {
    EACCES: "permission denied",
    EPERM: "operation not permitted",
    EROFS: "read-only file system",
+   ENOSPC: "no space left on device",
+   EDQUOT: "disk quota exceeded",
 };
+
+/** The failures above that a full volume or a quota causes, not a permission. */
+const OUT_OF_SPACE_CODES = new Set(["ENOSPC", "EDQUOT"]);
 
 /**
  * The refused filesystem access behind `error`, if there is one: the error
@@ -554,6 +559,14 @@ export function internalErrorToHttpError(
    if (access) {
       // Must precede the table: a PackageNotFoundError wrapping an EACCES
       // would otherwise answer 404 and hide which path is unreadable.
+      if (OUT_OF_SPACE_CODES.has(access.code ?? "")) {
+         logInternal("Filesystem out of space", error, "warn");
+         return httpError(
+            500,
+            `The server ran out of space writing a path it needs (${describeFilesystemAccessFailure(access)}). ` +
+               `Free space on that volume, or raise its quota, and retry.`,
+         );
+      }
       logInternal("Filesystem access refused", error, "warn");
       return httpError(
          500,

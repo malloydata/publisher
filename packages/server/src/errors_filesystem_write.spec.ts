@@ -139,15 +139,11 @@ describe("internalErrorToHttpError: a filesystem write the server cannot make", 
    });
 });
 
-// Behaviour matrix row op-disk-full, a known failure (#2275): a
-// full disk under the server root answers a publish or an environment create
-// with the generic 500, because ENOSPC (and EDQUOT, a quota) are not in the
-// table of filesystem failures an operator fixes. Measured on a real server
-// over a filled disk image; the server keeps serving and recovers once space
-// returns, so only the uncoded answer is wrong. Runs with
-// DURABILITY_KNOWN_FAILURES=1.
-const knownFailure =
-   process.env.DURABILITY_KNOWN_FAILURES === "1" ? it : it.skip;
+// Behaviour matrix row op-disk-full (#2275): a full disk under the server
+// root, or a quota, answers a publish or an environment create naming ENOSPC
+// or EDQUOT and the path, as a refused write is answered, not with the
+// generic 500 body. Measured on a real server over a filled disk image: the
+// server keeps serving and recovers once space returns.
 
 describe("internalErrorToHttpError: a write that runs out of space", () => {
    function outOfSpace(code: "ENOSPC" | "EDQUOT"): NodeJS.ErrnoException {
@@ -164,14 +160,17 @@ describe("internalErrorToHttpError: a write that runs out of space", () => {
    }
 
    for (const code of ["ENOSPC", "EDQUOT"] as const) {
-      knownFailure(
-         `${code} is answered naming it, not with the generic body (known failure, #2275)`,
-         () => {
-            const { status, json } = internalErrorToHttpError(outOfSpace(code));
-            expect(status).toBeGreaterThanOrEqual(500);
-            expect(json.message).not.toBe(GENERIC_INTERNAL_MESSAGE);
-            expect(json.message).toContain(code);
-         },
-      );
+      it(`${code} is answered naming it and the path, not with the generic body`, () => {
+         const { status, json } = internalErrorToHttpError(outOfSpace(code));
+         expect(status).toBe(500);
+         expect(json.message).not.toBe(GENERIC_INTERNAL_MESSAGE);
+         expect(json.message).toContain(code);
+         expect(json.message).toContain(
+            "/publisher/publisher_data/local/.staging/tiny/model.malloy",
+         );
+         // Space, not a permission: the advice is to free it.
+         expect(json.message).toContain("Free space");
+         expect(json.message).not.toContain("Give the user");
+      });
    }
 });
