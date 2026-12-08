@@ -8,9 +8,9 @@
  * data at that snapshot (less `lookback=`), reads the origin's rows from
  * it, NULL and non-finite watermarks included, replaces what they replace
  * (by `merge_key=`, else the range), and claims and tags its generation.
- * Its new mark is the read's own snapshot, and for a date or timestamp
- * watermark no later than the run's clock, so a future-stamped row is read
- * once its time arrives.
+ * Its read runs through the origin's newest value, a future-stamped row
+ * included; the mark it records is capped (domain/watermark.ts, `markCap`),
+ * so such a row is read again by each delta until the cap passes it.
  */
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -22,7 +22,7 @@ import type {
    StoredTableFacts,
 } from "../domain/extract_generation";
 import {
-   clockText,
+   capText,
    deltaPredicate,
    finiteMaxSql,
    markSql,
@@ -104,9 +104,9 @@ function boundOf(type: string, column: string, dialect: string): DeltaBound {
  * The high-water mark a delta of `target` from `baseSnapshot` starts at,
  * less `lookback`: the boundary the base generation recorded; else, for a
  * generation an earlier release built, the copy's newest finite value at
- * the base snapshot at or below the time that snapshot was committed, so a
- * row it copied stamped in the future never becomes the mark, however late
- * this build runs. Never the watermark an entry echoes. Undefined when
+ * the base snapshot at or below the cap on the time that snapshot was
+ * committed, so a row it copied stamped in the future never becomes the
+ * mark, however late this build runs. Never the watermark an entry echoes. Undefined when
  * there is none (every watermark NULL): the delta is then every origin row.
  */
 export async function previousMark(
@@ -128,7 +128,7 @@ export async function previousMark(
       );
    } else {
       const committed = await snapshotTime(session, site, baseSnapshot);
-      const cap = committed && clockText(w.kind, committed);
+      const cap = committed && capText(w.kind, committed);
       sql = markSql(
          finiteMaxSql(
             w.column,
@@ -245,22 +245,18 @@ export async function commitDelta(
    const incremental = planned.incremental!;
    const target = quoted(site.destinationName, site.schema, order.table);
    const column = planned.columns.find((c) => c.name === incremental.watermark);
-   // The run's clock, which caps a date or timestamp mark: a future-stamped
-   // row moves no mark, and is read once its time arrives.
+   // The cap on the mark this build records; its read is never capped.
    const w = buildWatermark(order, new Date())!;
-   const { kind, clock } = w;
+   const { kind } = w;
    const chained = planned.upstreams.length > 0;
    // The origin's own type decides its literal (a BigQuery DATETIME's is
    // `DATETIME '…'`); a chained delta reads the copy, which has none.
    const originType = chained ? undefined : column?.originType;
    const dialect = chained ? STORAGE_DIALECT : planned.originDialect;
    const watermark = w.column;
-   /** The range from `mark` through the clock, as literals in `inDialect`. */
+   /** The range from `mark` on, as a literal in `inDialect`. */
    const pastMark = (mark: string, inDialect: string, origin?: string) => ({
       from: watermarkLiteralSql(kind, mark, inDialect, origin),
-      ...(clock !== undefined
-         ? { through: watermarkLiteralSql(kind, clock, inDialect, origin) }
-         : {}),
    });
    const lookback = {
       seconds: incremental.lookbackSeconds,

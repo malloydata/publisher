@@ -1125,7 +1125,8 @@ describe("ledgerLineageMismatch", () => {
 });
 
 describe("planIncrementalStep", () => {
-   const NOW = new Date("2024-07-01T00:00:00Z");
+   // Its cap on a date mark (twelve hours back) is 2024-07-01.
+   const NOW = new Date("2024-07-02T00:00:00Z");
 
    /** A runner that answers each probe by matching on the SQL it receives. */
    function fakeRunner(
@@ -1304,7 +1305,7 @@ describe("planIncrementalStep", () => {
       });
    });
 
-   it("applies a delta past covered_through and through the source's newest value, for a date watermark", async () => {
+   it("applies a delta from covered_through through the source's newest value, for a date watermark", async () => {
       const step = await plan();
       expect(step.mode).toBe("delta");
       if (step.mode !== "delta") return;
@@ -1342,7 +1343,7 @@ describe("planIncrementalStep", () => {
          expect(later.mode === "delta" && later.start.value).toBe("2024-06-01");
       });
 
-      it("ends a time range at the parent's coverage, and records it", async () => {
+      it("reads through its own frontier, and records no more than the parent's coverage", async () => {
          const step = await plan({
             upstream: {
                endAtMost: { malloyType: "date", value: "2024-06-20" },
@@ -1350,15 +1351,8 @@ describe("planIncrementalStep", () => {
          });
          expect(step.mode).toBe("delta");
          if (step.mode !== "delta") return;
-         expect(step.end.value).toBe("2024-06-20");
+         expect(step.end.value).toBe("2024-07-01");
          expect(step.coveredThrough.value).toBe("2024-06-20");
-         // A parent that covers no more than the extension: nothing to do.
-         const behind = await plan({
-            upstream: {
-               endAtMost: { malloyType: "date", value: "2024-05-31" },
-            },
-         });
-         expect(behind.mode).toBe("skip");
       });
 
       it("seeds with the run's reason, before any probe", async () => {
@@ -1552,11 +1546,12 @@ describe("seedCoveredThrough", () => {
          return { rows: [{ watermark_max: max }] };
       };
 
-   const NOW = new Date("2024-07-01T12:00:00Z");
+   // Its cap on a date mark (twelve hours back) is 2024-07-01.
+   const NOW = new Date("2024-07-02T00:00:00Z");
 
-   it("records the table's max for a time watermark, no later than the run's clock", async () => {
+   it("records the table's max for a time watermark, no later than its cap", async () => {
       // The table's newest value is the mark its seed read through; the next
-      // delta reads past it. A future-dated row moves no mark.
+      // delta reads from it. A future-dated row moves no mark.
       const seed = (max: string) =>
          seedCoveredThrough(
             runner(max),

@@ -245,11 +245,12 @@ describe.skipIf(!POSTGRES_URL)(
 
       it("counts and warns of a row stamped below the newest stored row", async () => {
          await build();
-         // Row 4 is stamped between the two stored rows: below the delta's
-         // lower boundary (the newest stored row), so no delta reads it. Row
-         // 6, newer, moves the mark on, so a delta runs.
+         // Row 4 is stamped below where the delta starts: the newest stored
+         // value at or below the recorded mark, which a zone-less watermark
+         // caps twelve hours back. So no delta reads it. Row 6, newer, moves
+         // the mark on, so a delta runs.
          await sql(`INSERT INTO ${q("ev")} VALUES
-           (4, LOCALTIMESTAMP(0) - INTERVAL '150 minutes', 400.0),
+           (4, LOCALTIMESTAMP(0) - INTERVAL '13 hours', 400.0),
            (6, LOCALTIMESTAMP(0) - INTERVAL '30 minutes', 0.0)`);
 
          const delta = await build();

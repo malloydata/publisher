@@ -46,7 +46,12 @@ import {
    watermarkTextSql,
    withStatementTimeout,
 } from "./warehouse_sql";
-import { deltaPredicate, rangeSql, type DeltaRange } from "../domain/watermark";
+import {
+   deltaPredicate,
+   markCap,
+   rangeSql,
+   type DeltaRange,
+} from "../domain/watermark";
 import { changedColumns, widenedColumns } from "../domain/lossless_widening";
 import { fromSubselect } from "../subselect";
 import type { LateRows } from "../domain/types";
@@ -1389,7 +1394,7 @@ export type IncrementalStep =
         mode: "delta";
         start: WatermarkBound;
         end: WatermarkBound;
-        /** The boundary to record once the DML commits (always `end`, the new mark). */
+        /** The boundary to record once the DML commits: `end`, capped ({@link atMostClock}). */
         coveredThrough: WatermarkBound;
         statements: string[];
         /** A merge's NULL-key read, run before its statements ({@link mergeKeyNullProbeSql}). */
@@ -1490,19 +1495,19 @@ export interface UpstreamBounds {
 }
 
 /**
- * A date or timestamp mark no later than the run's clock `now`: a row stamped
- * in the future moves no mark, so no later row stamped before it is skipped,
- * and it is read by the first run after its time. A number or string mark
- * has no clock and is the source's newest value.
+ * A date or timestamp mark to record, no later than its cap on the run's
+ * clock `now` (domain/watermark.ts, `markCap`): a row stamped in the future
+ * moves no recorded mark, so no later row stamped before it is skipped; the
+ * next delta's start is the newest stored value at or below it. A number or
+ * string mark has no clock and is the source's newest value.
  */
 function atMostClock<T extends { bound?: WatermarkBound }>(
    mark: T,
    now: Date,
 ): T {
    const type = mark.bound?.malloyType;
-   return type && isTimeWatermark(type)
-      ? cappedEnd(mark, canonicalBoundValue(type, now))
-      : mark;
+   const cap = type && markCap(type, now);
+   return type && cap ? cappedEnd(mark, canonicalBoundValue(type, cap)) : mark;
 }
 
 /** A range end, capped at `atMost` when it is earlier. */
@@ -1768,12 +1773,9 @@ export async function planIncrementalStep(inputs: {
       };
    }
    const start = lower.bound;
-   // The new mark: the source's newest watermark, one extra pass over the
-   // source query per refresh, no later than the run's clock.
-   const end = cappedEnd(
-      atMostClock(await target.probeSourceFrontier(), inputs.now),
-      inputs.upstream?.endAtMost,
-   );
+   // The read runs through the source's newest watermark, one extra pass
+   // over the source query per refresh; the mark recorded is capped.
+   const end = await target.probeSourceFrontier();
    if (!end.bound) {
       return {
          mode: "skip",
@@ -1846,7 +1848,13 @@ export async function planIncrementalStep(inputs: {
       mode: "delta",
       start,
       end: end.bound,
-      coveredThrough: end.bound,
+      // A value at or below the run's cap, and the parent's coverage for an
+      // extension: the next delta starts at the newest stored value at or
+      // below it, so a row read past it is read again.
+      coveredThrough: cappedEnd(
+         atMostClock({ bound: end.bound }, inputs.now),
+         inputs.upstream?.endAtMost,
+      ).bound!,
       statements,
       ...(nullKeyProbe ? { nullKeyProbe } : {}),
    };

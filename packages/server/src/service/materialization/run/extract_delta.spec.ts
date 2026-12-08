@@ -193,7 +193,7 @@ describe("an incremental commit's range replace", () => {
       });
       expect(g2.entry.extract?.watermark).toBe("2026-01-03 00:00:00");
       expect(reads[1]).toContain(
-         `WHERE ("w" IS NULL OR NOT isfinite("w") OR ("w" >= TIMESTAMP '2026-01-02 00:00:00.000000' AND "w" <= TIMESTAMP '`,
+         `WHERE ("w" IS NULL OR NOT isfinite("w") OR "w" >= TIMESTAMP '2026-01-02 00:00:00.000000')`,
       );
       expect(await copyAt(g2.entry.extract!.snapshot!)).toEqual([
          "1:2026-01-01 00:00:00",
@@ -516,7 +516,7 @@ describe("the mark of a generation an earlier release built", () => {
             session as never,
             { destinationName: "lake", schema: "main" } as never,
             `lake.main.${G1_TABLE}`,
-            { column: '"w"', kind: "timestamp", clock: "2100-01-01 00:00:00" },
+            { column: '"w"', kind: "timestamp", cap: "2100-01-01 00:00:00" },
             row.s,
             {},
          );

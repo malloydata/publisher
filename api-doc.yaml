@@ -14357,8 +14357,9 @@ components:
         coveredThrough:
           type: string
           description: >-
-            The newest watermark the table holds, no later than the run's
-            clock for a date or timestamp, as canonical scalar text
+            The newest watermark the table holds, for a date or timestamp the
+            newest at or below a cap twelve hours behind the run's UTC clock,
+            as canonical scalar text
             (`YYYY-MM-DD HH:MM:SS[.f]` for a timestamp). The next delta reads
             from here, inclusive.
         coveredThroughType:
@@ -15453,11 +15454,11 @@ components:
         both commit. The delta
         starts from the boundary the base generation recorded in its
         snapshot's tag, the newest watermark its copy held at or below
-        that build's clock for a date or timestamp (for a generation an
+        a cap on that build's clock for a date or timestamp (for a generation an
         earlier release built, the same `max(<watermark column>)` read
-        `AT (VERSION => <base snapshot>)` at or below that snapshot's
-        commit time), less `lookback=`, and reads
-        through this build's clock; never from the echoed `watermark`,
+        `AT (VERSION => <base snapshot>)` at or below the cap on that
+        snapshot's commit time), less `lookback=`, and reads
+        through the origin's newest value; never from the echoed `watermark`,
         which is informational; a
         chained extract's delta likewise reads its upstream's rows at or past
         that mark, less `lookback=`, and trusts no echoed upstream snapshot

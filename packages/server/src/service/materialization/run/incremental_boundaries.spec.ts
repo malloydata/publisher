@@ -581,7 +581,7 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
             origin,
          });
          expect(out.read).toContain(
-            `("w" IS NULL OR NOT isfinite("w") OR ("w" >= TIMESTAMP '2026-01-01 12:00:00.000000' AND "w" <= TIMESTAMP '`,
+            `("w" IS NULL OR NOT isfinite("w") OR "w" >= TIMESTAMP '2026-01-01 12:00:00.000000')`,
          );
          expect(out.rows).toEqual(["1:1", "2:2", "3:1"]);
       });
@@ -663,9 +663,11 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
       });
    });
 
+   // A zone-less watermark's recorded mark is capped twelve hours behind
+   // the run's UTC clock; reads are never capped.
    describe("a future-dated row", () => {
-      // Row 5 is stamped 2026-01-03; row 3 is new below the clock. Row 4,
-      // stamped before row 5 but after the first run's clock, lands later.
+      // Row 5 is stamped 2026-01-03; row 3 is new. Row 4, stamped before row
+      // 5 and after the first run's cap, lands later.
       const F = ts("2026-01-03 00:00:00");
       const first: Row[] = [
          ...SEED,
@@ -678,7 +680,7 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
          { origin: second, at: new Date("2026-01-04T00:00:00Z") },
       ];
 
-      it("stored: moves no mark, skips no later row, and is read in the first run after its time", async () => {
+      it("stored: is copied at once and read again, moves no recorded mark, and skips no later row", async () => {
          const out = await storedRefresh(wh, {
             shape: TS,
             seed: SEED,
@@ -689,32 +691,40 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
             {
                mode: "delta",
                start: "2026-01-01 12:00:00",
-               end: "2026-01-02 00:00:00",
+               end: "2026-01-03 00:00:00",
+            },
+            {
+               mode: "delta",
+               start: "2026-01-01 12:00:00",
+               end: "2026-01-03 00:00:00",
             },
             {
                mode: "delta",
                start: "2026-01-01 13:00:00",
-               end: "2026-01-02 12:00:00",
-            },
-            {
-               mode: "delta",
-               start: "2026-01-02 06:00:00",
                end: "2026-01-03 00:00:00",
             },
+         ]);
+         // Each recorded mark is no later than its run's cap.
+         expect(
+            out.steps?.map((s) => s.mode === "delta" && s.coveredThrough.value),
+         ).toEqual([
+            "2026-01-01 12:00:00",
+            "2026-01-02 00:00:00",
+            "2026-01-03 00:00:00",
          ]);
          expect(out.rows).toEqual(["1:1", "2:1", "3:1", "4:1", "5:1"]);
       });
 
-      it("stored: the first run leaves it unread", async () => {
+      it("stored: the first run copies it", async () => {
          const out = await storedRefresh(wh, {
             shape: TS,
             seed: SEED,
             origin: first,
          });
-         expect(out.rows).toEqual(["1:1", "2:1", "3:1"]);
+         expect(out.rows).toEqual(["1:1", "2:1", "3:1", "5:1"]);
       });
 
-      it("extract: moves no mark, skips no later row, and is read in the first run after its time", async () => {
+      it("extract: is copied at once and read again, moves no recorded mark, and skips no later row", async () => {
          const out = await extractRefresh(lake, wh, {
             shape: TS,
             seed: SEED,
@@ -722,40 +732,40 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
             at: new Date("2026-01-02T00:00:00Z"),
             later,
          });
-         expect(out.read).toContain(
-            `"w" >= TIMESTAMP '2026-01-01 12:00:00.000000' AND "w" <= TIMESTAMP '2026-01-02 00:00:00.000'`,
+         // Generation 2 reads from the seed's mark, with no upper bound.
+         expect(out.read).toMatch(
+            /"w" >= TIMESTAMP '2026-01-01 12:00:00\.000000'\)$/,
          );
          expect(out.rows).toEqual(["1:1", "2:1", "3:1", "4:1", "5:1"]);
       });
 
-      it("extract: the first run leaves it unread", async () => {
+      it("extract: the first run copies it", async () => {
          const out = await extractRefresh(lake, wh, {
             shape: TS,
             seed: SEED,
             origin: first,
             at: new Date("2026-01-02T00:00:00Z"),
          });
-         expect(out.rows).toEqual(["1:1", "2:1", "3:1"]);
+         expect(out.rows).toEqual(["1:1", "2:1", "3:1", "5:1"]);
       });
    });
 
-   describe("a row the seed copied stamped in the future", () => {
-      // The seed runs at 04:00 and copies row 2, stamped 06:00. Row 3,
-      // stamped 05:00, lands after it; the refresh runs at 12:00.
+   describe("a row the seed copied stamped past its cap", () => {
+      // The seed runs at 16:00, its cap 04:00, and copies row 2, stamped
+      // 06:00. The refresh runs the next day at 00:00.
       const seed: Row[] = [
          [1, ts("2026-01-01 03:00:00"), 1],
          [2, ts("2026-01-01 06:00:00"), 1],
       ];
-      const origin: Row[] = [...seed, [3, ts("2026-01-01 05:00:00"), 1]];
-      const seedAt = new Date("2026-01-01T04:00:00Z");
-      const refreshAt = new Date("2026-01-01T12:00:00Z");
-
-      // Row 4, stamped 03:30, after the copy's real newest value and before
-      // the seed's clock, lands later.
+      const seedAt = new Date("2026-01-01T16:00:00Z");
+      const refreshAt = new Date("2026-01-02T00:00:00Z");
+      // Row 4, stamped 03:30, after the copy's newest value at or below the
+      // cap, lands later; so does row 3, stamped 05:00.
       const between: Row[] = [...seed, [4, ts("2026-01-01 03:30:00"), 1]];
+      const late: Row[] = [...seed, [3, ts("2026-01-01 05:00:00"), 1]];
       for (const mergeKeys of [[], ["id"]]) {
          const how = mergeKeys.length > 0 ? "a merge" : "a range replace";
-         it(`stored, ${how}: a row stamped between the copy's newest value and the seed's clock arrives`, async () => {
+         it(`stored, ${how}: a row stamped between the copy's newest value and the cap arrives`, async () => {
             const out = await storedRefresh(wh, {
                shape: TS,
                seed,
@@ -766,7 +776,7 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
             });
             expect(out.rows).toEqual(["1:1", "2:1", "4:1"]);
          });
-         it(`extract, ${how}: a row stamped between the copy's newest value and the seed's clock arrives`, async () => {
+         it(`extract, ${how}: a row stamped between the copy's newest value and the cap arrives`, async () => {
             const out = await extractRefresh(lake, wh, {
                shape: TS,
                seed,
@@ -775,9 +785,9 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
                refreshAt,
                ...(mergeKeys.length > 0 ? { mergeKey: "id" } : {}),
             });
-            // The seed recorded its newest value at or below its clock.
-            expect(out.read).toContain(
-               `"w" >= TIMESTAMP '2026-01-01 03:00:00.000000'`,
+            // The seed recorded its newest value at or below its cap.
+            expect(out.read).toMatch(
+               /"w" >= TIMESTAMP '2026-01-01 03:00:00\.000000'\)$/,
             );
             expect(out.rows).toEqual(["1:1", "2:1", "4:1"]);
          });
@@ -787,7 +797,7 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
          const out = await storedRefresh(wh, {
             shape: TS,
             seed,
-            origin,
+            origin: late,
             seedAt,
             runAt: refreshAt,
          });
@@ -799,14 +809,49 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
          const out = await extractRefresh(lake, wh, {
             shape: TS,
             seed,
+            origin: late,
+            at: seedAt,
+            refreshAt,
+         });
+         expect(out.rows).toEqual(["1:1", "2:1", "3:1"]);
+      });
+   });
+
+   describe("a zone-less row in its own zone's future", () => {
+      // The run's UTC clock is 2026-01-02 00:00. A source west of UTC writes
+      // its wall time: row 2, stamped 18:00, is ahead of its own clock (for
+      // UTC-8, 16:00), yet past no UTC clock. Row 3, stamped 17:00 before
+      // row 2, lands later; the refresh runs an hour on.
+      const seed: Row[] = [
+         [1, ts("2026-01-01 11:00:00"), 1],
+         [2, ts("2026-01-01 18:00:00"), 1],
+      ];
+      const origin: Row[] = [...seed, [3, ts("2026-01-01 17:00:00"), 1]];
+      const seedAt = new Date("2026-01-02T00:00:00Z");
+      const refreshAt = new Date("2026-01-02T01:00:00Z");
+
+      it("stored: never becomes the mark, so the row stamped before it arrives", async () => {
+         const out = await storedRefresh(wh, {
+            shape: TS,
+            seed,
+            origin,
+            seedAt,
+            runAt: refreshAt,
+         });
+         expect(out.recorded?.value).toBe("2026-01-01 12:00:00");
+         expect(out.rows).toEqual(["1:1", "2:1", "3:1"]);
+      });
+
+      it("extract: never becomes the mark, so the row stamped before it arrives", async () => {
+         const out = await extractRefresh(lake, wh, {
+            shape: TS,
+            seed,
             origin,
             at: seedAt,
             refreshAt,
          });
-         // The seed recorded its newest value at or below its clock, not
-         // row 2's stamp, as its boundary.
-         expect(out.read).toContain(
-            `"w" >= TIMESTAMP '2026-01-01 03:00:00.000000' AND "w" <= TIMESTAMP '2026-01-01 12:00:00.000'`,
+         expect(out.read).toMatch(
+            /"w" >= TIMESTAMP '2026-01-01 11:00:00\.000000'\)$/,
          );
          expect(out.rows).toEqual(["1:1", "2:1", "3:1"]);
       });
@@ -1001,7 +1046,12 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
       ];
 
       it("stored: each bound keeps its fraction of a second", async () => {
-         const out = await storedRefresh(wh, { shape: TS, seed, origin });
+         const out = await storedRefresh(wh, {
+            shape: TS,
+            seed,
+            origin,
+            runAt: new Date("2026-01-03T00:00:00Z"),
+         });
          expect(stepOf(out.step)).toEqual({
             mode: "delta",
             start: "2026-01-01 12:00:00.25",

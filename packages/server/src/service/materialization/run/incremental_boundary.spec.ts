@@ -574,7 +574,7 @@ describe("planIncrementalStep starts a time-watermark delta at the stored bounda
          lineage,
          ledgerEntry: LEDGER,
          forceRefresh: false,
-         now: new Date("2026-11-18T13:00:00Z"),
+         now: new Date("2026-11-19T13:00:00Z"),
          columns: ["id", "loaded_at", "amt"],
          postgresVersionNum: 160000,
       });
@@ -689,7 +689,7 @@ describe("planIncrementalStep starts a time-watermark delta at the stored bounda
             coveredThroughValue: "5",
          },
          forceRefresh: false,
-         now: new Date("2026-11-18T13:00:00Z"),
+         now: new Date("2026-11-19T13:00:00Z"),
          columns: ["id", "loaded_at", "amt"],
          postgresVersionNum: 160000,
       });

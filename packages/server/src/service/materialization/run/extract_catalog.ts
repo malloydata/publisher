@@ -30,7 +30,7 @@ import {
    type TaggedSnapshot,
 } from "../domain/extract_snapshots";
 import {
-   clockText,
+   capText,
    finiteMaxSql,
    markSql,
    watermarkType,
@@ -485,8 +485,11 @@ export interface BuildWatermark {
    column: string;
    /** Its watermark type (domain/watermark.ts, `watermarkType`). */
    kind: string;
-   /** The build's clock as a mark's text; undefined for a number or string. */
-   clock?: string;
+   /**
+    * The cap on its recorded mark (domain/watermark.ts, `markCap`), as a
+    * mark's text; undefined for a number or string.
+    */
+   cap?: string;
 }
 
 /**
@@ -507,21 +510,21 @@ export function buildWatermark(
       );
    }
    const kind = watermarkType(column.type, column.originType);
-   const clock = clockText(kind, now);
+   const cap = capText(kind, now);
    return {
       column: quoteIdentifier(incremental.watermark, STORAGE_DIALECT),
       kind,
-      ...(clock !== undefined ? { clock } : {}),
+      ...(cap !== undefined ? { cap } : {}),
    };
 }
 
 /**
  * The boundary a generation records (domain/extract_snapshots.ts): the
- * newest finite watermark `target` holds at or below the build's clock,
- * read in the build's transaction: always a value the copy holds, so a row
- * it holds stamped in the future never becomes a later delta's mark, and no
- * row stamped between the copy's real newest value and the clock is
- * skipped. Null when there is none.
+ * newest finite watermark `target` holds at or below the cap on the build's
+ * clock (domain/watermark.ts, `markCap`), read in the build's transaction:
+ * always a value the copy holds, so a row it holds stamped in the future
+ * never becomes a later delta's mark, and no row stamped between the copy's
+ * real newest value and the cap is skipped. Null when there is none.
  */
 export async function boundaryOf(
    session: DuckDBConnection,
@@ -529,9 +532,9 @@ export async function boundaryOf(
    w: BuildWatermark,
 ): Promise<string | null> {
    const atMost =
-      w.clock === undefined
+      w.cap === undefined
          ? undefined
-         : watermarkLiteralSql(w.kind, w.clock, STORAGE_DIALECT);
+         : watermarkLiteralSql(w.kind, w.cap, STORAGE_DIALECT);
    const [row] = await rowsOf(
       session,
       markSql(

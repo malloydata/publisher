@@ -22,8 +22,9 @@
  * | previous mark | the run store's recorded boundary, capped by the newest stored value (run/incremental_apply.ts) | the boundary its base generation recorded in its snapshot's tag (domain/extract_snapshots.ts), else the copy's newest value at the base snapshot ({@link markSql}) |
  * | new mark | the source's newest value, read before the delta and recorded once it commits; a non-finite one is refused | the read's own snapshot, and the copy's newest finite value recorded as the generation's boundary; NaN and ±Infinity rows are in every delta as NULL ones are |
  *
- * In both, a date or timestamp mark is no later than the run's clock
- * ({@link clockText}): a future-stamped row moves no mark.
+ * In both, a recorded date or timestamp mark is a value at or below a cap on
+ * the run's clock ({@link markCap}): a future-stamped row moves no mark,
+ * while every read runs through the data's newest value.
  *
  * For an extract:
  *
@@ -155,16 +156,32 @@ export function finiteMaxSql(
       : `max(${column})`;
 }
 
+/** The widest a zone-less watermark's wall time can run ahead of UTC's, west of it: UTC−12. */
+const ZONELESS_MARGIN_MS = 12 * 3600 * 1000;
+
 /**
- * The run's clock `now` as a mark's text for a date or timestamp watermark
- * of Malloy type `type` (as {@link markSql} writes one, in UTC), which caps
- * every such mark: a row stamped in the future moves no mark, and is read
- * by the first run after its time. Undefined for a number or string, which
- * have no clock.
+ * The cap on a recorded mark of a date or timestamp watermark of Malloy type
+ * `type` at the clock `now`, in both mechanisms: a mark is the newest value
+ * at or below it, so it is always one the data holds, and a row stamped in
+ * the future is never it. A `timestamptz` is an instant, capped at `now`. A
+ * zone-less `timestamp` or `date` may be any zone's wall time, so it is
+ * capped at `now` less twelve hours, the widest any zone runs behind UTC.
+ * Undefined for a number or string, which have no clock. Only the mark is
+ * capped, never a read: a row past the cap is read, and read again by each
+ * run until the cap passes it.
  */
-export function clockText(type: string, now: Date): string | undefined {
+export function markCap(type: string, now: Date): Date | undefined {
    if (!TEMPORAL.has(type)) return undefined;
-   const iso = now.toISOString();
+   return type === "timestamptz"
+      ? now
+      : new Date(now.getTime() - ZONELESS_MARGIN_MS);
+}
+
+/** {@link markCap} as a mark's text, as {@link markSql} writes one, in UTC. */
+export function capText(type: string, now: Date): string | undefined {
+   const cap = markCap(type, now);
+   if (cap === undefined) return undefined;
+   const iso = cap.toISOString();
    return type === "date"
       ? iso.slice(0, 10)
       : iso.slice(0, 23).replace("T", " ");

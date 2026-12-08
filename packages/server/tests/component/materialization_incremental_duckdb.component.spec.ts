@@ -230,10 +230,11 @@ describe("an incremental #(materialize) source on a DuckDB connection", () => {
 
    it("counts and warns of a row stamped below the newest stored row, and a reseed writes it", async () => {
       await build();
-      // Row 4 is stamped below the newest stored row; row 6, newer, moves
-      // the mark on, so a delta runs and its late-row check finds row 4.
+      // Row 4 is stamped below where the delta starts (the recorded mark of
+      // a zone-less watermark is capped twelve hours back); row 6, newer,
+      // moves the mark on, so a delta runs and its late-row check finds row 4.
       await sql(
-         `INSERT INTO ev VALUES (4, date_trunc('second', LOCALTIMESTAMP - INTERVAL 150 MINUTE)::TIMESTAMP, 400.0), (6, date_trunc('second', LOCALTIMESTAMP - INTERVAL 30 MINUTE)::TIMESTAMP, 0.0)`,
+         `INSERT INTO ev VALUES (4, date_trunc('second', LOCALTIMESTAMP - INTERVAL 13 HOUR)::TIMESTAMP, 400.0), (6, date_trunc('second', LOCALTIMESTAMP - INTERVAL 30 MINUTE)::TIMESTAMP, 0.0)`,
       );
       await tick();
       const delta = await build();

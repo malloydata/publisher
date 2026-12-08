@@ -130,7 +130,8 @@ describe("buildOneSource: incremental refresh", () => {
          packageName: "pkg",
          materializationId: "run-1",
          forceRefresh: overrides.forceRefresh ?? false,
-         now: overrides.now ?? new Date("2024-07-01T00:00:00Z"),
+         // Its cap on a date mark (twelve hours back) is 2024-07-01.
+         now: overrides.now ?? new Date("2024-07-02T00:00:00Z"),
          declarations: { orders: DECLARATION },
          ...(overrides.ledger !== undefined
             ? { callerLedger: indexCallerLedger(overrides.ledger) }
@@ -608,7 +609,7 @@ describe("buildOneSource: incremental refresh", () => {
             runSQL,
             context: incrementalContext({
                ledger: [first.ledger!],
-               now: new Date("2024-07-02T00:00:00Z"),
+               now: new Date("2024-07-03T00:00:00Z"),
             }).context,
          });
          expect(second.refresh).toBe("delta");
