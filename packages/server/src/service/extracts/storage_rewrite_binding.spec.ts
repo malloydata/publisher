@@ -258,7 +258,7 @@ afterAll(async () => {
 describe("a rewritten storage= declaration, bound", () => {
    it("is planned as a generated extract into the managed connection over its destination's catalog", async () => {
       const binder = binderFor({ "m.malloy": ORDER_ROWS });
-      await binder.adopt(await binder.scan());
+      binder.adopt(await binder.scan());
       const [planned] = await binder.planExtracts();
       expect(planned).toMatchObject({
          target: `credible.${table("m.malloy", "order_rows")}`,
@@ -290,7 +290,7 @@ describe("a rewritten storage= declaration, bound", () => {
 
    it("plans a rewritten source as a generated extract", async () => {
       const binder = binderFor({ "m.malloy": ORDERS });
-      await binder.adopt(await binder.scan());
+      binder.adopt(await binder.scan());
       const [planned] = await binder.planExtracts();
       expect(planned).toMatchObject({
          target: `credible.${table("m.malloy", "orders")}`,
@@ -304,7 +304,7 @@ describe("a rewritten storage= declaration, bound", () => {
 
    it("compiles its file's text on disk as the rewritten text, the target re-rooted on its copy", async () => {
       const binder = binderFor({ "m.malloy": ORDERS });
-      await binder.adopt(await binder.scan());
+      binder.adopt(await binder.scan());
       const compiled = await binder.rerootedText("m.malloy", ORDERS);
       const lines = compiled.split("\n");
       expect(lines[0]).toBe(
@@ -365,7 +365,7 @@ describe("a rewritten storage= declaration, bound", () => {
          },
       );
       const scan = await binder.scan();
-      await binder.adopt(scan);
+      binder.adopt(scan);
       const [d] = scan.declarations;
       expect(d.exactCompare).toEqual(["name"]);
       // The cast is in what it builds, never in the text its address hashes.
@@ -1106,7 +1106,7 @@ source: report is activity extend { }
          });
          restarted.setManifestEntries(() => entries);
          const scan = await restarted.scan();
-         await restarted.adopt(scan);
+         restarted.adopt(scan);
          const bound = (await restarted.lookup(
             "credible",
             scan,
@@ -1279,7 +1279,7 @@ source: report is patients -> { select: id, full_name }
 source: report is activity extend { dimension: twice is id * 2 }
 `,
       });
-      await binder.adopt(await binder.scan());
+      binder.adopt(await binder.scan());
       const warning = binder
          .noticeWarnings()
          .find((w) => w.code === "storage-rewritten");
@@ -1364,7 +1364,7 @@ source:
          );
       }
       const regular = binderFor({ "m.malloy": ORDER_ROWS });
-      await regular.adopt(await regular.scan());
+      regular.adopt(await regular.scan());
       const [planned] = await regular.planExtracts();
       expect(planned).toMatchObject({
          generatedFrom: { annotation: "persist", sourceName: "order_rows" },
@@ -1420,7 +1420,7 @@ source: orders is bq.table('sales.orders') -> { select: id }
 `,
       });
       const scan = await binder.scan();
-      await binder.adopt(scan);
+      binder.adopt(scan);
       const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
       expect((await bound.loadVerdicts([])).map((v) => v.finding)).toEqual([
          undefined,
@@ -1458,7 +1458,7 @@ source: by_sql is pg.sql("select id, name from main.src_orders_r") extend { meas
          "source: aliased is rows -> { select: * }",
          `source: by_sql is pg.sql("select id, name from main.src_orders_r") -> { select: * } extend { measure: n is count() }`,
       ]);
-      await binder.adopt(scan);
+      binder.adopt(scan);
       const planned = await binder.planExtracts();
       expect(
          planned.map((p) => [p.queryName, p.originConnection, p.upstreams]),
@@ -1491,7 +1491,7 @@ source: step_three is step_two extend { measure: n is count() }
 `,
       });
       const scan = await binder.scan();
-      await binder.adopt(scan);
+      binder.adopt(scan);
       const planned = await binder.planExtracts();
       const byName = new Map(planned.map((p) => [p.queryName, p]));
       const target = (name: string) =>
@@ -1765,7 +1765,7 @@ source: q is pg.table('main.src_orders_r') -> { select: id, name }
 source: named_rows is q extend { dimension: upper_name is upper(name) }
 `,
       });
-      await binder.adopt(await binder.scan());
+      binder.adopt(await binder.scan());
       const planned = (await binder.planExtracts()).sort((a, b) =>
          a.queryName < b.queryName ? -1 : 1,
       );
@@ -1789,7 +1789,7 @@ source: raw_rows is pg.sql("SELECT id, name FROM main.src_orders_r") extend {
 `;
       const dir = packageDir({ "m.malloy": text });
       const binder = binderFor(dir);
-      await binder.adopt(await binder.scan());
+      binder.adopt(await binder.scan());
       // The compile refuses any text holding an extract note whose digest
       // the load did not bind (package_load_worker.ts).
       expect(await binder.boundFiles()).toEqual([

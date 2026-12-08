@@ -17,7 +17,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { components } from "../../../api";
-import { plannedSources } from "../plan/build_plan";
+import { plannedSources } from "../plan/addressing";
 import { authorSqlCause, isSameCatalog } from "./same_catalog_build";
 
 type ApiConnection = components["schemas"]["Connection"];

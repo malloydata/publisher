@@ -207,8 +207,6 @@ export interface ExtractDeclaration {
    freshnessWindow?: string;
    /** `freshness.max=`, from the tag only. */
    freshnessMax?: string;
-   /** `refresh=`, `watermark=`, `merge_key=`, `lookback=`, kept for the build. */
-   incremental?: Record<string, string>;
    /**
     * Why it is refused as caller-dependent (`extract-caller-dependent`'s
     * message): its query, or something upstream of it, reads a given or
@@ -1768,7 +1766,7 @@ function referencesOf(
 }
 
 /** The name a generated extract query is compiled under (never an author's). */
-export const EXTRACT_QUERY_NAME = "__publisher_extract_query";
+const EXTRACT_QUERY_NAME = "__publisher_extract_query";
 
 /** The access gates a definition declares on itself: `#(authorize)`, `#(access_filter)`. */
 /**
@@ -2212,6 +2210,11 @@ function targetOf(
 /** The prefix of every name a compile generates for an extract; no author's definition may use it. */
 export const GENERATED_PREFIX = "__publisher_extract";
 
+/** Whether `name` is one the extracts compile generates, in any case. */
+export function isGeneratedExtractName(name: string | undefined): boolean {
+   return !!name && name.toLowerCase().startsWith(GENERATED_PREFIX);
+}
+
 /**
  * The named query a view target's calls are re-rooted on, defined after its
  * source's statement over its target's table, and never written to disk
@@ -2219,7 +2222,7 @@ export const GENERATED_PREFIX = "__publisher_extract";
  * extract per `<connection>.<name>` (extract-target-duplicate), and both
  * are identifiers (extract-into-invalid).
  */
-export function generatedQueryName(declared: {
+function generatedQueryName(declared: {
    connection: string;
    target: string;
 }): string {
@@ -2437,7 +2440,7 @@ function declarationsOf(
    // No author's definition may take a generated name.
    for (const file of files) {
       for (const def of file.definitions) {
-         if (!def.name.toLowerCase().startsWith(GENERATED_PREFIX)) continue;
+         if (!isGeneratedExtractName(def.name)) continue;
          findings.push({
             code: "extract-invalid",
             modelPath: file.file.modelPath,
@@ -3476,7 +3479,7 @@ function readIncremental(
 }
 
 /** The code of an extract `merge_key=` that names more than one column. */
-export const EXTRACT_MERGE_KEY_INVALID_CODE = "extract-merge-key-invalid";
+const EXTRACT_MERGE_KEY_INVALID_CODE = "extract-merge-key-invalid";
 
 /**
  * An extract's `merge_key=`: one plain output column, written as a one-item
@@ -3516,7 +3519,6 @@ function readDeclaration(
         | "target"
         | "freshnessWindow"
         | "freshnessMax"
-        | "incremental"
         | "incrementalBuild"
      >
    | undefined {
@@ -3572,19 +3574,9 @@ function readDeclaration(
          );
       }
    }
-   // Incremental keys are read and kept for the build (phase 3), which
-   // validates them as a stored table's are.
-   const incremental: NonNullable<ExtractDeclaration["incremental"]> = {};
-   for (const key of ["refresh", "watermark", "lookback"]) {
-      const value = tag.text(key);
-      if (value !== undefined) incremental[key] = value;
-   }
    const incrementalBuild = readIncremental(tag, (m, code) =>
       fail(code ?? "extract-invalid", m),
    );
-   if (incrementalBuild?.mergeKey !== undefined) {
-      incremental.merge_key = incrementalBuild.mergeKey;
-   }
    if (!ok || into === undefined) return undefined;
    return {
       connection: parts[0],
@@ -3592,7 +3584,6 @@ function readDeclaration(
       ...(incrementalBuild ? { incrementalBuild } : {}),
       ...(window !== undefined ? { freshnessWindow: window } : {}),
       ...(max !== undefined ? { freshnessMax: max } : {}),
-      ...(Object.keys(incremental).length > 0 ? { incremental } : {}),
    };
 }
 

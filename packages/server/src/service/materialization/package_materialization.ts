@@ -51,7 +51,7 @@ import {
 } from "./materialization_summary";
 import type { Model } from "../model";
 import type { PackageModelPolicy } from "../model_policy";
-import type { BuildPlanPackage } from "./plan/build_plan";
+import type { BuildPlanPackage } from "./domain/plan_input";
 import {
    collisionGateLines,
    invalidFindingLines,

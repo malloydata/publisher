@@ -32,7 +32,7 @@ import { beforeAll, describe, expect, it } from "bun:test";
 import {
    deriveAnnotationFields,
    deriveColumns,
-} from "./materialization/plan/build_plan";
+} from "./materialization/plan/persist_source_fields";
 import { renderSqlBound } from "./materialization/run/incremental_apply";
 import {
    compilePersistSources,

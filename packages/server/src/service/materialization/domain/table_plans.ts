@@ -482,7 +482,7 @@ export interface MaterializePlan {
    /**
     * The table takes Publisher's readable default name because the
     * declaration has no `name=`, which the refusal of a colliding table name says (see
-    * `refuseCollidingMaterialize`).
+    * `collidingMaterialize`).
     */
    nameDefaulted?: true;
    /**
@@ -609,7 +609,7 @@ export function materializeParentPlan(
 }
 
 /** The parent an extension table builds over. */
-export interface MaterializeParent {
+interface MaterializeParent {
    /** The parent's identity: its `sourceID` (the keying rule). */
    sourceID: string;
    /** The parent's name in its declaring file; display only. */

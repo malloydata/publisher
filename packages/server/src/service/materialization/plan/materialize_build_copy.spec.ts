@@ -9,7 +9,8 @@ import {
 import { describe, expect, it } from "bun:test";
 import { planPackages } from "../../../test_helpers/materialization_fixture";
 import { accessLiftEdits, applyEdits } from "../text/declaration_text";
-import { addressSQL, buildSQLOf, derivePackagePlan } from "./build_plan";
+import { derivePackagePlan } from "./build_plan";
+import { addressSQL, buildSQLOf } from "./addressing";
 import { compilePackageBuildPlan } from "./build_plan_compile";
 import { planAddressOf } from "./addressing";
 import { type MaterializePlan } from "../domain/table_plans";

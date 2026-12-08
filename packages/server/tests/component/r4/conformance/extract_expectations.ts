@@ -5,34 +5,11 @@
  * What the conformance fixture's `extract` variant expects of a shape or a
  * query that is not answered from its extract exactly as live answers it
  * (extract_conformance.component.spec.ts): a refusal the extracts contract
- * requires (docs/extracts.md), or a known bug, whose tests run as
- * `test.failing` so they turn red when the bug is fixed and the
- * expectation has to go.
+ * requires (docs/extracts.md).
  */
 
 /** The origins the variant runs on. */
 export type ExtractOrigin = "duckdb" | "postgres";
-
-/**
- * A known bug, and what it answers today: the exact text the variant's
- * check reports for a query (its `failure()`), or a substring of the load
- * error for a shape that does not load, on every origin or per origin. With
- * `today`, the test asserts today's wrong output, so a fix, or a change to
- * another wrong output, turns it red; without it, it runs as `test.failing`.
- */
-export interface KnownBug {
-   bug: string;
-   today?: string | Partial<Record<ExtractOrigin, string>>;
-}
-
-/** What `bug` answers today on `origin`, if recorded. */
-export function todayOn(
-   bug: KnownBug | undefined,
-   origin: ExtractOrigin,
-): string | undefined {
-   const today = bug?.today;
-   return typeof today === "string" ? today : today?.[origin];
-}
 
 export interface ExtractExpect {
    /**
@@ -42,8 +19,6 @@ export interface ExtractExpect {
    refusal?: string | Partial<Record<ExtractOrigin, string>>;
    /** Why the refusal is the contract's, in its words. */
    reason?: string;
-   /** A known bug keeps the shape from loading. */
-   bug?: KnownBug;
 }
 
 /** The refusal `expect` names on `origin`, if any. */

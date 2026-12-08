@@ -107,7 +107,7 @@ import {
 } from "./materialization_instructed_run";
 import { isActiveRun, outcomeFor } from "./run_status";
 import { packageRelativeRun, withPackageScope } from "./build_upstreams";
-import { tallySources } from "./run_telemetry";
+import { recordSweptRuns, tallySources } from "./run_telemetry";
 import type { QueryContext } from "../../query_metadata";
 import { packageOwner } from "./table_mark_sql";
 import { Reclaimer, RENAMED_TABLES_KEY } from "./reclaimer";
@@ -297,12 +297,12 @@ function ignoringManagedDestinations(
          return instruction;
       }
       logger.warn(
-         "Ignoring BuildInstruction.destination on a stored table of a managed connection; it is built in the connection. Accepted for one release only: omit destination",
+         "Ignoring BuildInstruction.destination on a stored table of a managed connection; it is built in the connection. Deprecated: omit destination",
          {
             packageName,
             sourceEntityId: instruction.sourceEntityId,
             connectionName: planned.connectionName,
-            destination: instruction.destination,
+            destinationName: instruction.destination,
          },
       );
       recordDeprecatedUsage("build_instruction_destination");
@@ -585,6 +585,9 @@ export class MaterializationService {
    ) {
       const repository = () => this.repository;
       this.lifecycle = new RunLifecycle(repository);
+      // A run a store sweep settled ends here, as a run that settles itself
+      // does in its own telemetry.
+      host.storageManager.onRunsSwept?.(recordSweptRuns);
       this.claims = new TableClaims(repository);
       this.committer = new ManifestCommitter({
          repository,

@@ -21,8 +21,7 @@
  * The compile itself is the served copy's, handed in.
  */
 
-import type { Binding } from "../domain/binding";
-import { stopsReadAt } from "../domain/freshness";
+import { readAt, type Binding } from "../domain/binding";
 
 /** What the cache reads of a compiled copy. */
 export interface LaneCompiled {
@@ -90,14 +89,8 @@ export function readsLapsedAt(
    bindings: readonly Binding[],
    atMs: number,
 ): boolean {
-   return bindings.some((b) => {
-      const at = stopsReadAt({
-         dataAsOf: b.freshAsOf,
-         freshnessWindowSeconds: b.freshnessWindowSeconds,
-         freshnessFallback: b.freshnessFallback,
-      });
-      return at !== undefined && at <= atMs;
-   });
+   const at = new Date(atMs);
+   return bindings.some((b) => !readAt(b, at));
 }
 
 /** Whether two binding lists are the same bindings, by identity, in order. */

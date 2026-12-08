@@ -37,7 +37,7 @@ import {
    compilerBuildId,
    computeSourceEntityId,
    plannedSources,
-} from "./materialization/plan/build_plan";
+} from "./materialization/plan/addressing";
 import { addressText } from "./materialization/plan/addressing";
 import {
    closeCorpus,

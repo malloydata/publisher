@@ -74,14 +74,15 @@ const SHARED = [
    "ExtractNotice",
 ];
 
-/** A v1 component in v0's words: its table, destination and manifest names, and no `tableId`. */
+/** A v1 component in v0's words: its table, destination, manifest and plan-entry names, and no `tableId`. */
 function inV0Words(schema: Schema): Schema {
    const copy = structuredClone(schema);
    delete copy.properties?.tableId;
    const text = JSON.stringify(copy)
       .replaceAll("tableName", "physicalTableName")
       .replaceAll("destinationName", "destination")
-      .replaceAll("RunManifest", "BuildManifest");
+      .replaceAll("RunManifest", "BuildManifest")
+      .replaceAll("target's `BuildPlanEntry`", "target's `PersistSourcePlan`");
    return JSON.parse(text) as Schema;
 }
 
@@ -104,6 +105,15 @@ describe("the extracts contract", () => {
       expect(v1.QueryPathExtract.properties?.tableId).toBeDefined();
    });
 
+   it("v1: a plan entry names its mechanism, and nothing defaults a stored kind", () => {
+      const mechanism = v1.BuildPlanEntry.properties?.mechanism;
+      expect(mechanism?.enum).toEqual(["stored", "extract"]);
+      expect(v1.BuildPlanEntry.required).toContain("mechanism");
+      expect(flat(mechanism?.description)).toContain("`ExtractPlan`");
+      const text = readFileSync(resolve(REPO_ROOT, "api-doc.v1.yaml"), "utf8");
+      expect(text).not.toMatch(/PersistedSourceKind|default: persist/);
+   });
+
    for (const [name, schemas] of [
       ["v0", v0],
       ["v1", v1],
@@ -111,6 +121,7 @@ describe("the extracts contract", () => {
       const table = name === "v0" ? "physicalTableName" : "tableName";
       const destination = name === "v0" ? "destination" : "destinationName";
       const tableId = name === "v1" ? ["tableId"] : [];
+      const entry = name === "v0" ? "PersistSourcePlan" : "BuildPlanEntry";
 
       it(`${name}: no extract component, nor anything else, is marked in development`, () => {
          for (const component of SHARED) {
@@ -129,10 +140,10 @@ describe("the extracts contract", () => {
       });
 
       it(`${name}: the plan entry carries extract and neverLive, both optional`, () => {
-         const plan = schemas.PersistSourcePlan;
+         const plan = schemas[entry];
          expect(plan.properties?.extract?.$ref).toBe(ref("ExtractPlan"));
          expect(plan.required ?? []).not.toContain("extract");
-         for (const schema of ["PersistSourcePlan", "RefusedSource"]) {
+         for (const schema of [entry, "RefusedSource"]) {
             const field = schemas[schema].properties?.neverLive;
             expect(field?.type).toBe("boolean");
             expect(schemas[schema].required ?? []).not.toContain("neverLive");
@@ -1137,7 +1148,7 @@ describe("the extracts contract", () => {
             "as the model writes it and the target,",
          );
       }
-      expect(flat(v1.PersistedSourceKind.description)).toContain(
+      expect(flat(v1.StoredKind.description)).toContain(
          "so `persist` also marks a query-shaped-source extract",
       );
       const v0Plan = v0.PersistSourcePlan.properties?.origin?.description;

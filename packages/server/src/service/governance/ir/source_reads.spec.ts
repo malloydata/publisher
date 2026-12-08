@@ -16,7 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { plannedSources } from "../../materialization/plan/build_plan";
+import { plannedSources } from "../../materialization/plan/addressing";
 import { sourceReads } from "./source_reads";
 
 const ROOT = "file:///reads/";

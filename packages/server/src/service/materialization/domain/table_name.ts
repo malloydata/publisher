@@ -311,6 +311,63 @@ export function readableTableName(args: {
  */
 const RESERVED_TABLE_SUFFIX = /__(?:p[0-9a-f]{8}|v[a-z0-9_]*_[0-9a-f]{8})$/i;
 
+/**
+ * One segment of an author's table path (a container's schema, dataset or
+ * project, or an exact table name): letters, digits, underscores and hyphens.
+ * The path is inlined bare into DDL, so a quote, backtick, `;`, `$` or
+ * whitespace is out. Hyphens and leading digits are in, for hyphenated
+ * BigQuery project ids (`my-proj.mydataset.events`). It must match the
+ * control plane's `PhysicalTableName` grammar, or the two services disagree
+ * on which names are legal.
+ */
+const NAME_SEGMENT = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * Whether every dot-separated segment of `path` is a {@link NAME_SEGMENT}:
+ * the one rule for a container (`#(materialize)`, `#@ persist` and
+ * `#(rollup)` alike, `namespace=` included) and for an exact table name. An
+ * empty path, or an empty segment, is not one.
+ */
+export function isPlainNamePath(path: string): boolean {
+   return path.split(".").every((segment) => NAME_SEGMENT.test(segment));
+}
+
+/**
+ * Why an author's exact table `name=` (`#(materialize)` or `#@ persist`) is
+ * invalid, or undefined: it is not a {@link isPlainNamePath} (it is inlined
+ * into DDL), or its table segment ends the way Publisher names its own
+ * tables (`__p<hash>`, `__v<version>_<hash>`), so it could be another
+ * package's table. A rollup's leaf is not an exact name but the readable
+ * prefix of a name Publisher gives it ({@link isReadablePrefix}).
+ */
+export function tableNameProblem(name: string): string | undefined {
+   if (!isPlainNamePath(name)) {
+      return (
+         `its name= "${name}" is not a plain identifier path: dot-separated ` +
+         "segments of letters, digits, underscores and hyphens, since the " +
+         "name is inlined into the table's DDL"
+      );
+   }
+   if (hasReservedTableSuffix(name)) {
+      return (
+         `its name= "${name}" ends the way Publisher names a package's or a ` +
+         "version's own tables (__p<hash>, __v<version>_<hash>), so it could " +
+         "be another package's table; give it another name="
+      );
+   }
+   return undefined;
+}
+
+/**
+ * Whether a rollup `name=`'s leaf is written as Publisher writes it into the
+ * readable prefix of the table's name, lowercased only: one the name would
+ * rewrite (a space, punctuation, a leading digit, `__`) is refused rather
+ * than changed without notice.
+ */
+export function isReadablePrefix(leaf: string): boolean {
+   return readableSegment(leaf) === leaf.toLowerCase();
+}
+
 /** Whether `name`'s table segment ends the way Publisher's own names do. */
 export function hasReservedTableSuffix(name: string): boolean {
    return RESERVED_TABLE_SUFFIX.test(name.slice(name.lastIndexOf(".") + 1));
