@@ -922,9 +922,10 @@ own: a `watermark=` or `merge_key=` that is not an output column of the target
 - The delta is the rows past a high-water mark Publisher derives from the data,
   `max(<watermark column>)` read `AT (VERSION => <base snapshot>)`, less `lookback=`, on every
   origin; the echoed `watermark` is informational and never read. A row stamped exactly at that
-  mark is not read again. The read is one statement, so the newest value it sees is its new mark:
-  it reads every row there is past the mark, a future-stamped one included, and the next delta
-  derives its mark from them. This is the stored-table range ([Incremental
+  mark is not read again. The read is one statement, so the newest value it sees is its new mark;
+  for a `date` or `timestamp` watermark it reads through the run's clock and the mark is
+  derived from values at or below it, so a future-stamped row moves no mark and is read once its
+  time arrives. This is the stored-table range ([Incremental
   refresh](materialization.md#incremental-refresh)). A chained extract's delta works the same way:
   the mark is derived at the base snapshot, and the delta reads the upstream's rows past it, less
   `lookback=`. No echoed upstream snapshot decides where it starts; the upstream

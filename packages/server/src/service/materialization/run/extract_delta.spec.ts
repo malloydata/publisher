@@ -189,7 +189,7 @@ describe("an incremental commit's range replace", () => {
       });
       expect(g2.entry.extract?.watermark).toBe("2026-01-03 00:00:00");
       expect(reads[1]).toContain(
-         `WHERE ("w" IS NULL OR NOT isfinite("w") OR "w" > TIMESTAMP '2026-01-02 00:00:00.000000')`,
+         `WHERE ("w" IS NULL OR NOT isfinite("w") OR ("w" > TIMESTAMP '2026-01-02 00:00:00.000000' AND "w" <= TIMESTAMP '`,
       );
       expect(await copyAt(g2.entry.extract!.snapshot!)).toEqual([
          "1:2026-01-01 00:00:00",

@@ -27,6 +27,7 @@ import {
    describe,
    expect,
    it,
+   setSystemTime,
 } from "bun:test";
 import { fileLake, type FileLake } from "../../../test_helpers/extract_lake";
 import type { PlannedExtract } from "../domain/extract_generation";
@@ -168,8 +169,10 @@ interface StoredCase {
    originShape?: Shape;
    mergeKeys?: string[];
    lookbackSeconds?: number;
-   /** The refresh's run clock. */
+   /** The seed's and the refresh's run clock. */
    runAt?: Date;
+   /** Later refreshes: the origin each reads, at its own clock. */
+   later?: { origin: Row[]; at: Date }[];
 }
 
 const RUN_AT = new Date("2026-01-02T00:00:00Z");
@@ -178,7 +181,9 @@ interface StoredOutcome {
    recorded?: WatermarkBound;
    recordError?: string;
    step?: IncrementalStep;
-   /** The delta's statements, as one text. */
+   /** Every refresh's step, the first one's and each later one's. */
+   steps?: IncrementalStep[];
+   /** The first delta's statements, as one text. */
    sql: string;
    rows: string[];
 }
@@ -215,6 +220,7 @@ async function storedRefresh(
       wh.dialect,
       lineage,
       wh.quoted(dst),
+      c.runAt ?? RUN_AT,
    );
    await setTable(wh, src, c.originShape ?? c.shape, c.origin);
    if (!recorded.bound) {
@@ -224,37 +230,51 @@ async function storedRefresh(
          rows: await idsAndValues(wh, wh.quoted(dst)),
       };
    }
-   const step = await planIncrementalStep({
-      target: warehouseDeltaTarget({
-         dialect: wh.dialect,
-         runner: wh.runner,
-         quotedTablePath: wh.quoted(dst),
+   const refresh = (covered: WatermarkBound, now: Date) =>
+      planIncrementalStep({
+         target: warehouseDeltaTarget({
+            dialect: wh.dialect,
+            runner: wh.runner,
+            quotedTablePath: wh.quoted(dst),
+            lineage,
+            sourceSQL: `SELECT id, w, v FROM ${wh.quoted(src)}`,
+         }),
          lineage,
-         sourceSQL: `SELECT id, w, v FROM ${wh.quoted(src)}`,
-      }),
-      lineage,
-      ledgerEntry: {
-         sourceEntityId: "sid",
-         coveredThroughValue: recorded.bound.value,
-         coveredThroughType: recorded.bound.malloyType,
-         watermarkDimension: "w",
-         mergeKeyDimensions: mergeKeys,
-         derivedStrategy: lineage.strategy,
-         physicalTableName: lineage.physicalTableName,
-         connectionName: "wh",
-      },
-      forceRefresh: false,
-      now: c.runAt ?? RUN_AT,
-      columns: ["id", "w", "v"],
-      postgresVersionNum: 150000,
-   });
+         ledgerEntry: {
+            sourceEntityId: "sid",
+            coveredThroughValue: covered.value,
+            coveredThroughType: covered.malloyType,
+            watermarkDimension: "w",
+            mergeKeyDimensions: mergeKeys,
+            derivedStrategy: lineage.strategy,
+            physicalTableName: lineage.physicalTableName,
+            connectionName: "wh",
+         },
+         forceRefresh: false,
+         now,
+         columns: ["id", "w", "v"],
+         postgresVersionNum: 150000,
+      });
+   let step = await refresh(recorded.bound, c.runAt ?? RUN_AT);
+   const steps = [step];
+   for (const next of c.later ?? []) {
+      if (step.mode === "delta") {
+         await applyDeltaScript(wh.runner, wh.dialect, step.statements);
+      }
+      const covered =
+         step.mode === "seed" ? recorded.bound : step.coveredThrough!;
+      await setTable(wh, src, c.originShape ?? c.shape, next.origin);
+      step = await refresh(covered, next.at);
+      steps.push(step);
+   }
    if (step.mode === "delta") {
       await applyDeltaScript(wh.runner, wh.dialect, step.statements);
    }
    return {
       recorded: recorded.bound,
-      step,
-      sql: step.mode === "delta" ? step.statements.join("\n") : "",
+      step: steps[0],
+      steps,
+      sql: steps[0].mode === "delta" ? steps[0].statements.join("\n") : "",
       rows: await idsAndValues(wh, wh.quoted(dst)),
    };
 }
@@ -281,6 +301,10 @@ interface ExtractCase {
    mergeKey?: string;
    lookbackSeconds?: number;
    lookbackNumber?: string;
+   /** The clock generations 1 and 2 build at; the real one when absent. */
+   at?: Date;
+   /** Later generations: the origin each reads, at its own clock. */
+   later?: { origin: Row[]; at: Date }[];
 }
 
 interface ExtractOutcome {
@@ -435,25 +459,43 @@ async function extractRefresh(
          failure: result.failures[planned.sourceEntityId],
       };
    };
-   const g1 = await build(1);
-   expect(g1.failure).toBeUndefined();
-   await setTable(wh, src, c.originShape ?? c.shape, c.origin);
-   shape = c.originShape ?? c.shape;
-   const g2 = await build(2, g1.entry);
-   const snapshot = (g2.entry ?? g1.entry).extract!.snapshot!;
-   const rows = await lake.query(
-      `SELECT CAST(id AS INTEGER) AS id, CAST(v AS INTEGER) AS v FROM lake.main.${G1_TABLE} AT (VERSION => ${snapshot}) ORDER BY id, v`,
-   );
-   return {
-      read: reads[1] ?? "",
-      ...(g2.failure
-         ? { failure: { reason: g2.failure.reason, code: g2.failure.code } }
-         : {}),
-      ...(g2.entry?.extract?.watermark !== undefined
-         ? { watermark: g2.entry.extract.watermark }
-         : {}),
-      rows: rows.map((r) => `${String(r.id)}:${String(r.v)}`),
-   };
+   if (c.at) setSystemTime(c.at);
+   try {
+      const g1 = await build(1);
+      expect(g1.failure).toBeUndefined();
+      await setTable(wh, src, c.originShape ?? c.shape, c.origin);
+      shape = c.originShape ?? c.shape;
+      let g2 = await build(2, g1.entry);
+      const first = g2;
+      let generation = 2;
+      for (const next of c.later ?? []) {
+         expect(g2.failure).toBeUndefined();
+         await setTable(wh, src, c.originShape ?? c.shape, next.origin);
+         setSystemTime(next.at);
+         g2 = await build(++generation, g2.entry);
+      }
+      return await outcome(first, (g2.entry ?? g1.entry).extract!.snapshot!);
+   } finally {
+      setSystemTime();
+   }
+   async function outcome(
+      g2: Awaited<ReturnType<typeof build>>,
+      snapshot: number,
+   ): Promise<ExtractOutcome> {
+      const rows = await lake.query(
+         `SELECT CAST(id AS INTEGER) AS id, CAST(v AS INTEGER) AS v FROM lake.main.${G1_TABLE} AT (VERSION => ${snapshot}) ORDER BY id, v`,
+      );
+      return {
+         read: reads[1] ?? "",
+         ...(g2.failure
+            ? { failure: { reason: g2.failure.reason, code: g2.failure.code } }
+            : {}),
+         ...(g2.entry?.extract?.watermark !== undefined
+            ? { watermark: g2.entry.extract.watermark }
+            : {}),
+         rows: rows.map((r) => `${String(r.id)}:${String(r.v)}`),
+      };
+   }
 }
 
 // ─── The cases ──────────────────────────────────────────────────────────────
@@ -524,7 +566,7 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
             origin,
          });
          expect(out.read).toContain(
-            `("w" IS NULL OR NOT isfinite("w") OR "w" > TIMESTAMP '2026-01-01 12:00:00.000000')`,
+            `("w" IS NULL OR NOT isfinite("w") OR ("w" > TIMESTAMP '2026-01-01 12:00:00.000000' AND "w" <= TIMESTAMP '`,
          );
          expect(out.rows).toEqual(["1:1", "2:1"]);
       });
@@ -550,20 +592,6 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
          expect(out.rows).toEqual(["1:1", "2:1", "3:1", "4:1"]);
       });
 
-      it("stored, timestamp: a row stamped past the run's clock is read, and is the new mark", async () => {
-         const out = await storedRefresh(wh, {
-            shape: TS,
-            seed: SEED,
-            origin: [...SEED, [3, ts("2026-01-03 00:00:00"), 1]],
-         });
-         expect(stepOf(out.step)).toEqual({
-            mode: "delta",
-            start: "2026-01-01 12:00:00",
-            end: "2026-01-03 00:00:00",
-         });
-         expect(out.rows).toEqual(["1:1", "2:1", "3:1"]);
-      });
-
       it("extract, number: read, with no upper bound", async () => {
          const out = await extractRefresh(lake, wh, {
             shape: NUM,
@@ -575,12 +603,79 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
          expect(out.rows).toEqual(["1:1", "2:1", "3:1", "4:1"]);
          expect(out.watermark).toBe("30");
       });
+   });
 
-      it("extract, timestamp: a row stamped in the future is read", async () => {
+   describe("a future-dated row", () => {
+      // Row 5 is stamped 2026-01-03; row 3 is new below the clock. Row 4,
+      // stamped before row 5 but after the first run's clock, lands later.
+      const F = ts("2026-01-03 00:00:00");
+      const first: Row[] = [
+         ...SEED,
+         [3, ts("2026-01-01 13:00:00"), 1],
+         [5, F, 1],
+      ];
+      const second: Row[] = [...first, [4, ts("2026-01-02 06:00:00"), 1]];
+      const later = [
+         { origin: second, at: new Date("2026-01-02T12:00:00Z") },
+         { origin: second, at: new Date("2026-01-04T00:00:00Z") },
+      ];
+
+      it("stored: moves no mark, skips no later row, and is read in the first run after its time", async () => {
+         const out = await storedRefresh(wh, {
+            shape: TS,
+            seed: SEED,
+            origin: first,
+            later,
+         });
+         expect(out.steps?.map(stepOf)).toEqual([
+            {
+               mode: "delta",
+               start: "2026-01-01 12:00:00",
+               end: "2026-01-02T00:00:00",
+            },
+            {
+               mode: "delta",
+               start: "2026-01-01 13:00:00",
+               end: "2026-01-02T12:00:00",
+            },
+            {
+               mode: "delta",
+               start: "2026-01-02 06:00:00",
+               end: "2026-01-03 00:00:00",
+            },
+         ]);
+         expect(out.rows).toEqual(["1:1", "2:1", "3:1", "4:1", "5:1"]);
+      });
+
+      it("stored: the first run leaves it unread", async () => {
+         const out = await storedRefresh(wh, {
+            shape: TS,
+            seed: SEED,
+            origin: first,
+         });
+         expect(out.rows).toEqual(["1:1", "2:1", "3:1"]);
+      });
+
+      it("extract: moves no mark, skips no later row, and is read in the first run after its time", async () => {
          const out = await extractRefresh(lake, wh, {
             shape: TS,
             seed: SEED,
-            origin: [...SEED, [3, ts("2026-01-03 00:00:00"), 1]],
+            origin: first,
+            at: new Date("2026-01-02T00:00:00Z"),
+            later,
+         });
+         expect(out.read).toContain(
+            `"w" > TIMESTAMP '2026-01-01 12:00:00.000000' AND "w" <= TIMESTAMP '2026-01-02 00:00:00.000'`,
+         );
+         expect(out.rows).toEqual(["1:1", "2:1", "3:1", "4:1", "5:1"]);
+      });
+
+      it("extract: the first run leaves it unread", async () => {
+         const out = await extractRefresh(lake, wh, {
+            shape: TS,
+            seed: SEED,
+            origin: first,
+            at: new Date("2026-01-02T00:00:00Z"),
          });
          expect(out.rows).toEqual(["1:1", "2:1", "3:1"]);
       });

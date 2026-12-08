@@ -1488,13 +1488,29 @@ export interface UpstreamBounds {
    };
 }
 
-/** A range end, capped at `atMost` (a time watermark's) when it is earlier. */
-function cappedEnd(
-   end: { bound?: WatermarkBound; error?: string },
+/**
+ * A date or timestamp mark no later than the run's clock `now`: a row stamped
+ * in the future moves no mark, so no later row stamped before it is skipped,
+ * and it is read by the first run after its time. A number or string mark
+ * has no clock and is the source's newest value.
+ */
+function atMostClock<T extends { bound?: WatermarkBound }>(
+   mark: T,
+   now: Date,
+): T {
+   const type = mark.bound?.malloyType;
+   return type && isTimeWatermark(type)
+      ? cappedEnd(mark, canonicalBoundValue(type, now))
+      : mark;
+}
+
+/** A range end, capped at `atMost` when it is earlier. */
+function cappedEnd<T extends { bound?: WatermarkBound }>(
+   end: T,
    atMost: WatermarkBound | undefined,
-): { bound?: WatermarkBound; error?: string } {
+): T {
    return end.bound && atMost && compareBounds(atMost, end.bound) < 0
-      ? { bound: atMost }
+      ? { ...end, bound: atMost }
       : end;
 }
 
@@ -1752,9 +1768,9 @@ export async function planIncrementalStep(inputs: {
    }
    const start = lower.bound;
    // The new mark: the source's newest watermark, one extra pass over the
-   // source query per refresh.
+   // source query per refresh, no later than the run's clock.
    const end = cappedEnd(
-      await target.probeSourceFrontier(),
+      atMostClock(await target.probeSourceFrontier(), inputs.now),
       inputs.upstream?.endAtMost,
    );
    if (!end.bound) {
@@ -1893,24 +1909,28 @@ async function storedColumnsNarrower(
 /**
  * The boundary to record after a SEED, read from the freshly built TARGET: its
  * `MAX(watermark)` is the source's newest value when the seed read it, cheaper
- * than re-running the source.
+ * than re-running the source, no later than the run's clock ({@link atMostClock}).
  *
  * A NULL maximum records nothing, so the next run seeds again: a boundary from an
  * empty seed would exclude every historical row that arrives later.
  */
-export function seedCoveredThrough(
+export async function seedCoveredThrough(
    runner: SqlRunner,
    dialect: string,
    lineage: IncrementalLineage,
    quotedTablePath: string,
+   now: Date,
 ): Promise<{ bound?: WatermarkBound; error?: string; errorCode?: string }> {
    const watermark = lineage.watermarkName;
-   return probeMaxWatermark(
-      runner,
-      dialect,
-      `SELECT ${quoteIdentifier(watermark, dialect)} FROM ${quotedTablePath}`,
-      watermark,
-      lineage.watermarkType,
+   return atMostClock(
+      await probeMaxWatermark(
+         runner,
+         dialect,
+         `SELECT ${quoteIdentifier(watermark, dialect)} FROM ${quotedTablePath}`,
+         watermark,
+         lineage.watermarkType,
+      ),
+      now,
    );
 }
 

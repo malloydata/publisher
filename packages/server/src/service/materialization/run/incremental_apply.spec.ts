@@ -1551,16 +1551,27 @@ describe("seedCoveredThrough", () => {
          return { rows: [{ watermark_max: max }] };
       };
 
-   it("records the table's max for a time watermark, a future-dated one included", async () => {
+   const NOW = new Date("2024-07-01T12:00:00Z");
+
+   it("records the table's max for a time watermark, no later than the run's clock", async () => {
       // The table's newest value is the mark its seed read through; the next
-      // delta reads past it.
-      const result = await seedCoveredThrough(
-         runner("2025-01-01"),
-         "postgres",
-         LINEAGE,
-         `"analytics"."daily"`,
-      );
-      expect(result.bound).toEqual({ malloyType: "date", value: "2025-01-01" });
+      // delta reads past it. A future-dated row moves no mark.
+      const seed = (max: string) =>
+         seedCoveredThrough(
+            runner(max),
+            "postgres",
+            LINEAGE,
+            `"analytics"."daily"`,
+            NOW,
+         );
+      expect((await seed("2024-06-20")).bound).toEqual({
+         malloyType: "date",
+         value: "2024-06-20",
+      });
+      expect((await seed("2025-01-01")).bound).toEqual({
+         malloyType: "date",
+         value: "2024-07-01",
+      });
    });
 
    it("records the table's max for a number watermark", async () => {
@@ -1569,6 +1580,7 @@ describe("seedCoveredThrough", () => {
          "postgres",
          { ...LINEAGE, watermarkName: "seq", watermarkType: "number" },
          `"analytics"."daily"`,
+         NOW,
       );
       expect(result.bound).toEqual({ malloyType: "number", value: "42" });
    });
@@ -1583,6 +1595,7 @@ describe("seedCoveredThrough", () => {
          "postgres",
          LINEAGE,
          `"analytics"."daily"`,
+         NOW,
       );
       expect(result.bound).toBeUndefined();
    });

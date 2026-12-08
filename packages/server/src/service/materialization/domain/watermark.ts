@@ -20,7 +20,10 @@
  * | watermark types | {@link STORED_WATERMARK_TYPES} | a date, timestamp or timestamptz, a number, or a `compare="exact"` string ({@link watermarkLookback}) |
  * | `lookback=` | a duration, on a date or timestamp watermark, with a `merge_key=` ({@link STORED_LOOKBACK_TYPES}, at most {@link MAX_LOOKBACK_SECONDS}; the planner's rule 13, plan/incremental_policy.ts) | a duration on a temporal watermark, a number in the column's own units on a numeric one, none on a string; no `merge_key=` needed |
  * | previous mark | the run store's recorded boundary, capped by the newest stored value (run/incremental_apply.ts) | the copy's newest value at the base snapshot ({@link markSql}) |
- * | new mark | the source's newest value, read before the delta and recorded once it commits; a non-finite one is refused | the read's own snapshot: no literal; NaN and ±Infinity rows are in every delta as NULL ones are |
+ * | new mark | the source's newest value, read before the delta and recorded once it commits; a non-finite one is refused | the read's own snapshot; NaN and ±Infinity rows are in every delta as NULL ones are |
+ *
+ * In both, a date or timestamp mark is no later than the run's clock
+ * ({@link clockText}): a future-stamped row moves no mark.
  *
  * For an extract:
  *
@@ -131,16 +134,39 @@ export function watermarkLookback(
 
 /**
  * `max(column)` (`column` quoted, DuckDB) over the values a watermark of
- * Malloy type `type` can be bounded by: never NaN or ±Infinity.
+ * Malloy type `type` can be bounded by: never NaN or ±Infinity, and none
+ * past `atMost` (a DuckDB literal) when given.
  */
-export function finiteMaxSql(column: string, type: string): string {
+export function finiteMaxSql(
+   column: string,
+   type: string,
+   atMost?: string,
+): string {
    const finite =
       type === "number"
          ? `isfinite(${column}::DOUBLE)`
          : TEMPORAL.has(type)
            ? `isfinite(${column})`
            : undefined;
-   return finite ? `max(${column}) FILTER (WHERE ${finite})` : `max(${column})`;
+   const terms = [finite, atMost && `${column} <= ${atMost}`].filter(Boolean);
+   return terms.length > 0
+      ? `max(${column}) FILTER (WHERE ${terms.join(" AND ")})`
+      : `max(${column})`;
+}
+
+/**
+ * The run's clock `now` as a mark's text for a date or timestamp watermark
+ * of Malloy type `type` (as {@link markSql} writes one, in UTC), which caps
+ * every such mark: a row stamped in the future moves no mark, and is read
+ * by the first run after its time. Undefined for a number or string, which
+ * have no clock.
+ */
+export function clockText(type: string, now: Date): string | undefined {
+   if (!TEMPORAL.has(type)) return undefined;
+   const iso = now.toISOString();
+   return type === "date"
+      ? iso.slice(0, 10)
+      : iso.slice(0, 23).replace("T", " ");
 }
 
 /**
@@ -148,7 +174,8 @@ export function finiteMaxSql(column: string, type: string): string {
  * `column` in `relation` (quoted, read at `snapshot`) less `lookback`, as
  * text: a date `YYYY-MM-DD`; a timestamp `YYYY-MM-DD HH:MM:SS.ffffff` (a
  * timestamptz in UTC); a number as DuckDB writes it exactly; a string as
- * it is. NULL when every value is NULL. The session reads in UTC.
+ * it is. NULL when every value is NULL. Over values at or below `atMost` (a
+ * DuckDB literal, the run's clock), when given. The session reads in UTC.
  */
 export function markSql(
    relation: string,
@@ -156,8 +183,9 @@ export function markSql(
    column: string,
    type: string,
    lookback: Lookback,
+   atMost?: string,
 ): string {
-   const max = finiteMaxSql(duckdbIdent(column), type);
+   const max = finiteMaxSql(duckdbIdent(column), type, atMost);
    const back = lookback.seconds ?? 0;
    let expr: string;
    switch (type) {

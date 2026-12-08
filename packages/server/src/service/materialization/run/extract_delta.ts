@@ -8,8 +8,9 @@
  * data at that snapshot (less `lookback=`), reads the origin's rows past
  * it, NULL and non-finite watermarks included, replaces what they replace
  * (by `merge_key=`, else the range), and claims and tags its generation.
- * The read is one statement, so its own snapshot is the new mark: it needs
- * no upper bound.
+ * Its new mark is the read's own snapshot, and for a date or timestamp
+ * watermark no later than the run's clock, so a future-stamped row is read
+ * once its time arrives.
  */
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
@@ -21,6 +22,7 @@ import type {
    StoredTableFacts,
 } from "../domain/extract_generation";
 import {
+   clockText,
    deltaPredicate,
    finiteMaxSql,
    markSql,
@@ -203,18 +205,37 @@ export async function commitDelta(
    const originType = chained ? undefined : column.originType;
    const dialect = chained ? STORAGE_DIALECT : planned.originDialect;
    const watermark = quoteIdentifier(incremental.watermark, STORAGE_DIALECT);
+   // The run's clock, which caps a date or timestamp mark: a future-stamped
+   // row moves no mark, and is read once its time arrives.
+   const clock = clockText(kind, new Date());
+   /** The range past `mark` and through the clock, as literals in `inDialect`. */
+   const pastMark = (mark: string, inDialect: string, origin?: string) => ({
+      after: watermarkLiteralSql(kind, mark, inDialect, origin),
+      ...(clock !== undefined
+         ? { through: watermarkLiteralSql(kind, clock, inDialect, origin) }
+         : {}),
+   });
    /**
-    * The high-water mark, from the data the base holds, less lookback=;
-    * never the watermark an entry echoes. Undefined when every stored
-    * watermark is NULL: the delta is then every origin row.
+    * The high-water mark, from the data the base holds at or below the
+    * clock, less lookback=; never the watermark an entry echoes. Undefined
+    * when no stored watermark is: the delta is then every origin row.
     */
    const markAt = async (baseSnapshot: number) => {
       const [mark] = await rowsOf(
          session,
-         markSql(target, baseSnapshot, incremental.watermark, kind, {
-            seconds: incremental.lookbackSeconds,
-            number: incremental.lookbackNumber,
-         }),
+         markSql(
+            target,
+            baseSnapshot,
+            incremental.watermark,
+            kind,
+            {
+               seconds: incremental.lookbackSeconds,
+               number: incremental.lookbackNumber,
+            },
+            clock === undefined
+               ? undefined
+               : watermarkLiteralSql(kind, clock, STORAGE_DIALECT),
+         ),
       );
       return mark?.mark === null || mark?.mark === undefined
          ? undefined
@@ -234,9 +255,7 @@ export async function commitDelta(
             originColumn,
             text === undefined
                ? undefined
-               : {
-                    after: watermarkLiteralSql(kind, text, dialect, originType),
-                 },
+               : pastMark(text, dialect, originType),
             boundOf(kind, originColumn, dialect),
             subselectFor(dialect),
          ),
@@ -276,7 +295,7 @@ export async function commitDelta(
                ? undefined
                : deltaPredicate(
                     watermark,
-                    { after: watermarkLiteralSql(kind, text, STORAGE_DIALECT) },
+                    pastMark(text, STORAGE_DIALECT),
                     boundOf(kind, watermark, STORAGE_DIALECT),
                  );
          for (const statement of replaceStatements({
