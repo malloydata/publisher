@@ -262,11 +262,13 @@ function planSourcePersistedViews(
       const annotations = new Annotations({ notes } as ConstructorParameters<
          typeof Annotations
       >[0]);
-      // A keyed `#@ persist` line is `persist-retired-key` alone, as on a
-      // named query: what its keys say is not judged again.
-      const retired = persistKeysRetiredFindings(annotations, "view");
-      if (retired.length > 0) {
-         for (const finding of retired) {
+      // `storage=` on a view is retired, named or empty: reported as that,
+      // never as a placement it cannot have.
+      const storage = persistKeysRetiredFindings(annotations, "view").filter(
+         (f) => f.key === "storage",
+      );
+      if (storage.length > 0) {
+         for (const finding of storage) {
             refuse(`${finding.message}; ${finding.rewrite}`, {
                malformed: finding.code,
             });
@@ -284,11 +286,10 @@ function planSourcePersistedViews(
       if (!tag?.has("persist")) continue;
       // The key set is closed, as on a source: an unknown or retired key
       // (`partition=`) is invalid.
-      const keyFindings = readRouteTag(
-         annotations,
-         "@",
-         RECOGNIZED_PERSIST_KEYS,
-      ).findings;
+      const keyFindings = [
+         ...readRouteTag(annotations, "@", RECOGNIZED_PERSIST_KEYS).findings,
+         ...persistKeysRetiredFindings(annotations, "view"),
+      ];
       if (keyFindings.length > 0) {
          for (const finding of keyFindings) {
             refuse(
