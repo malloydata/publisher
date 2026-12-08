@@ -903,7 +903,7 @@ export interface StorageInference {
    casts: { column: string; type: string }[];
    /** Columns whose ordering changes once extracted (`extract-collation-order`). */
    orderings: string[];
-   /** What still refuses it: each fails the load (or, from the origin's state, outlasts a bound generation). */
+   /** What still refuses it: from the text, each fails the load; from the origin's state, the outcome rule decides it (extract_origin_state.ts). */
    refusals: { code: string; message: string; why?: string }[];
 }
 

@@ -157,9 +157,9 @@ whose compiled definition holds what a copy of its rows cannot carry, and a sour
 table, fail the load (`extract-not-query`). A source built on a name whose root its origin's state
 kept the load from compiling is copied from its text and carries that state as its finding, under
 the outcome rule ([Findings](#findings)): an origin that cannot be reached
-(`extract-origin-unreachable`) never fails the load, and refuses that extract alone until it
-answers; one that answers without what the file reads (`extract-origin-incompatible`) fails the
-load. Either way, a generation bound at its address keeps serving.
+(`extract-origin-unreachable`), or one that answers without what the file reads
+(`extract-origin-incompatible`), never fails the load, and refuses that extract alone until it
+answers. Either way, a generation bound at its address keeps serving.
 
 Running the target answers from its stored copy, never live; readers may still write
 `<connection>.table('<name>')`. Another definition that reads the target (`source: x is q extend
@@ -348,8 +348,8 @@ Origin rules the type mapping and the collation reads carry:
   An origin column that compares otherwise (a DuckDB column collated `NOCASE` or `NOACCENT`
   included) is handled like any origin's: a hand-written extract declares `compare="exact"` on it,
   and the rewrite infers it. Snowflake's punctuation-insensitive `-pi` has no declaration: a
-  hand-written extract over such a column is refused alone (`extract-collation-unsupported`), and a
-  rewritten declaration fails the load.
+  hand-written extract over such a column, and a rewritten declaration, is refused alone
+  (`extract-collation-unsupported`).
 - **SQL Server.** No SQL Server collation compares as the copy does: every one ignores trailing
   spaces (`N'a' = N'a '`), a `_BIN2` collation included, so every text column is declared
   `compare="exact"` (the rewrite infers it). `bit`, `tinyint`, `smallint` and `int` map to
@@ -533,12 +533,12 @@ its place. On a view or a named query `storage=` already fails the load, as
   root with no name to start from is not one (`extract-not-query`, the load fails, as it would
   with the origin up). Only a source built on a name, whose shape the compiler alone can tell, is
   undecided. Its bound generation keeps serving, warned, only while its decision digest matches
-  (below). With none, an origin that cannot be reached refuses that extract alone
-  (`extract-origin-unreachable`; its readers answer 409 `EXTRACT_REFUSED`, and the package keeps
-  loading), while an origin that answers without what the file reads (a table it does not hold, a
-  copy the file reads through `.table()` not built yet), or refuses the connection for its
-  credentials or configuration, is `extract-origin-incompatible` and fails the load, its message
-  naming the read and the file's compile errors, an author's own included. Unreachable is the
+  (below). With none, that extract alone is refused (its readers answer 409 `EXTRACT_REFUSED`, and
+  the package keeps loading): an origin that cannot be reached is `extract-origin-unreachable`, and
+  one that answers without what the file reads (a table it does not hold, a copy the file reads
+  through `.table()` not built yet), or refuses the connection for its credentials or
+  configuration, is `extract-origin-incompatible`, its message naming the read and the file's
+  compile errors, an author's own included. Unreachable is the
   transient-failure verdict of the driver's error code (each attempt's, for an aggregate of
   them), or of its message when it has none: a refused or lost connection, a connect timeout, and
   a schema read whose driver said nothing; a refused login, an unknown database or host, and a
@@ -585,38 +585,37 @@ its place. On a view or a named query `storage=` already fails the load, as
   reader) that sets `timezone:`, over a truncation the copy holds in the build's zone, is refused
   at query time, as for any extract (`EXTRACT_TIMEZONE_REFUSED`, below), unless the zone it sets
   is the build's own.
-- **Failure scope.** A declaration the rewrite cannot convert **fails the whole package's load**,
-  one `<file>:<line>: [<code>] <message>` line per declaration, each naming a fix that edits the
-  source (a generated extract has no text of its own to edit). That covers a gate or a given the
-  extract would read; a column given an inferred `compare="exact"` (a deny-list term fails open
-  over it) that an access gate or a `where:` reads, on the target (kept on the re-root), on any
-  source in the package that reads it through any chain of names and imports, or in a model-level
-  gate note of their files: the gates and `where:` terms of each such source are resolved through
-  its file compiled as written to every field they read and every field those are computed from
-  (a dimension, a rename, a join, a query stage), and each named query that reads it is compiled
-  too, its own `where:` and stage filters resolved the same way; when any of them cannot be
-  resolved, or a notebook in the package imports a model (its cells are not read), every column
-  the rewrite would infer exact is refused; two `storage=` declarations on
-  one definition (`#(materialize)` and `#@ persist`); one note over a statement that defines
-  several; an unmappable
-  column; a column that compares punctuation-insensitively (`extract-collation-unsupported`), which
-  no inferred `compare=` can acknowledge; a definition that cannot be carried, a source rooted on a table, a chained upstream in another package, a managed-database origin, a MotherDuck
-  origin, and no managed DuckLake connection over the destination. A hand-written `#(extract)`
-  follows the same outcome rule for the findings both can raise ([Findings](#findings)).
-- **Origin state, with a generation bound.** Three of those findings can come from the origin's
-  state rather than the author's text: a column retyped at the origin to a type with no exact stored
-  type, a gate column recollated so that it compares case-insensitively, and any column recollated
-  punctuation-insensitively (`-pi`). When the declaration
-  has a generation bound at its current address, in the manifest bound at (re)load or, with no
-  manifest, in this server's own run store (a standalone run's generation, read before the
-  compile), such a finding,
-  like an origin that cannot be reached or that answers without what its query reads, does not
-  fail the load (the same rule a hand-written extract follows, under
+- **Failure scope.** A declaration the rewrite cannot convert for what its text says **fails the
+  whole package's load**, one `<file>:<line>: [<code>] <message>` line per declaration, each
+  naming a fix that edits the source (a generated extract has no text of its own to edit). That
+  covers a gate or a given the extract would read; two `storage=` declarations on one definition
+  (`#(materialize)` and `#@ persist`); one note over a statement that defines several; a
+  definition that cannot be carried, a source rooted on a table, a chained upstream in another
+  package, a managed-database origin, a MotherDuck origin, and no managed DuckLake connection over
+  the destination. A hand-written `#(extract)` follows the same outcome rule for the findings both
+  can raise ([Findings](#findings)).
+- **Origin state.** A finding the origin's state raises refuses that extract alone, never the
+  package's load: its readers answer 409 `EXTRACT_REFUSED`, `/status` reports it `refused` with its
+  `finding`, and the rest of the package loads and serves. That covers an unmappable column; a
+  column that compares punctuation-insensitively (`extract-collation-unsupported`), which no
+  inferred `compare=` can acknowledge; and a column given an inferred `compare="exact"` (a
+  deny-list term fails open over it) that an access gate or a `where:` reads, on the target (kept
+  on the re-root), on any source in the package that reads it through any chain of names and
+  imports, or in a model-level gate note of their files (`extract-collation-unacknowledged`): the
+  gates and `where:` terms of each such source are resolved through its file compiled as written
+  to every field they read and every field those are computed from (a dimension, a rename, a
+  join, a query stage), and each named query that reads it is compiled too, its own `where:` and
+  stage filters resolved the same way; when any of them cannot be resolved, or a notebook in the
+  package imports a model (its cells are not read), every column the rewrite would infer exact is
+  refused. An origin that cannot be reached, or that answers without what its query reads, is
+  refused alone the same way.
+- **Origin state, with a generation bound.** When the declaration has a generation bound at its
+  current address, in the manifest bound at (re)load or, with no manifest, in this server's own
+  run store (a standalone run's generation, read before the compile), a finding of its origin's
+  state does not refuse it (the same rule a hand-written extract follows, under
   [Findings](#findings)): the extract stays `bound` and keeps serving that generation, with a
-  package warning naming the finding, and the next build fails without changing what serves. With
-  no bound generation it fails the load, except an origin that cannot be reached
-  (`extract-origin-unreachable`), which never fails the load: that extract is refused alone and its
-  readers answer 409. Findings from the text alone always fail the load.
+  package warning naming the finding, and the next build fails without changing what serves.
+  Findings from the text alone always fail the load.
 - **Rollups.** A rollup (`#(rollup)`, `#@ preaggregate`) over a rewritten base is refused alone (`rollup-not-built`, reason `extract_reader_stored`, naming both fixes: drop the rollup, or drop `storage=` from the base); the package keeps loading. A
   `#(rollup) storage=` or `#@ preaggregate storage=` over a base that is not rewritten drops
   `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse.
@@ -656,7 +655,7 @@ its place. On a view or a named query `storage=` already fails the load, as
     `joins (j)`, `dimensions read through a join (d)`, `primary_key (id)`, `timezone (<zone>)`,
     `internal fields (f)`, `private fields (f)`, `classified fields (f)`, `access annotations
     (#(carries))`), then `and <N> more`.
-  - `extract-origin-unreachable` (refused alone) or `extract-origin-incompatible` (fails the load),
+  - `extract-origin-unreachable` or `extract-origin-incompatible`, each refused alone,
     for a declaration undecided at load, with no generation bound at its address: `<origin>:
     <read error>[; <file> does not compile as written (<errors>)]: whether <q>'s storage="<dest>"
     converts could not be decided at load`. And `extract-origin-unreachable`, refused alone
@@ -676,15 +675,16 @@ its place. On a view or a named query `storage=` already fails the load, as
     covers <names>, defined in one statement: give each its own statement and note, or drop
     storage=`.
   - `extract-collation-unacknowledged`, for an inferred-exact column an access gate or a
-    given-reading `where:` reads, on the target or on a definition that reads it: `<q>'s access
+    given-reading `where:` reads, on the target or on a definition that reads it, which refuses
+    the extract alone and is its `finding`'s message rather than a load line: `<q>'s access
     gate, or one on a source that reads it, reads <column>, which compares differently at
     the origin, or whose comparison could not be read: extracted, it compares exactly, so a
     deny-list term over it could fail open. Change <column>'s collation at the origin, keep the gate
     off <column>, or drop storage= from <q>`; when the gates cannot be resolved, `<q>'s access
     gates, or those of a source that reads it, cannot be resolved to the columns they read, and
     <column> may be one of them, which compares differently at the origin, …` with the same rest.
-  - Any other describe finding that refuses the extract: the finding's message, then `: change <q>'s
-    own query, or drop storage= from it`.
+  - Any other describe finding from the text that refuses the extract: the finding's message, then
+    `: change <q>'s own query, or drop storage= from it`.
   - `rollup-not-built` (reason `extract_reader_stored`), for a rollup on a rewritten source (refused alone, a warning, not a
     load line): `<q> stores a table over <q>, which reads the extract into <target>: an extract's
     refresh would not rebuild it. Drop the rollup, or drop storage= from <q>`.
@@ -1107,9 +1107,8 @@ hand-written extract and a generated one alike:
 
 | Finding | No generation bound | A generation bound at its address |
 |---|---|---|
-| an author's or a configuration's: `extract-caller-dependent`, `extract-key-not-output`, `extract-table-unqualified`, `extract-file-outside-package`, `extract-connection-identity-incomplete`, `extract-origin-unsupported` | the package's load fails | the package's load fails |
-| the origin's state: `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported`, `extract-origin-incompatible` | the package's load fails | it holds: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming the finding, and its next build fails without changing what serves |
-| `extract-origin-unreachable` | that extract alone is refused: its readers fail `EXTRACT_REFUSED`, and the rest of the package serves | it holds, as above |
+| the author's text or the configuration: `extract-caller-dependent`, `extract-key-not-output`, `extract-table-unqualified`, `extract-file-outside-package`, `extract-connection-identity-incomplete`, `extract-origin-unsupported`, and every declaration finding (`extract-not-query`, `extract-invalid`, `extract-raw-sql`, `extract-destination-unconfigured`, `extract-origin-unconfigured`, `extract-into-invalid`, `extract-unknown-key`, `extract-refined`, `extract-refinement-filters-output`, `extract-target-duplicate`, `extract-in-notebook`, `extract-and-stored`, `extract-unparseable`) | the package's load fails | the package's load fails |
+| the origin's state: `extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported` | that extract alone is refused: its readers fail `EXTRACT_REFUSED`, `/status` reports it `refused` with its `finding`, and the rest of the package serves | it holds: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming the finding, and its next build fails without changing what serves |
 | `extract-upstream-refused` | that extract alone is refused, as above | that extract alone is refused: it reads a stored table the build plan refused, and is never built from the origin's raw rows |
 
 An extract's address is computed from its text and its connections' dataset identities, and a
@@ -1136,10 +1135,10 @@ the load read it reuses the load's describe, so its origin is not asked again.
 
 A load that fails names each finding as a `<file>:<line>: [<code>] <message>` line, under "The
 package's #(extract) declarations cannot be bound:". A held extract is not a `refusedSources`
-entry. A code this table does not list fails the load. Every extract, hand-written or generated,
+entry. Every code is in exactly one row: none is decided by default. Every extract, hand-written or generated,
 reads its origin's types and collations at load (its describe), as well as at each build: a new
-hand-written extract over a case-insensitive column, or a numeric with no precision, fails the
-load until its query or its `#(column) compare=` acknowledges it, and one an origin's change
+hand-written extract over a case-insensitive column, or a numeric with no precision, is refused
+alone until its query or its `#(column) compare=` acknowledges it, and one an origin's change
 breaks after it was built holds its bound generation. A chained extract, read from another
 extract's copy, is not described. Each finding is an `ExtractFinding`
 (`ExtractFindingCode`): `code`, `severity`, `location`

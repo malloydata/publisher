@@ -3500,10 +3500,10 @@ export class ExtractBinder {
     * extracts.md, "Rewritten `storage=` declarations"): `compare="exact"`
     * inferred on each column its describe finds case-insensitive or
     * unread, a cast on each unconstrained numeric, and the connection's
-    * default project on a BigQuery table that names none. Anything else
-    * that would refuse one fails the load ({@link ExtractDeclarationError}),
-    * but a finding of the origin's state on one with a generation bound at
-    * its address, which keeps serving it, warned.
+    * default project on a BigQuery table that names none. A finding from
+    * the text fails the load ({@link ExtractDeclarationError}); one of the
+    * origin's state is left to the outcome rule ({@link assertLoadOutcomes}),
+    * which refuses that extract alone, or holds a bound generation.
     */
    private async deriveGenerated(
       scan: ExtractScan,
@@ -3545,7 +3545,7 @@ export class ExtractBinder {
          if (rewritten?.undecided !== undefined) {
             // Undecided: its origin could not be read to decide the rewrite.
             // A generation bound at its address (built when it was decided)
-            // keeps serving, warned; with none, the load fails, on the
+            // keeps serving, warned; with none, it is refused alone, on the
             // origin's state.
             derived.set(
                d,
