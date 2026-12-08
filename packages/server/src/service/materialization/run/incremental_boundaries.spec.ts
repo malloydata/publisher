@@ -685,12 +685,12 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
             {
                mode: "delta",
                start: "2026-01-01 12:00:00",
-               end: "2026-01-02T00:00:00",
+               end: "2026-01-02 00:00:00",
             },
             {
                mode: "delta",
                start: "2026-01-01 13:00:00",
-               end: "2026-01-02T12:00:00",
+               end: "2026-01-02 12:00:00",
             },
             {
                mode: "delta",
@@ -754,7 +754,7 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
          });
          expect(stepOf(out.step)).toEqual({
             mode: "delta",
-            start: "2026-01-01T11:00:00",
+            start: "2026-01-01 11:00:00",
             end: "2026-01-01 12:00:00",
          });
          expect(out.rows).toEqual(["1:1", "2:2", "4:2", "5:1"]);

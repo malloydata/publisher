@@ -236,10 +236,7 @@ export function canonicalBoundValue(
       const iso = raw.toISOString();
       return {
          malloyType,
-         value:
-            malloyType === "date"
-               ? iso.slice(0, 10)
-               : iso.slice(0, 23).replace(/\.?0+$/, ""),
+         value: malloyType === "date" ? iso.slice(0, 10) : timestampText(iso),
       };
    }
    const text = String(
@@ -707,8 +704,9 @@ export function compareBounds(a: WatermarkBound, b: WatermarkBound): number {
       const [x, y] = aligned(exactDecimal(a.value), exactDecimal(b.value));
       return x < y ? -1 : x > y ? 1 : 0;
    }
-   // A timestamp read back as text is spelled `YYYY-MM-DD HH:MM:SS`, one
-   // computed as a Date `YYYY-MM-DDTHH:MM:SS`: one spelling, so they compare.
+   // A boundary an earlier release recorded may be spelled
+   // `YYYY-MM-DDTHH:MM:SS`; this one `YYYY-MM-DD HH:MM:SS`: one spelling, so
+   // they compare.
    const text = (bound: WatermarkBound) =>
       bound.malloyType === "timestamp"
          ? bound.value.replace("T", " ")

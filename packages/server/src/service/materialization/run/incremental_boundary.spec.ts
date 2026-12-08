@@ -50,7 +50,7 @@ describe("deltaLowerBound", () => {
       // row is two hours older. A row stamped between them must be read.
       expect(
          deltaLowerBound({
-            recorded: ts("2026-11-18T12:00:00"),
+            recorded: ts("2026-11-18 12:00:00"),
             stored: ts("2026-11-18 10:00:00"),
          }),
       ).toEqual(ts("2026-11-18 10:00:00"));
@@ -61,29 +61,29 @@ describe("deltaLowerBound", () => {
       // seeded: the probe finds nothing, and today's boundary stands.
       expect(
          deltaLowerBound({
-            recorded: ts("2026-11-18T12:00:00"),
+            recorded: ts("2026-11-18 12:00:00"),
             stored: undefined,
          }),
-      ).toEqual(ts("2026-11-18T12:00:00"));
+      ).toEqual(ts("2026-11-18 12:00:00"));
    });
 
    it("never leads the recorded boundary", () => {
       expect(
          deltaLowerBound({
-            recorded: ts("2026-11-18T12:00:00"),
+            recorded: ts("2026-11-18 12:00:00"),
             stored: ts("2026-11-18 13:00:00"),
          }),
-      ).toEqual(ts("2026-11-18T12:00:00"));
+      ).toEqual(ts("2026-11-18 12:00:00"));
    });
 
    it("moves back by lookback=, from the stored watermark", () => {
       expect(
          deltaLowerBound({
-            recorded: ts("2026-11-18T12:00:00"),
+            recorded: ts("2026-11-18 12:00:00"),
             stored: ts("2026-11-18 10:00:00"),
             lookbackSeconds: 2 * 86_400,
          }),
-      ).toEqual(ts("2026-11-16T10:00:00"));
+      ).toEqual(ts("2026-11-16 10:00:00"));
    });
 
    it("moves a date back by whole days, rounding a part day up", () => {
@@ -106,8 +106,8 @@ describe("deltaLowerBound", () => {
 
 describe("boundMinusSeconds", () => {
    it("crosses a month, a year and a leap day in UTC", () => {
-      expect(boundMinusSeconds(ts("2026-01-01T00:30:00"), 3600)).toEqual(
-         ts("2025-12-31T23:30:00"),
+      expect(boundMinusSeconds(ts("2026-01-01 00:30:00"), 3600)).toEqual(
+         ts("2025-12-31 23:30:00"),
       );
       expect(boundMinusSeconds(date("2028-03-01"), 86_400)).toEqual(
          date("2028-02-29"),
@@ -120,9 +120,9 @@ describe("lateRowsWindowStart", () => {
       expect(
          lateRowsWindowStart(
             ts("2026-11-18 10:00:00"),
-            ts("2026-11-18T12:00:00"),
+            ts("2026-11-18 12:00:00"),
          ),
-      ).toEqual(ts("2026-11-18T08:00:00"));
+      ).toEqual(ts("2026-11-18 08:00:00"));
       expect(
          lateRowsWindowStart(date("2026-11-16"), date("2026-11-18")),
       ).toEqual(date("2026-11-14"));
@@ -154,16 +154,16 @@ describe("lateRowsWindowStart", () => {
       expect(
          lateRowsWindowStart(
             ts("2026-10-19 12:00:00"),
-            ts("2026-11-18T12:00:00"),
+            ts("2026-11-18 12:00:00"),
          ),
-      ).toEqual(ts("2026-10-12T12:00:00"));
+      ).toEqual(ts("2026-10-12 12:00:00"));
       expect(
          lateRowsWindowStart(
             ts("2026-10-19 12:00:00"),
-            ts("2026-11-18T12:00:00"),
+            ts("2026-11-18 12:00:00"),
             10 * 86_400,
          ),
-      ).toEqual(ts("2026-10-09T12:00:00"));
+      ).toEqual(ts("2026-10-09 12:00:00"));
       expect(LATE_ROWS_WINDOW_CAP_SECONDS).toBe(7 * 86_400);
    });
 
@@ -176,8 +176,8 @@ describe("lateRowsWindowStart", () => {
       ).toBeUndefined();
       expect(
          lateRowsWindowStart(
-            ts("2026-11-18T12:00:00"),
-            ts("2026-11-18T12:00:00"),
+            ts("2026-11-18 12:00:00"),
+            ts("2026-11-18 12:00:00"),
          ),
       ).toBeUndefined();
    });
@@ -208,7 +208,7 @@ describe("a stored timestamp read back as text", () => {
       // `T` sorts after a space: compared as raw text, 23:00 on the same day
       // would read as EARLIER than 01:00.
       expect(
-         compareBounds(ts("2026-11-18 23:00:00"), ts("2026-11-18T01:00:00")),
+         compareBounds(ts("2026-11-18 23:00:00"), ts("2026-11-18 01:00:00")),
       ).toBeGreaterThan(0);
    });
 });
@@ -286,10 +286,10 @@ describe("probeStoredWatermark, on DuckDB", () => {
    it("reads the newest watermark at or below the boundary, to its fraction of a second", async () => {
       // 13:00 is past the boundary (a seeded row stamped ahead of the clock),
       // so 10:00:00.750 is the newest the boundary covers.
-      expect(await probe("ts", ts("2026-11-18T12:00:00"))).toEqual({
+      expect(await probe("ts", ts("2026-11-18 12:00:00"))).toEqual({
          bound: ts("2026-11-18 10:00:00.75"),
       });
-      expect(await probe("tstz", ts("2026-11-18T12:00:00"))).toEqual({
+      expect(await probe("tstz", ts("2026-11-18 12:00:00"))).toEqual({
          bound: ts("2026-11-18 10:00:00"),
       });
       expect(await probe("d", date("2026-11-18"))).toEqual({
@@ -298,7 +298,7 @@ describe("probeStoredWatermark, on DuckDB", () => {
    });
 
    it("finds nothing when every watermark is above the boundary or NULL", async () => {
-      expect(await probe("ts", ts("2026-11-01T00:00:00"))).toEqual({});
+      expect(await probe("ts", ts("2026-11-01 00:00:00"))).toEqual({});
    });
 
    it("spells the text read for each incremental dialect", () => {
@@ -370,7 +370,7 @@ describe("the late-row check, on DuckDB", () => {
          target: target(lineage(["id", "region"])),
          lineage: lineage(["id", "region"]),
          start: ts("2026-11-18 10:00:00"),
-         end: ts("2026-11-18T12:00:00"),
+         end: ts("2026-11-18 12:00:00"),
       });
       expect(found).toEqual({
          lateRows: {
@@ -386,7 +386,7 @@ describe("the late-row check, on DuckDB", () => {
          target: target(lineage([])),
          lineage: lineage([]),
          start: ts("2026-11-18 10:00:00"),
-         end: ts("2026-11-18T12:00:00"),
+         end: ts("2026-11-18 12:00:00"),
       });
       // Four source rows in the window, three stored.
       expect(found.lateRows?.count).toBe(1);
@@ -397,7 +397,7 @@ describe("the late-row check, on DuckDB", () => {
          target: target(lineage(["id"])),
          lineage: lineage(["id"]),
          start: ts("2026-11-18 08:00:00"),
-         end: ts("2026-11-18T08:30:00"),
+         end: ts("2026-11-18 08:30:00"),
       });
       expect(found).toEqual({});
    });
@@ -409,7 +409,7 @@ describe("the late-row check, on DuckDB", () => {
             target: blind,
             lineage: lineage(["id"]),
             start: ts("2026-11-18 10:00:00"),
-            end: ts("2026-11-18T12:00:00"),
+            end: ts("2026-11-18 12:00:00"),
          }),
       ).toEqual({});
    });
@@ -425,7 +425,7 @@ describe("the late-row check, on DuckDB", () => {
          target: failing,
          lineage: lineage(["id"]),
          start: ts("2026-11-18 10:00:00"),
-         end: ts("2026-11-18T12:00:00"),
+         end: ts("2026-11-18 12:00:00"),
       });
       expect(found.error).toContain("permission denied");
    });
@@ -444,7 +444,7 @@ describe("the late-row check, on DuckDB", () => {
             target: target(lineage(["id", "region"])),
             lineage: lineage(["id", "region"]),
             start: ts("2026-11-18 10:00:00"),
-            end: ts("2026-11-18T14:00:00"),
+            end: ts("2026-11-18 14:00:00"),
             carried,
          }),
       ).toEqual({ lateRows: carried });
@@ -455,7 +455,7 @@ describe("the late-row check, on DuckDB", () => {
             target: target(lineage(["id", "region"])),
             lineage: lineage(["id", "region"]),
             start: ts("2026-11-18 11:00:00"),
-            end: ts("2026-11-18T14:00:00"),
+            end: ts("2026-11-18 14:00:00"),
             carried,
          }),
       ).toEqual({
@@ -487,7 +487,7 @@ describe("the late-row check, on DuckDB", () => {
          target: slow,
          lineage: lineage(["id"]),
          start: ts("2026-11-18 10:00:00"),
-         end: ts("2026-11-18T12:00:00"),
+         end: ts("2026-11-18 12:00:00"),
          carried,
          timeoutMs: 20,
       });
@@ -502,7 +502,7 @@ describe("the late-row check, on DuckDB", () => {
          windowSQL: "SELECT id, loaded_at FROM src",
          watermark: "loaded_at",
          matchColumns: ["id"],
-         from: ts("2026-11-18T08:00:00"),
+         from: ts("2026-11-18 08:00:00"),
          to: ts("2026-11-18 10:00:00"),
       });
       expect(sql).toContain("ON __t.`loaded_at` = __s.`loaded_at` AND");
@@ -523,7 +523,7 @@ describe("planIncrementalStep starts a time-watermark delta at the stored bounda
    };
    const LEDGER: RecordedBoundary = {
       sourceEntityId: "sid",
-      coveredThroughValue: "2026-11-18T12:00:00",
+      coveredThroughValue: "2026-11-18 12:00:00",
       coveredThroughType: "timestamp",
       watermarkDimension: "loaded_at",
       mergeKeyDimensions: ["id"],
@@ -605,7 +605,7 @@ describe("planIncrementalStep starts a time-watermark delta at the stored bounda
       });
       expect(step).toMatchObject({
          mode: "delta",
-         start: ts("2026-11-18T09:00:00"),
+         start: ts("2026-11-18 09:00:00"),
       });
    });
 
@@ -613,7 +613,7 @@ describe("planIncrementalStep starts a time-watermark delta at the stored bounda
       const { step } = await plan(null);
       expect(step).toMatchObject({
          mode: "delta",
-         start: ts("2026-11-18T12:00:00"),
+         start: ts("2026-11-18 12:00:00"),
       });
    });
 

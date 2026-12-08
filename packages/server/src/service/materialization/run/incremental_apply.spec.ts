@@ -232,7 +232,7 @@ describe("canonicalBoundValue", () => {
       });
       expect(canonicalBoundValue("timestamp", date)).toEqual({
          malloyType: "timestamp",
-         value: "2024-06-01T12:30:00.512",
+         value: "2024-06-01 12:30:00.512",
       });
       // BigQuery wraps temporal values.
       expect(canonicalBoundValue("date", { value: "2024-06-01" })).toEqual({
