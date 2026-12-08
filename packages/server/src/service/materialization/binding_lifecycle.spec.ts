@@ -143,7 +143,11 @@ describe("every read goes through the one source, with its trigger", () => {
       const { source, reads } = recordingSource(() => answer);
       const b = await lifecycle(source);
       const observed = await b.readDatabaseColumns(database());
-      b.bind({ database: database(), databaseAsGiven: true, observed });
+      await b.bindCompiled({
+         database: database(),
+         databaseAsGiven: true,
+         observed,
+      });
       expect(b.hasUnreadDatabaseTables()).toBe(true);
       answer = READ;
       await advance(1_000);
@@ -157,7 +161,7 @@ describe("every read goes through the one source, with its trigger", () => {
    it("the rebind after a failed stored read", async () => {
       const { source, reads } = recordingSource(() => READ);
       const b = await lifecycle(source);
-      b.bind({
+      await b.bindCompiled({
          database: database(),
          databaseAsGiven: true,
          observed: new Map([[ADDRESS, READ]]),
@@ -191,7 +195,7 @@ describe("readColumnsFrom", () => {
       const warehouse = recordingSource(() => UNREAD);
       const b = await lifecycle(warehouse.source);
       b.readColumnsFrom(simulatedColumns(build()));
-      b.bind({
+      await b.bindCompiled({
          database: database(),
          databaseAsGiven: true,
          observed: new Map([[ADDRESS, UNREAD]]),
@@ -206,7 +210,7 @@ describe("a released lifecycle", () => {
    it("reads nothing more: no retry, no rebind", async () => {
       const { source, reads } = recordingSource(() => UNREAD);
       const b = await lifecycle(source);
-      b.bind({
+      await b.bindCompiled({
          database: database(),
          databaseAsGiven: true,
          observed: new Map([[ADDRESS, UNREAD]]),
@@ -229,7 +233,7 @@ describe("a released lifecycle", () => {
          },
       };
       const b = await lifecycle(source);
-      b.bind({
+      await b.bindCompiled({
          database: database(),
          databaseAsGiven: true,
          observed: new Map([[ADDRESS, UNREAD]]),
