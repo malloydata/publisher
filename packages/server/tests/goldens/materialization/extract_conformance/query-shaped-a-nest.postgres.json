@@ -32,7 +32,7 @@
       },
       {
         "query": "through the nested rows",
-        "refused": "line 1:28 'by_status' cannot contain a 'status'; line 1:62 Reference to undefined value by_status.n"
+        "refused": "EXTRACT_REFUSED"
       }
     ]
   ]

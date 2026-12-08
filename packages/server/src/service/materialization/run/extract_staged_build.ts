@@ -133,9 +133,10 @@ export async function buildStagedGeneration(
          );
          return await confirmDelta(site, order, committed);
       }
+      const readStarted = new Date();
       const { select } = await stage(read.wrap(planned.sql));
       const schema = await onSession((session) =>
-         writeFull(order, site, session, select, read, nonce),
+         writeFull(order, site, session, select, read, nonce, readStarted),
       );
       return { ...(await confirmedWithRowCount(site, order)), schema };
    } finally {
@@ -155,8 +156,9 @@ async function writeFull(
    select: string,
    read: ExtractOriginRead,
    nonce: string,
+   readStarted: Date,
 ): Promise<{ name: string; type: string }[]> {
-   const commit = fullGenerationCommit(order, site, nonce, read);
+   const commit = fullGenerationCommit(order, site, nonce, read, readStarted);
    const schema = await createTableAndDescribe(session, commit.target, select, {
       writeOnce: true,
       beforeCommit: () => commit.beforeCommit(session),

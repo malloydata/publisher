@@ -977,74 +977,34 @@ export function readRouteTag(
             });
          }
       }
-      // A key written inside `persist` (`#@ persist { partition="day" }`) is
-      // read as the top-level one is (the one placement rule, plan/
-      // declaration.ts), so a retired one there is retired too, and an
-      // unknown one (`#@ persist { nmae="t" }`) is unknown: the set is closed.
-      if (route === "@") {
-         const nestedKeys = new Set(
-            [...accepted].filter((k) => PERSIST_KEYS.has(k) && k !== "persist"),
-         );
-         for (const [key] of tag.tag("persist")?.entries() ?? []) {
-            const retired = retiredRewrite(spec, key);
-            if (retired !== undefined) {
-               findings.push({
-                  route,
-                  outcome: "malformed",
-                  code: "persist-retired-key",
-                  message: `\`${key}=\` is no longer read on \`#@ persist { … }\``,
-                  rewrite: retired,
-                  key,
-                  nested: true,
-               });
-            } else if (!nestedKeys.has(key) && !OLD_FORM_KEYS.has(key)) {
-               const near = nearestKey(key, nestedKeys);
-               findings.push({
-                  route,
-                  outcome: "malformed",
-                  code: "persist-unknown-key",
-                  message: `\`${key}=\` is not a key \`#@ persist { … }\` reads, so it does nothing${near ? ` (did you mean \`${near}=\`?)` : ""}`,
-                  nested: true,
-               });
-            }
-         }
-      }
       // `freshness` is a group of two keys on every route that carries it
-      // (`freshness.window=`, `freshness.fallback=`), written flat or inside
-      // `persist`; another key in it does nothing.
-      const groups =
-         route === "@"
-            ? [tag.tag("freshness"), tag.tag("persist", "freshness")]
-            : accepted.has("freshness")
-              ? [tag.tag("freshness")]
-              : [];
-      for (const group of groups) {
-         // A value the publisher cannot read is invalid, on `#@ persist` as
-         // on every route that takes the group (`#(materialize)` and the
-         // rollup routes check theirs where they are planned).
-         if (route === "@" && group) {
-            const problem = freshnessValueProblem(group);
-            if (problem !== undefined) {
-               findings.push({
-                  route,
-                  outcome: "malformed",
-                  code: PERSIST_INVALID_CODE,
-                  message: `\`#@ persist\` ${problem}`,
-                  nested: true,
-               });
-            }
-         }
-         for (const [key] of group?.entries() ?? []) {
-            if (FRESHNESS_KEYS.has(key)) continue;
-            const near = nearestKey(key, FRESHNESS_KEYS);
-            findings.push({
-               route,
-               outcome: "malformed",
-               code: `${routeCodeWord(route)}-unknown-key`,
-               message: `\`freshness.${key}=\` is not a key \`${spelled}\` reads, so it does nothing${near ? ` (did you mean \`freshness.${near}=\`?)` : ""}`,
-               nested: true,
-            });
-         }
+      // (`freshness.window=`, `freshness.fallback=`); another key in it does
+      // nothing.
+      const group = accepted.has("freshness")
+         ? tag.tag("freshness")
+         : undefined;
+      // A value the publisher cannot read is invalid, on `#@ persist` as on
+      // every route that takes the group (`#(materialize)` and the rollup
+      // routes check theirs where they are planned).
+      const problem =
+         route === "@" && group ? freshnessValueProblem(group) : undefined;
+      if (problem !== undefined) {
+         findings.push({
+            route,
+            outcome: "malformed",
+            code: PERSIST_INVALID_CODE,
+            message: `\`#@ persist\` ${problem}`,
+         });
+      }
+      for (const [key] of group?.entries() ?? []) {
+         if (FRESHNESS_KEYS.has(key)) continue;
+         const near = nearestKey(key, FRESHNESS_KEYS);
+         findings.push({
+            route,
+            outcome: "malformed",
+            code: `${routeCodeWord(route)}-unknown-key`,
+            message: `\`freshness.${key}=\` is not a key \`${spelled}\` reads, so it does nothing${near ? ` (did you mean \`freshness.${near}=\`?)` : ""}`,
+         });
       }
    }
    return { tag, log, findings };
@@ -1129,16 +1089,21 @@ const PERSIST_KEYS_DEPRECATED_CODE = "deprecated-persist-keys";
 
 /**
  * A `#@ persist` line that writes a Publisher key (`name=`, `refresh=`,
- * `freshness.*`, the incremental keys, `query_metadata`), beside `persist` or
- * inside `persist { … }`, as one finding whose rewrite is the
- * `#(materialize)` line carrying the same keys. On a view or a named query it
- * is `persist-retired-key`, which fails the load. On a source it is
- * {@link PERSIST_KEYS_DEPRECATED_CODE}, a warning: the source builds and
+ * `freshness.*`, the incremental keys, `query_metadata`) as one finding whose
+ * rewrite is the `#(materialize)` line carrying the same keys. On a view or a
+ * named query it is `persist-retired-key`, which fails the load. On a source
+ * it is {@link PERSIST_KEYS_DEPRECATED_CODE}, a warning: the source builds and
  * serves as before, and rebuilds once when moved to `#(materialize)`. A bare
  * `#@ persist` stays valid, and so does every `#@ persist` line Publisher
  * generates itself: only an author's notes are read here. `storage=` on a
  * view or a named query is `persist-retired-key` too, its rewrite an
  * `#(extract)` line; on a source it is rewritten (extracts/storage_rewrite.ts).
+ *
+ * A key inside `persist { … }` is never read as a declaration. On a source it
+ * is an old key form (old_key_forms.ts), which fails the load with its own
+ * rewrite. On a view or a named query it is read here, the one place: a
+ * Publisher key there is carried into the `persist-retired-key` rewrite, a
+ * retired key is `persist-retired-key` and any other is `persist-unknown-key`.
  */
 export function persistKeysRetiredFindings(
    annotations: Annotations,
@@ -1151,7 +1116,7 @@ export function persistKeysRetiredFindings(
       return [];
    }
    if (!tag.has("persist")) return [];
-   const nested = tag.tag("persist");
+   const nested = position === "source" ? undefined : tag.tag("persist");
    // `storage=` on a result is retired, as on `#(materialize)` there.
    const storage: AnnotationFinding[] =
       position !== "source" && (tag.has("storage") || !!nested?.has("storage"))
@@ -1167,6 +1132,7 @@ export function persistKeysRetiredFindings(
               },
            ]
          : [];
+   const nestedKeys = nested ? nestedPersistKeyFindings(nested) : [];
    const carried = new Tag({});
    for (const from of [tag, nested]) {
       for (const [key, value] of from?.entries() ?? []) {
@@ -1176,14 +1142,14 @@ export function persistKeysRetiredFindings(
       }
    }
    const keys = Object.keys(carried.properties ?? {});
-   if (keys.length === 0) return storage;
+   if (keys.length === 0) return [...storage, ...nestedKeys];
    // malloy-text: key names and a rewrite shown in a finding's message, never compiled
    const named = keys.map((k) => `\`${k}\``).join(", ");
    const line = `#(materialize) ${motlyAssignments(carried).join(" ")}`;
    if (position === "source") {
-      // An old key form on the line (`#@ persist { name= }`,
-      // `queryMetadata`, a retired spelling) fails the load with its own `#(materialize)`
-      // rewrite (old_key_forms.ts): that finding stands alone.
+      // An old key form on the line (`queryMetadata`, a retired spelling)
+      // fails the load with its own `#(materialize)` rewrite
+      // (old_key_forms.ts): that finding stands alone.
       const oldForm = annotations.texts("@").some(
          (text) =>
             oldKeyForms({
@@ -1206,6 +1172,7 @@ export function persistKeysRetiredFindings(
    }
    return [
       ...storage,
+      ...nestedKeys,
       {
          route: "@",
          outcome: "malformed",
@@ -1215,6 +1182,44 @@ export function persistKeysRetiredFindings(
          key: keys[0],
       },
    ];
+}
+
+/** The `persist { … }` keys {@link persistKeysRetiredFindings} carries into its rewrite: Publisher's own. */
+const NESTED_PERSIST_KEYS: ReadonlySet<string> = new Set(
+   [...PERSIST_KEYS].filter((k) => k !== "persist"),
+);
+
+/**
+ * A retired or unknown key inside a view's or a named query's
+ * `persist { … }`: each fails the load.
+ */
+function nestedPersistKeyFindings(nested: Tag): AnnotationFinding[] {
+   const spec = PUBLISHER_ROUTES["@"];
+   const out: AnnotationFinding[] = [];
+   for (const [key] of nested.entries()) {
+      const retired = retiredRewrite(spec, key);
+      if (retired !== undefined) {
+         out.push({
+            route: "@",
+            outcome: "malformed",
+            code: "persist-retired-key",
+            message: `\`${key}=\` is no longer read on \`#@ persist { … }\``,
+            rewrite: retired,
+            key,
+            nested: true,
+         });
+      } else if (!NESTED_PERSIST_KEYS.has(key) && !OLD_FORM_KEYS.has(key)) {
+         const near = nearestKey(key, NESTED_PERSIST_KEYS);
+         out.push({
+            route: "@",
+            outcome: "malformed",
+            code: "persist-unknown-key",
+            message: `\`${key}=\` is not a key \`#@ persist { … }\` reads, so it does nothing${near ? ` (did you mean \`${near}=\`?)` : ""}`,
+            nested: true,
+         });
+      }
+   }
+   return out;
 }
 
 /**

@@ -5,7 +5,12 @@ import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 import { settings } from "../settings";
 import { lazyCounter } from "../telemetry";
-import { Materialization, ResourceRepository } from "./DatabaseInterface";
+import {
+   INTERRUPTED_RUN_ERROR,
+   LEASE_EXPIRED_RUN_ERROR,
+   Materialization,
+   ResourceRepository,
+} from "./DatabaseInterface";
 import { DuckDBConnection } from "./duckdb/DuckDBConnection";
 import { createDuckDBRepository } from "./duckdb/DuckDBRepository";
 import { MaterializationRepository } from "./duckdb/MaterializationRepository";
@@ -19,18 +24,15 @@ export interface StorageConfig {
    };
 }
 
-/** The error an interrupted run is settled with. */
-export const INTERRUPTED_RUN_ERROR =
-   "Interrupted: the server restarted during this run";
-
 /**
  * Settle the runs a previous process left unsettled (see
  * MaterializationRepository.failInterrupted), before anything reads the store:
  * otherwise each would hold its package's (or version's) build slot forever,
  * refusing every later build of it with a conflict. A settled run is FAILED,
- * as a run that threw is, so what reclaims a failed run's tables (a version's
- * archive or delete) reclaims its tables too, and the tables it claimed are
- * free to the next build.
+ * as a run that threw is, and the tables it claimed are free to the next
+ * build. The sweep drops none of its tables: they are reclaimed the next
+ * time its package's build plan is derived (`isSweptRun`), or with its
+ * version's archive or delete.
  */
 export async function failInterruptedMaterializations(
    connection: DuckDBConnection,
@@ -56,6 +58,9 @@ export type SweptRunsListener = (runs: readonly Materialization[]) => void;
  */
 export const SWEPT_HELD_MAX = 1_000;
 
+/** The `code` logged, once, when settled runs past {@link SWEPT_HELD_MAX} are dropped. */
+export const SWEPT_HELD_FULL_CODE = "swept_runs_held_full";
+
 /**
  * Hand `runs` to `listener`. A listener that throws is logged on its own,
  * never counted as a failed sweep: the sweep itself succeeded.
@@ -72,10 +77,6 @@ function tellSwept(
       });
    }
 }
-
-/** The error a run whose lease lapsed is settled with. */
-export const LEASE_EXPIRED_RUN_ERROR =
-   "Interrupted: the run stopped renewing its lease and was failed so its slot is free";
 
 /** How often the in-process sweep fails the runs whose lease lapsed. */
 export const LEASE_SWEEP_INTERVAL_MS = 30_000;
@@ -303,9 +304,19 @@ export class StorageManager {
          tellSwept(this.sweptListener, settled);
          return;
       }
-      const room = SWEPT_HELD_MAX - this.sweptUnheard.length;
-      this.sweptUnheard.push(...settled.slice(0, Math.max(0, room)));
+      const room = Math.max(0, SWEPT_HELD_MAX - this.sweptUnheard.length);
+      this.sweptUnheard.push(...settled.slice(0, room));
+      if (settled.length > room && !this.sweptDropLogged) {
+         this.sweptDropLogged = true;
+         logger.warn(
+            "Dropping settled runs held for a run layer that has not started listening",
+            { code: SWEPT_HELD_FULL_CODE },
+         );
+      }
    }
+
+   /** Set once the held swept runs overflowed and that was logged. */
+   private sweptDropLogged = false;
 
    /** Set once `close` starts: a sweep tick it overtakes is not counted as failed. */
    private closing = false;

@@ -1010,7 +1010,7 @@ code, since a driver's message can quote SQL or a value.
 
 A reclaim pass that dropped, kept or retained a table logs `materialization.reclaim.finished`
 (`info`; `warn` when a drop failed) with its `pass` (`failed_run`, `retired_runs`, `renamed`,
-`version_archived`, `owed`, `version_deleted`, `startup`), the package and run it reclaimed for,
+`version_archived`, `owed`, `version_deleted`, `startup`, `swept`), the package and run it reclaimed for,
 and how many tables it `dropped`, `failed` to drop, `kept` and `retained`, and its `durationMs`. A
 simulated materialization logs `materialization.simulation.finished` once per simulated build, with
 `environmentName`, `packageName`, the `tables` it predicted, how many reads it made (`read`), how

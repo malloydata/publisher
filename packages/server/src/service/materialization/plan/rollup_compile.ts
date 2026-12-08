@@ -232,7 +232,7 @@ function overStoredBaseNotes(
          continue;
       }
       const tag = readNotesIfAny(own, "@");
-      const placed = tag ? placementOf(tag, "persist") : undefined;
+      const placed = tag ? placementOf(tag) : undefined;
       if (!placed || !("placement" in placed)) continue;
       const spans = own.flatMap((n) => {
          const at = (n as { at?: NotePosition }).at;

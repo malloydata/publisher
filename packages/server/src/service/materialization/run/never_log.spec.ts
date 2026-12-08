@@ -227,10 +227,14 @@ describe("incremental refresh logs never carry a watermark value", () => {
    });
 
    it("logs a skipped refresh by its reason code, not its boundary", async () => {
+      // The source holds no watermark, so there is no range to read.
       const { context } = incrementalContext({
          ledgerEntry: { ...LEDGER_ROW, coveredThroughValue: SNAPSHOT },
       });
-      await callBuildOneSource({ runSQL: probeAwareRunSQL(), context });
+      await callBuildOneSource({
+         runSQL: probeAwareRunSQL(true, null),
+         context,
+      });
       const skip = logged.find(
          (c) => c[1] === "Skipping an incremental source's refresh",
       );
