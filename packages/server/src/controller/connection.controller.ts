@@ -258,11 +258,6 @@ function driverErrorToPublisherError(message: string): Error {
 }
 
 /**
- * Shared by the two schema-introspection catches. Both take a driver failure
- * that may be a thrown Error, a thrown string, or an already-classified error,
- * and answer with the narrowest error the message supports.
- */
-/**
  * The database and schema a Snowflake connection's config names, so a
  * failure on them stays a 502 ({@link snowflakeObjectMissing}). Undefined for
  * any other connection, or one that cannot be found.
@@ -285,6 +280,11 @@ function snowflakeHome(
    }
 }
 
+/**
+ * Shared by the two schema-introspection catches. Both take a driver failure
+ * that may be a thrown Error, a thrown string, or an already-classified error,
+ * and answer with the narrowest error the message supports.
+ */
 function classifyDriverFailure(
    error: unknown,
    home: SnowflakeHome | undefined,

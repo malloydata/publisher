@@ -487,9 +487,21 @@ function snowflakeIdentifier(name: string): string {
 }
 
 /**
+ * The parts of a dotted Snowflake name. A dot inside a quoted part
+ * (`DB."FINANCE.EU"`) belongs to that part.
+ */
+function snowflakeNameParts(name: string): string[] {
+   return name.match(/"(?:[^"]|"")*"|[^.]+/g) ?? [name];
+}
+
+/**
  * Whether Snowflake named the connection's own database or schema, which every
  * request on the connection reads. A schema arrives qualified (`DB.S`) or bare.
  * Compared without case, so a near miss leans to the 502 that pages.
+ *
+ * Only a schema the config names is home. A connection that names a database
+ * but no schema reads Snowflake's implicit `PUBLIC`, which is not treated as
+ * home, so losing it answers 404.
  */
 function namesSnowflakeHome(
    kind: string,
@@ -501,7 +513,7 @@ function namesSnowflakeHome(
       !!b && snowflakeIdentifier(a) === snowflakeIdentifier(b);
    if (kind === "Database") return same(name, home.database);
    if (kind !== "Schema") return false;
-   const parts = name.split(".");
+   const parts = snowflakeNameParts(name);
    if (!same(parts[parts.length - 1], home.schema)) return false;
    return parts.length === 1 || same(parts[0], home.database);
 }

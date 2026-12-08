@@ -1026,12 +1026,30 @@ describe("snowflakeObjectMissing", () => {
       expect(snowflakeObjectMissing(bareSchema, home)).toBeUndefined();
    });
 
+   it("keeps a dot inside a quoted schema name as part of the name", () => {
+      const quoted = snowflakeServerError(
+         "002003",
+         "02000",
+         "SQL compilation error:\nSchema 'SALES_DB.\"FINANCE.EU\"' does not exist or not authorized.",
+      );
+      expect(
+         snowflakeObjectMissing(quoted, {
+            database: "SALES_DB",
+            schema: '"FINANCE.EU"',
+         }),
+      ).toBeUndefined();
+      expect(
+         snowflakeObjectMissing(quoted, { database: "SALES_DB", schema: "EU" }),
+      ).toBeInstanceOf(TableNotFoundError);
+   });
+
    it("still answers 404 for a schema other than the connection's own", () => {
       for (const home of [
          undefined,
          { database: "SALES_DB", schema: "MARKETING" },
          { database: "OTHER_DB", schema: "FINANCE" },
-         // A connection that names no schema reads none by default.
+         // A connection that names no schema reads Snowflake's implicit
+         // PUBLIC, which is not treated as home.
          { database: "SALES_DB" },
          { database: null, schema: null },
       ]) {
