@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { z } from "zod/v3";
 import { buildMalloyUri } from "./handler_utils";
 import type { RequestExtra } from "./request_extra";
 import { jsonToolError, type ToolResult } from "./tool_response";
@@ -155,9 +156,28 @@ const DESCRIPTION_NOTES: Record<string, string> = {
    names: `${ON}, environmentName and packageName left out mean that package, and a call naming another is refused.`,
    scopes: `${ON}, scopes left out mean that package, and scopes naming another are refused.`,
    get_context: `${ON}, a call with no scopes answers for that package, and scopes or environment naming another package are refused.`,
-   list_packages: `${ON}, it lists only that package.`,
-   get_status: `${ON}, it reports only that package and its environment.`,
+   list_packages: `${ON}, it lists only that package, with \`loading: true\` while it loads for the first time.`,
+   get_status: `${ON}, it reports only that package and its environment, and names the package in the environment's \`loading\` while it loads for the first time.`,
 };
+
+/**
+ * `inputSchema` with every field the rule fills made optional. The SDK
+ * validates a call against the schema before the callback runs, so a field
+ * left required would refuse the call before the hold could fill it in.
+ */
+function loosened(
+   rule: ScopeRule,
+   inputSchema: z.ZodRawShape | undefined,
+): z.ZodRawShape | undefined {
+   if (inputSchema === undefined || !(rule in RULE_FIELDS)) return inputSchema;
+   const shape = { ...inputSchema };
+   for (const field of RULE_FIELDS[rule as keyof typeof RULE_FIELDS]) {
+      const type = shape[field];
+      if (type !== undefined && !type.isOptional())
+         shape[field] = type.optional();
+   }
+   return shape;
+}
 
 function noted(name: string, rule: ScopeRule, description?: string) {
    const note = DESCRIPTION_NOTES[rule] ?? DESCRIPTION_NOTES[name];
@@ -193,7 +213,8 @@ const HOLDERS = new WeakMap<McpServer, Holder>();
  * (register_tool.ts) asks {@link heldHandler} for it, so a refusal is counted
  * and logged like any other error answer. Here, `registerTool` on this one
  * server instance is wrapped to hide the tools a package URL does not offer,
- * to add the rule to each description, and to refuse to register a held tool
+ * to add the rule to each description, to make the fields a rule fills in
+ * optional, and to refuse to register a held tool
  * whose callback did not come through `heldHandler`, so one that bypasses it
  * fails at startup rather than serving unheld.
  */
@@ -215,7 +236,7 @@ export function holdToPackage(
    const register = server.registerTool.bind(server);
    server.registerTool = ((
       name: string,
-      config: { description?: string },
+      config: { description?: string; inputSchema?: z.ZodRawShape },
       callback: Callback,
    ) => {
       const rule = TOOL_SCOPE_RULES[name];
@@ -234,6 +255,7 @@ export function holdToPackage(
          {
             ...config,
             description: noted(name, rule, config.description),
+            inputSchema: loosened(rule, config.inputSchema),
          } as never,
          callback as never,
       );

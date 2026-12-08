@@ -183,6 +183,23 @@ describe.serial("MCP package URL", () => {
       expect(own.isError).not.toBe(true);
    });
 
+   it("execute_query and get_workflow with the package left out answer for the URL's package", async () => {
+      const query = await scoped.callTool({
+         name: "execute_query",
+         arguments: {
+            modelPath: "storefront.malloy",
+            query: "run: order_items -> { aggregate: c is count() }",
+         },
+      });
+      expect(query.isError).not.toBe(true);
+
+      const workflows = await scoped.callTool({
+         name: "get_workflow",
+         arguments: {},
+      });
+      expect(workflows.isError).not.toBe(true);
+   });
+
    it("compile_model refuses another package", async () => {
       const args = {
          environmentName: ENV,

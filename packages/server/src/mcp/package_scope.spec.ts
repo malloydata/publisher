@@ -62,7 +62,7 @@ describe("package URL tool rules", () => {
          `${description(plain, "execute_query")}\n\nOn a package URL (${PACKAGE_URL_PATH}), environmentName and packageName left out mean that package, and a call naming another is refused.`,
       );
       expect(description(held, "list_packages")).toEndWith(
-         "it lists only that package.",
+         "it lists only that package, with `loading: true` while it loads for the first time.",
       );
       expect(description(held, "search_malloy_docs")).toBe(
          description(plain, "search_malloy_docs"),
@@ -86,6 +86,28 @@ describe("package URL tool rules", () => {
             );
          }
       }
+   });
+
+   // The SDK validates a call against the schema before the hold runs, so a
+   // field the hold fills must not be required on a package URL, or "left out
+   // means the URL's package" never happens. This reads each tool's real schema.
+   it("lets every held tool leave out the fields its rule fills", async () => {
+      const held = await listTools({ environment: "e", package: "p" });
+      for (const [name, rule] of Object.entries(TOOL_SCOPE_RULES)) {
+         if (rule !== "names" && rule !== "scopes" && rule !== "get_context")
+            continue;
+         const required =
+            held.find((t) => t.name === name)?.inputSchema.required ?? [];
+         for (const field of RULE_FIELDS[rule]) {
+            expect(
+               `${name}.${field} required: ${required.includes(field)}`,
+            ).toBe(`${name}.${field} required: false`);
+         }
+      }
+      const plain = await listTools();
+      expect(
+         plain.find((t) => t.name === "execute_query")?.inputSchema.required,
+      ).toContain("packageName");
    });
 
    it("refuses to register a held tool that bypasses registerTool", () => {
