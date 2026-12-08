@@ -12,11 +12,13 @@
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { MalloyConfig, type Connection } from "@malloydata/malloy";
+import { MalloyConfig, Runtime, type Connection } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { fileURLToPath, pathToFileURL } from "url";
+import { errorReason, internalErrorToHttpError } from "../../errors";
 import { managedSchemas, recordConnectionType } from "../connection_type";
 import { recordManagedScope } from "../dialects/ducklake_catalog";
 import { snapshotsChanging } from "../materialization/run/extract_catalog";
@@ -183,6 +185,45 @@ const refusedAlone = async (binder: ExtractBinder) => {
    return (await bound.statuses())
       .filter((s) => s.state === "refused")
       .map((s) => [s.finding?.code, s.finding?.message]);
+};
+
+/**
+ * What a reader of `source` in `file` of package `dir` gets, its files
+ * compiled as `binder`'s load compiles them: `answered`, or the error's
+ * HTTP status and reason.
+ */
+const readerAnswer = async (
+   binder: ExtractBinder,
+   dir: string,
+   file: string,
+   source: string,
+) => {
+   const runtime = new Runtime({
+      urlReader: {
+         readURL: async (url) => {
+            const at = fileURLToPath(url);
+            return binder.rerootedText(
+               path.relative(dir, at),
+               fs.readFileSync(at, "utf8"),
+            );
+         },
+      },
+      connections: {
+         lookupConnection: async (n) =>
+            n === "credible" ? binder.lookup("credible") : origin,
+      },
+   });
+   return runtime
+      .loadModel(pathToFileURL(path.join(dir, file)))
+      .loadQuery(`run: ${source} -> { select: id }`)
+      .run()
+      .then(
+         () => "answered",
+         (error: Error) => {
+            const http = internalErrorToHttpError(error, { log: false });
+            return `${http.status} ${errorReason(error) ?? error.message}`;
+         },
+      );
 };
 
 const ORDERS = `#(materialize) storage="lake" freshness.window="1h"
@@ -712,8 +753,17 @@ source: mid is orders extend { }
 query: mine is mid -> { where: tenant = $T; select: id }
 `;
          }
-         const refused = await refusedAlone(
-            binderFor(files, { describe: tenantCi }),
+         const dir = packageDir(files);
+         const binder = binderFor(dir, { describe: tenantCi });
+         const refused = await refusedAlone(binder);
+         // The gated reader, or the target where the gate is its own.
+         const [file, reader] = text.includes("source: guarded")
+            ? ["m.malloy", "guarded"]
+            : label.includes("two imports")
+              ? ["r2.malloy", "top"]
+              : ["m.malloy", "orders"];
+         expect([label, await readerAnswer(binder, dir, file, reader)]).toEqual(
+            [label, "409 EXTRACT_REFUSED"],
          );
          expect([label, refused]).toEqual([
             label,
