@@ -262,48 +262,32 @@ function planSourcePersistedViews(
       const annotations = new Annotations({ notes } as ConstructorParameters<
          typeof Annotations
       >[0]);
-      // `storage=` on a view is retired, named or empty: reported as that,
-      // never as a placement it cannot have, beside every other key problem
-      // on the line, as on a named query.
+      // Every key problem on the line, as on a named query: an unknown key,
+      // and a retired one (`storage=` on a view among them, named or empty,
+      // never read as a placement it cannot have).
       const retired = persistKeysRetiredFindings(annotations, "view");
-      if (retired.some((f) => f.key === "storage")) {
-         for (const finding of [
-            ...readRouteTag(annotations, "@", RECOGNIZED_PERSIST_KEYS).findings,
-            ...retired,
-         ]) {
-            refuse(
-               finding.message +
-                  (finding.rewrite ? `; ${finding.rewrite}` : ""),
-               { malformed: finding.code },
-            );
-         }
-         continue;
+      const keyFindings = [
+         ...readRouteTag(annotations, "@", RECOGNIZED_PERSIST_KEYS).findings,
+         ...retired,
+      ];
+      for (const finding of keyFindings) {
+         refuse(
+            finding.message + (finding.rewrite ? `; ${finding.rewrite}` : ""),
+            { malformed: finding.code },
+         );
       }
       // A line reading `@env.`, a `storage=` naming nothing, a bad `name=`.
-      const problems = persistDeclarationProblems(annotations);
+      // A keyed line is `persist-retired-key` alone, as on a named query
+      // (persistQueryInvalidFindings): what its keys say is not judged again.
+      const problems =
+         retired.length > 0 ? [] : persistDeclarationProblems(annotations);
       if (problems.length > 0) {
          refuse(problems.join("; "), { malformed: PERSIST_VIEW_INVALID_CODE });
-         continue;
       }
+      if (keyFindings.length > 0 || problems.length > 0) continue;
       // Read as Malloy reads them: `persist`, not `-persist`.
       const tag = readNotesIfAny(notes, "@");
       if (!tag?.has("persist")) continue;
-      // The key set is closed, as on a source: an unknown or retired key
-      // (`partition=`) is invalid.
-      const keyFindings = [
-         ...readRouteTag(annotations, "@", RECOGNIZED_PERSIST_KEYS).findings,
-         ...persistKeysRetiredFindings(annotations, "view"),
-      ];
-      if (keyFindings.length > 0) {
-         for (const finding of keyFindings) {
-            refuse(
-               finding.message +
-                  (finding.rewrite ? `; ${finding.rewrite}` : ""),
-               { malformed: finding.code },
-            );
-         }
-         continue;
-      }
       const incremental = INCREMENTAL_KEYS.filter((k) => tag.has(k));
       if (incremental.length > 0) {
          refuse(
