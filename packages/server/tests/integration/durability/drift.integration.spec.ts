@@ -200,6 +200,13 @@ describe("drift: a column a model uses is dropped from the data", () => {
       expect(res.body.message).toContain("amount");
    });
 
+   it("drift-query: another field of the same model answers the same 424, since the model itself no longer compiles", async () => {
+      const res = await run(server!, "sameModelOtherField");
+      expect(res.status).toBe(424);
+      expect(res.body.message).toContain("FILE: orders.malloy");
+      expect(res.body.message).toContain("amount");
+   });
+
    // The package is one unit of loading, so the one model that no longer
    // compiles takes the others down with it. The target is that a model that
    // never read the column keeps serving.

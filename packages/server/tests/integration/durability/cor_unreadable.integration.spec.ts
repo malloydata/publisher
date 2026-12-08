@@ -11,10 +11,12 @@
  * reason in /status `initError`, readiness 503, liveness 200, the process
  * still up, and publisher.db and its WAL byte-identical afterwards.
  *
- * A missing or torn (truncated) WAL is not a case here: DuckDB treats both as
- * a store with nothing to replay and the server opens it without complaint,
- * which loses the commits that were only in the WAL. That is a finding of its
- * own, not a refusal to pin.
+ * A missing or torn (truncated) WAL is not a case here, because it is not
+ * refused: the boot applies the migrations again and reaches ready on an
+ * empty store (a torn WAL replays only the entries before the tear), losing
+ * every commit that was only in the WAL, which is every commit, since nothing
+ * checkpoints the store, not even a clean stop. That is #2345, and
+ * cor_wal_loss.integration.spec.ts asserts its fix.
  *
  * The store holds absolute environment paths, so every case runs at the one
  * root path, restored from a pristine copy before each.
