@@ -167,13 +167,6 @@ export async function performGracefulShutdownAfterDrain(
    }
 
    try {
-      await shutdownSDK();
-      logger.info("OpenTelemetry SDK shut down");
-   } catch (_error) {
-      /* do nothing */
-   }
-
-   try {
       // So a slow compile leaves no orphan workers. Lazy-imported to keep the
       // pool out of this module's import graph in tests.
       const { getPackageLoadPool } = await import(
@@ -204,6 +197,16 @@ export async function performGracefulShutdownAfterDrain(
       await flushPendingAccessRecords();
    } catch (_error) {
       /* do nothing: a record that cannot be written never fails a shutdown */
+   }
+
+   try {
+      // After the access-record flush above: the SDK's shutdown exports the
+      // event records still queued, to the logs store and a collector, so a
+      // record written by that flush must reach it first.
+      await shutdownSDK();
+      logger.info("OpenTelemetry SDK shut down");
+   } catch (_error) {
+      /* do nothing */
    }
 
    // Last, so logs from the wait window still reach a transport; a later

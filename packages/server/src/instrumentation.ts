@@ -1,7 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-import { externalEnv } from "./settings";
+import { externalEnv, settings } from "./settings";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { getNodeAutoInstrumentations } from "@opentelemetry/auto-instrumentations-node";
 import { OTLPLogExporter } from "@opentelemetry/exporter-logs-otlp-proto";
@@ -11,41 +11,77 @@ import { ExpressLayerType } from "@opentelemetry/instrumentation-express";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import { BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { NodeSDK } from "@opentelemetry/sdk-node";
-import { BatchSpanProcessor } from "@opentelemetry/sdk-trace-base";
+import {
+   BatchSpanProcessor,
+   type SpanProcessor,
+} from "@opentelemetry/sdk-trace-base";
 import {
    ATTR_SERVICE_NAME,
    ATTR_SERVICE_VERSION,
 } from "@opentelemetry/semantic-conventions";
 import type { Request, Response } from "express";
 import { logger } from "./logger";
+import { logStoreExporter } from "./service/logs/log_store_exporter";
 import { publisherMeter } from "./telemetry";
 import { SERVER_VERSION } from "./version";
 
 export { httpMetricsMiddleware } from "./http_metrics";
 
-let prometheusExporter: PrometheusExporter | null = null;
-let sdk: NodeSDK | null = null;
+/**
+ * The process's one SDK and its Prometheus exporter. Kept on `globalThis`
+ * because the server ships as two bundles that both hold this module
+ * (`--preload instrumentation.mjs` with `server.mjs`): without it each would
+ * start an SDK, and the second's providers would never be registered.
+ */
+interface Instrumented {
+   sdk: NodeSDK | null;
+   prometheusExporter: PrometheusExporter;
+}
+const SDK_SLOT = Symbol.for("publisher.otel.sdk");
+const slot = globalThis as { [SDK_SLOT]?: Instrumented };
 
 export function getPrometheusMetricsHandler() {
+   const prometheusExporter = slot[SDK_SLOT]?.prometheusExporter;
    if (!prometheusExporter) {
       throw new Error("Prometheus exporter not initialized");
    }
    return (req: Request, res: Response) => {
-      prometheusExporter!.getMetricsRequestHandler(req, res);
+      prometheusExporter.getMetricsRequestHandler(req, res);
    };
 }
 
+/** Flushes the queued spans and event records (the logs store's included), then stops the SDK. */
 export async function shutdownSDK(): Promise<void> {
-   if (sdk) {
+   const instrumented = slot[SDK_SLOT];
+   if (instrumented?.sdk) {
+      const sdk = instrumented.sdk;
+      instrumented.sdk = null;
       await sdk.shutdown();
-      sdk = null;
    }
 }
 
+/** Whether the logs store's exporter is on. Startup reports a bad value; here it reads as on. */
+function logsEnabled(): boolean {
+   try {
+      return settings.get("logs.enabled");
+   } catch {
+      return true;
+   }
+}
+
+/** A span processor that keeps nothing: spans get ids for the event records to carry, and go nowhere. */
+const DISCARD_SPANS: SpanProcessor = {
+   onStart: () => {},
+   onEnd: () => {},
+   forceFlush: () => Promise.resolve(),
+   shutdown: () => Promise.resolve(),
+};
+
 function instrument() {
+   if (slot[SDK_SLOT]) return;
    const otelCollectorUrl = externalEnv("OTEL_EXPORTER_OTLP_ENDPOINT");
 
-   prometheusExporter = new PrometheusExporter({
+   const prometheusExporter = new PrometheusExporter({
       preventServerStart: true,
    });
 
@@ -59,7 +95,42 @@ function instrument() {
       }),
    ];
 
-   sdk = new NodeSDK({
+   // Both lists are always passed, empty or not: given none, the SDK builds
+   // its own OTLP exporters, aimed at localhost:4318. The span list is never
+   // empty, because the SDK registers a tracer only when it is not, and
+   // without one an event record carries no trace or span id.
+   const spanProcessors: SpanProcessor[] = otelCollectorUrl
+      ? [
+           new BatchSpanProcessor(
+              new OTLPTraceExporter({
+                 url: `${otelCollectorUrl}/v1/traces`,
+              }),
+           ),
+        ]
+      : [DISCARD_SPANS];
+   const logRecordProcessors = [
+      ...(otelCollectorUrl
+         ? [
+              new BatchLogRecordProcessor({
+                 exporter: new OTLPLogExporter({
+                    url: `${otelCollectorUrl}/v1/logs`,
+                 }),
+              }),
+           ]
+         : []),
+      ...(logsEnabled()
+         ? [
+              new BatchLogRecordProcessor({
+                 exporter: logStoreExporter(),
+                 scheduledDelayMillis: 2000,
+                 maxQueueSize: 10_000,
+                 maxExportBatchSize: 1000,
+              }),
+           ]
+         : []),
+   ];
+
+   const sdk = new NodeSDK({
       resource: resourceFromAttributes({
          [ATTR_SERVICE_NAME]: "publisher",
          [ATTR_SERVICE_VERSION]: SERVER_VERSION,
@@ -67,25 +138,12 @@ function instrument() {
       autoDetectResources: true,
       metricReader: prometheusExporter,
       instrumentations,
-      ...(otelCollectorUrl && {
-         spanProcessors: [
-            new BatchSpanProcessor(
-               new OTLPTraceExporter({
-                  url: `${otelCollectorUrl}/v1/traces`,
-               }),
-            ),
-         ],
-         logRecordProcessors: [
-            new BatchLogRecordProcessor({
-               exporter: new OTLPLogExporter({
-                  url: `${otelCollectorUrl}/v1/logs`,
-               }),
-            }),
-         ],
-      }),
+      spanProcessors,
+      logRecordProcessors,
    });
 
    sdk.start();
+   slot[SDK_SLOT] = { sdk, prometheusExporter };
 
    if (otelCollectorUrl) {
       logger.info(

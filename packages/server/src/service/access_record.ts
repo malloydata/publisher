@@ -38,6 +38,8 @@ import {
    type ErrorKind,
 } from "../errors";
 import { logger, traceIdOf } from "../logger";
+import { emitEvent } from "./logs/events";
+import { queryEventAttributes } from "./logs/query_event";
 import type {
    StorageRead,
    StorageReadOutcome,
@@ -560,12 +562,15 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
 }
 
 /**
- * Emit one record: a logger line at `info` with `event: "access"`, and the
- * same facts as attributes on the active span when there is one.
+ * Emit one record: a logger line at `info` with `event: "access"`, the same
+ * facts as attributes on the active span when there is one, and a
+ * `publisher.query` event for the logs store, which carries the record
+ * without its `#(secure)` given values (logs/query_event.ts).
  */
 export function emitAccessRecord(record: AccessRecord): void {
    logAccessRecord(record);
    setAccessSpanAttributes(record);
+   emitEvent("publisher.query", queryEventAttributes(record));
 }
 
 function logAccessRecord(record: AccessRecord): void {

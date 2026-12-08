@@ -5,6 +5,9 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Tracer } from "@opentelemetry/api";
 import type { z } from "zod/v3";
 import { logger } from "../logger";
+import { settings } from "../settings";
+import { accessIdentityOf } from "../service/access_record";
+import { clipped, emitEvent } from "../service/logs/events";
 import {
    lazyCounter,
    lazyHistogram,
@@ -35,9 +38,56 @@ type ToolHandler<Shape extends z.ZodRawShape> = (
    extra: RequestExtra,
 ) => Promise<ToolResult>;
 
+/** The longest a stored tool call's arguments are kept, in characters. */
+export const MAX_STORED_ARGUMENT_CHARS = 16_000;
+
+/**
+ * The arguments as the logs store keeps them: given and filter values
+ * replaced by `?`, names kept, as the access record keeps no given value.
+ */
+export function storedArguments(params: unknown): string {
+   const redactValues = (value: unknown) =>
+      value && typeof value === "object" && !Array.isArray(value)
+         ? Object.fromEntries(Object.keys(value).map((key) => [key, "?"]))
+         : value;
+   const kept =
+      params && typeof params === "object" && !Array.isArray(params)
+         ? {
+              ...params,
+              ...("givens" in params
+                 ? { givens: redactValues(params.givens) }
+                 : {}),
+              ...("filterParams" in params
+                 ? { filterParams: redactValues(params.filterParams) }
+                 : {}),
+           }
+         : params;
+   return JSON.stringify(kept ?? null);
+}
+
+/** The characters of a result's text content. */
+function resultChars(result: ToolResult | undefined): number | undefined {
+   if (!result) return undefined;
+   let chars = 0;
+   for (const block of result.content ?? []) {
+      const text = (block as { text?: unknown }).text;
+      if (typeof text === "string") chars += text.length;
+   }
+   return chars;
+}
+
+/** The tool-use id the client put in the request's `_meta` (Claude Code sends `claudecode/toolUseId`). */
+function clientToolUseId(extra: RequestExtra | undefined): string | undefined {
+   const id = extra?._meta?.["claudecode/toolUseId"];
+   return typeof id === "string" ? id : undefined;
+}
+
 /**
  * Wraps a tool handler so each call runs in one `publisher.mcp.tool` span and
- * records one counter increment, one duration and one exit log line.
+ * records one counter increment, one duration, one exit log line and one
+ * `publisher.tool_call` event. The event is emitted inside the span, so it
+ * carries the span's ids, which the `publisher.query` events of the queries
+ * the call ran carry too.
  */
 export function instrumentTool<Shape extends z.ZodRawShape>(
    tool: string,
@@ -47,23 +97,7 @@ export function instrumentTool<Shape extends z.ZodRawShape>(
    return async (params, extra) => {
       const start = performance.now();
       let outcome: ToolOutcome = "exception";
-      try {
-         return await withSpan(
-            "publisher.mcp.tool",
-            { "mcp.tool.name": tool },
-            async (span) => {
-               const result = await handler(params, extra);
-               outcome = extra?.signal?.aborted
-                  ? "cancelled"
-                  : result.isError === true
-                    ? "error"
-                    : "ok";
-               span.setAttribute("mcp.tool.outcome", outcome);
-               return result;
-            },
-            tracer,
-         );
-      } finally {
+      const finish = (result: ToolResult | undefined) => {
          // A client cancel is the caller's choice, not a tool fault.
          if (extra?.signal?.aborted) outcome = "cancelled";
          const durationMs = performance.now() - start;
@@ -74,8 +108,62 @@ export function instrumentTool<Shape extends z.ZodRawShape>(
             outcome,
             durationMs: Math.round(durationMs),
          });
-      }
+         emitToolCallEvent(tool, outcome, durationMs, params, extra, result);
+      };
+      return withSpan(
+         "publisher.mcp.tool",
+         { "mcp.tool.name": tool },
+         async (span) => {
+            let result: ToolResult | undefined;
+            try {
+               result = await handler(params, extra);
+               outcome = extra?.signal?.aborted
+                  ? "cancelled"
+                  : result.isError === true
+                    ? "error"
+                    : "ok";
+               span.setAttribute("mcp.tool.outcome", outcome);
+               return result;
+            } finally {
+               finish(result);
+            }
+         },
+         tracer,
+      );
    };
+}
+
+function emitToolCallEvent(
+   tool: string,
+   outcome: ToolOutcome,
+   durationMs: number,
+   params: unknown,
+   extra: RequestExtra | undefined,
+   result: ToolResult | undefined,
+): void {
+   try {
+      const args = settings.get("logs.toolArguments.enabled")
+         ? clipped(storedArguments(params), MAX_STORED_ARGUMENT_CHARS)
+         : undefined;
+      emitEvent("publisher.tool_call", {
+         "publisher.tool_call.tool": tool,
+         "publisher.tool_call.outcome": outcome,
+         "publisher.tool_call.duration_ms": Math.round(durationMs),
+         "publisher.tool_call.caller": accessIdentityOf(
+            extra?.requestInfo?.headers,
+         ).caller,
+         "publisher.tool_call.client_tool_use_id": clientToolUseId(extra),
+         "publisher.tool_call.request_id":
+            extra?.requestId === undefined
+               ? undefined
+               : String(extra.requestId),
+         "publisher.tool_call.arguments": args?.text,
+         "publisher.tool_call.arguments_clipped": args?.clipped,
+         "publisher.tool_call.result_chars": resultChars(result),
+      });
+   } catch (error) {
+      logger.warn("MCP tool call event not emitted", { tool, error });
+   }
 }
 
 /** What a tool's config may carry beyond its description and input schema. */
