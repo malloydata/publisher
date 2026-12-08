@@ -185,6 +185,23 @@ class Rules(unittest.TestCase):
         r = self.check(run(self.runs / "a", dev), run(self.runs / "b", dev))
         self.assertFalse(r["rules"]["both splits"]["ok"])
 
+    def test_a_dev_case_with_no_split_field_counts_as_dev(self):
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in (
+            {"qid": "fix"}, {"qid": "keep"}, {"qid": "held", "split": "holdout"})))
+        r = self.check(*self.cands(5), bases=self.more_bases(4))
+        self.assertEqual(r["rules"]["both splits"], {"ok": True, "detail": "answered dev, holdout"})
+
+    def test_runs_with_one_directory_name_in_different_places_are_not_one_run(self):
+        # Five candidates each called `tip`, in five directories: five runs.
+        cs = [run(self.root / f"x{i}" / "tip", self.GOOD) for i in range(5)]
+        r = self.check(*cs, bases=self.more_bases(4))
+        self.assertEqual((r["decision"], r["evidence"]["candidateAttempts"]), ("kept", 5))
+
+    def test_the_rerun_message_names_how_many_more_tries_each_case_needs(self):
+        # One target needs 5 tries a side: the base has 1, the candidate 2.
+        r = self.check(*self.cands(2))
+        self.assertEqual(r["rerunTries"], {"baseline": {"fix": 4}, "candidate": {"fix": 3}})
+
     def test_a_moved_judge_is_not_one_change(self):
         good = {"fix": "match", "keep": "match", "held": "match"}
         r = self.check(run(self.runs / "a", good, judgeModel="opus"),

@@ -33,7 +33,7 @@ run (`--run`, repeated) the other, and a case counts once per run that scored it
                  fails on the baseline too is unstable on both, never a
                  regression
   both splits    the candidates answered holdout cases as well as dev, when the
-                 set has holdout
+                 set has holdout. A case with no split is a dev case
   one change     the runs differ from the baseline only in the model: same
                  judge, judge prompt, answerer, turn cap and effort
   rows held      a query replay of the edit changed no stored answer (--replay)
@@ -234,9 +234,14 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
 
     def decided_on(v: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
         return {q: x for q, x in v.items() if q not in held_out}
-    Bs = {b.name: decided_on(verdicts(b)) for b in bases}
-    B = Bs[bases[0].name]
-    runs = {c.name: decided_on(verdicts(c)) for c in candidates}
+    # Keyed by the full resolved path: two runs in different directories can
+    # share a last directory name, and keyed by it they collapsed into one.
+    def key(p: pathlib.Path) -> str:
+        return str(p.resolve())
+    shown = {key(p): p.name for p in [*bases, *candidates]}
+    Bs = {key(b): decided_on(verdicts(b)) for b in bases}
+    B = Bs[key(bases[0])]
+    runs = {key(c): decided_on(verdicts(c)) for c in candidates}
     answered = sorted(set().union(*[set(v) for v in runs.values()]))
     unstable: set[str] = set()
     for v in list(Bs.values())[1:]:
@@ -264,7 +269,7 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
         return {d.get("qid") for r in rs for d in run_config(r).get("doubtedGoldens") or [] if d.get("qid")}
     doubted_all = sorted(doubts(candidates))
     in_base = doubts(bases)
-    matched = {q: sorted(n for n, v in runs.items() if q in v and v[q]["passed"] is True)
+    matched = {q: sorted(shown[n] for n, v in runs.items() if q in v and v[q]["passed"] is True)
                for q in doubted_all}
     held = sorted(q for q in doubted_all if not matched[q] and q in in_base)
     doubted = [q for q in doubted_all if not matched[q] and q not in in_base]
@@ -379,10 +384,10 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
             f" (unstable on both, not a regression: {', '.join(unstable_both)})" if unstable_both else "")}
 
     has_holdout = "holdout" in split.values()
-    splits = {split.get(q) for q in answered}
+    splits = {split.get(q) or "dev" for q in answered}   # no split field is a dev case
     rules["both splits"] = {"ok": not has_holdout or {"dev", "holdout"} <= splits,
                             "detail": ("the set has no holdout" if not has_holdout else
-                                       f"answered {', '.join(sorted(s or '?' for s in splits))}")}
+                                       f"answered {', '.join(sorted(splits))}")}
     base_pins = run_config(bases[0])
     other = sorted({k for c in candidates for k in COMPARABLE
                     if k not in MODEL_PINS + SET_PINS
@@ -407,6 +412,12 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     else:
         decision = "kept"
     fixed = solved
+
+    def more_tries(side: dict[str, dict[str, dict[str, Any]]], q: str, base: bool) -> int:
+        """How many more tries of `q` this side needs before the check can say."""
+        goal = (need if q in targets else MIN_ATTEMPTS if base else
+                MIN_ATTEMPTS if q in unmeasured else REGRESSION_ATTEMPTS)
+        return max(1, goal - tally(side, q)[1])
     # Each question the rules read, with its role and its tallies on each
     # side: what record.py stores as decision_question, so the app shows the
     # evidence this check decided on instead of working it out again.
@@ -432,6 +443,8 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
                          "candidateAttempts": nc,
                          "rise": round(rate_c - rate_b, 6) if nb and nc else None},
             "rerun": {"baseline": rerun_base, "candidate": rerun_cand},
+            "rerunTries": {"baseline": {q: more_tries(Bs, q, base=True) for q in rerun_base},
+                           "candidate": {q: more_tries(runs, q, base=False) for q in rerun_cand}},
             "rules": rules, "decision": decision, "questions": questions,
             "accepted": decision == "kept"}
 
@@ -577,12 +590,15 @@ def main(argv: list[str] | None = None) -> int:
         print("\nevery rule holds. Checkpoint with:\n")
         print(commit_message(r, a.what))
     elif r["decision"] == "more_runs":
-        rb, rc = r["rerun"]["baseline"], r["rerun"]["candidate"]
+        tb, tc = r["rerunTries"]["baseline"], r["rerunTries"]["candidate"]
+
+        def times(t: dict[str, int]) -> str:
+            return ", ".join(f"{q} {k} more time{'s' if k != 1 else ''}" for q, k in t.items())
         print("\nmore runs needed: rerun"
-              + (f" {', '.join(rb)} on the baseline model" if rb else "")
-              + (" and" if rb and rc else "")
-              + (f" {', '.join(rc)} on the candidate" if rc else "")
-              + ", 3 more times each, then check again naming every run.")
+              + (f" {times(tb)} on the baseline model" if tb else "")
+              + (" and" if tb and tc else "")
+              + (f" {times(tc)} on the candidate" if tc else "")
+              + ", then check again naming every run.")
     elif r["decision"] == "inconclusive":
         print("\ninconclusive: the targets never failed on the candidate, but there are too few "
               "runs to show it fixed them. Not a rejection.")
