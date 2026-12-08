@@ -14,7 +14,7 @@ SPDX-License-Identifier: MIT
 A delta of a `timestamp` watermark starts at the newest watermark its table
 holds at or below the recorded boundary (`incremental-delta-reads-late-rows`), so
 a row stamped below that point and loaded later is out of its reach.
-`lookback="24h"` starts each delta a day further back, and `merge_key=` matches
+`lookback="3h"` starts each delta three hours further back, and `merge_key=` matches
 every row it reads again to its stored copy rather than writing it twice.
 
 The rows are stamped days ago. A zone-less `timestamp` boundary is capped at the
@@ -45,7 +45,7 @@ UPDATE ivk_events SET loaded_at = (now() AT TIME ZONE 'UTC') - INTERVAL '2 days'
 
 source: ev is orders_pg.table('public.ivk_events')
 
-#@ persist name="ivk_rows" refresh="incremental" watermark="loaded_at" merge_key="id" lookback="24h"
+#@ persist name="ivk_rows" refresh="incremental" watermark="loaded_at" merge_key="id" lookback="3h"
 source: events is ev -> { select: id, amount, loaded_at }
 ```
 
@@ -55,20 +55,20 @@ Build 1 seeds both rows. Its boundary is the newest stored row, two days ago.
 
 ## Mutate orders_pg.ivk_events
 
-Row 3 is stamped sixty hours ago, below the newest stored row (two days ago), and
+Row 3 is stamped fifty hours ago, below the newest stored row (two days ago), and
 lands only now: without `lookback=` no delta would read it. Row 8 is stamped five
 days ago, below even the lookback, which a delta leaves alone and a rebuild would
 store, so its absence shows build 2 was a delta.
 
 ```sql
-INSERT INTO ivk_events (id, amount, loaded_at) VALUES (3, 300, (now() AT TIME ZONE 'UTC') - INTERVAL '60 hours');
+INSERT INTO ivk_events (id, amount, loaded_at) VALUES (3, 300, (now() AT TIME ZONE 'UTC') - INTERVAL '50 hours');
 INSERT INTO ivk_events (id, amount, loaded_at) VALUES (8, 800, (now() AT TIME ZONE 'UTC') - INTERVAL '5 days');
 ```
 
 ## Publish
 
-Build 2 is a delta from three days ago: the newest stored row less the lookback.
-It reads row 3, and rows 1 and 2 again.
+Build 2 is a delta from fifty-one hours ago: the newest stored row less the
+lookback. It reads row 3, and row 2 again.
 
 ## SQL the lookback wrote it, and each row once
 
