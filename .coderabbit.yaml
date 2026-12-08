@@ -84,8 +84,13 @@ reviews:
         then it is `minor` and its note is the migration step. Flag a `minor` or `major`
         level on a PR whose title has no `!`.
 
+# Only malloydata members can start a review or talk to CodeRabbit in a comment (this
+# repository is public), and it replies only when tagged. Nothing in this file can turn
+# off a review a member asks for; removing the repository from the CodeRabbit App does.
 chat:
   art: false
+  allow_non_org_members: false
+  auto_reply: false
 
 knowledge_base:
   code_guidelines:
