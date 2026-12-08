@@ -1,0 +1,426 @@
+<!--
+Copyright (c) Credible Data Inc.
+SPDX-License-Identifier: MIT
+-->
+
+# Schema drift: keep serving what still works (design)
+
+> **A design proposal. Nothing in it ships yet.** Every field, code, reason, setting and endpoint
+> below is a sketch until it is built, unless the text says it exists today. Phases and dependencies
+> only, no estimates. It is the Publisher half of the hosted service's schema-drift design
+> (ms2data/service#8601, `docs/schema-drift-design.md`, its §5), and owns what that design asks of
+> Publisher. Findings follow the [shared check format](check-format.md) and the
+> [annotation rules](annotation-rules.md).
+>
+> **Proposed, not decided:** the rule in [section 1](#1-the-rule). It was relayed by the service
+> team as agreed; this doc writes it as the proposal until it is reviewed here.
+> **Settled first, because the service builds against it:** the finding
+> ([section 2](#2-the-finding)) and the two new query reasons ([section 3](#3-two-new-query-reasons)).
+> **Open:** the questions in [section 14](#14-open-questions), each with a recommendation.
+
+## 1. The rule
+
+A package depends on databases it does not control. A column can be dropped or renamed, a table
+dropped, a type or collation changed, a grant revoked or a managed database deleted at any time,
+without anyone publishing anything.
+
+- **Publishing a new version is strict.** Any finding rejects it. The hosted control plane rejects
+  such a publish; OSS Publisher's upload path does the same, behind a setting that is strict by
+  default ([section 7](#7-strictness)).
+- **A version already published degrades.** When its databases change underneath it, only the
+  broken parts stop answering, each with a named error. Every other query keeps working. This holds
+  for plain Malloy models reading live tables, not just for extracts.
+- **Drafts are strict.** A draft checkpoint with any finding fails to load.
+- **Degrade by refusing, never by relaxing.** A broken part answers an error. It never answers from
+  something weaker: a model compiled against a schema that is gone, a source with its gate removed,
+  an extract's origin.
+
+**Out of scope:** a Publisher release that changes the rules (a retired annotation, a rewritten
+key). A published version's text cannot change, so its own text can only stop being accepted
+through a release, and that is caught before a host takes the release.
+
+## 2. The finding
+
+Every refusal the load makes is reported as one finding. A finding is a problem in the
+[check format](check-format.md#a-problem) with two more fields, `scope` and `cause`, and the same
+`location` an `ExtractFinding` carries, so the three shapes stay one.
+
+| Field | Required | What it is |
+|---|---|---|
+| `scope` | yes | what is refused: `package`, `model`, `source` or `extract`. `field` is reserved for field-level refusal ([section 11](#11-field-level-refusal-later)). An open set: read an unknown value as "something in this package is refused" |
+| `cause` | yes | why, in one word: `model_text` (the package's own text does not compile or does not check), `origin` (a table or column the text reads is gone or changed) or `connection` (a connection cannot be opened, or refuses to read what the text reads) |
+| `code` | yes | kebab-case, from the table below, or an `extract-*` code for `scope: extract` |
+| `severity` | yes | always `error`: every finding refuses something. A notice is a package warning, never a finding |
+| `message` | yes | what is wrong, for a person, naming the refused part and the table or column |
+| `why` | yes | why it is refused and what fixes it, when there is no edit to offer |
+| `fix` | yes | the alternative fixes, first preferred, the `ExtractFix` shape; `[]` when the fix is not an edit Publisher can state (most drift is fixed at the origin) |
+| `location` | yes | `file` (package-relative), `line` and `column` (0-based, as every structured line field is; [annotation rules §5](annotation-rules.md#5-line-base-and-severity)), and the refused part: `sourceName`, `queryName`, or, for `scope: extract`, the extract's target form |
+| `detail` | no | per code: `table`, `column`, `connection`, `compilerCode`, `dependsOn` and `via`, `detectedAt` (`load` or `query`) |
+
+A finding's `cause` is decided this way:
+
+- `connection` when a connection could not be opened or authenticated, its database is gone, or a
+  schema read of a table was refused for permission.
+- `origin` when text that compiled in this version stops compiling, or a schema read finds a table
+  gone. A published version's text never changes, so every new failure on a published version is
+  `origin` or `connection`.
+- `model_text` otherwise: text that has never compiled in this version (a first publish, a draft
+  checkpoint, an edited watch-mode file), and every annotation finding.
+
+### Codes
+
+The `load-` family. Like the extract family, its outcome is set by `scope`, not by a suffix
+([annotation rules §4](annotation-rules.md#4-suffix-to-outcome) gains a row).
+
+| Code | Scope | What it says |
+|---|---|---|
+| `load-compile-failed` | `model` or `source` | the text does not compile; `detail.compilerCode` carries the compiler's code |
+| `load-table-missing` | `model` or `source` | a table or view the text reads does not exist |
+| `load-table-unreadable` | `model` or `source` | a schema read of a table was refused for permission (a revoked grant) |
+| `load-connection-unavailable` | `package`, `model` or `source` | a connection cannot be opened or authenticated, or its database is gone |
+| `load-import-refused` | `model` or `source` | the file imports a refused file, or a refused definition by name |
+| `load-dependency-refused` | `source` | the definition depends on a refused one; `detail.via` is `join`, `extend`, `query`, `gate` or `curation` |
+| `load-refusal-unbounded` | `model` | source-level refusal did not converge within its bound, so the whole file is refused ([section 5](#5-source-level-refusal-the-target)) |
+| `load-nothing-servable` | `package` | every model is refused; the package fails to load |
+
+A refused extract keeps its own `ExtractFinding` (`scope: extract`, `cause: origin` for the
+origin-state codes, `connection` for `extract-origin-unreachable`), so a host reads one list.
+
+### Where it appears
+
+- **The load response:** `findings` on the package resource every load returns, the publish
+  (`POST …/packages`), the reload (`GET …/packages/{pkg}?reload=true`, `reload_package`), and a
+  manifest bind that recompiles.
+- **`/status` `loadErrors`:** an entry for a package that loaded with refused parts carries
+  `degraded: true` and `findings`, and the package is listed and serving under `environments`. An
+  entry for a package that did not load carries `findings` too (`load-nothing-servable`, or the
+  annotation and configuration findings that still fail a load). `codes` keeps listing each code once.
+- **MCP `get_status`:** the same entries. **`get_context`** marks a refused source with its finding,
+  so an agent does not build a query on it.
+
+### Examples
+
+A dropped column in a published version, refusing one source:
+
+```json
+{
+  "scope": "source",
+  "cause": "origin",
+  "code": "load-compile-failed",
+  "severity": "error",
+  "message": "source orders in orders.malloy reads column discount, which warehouse.public.orders no longer has",
+  "why": "The column was dropped or renamed after this version was published. Restore it, or publish a version that does not read it; the next reload re-checks.",
+  "fix": [],
+  "location": { "file": "orders.malloy", "line": 11, "column": 18, "sourceName": "orders" },
+  "detail": {
+    "compilerCode": "field-not-found",
+    "table": "warehouse.public.orders",
+    "column": "discount",
+    "detectedAt": "load"
+  }
+}
+```
+
+A source refused because its gate reads it:
+
+```json
+{
+  "scope": "source",
+  "cause": "origin",
+  "code": "load-dependency-refused",
+  "severity": "error",
+  "message": "source regional_orders in regional.malloy is refused: its #(access_filter) reads region from sales_regions, which is refused",
+  "why": "A gated source is never served without its gate. It answers again once sales_regions does.",
+  "fix": [],
+  "location": { "file": "regional.malloy", "line": 4, "column": 0, "sourceName": "regional_orders" },
+  "detail": { "dependsOn": "sales_regions", "via": "gate", "detectedAt": "load" }
+}
+```
+
+The `/status` entry that carries them:
+
+```json
+{
+  "environment": "prod",
+  "package": "sales",
+  "degraded": true,
+  "message": "2 parts of sales are refused: source orders (orders.malloy), source regional_orders (regional.malloy)",
+  "codes": ["load-compile-failed", "load-dependency-refused"],
+  "findings": [ "…the two findings above…" ]
+}
+```
+
+A finding maps onto the check format's problem directly: `location.file` is `file`, `location.line`
+plus one is `line`, the refused part is `subject`, and `scope` and `cause` go in `detail`.
+
+## 3. Two new query reasons
+
+Beside the existing `EXTRACT_REFUSED`, two reasons answer a query that reaches a refused part. Both
+are 409, as `EXTRACT_REFUSED` is: the version's state refuses the query, and the same query succeeds
+once the state changes. Neither is a 5xx, so a router does not rerun the query on another replica,
+where it would be refused the same way.
+
+| Reason | Status | When | Message |
+|---|---|---|---|
+| `MODEL_UNAVAILABLE` | 409 | the query's model file is refused (`scope: model` or `package`) | `MODEL_UNAVAILABLE: <file> in <env>/<pkg> cannot answer: it was refused when the package loaded (<code>, <cause>): <message>` |
+| `SOURCE_UNAVAILABLE` | 409 | the query enters, joins or reads a refused source or named query (`scope: source`) | `SOURCE_UNAVAILABLE: source <name> in <file> cannot answer: it was refused when the package loaded (<code>, <cause>): <message>` |
+
+The error body carries `reason` and `finding`, the whole finding, as `extract` carries an extract
+refusal's details. A query that reaches several refused parts names the first it meets.
+
+**Gates answer first.** Curation and `#(authorize)` are checked before the refusal, as for an
+extract: a source `index.malloy` hides still answers its 404, and a caller `#(authorize)` denies still
+answers 403. When the gate itself cannot be evaluated because it reads a refused definition, the
+source is refused ([section 6](#6-refusing-never-widens-access)) and answers `SOURCE_UNAVAILABLE`.
+
+## 4. One tolerant load
+
+Publisher keeps one load path. It never fails a whole package for drift: it refuses the smallest
+part it can and reports a finding for each.
+
+1. Read every table the package reads. A read refused as transient keeps today's handling
+   (`TransientTableReadError`, the retry window and `transient: true`). A read that finds the table
+   gone, or refused for permission, or a connection that cannot be opened, is recorded against that
+   table or connection, and every definition that reads it fails to compile.
+2. Compile each file in import order. A file that compiles serves.
+3. A file that does not compile goes to source-level refusal ([section 5](#5-source-level-refusal-the-target)),
+   which refuses the failing definitions and their dependents and serves the rest of the file, or,
+   when that fails, refuses the file.
+4. Run the package checks (annotations, gates, curation, classification, materialization) over the
+   result, with the refused definitions removed. The dependency rules of
+   [section 6](#6-refusing-never-widens-access) refuse what a refused definition gated.
+5. Report every finding, and serve.
+
+**The floor is model-file refusal.** A file that does not compile is refused whole with its
+errors, and so is every file that imports it, since its import does not compile. The package loads
+with the rest. A query entering a refused file answers `MODEL_UNAVAILABLE`. This alone ends the
+whole-package failure, and is the first step to ship.
+
+What still fails the whole load: an annotation finding the annotation rules say fails the load, an
+author's or configuration's extract finding, a `publisher.json` that cannot be read, and a load with
+nothing servable (`load-nothing-servable`). The first three are about text or configuration, which a
+published version cannot change; the last leaves nothing to serve.
+
+## 5. Source-level refusal (the target)
+
+When a file does not compile, Publisher edits the file's Malloy text, never the compiler's
+internals, and recompiles:
+
+1. Map each compile error to the top-level statement that holds its position (a `source:`, a
+   `query:`, a `run:`), using the statement ranges Publisher's Malloy parse already gives its
+   annotation checks. An error outside every statement (an `import` path, a `##!` flag, a parse
+   error) refuses the file.
+2. Replace each such statement, with the annotations above it, by blank lines of the same count, so
+   every later position stays true.
+3. In a file that imports a refused name selectively (`import { orders, users } from "orders.malloy"`),
+   drop that name from the list, or the whole import when it was the only name. An importing file
+   compiles against the edited text of the file it imports, served through the same URL reader.
+4. Recompile. An error in a statement that names a definition removed earlier is a dependent, and
+   is refused as `load-dependency-refused`; any other error is refused with its own code.
+5. Repeat until the file compiles, or until the bound.
+
+**The edits only ever remove.** A whole top-level statement, its annotations, or a name in a
+selective import. Never a field, a `where:`, an access modifier, an include list, a model-level `##`
+annotation, or an annotation of a statement that stays. So an edit can take an answer away but never
+change one, and never widen what a source exposes.
+
+**The loop is bounded.** Each round removes at least one statement, so it ends. It also stops at a
+hard bound of 16 rounds per file, or when the rounds together take longer than a fixed time budget per file,
+whichever comes first. A file that has not converged by then is refused whole as
+`load-refusal-unbounded`, carrying the first round's errors, and its importers are refused as for
+model-file refusal. A refused file is never served half-edited.
+
+The refused sources answer `SOURCE_UNAVAILABLE` with their original errors. A view of a refused
+source is refused with it. A named query, a persisted view and a rollup over a refused source are
+refused as dependents.
+
+## 6. Refusing never widens access
+
+A refusal removes definitions. If a gate read a removed definition, removing it must refuse the
+gated source, never serve it ungated. The rules:
+
+| A refused definition is read by | The result |
+|---|---|
+| a join, an `extend` base, a `->` query base, an import | the reader is refused (`via` `join`, `extend`, `query`; `load-import-refused`) |
+| an `#(authorize)` expression | the gated source is refused (`via: gate`), and so is every entry point that inherits the gate through its extend or derive chain |
+| an `#(access_filter)` or row-level gate | the same: the gated source is refused, never served with the filter dropped |
+| a `#(secure)` given's `where:` | the same |
+| a `#(carries)` declaration | the declaring source is refused; a carries check that cannot be evaluated never passes |
+| `index.malloy` curation | an export that names a refused source is refused; when `index.malloy` itself is refused, the whole package is refused (`scope: package`), because serving its files uncurated would expose what curation hides |
+
+Gates follow the entry point's extend and derive chain, never a join, as today. Every gate check
+runs again over the result of the edits, and a gate that no longer resolves refuses its source; the
+existing fail-closed checks (`row-level-gate-unexpressible` and the rest) still apply underneath. A
+field-level gate dependency waits for field-level refusal; until then the whole source is the unit,
+so a gate inside a source goes with it.
+
+## 7. Strictness
+
+- **A load option, `strict`.** On any load (publish, reload, bind), `strict: true` turns any finding
+  into a failed load, with every finding in the response, and serves nothing new. The hosted control
+  plane uses it, or its own gate on `findings`, for a publish, a promotion and a draft checkpoint.
+- **A setting for OSS Publisher's upload path, `strictPublish`** (`PUBLISHER_STRICT_PUBLISH`,
+  `--strict-publish` / `--no-strict-publish`, default on): a version published through
+  `POST …/packages`, or a configured package's first load on a fresh server root, loads strict. A
+  version that has loaded once loads tolerantly on every later load: a restart, a rebind, a reload.
+- **A switch for the new behaviour, `refuseOnDrift`** (default on). Off keeps today's: a file that
+  stops compiling is kept from its last compiled model (`stale`), or fails the load.
+
+The names are derived from the keys by the settings registry; the keys are sketches.
+
+## 8. Drift caught at query time
+
+A model compiled against yesterday's schema can meet today's at query time: the warehouse rejects
+the SQL. This is the risky part, because a wrong guess refuses a working source. The design makes a
+wrong guess cost one schema read, never a refusal.
+
+1. **Classify narrowly.** Per dialect, only "this column or table does not exist" errors are a
+   signal, plus permission-denied on a table (a revoked grant is in scope, and Publisher's
+   connections use server-held credentials, so a permission error is not one caller's).
+   - Never a signal: a timeout, a cancelled query, out of memory or sessions, a connect refused or
+     reset, anything `isTransientDatabaseError` already classes as transient, and every error the
+     dialect cannot attribute to a named object.
+   - The starting set: Postgres SQLSTATE `42703`, `42P01` and `42501` on a table; DuckDB, MotherDuck
+     and DuckLake binder "column not found" and catalog "table does not exist"; BigQuery
+     `Unrecognized name`, `Not found: Table` and `Access Denied: Table`; Snowflake `000904` and
+     `002003` (which also covers not authorized); MySQL `1054`, `1146` and `1142`; SQL Server `207`,
+     `208` and `229`; Trino `COLUMN_NOT_FOUND` and `TABLE_NOT_FOUND`; Databricks
+     `UNRESOLVED_COLUMN` and `TABLE_OR_VIEW_NOT_FOUND`.
+2. **Suspect, then check.** A signal marks the source the query entered as suspect. Publisher
+   re-reads the schemas of the tables that source reads, and of its joins, and compares them with
+   what it compiled against.
+   - Nothing changed: it is not drift (the caller's own text named a column that never existed, or
+     the SQL is wrong for another reason). The query answers the warehouse error as today, and
+     nothing is refused.
+   - Something changed: Publisher recompiles the affected files tolerantly (sections 4 and 5),
+     refuses what breaks with `detectedAt: query`, and reports it on `/status`. The query answers
+     `SOURCE_UNAVAILABLE` if its source is now refused, and runs once more if it is not.
+3. **Rate-limit.** One check in flight per package version and source; later suspects wait on it.
+   After a check that found nothing, the same source is not checked again for 60 seconds, doubling
+   to 15 minutes while the error persists. A refused source stays refused until a load compiles it
+   ([section 9](#9-recovery)), so a source cannot flap between refused and serving on query traffic.
+4. **Tests:** one classifier test per dialect, against error text captured from that database, for
+   both the drift errors and the transient ones that must not match; integration tests on DuckDB and
+   Postgres that drop a column under a running server.
+
+## 9. Recovery
+
+Every reload re-checks the refused parts: it re-reads their tables and recompiles the original text,
+and a part whose cause is gone serves again. This holds for a published version too: today a reload
+answers a version unchanged, and under this design it still never changes the version's text, but
+it does re-read the schemas behind a refused part. A bind that recompiles does the same, and so does
+a restart. Healthy parts are refused only when a compile fails, so a reload never takes away a
+working part on a guess. The service's sweep (its phase 4) is built on this reload.
+
+## 10. How this changes today's behaviour
+
+### It replaces `stale` for drift
+
+Today a file whose text did not change but stopped compiling when the package bound new tables keeps
+serving the model it last compiled (`model-recompile-failed`, `KeptModel`, `stale: true` in
+`loadErrors`), and a failed reload keeps the previous model. **For drift, this design refuses the
+broken parts instead.** The kept model compiled against a schema that is gone: it can answer from a
+column that now holds something else, or fail at the warehouse, and nothing tells a reader its
+answers are suspect. `model-recompile-failed` is retired, and its files' sources are refused with
+`cause: origin` findings.
+
+**For a model-text error, `stale` stays.** A watch-mode save that does not compile keeps the
+previous text, `stale: true`, as today: that model was compiled against the schema that is still
+there, so its answers are right, only out of date, and the author is iterating. A published version
+has no model-text errors after its publish, and a draft checkpoint is strict, so neither is stale.
+**Transient `stale`** (a rebind, a manifest bind or an upstream read the database refused) is
+unchanged: that is the database failing to answer, not the schema changing.
+
+### Materialization, extracts and the load-versus-refused policy
+
+- **Extracts keep their rule.** The origin-state row of the [extracts outcome table](extracts.md#findings)
+  already refuses one extract alone and holds a bound generation; this design reports those as
+  `scope: extract` findings and changes nothing about when they refuse or hold. A refused extract's
+  readers keep answering `EXTRACT_REFUSED`, never live.
+- **A deleted managed database, on a published version, refuses the extracts and stored sources in
+  it** (`scope: extract` or `source`, `cause: connection`) instead of failing the load as
+  `extract-destination-unconfigured`. On a new publish it still rejects.
+- **A stored source whose definition no longer compiles is refused**, not answered from its table
+  and not answered live: its table was built from an upstream that changed, which the
+  `upstream_altered` rule already withdraws, and its live definition no longer compiles. A rollup
+  and a persisted view over it are refused with it.
+- **`-not-built` is unchanged.** A valid declaration the plan cannot build still answers live with a
+  `refusedSources` record. A finding here is different: it answers an error, never live.
+- **Annotation findings still fail the load.** They are about the text, not the database.
+
+### Collation and type changes on a plain model
+
+A live query compares as the database now compares, so a collation change on a plain model is not a
+finding. A type change is a finding when it stops the text compiling, or when a query meets it at the
+warehouse and the check in section 8 finds the column's type changed.
+
+## 11. Field-level refusal (later)
+
+Refusing only the fields that read a missing column needs an opt-in partial-schema compile in the
+Malloy compiler, [malloydata/malloy#3320](https://github.com/malloydata/malloy/issues/3320). It is
+optional and nothing here waits on it. When it ships, Publisher loads a published version in that
+mode, reports each broken field as `scope: field`, answers `SOURCE_UNAVAILABLE` naming the field,
+and refuses a source whose gate reads a broken field (section 6).
+
+## 12. Phases
+
+| Phase | Delivers | Depends on |
+|---|---|---|
+| 0 | this doc; the finding and the two reasons agreed | |
+| 2.1 | findings on the load response, `/status` and `get_status`; model-file refusal; `MODEL_UNAVAILABLE`; the `strict` option and `strictPublish`; the `refuseOnDrift` switch; recovery on reload | 0 |
+| 2.2 | source-level refusal by text edits, with the bound; the dependency rules of section 6; `SOURCE_UNAVAILABLE`; `get_context` marks | 2.1 |
+| 2.3 | query-time drift: the per-dialect classifier, the check and the rate limit | 2.2 |
+| later | field-level refusal | malloydata/malloy#3320 |
+
+The numbering follows the service design: its phase 1 (the publish gate on today's extract findings)
+needs nothing from Publisher, its phase 3 (the degraded version) reads 2.1, and its phase 4 (recovery)
+builds on section 9.
+
+**Tests.** A fixture for each row of the service design's §2 table, each expecting the smallest
+refusal and every other query answering:
+
+- a column dropped, and a column renamed: the source that reads it is refused, a source joining it
+  is refused, and an unrelated source in the same file answers;
+- a table dropped: the sources on it and what joins them are refused;
+- a type changed: refused when the text stops compiling; a collation changed: no finding on a plain
+  model, and the extract outcome table for an extract;
+- a grant revoked (Postgres `REVOKE SELECT`): the parts reading that table are refused as
+  `load-table-unreadable`; credentials made invalid: the parts on that connection are refused as
+  `load-connection-unavailable`; a connect refused: today's transient handling, no refusal;
+- a managed database deleted: the extracts and stored sources in it are refused, the rest serves.
+
+And for the design's own rules: a gated source whose gate reads a refused definition is refused (and
+never answers a query a caller's gate would deny); a refused `index.malloy` refuses the package; a
+dependency chain longer than the bound refuses the file as `load-refusal-unbounded`; a query-time
+drop answers `SOURCE_UNAVAILABLE` on the first query and every later one without reaching the
+warehouse; a timeout, a permission error the re-read does not confirm, and a caller's misspelled
+column refuse nothing; a restored column serves again after a reload; a strict publish rejects each
+of the above.
+
+## 13. Release
+
+Phase 2 adds codes and reasons, changes what a load does with a file that does not compile, and
+retires `model-recompile-failed` and drift `stale`. That is a minor release. A host that wants
+today's behaviour turns `refuseOnDrift` off.
+
+## 14. Open questions
+
+1. **A cross-package import of a refused model.** A file can import a model outside its package by
+   path. Should a query through such an import fail at query time with `MODEL_UNAVAILABLE`, naming
+   the other package's file? **Recommend yes:** no load-time coupling between packages, so one
+   package's drift never refuses another's load, and the reader still gets a named error.
+2. **Permission errors as a query-time signal.** **Recommend counting them**, since a revoked grant
+   is in scope and connections use server-held credentials, with a refusal only when the re-read
+   confirms it. Revisit if a host adds per-request credentials, where one caller's denial says
+   nothing about another's.
+3. **The bound.** **Recommend 16 rounds per file**, and a time budget of 30 seconds per file. Each round
+   removes at least one statement, so the bound matters only for long dependency chains.
+4. **A stored source whose definition no longer compiles.** **Recommend refusing it**, rather than
+   serving its last table (section 10). The service design's "a built table keeps serving its last
+   good copy" then holds for extracts, which are copies by design, and not for stored sources.
+5. **Re-running a query after a query-time check found its source still compiles.** **Recommend
+   once**, so a query whose source survived a recompile does not fail for drift it did not touch.
+6. **Watch-mode model-text errors.** **Recommend keeping `stale`** for them (section 10), rather than
+   refusing the edited file, because the author is iterating and the previous model is still right.
+7. **A collation change on a plain model.** **Recommend no finding**: a live query follows the
+   database, and the extract rule already covers the copy that would compare differently.

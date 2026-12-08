@@ -105,6 +105,7 @@ there for the primitive, then follow the application you need.
 | [malloyyo-dashboards-design.md](malloyyo-dashboards-design.md) | _Design doc:_ the grammar and architecture behind Publisher's dashboards, now grid reports.                                                                                  |
 | [dashboard-builder-plan.md](dashboard-builder-plan.md)         | _Plan:_ reports and their builder — what is built, how the builder is put together, how it compares with the state of the art, and the improvements still to make, in order. |
 | [reports-design.md](reports-design.md)                         | _Design doc:_ dashboards and notebooks as one document type, the report, with a linear or grid layout, anywhere in a package.                                                |
+| [schema-drift.md](schema-drift.md)                             | _Design proposal:_ keep serving what still works when a published package's databases change underneath it: the finding, `MODEL_UNAVAILABLE` and `SOURCE_UNAVAILABLE`, and refusing only the broken parts. |
 
 ## Full public docs
 
