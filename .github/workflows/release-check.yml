@@ -46,7 +46,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           # gh-readonly-queue/<base>/pr-<number>-<base sha>
           QUEUE_HEAD_REF: ${{ github.event.merge_group.head_ref }}
@@ -62,7 +61,12 @@ jobs:
             echo "base=$QUEUE_BASE_SHA" >> "$GITHUB_OUTPUT"
             jq -r .title pr.json > title.txt
           else
-            echo "base=$PR_BASE_SHA" >> "$GITHUB_OUTPUT"
+            # The checkout is the PR merged into the base branch as it is
+            # now, so the base is that merge's first parent. Not
+            # pull_request.base.sha: it does not move when the base branch
+            # does, so diffing from it lists every changeset merged since,
+            # and another PR's breaking changeset fails this one.
+            echo "base=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
             printf '%s\n' "$PR_TITLE" > title.txt
           fi
 
