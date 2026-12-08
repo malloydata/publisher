@@ -14,12 +14,16 @@ import {
 } from "./duckdb_hard_close";
 import { installDuckDBInstanceSharing } from "./duckdb_instance_sharing";
 import { installDuckDBStatementGate } from "./duckdb_statement_gate";
-import { wallClockMs, withStatementTiming } from "./statement_timing";
+import {
+   resyncWallClockForTesting,
+   wallClockMs,
+   withStatementTiming,
+} from "./statement_timing";
 import {
    beginStorageRead,
    cutByTruncation,
    enableStorageReadLogging,
-   isStorageReadLogEmptyingForTesting,
+   nextStorageReadLogEmptyingForTesting,
    setStorageReadLogMaxRowsForTesting,
    type StorageRead,
 } from "./storage_read";
@@ -282,6 +286,11 @@ describe("a storage read's numbers", () => {
    it("cut each hold by a clock that agrees with DuckDB's to the microsecond", async () => {
       const session = ownDuckDB("clock", randomUUID());
       await session.runSQL("SELECT 1");
+      // The JS clock is an offset from the monotonic clock, synced up to a
+      // minute ago, and the two drift apart (about 270 microseconds a minute
+      // on macOS). Agreement to the microsecond holds from a fresh sync, so
+      // take one rather than inherit however old the previous tests left it.
+      resyncWallClockForTesting();
       for (let i = 0; i < 20; i++) {
          const before = wallClockMs();
          const rows = await session.runSQL(
@@ -508,16 +517,18 @@ describe("a storage read's numbers", () => {
       // moment and begin the next read in it. Nothing waits for the
       // truncation, so the read either is granted after it (a whole count)
       // or during it (log_emptied): never a count missing its deleted rows.
+      // The hook resolves as the emptying begins, before it can finish, so
+      // the next read begins inside it however fast the truncation is.
+      const emptying = nextStorageReadLogEmptyingForTesting();
       const first = measured(
          sessions[0],
          `SELECT count(*) FROM '${url("a.parquet")}?run=${randomUUID()}'`,
       );
-      let settled = false;
-      void first.then(() => (settled = true));
-      while (!isStorageReadLogEmptyingForTesting()) {
-         if (settled) throw new Error("never saw the log being emptied");
-         await new Promise((resolve) => setImmediate(resolve));
-      }
+      const sawEmptying = await Promise.race([
+         emptying.then(() => true),
+         first.then(() => false),
+      ]);
+      if (!sawEmptying) throw new Error("never saw the log being emptied");
       const file = `${url("b.parquet")}?run=${randomUUID()}`;
       const next = beginStorageRead();
       const seen = await serverSaw("b.parquet", async () => {
