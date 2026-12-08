@@ -15,11 +15,11 @@ import {
 const mz = materializationFixture();
 
 const MODEL = `##! experimental.persistence
-#@ persist name="a_rows"
+#(materialize) name="a_rows"
 source: a is duckdb.sql("select 1 as x") -> { select: x }
-#@ persist name="b_rows"
+#(materialize) name="b_rows"
 source: b is duckdb.sql("select 2 as x") -> { select: x }
-#@ persist name="c_rows"
+#(materialize) name="c_rows"
 source: c is duckdb.sql("select 3 as x") -> { select: x }
 source: ab is duckdb.sql("""select * from %{ a -> { select: * } } union all select * from %{ b }""")
 source: ab_ext is ab extend { dimension: y is x + 1 }

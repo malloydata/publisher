@@ -245,7 +245,14 @@ async function compileLeavingOut(args: {
       const overlay = new Map(args.blanked);
       overlay.set(overlayKey(args.href), text.text);
       try {
-         const compiled = await args.files.compile(new URL(args.href), overlay);
+         // The companion is the file's text as this compiler read it, with
+         // build sources appended: read as written, so a file whose extract
+         // targets the read re-rooted is not refused as an edit of it.
+         const compiled = await args.files.compile(
+            new URL(args.href),
+            overlay,
+            [args.href],
+         );
          const targets = await compiled.runtime.getBuildTargets(compiled.model);
          return { targets, appended: text.appended };
       } catch (err) {

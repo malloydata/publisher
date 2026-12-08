@@ -1,0 +1,100 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * One compiled model's annotation findings: the near-miss scan
+ * (`annotationNearMisses`) over the notes its own file wrote
+ * (`authoredNotes`). The load worker runs it once per model and ships the
+ * answer with the model (`SerializedModel.annotationFindings`), so the main
+ * thread never walks the IR for it; the build plan reads the same answer.
+ *
+ * The scan reads nothing but the notes, so its findings are cached by a
+ * digest of them: a reload whose notes did not change reuses them. The notes
+ * are the key, not the file's text, because they also depend on what the
+ * text alone does not fix: an imported file (which decides whether a field
+ * is a measure or a dimension) and the warehouse (whose column descriptions
+ * arrive as `#(dbmeta)` notes).
+ */
+
+import type { ModelDef } from "@malloydata/malloy";
+import { createHash } from "crypto";
+import { annotationNearMisses, authoredNotes } from "./annotation_near_miss";
+import type { AnnotationFinding } from "./annotation_reader";
+
+/** The findings of each IR, so the plan and the result share one scan. */
+const byModelDef = new WeakMap<ModelDef, readonly AnnotationFinding[]>();
+
+/** Findings by notes digest, least recently used first. */
+const byNotes = new Map<string, readonly AnnotationFinding[]>();
+const MAX_CACHED_MODELS = 512;
+
+/** How often the notes cache answered, for the specs. */
+export const annotationFindingsCacheStats = { hits: 0, misses: 0 };
+
+/** The annotation findings of the model `modelDef` compiles. Never mutate the result. */
+export function modelAnnotationFindings(
+   modelDef: ModelDef,
+): readonly AnnotationFinding[] {
+   let findings = byModelDef.get(modelDef);
+   if (findings === undefined) {
+      findings = findingsOfNotes(authoredNotes(modelDef));
+      byModelDef.set(modelDef, findings);
+   }
+   return findings;
+}
+
+function findingsOfNotes(
+   notes: ReturnType<typeof authoredNotes>,
+): readonly AnnotationFinding[] {
+   const key = createHash("sha256").update(JSON.stringify(notes)).digest("hex");
+   const cached = byNotes.get(key);
+   if (cached !== undefined) {
+      annotationFindingsCacheStats.hits++;
+      byNotes.delete(key);
+      byNotes.set(key, cached);
+      return cached;
+   }
+   annotationFindingsCacheStats.misses++;
+   const findings = annotationNearMisses(notes);
+   byNotes.set(key, findings);
+   if (byNotes.size > MAX_CACHED_MODELS) {
+      byNotes.delete(byNotes.keys().next().value as string);
+   }
+   return findings;
+}
+
+/** A `.malloynb` cell as far as placing a finding goes. */
+export interface FindingCell {
+   /** The cell's first line in the file, 0-based. */
+   line?: number;
+   /** The IR the cell compiled to, whose `modelID` its notes' locations name. */
+   modelDef?: { modelID?: string };
+}
+
+/**
+ * A finding's position in the file: a `.malloynb` cell compiles as a
+ * document of its own, so a note in one is placed at its cell's line.
+ */
+export function atFileLine(
+   finding: AnnotationFinding,
+   cells: readonly FindingCell[] | undefined,
+): AnnotationFinding {
+   const at = finding.at;
+   const cell = at
+      ? cells?.find(
+           (c) => c.line !== undefined && c.modelDef?.modelID === at.url,
+        )
+      : undefined;
+   if (!at || cell?.line === undefined) return finding;
+   const shift = (p: { line: number; character: number }) => ({
+      ...p,
+      line: p.line + cell.line!,
+   });
+   return {
+      ...finding,
+      at: {
+         ...at,
+         range: { start: shift(at.range.start), end: shift(at.range.end) },
+      },
+   };
+}

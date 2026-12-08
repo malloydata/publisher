@@ -15,7 +15,18 @@
       "customers_hidden:serves",
       "west_spend:serves"
     ],
-    "warnings": []
+    "warnings": [
+      {
+        "code": "deprecated-persist-keys",
+        "message": "#@ persist source \"customers_hidden\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load; write `#(materialize) name=\"customers_hidden\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "subject": "customers_hidden"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "message": "#@ persist source \"west_spend\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load; write `#(materialize) name=\"west_spend\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "subject": "west_spend"
+      }
+    ]
   },
   "queries": [
     {

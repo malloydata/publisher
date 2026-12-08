@@ -13,9 +13,41 @@
       }
     ],
     "kinds": {
-      "daily@<hammer>/cbc/cbc.malloy": "persist"
+      "daily@<hammer>/cbc/cbc.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "daily@<hammer>/cbc/cbc.malloy": {
+        "buildSourceName": "daily__mat",
+        "columns": [
+          {
+            "column": "order_date",
+            "computed": false,
+            "dimension": "order_date"
+          },
+          {
+            "column": "total_amount",
+            "computed": false,
+            "dimension": "total_amount"
+          }
+        ],
+        "persist": {
+          "name": "cbc_daily"
+        },
+        "sourceID": "daily@<hammer>/cbc/cbc.malloy",
+        "sourceName": "daily",
+        "storedColumns": [
+          {
+            "name": "order_date",
+            "type": "DATE"
+          },
+          {
+            "name": "total_amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "daily@<hammer>/cbc/cbc.malloy": {
@@ -65,7 +97,7 @@
         "freshness": null,
         "modelPath": "cbc.malloy",
         "name": "daily",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -75,9 +107,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "d5c5e31419d48ef5cffcad7a3d8deb0ba643457e57ded41ef7ac6650f7340c4d",
+        "sourceEntityId": "91b786d69efc27908e4e4bb40fdbcda2f82d71ba0eba6e37d5c61b8902b50f5d",
         "sourceID": "daily@<hammer>/cbc/cbc.malloy",
-        "sql": "sha256:afad15023d46c4b7"
+        "sql": "sha256:58fad9966cd7e43e"
       }
     }
   }

@@ -35,14 +35,14 @@ const SEED = [
 
 const MODEL = `##! experimental.persistence
 
-#@ persist name="t_accounts"
+#(materialize) name="t_accounts"
 source: accounts is warehouse.table('public.accounts') -> { select: * } extend {
   measure:
     mf is max(account_id) { where: account_id > 'B' }
     np is sum(pick 1 when account_id > 'B' else 0)
 }
 
-#@ persist name="t_labels"
+#(materialize) name="t_labels"
 source: labels is warehouse.table('public.labels') -> { select: * }
 
 source: labeled is accounts extend {

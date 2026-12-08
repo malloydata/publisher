@@ -33,7 +33,7 @@ stored table; `live` recomputes from the source warehouse.
 
 source: orders is orders_pg.table('public.fr_orders')
 
-#@ persist name="fr_daily"
+#(materialize) name="fr_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

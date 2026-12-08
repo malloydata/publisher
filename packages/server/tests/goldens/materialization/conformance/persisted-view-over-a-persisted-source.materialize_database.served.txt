@@ -19,7 +19,7 @@ source: pv_base is duckdb.virtual('cca1df00b9373e067e5ea94d46dc1396e1ca1d6841cf3
   dimension:
     id is id__stored::"BIGINT"
   measure: total is amount.sum()
-  #@ persist name="pv_base_by_region"
+  #(materialize) name="pv_base_by_region"
   view: by_region is { group_by: region; aggregate: total }
 }
 
@@ -52,7 +52,7 @@ source: pv_base is orders_raw -> {
   select: id, region, status, amount
 } extend {
   measure: total is amount.sum()
-  #@ persist name="pv_base_by_region"
+  #(materialize) name="pv_base_by_region"
   view: by_region is { group_by: region; aggregate: total }
 }
 

@@ -472,7 +472,7 @@ export function probeSelect(dialect: string, innerSelect: string): string {
  *    anything runs (0A000), so the text check only saves a round trip.
  *
  * Any other statement (CREATE, a plain INSERT, SET, ...) is tried only as
- * sent, as before the wrapper: it returns no rows, so it answers 200 with
+ * sent: it returns no rows, so it answers 200 with
  * none, where wrapped it would be a syntax error. Other dialects try every
  * statement only as sent.
  *
@@ -2448,7 +2448,9 @@ export function watermarkLiteralSql(
          if (!MARK_NUMBER.test(text)) {
             throw new Error(`not a number mark: ${text}`);
          }
-         return text;
+         // Exact in the dialect: a BigQuery mark past INT64, or one a
+         // FLOAT64 does not hold exactly, is a NUMERIC literal.
+         return numberLiteralSql(text, dialect);
       default:
          return sqlString(text, dialect);
    }

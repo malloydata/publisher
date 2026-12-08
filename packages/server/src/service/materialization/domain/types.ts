@@ -357,15 +357,23 @@ export interface KeptTable extends TableRecord {
 }
 
 /** A run that can write nothing more. */
-const TERMINAL_RUN_STATUSES: ReadonlySet<string> = new Set([
+export const TERMINAL_RUN_STATUSES = [
    "MANIFEST_FILE_READY",
    "FAILED",
    "CANCELLED",
-]);
+] as const satisfies readonly MaterializationStatus[];
+
+/** The statuses a run holds its slot in: every status but the terminal ones. */
+export const ACTIVE_RUN_STATUSES = [
+   "PENDING",
+   "MANIFEST_ROWS_READY",
+] as const satisfies readonly MaterializationStatus[];
+
+const TERMINAL: ReadonlySet<string> = new Set(TERMINAL_RUN_STATUSES);
 
 /** Whether a run with `status` has not settled: it may still write. */
 export function isActiveRun(status: string): boolean {
-   return !TERMINAL_RUN_STATUSES.has(status);
+   return !TERMINAL.has(status);
 }
 
 /**

@@ -52,13 +52,13 @@ says otherwise, so the query is recomputed live. Were `weekly` serving, its
 
 source: orders is orders_pg.table('public.rfs_orders')
 
-#@ persist name="rfs_daily"
+#(materialize) name="rfs_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total is amount.sum()
 }
 
-#@ persist name="rfs_weekly"
+#(materialize) name="rfs_weekly"
 source: weekly is orders -> {
   group_by: order_date
   aggregate: orders_count is count()

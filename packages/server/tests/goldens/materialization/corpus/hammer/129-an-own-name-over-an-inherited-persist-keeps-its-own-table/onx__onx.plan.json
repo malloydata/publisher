@@ -1,6 +1,17 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"named\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "onx.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"onx_named\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "named"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",

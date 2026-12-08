@@ -52,11 +52,7 @@ import {
    type SourceRoot,
    type Uncarried,
 } from "../governance/ir/source_root";
-import {
-   placedNameOf,
-   readRoute,
-   storageOf,
-} from "../materialization/plan/declaration";
+import { readRoute, storageOf } from "../materialization/plan/declaration";
 import { declaresRoute, sigilLineOpens } from "../annotation_reader";
 
 /** One note as the scan parsed it: its text, 0-based line and UTF-16 span (its line break excluded). */
@@ -172,6 +168,8 @@ export interface StorageRewritten {
    destination: string;
    /** The `into=` value: `<managed connection>.<table>`. */
    into: string;
+   /** The `#(extract)` note it is rewritten to: what its author writes in its place. */
+   note: string;
    generatedFrom: GeneratedFrom;
    /** What it declared that the extract does not apply, each a warning part. */
    notApplied: string[];
@@ -210,6 +208,9 @@ export interface StorageRewriteResult {
 
 /** Cheap: whether a file's text could hold a `storage=` declaration at all. */
 export const MAY_DECLARE_STORAGE = /\bstorage\s*=/;
+
+/** What every `storage-rewritten` warning ends its own text with. */
+const FAILS_NEXT_RELEASE = "This fails the load in the next release.";
 
 /** The keys an extract carries over as written. */
 const CARRIED = ["refresh", "watermark", "merge_key", "lookback"] as const;
@@ -334,9 +335,17 @@ function storageDeclaration(def: StorageDefinition):
          };
       }
    }
-   const persist = routeTag(notes, "@");
+   // `#@ persist storage=` on a view or named query fails the load
+   // (persist-retired-key, annotation_reader.ts): never rewritten. On a
+   // source it is rewritten written inside `persist { … }` too, the form
+   // inside winning, even when it names nothing.
+   const persist = def.kind === "source" ? routeTag(notes, "@") : undefined;
    if (persist?.has("persist")) {
-      const destination = storageOf(persist, "persist");
+      const destination = (
+         persist.has("persist", "storage")
+            ? persist.text("persist", "storage")
+            : persist.text("storage")
+      )?.trim();
       if (destination) {
          const at = (...path: string[]) =>
             persist.text("persist", ...path) ?? persist.text(...path);
@@ -774,12 +783,7 @@ export function rewriteStorage(
                headEnd = at;
             }
          }
-         const leaf = placedNameOf(
-            decl.tag,
-            decl.annotation === "persist" ? "persist" : undefined,
-         )
-            ?.split(".")
-            .pop();
+         const leaf = decl.at("name")?.split(".").pop();
          const into = `${managed}.${leaf || generatedTableName(file.modelPath, def)}`;
          const note = extractNote(decl, into);
          if ("problem" in note) {
@@ -817,6 +821,7 @@ export function rewriteStorage(
             subject,
             destination: decl.destination,
             into,
+            note: note.note,
             generatedFrom: {
                modelPath: file.modelPath,
                annotation: decl.annotation,
@@ -879,7 +884,7 @@ export function rewriteStorage(
                code: "storage-rewritten",
                modelPath: file.modelPath,
                subject: def.name,
-               message: `${file.modelPath}:${n.line + 1}: [storage-rewritten] a rollup on ${def.name} declares storage=, which is retired: it is built in ${def.name}'s own warehouse instead`,
+               message: `${file.modelPath}:${n.line + 1}: [storage-rewritten] a rollup on ${def.name}: \`storage="${found[0].replace(/^\s*storage\s*=\s*/, "").replace(/^(["'])(.*)\1$/, "$2")}"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. ${FAILS_NEXT_RELEASE}`,
             });
          }
       }
@@ -895,7 +900,7 @@ export interface StorageInference {
    casts: { column: string; type: string }[];
    /** Columns whose ordering changes once extracted (`extract-collation-order`). */
    orderings: string[];
-   /** What still refuses it: each fails the load (or, from the origin's state, outlasts a bound generation). */
+   /** What still refuses it: from the text, each fails the load; from the origin's state, the outcome rule decides it (extract_origin_state.ts). */
    refusals: { code: string; message: string; why?: string }[];
 }
 
@@ -982,9 +987,9 @@ export function inferFromDescribe(
 
 /**
  * A rewritten declaration's `storage-rewritten` warning: `<file>:<line>:
- * [storage-rewritten] <subject>'s storage="<dest>" is retired: it is read
- * only from its extract into <managed>.<target>, never live.`, then each
- * part that applies.
+ * [storage-rewritten] <subject>: \`storage="<dest>"\` is retired: write
+ * \`<the #(extract) note>\`. It is served as that extract now, …`, then
+ * each part that applies.
  */
 export function storageRewrittenWarning(
    rewritten: StorageRewritten,
@@ -996,7 +1001,7 @@ export function storageRewrittenWarning(
    },
 ): string {
    const parts = [
-      `${rewritten.modelPath}:${rewritten.line + 1}: [storage-rewritten] ${rewritten.subject}'s storage="${rewritten.destination}" is retired: it is read only from its extract into ${rewritten.into}, never live.`,
+      `${rewritten.modelPath}:${rewritten.line + 1}: [storage-rewritten] ${rewritten.subject}: \`storage="${rewritten.destination}"\` is retired: write \`${rewritten.note}\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. ${FAILS_NEXT_RELEASE}`,
    ];
    if (inferred.exact.length > 0) {
       parts.push(

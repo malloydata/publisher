@@ -106,7 +106,7 @@
  * with one row flag per level above the leaf ({@link pairLevelRowColumn}), and
  * more than one inlined join_many as blocks of one table, one block per path,
  * marked by {@link PAIR_LANE_COLUMN} ({@link pairBlocksSource}); the served
- * copy reads one block per query (served_copy_serve.ts). A path through a
+ * copy reads one block per query (served_copy_pairs.ts). A path through a
  * join_one is refused: live aggregates past it by the joined row's key,
  * however many parents share the row, which no stored row reproduces.
  *
@@ -377,7 +377,7 @@ function selectItem(c: MaterializeColumn): string {
  * A generated build source's body: a `select:` of every stored column, or a
  * pair table's build over them ({@link pairBody}).
  */
-export function buildSourceBody(plan: MaterializePlan): string {
+function buildSourceBody(plan: MaterializePlan): string {
    const select = plan.columns.map(selectItem).join(",\n");
    // A two-sided window's lower bound, its term left out of the build copy,
    // written again from its parts: no literal, so the address never moves.
@@ -622,7 +622,7 @@ function checkAlias(check: InlineUniquenessCheck): string {
 }
 
 /** The alias a generated file imports an author source under. */
-export function importAlias(plan: MaterializePlan): string {
+function importAlias(plan: MaterializePlan): string {
    return `${plan.buildSourceName}__base`;
 }
 

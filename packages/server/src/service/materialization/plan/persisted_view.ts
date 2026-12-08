@@ -91,6 +91,7 @@ import {
    MATERIALIZE_VIEW_NOT_BUILT_CODE,
    PERSIST_VIEW_INVALID_CODE,
    PERSIST_VIEW_UNPARSEABLE_CODE,
+   persistKeysRetiredFindings,
    RECOGNIZED_PERSIST_KEYS,
    readRouteTag,
    routeOfNote,
@@ -261,35 +262,35 @@ function planSourcePersistedViews(
       const annotations = new Annotations({ notes } as ConstructorParameters<
          typeof Annotations
       >[0]);
-      // A line reading `@env.`, a `storage=` naming nothing, a bad `name=`.
-      const problems = persistDeclarationProblems(annotations);
-      if (problems.length > 0) {
-         refuse(problems.join("; "), { malformed: PERSIST_VIEW_INVALID_CODE });
-         continue;
-      }
+      // Every key problem on the line, as on a named query: an unknown key,
+      // and a retired one (`storage=` on a view among them, named or empty,
+      // never read as a placement it cannot have).
       // Read as Malloy reads them: `persist`, not `-persist`.
       const tag = readNotesIfAny(notes, "@");
-      if (!tag?.has("persist")) continue;
-      // The key set is closed, as on a source: an unknown or retired key
-      // (`partition=`) is invalid.
-      const keyFindings = readRouteTag(
-         annotations,
-         "@",
-         RECOGNIZED_PERSIST_KEYS,
-      ).findings;
-      if (keyFindings.length > 0) {
-         for (const finding of keyFindings) {
-            refuse(
-               finding.message +
-                  (finding.rewrite ? `; ${finding.rewrite}` : ""),
-               { malformed: finding.code },
-            );
-         }
-         continue;
+      const retired = persistKeysRetiredFindings(annotations, "view");
+      const keyFindings = [
+         ...(tag?.has("persist")
+            ? readRouteTag(annotations, "@", RECOGNIZED_PERSIST_KEYS).findings
+            : []),
+         ...retired,
+      ];
+      for (const finding of keyFindings) {
+         refuse(
+            finding.message + (finding.rewrite ? `; ${finding.rewrite}` : ""),
+            { malformed: finding.code },
+         );
       }
-      const incremental = INCREMENTAL_KEYS.filter(
-         (k) => tag.has("persist", k) || tag.has(k),
-      );
+      // A line reading `@env.`, a `storage=` naming nothing, a bad `name=`.
+      // A keyed line is `persist-retired-key` alone, as on a named query
+      // (persistQueryInvalidFindings): what its keys say is not judged again.
+      const problems =
+         retired.length > 0 ? [] : persistDeclarationProblems(annotations);
+      if (problems.length > 0) {
+         refuse(problems.join("; "), { malformed: PERSIST_VIEW_INVALID_CODE });
+      }
+      if (keyFindings.length > 0 || problems.length > 0) continue;
+      if (!tag?.has("persist")) continue;
+      const incremental = INCREMENTAL_KEYS.filter((k) => tag.has(k));
       if (incremental.length > 0) {
          refuse(
             `a view's result is rebuilt whole, so it takes no incremental key (${incremental.join(", ")})`,
@@ -304,7 +305,7 @@ function planSourcePersistedViews(
          });
          continue;
       }
-      const placed = placementOf(tag, "persist");
+      const placed = placementOf(tag);
       if ("refused" in placed) continue;
       plan(notes.map((n) => n.text.trim()));
    }
@@ -510,7 +511,7 @@ export function planModelPersistedQueries(
       const notes = query.notes;
       const tag = readNotesIfAny(notes, "@");
       if (!tag?.has("persist")) continue;
-      const placed = placementOf(tag, "persist");
+      const placed = placementOf(tag);
       if ("refused" in placed) continue;
       const refuse = (reason: string, refusal: RefusedReason) =>
          refused.push({

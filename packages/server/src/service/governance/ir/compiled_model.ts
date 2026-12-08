@@ -25,6 +25,29 @@ export function modelDefOf<T extends { _modelDef: unknown }>(
    return model._modelDef;
 }
 
+/** How many query-shaped sources up {@link upstreamQueryStages} reads. */
+const MAX_UPSTREAM_QUERIES = 50;
+
+/**
+ * The stages of each query-shaped source a compiled query-shaped source's
+ * query reads, nearest first, at any depth: the query of the source its
+ * `->` starts from, that source's own, and so on. A `#(materialize)` build
+ * is a select over the author's source, whose own query is the first of
+ * these. Empty for a source that is not query-shaped.
+ */
+export function upstreamQueryStages(def: unknown): unknown[] {
+   const stages: unknown[] = [];
+   // eslint-disable-next-line @typescript-eslint/no-explicit-any
+   let upstream: any = (def as any)?.query?.structRef;
+   for (let depth = 0; depth < MAX_UPSTREAM_QUERIES; depth++) {
+      const query = upstream?.query;
+      if (query === null || typeof query !== "object") break;
+      stages.push(...(Array.isArray(query.pipeline) ? query.pipeline : []));
+      upstream = query.structRef;
+   }
+   return stages;
+}
+
 /** {@link modelDefOf}, or undefined for no model, or one that holds none. */
 export function modelDefIfAny<T extends { _modelDef?: unknown }>(
    model: T | undefined,

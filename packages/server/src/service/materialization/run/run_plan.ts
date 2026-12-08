@@ -25,9 +25,9 @@ import {
    compilePackageBuildPlan,
    runLoadGateText,
 } from "../plan/build_plan_compile";
+import { derivePackagePlan } from "../plan/build_plan";
 import {
    collectPlanDiagnostics,
-   derivePackagePlan,
    observeUnscopedPlanDiagnostics,
 } from "../plan/build_plan";
 import {
@@ -145,7 +145,12 @@ export function runPlanGateText(
 // The plan's per-source derivations the run reads: addresses, build SQL,
 // annotation fields, stored columns, and the gates a source is held to.
 export {
+   addressSQL,
    buildSQLOf,
+   compiledSourceIDOf,
+   compilerBuildId,
+   foldDistinctTableNames,
+   planAddresses,
    plannedAddressOf,
    type PlanAddresses,
    upstreamSchemasOfSource,
@@ -153,15 +158,10 @@ export {
    withoutWithheldKeys,
 } from "../plan/addressing";
 export {
-   addressSQL,
    buildReadsTable,
    collectIncrementalDeclarations,
-   compiledSourceIDOf,
-   compilerBuildId,
    deriveAnnotationFields,
    deriveColumns,
-   foldDistinctTableNames,
-   planAddresses,
    resolveQueryMetadata,
    sharedTables,
    tierGateInputs,

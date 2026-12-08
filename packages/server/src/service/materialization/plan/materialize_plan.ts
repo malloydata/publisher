@@ -16,7 +16,7 @@
  */
 
 import { refusalKey } from "./refusal_key";
-import { freshnessValueProblem } from "../../annotation_reader";
+import { FRESHNESS_KEYS, freshnessValueProblem } from "../domain/freshness";
 import { createHash } from "crypto";
 import {
    CARRIED_KEYS,
@@ -40,10 +40,8 @@ import {
 } from "./declaration";
 import { incrementalDeclarationRejections } from "./incremental_policy";
 import { writtenIncrementalKeys } from "./incremental_declaration";
-import {
-   ENV_REFERENCE_REASON,
-   tableNameProblem,
-} from "./persist_annotation_validation";
+import { ENV_REFERENCE_REASON } from "./persist_annotation_validation";
+import { tableNameProblem } from "../domain/table_name";
 import {
    boundInvocationReason,
    readsBoundArgument,
@@ -104,6 +102,7 @@ import {
    givenReadingFields,
    withinDeclaration,
    classifyWhereTerms,
+   relationReadsCurrentTime,
 } from "./persist_dynamic_terms";
 import { callerIndependent, type FieldDependence } from "../../probe_compiler";
 import {
@@ -128,12 +127,6 @@ import {
  * `query_metadata.team="ops"`), as `#@ persist` reads them.
  */
 const CARRIED_GROUPS = ["freshness", "query_metadata"] as const;
-
-/** The keys of a `freshness` group. */
-const FRESHNESS_PROPERTIES: ReadonlySet<string> = new Set([
-   "window",
-   "fallback",
-]);
 
 /** A property name inside a carried group that the persist line can hold bare. */
 const PLAIN_PROPERTY = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -394,7 +387,7 @@ export function carriedPersistKeys(
       for (const [property, value] of properties) {
          const text = value.text();
          // `freshness` is a closed group: `window` and `fallback`.
-         if (group === "freshness" && !FRESHNESS_PROPERTIES.has(property)) {
+         if (group === "freshness" && !FRESHNESS_KEYS.has(property)) {
             return {
                reason: `#(materialize) \`freshness.${property}\` is not a key it reads; use freshness.window= or freshness.fallback=`,
                code: MATERIALIZE_UNKNOWN_KEY_CODE,
@@ -1282,7 +1275,7 @@ function unprovenGroupingRefusal(
  * distinct columns of a conjunction of equalities. Empty when the
  * condition is neither, which {@link inlineRefusal} has refused.
  */
-export function inlineKeyColumns(join: SourceJoin): string[] {
+function inlineKeyColumns(join: SourceJoin): string[] {
    if (join.keyColumn !== undefined) return [join.keyColumn];
    return "components" in join.keyComponents
       ? keyColumnsOf(join.keyComponents.components)
@@ -1961,6 +1954,9 @@ function planSource(
       sourceName: name,
       sourceID: def.sourceID,
       buildSourceName: build,
+      ...(relationReadsCurrentTime(def)
+         ? { buildReadsCurrentTime: true as const }
+         : {}),
       columns,
       persist,
       // A pair table rebuilt in full has its incremental keys removed.
@@ -2865,14 +2861,14 @@ export function materializedUnbuiltReason(
  * Why an extension of a `#(materialize)` parent refused for an unbound
  * parameter is refused: the parent has no table to build over.
  */
-export const UNBUILT_PARENT =
+const UNBUILT_PARENT =
    "whose table is not built because it has an unbound parameter";
 
 /**
  * Why an extension of a `#(materialize)` parent refused
  * `bound_invocation_unkeyable` is refused: the parent has no table.
  */
-export const UNKEYABLE_PARENT =
+const UNKEYABLE_PARENT =
    "whose table is not built because it extends a bound invocation that cannot be keyed";
 
 /** The parent refusals an extension is refused over, with why. */

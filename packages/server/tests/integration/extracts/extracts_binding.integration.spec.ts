@@ -676,7 +676,7 @@ describe.skipIf(!url)("extracts, bound at load", () => {
          "INSERT INTO public.orders VALUES (9007199254740993, 1, 'Acme', 100.25), (2, 1, 'ACME', 50.10), (3, 2, 'Globex', 10.00)",
       );
       await origin.runSQL(
-         "CREATE TABLE public.tagged (id bigint, tags text[])",
+         "CREATE TABLE public.tagged (id bigint, tags interval)",
       );
       // The mixed file's origin: a live-only row is added after its builds.
       await origin.runSQL(
@@ -994,17 +994,44 @@ query: aq is pg.table('public.orders') -> { group_by: name } /* \u{1F600} */
          });
       });
 
-      it("fails the load of a package whose extract's column maps to no DuckDB type, with no generation bound, while the other packages serve", async () => {
+      it("refuses alone an extract whose column maps to no DuckDB type, with no generation bound: its package loads, /status names the finding, and the other packages serve", async () => {
          const status = (await (
             await fetch(`${server!.baseUrl}/api/v0/status`)
-         ).json()) as { loadErrors?: { package?: string; message?: string }[] };
-         const tagged = (status.loadErrors ?? []).filter(
-            (e) => e.package === "tagged",
+         ).json()) as {
+            loadErrors?: { package?: string }[];
+            environments?: {
+               packages?: {
+                  name?: string;
+                  extracts?: {
+                     target?: string;
+                     state?: string;
+                     finding?: { code?: string; message?: string };
+                  }[];
+               }[];
+            }[];
+         };
+         expect(
+            (status.loadErrors ?? []).filter((e) => e.package === "tagged"),
+         ).toEqual([]);
+         const extracts = (status.environments ?? [])
+            .flatMap((e) => e.packages ?? [])
+            .find((p) => p.name === "tagged")?.extracts;
+         // `tags` is an interval: no exact DuckDB type in this release's map.
+         expect(
+            extracts?.map((x) => [x.target, x.state, x.finding?.code]),
+         ).toEqual([["credible.tagged", "refused", "extract-type-unmapped"]]);
+         expect(extracts?.[0]?.finding?.message).toContain(
+            "tagged_extract.tags is",
          );
-         // `tags` is an array: no exact DuckDB type in this release's map.
-         expect(tagged.map((e) => e.message ?? "").join("\n")).toContain(
-            "tagged.malloy:2: [extract-type-unmapped] tagged_extract.tags is array on pg",
+         const refused = await run(
+            "tagged",
+            "tagged.malloy",
+            "run: tagged -> { aggregate: n }",
          );
+         expect([refused.status, refused.body.reason]).toEqual([
+            409,
+            "EXTRACT_REFUSED",
+         ]);
          const other = await run(
             "edges",
             "edges.malloy",
@@ -1271,6 +1298,56 @@ query: customers_extract is pg.table('public.orders') -> { select: id }
          expect(JSON.stringify(refusedRefinement.body)).not.toMatch(
             /__x[0-9a-f]|credible\.table/,
          );
+         // A named query's refinement its copy cannot compile is refused,
+         // one that aggregates the copy among them; a later stage's own
+         // error stays the compile's.
+         for (const malloy of [
+            "run: q_names + { where: no_such_field = 1 }",
+            "run: q_names + { aggregate: c is count() }",
+         ]) {
+            const answer = await run("shapes", "shapes.malloy", malloy);
+            expect([malloy, answer.status, answer.body.reason]).toEqual([
+               malloy,
+               400,
+               "EXTRACT_REFINEMENT_REFUSED",
+            ]);
+            expect(JSON.stringify(answer.body)).not.toMatch(
+               /__x[0-9a-f]|credible\.table|publisher-extract-reroot/,
+            );
+         }
+         const laterStage = await run(
+            "shapes",
+            "shapes.malloy",
+            "run: q_names + { limit: 1 } -> { select: no_such_field }",
+         );
+         expect(laterStage.status).toBe(400);
+         expect(laterStage.body.reason).not.toBe("EXTRACT_REFINEMENT_REFUSED");
+         expect(String(laterStage.body.message)).toContain("no_such_field");
+
+         // A view call answers with its outputs' drill and measure metadata
+         // as live gives it.
+         const full = await query("shapes", "shapes.malloy", {
+            query: "run: base -> by_acct",
+            compactJson: false,
+         });
+         const result = JSON.parse(String(full.body.result)) as {
+            schema: {
+               fields: { name: string; annotations?: { value: string }[] }[];
+            };
+            annotations?: { value: string }[];
+         };
+         const fields = result.schema.fields.map((f) => [
+            f.name,
+            (f.annotations ?? []).map((a) => a.value).join(" "),
+         ]);
+         expect(fields.map(([name]) => name)).toEqual(["account_id", "n"]);
+         expect(fields[0][1]).toContain("path = [by_acct]");
+         expect(fields[1][1]).toContain("calculation");
+         // Its drill filters never name the re-root's marker.
+         expect(JSON.stringify(result.annotations)).not.toContain(
+            "publisher-extract-reroot",
+         );
+
          const source = await run(
             "shapes",
             "shapes.malloy",

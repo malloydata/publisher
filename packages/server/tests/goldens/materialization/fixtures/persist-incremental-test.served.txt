@@ -17,8 +17,8 @@ source: raw_orders is duckdb.table('data/orders.csv')
 // dimension of an orderable type. The dialect is what the gate refuses — DuckDB
 // has no proven transactional delta apply — and that refusal is fatal, so this
 // package is here to NOT load and to NOT publish.
-#@ persist name="daily_orders" refresh="incremental" watermark="order_date"
-source: daily_orders is duckdb.virtual('d75fd9173d5819472406f7a4a3e4ccaebd5fab2239bb66fd3230bb54cd328966')::daily_orders__served extend {
+#(materialize) name="daily_orders" refresh="incremental" watermark="order_date"
+source: daily_orders is duckdb.virtual('6cd3f84e267911e8786dd5c6096d29018e7170ed5a6e96c7ac35b0bbdc1c2fd2')::daily_orders__served extend {
   private rename:
     total_revenue__stored is total_revenue
   dimension:

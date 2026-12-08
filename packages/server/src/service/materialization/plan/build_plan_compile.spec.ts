@@ -13,7 +13,7 @@ import {
    startMetricsHarness,
    type MetricsHarness,
 } from "../../../test_helpers/metrics_harness";
-import { computeSourceEntityId } from "./build_plan";
+import { computeSourceEntityId } from "./addressing";
 import {
    compilePackageBuildPlan,
    computePackageBuildPlan,
@@ -35,7 +35,7 @@ const ONE_PERSIST_SOURCE = `##! experimental.persistence
 
 source: orders is duckdb.sql("select 1 as id, 'a' as category")
 
-#@ persist name="by_category"
+#(materialize) name="by_category"
 source: by_category is orders -> { group_by: category; aggregate: n is count() }
 `;
 
@@ -195,7 +195,7 @@ describe("compilePackageBuildPlan", () => {
       const pkg = await flagPackages.create({
          "base.malloy": `source: raw is duckdb.sql("select 1 as a")\n`,
          "agg.malloy": `import "base.malloy"
-#@ persist name="daily_t"
+#@ persist
 source: daily is raw -> { group_by: a }
 `,
       });
@@ -230,7 +230,7 @@ given:
 source: base is duckdb.sql("select 1 as org_id")
 
 #(access_filter) org_id = $ORG
-#@ persist name="gated"
+#@ persist
 source: gated is base -> { select: org_id } extend {}
 `);
 
@@ -271,7 +271,7 @@ given:
 #(authorize) "org_id = 999"
 source: base is duckdb.sql("select 1 as org_id")
 
-#@ persist name="gated"
+#@ persist
 source: gated is base -> { select: org_id }
 `);
 
@@ -359,7 +359,7 @@ describe("computePackageBuildPlan", () => {
                await packages.create(`##! experimental { persistence givens }
 given: TENANT :: string
 source: base is duckdb.sql("select 1 as amount, 'A' as category")
-#@ persist name="scoped"
+#(materialize) name="scoped"
 source: scoped is base -> { where: category = $TENANT; group_by: category }
 `);
 
@@ -401,7 +401,7 @@ given:
 source: base_a is duckdb.sql("select 1 as org_id")
 
 #(access_filter) org_id = $ORG
-#@ persist name="s_a"
+#(materialize) name="s_a"
 source: s is base_a -> { select: org_id } extend {}
 `,
                "model_b.malloy": `##! experimental.persistence
@@ -413,7 +413,7 @@ given:
 #(authorize) "org_id = 999"
 source: base_b is duckdb.sql("select 2 as org_id")
 
-#@ persist name="s_b"
+#(materialize) name="s_b"
 source: s is base_b -> { select: org_id }
 `,
             });
@@ -482,7 +482,7 @@ given:
 
 source: base is duckdb.sql("select 1 as x")
 
-#@ persist name="s"
+#(materialize) name="s"
 #(access_filter) x = $ORG
 source: s is base -> { select: x }
 `,
@@ -495,7 +495,7 @@ given:
 #(access_filter) x = 1
 source: locked is duckdb.sql("select 1 as x")
 
-#@ persist name="s"
+#(materialize) name="s"
 source: s is duckdb.sql("select 1 as x") extend {
    join_one: locked on 1 = 1
 } -> { select: x }
@@ -555,10 +555,10 @@ given: ORG :: number
 
 source: base is duckdb.sql("select 1 as org_id, 2 as amount")
 
-#@ persist name="good"
+#(materialize) name="good"
 source: good is base -> { select: org_id, amount }
 
-#@ persist name="bad"
+#(materialize) name="bad"
 source: bad is base -> { where: org_id = $ORG; select: org_id, amount }
 `,
             });

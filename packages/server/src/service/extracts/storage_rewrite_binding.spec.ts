@@ -12,11 +12,13 @@
  */
 
 import { DuckDBConnection } from "@malloydata/db-duckdb";
-import { MalloyConfig, type Connection } from "@malloydata/malloy";
+import { MalloyConfig, Runtime, type Connection } from "@malloydata/malloy";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { fileURLToPath, pathToFileURL } from "url";
+import { errorReason, internalErrorToHttpError } from "../../errors";
 import { managedSchemas, recordConnectionType } from "../connection_type";
 import { recordManagedScope } from "../dialects/ducklake_catalog";
 import { snapshotsChanging } from "../materialization/run/extract_catalog";
@@ -32,6 +34,7 @@ import {
    type ExtractEnvironment,
    type ExtractManifestEntry,
 } from "./extract_binding";
+import { extractTextDigest } from "./extract_scan";
 import { generatedTableName } from "./storage_rewrite";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "storage-rewrite-bind-"));
@@ -172,6 +175,57 @@ const loadError = async (p: Promise<unknown>) => {
    return (error as Error).message;
 };
 
+/**
+ * The load of `binder`, which succeeds, and each extract it refused alone,
+ * as `/status` reports it: `[code, message]`.
+ */
+const refusedAlone = async (binder: ExtractBinder) => {
+   await binder.adopt(await binder.scan());
+   const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
+   return (await bound.statuses())
+      .filter((s) => s.state === "refused")
+      .map((s) => [s.finding?.code, s.finding?.message]);
+};
+
+/**
+ * What a reader of `source` in `file` of package `dir` gets, its files
+ * compiled as `binder`'s load compiles them: `answered`, or the error's
+ * HTTP status and reason.
+ */
+const readerAnswer = async (
+   binder: ExtractBinder,
+   dir: string,
+   file: string,
+   source: string,
+) => {
+   const runtime = new Runtime({
+      urlReader: {
+         readURL: async (url) => {
+            const at = fileURLToPath(url);
+            return binder.rerootedText(
+               path.relative(dir, at),
+               fs.readFileSync(at, "utf8"),
+            );
+         },
+      },
+      connections: {
+         lookupConnection: async (n) =>
+            n === "credible" ? (await binder.lookup("credible"))! : origin,
+      },
+   });
+   return runtime
+      .loadModel(pathToFileURL(path.join(dir, file)))
+      .loadQuery(`run: ${source} -> { select: id }`)
+      .run()
+      .then(
+         () => "answered",
+         (error: Error) => {
+            const http = internalErrorToHttpError(error, { log: false });
+            return `${http.status} ${errorReason(error) ?? error.message}`;
+         },
+      );
+};
+
 const ORDERS = `#(materialize) storage="lake" freshness.window="1h"
 source: orders is pg.table('main.src_orders_r') -> { select: id, name, amount } extend {
   measure: n is count()
@@ -180,9 +234,9 @@ source: orders is pg.table('main.src_orders_r') -> { select: id, name, amount } 
 source: totals is orders extend { measure: total is amount.sum() }
 `;
 
-/** A named query target. */
+/** A query-shaped source target. */
 const ORDER_ROWS = `#@ persist storage="lake" freshness.window="1h"
-query: order_rows is pg.table('main.src_orders_r') -> { select: id, name, amount }
+source: order_rows is pg.table('main.src_orders_r') -> { select: id, name, amount }
 `;
 
 beforeAll(async () => {
@@ -257,7 +311,7 @@ afterAll(async () => {
 describe("a rewritten storage= declaration, bound", () => {
    it("is planned as a generated extract into the managed connection over its destination's catalog", async () => {
       const binder = binderFor({ "m.malloy": ORDER_ROWS });
-      await binder.adopt(await binder.scan());
+      binder.adopt(await binder.scan());
       const [planned] = await binder.planExtracts();
       expect(planned).toMatchObject({
          target: `credible.${table("m.malloy", "order_rows")}`,
@@ -269,7 +323,7 @@ describe("a rewritten storage= declaration, bound", () => {
          generatedFrom: {
             modelPath: "m.malloy",
             annotation: "persist",
-            queryName: "order_rows",
+            sourceName: "order_rows",
          },
       });
       expect(planned.address).toMatch(
@@ -282,14 +336,14 @@ describe("a rewritten storage= declaration, bound", () => {
             code: "storage-rewritten",
             modelPath: "m.malloy",
             subject: "order_rows",
-            message: `m.malloy:2: [storage-rewritten] order_rows's storage="lake" is retired: it is read only from its extract into credible.${table("m.malloy", "order_rows")}, never live.`,
+            message: `m.malloy:2: [storage-rewritten] order_rows: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("m.malloy", "order_rows")}" freshness.window="1h"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release.`,
          },
       ]);
    });
 
    it("plans a rewritten source as a generated extract", async () => {
       const binder = binderFor({ "m.malloy": ORDERS });
-      await binder.adopt(await binder.scan());
+      binder.adopt(await binder.scan());
       const [planned] = await binder.planExtracts();
       expect(planned).toMatchObject({
          target: `credible.${table("m.malloy", "orders")}`,
@@ -303,14 +357,15 @@ describe("a rewritten storage= declaration, bound", () => {
 
    it("compiles its file's text on disk as the rewritten text, the target re-rooted on its copy", async () => {
       const binder = binderFor({ "m.malloy": ORDERS });
-      await binder.adopt(await binder.scan());
+      binder.adopt(await binder.scan());
       const compiled = await binder.rerootedText("m.malloy", ORDERS);
       const lines = compiled.split("\n");
       expect(lines[0]).toBe(
          `#(extract) into="credible.${table("m.malloy", "orders")}" freshness.window="1h"`,
       );
+      // Read through a stage that gives its outputs in the order live does.
       expect(lines[1]).toBe(
-         `source: orders is credible.table('${table("m.malloy", "orders")}') extend {`,
+         `source: orders is credible.table('${table("m.malloy", "orders")}') -> { select: id, name, amount } extend {`,
       );
       expect(lines.length).toBe(ORDERS.split("\n").length);
       expect(binder.rerootedModelPaths()).toEqual(["m.malloy"]);
@@ -363,22 +418,22 @@ describe("a rewritten storage= declaration, bound", () => {
          },
       );
       const scan = await binder.scan();
-      await binder.adopt(scan);
+      binder.adopt(scan);
       const [d] = scan.declarations;
       expect(d.exactCompare).toEqual(["name"]);
       // The cast is in what it builds, never in the text its address hashes.
       expect(d.queryText).toBe(
-         "order_rows is pg . table ( 'main.src_orders_r' ) -> { select: id , name , amount }",
+         "__publisher_extract_query is pg . table ( 'main.src_orders_r' ) -> { select: id , name , amount }",
       );
       expect(d.compileText.split("\n").pop()).toBe(
-         `query: order_rows is (pg . table ( 'main.src_orders_r' ) -> { select: id , name , amount }) -> { select: id, name, amount is amount::"DECIMAL(38,9)" }`,
+         `query: __publisher_extract_query is (pg . table ( 'main.src_orders_r' ) -> { select: id , name , amount }) -> { select: id, name, amount is amount::"DECIMAL(38,9)" }`,
       );
       const [planned] = await binder.planExtracts();
       expect(planned.exactCompare).toEqual(["name"]);
       expect(planned.sql).toContain("DECIMAL(38,9)");
       expect(binder.noticeWarnings()[0].message).toBe(
          [
-            `m.malloy:2: [storage-rewritten] order_rows's storage="lake" is retired: it is read only from its extract into credible.${table("m.malloy", "order_rows")}, never live.`,
+            `m.malloy:2: [storage-rewritten] order_rows: \`storage="lake"\` is retired: write \`#(extract) into="credible.${table("m.malloy", "order_rows")}" freshness.window="1h"\`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release.`,
             'compare="exact" is inferred on name: each compares case-insensitively at the origin, or its comparison could not be read, and the copy compares it exactly.',
             "amount is cast to DECIMAL(38,9): the origin gives it no fixed scale.",
          ].join(" "),
@@ -411,7 +466,7 @@ describe("a rewritten storage= declaration, bound", () => {
       );
    });
 
-   it("fails the load for a finding of the origin's state, unless a generation is bound at its address; refuses an unreachable origin's extract alone", async () => {
+   it("refuses the extract alone for a finding of the origin's state, reachable or not, unless a generation is bound at its address", async () => {
       const unreachable = describing({
          findings: [
             {
@@ -425,7 +480,7 @@ describe("a rewritten storage= declaration, bound", () => {
          ],
       });
       expect(
-         await loadError(
+         await refusedAlone(
             binderFor(
                { "m.malloy": ORDERS },
                {
@@ -442,11 +497,14 @@ describe("a rewritten storage= declaration, bound", () => {
                      ],
                   }),
                },
-            ).scan(),
+            ),
          ),
-      ).toContain(
-         "m.malloy:2: [extract-origin-incompatible] pg could not describe orders: no table",
-      );
+      ).toEqual([
+         [
+            "extract-origin-incompatible",
+            "pg could not describe orders: no table",
+         ],
+      ]);
       // An unreachable origin never fails the load: with nothing bound, the
       // extract is refused alone.
       const alone = binderFor(
@@ -527,8 +585,8 @@ describe("a rewritten storage= declaration, bound", () => {
       );
    });
 
-   it("fails the load when an access gate reads a column it would infer exact", async () => {
-      const message = await loadError(
+   it("refuses the extract alone when an access gate reads a column it would infer exact", async () => {
+      const refused = await refusedAlone(
          binderFor(
             {
                "m.malloy": `#(access_filter) tenant = 'a'
@@ -550,14 +608,19 @@ source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
                   ],
                }),
             },
-         ).scan(),
+         ),
       );
-      expect(message).toContain(
-         "m.malloy:3: [extract-collation-unacknowledged] orders's access gate, or one on a source that reads it, reads tenant",
-      );
+      expect(refused).toEqual([
+         [
+            "extract-collation-unacknowledged",
+            expect.stringContaining(
+               "orders's access gate, or one on a source that reads it, reads tenant",
+            ),
+         ],
+      ]);
    });
 
-   it("fails the load when a source that reads the target gates, or filters by a given, a column it would infer exact", async () => {
+   it("refuses the extract alone when a source that reads the target gates, or filters by a given, a column it would infer exact", async () => {
       const tenantCi = describing({
          findings: [
             {
@@ -570,7 +633,7 @@ source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
             },
          ],
       });
-      for (const [label, text, line] of [
+      for (const [label, text] of [
          [
             "a gate on a source built on it",
             `#(materialize) storage="lake"
@@ -579,7 +642,6 @@ source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
 #(access_filter) tenant != 'blocked'
 source: guarded is orders extend { }
 `,
-            2,
          ],
          [
             "a given-reading where: on a source built on it",
@@ -590,7 +652,6 @@ source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
 
 source: guarded is orders extend { where: tenant = $T }
 `,
-            4,
          ],
          [
             "a gate on a dimension a source built on it computes from the column",
@@ -600,7 +661,6 @@ source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
 #(access_filter) t != 'blocked'
 source: guarded is orders extend { dimension: t is tenant }
 `,
-            2,
          ],
          [
             "a gate on a rename of the column, in a source built on it",
@@ -610,7 +670,6 @@ source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
 #(access_filter) t != 'blocked'
 source: guarded is orders extend { rename: t is tenant }
 `,
-            2,
          ],
          [
             "a where: through a dimension that reads a given, with no given in the where",
@@ -624,7 +683,6 @@ source: guarded is orders extend {
   where: mine
 }
 `,
-            4,
          ],
          [
             "a gate on the target's own dimension over the column",
@@ -632,7 +690,6 @@ source: guarded is orders extend {
 #(materialize) storage="lake"
 source: orders is pg.table('main.src_orders_r') -> { select: id, tenant } extend { dimension: t is tenant }
 `,
-            3,
          ],
          [
             "a model-level gate",
@@ -640,14 +697,12 @@ source: orders is pg.table('main.src_orders_r') -> { select: id, tenant } extend
 #(materialize) storage="lake"
 source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
 `,
-            3,
          ],
          [
             "a given-reading where: in a named query over a reader in another file",
             `#(materialize) storage="lake"
 source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
 `,
-            2,
          ],
          [
             "a named query's where: through a dimension of a source built on it",
@@ -659,21 +714,18 @@ source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
 source: g is orders extend { dimension: t is tenant }
 query: q is g -> { where: t != $T; select: id }
 `,
-            4,
          ],
          [
             "a gate in a notebook cell, which the scan does not read",
             `#(materialize) storage="lake"
 source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
 `,
-            2,
          ],
          [
             "a gate on a source two imports away",
             `#(materialize) storage="lake"
 source: orders is pg.table('main.src_orders_r') -> { select: id, tenant }
 `,
-            2,
          ],
       ] as const) {
          const files: Record<string, string> = { "m.malloy": text };
@@ -701,16 +753,30 @@ source: mid is orders extend { }
 query: mine is mid -> { where: tenant = $T; select: id }
 `;
          }
-         const message = await loadError(
-            binderFor(files, { describe: tenantCi }).scan(),
+         const dir = packageDir(files);
+         const binder = binderFor(dir, { describe: tenantCi });
+         const refused = await refusedAlone(binder);
+         // The gated reader, or the target where the gate is its own.
+         const [file, reader] = text.includes("source: guarded")
+            ? ["m.malloy", "guarded"]
+            : label.includes("two imports")
+              ? ["r2.malloy", "top"]
+              : ["m.malloy", "orders"];
+         expect([label, await readerAnswer(binder, dir, file, reader)]).toEqual(
+            [label, "409 EXTRACT_REFUSED"],
          );
-         expect([label, message]).toEqual([
+         expect([label, refused]).toEqual([
             label,
-            expect.stringContaining(
-               label.includes("notebook")
-                  ? `m.malloy:${line}: [extract-collation-unacknowledged] orders's access gates, or those of a source that reads it, cannot be resolved to the columns they read, and tenant may be one of them`
-                  : `m.malloy:${line}: [extract-collation-unacknowledged] orders's access gate, or one on a source that reads it, reads tenant`,
-            ),
+            [
+               [
+                  "extract-collation-unacknowledged",
+                  expect.stringContaining(
+                     label.includes("notebook")
+                        ? "orders's access gates, or those of a source that reads it, cannot be resolved to the columns they read, and tenant may be one of them"
+                        : "orders's access gate, or one on a source that reads it, reads tenant",
+                  ),
+               ],
+            ],
          ]);
       }
    });
@@ -792,20 +858,20 @@ source: report is activity extend { }
       );
    });
 
-   it("tells an unreachable origin by the transient verdict, never by a word in a message: a missing table named timeout_events and a login its reads refuse fail the load", async () => {
+   it("tells an unreachable origin by the transient verdict, never by a word in a message: a missing table named timeout_events and a login its reads refuse are incompatible, never unreachable", async () => {
       expect(
-         await loadError(
+         await refusedAlone(
             binderFor({
                "m.malloy": `source: activity is pg.table('main.timeout_events') -> { select: id }
 
 #(materialize) storage="lake"
 source: report is activity extend { }
 `,
-            }).scan(),
+            }),
          ),
-      ).toContain("m.malloy:4: [extract-origin-incompatible]");
+      ).toEqual([["extract-origin-incompatible", expect.any(String)]]);
       expect(
-         await loadError(
+         await refusedAlone(
             binderFor(
                {
                   "m.malloy": `source: activity is pg.table('main.src_orders_r') -> { select: id }
@@ -819,22 +885,22 @@ source: report is activity extend { }
                   // answered, so it is not unreachable.
                   pg: refusesLogin,
                },
-            ).scan(),
+            ),
          ),
-      ).toContain("m.malloy:4: [extract-origin-incompatible]");
+      ).toEqual([["extract-origin-incompatible", expect.any(String)]]);
    });
 
-   it("fails the load when a head reads a table its origin does not hold, and reports an author's error beside it", async () => {
-      const message = await loadError(
+   it("refuses alone a head that reads a table its origin does not hold, and reports an author's error beside it", async () => {
+      const [[code, message]] = await refusedAlone(
          binderFor({
             "m.malloy": `source: activity is pg.table('main.src_typo') -> { select: id, tenant }
 
 #(materialize) storage="lake"
 source: report is activity extend { dimension: oops is no_such_field }
 `,
-         }).scan(),
+         }),
       );
-      expect(message).toContain("m.malloy:4: [extract-origin-incompatible]");
+      expect(code).toBe("extract-origin-incompatible");
       expect(message).toContain("src_typo");
       expect(message).toContain("no_such_field");
    });
@@ -929,9 +995,11 @@ source: report is activity extend { }
       const address = [...bound.addresses][0];
       const target = `credible.${table("m.malloy", "report")}`;
       await before.runSQL("DROP TABLE src_gone");
-      expect(await loadError(binderFor(dir, { pg: fresh() }).scan())).toContain(
-         "m.malloy:4: [extract-origin-incompatible]",
-      );
+      expect(
+         (await refusedAlone(binderFor(dir, { pg: fresh() }))).map(
+            ([code]) => code,
+         ),
+      ).toEqual(["extract-origin-incompatible"]);
       const restarted = binderFor(dir, {
          pg: fresh(),
          entriesAtLoad: [
@@ -964,7 +1032,7 @@ source: report is activity extend { }
 }
 
 #@ persist storage="lake"
-query: report is patients -> { select: id, full_name }
+source: report is patients -> { select: id, full_name }
 `,
             7,
             "report",
@@ -977,7 +1045,7 @@ query: report is patients -> { select: id, full_name }
 }
 
 #@ persist storage="lake"
-query: report is patients -> { select: id, nm is full_name }
+source: report is patients -> { select: id, nm is full_name }
 `,
             7,
             "report",
@@ -991,7 +1059,7 @@ query: report is patients -> { select: id, nm is full_name }
 source: visits is pg.table('main.src_orders_r') -> { select: id } extend { join_one: p is patients on id = p.id }
 
 #@ persist storage="lake"
-query: report is visits -> { select: id, nm is p.full_name }
+source: report is visits -> { select: id, nm is p.full_name }
 `,
             8,
             "report",
@@ -1004,7 +1072,7 @@ query: report is visits -> { select: id, nm is p.full_name }
 }
 
 #@ persist storage="lake"
-query: report is patients -> { select: id, up is upper(full_name) }
+source: report is patients -> { select: id, up is upper(full_name) }
 `,
             7,
             "report",
@@ -1104,7 +1172,7 @@ source: report is activity extend { }
          });
          restarted.setManifestEntries(() => entries);
          const scan = await restarted.scan();
-         await restarted.adopt(scan);
+         restarted.adopt(scan);
          const bound = (await restarted.lookup(
             "credible",
             scan,
@@ -1215,7 +1283,7 @@ source: report is activity extend { }
 }
 
 #@ persist storage="lake"
-query: report is patients -> { select: id, full_name }
+source: report is patients -> { select: id, full_name }
 `;
       const dir = packageDir({ "m.malloy": text("") });
       const healthy = binderFor(dir, { pg: before });
@@ -1277,7 +1345,7 @@ query: report is patients -> { select: id, full_name }
 source: report is activity extend { dimension: twice is id * 2 }
 `,
       });
-      await binder.adopt(await binder.scan());
+      binder.adopt(await binder.scan());
       const warning = binder
          .noticeWarnings()
          .find((w) => w.code === "storage-rewritten");
@@ -1303,8 +1371,8 @@ source: report is activity extend { dimension: oops is no_such_field }
       );
    });
 
-   it("never converts from the text when its file reads a copy no generation holds yet: it fails on that read", async () => {
-      const message = await loadError(
+   it("never converts from the text when its file reads a copy no generation holds yet: it is refused alone on that read", async () => {
+      const refused = await refusedAlone(
          binderFor({
             "m.malloy": `#(extract) into="credible.up"
 query: up is pg.table('main.src_orders_r') -> { select: id, name, amount }
@@ -1318,14 +1386,16 @@ source: activity is pg.table('main.src_orders_r') -> { select: id, name, amount 
 #(materialize) storage="lake"
 source: report is activity extend { dimension: twice is id * 2 }
 `,
-         }).scan(),
+         }),
       );
-      expect(message).toContain(
-         "m.malloy:11: [extract-origin-incompatible] credible: ",
-      );
-      expect(message).toContain(
-         `whether report's storage="lake" converts could not be decided at load`,
-      );
+      expect(refused).toEqual([
+         [
+            "extract-origin-incompatible",
+            expect.stringMatching(
+               /^credible: .*whether report's storage="lake" converts could not be decided at load$/s,
+            ),
+         ],
+      ]);
    });
 
    it("fails the load for two storage= declarations on one definition, and for one note over a statement of several", async () => {
@@ -1350,9 +1420,9 @@ source:
       );
    });
 
-   it("fails the load for a storage= over a managed database, on a #@ persist query and a #(materialize) source, and still rewrites one over a regular origin", async () => {
+   it("fails the load for a storage= over a managed database, on a #@ persist source and a #(materialize) source, and still rewrites one over a regular origin", async () => {
       for (const text of [
-         `#@ persist storage="lake"\nquery: by_name is credible.table('main.orders') -> { select: id }\n`,
+         `#@ persist storage="lake"\nsource: by_name is credible.table('main.orders') -> { select: id }\n`,
          `#(materialize) storage="lake"\nsource: by_name is credible.table('main.orders') -> { select: id }\n`,
       ]) {
          expect(
@@ -1362,18 +1432,18 @@ source:
          );
       }
       const regular = binderFor({ "m.malloy": ORDER_ROWS });
-      await regular.adopt(await regular.scan());
+      regular.adopt(await regular.scan());
       const [planned] = await regular.planExtracts();
       expect(planned).toMatchObject({
-         generatedFrom: { annotation: "persist", queryName: "order_rows" },
+         generatedFrom: { annotation: "persist", sourceName: "order_rows" },
       });
    });
 
-   it("fails the load for a nested result, on a #@ persist query and a #(materialize) query-shaped source", async () => {
+   it("fails the load for a nested result, on a #@ persist and a #(materialize) query-shaped source", async () => {
       const nest =
          "pg.table('main.src_orders_r') -> { group_by: name; nest: rows is { select: id, amount } }";
       for (const [text, line] of [
-         [`#@ persist storage="lake"\nquery: by_name is ${nest}\n`, 2],
+         [`#@ persist storage="lake"\nsource: by_name is ${nest}\n`, 2],
          [`#(materialize) storage="lake"\nsource: by_name is ${nest}\n`, 2],
       ] as const) {
          expect(
@@ -1418,7 +1488,7 @@ source: orders is bq.table('sales.orders') -> { select: id }
 `,
       });
       const scan = await binder.scan();
-      await binder.adopt(scan);
+      binder.adopt(scan);
       const bound = (await binder.lookup("credible")) as ExtractBoundConnection;
       expect((await bound.loadVerdicts([])).map((v) => v.finding)).toEqual([
          undefined,
@@ -1456,7 +1526,7 @@ source: by_sql is pg.sql("select id, name from main.src_orders_r") extend { meas
          "source: aliased is rows -> { select: * }",
          `source: by_sql is pg.sql("select id, name from main.src_orders_r") -> { select: * } extend { measure: n is count() }`,
       ]);
-      await binder.adopt(scan);
+      binder.adopt(scan);
       const planned = await binder.planExtracts();
       expect(
          planned.map((p) => [p.queryName, p.originConnection, p.upstreams]),
@@ -1489,7 +1559,7 @@ source: step_three is step_two extend { measure: n is count() }
 `,
       });
       const scan = await binder.scan();
-      await binder.adopt(scan);
+      binder.adopt(scan);
       const planned = await binder.planExtracts();
       const byName = new Map(planned.map((p) => [p.queryName, p]));
       const target = (name: string) =>
@@ -1763,7 +1833,7 @@ source: q is pg.table('main.src_orders_r') -> { select: id, name }
 source: named_rows is q extend { dimension: upper_name is upper(name) }
 `,
       });
-      await binder.adopt(await binder.scan());
+      binder.adopt(await binder.scan());
       const planned = (await binder.planExtracts()).sort((a, b) =>
          a.queryName < b.queryName ? -1 : 1,
       );
@@ -1776,6 +1846,22 @@ source: named_rows is q extend { dimension: upper_name is upper(name) }
       expect(planned.map((p) => p.columns.map((c) => c.name))).toEqual([
          ["id", "name"],
          ["id", "name"],
+      ]);
+   });
+
+   it("binds the file as it is on disk, which the load's compile reads, not as copied", async () => {
+      const text = `#(extract) into="credible.raw_rows"
+source: raw_rows is pg.sql("SELECT id, name FROM main.src_orders_r") extend {
+  measure: n is count()
+}
+`;
+      const dir = packageDir({ "m.malloy": text });
+      const binder = binderFor(dir);
+      binder.adopt(await binder.scan());
+      // The compile refuses any text holding an extract note whose digest
+      // the load did not bind (package_load_worker.ts).
+      expect(await binder.boundFiles()).toEqual([
+         { modelPath: "m.malloy", sha256: extractTextDigest(text) },
       ]);
    });
 

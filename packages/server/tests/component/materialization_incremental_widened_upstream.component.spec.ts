@@ -81,7 +81,7 @@ describe.skipIf(!POSTGRES_URL)(
          const model = () => `##! experimental.persistence
 source: ev is pg.table('public.ev')
 
-#@ persist name="events" refresh="incremental" watermark="loaded_at"
+#(materialize) name="events" refresh="incremental" watermark="loaded_at"
 source: events is ev -> { select: id, loaded_at, amt }
 
 source: live_events is ev -> { select: id, loaded_at, amt }

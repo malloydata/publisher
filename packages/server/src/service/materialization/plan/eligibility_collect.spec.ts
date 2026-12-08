@@ -57,7 +57,7 @@ describe("rollups of same-named bases in two models", () => {
    );
 });
 
-describe("refuseCollidingMaterialize", () => {
+describe("collidingMaterialize", () => {
    it(
       "refuses a #(materialize) source and its #@ persist partner on one table, each as invalid, naming the other",
       async () => {

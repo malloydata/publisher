@@ -10,6 +10,7 @@
 
 import type { Connection as MalloyConnection } from "@malloydata/malloy";
 import type {
+   Materialization,
    ResourceRepository,
    Version,
 } from "../../storage/DatabaseInterface";
@@ -139,8 +140,10 @@ export interface MaterializationPackage extends BuildPlanPackage {
    /**
     * The bound tables a bind found incompatible with their contracts, by
     * address, which a standalone run rebuilds in full rather than carry.
+    * Required: a host object without it (one built against older types, or
+    * plain JS) has every table it would carry rebuilt in full.
     */
-   incompatibleTables?(
+   incompatibleTables(
       prior?: Readonly<Record<string, ManifestEntry>>,
    ): ReadonlySet<string>;
    /**
@@ -204,16 +207,19 @@ export interface MaterializationPackage extends BuildPlanPackage {
    /**
     * The physical names of the database tables this copy is bound to now,
     * as the bind wrote them (possibly quoted): a caller's drop refuses any of
-    * them (Reclaimer.dropConnectionTable).
+    * them (Reclaimer.dropConnectionTable). Required: a host object without
+    * it is taken to be bound to every table, so no drop it could serve goes
+    * through.
     */
-   boundTableNames?(): string[];
+   boundTableNames(): string[];
    /**
     * The tables in storage destination `destination` (every destination
     * when absent) this copy is bound to
     * now, an extract generation's, by bare name: a
     * caller's drop refuses any of them (Reclaimer.dropDestinationTable).
+    * Required, as {@link boundTableNames} is.
     */
-   boundStorageTableNames?(destination?: string): string[];
+   boundStorageTableNames(destination?: string): string[];
 }
 
 /** The part of an environment's version registry a run consults. */
@@ -355,7 +361,9 @@ export type RunStore = Pick<
    | "getVersion"
    | "listEnvironmentMaterializations"
    | "listMaterializations"
+   | "listRunHistory"
    | "listVersionsByEnvironment"
+   | "renewMaterializationLease"
    | "updateMaterialization"
    | "updateMaterializationFrom"
    | "upsertIncrementalLedgerEntry"
@@ -368,7 +376,14 @@ export type RunStore = Pick<
  */
 export interface MaterializationHost {
    /** The handle the run store (materializations, ledgers, versions) is read through. */
-   readonly storageManager: { getRepository(): RunStore };
+   readonly storageManager: {
+      getRepository(): RunStore;
+      /**
+       * Hand each run a store sweep settles (lease lapsed, or interrupted by
+       * a restart) to the run lifecycle. Absent: such runs are not counted.
+       */
+      onRunsSwept?(listener: (runs: readonly Materialization[]) => void): void;
+   };
    getEnvironment(
       environmentName: EnvironmentName,
       reload?: boolean,

@@ -109,7 +109,25 @@ source: orders is raw -> { select: id, name } extend {
       ]);
    });
 
-   it("takes name='s leaf as the table, and rewrites #@ persist storage= on a view and a named query", async () => {
+   it("rewrites a source's storage= written inside #@ persist { … }, its name= there naming the table", async () => {
+      for (const [note, table] of [
+         ['#@ persist { storage="lake" }', `m__orders__${hex("m.malloy")}`],
+         [
+            '#@ persist { storage="lake" name="analytics.order_names" }',
+            "order_names",
+         ],
+      ]) {
+         const s = await scan({
+            "m.malloy": `source: raw is pg.table('public.orders')\n\n${note}\nsource: orders is raw -> { select: id, name }\n`,
+         });
+         expect(s.findings).toEqual([]);
+         expect(s.texts?.get("m.malloy")?.split("\n")[2]).toBe(
+            `#(extract) into="credible.${table}"`,
+         );
+      }
+   });
+
+   it("never rewrites #@ persist storage= on a view or a named query: the plan fails the load there (persist-retired-key)", async () => {
       const s = await scan({
          "sub/m.malloy": `source: raw is pg.table('public.orders') extend {
   #@ persist storage="lake"
@@ -121,29 +139,8 @@ query: names is raw -> { group_by: name }
 `,
       });
       expect(s.findings).toEqual([]);
-      expect(
-         s.declarations.map((d) => [d.queryName, d.target, d.generatedFrom]),
-      ).toEqual([
-         [
-            "names",
-            "order_names",
-            {
-               modelPath: "sub/m.malloy",
-               annotation: "persist",
-               queryName: "names",
-            },
-         ],
-         [
-            "raw.by_name",
-            `m__raw__by_name__${hex("sub/m.malloy")}`,
-            {
-               modelPath: "sub/m.malloy",
-               annotation: "persist",
-               sourceName: "raw",
-               viewName: "by_name",
-            },
-         ],
-      ]);
+      expect(s.declarations).toEqual([]);
+      expect(s.storageRewritten ?? []).toEqual([]);
    });
 
    it("copies a source rooted on a query as a query over the name it starts from, or over its own .sql() read", async () => {
@@ -248,7 +245,7 @@ source: fresh is orders extend { dimension: two is id * 2 }
    it("fails the load, on its own route, for a fallback outside live and stale_ok, before the rewrite", async () => {
       const s = await scan({
          "m.malloy": `#@ persist storage="lake" freshness.fallback="fail"
-query: retired_rows is pg.table('public.orders') -> { select: id }
+source: retired_rows is pg.table('public.orders') -> { select: id }
 
 #(materialize) storage="lake" freshness.fallback="bogus"
 source: bogus_rows is pg.table('public.orders') -> { select: id }
@@ -366,8 +363,7 @@ source: other is pg.table('public.other') extend {
             code: "storage-rewritten",
             modelPath: "m.malloy",
             subject: "other",
-            message:
-               "m.malloy:8: [storage-rewritten] a rollup on other declares storage=, which is retired: it is built in other's own warehouse instead",
+            message: `m.malloy:8: [storage-rewritten] a rollup on other: \`storage="lake"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This fails the load in the next release.`,
          },
       ]);
    });
@@ -397,7 +393,7 @@ source: other is pg.table('public.other') extend {
             code: "storage-rewritten",
             modelPath: "m.malloy",
             subject: "orders",
-            message: `m.malloy:4: [storage-rewritten] a rollup on orders declares storage=, which is retired: it is built in orders's own warehouse instead`,
+            message: `m.malloy:4: [storage-rewritten] a rollup on orders: \`storage="lake"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This fails the load in the next release.`,
          },
       ]);
       expect(s.texts?.get("m.malloy")?.split("\n")[3]).toBe(
@@ -428,13 +424,13 @@ source: other is pg.table('public.other') extend {
             code: "storage-rewritten",
             modelPath: "m.malloy",
             subject: "orders",
-            message: `m.malloy:4: [storage-rewritten] a rollup on orders declares storage=, which is retired: it is built in orders's own warehouse instead`,
+            message: `m.malloy:4: [storage-rewritten] a rollup on orders: \`storage="lake"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This fails the load in the next release.`,
          },
          {
             code: "storage-rewritten",
             modelPath: "m.malloy",
             subject: "orders",
-            message: `m.malloy:6: [storage-rewritten] a rollup on orders declares storage=, which is retired: it is built in orders's own warehouse instead`,
+            message: `m.malloy:6: [storage-rewritten] a rollup on orders: \`storage="other"\` on a rollup is retired and is dropped: the rollup is built in its base's own warehouse. Remove it. This fails the load in the next release.`,
          },
       ]);
       const lines = s.texts?.get("m.malloy")?.split("\n") ?? [];
@@ -645,6 +641,7 @@ describe("the storage-rewritten warning", () => {
       subject: "orders",
       destination: "lake",
       into: "credible.m__orders__abcd",
+      note: '#(extract) into="credible.m__orders__abcd" freshness.window="1h"',
       generatedFrom: {
          modelPath: "m.malloy",
          annotation: "materialize",
@@ -655,14 +652,14 @@ describe("the storage-rewritten warning", () => {
       ],
    };
 
-   it("states the retirement alone when nothing else applies", () => {
+   it("pins the exact wording: the #(extract) to write, that it is served as that extract, and that it fails the load in the next release", () => {
       expect(
          storageRewrittenWarning(
             { ...rewritten, notApplied: [] },
             { exact: [], casts: [], orderings: [] },
          ),
       ).toBe(
-         'm.malloy:4: [storage-rewritten] orders\'s storage="lake" is retired: it is read only from its extract into credible.m__orders__abcd, never live.',
+         'm.malloy:4: [storage-rewritten] orders: `storage="lake"` is retired: write `#(extract) into="credible.m__orders__abcd" freshness.window="1h"`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release.',
       );
    });
 
@@ -676,7 +673,7 @@ describe("the storage-rewritten warning", () => {
          }),
       ).toBe(
          [
-            'm.malloy:4: [storage-rewritten] orders\'s storage="lake" is retired: it is read only from its extract into credible.m__orders__abcd, never live.',
+            'm.malloy:4: [storage-rewritten] orders: `storage="lake"` is retired: write `#(extract) into="credible.m__orders__abcd" freshness.window="1h"`. It is served as that extract now, so it never answers live and answers only once its extract is built; on a host that does not build extracts yet it will not answer. This fails the load in the next release.',
             'compare="exact" is inferred on name, code: each compares case-insensitively at the origin, or its comparison could not be read, and the copy compares it exactly.',
             "city orders by code point in the copy, not by the origin's collation.",
             "amount is cast to numeric(38,9): the origin gives it no fixed scale.",

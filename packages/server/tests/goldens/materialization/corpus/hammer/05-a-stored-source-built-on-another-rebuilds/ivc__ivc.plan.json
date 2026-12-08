@@ -1,6 +1,27 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"batch_totals\": `name`, `refresh`, `watermark` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "ivc.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"ivc_batches\" refresh=\"incremental\" watermark=\"batch\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "batch_totals"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"doubled\": `name`, `refresh`, `watermark` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "ivc.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"ivc_doubled\" refresh=\"incremental\" watermark=\"batch\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "doubled"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",

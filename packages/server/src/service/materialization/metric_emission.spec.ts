@@ -111,7 +111,7 @@ source: by_category is orders -> { group_by: category; aggregate: n is count() }
 const ONE_PERSIST_SOURCE = `##! experimental.persistence
 source: orders is duckdb.sql("select 1 as id, 'a' as category")
 
-#@ persist name="by_category"
+#(materialize) name="by_category"
 source: by_category is orders -> { group_by: category; aggregate: n is count() }
 `;
 
@@ -406,7 +406,7 @@ describe("the build loop's instruments", () => {
 });
 
 describe("a storage build's instruments", () => {
-   it("publisher_storage_build_attribution_skipped_total: a labelled BigQuery read whose jobs cannot be listed", async () => {
+   it("publisher_extract_build_attribution_skipped_total: a labelled BigQuery read whose jobs cannot be listed", async () => {
       const runSQL = async (sql: string) => {
          if (sql.includes("maxResults := 1")) {
             throw new Error("Access Denied: bigquery.jobs.list");
@@ -424,17 +424,17 @@ describe("a storage build's instruments", () => {
       expect(read.jobId).toBeNull();
       expect(
          await harness.collectAttributes(
-            "publisher_storage_build_attribution_skipped_total",
+            "publisher_extract_build_attribution_skipped_total",
          ),
       ).toEqual([{ reason: "job_listing_unavailable" }]);
       expect(
          await harness.collectCounter(
-            "publisher_storage_build_attribution_skipped_total",
+            "publisher_extract_build_attribution_skipped_total",
          ),
       ).toBe(1);
    });
 
-   it("publisher_storage_column_type_mismatch_total: a declared-type cast that refuses a value", async () => {
+   it("publisher_extract_column_type_mismatch_total: a declared-type cast that refuses a value", async () => {
       const { session, dispose } = createIsolatedBuildSession(
          "metric_emission_cast",
       );
@@ -452,7 +452,7 @@ describe("a storage build's instruments", () => {
       }
       expect(
          await harness.collectAttributes(
-            "publisher_storage_column_type_mismatch_total",
+            "publisher_extract_column_type_mismatch_total",
          ),
       ).toEqual([{ stage: "build", declared: "cast_failed" }]);
    });

@@ -105,6 +105,31 @@ source: orders is raw extend {
    );
 
    it(
+      "fails the load on a bare tag named for an owned route, with the #(route) rewrite",
+      async () => {
+         let error: unknown;
+         try {
+            await loadPackage({
+               "model.malloy": `${BASE}
+source: orders is raw extend {
+  # doc The category
+  dimension: cat is category
+}
+`,
+            });
+         } catch (e) {
+            error = e;
+         }
+         expect(error).toBeInstanceOf(BadRequestError);
+         const message = (error as Error).message;
+         expect(message).toContain("write `#(doc) The category`");
+         expect(message).toContain("model.malloy line 5: ");
+         expect(message).toContain("[doc-invalid]");
+      },
+      { timeout: 30000 },
+   );
+
+   it(
       "fails the load on a misspelled materialization directive, naming where",
       async () => {
          let error: unknown;
@@ -307,7 +332,7 @@ source: base is raw
          const pkg = await loadPackage({
             "model.malloy": `${BASE}
 #(doc) Daily totals
-#@ persist name="daily"
+#(materialize) name="daily"
 source: daily is raw -> { group_by: category; aggregate: total is amount.sum() }
 
 source: orders is raw extend {

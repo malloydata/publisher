@@ -130,7 +130,7 @@ function writePackage(
          `source: numbers is duckdb.sql("SELECT ${answer} AS answer") extend {`,
          "  view: which_version is { select: answer }",
          "}",
-         '#@ persist name="summary"',
+         '#(materialize) name="summary"',
          "source: summary is numbers -> { group_by: answer }",
          "",
       ].join("\n"),

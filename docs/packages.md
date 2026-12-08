@@ -338,10 +338,20 @@ with the line and the spelling it meant:
   `#@ persist`, `#@ preaggregate`, `#(materialize)`, `#(rollup)`, `#(extract)` and `#(column)`, so `#(materialise)`, `#(Materialize)`, `#(preaggregates)` and `#(colum)` are caught, and so is one of these routes with its payload glued on (`#(extract)into="…"`), which Malloy routes nowhere: put a space after the route. A
   declaration that silently builds nothing is a mistake in the model, so it fails the publish and
   the load ([materialization.md](materialization.md#fails-the-load-or-refused-alone)).
+- `<route>-invalid` (a load failure): a bare `#` or `##` tag whose first word is a route Publisher
+  owns, such as `# doc Revenue`, `# materialize name="t"`, `## markdown …` or `# test unique`. It is a
+  render tag nothing reads; write `#(doc) Revenue`, `#(materialize) name="t"`. The code is the
+  route's own, as `doc-invalid` or `materialize-invalid`. The reserved route words (`test`, `dbt`, `ingest`,
+  `contract`) are included: nothing reads those routes yet, so the message offers `#(test)` or a
+  rename. `# column`, a tag the renderer reads, is
+  exempt; `# persist` and `# preaggregate` stay `materialization-near-miss`, pointing at `#@`.
 - `column-unparseable`, `column-unknown-key` and `column-invalid` (load failures): a `#(column)`
   note on any field, a query's or view's output included, that does not parse, sets a key other than
   `compare=`, or sets a `compare=` other than `"exact"` ([extracts.md](extracts.md#declaring-how-a-column-compares)).
   On a query's or view's output, `#(column)` is the only route this check reads.
+- `dbmeta-unknown-key` (a load failure): a `#(dbmeta)` note with a key other than `description=`,
+  such as `owner=` or `descripton=` (the message suggests `description=` when it is close), or a
+  path under it, such as `description.lang=`. Nothing reads any other key.
 - `index-invalid`, `index-unparseable`, `index-unknown-key` and `index-retired-key` (load
   failures): the index rule. The only spelling the dimension index reads is `#(index)`, on a line of
   its own, and its keys are `refresh=`, `freshness.window=` and `freshness.fallback=`. Each of these
@@ -374,7 +384,7 @@ near miss too: Malloy reads only the lower-case `persist`. They are
 counted in `publisher_annotation_findings_total` with the other annotation findings.
 
 A note on a route Publisher reads also fails the load when it sits where its route does not
-attach (`#(secure)` on a source, `#(materialize)` on a view, `#(index)` on a measure), with the
+attach (`#(secure)` on a source, `#(rollup)` on a named query, `#(index)` on a measure), with the
 route's `-invalid` code, and when a tag route's payload does not parse (`#(dbmeta)`), with its
 `-unparseable` code. [annotation-reference.md](annotation-reference.md)
 lists where each route attaches, generated from the route registry.

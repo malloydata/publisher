@@ -67,9 +67,13 @@ export interface ExtractEnvironment {
       model: string,
       query: string,
       givens?: Record<string, GivenValue>,
+      /** More of the request: a REST call's `sourceName`/`queryName`, `filterParams`. */
+      request?: Record<string, unknown>,
    ): Promise<Outcome>;
    /** Package `name`'s extract plan, as its load planned it. */
    extractPlan(name: string): Promise<readonly PlannedExtract[]>;
+   /** The finding code of each extract of package `name` that `/status` reports refused. */
+   refusedCodes(name: string): Promise<string[]>;
    /** A standalone run of package `name`, settled: what it built and failed. */
    build(name: string): Promise<Materialization>;
    /** Statements on the origin connection, `pg` or `wh` (none without one). */
@@ -212,13 +216,17 @@ export async function openExtractEnvironment(options: {
       writeFile(name, file, text) {
          fs.writeFileSync(path.join(envPath, name, file), text);
       },
-      async run(name, model, query, givens) {
+      async run(name, model, query, givens, request) {
          try {
             const loaded = (await packageOf(name)).getModel(model);
             if (!loaded) return { error: `${model} did not load` };
             const result = await loaded.runQuery(
                unrecordedAudit(),
-               { query, ...(givens ? { givens } : {}) } as never,
+               {
+                  ...(query ? { query } : {}),
+                  ...(givens ? { givens } : {}),
+                  ...request,
+               } as never,
                QueryPrivileges.of({ includeHiddenFilesAndSources: true }),
             );
             return { answer: answerOf(result) };
@@ -229,6 +237,13 @@ export async function openExtractEnvironment(options: {
          }
       },
       extractPlan: async (name) => (await packageOf(name)).getExtractPlan(),
+      async refusedCodes(name) {
+         const pkg = await packageOf(name);
+         await pkg.refreshExtractStatuses();
+         return (pkg.extractStatusesNow() ?? [])
+            .filter((s) => s.state === "refused")
+            .map((s) => s.finding?.code ?? "(no finding)");
+      },
       build: (name) => runToSettled(service, repo, "e1", name),
       async origin(...statements) {
          if (statements.length === 0) return;

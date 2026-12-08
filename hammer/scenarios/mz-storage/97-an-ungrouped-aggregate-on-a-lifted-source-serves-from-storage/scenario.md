@@ -38,7 +38,7 @@ reports the shares of the stored rows.
 
 source: orders is orders_pg.table('public.uag_orders')
 
-#@ persist name="uag_daily"
+#(materialize) name="uag_daily"
 source: daily is orders -> {
   group_by: region
   aggregate: total is amount.sum()

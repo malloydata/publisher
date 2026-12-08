@@ -91,7 +91,7 @@ source: b is a -> { group_by: cat; aggregate: total is amt.sum() }
       files: {
          "m.malloy": `${HEAD}${PERSIST_A}
 source: s is a extend {
-  #@ persist name="dr_v"
+  #(materialize) name="dr_v"
   view: by_cat is { group_by: cat; aggregate: total is amt.sum() }
 }
 `,
@@ -106,7 +106,7 @@ source: s is a extend {
       label: "persisted query",
       files: {
          "m.malloy": `${HEAD}${PERSIST_A}
-#@ persist name="dr_q"
+#(materialize) name="dr_q"
 query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
 `,
       },
@@ -125,7 +125,7 @@ source: a is raw extend {
 }
 
 source: s is a extend {
-  #@ persist name="dr_v"
+  #(materialize) name="dr_v"
   view: by_cat is { group_by: cat; aggregate: total is amt.sum() }
 }
 `,
@@ -144,7 +144,7 @@ source: a is raw extend {
   dimension: cat2 is cat
 }
 
-#@ persist name="dr_q"
+#(materialize) name="dr_q"
 query: q is a -> { group_by: cat; aggregate: total is amt.sum() }
 `,
       },
@@ -165,7 +165,7 @@ source: a is raw extend {
 }
 
 source: s is a extend {
-  #@ persist name="dr_v"
+  #(materialize) name="dr_v"
   view: by_cat is {
     group_by: cat is k.label
     aggregate: total is amt.sum()

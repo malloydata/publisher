@@ -546,7 +546,13 @@ source: accounts is duckdb.sql("""select * from (values (1,'EU'),(2,'EU'),(3,'NA
 #(carries) [${carries}]
 source: subs is duckdb.sql("""select * from (values (10,1,DATE '2026-01-01',100.0),(11,1,DATE '2026-02-01',120.0),(12,2,DATE '2026-01-01',50.0),(13,3,DATE '2026-02-01',80.0)) t(sub_id, account_id, period, amount)""") include {
   #(classification) "none"
-  public: sub_id, account_id, period, amount
+  public: sub_id
+  #(classification) "none"
+  public: account_id
+  #(classification) "none"
+  public: period
+  #(classification) "none"
+  public: amount
 } extend {
   primary_key: sub_id
   join_one: account is accounts with account_id

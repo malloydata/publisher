@@ -14,7 +14,8 @@
  * ({@link liveCollationsOf}), read from its SQL without running it
  * (Postgres: `pg_collation_for` of each column under `WHERE false`; DuckDB:
  * the instance's collation setting and definitions), for a simulated build.
- * Any other dialect reads unknown.
+ * Any other dialect reads unknown here; a simulated BigQuery build reads
+ * its strings from a dry run instead (`simulated_build.ts`).
  *
  * A capture whose stored read fails records no contract: the table is then
  * never served from, and the next build rebuilds it (`contract_missing`).

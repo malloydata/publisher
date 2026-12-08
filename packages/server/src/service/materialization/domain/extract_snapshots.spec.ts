@@ -24,17 +24,30 @@ import { isBuildConflict } from "../run/extract_build_errors";
 import { expirableSnapshots, expireSnapshotsSql } from "../run/storage_admin";
 
 describe("a snapshot's tag", () => {
-   it("reads back the address and generation it names, and nothing else", () => {
+   it("reads back the address, generation and decision it names, and nothing else", () => {
       expect(readSnapshotTag(snapshotTag("a__x0000000000000001", 3))).toEqual({
          address: "a__x0000000000000001",
          generation: 3,
+      });
+      expect(
+         readSnapshotTag(snapshotTag("a__x0000000000000001", 3, "d1")),
+      ).toEqual({
+         address: "a__x0000000000000001",
+         generation: 3,
+         decision: "d1",
       });
       for (const bad of [
          undefined,
          "",
          "{",
          "{}",
+         null,
+         "null",
+         '"text"',
          '{"publisherExtract":{"address":"a","generation":0}}',
+         // No served generation is fractional, so the binding never
+         // matched such a tag either.
+         '{"publisherExtract":{"address":"a","generation":1.5}}',
          '{"publisherExtract":{"address":"a","generation":"1"}}',
          '{"publisherExtract":{"generation":1}}',
       ]) {

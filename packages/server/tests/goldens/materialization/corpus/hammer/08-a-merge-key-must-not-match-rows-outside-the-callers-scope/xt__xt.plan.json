@@ -1,6 +1,17 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"order_rows\": `name`, `refresh`, `watermark`, `merge_key` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "xt.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"xt_rows\" refresh=\"incremental\" watermark=\"batch\" merge_key=\"order_id\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "order_rows"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",

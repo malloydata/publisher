@@ -54,7 +54,8 @@
  * answered from a rollup of an ungated joined source when its gate reads
  * only its own plain columns: the variant redeclares it in its own
  * declaring file with its gates, where `govern()` grafts and proves them
- * (`joinGateDecline`, `compileJoinGated` in rollup_variants.ts; the
+ * (`joinGateDecline` in rollup_gates.ts, `compileJoinGated` in
+ * rollup_variants.ts; the
  * ungated-rows rule for rollups). Any other gate declines
  * (`ROW_LEVEL_GATE`).
  */

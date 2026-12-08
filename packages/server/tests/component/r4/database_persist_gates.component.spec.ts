@@ -55,23 +55,23 @@ source: orgs is duckdb.sql("""
 """) extend { primary_key: org }
 
 #(access_filter) org in $ORGS
-#@ persist name="r4p_gated"
+#@ persist
 source: gated is raw -> { select: id, org, amt } extend {
   measure: total is amt.sum(), n is count()
 }
 
-#@ persist name="r4p_inherits"
+#@ persist
 source: inherits is gated -> { select: id, org, amt } extend {
   measure: total is amt.sum()
 }
 
-#@ persist name="r4p_joiner"
+#@ persist
 source: joiner is orgs -> { select: org, coast } extend {
   join_many: g is gated on g.org = org
   measure: n_orgs is count()
 }
 
-#@ persist name="r4p_shaped"
+#@ persist
 source: shaped is raw -> { select: id, org, amt, big, ts, tag } extend {
   rename: amount is amt
   except: tag

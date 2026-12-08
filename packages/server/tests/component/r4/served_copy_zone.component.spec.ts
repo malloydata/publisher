@@ -232,7 +232,8 @@ const CASES: Case[] = [
 ];
 
 /** The served copy's time-zone declines, whose messages each name a zone. */
-const ZONE_DECLINE = /another (time )?zone than/;
+/** The code a served copy declines a zone-dependent read with (its skip log's `code`). */
+const ZONE_DECLINE = "served_copy_time_zone";
 
 describe("R4: a served-copy table is read in the zone it was built in, or answered live", () => {
    let fixture: R4Fixture;
@@ -266,8 +267,7 @@ describe("R4: a served-copy table is read in the zone it was built in, or answer
             )
             .map((c) =>
                String(
-                  ((c as unknown[])[1] as { error?: string } | undefined)
-                     ?.error,
+                  ((c as unknown[])[1] as { code?: string } | undefined)?.code,
                ),
             )[0];
       } finally {
@@ -282,7 +282,7 @@ describe("R4: a served-copy table is read in the zone it was built in, or answer
          expect(rowDifference(run.live, run.served)).toBeUndefined();
          if (c.declines) {
             expect(run.servedVia).toBeUndefined();
-            expect(await servedCopyDecline(c.malloy)).toMatch(ZONE_DECLINE);
+            expect(await servedCopyDecline(c.malloy)).toBe(ZONE_DECLINE);
          } else {
             expect(run.servedVia).toBe("served_copy");
          }

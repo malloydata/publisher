@@ -34,12 +34,12 @@ const DATA = {
 };
 
 const MODEL = `##! experimental { persistence }
-#@ persist name="crm_current"
+#(materialize) name="crm_current"
 source: crm_current is duckdb.table('accounts.csv') -> { select: * } extend {
   primary_key: id
 }
 
-#@ persist name="d_stored"
+#(materialize) name="d_stored"
 source: d_stored is duckdb.table('deals.csv') -> { select: * } extend {
   primary_key: deal_id
   measure: deal_total is amount.sum()
@@ -47,7 +47,7 @@ source: d_stored is duckdb.table('deals.csv') -> { select: * } extend {
 
 source: deals_sql is duckdb.sql("""select * from %{ d_stored }""")
 
-#@ persist name="carriers_copy"
+#(materialize) name="carriers_copy"
 source: carriers_copy is duckdb.table('carriers.csv') -> { select: * } extend {
   measure: carrier_count is count()
 }

@@ -556,8 +556,10 @@ source: wide_tz is wide_raw -> { select: id, tz }
                   ).map((r) => ({ name: r.column_name, type: r.column_type })),
                };
             }
-            f.pkg.materialization().bind({ database: {} });
-            f.pkg.materialization().bind({ database: entries as never });
+            await f.pkg.materialization().bindCompiled({ database: {} });
+            await f.pkg
+               .materialization()
+               .bindCompiled({ database: entries as never });
             for (const p of f.pkg.getModelPaths())
                await f.pkg.getModel(p)?.prepareServedCopy();
             const served = await f.run("w.malloy", Q);
@@ -836,7 +838,9 @@ import "raw.malloy"
 ${persist}
 source: customer_c is customers_raw -> {
   #(classification) "none"
-  select: id, segment
+  select: id
+  #(classification) "none"
+  select: segment
   #(classification) "pii.location"
   select: home_region
 } include { internal: home_region; public: * } extend {
@@ -1185,8 +1189,10 @@ source: dropped is orders_raw -> {
                   ).map((r) => ({ name: r.column_name, type: r.column_type })),
                };
             }
-            f.pkg.materialization().bind({ database: {} });
-            f.pkg.materialization().bind({ database: entries as never });
+            await f.pkg.materialization().bindCompiled({ database: {} });
+            await f.pkg
+               .materialization()
+               .bindCompiled({ database: entries as never });
             for (const p of f.pkg.getModelPaths())
                await f.pkg.getModel(p)?.prepareServedCopy();
             const served = await f.run("d.malloy", Q);

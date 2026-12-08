@@ -71,12 +71,15 @@ there for the primitive, then follow the application you need.
 | [access-record.md](access-record.md)               | The one structured line written per query: who, which source, which gates, which fields and classes.   |
 | [compliance-review.md](compliance-review.md)       | Check a package against a written access policy on every change, and attest to the result.             |
 | [security-posture.md](security-posture.md)         | Understand what Publisher does and does not defend against, before deploying it or adding a feature.   |
+| [annotation-rules.md](annotation-rules.md)         | The rules every annotation Publisher reads follows: prefix, casing, keys and values, what a code's suffix means, line base, placement. |
+| [check-format.md](check-format.md)                 | The one format every checker (`publisher --check`, and the proposed dbt and test commands) reports findings in. |
 
 ## Deploy & operate
 
 | Doc                                                        | Read it when you want to…                                                                                                                                                                                |
 | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [deployment.md](deployment.md)                             | Run a built server via npx, Docker, or Docker Compose.                                                                                                                                                   |
+| [local-state.md](local-state.md)                           | What a server keeps on disk, and what a crash or restart does.                                                                                                                                           |
 | [connections.md](connections.md)                           | Connect BigQuery, Snowflake, Postgres, DuckDB, and more.                                                                                                                                                 |
 | [materialization.md](materialization.md)                   | Persist Malloy sources into tables — the publish-gate rules, on-demand + scheduled builds, the `malloy-pub` CLI, and standalone-vs-hosted behavior.                                                      |
 | [extracts.md](extracts.md)                                 | In development: a query's rows copied into a managed database and read in place of the origin, never live; how readers bind and how tables are named.                                                    |

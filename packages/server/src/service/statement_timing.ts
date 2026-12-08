@@ -27,6 +27,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { externalEnv } from "../settings";
 import { duckDBInstanceId } from "./duckdb_lockdown";
+import { destinationThreadsOf } from "./duckdb_session_setup";
 
 /** What the gate observed while one metered statement ran. */
 export interface StatementTiming {
@@ -40,6 +41,13 @@ export interface StatementTiming {
    nativeInFlight?: number;
    /** The native instance of the first session granted. */
    instance?: number;
+   /**
+    * The thread count of the instance of the first session asked for, when
+    * it is a storage destination's with its own (`duckdb.destinationThreads`);
+    * undefined otherwise. Read at request, so a run cancelled while it waits
+    * for that session has it too.
+    */
+   threads?: number;
    /** The first session granted. */
    session?: number;
    /** Statements queued or running on a session when this run asked for it, the most seen. */
@@ -159,6 +167,7 @@ export interface StatementTimingFields {
    nativeInFlight?: number;
    nativePool: number;
    instance?: number;
+   threads?: number;
    session?: number;
    sessionInFlight?: number;
 }
@@ -208,6 +217,7 @@ export function timingFields(
       nativeInFlight: timing.nativeInFlight,
       nativePool: nativePoolSize(),
       instance: timing.instance,
+      threads: timing.threads,
       session: timing.session,
       sessionInFlight: timing.sessionInFlight,
    };
@@ -269,6 +279,11 @@ export function gateRequested(connection: object): GateTicket {
    if (timing) {
       timing.firstRequestAt ??= requestedAt;
       timing.sessionInFlight = maxOf(timing.sessionInFlight, ahead);
+      // Read at request, not grant, so a statement cancelled while it waits
+      // for a destination's session still reports the destination's pool.
+      if (timing.session === undefined && timing.threads === undefined) {
+         timing.threads = destinationThreadsOf(connection);
+      }
    }
    let done = false;
    let hold: SessionHold | undefined;

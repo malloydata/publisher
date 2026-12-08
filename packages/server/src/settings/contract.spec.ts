@@ -992,6 +992,41 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: fails("PUBLISHER_ADMIN_REQUEST_TIMEOUT_MS"),
       },
    ],
+   "admin.loadSlots": [
+      { name: "unset is one", env: CATALOG, expect: value(1) },
+      {
+         name: "PUBLISHER_ADMIN_LOAD_SLOTS",
+         env: { ...CATALOG, PUBLISHER_ADMIN_LOAD_SLOTS: "3" },
+         expect: value(3),
+      },
+      {
+         name: "--admin-load-slots",
+         env: CATALOG,
+         argv: ["--admin-load-slots", "2"],
+         expect: value(2),
+      },
+      {
+         name: "the flag wins over the variable",
+         env: { ...CATALOG, PUBLISHER_ADMIN_LOAD_SLOTS: "3" },
+         argv: ["--admin-load-slots", "2"],
+         expect: value(2),
+      },
+      {
+         name: "blank",
+         env: { ...CATALOG, PUBLISHER_ADMIN_LOAD_SLOTS: "" },
+         expect: value(1),
+      },
+      {
+         name: "zero fails",
+         env: { ...CATALOG, PUBLISHER_ADMIN_LOAD_SLOTS: "0" },
+         expect: fails("PUBLISHER_ADMIN_LOAD_SLOTS"),
+      },
+      {
+         name: "not a number fails",
+         env: { ...CATALOG, PUBLISHER_ADMIN_LOAD_SLOTS: "many" },
+         expect: fails("PUBLISHER_ADMIN_LOAD_SLOTS"),
+      },
+   ],
    "admin.memoryLimit": [
       { name: "unset is 1.5GB", expect: value("1.5GB") },
       {
@@ -1625,6 +1660,103 @@ export const CONTRACT: Record<string, Case[]> = {
          name: "not a count",
          env: { PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION: "many" },
          expect: fails("PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION"),
+      },
+   ],
+   "duckdb.destinationMemoryLimit": [
+      { name: "unset, with no general limit", expect: value(undefined) },
+      {
+         name: "unset: takes PUBLISHER_DUCKDB_MEMORY_LIMIT",
+         env: { PUBLISHER_DUCKDB_MEMORY_LIMIT: "768MB" },
+         expect: value("768MB"),
+      },
+      {
+         name: "PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT",
+         env: {
+            PUBLISHER_DUCKDB_MEMORY_LIMIT: "768MB",
+            PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT: "2GB",
+         },
+         expect: value("2GB"),
+      },
+      {
+         name: "set while the general limit is off",
+         env: {
+            PUBLISHER_DUCKDB_MEMORY_LIMIT: "off",
+            PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT: "2GB",
+         },
+         expect: value("2GB"),
+      },
+      {
+         name: "blank takes the general limit",
+         env: {
+            PUBLISHER_DUCKDB_MEMORY_LIMIT: "768MB",
+            PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT: "",
+         },
+         expect: value("768MB"),
+      },
+      {
+         name: "off is refused",
+         env: { PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT: "off" },
+         expect: fails("PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT"),
+      },
+      {
+         name: "zero is refused",
+         env: { PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT: "0GB" },
+         expect: fails("PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT"),
+      },
+      {
+         name: "not a size",
+         env: { PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT: "lots" },
+         expect: fails("PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT"),
+      },
+   ],
+   "duckdb.destinationThreads": [
+      { name: "unset", expect: value(undefined) },
+      {
+         name: "PUBLISHER_DUCKDB_DESTINATION_THREADS",
+         env: { PUBLISHER_DUCKDB_DESTINATION_THREADS: "16" },
+         expect: value("16"),
+      },
+      {
+         name: "blank",
+         env: { PUBLISHER_DUCKDB_DESTINATION_THREADS: "" },
+         expect: value(undefined),
+      },
+      {
+         name: "0 is refused",
+         env: { PUBLISHER_DUCKDB_DESTINATION_THREADS: "0" },
+         expect: fails("PUBLISHER_DUCKDB_DESTINATION_THREADS"),
+      },
+      {
+         name: "above 1024 is refused",
+         env: { PUBLISHER_DUCKDB_DESTINATION_THREADS: "1025" },
+         expect: fails("PUBLISHER_DUCKDB_DESTINATION_THREADS"),
+      },
+      {
+         name: "not a count",
+         env: { PUBLISHER_DUCKDB_DESTINATION_THREADS: "many" },
+         expect: fails("PUBLISHER_DUCKDB_DESTINATION_THREADS"),
+      },
+   ],
+   "duckdb.destinationCacheValidation": [
+      { name: "unset", expect: value(undefined) },
+      {
+         name: "PUBLISHER_DUCKDB_DESTINATION_CACHE_VALIDATION",
+         env: {
+            PUBLISHER_DUCKDB_DESTINATION_CACHE_VALIDATION: "NO_VALIDATION",
+         },
+         expect: value("NO_VALIDATION"),
+      },
+      {
+         name: "any case",
+         env: {
+            PUBLISHER_DUCKDB_DESTINATION_CACHE_VALIDATION: "validate_remote",
+         },
+         expect: value("VALIDATE_REMOTE"),
+      },
+      {
+         name: "not a mode",
+         env: { PUBLISHER_DUCKDB_DESTINATION_CACHE_VALIDATION: "never" },
+         expect: fails("PUBLISHER_DUCKDB_DESTINATION_CACHE_VALIDATION"),
       },
    ],
    "duckdb.threads": [
@@ -2484,7 +2616,7 @@ export const CONTRACT: Record<string, Case[]> = {
       {
          name: "the file",
          file: EMBEDDING({ credentialFile: "/run/secrets/retrieval.json" }),
-         expect: value("/run/secrets/retrieval.json"),
+         expect: value(path.resolve("/run/secrets/retrieval.json")),
       },
       {
          name: "PUBLISHER_RETRIEVAL_EMBEDDING_CREDENTIAL_FILE over the file",
@@ -2493,12 +2625,12 @@ export const CONTRACT: Record<string, Case[]> = {
                "/run/secrets/b.json",
          },
          file: EMBEDDING({ credentialFile: "/run/secrets/a.json" }),
-         expect: value("/run/secrets/b.json"),
+         expect: value(path.resolve("/run/secrets/b.json")),
       },
       {
          name: "the flag",
          argv: ["--retrieval-embedding-credential-file", "/run/secrets/c.json"],
-         expect: value("/run/secrets/c.json"),
+         expect: value(path.resolve("/run/secrets/c.json")),
       },
       {
          name: "an empty one in the file fails",
@@ -2511,7 +2643,7 @@ export const CONTRACT: Record<string, Case[]> = {
       {
          name: "the file",
          file: LLM({ credentialFile: "/run/secrets/retrieval.json" }),
-         expect: value("/run/secrets/retrieval.json"),
+         expect: value(path.resolve("/run/secrets/retrieval.json")),
       },
       {
          name: "PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE over the file",
@@ -2519,7 +2651,7 @@ export const CONTRACT: Record<string, Case[]> = {
             PUBLISHER_RETRIEVAL_LLM_CREDENTIAL_FILE: "/run/secrets/b.json",
          },
          file: LLM({ credentialFile: "/run/secrets/a.json" }),
-         expect: value("/run/secrets/b.json"),
+         expect: value(path.resolve("/run/secrets/b.json")),
       },
       {
          name: "without a provider fails",

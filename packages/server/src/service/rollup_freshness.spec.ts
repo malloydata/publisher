@@ -74,7 +74,7 @@ const ROWS = `duckdb.sql("SELECT 1 AS amount, 'A' AS category")`;
 describe("a rollup's resolved freshness", () => {
    it("reads its own declaration on either spelling, field by field over its base's", async () => {
       const pkg = await load(`${HEAD}
-#@ persist freshness.window="1h" freshness.fallback="stale_ok"
+#(materialize) freshness.window="1h" freshness.fallback="stale_ok"
 source: persisted is ${ROWS} -> { select: * } extend {
   #(rollup) grain=["category"] freshness.window="15m"
   measure: total is amount.sum()
@@ -220,9 +220,10 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
          "persist-invalid",
       ],
       [
+         // Every key inside `persist { … }` is an old key form.
          "a fallback outside the two on #@ persist { … }",
          persisted('#@ persist { freshness.fallback="serve_stale" }'),
-         "persist-invalid",
+         "annotation-old-key-form",
       ],
       [
          "a window that is not a duration on #(materialize)",
@@ -241,23 +242,23 @@ source: m is ${ROWS} extend { dimension: big is amount > 0 }
          "materialize-invalid",
       ],
       [
-         "a window that is not a duration on #@ persist on a view",
+         "a window that is not a duration on #(materialize) on a view",
          `${HEAD}
 source: v is ${ROWS} extend {
-  #@ persist freshness.window="soon"
+  #(materialize) freshness.window="soon"
   view: by_category is { group_by: category; aggregate: total is amount.sum() }
 }
 `,
-         "persist-invalid",
+         "materialize-view-invalid",
       ],
       [
-         "a fallback outside the two on #@ persist on a named query",
+         "a fallback outside the two on #(materialize) on a named query",
          `${HEAD}
 source: q is ${ROWS}
-#@ persist freshness.fallback="later"
+#(materialize) freshness.fallback="later"
 query: by_category is q -> { group_by: category; aggregate: total is amount.sum() }
 `,
-         "persist-invalid",
+         "materialize-query-invalid",
       ],
    ];
    for (const [what, model, code] of cases) {
@@ -268,7 +269,7 @@ query: by_category is q -> { group_by: category; aggregate: total is amount.sum(
 
    it("loads a well-formed window and fallback on every mechanism", async () => {
       const pkg = await load(`${HEAD}
-#@ persist freshness.window="90s" freshness.fallback="stale_ok"
+#(materialize) freshness.window="90s" freshness.fallback="stale_ok"
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 #(materialize) freshness.window="2w" freshness.fallback="live"
 source: m is ${ROWS} extend { dimension: big is amount > 0 }
@@ -292,11 +293,6 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
       [
          "#@ persist",
          persisted('#@ persist freshness.fallback="fail"'),
-         "persist-invalid",
-      ],
-      [
-         "#@ persist { … }",
-         persisted('#@ persist { freshness.fallback="fail" }'),
          "persist-invalid",
       ],
       [
@@ -400,7 +396,7 @@ source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum
          const pkg = await load(
             `${HEAD}
 ## materialization.freshness.fallback="${fallback}"
-#@ persist freshness.fallback="${fallback}"
+#(materialize) freshness.fallback="${fallback}"
 source: daily is ${ROWS} -> { group_by: category; aggregate: total is amount.sum() }
 #(materialize) freshness.fallback="${fallback}"
 source: m is ${ROWS} extend {

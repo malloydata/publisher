@@ -65,6 +65,7 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "admin.port": "PUBLISHER_ADMIN_PORT",
    "admin.host": "PUBLISHER_ADMIN_HOST",
    "admin.requestTimeoutMs": "PUBLISHER_ADMIN_REQUEST_TIMEOUT_MS",
+   "admin.loadSlots": "PUBLISHER_ADMIN_LOAD_SLOTS",
    "admin.memoryLimit": "PUBLISHER_ADMIN_MEMORY_LIMIT",
    "admin.maxTempDirectorySize": "PUBLISHER_ADMIN_MAX_TEMP_DIRECTORY_SIZE",
    "admin.catalogDatabase": "PUBLISHER_ADMIN_CATALOG_DATABASE",
@@ -92,6 +93,10 @@ const DESIGN_VARIABLES: Partial<Record<SettingKey, string>> = {
    "duckdb.extensionFetchPolicy": "PUBLISHER_DUCKDB_EXTENSION_FETCH_POLICY",
    "duckdb.memoryLimit": "PUBLISHER_DUCKDB_MEMORY_LIMIT",
    "duckdb.sessionsPerDestination": "PUBLISHER_DUCKDB_SESSIONS_PER_DESTINATION",
+   "duckdb.destinationMemoryLimit": "PUBLISHER_DUCKDB_DESTINATION_MEMORY_LIMIT",
+   "duckdb.destinationThreads": "PUBLISHER_DUCKDB_DESTINATION_THREADS",
+   "duckdb.destinationCacheValidation":
+      "PUBLISHER_DUCKDB_DESTINATION_CACHE_VALIDATION",
    "duckdb.threads": "PUBLISHER_DUCKDB_THREADS",
    "duckdb.tempDirectory": "PUBLISHER_DUCKDB_TEMP_DIRECTORY",
    "ducklake.rowGroupSizeBytes": "PUBLISHER_DUCKLAKE_ROW_GROUP_SIZE_BYTES",

@@ -71,16 +71,20 @@ function drop(
       materializationId?: string;
       table?: string;
       bound?: string[];
+      /** The loaded package's host lacks boundStorageTableNames (old types, plain JS). */
+      unboundHost?: boolean;
       archived?: string[];
       /** A destination the drop reaches; absent, none is configured. */
       lake?: FileLake;
    } = {},
 ): Promise<unknown> {
-   const loaded = {
-      getPackageName: () => PKG,
-      boundStorageTableNames: (d?: string) =>
-         d === DEST || d === undefined ? (options.bound ?? []) : [],
-   };
+   const loaded = options.unboundHost
+      ? { getPackageName: () => PKG }
+      : {
+           getPackageName: () => PKG,
+           boundStorageTableNames: (d?: string) =>
+              d === DEST || d === undefined ? (options.bound ?? []) : [],
+        };
    const environment = {
       getEnvironmentName: () => "e1",
       getLoadedPackages: () => [loaded],
@@ -184,6 +188,18 @@ describe("drop-storage-materialized-table's guards", () => {
          "TABLE_IN_USE",
       );
       expect(error.message).toContain("is bound to it");
+   });
+
+   it("refuses TABLE_IN_USE while a loaded copy's host cannot say which tables it is bound to", async () => {
+      const error = await refusal(
+         drop([run("1", "FAILED", [entry(TABLE)])], { unboundHost: true }),
+      );
+      expect((error as MaterializedTableDropRefusedError).reason).toBe(
+         "TABLE_IN_USE",
+      );
+      expect(error.message).toContain(
+         "cannot say which tables it is bound to (its host does not implement boundStorageTableNames)",
+      );
    });
 
    it("404s TABLE_NOT_FOUND when no run record names the table here", async () => {

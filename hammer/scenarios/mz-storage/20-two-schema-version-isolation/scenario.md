@@ -49,7 +49,7 @@ Version 1 persists into schema `v1`.
 
 source: orders is orders_pg.table('public.mz_orders')
 
-#@ persist name="v1.daily"
+#(materialize) name="v1.daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -65,7 +65,7 @@ Version 2 is byte-for-byte the same source, but persists into schema `v2`.
 
 source: orders is orders_pg.table('public.mz_orders')
 
-#@ persist name="v2.daily"
+#(materialize) name="v2.daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

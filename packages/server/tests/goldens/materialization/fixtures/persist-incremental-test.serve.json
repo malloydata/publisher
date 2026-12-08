@@ -51,10 +51,10 @@
         "considered": [
           {
             "kind": "materialized",
-            "origin": "persist",
+            "origin": "materialize",
             "outcome": "used",
             "sourceName": "daily_orders",
-            "tableId": "d75fd9173d5819472406f7a4a3e4ccaebd5fab2239bb66fd3230bb54cd328966"
+            "tableId": "6cd3f84e267911e8786dd5c6096d29018e7170ed5a6e96c7ac35b0bbdc1c2fd2"
           }
         ],
         "notConsidered": [],
@@ -69,8 +69,8 @@
           "kind": "materialized",
           "measuredOn": "table",
           "mode": "local",
-          "origin": "persist",
-          "tableId": "d75fd9173d5819472406f7a4a3e4ccaebd5fab2239bb66fd3230bb54cd328966",
+          "origin": "materialize",
+          "tableId": "6cd3f84e267911e8786dd5c6096d29018e7170ed5a6e96c7ac35b0bbdc1c2fd2",
           "tableSql": "sha256:0876d5130fc61a6d",
           "tier": "database",
           "via": "served_copy"

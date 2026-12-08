@@ -19,11 +19,8 @@ import { incrementalLineage } from "../run/incremental_build";
 import { buildCopyText } from "./materialize_build_copy";
 import { givenReadTerms } from "./build_file_generator";
 import { type MaterializePlan } from "../domain/table_plans";
-import {
-   addressSQL,
-   buildSQLOf,
-   collectIncrementalDeclarations,
-} from "./build_plan";
+import { collectIncrementalDeclarations } from "./build_plan";
+import { addressSQL, buildSQLOf } from "./addressing";
 import { compilePackageBuildPlan } from "./build_plan_compile";
 
 /**

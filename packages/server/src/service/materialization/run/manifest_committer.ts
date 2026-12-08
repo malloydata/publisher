@@ -46,6 +46,7 @@ import {
 } from "../domain/types";
 import { fetchManifestEntries, splitManifestEntries } from "./manifest_loader";
 import { type RunLifecycle } from "./run_lifecycle";
+import { readRunHistory } from "../../versions/run_history";
 
 /**
  * What a run records when it reaches MANIFEST_FILE_READY about its manifest
@@ -373,7 +374,8 @@ export class ManifestCommitter {
       reader: ServingReader = {},
    ): Promise<Record<string, ManifestEntry>> {
       const list =
-         (await this.repository.listMaterializations(
+         (await readRunHistory(
+            this.repository,
             environmentId,
             packageName,
             reader.owned !== undefined ? { version: reader.owned } : undefined,
@@ -389,7 +391,8 @@ export class ManifestCommitter {
       reader: ServingReader = {},
    ): Promise<Record<string, ManifestEntry>> {
       const list =
-         (await this.repository.listMaterializations(
+         (await readRunHistory(
+            this.repository,
             environmentId,
             packageName,
             reader.owned !== undefined ? { version: reader.owned } : undefined,

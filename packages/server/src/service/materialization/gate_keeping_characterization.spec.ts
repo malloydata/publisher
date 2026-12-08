@@ -59,7 +59,7 @@ const DECLARATIONS = `
 source: kids is ${KIDS} extend { primary_key: kid_id }
 
 GATE
-#@ persist name="persist_col_t"
+#(materialize) name="persist_col_t"
 source: persist_col is ${ROWS} -> { select: * }
 
 GATE
@@ -89,7 +89,7 @@ source: roll_v1 is ${ROWS} extend {
 GATE
 source: views is ${ROWS} extend {
   measure: n is count()
-  #@ persist name="views_col_t"
+  #(materialize) name="views_col_t"
   view: by_region_col is { group_by: region; aggregate: n }
 }
 `;

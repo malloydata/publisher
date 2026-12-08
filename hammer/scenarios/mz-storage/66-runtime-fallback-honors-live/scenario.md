@@ -42,7 +42,7 @@ rebinding with `stale_ok` changes nothing.
 
 source: orders is orders_pg.table('public.rtf_orders')
 
-#@ persist name="rtf_daily"
+#(materialize) name="rtf_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total is amount.sum()

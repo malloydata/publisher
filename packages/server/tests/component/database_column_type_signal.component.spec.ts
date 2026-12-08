@@ -50,7 +50,7 @@ source: raw is duckdb.sql("""
   SELECT * FROM (VALUES (1, 'a', 1.0), (2, 'a', 2.0), (3, 'b', 4.0)) AS t(id, cat, amt)
 """) extend { primary_key: id }
 
-#@ persist name="daily_t"
+#(materialize) name="daily_t"
 source: daily is raw -> { group_by: cat; aggregate: total is amt.sum() }
 
 #(materialize) name="orders_t"
@@ -110,7 +110,7 @@ describe("a database table whose column type moved outside a build", () => {
          observed.set(source.sourceEntityId, { columns: now });
       }
       expect(Object.keys(moved)).toHaveLength(3);
-      pkg.materialization().bind({
+      await pkg.materialization().bindCompiled({
          database: entries as never,
          databaseAsGiven: true,
          observed,
@@ -194,7 +194,7 @@ describe("a database table read again after a transient failure", () => {
                { columns: asBuilt.get(id) ?? [] },
             ]),
          );
-      mz.bind({
+      await mz.bindCompiled({
          database: entries as never,
          databaseAsGiven: true,
          observed,

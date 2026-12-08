@@ -1,7 +1,32 @@
 {
-  "loadError": [
-    "The package's #(extract) declarations cannot be bound:",
-    "m.malloy:4: [extract-type-unmapped] fine.v is sql native on duckdb; no DuckDB type holds it exactly"
+  "extracts": [
+    {
+      "target": "credible.fine",
+      "targetKind": "source",
+      "queryName": "fine",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "id",
+          "type": "number"
+        },
+        {
+          "name": "v",
+          "type": "sql native",
+          "originType": "timestamp_ns"
+        }
+      ],
+      "upstreams": []
+    }
   ],
-  "rounds": []
+  "buildProblems": 2,
+  "rounds": [
+    [
+      {
+        "query": "a nanosecond timestamp",
+        "refused": "EXTRACT_AWAITING_BUILD"
+      }
+    ]
+  ]
 }

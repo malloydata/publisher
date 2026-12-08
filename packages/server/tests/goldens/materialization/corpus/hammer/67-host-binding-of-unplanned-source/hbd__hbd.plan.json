@@ -13,9 +13,50 @@
       }
     ],
     "kinds": {
-      "all_rows@<hammer>/hbd/hbd.malloy": "persist"
+      "all_rows@<hammer>/hbd/hbd.malloy": "materialize"
     },
-    "materializePlans": {},
+    "materializePlans": {
+      "all_rows@<hammer>/hbd/hbd.malloy": {
+        "buildSourceName": "all_rows__mat",
+        "columns": [
+          {
+            "column": "order_id",
+            "computed": false,
+            "dimension": "order_id"
+          },
+          {
+            "column": "region",
+            "computed": false,
+            "dimension": "region"
+          },
+          {
+            "column": "amount",
+            "computed": false,
+            "dimension": "amount"
+          }
+        ],
+        "persist": {
+          "name": "hbd_all"
+        },
+        "sourceID": "all_rows@<hammer>/hbd/hbd.malloy",
+        "sourceName": "all_rows",
+        "storedColumns": [
+          {
+            "name": "order_id",
+            "type": "DOUBLE"
+          },
+          {
+            "name": "region",
+            "type": "VARCHAR"
+          },
+          {
+            "name": "amount",
+            "type": "DOUBLE"
+          }
+        ],
+        "zoneFreeRows": true
+      }
+    },
     "rollupPlans": {},
     "sourceGateOutcomes": {
       "all_rows@<hammer>/hbd/hbd.malloy": {
@@ -69,7 +110,7 @@
         "freshness": null,
         "modelPath": "hbd.malloy",
         "name": "all_rows",
-        "origin": "persist",
+        "origin": "materialize",
         "preaggregate": null,
         "queryMetadata": null,
         "reads": [
@@ -79,9 +120,9 @@
           }
         ],
         "refresh": null,
-        "sourceEntityId": "e4602c5b0af31c1f245edd939382d839251e6668e80a37b4896b696d05eb0451",
+        "sourceEntityId": "ea378584daf97db8d421b922d5fabfbf4a246508c45539b66b959a716e28020b",
         "sourceID": "all_rows@<hammer>/hbd/hbd.malloy",
-        "sql": "sha256:cbd79ea4eef8f0f9"
+        "sql": "sha256:38c5d451318b5c8e"
       }
     }
   }

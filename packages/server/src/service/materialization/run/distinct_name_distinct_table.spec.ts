@@ -16,11 +16,12 @@ import {
 import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
 import { installSettings } from "../../../test_helpers/settings_env";
 import { compilePackageBuildPlan } from "../plan/build_plan_compile";
-import { derivePackagePlan, sharedTables } from "../plan/build_plan";
+import { derivePackagePlan } from "../plan/build_plan";
+import { sharedTables } from "../plan/eligibility_collect";
 import { loadGateText } from "../plan/load_gate_text";
 import type { BuildInstruction } from "../domain/types";
 import { computeSourceEntityId } from "../plan/addressing";
-import { foldDistinctTableNames, planAddresses } from "../plan/build_plan";
+import { foldDistinctTableNames, planAddresses } from "../plan/addressing";
 import { deriveSelfInstructions } from "./run_instructions";
 
 const ADDRESS = "shared";
@@ -228,7 +229,7 @@ describe("an extension of a persisted source, over the real compiler", () => {
          [
             "##! experimental.persistence",
             RAW,
-            '#@ persist name="base_t"',
+            '#(materialize) name="base_t"',
             "source: base is raw -> { group_by: area is region, status } extend { rename: state is status }",
             "source: ext is base extend { rename: zone is area; dimension: one is 1 }",
          ].join("\n"),
@@ -354,7 +355,7 @@ describe("a bare name between two schemas, over the real compiler", () => {
             RAW,
             ...order.map(
                (name, i) =>
-                  `#@ persist name="${name}"\nsource: src${i} is raw -> { select: id, region }`,
+                  `#(materialize) name="${name}"\nsource: src${i} is raw -> { select: id, region }`,
             ),
          ].join("\n");
          const { restore } = installSettings({

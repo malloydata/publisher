@@ -408,6 +408,13 @@ export interface MaterializePlan {
    sourceID: string;
    /** The generated build source's name. */
    buildSourceName: string;
+   /**
+    * Set when the relation the build stores reads the current time outside
+    * the source's own `where:` (the query of a query-shaped source, above
+    * all), which nothing applies again at read: its table holds the rows as
+    * of its build (`relationReadsCurrentTime`).
+    */
+   buildReadsCurrentTime?: true;
    /** The stored columns, in the source's field order. */
    columns: MaterializeColumn[];
    /**
@@ -475,7 +482,7 @@ export interface MaterializePlan {
    /**
     * The table takes Publisher's readable default name because the
     * declaration has no `name=`, which the refusal of a colliding table name says (see
-    * `refuseCollidingMaterialize`).
+    * `collidingMaterialize`).
     */
    nameDefaulted?: true;
    /**
@@ -602,7 +609,7 @@ export function materializeParentPlan(
 }
 
 /** The parent an extension table builds over. */
-export interface MaterializeParent {
+interface MaterializeParent {
    /** The parent's identity: its `sourceID` (the keying rule). */
    sourceID: string;
    /** The parent's name in its declaring file; display only. */
@@ -1064,6 +1071,12 @@ export type TablePlan = TablePlanFacts &
             * its upstreams' tables, which a run reads (instructed_build.ts).
             */
            overStoredBase?: OverStoredBase;
+           /**
+            * `materialize` for a persisted view or named query declared with
+            * `#(materialize)`: its findings carry the `materialize-view-*`
+            * and `materialize-query-*` codes.
+            */
+           spelling?: "materialize";
         }
       | {
            kind: Extract<TableKind, "materialize" | "pair">;

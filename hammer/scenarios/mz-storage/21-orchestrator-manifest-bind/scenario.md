@@ -39,7 +39,7 @@ the mutation (`1150`).
 
 source: orders is orders_pg.table('public.orch_orders')
 
-#@ persist name="orch_daily"
+#(materialize) name="orch_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()

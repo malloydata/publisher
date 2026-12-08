@@ -43,7 +43,7 @@ source: orders is duckdb.table('orders') extend {
 }
 source: regions is duckdb.table('regions') extend { primary_key: region }
 
-#@ persist name="daily"
+#(materialize) name="daily"
 source: daily is orders -> { group_by: region; aggregate: total }
 
 source: daily_ext is daily extend {
@@ -174,7 +174,7 @@ describe("reachableSourceIDs", () => {
       const modelDef = await mz.compile(
          {
             "model.malloy": `${MODEL}
-#@ persist name="by_label"
+#(materialize) name="by_label"
 source: by_label is regions -> { group_by: label }
 source: unioned is duckdb.sql("""select region from %{ daily_ext -> { select: region } } union all select label from %{ by_label -> { select: label } }""")
 `,
@@ -203,7 +203,7 @@ source: unioned is duckdb.sql("""select region from %{ daily_ext -> { select: re
 describe("composites", () => {
    const COMPOSITE = `##! experimental { persistence composite_sources }
 source: base is duckdb.table('orders')
-#@ persist name="by_region"
+#(materialize) name="by_region"
 source: by_region is base -> { group_by: region }
 source: plain is duckdb.table('orders')
 source: comp is compose(by_region, plain)

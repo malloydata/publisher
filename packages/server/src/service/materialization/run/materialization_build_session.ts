@@ -1441,10 +1441,10 @@ export async function createTableWithDeclaredTypes(
       logger.warn(
          "A declared-type cast could not convert a stored value; the build fails",
          {
-            code: STORED_COLUMN_TYPE_MISMATCH_CODE,
-            table: quotedTablePath,
+            finding: STORED_COLUMN_TYPE_MISMATCH_CODE,
+            physicalTableName: quotedTablePath,
             // Not the message: it quotes the value the cast refused.
-            errorCode,
+            code: errorCode,
          },
       );
       // Not the message either: it reaches the run's failures.
@@ -1479,7 +1479,7 @@ async function computedWideIntegers(
    } catch (err) {
       logger.warn(
          "Could not describe an extract build's computed columns; storing its integers as computed",
-         { errorCode: errorCodeOf(err) },
+         { code: errorCodeOf(err) },
       );
       return [];
    }
@@ -1518,7 +1518,7 @@ async function columnsToCast(
    } catch (err) {
       logger.warn(
          "Could not describe an extract build's source columns; casting every declared column",
-         { errorCode: errorCodeOf(err) },
+         { code: errorCodeOf(err) },
       );
       return declared;
    }
@@ -1663,11 +1663,11 @@ export async function inTransaction<T>(
          // A failed COMMIT has already ended the transaction.
          if (NO_TRANSACTION.test(errMessage(rollbackErr))) {
             logger.debug("No transaction was open to roll back", {
-               table: quotedTablePath,
+               physicalTableName: quotedTablePath,
             });
          } else {
             logger.warn(rollbackFailure, {
-               table: quotedTablePath,
+               physicalTableName: quotedTablePath,
                code: errorCodeOf(rollbackErr),
                // The build's error can quote its SQL or a value; it is
                // rethrown to the run's record.
@@ -1732,7 +1732,7 @@ async function countStoredRows(
       return Number.isFinite(n) ? n : null;
    } catch (error) {
       logger.debug("Could not count a built table's rows", {
-         table: quotedTablePath,
+         physicalTableName: quotedTablePath,
          code: errorCodeOf(error),
       });
       return null;

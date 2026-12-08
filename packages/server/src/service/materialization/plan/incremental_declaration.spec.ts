@@ -7,7 +7,7 @@
 // incremental_compiler_contract.spec.ts; these tests cover the resolution itself.
 import type { FixedConnectionMap, PersistSource } from "@malloydata/malloy";
 import { beforeAll, describe, expect, it } from "bun:test";
-import { deriveAnnotationFields } from "./build_plan";
+import { deriveAnnotationFields } from "./persist_source_fields";
 import { resolveIncrementalDeclaration } from "./incremental_declaration";
 import type { IncrementalDeclaration } from "../domain/incremental";
 import {
@@ -178,6 +178,21 @@ source: mz is raw -> {
   aggregate: revenue is amount.sum()
   calculate: prev is lag(revenue)
 }`,
+         );
+         expect(declaration.calculateFields).toEqual(["prev"]);
+      });
+
+      it("enumerates calculate: fields of a query-shaped source the query reads", async () => {
+         // A `#(materialize)` build is this shape: a select over the
+         // author's source, whose own query computes the window.
+         const declaration = await resolve(
+            `${RAW}source: windowed is raw -> {
+  group_by: order_date
+  aggregate: revenue is amount.sum()
+  calculate: prev is lag(revenue)
+}
+#@ persist name="t" refresh="incremental" watermark="order_date"
+source: mz is windowed -> { select: * }`,
          );
          expect(declaration.calculateFields).toEqual(["prev"]);
       });

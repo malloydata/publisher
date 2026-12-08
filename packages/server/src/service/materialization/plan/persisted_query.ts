@@ -29,6 +29,7 @@ import {
    PERSIST_QUERY_UNPARSEABLE_CODE,
    MATERIALIZE_QUERY_NOT_BUILT_CODE,
    persistAnnotationFindings,
+   persistKeysRetiredFindings,
    routeOfNote,
    type PackageAnnotationFinding,
    type RefusalKey,
@@ -242,11 +243,10 @@ export function persistQueryProblems(
    if (problems.length > 0) return problems.map(invalid);
    const tag = readNotesIfAny(query.notes, "@");
    const incremental = [
-      ...(tag?.text("persist", "refresh") === "incremental" ||
-      tag?.text("refresh") === "incremental"
+      ...(tag?.text("refresh") === "incremental"
          ? ['refresh="incremental"']
          : []),
-      ...INCREMENTAL_KEYS.filter((k) => tag?.has("persist", k) || tag?.has(k)),
+      ...INCREMENTAL_KEYS.filter((k) => tag?.has(k)),
    ];
    return incremental.length > 0
       ? [
@@ -262,6 +262,18 @@ export function persistQueryInvalidFindings(
    query: DeclaredPersistQuery,
    model: string,
 ): PackageAnnotationFinding[] {
+   // A keyed `#@ persist` line is `persist-retired-key` alone
+   // (persistQueryKeyFindings): what its keys say is not judged again.
+   if (
+      query.spelling === undefined &&
+      query.unparseable === undefined &&
+      persistKeysRetiredFindings(
+         new Annotations({ blockNotes: query.notes }),
+         "query",
+      ).length > 0
+   ) {
+      return [];
+   }
    return persistQueryProblems(query).map(({ problem, code }) => ({
       route: query.spelling ?? "@",
       outcome: "malformed",
