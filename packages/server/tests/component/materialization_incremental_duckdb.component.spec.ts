@@ -230,8 +230,10 @@ describe("an incremental #(materialize) source on a DuckDB connection", () => {
 
    it("counts and warns of a row stamped below the newest stored row, and a reseed writes it", async () => {
       await build();
+      // Row 4 is stamped below the newest stored row; row 6, newer, moves
+      // the mark on, so a delta runs and its late-row check finds row 4.
       await sql(
-         `INSERT INTO ev VALUES (4, date_trunc('second', LOCALTIMESTAMP - INTERVAL 150 MINUTE)::TIMESTAMP, 400.0)`,
+         `INSERT INTO ev VALUES (4, date_trunc('second', LOCALTIMESTAMP - INTERVAL 150 MINUTE)::TIMESTAMP, 400.0), (6, date_trunc('second', LOCALTIMESTAMP - INTERVAL 30 MINUTE)::TIMESTAMP, 0.0)`,
       );
       await tick();
       const delta = await build();
@@ -241,13 +243,13 @@ describe("an incremental #(materialize) source on a DuckDB connection", () => {
       expect(warned).toHaveLength(1);
       expect(warned[0]).toContain("1 row");
       const missed = await servedAndLive();
-      expect(missed.served).toMatchObject({ n: 2, servedFrom: "database" });
+      expect(missed.served).toMatchObject({ n: 3, servedFrom: "database" });
 
       const reseeded = await build({ reseed: true });
       expect(entryOf(reseeded).refresh).toBe("full");
       const { served, live } = await servedAndLive();
       expect({ n: served.n, total: served.total }).toEqual(live);
-      expect(live).toEqual({ n: 3, total: 430 });
+      expect(live).toEqual({ n: 4, total: 430 });
       expect(await lateRowWarnings()).toEqual([]);
    });
 });

@@ -32,7 +32,6 @@ import {
    renderSqlBound,
    seedCoveredThrough,
    shapeMismatch,
-   snapshotBound,
    type SqlRunner,
    warehouseDeltaTarget,
 } from "./incremental_apply";
@@ -277,8 +276,8 @@ describe("canonicalBoundValue", () => {
       expect(() => canonicalBoundValue("date", null)).toThrow(/null/);
    });
 
-   it("round-trips a snapshot time through the literal renderer", () => {
-      const bound = snapshotBound(
+   it("round-trips a Date through the literal renderer", () => {
+      const bound = canonicalBoundValue(
          "timestamp",
          new Date("2024-06-01T12:30:00Z"),
       );
@@ -300,8 +299,8 @@ describe("deltaSelect", () => {
          }),
       ).toBe(
          `SELECT * FROM (\nSELECT 1 AS amount, DATE '2024-01-01' AS order_date\n) ` +
-            `AS __d WHERE ("order_date" IS NULL OR ("order_date" >= DATE '2024-06-01' ` +
-            `AND "order_date" < DATE '2024-07-01'))`,
+            `AS __d WHERE ("order_date" IS NULL OR ("order_date" > DATE '2024-06-01' ` +
+            `AND "order_date" <= DATE '2024-07-01'))`,
       );
    });
 
@@ -316,8 +315,8 @@ describe("deltaSelect", () => {
             dialect: "duckdb",
             sourceSQL,
             watermarkName: "id",
-            start: { malloyType: "number", value: "2" },
-            end: { malloyType: "number", value: "3" },
+            start: { malloyType: "number", value: "1" },
+            end: { malloyType: "number", value: "2" },
          });
          const result = await duckdb.runSQL(sql);
          expect(result.rows).toEqual([{ id: 2, v: "b" }]);
@@ -334,8 +333,8 @@ describe("deltaSelect", () => {
                `SELECT ${big("9007199254740995")} UNION ALL ` +
                `SELECT ${big("9007199254740996")}`,
             watermarkName: "id",
-            start: canonicalBoundValue("number", "9007199254740995"),
-            end: canonicalBoundValue("number", "9007199254740996"),
+            start: canonicalBoundValue("number", "9007199254740994"),
+            end: canonicalBoundValue("number", "9007199254740995"),
          }),
       );
       expect(result.rows.map((r) => String(r.id))).toEqual([
@@ -352,8 +351,8 @@ describe("deltaSelect", () => {
                "('12345.67890123456789012'), ('12345.67890123456789013'), " +
                "('12345.67890123456789014')) AS t(x)",
             watermarkName: "k",
-            start: canonicalBoundValue("number", "12345.67890123456789013"),
-            end: canonicalBoundValue("number", "12345.67890123456789014"),
+            start: canonicalBoundValue("number", "12345.67890123456789012"),
+            end: canonicalBoundValue("number", "12345.67890123456789013"),
          }),
       );
       expect(result.rows).toHaveLength(1);
@@ -812,7 +811,7 @@ describe("deltaStatements: range replace", () => {
       const [begin, del, ins, commit] = statements("postgres");
       expect(begin).toBe("BEGIN");
       expect(del).toBe(
-         `DELETE FROM "analytics"."daily" WHERE ("order_date" IS NULL OR ("order_date" >= DATE '2024-06-01' AND "order_date" < DATE '2024-07-01'))`,
+         `DELETE FROM "analytics"."daily" WHERE ("order_date" IS NULL OR ("order_date" > DATE '2024-06-01' AND "order_date" <= DATE '2024-07-01'))`,
       );
       expect(ins).toContain(
          `INSERT INTO "analytics"."daily" ("order_date", "region", "revenue")`,
@@ -851,7 +850,7 @@ describe("deltaStatements: range replace", () => {
       expect(block.startsWith("EXECUTE IMMEDIATE $$")).toBe(true);
       expect(block).toContain("BEGIN TRANSACTION;");
       expect(block).toContain(
-         `DELETE FROM "analytics"."daily" WHERE ("order_date" IS NULL OR ("order_date" >= DATE '2024-06-01' AND "order_date" < DATE '2024-07-01'));`,
+         `DELETE FROM "analytics"."daily" WHERE ("order_date" IS NULL OR ("order_date" > DATE '2024-06-01' AND "order_date" <= DATE '2024-07-01'));`,
       );
       expect(block).toContain(
          `INSERT INTO "analytics"."daily" ("order_date", "region", "revenue") SELECT "order_date", "region", "revenue" FROM (SELECT 1) AS __s;`,
@@ -1170,7 +1169,14 @@ describe("planIncrementalStep", () => {
             return { rows: answers.nonEmpty === false ? [] : [{ present: 1 }] };
          }
          if (sql.includes("watermark_max")) {
-            return { rows: [{ watermark_max: answers.maxWatermark ?? null }] };
+            // The table's newest value at or below the boundary (none), or
+            // the source's newest value, the new mark.
+            const value = / <= /.test(sql)
+               ? null
+               : "maxWatermark" in answers
+                 ? answers.maxWatermark
+                 : "2024-07-01";
+            return { rows: [{ watermark_max: value }] };
          }
          throw new Error(`unexpected probe: ${sql}`);
       };
@@ -1294,7 +1300,7 @@ describe("planIncrementalStep", () => {
       });
    });
 
-   it("applies a delta over [covered_through, snapshot) for a date watermark", async () => {
+   it("applies a delta past covered_through and through the source's newest value, for a date watermark", async () => {
       const step = await plan();
       expect(step.mode).toBe("delta");
       if (step.mode !== "delta") return;
@@ -1540,29 +1546,25 @@ describe("seedCoveredThrough", () => {
             throw new Error(`unexpected: ${sql}`);
          return { rows: [{ watermark_max: max }] };
       };
-   const NOW = new Date("2024-07-01T12:00:00Z");
 
-   it("records the run's snapshot for a time watermark, not the table's max", async () => {
-      // A table may hold future-dated rows; a boundary must not claim coverage
-      // the clock has not reached. Those rows sit above it and are recomputed by
-      // the next delta.
+   it("records the table's max for a time watermark, a future-dated one included", async () => {
+      // The table's newest value is the mark its seed read through; the next
+      // delta reads past it.
       const result = await seedCoveredThrough(
-         runner(new Date("2025-01-01T00:00:00Z")),
+         runner("2025-01-01"),
          "postgres",
          LINEAGE,
          `"analytics"."daily"`,
-         NOW,
       );
-      expect(result.bound).toEqual({ malloyType: "date", value: "2024-07-01" });
+      expect(result.bound).toEqual({ malloyType: "date", value: "2025-01-01" });
    });
 
-   it("records the table's max for a number watermark, which has no clock", async () => {
+   it("records the table's max for a number watermark", async () => {
       const result = await seedCoveredThrough(
          runner(42),
          "postgres",
          { ...LINEAGE, watermarkName: "seq", watermarkType: "number" },
          `"analytics"."daily"`,
-         NOW,
       );
       expect(result.bound).toEqual({ malloyType: "number", value: "42" });
    });
@@ -1577,7 +1579,6 @@ describe("seedCoveredThrough", () => {
          "postgres",
          LINEAGE,
          `"analytics"."daily"`,
-         NOW,
       );
       expect(result.bound).toBeUndefined();
    });
