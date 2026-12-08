@@ -220,6 +220,36 @@ source: s is credible.sql("SELECT 1 AS n") extend {
                readsTable: false,
             },
             {
+               // A recursive CTE's anchor reads its own name as a table, ...
+               sql: "WITH RECURSIVE b AS (SELECT x FROM b UNION ALL SELECT 'c' AS x) SELECT * FROM b",
+               duckdb: ["TABLE_B", "c"],
+               readsTable: true,
+            },
+            {
+               // ... under UNION too, ...
+               sql: "WITH RECURSIVE b AS (SELECT x FROM b UNION SELECT x FROM b WHERE false) SELECT * FROM b",
+               duckdb: ["TABLE_B"],
+               readsTable: true,
+            },
+            {
+               // ... with USING KEY, ...
+               sql: "WITH RECURSIVE b USING KEY (x) AS (SELECT x FROM b UNION SELECT x FROM b WHERE false) SELECT * FROM b",
+               duckdb: ["TABLE_B"],
+               readsTable: true,
+            },
+            {
+               // ... in a scalar subquery of the anchor, ...
+               sql: "WITH RECURSIVE b AS (SELECT (SELECT max(x) FROM b) AS x UNION ALL SELECT x FROM b WHERE false) SELECT * FROM b",
+               duckdb: ["TABLE_B"],
+               readsTable: true,
+            },
+            {
+               // ... and nested in a subquery.
+               sql: "SELECT * FROM (WITH RECURSIVE b AS (SELECT x FROM b UNION ALL SELECT x FROM b WHERE false) SELECT * FROM b)",
+               duckdb: ["TABLE_B"],
+               readsTable: true,
+            },
+            {
                // A nested WITH sees the outer one's names.
                sql: "WITH b AS (SELECT 'CTE_B' AS x) SELECT * FROM (WITH a AS (SELECT * FROM b) SELECT * FROM a)",
                duckdb: ["CTE_B"],
@@ -232,21 +262,30 @@ source: s is credible.sql("SELECT 1 AS n") extend {
                readsTable: false,
             },
          ];
-         for (const { sql, duckdb, readsTable } of cases) {
-            expect([sql, await answer(sql)]).toEqual([sql, duckdb]);
+         // Every case judged, so each one that is wrong is named.
+         const judged = [];
+         for (const { sql } of cases) {
             const parsed = (await serializeSQL(sql)).statements;
-            expect([
-               sql,
-               "refused" in boundCatalogReadsInParse(parsed, SCOPE),
-            ]).toEqual([sql, readsTable]);
             const moved = await moveTableReferences(sql, (parts) => ({
                to: `credible.main.${parts.join("_")}`,
             }));
-            expect([
+            judged.push({
                sql,
-               "sql" in moved && moved.sql.includes("credible.main.b"),
-            ]).toEqual([sql, readsTable]);
+               duckdb: await answer(sql),
+               checkSeesTable:
+                  "refused" in boundCatalogReadsInParse(parsed, SCOPE),
+               moverSeesTable:
+                  "sql" in moved && moved.sql.includes("credible.main.b"),
+            });
          }
+         expect(judged).toEqual(
+            cases.map(({ sql, duckdb, readsTable }) => ({
+               sql,
+               duckdb,
+               checkSeesTable: readsTable,
+               moverSeesTable: readsTable,
+            })),
+         );
       } finally {
          await duck.close();
       }

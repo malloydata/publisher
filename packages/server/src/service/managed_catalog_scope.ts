@@ -209,19 +209,14 @@ function ctesOf(
    });
 }
 
-/** Whether `body`, the CTE `name`'s, is recursive: the one body that sees its own name. */
-function isRecursiveCte(body: unknown, name: string): boolean {
-   const node = (body as { query?: { node?: Record<string, unknown> } })?.query
-      ?.node;
-   return node?.type === "RECURSIVE_CTE_NODE" && str(node.cte_name) === name;
-}
-
 /**
  * Walk `node`, a serialized parse, calling `visit` on each object with the
  * CTE names in scope there, as DuckDB binds them: a CTE's body sees the CTEs
- * its `WITH` declares before it (and itself when it is recursive), never a
- * later one, which DuckDB reads as a table; the rest of the node sees them
- * all, and a nested `WITH` adds its own. Stops when `visit` returns true.
+ * its `WITH` declares before it, never a later one, which DuckDB reads as a
+ * table; a recursive CTE sees its own name only in its recursive (right)
+ * branch, its anchor reading that name as a table too; the rest of the node
+ * sees them all, and a nested `WITH` adds its own. Stops when `visit`
+ * returns true.
  */
 function walkScoped(
    node: unknown,
@@ -236,16 +231,19 @@ function walkScoped(
       const record = at as Record<string, unknown>;
       let before = ctes;
       for (const { name, body } of ctesOf(record)) {
-         const own = isRecursiveCte(body, name)
-            ? new Set([...before, name])
-            : before;
-         if (walk(body, own)) return true;
+         if (walk(body, before)) return true;
          before = new Set([...before, name]);
       }
       if (visit(record, before)) return true;
-      return Object.entries(record).some(
-         ([key, child]) => key !== "cte_map" && walk(child, before),
-      );
+      const recursive =
+         record.type === "RECURSIVE_CTE_NODE" ? str(record.cte_name) : "";
+      return Object.entries(record).some(([key, child]) => {
+         if (key === "cte_map") return false;
+         if (recursive && key === "right") {
+            return walk(child, new Set([...before, recursive]));
+         }
+         return walk(child, before);
+      });
    };
    walk(node, new Set());
 }
