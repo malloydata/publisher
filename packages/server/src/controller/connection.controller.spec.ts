@@ -2493,23 +2493,30 @@ describe("ConnectionController on a Snowflake object the role cannot see", () =>
    // pages on-call.
    afterEach(() => sinon.restore());
 
+   type Home = { database?: string; schema?: string };
+
+   /**
+    * `updatedTo`, when given, replaces the connection's config as the
+    * statement fails, as a connection update does while the connection it
+    * retires is still running.
+    */
    function controllerOnSnowflake(
-      snowflakeConnection: { database?: string; schema?: string } = {
-         database: "SALES_DB",
-      },
+      snowflakeConnection: Home = { database: "SALES_DB" },
+      updatedTo?: Home,
    ): ConnectionController {
-      const snowflake = failingSnowflake(() =>
-         snowflakeServerError(
-            "002003",
-            "02000",
-            "SQL compilation error:\nSchema 'SALES_DB.FINANCE' does not exist or not authorized.",
-         ),
-      );
       const apiConnection = {
          name: "warehouse",
          type: "snowflake",
          snowflakeConnection,
       };
+      const snowflake = failingSnowflake(() => {
+         if (updatedTo) apiConnection.snowflakeConnection = updatedTo;
+         return snowflakeServerError(
+            "002003",
+            "02000",
+            "SQL compilation error:\nSchema 'SALES_DB.FINANCE' does not exist or not authorized.",
+         );
+      });
       const fakeStore = fakeOf<ConnectionAdmin>({
          getEnvironment: sinon.stub().resolves({
             assertCanAdmitQuery: sinon.stub(),
@@ -2618,6 +2625,27 @@ describe("ConnectionController on a Snowflake object the role cannot see", () =>
          // case, as unquoted names often are.
          const error = await call(
             controllerOnSnowflake({ database: "sales_db", schema: "finance" }),
+         ).then(
+            () => undefined,
+            (e: unknown) => e,
+         );
+         expect(error).not.toBeInstanceOf(TableNotFoundError);
+         expect(
+            internalErrorToHttpError(error as Error).status,
+         ).toBeGreaterThanOrEqual(500);
+      },
+   );
+
+   it.each(routes)(
+      "answers %s with a 5xx when its own schema fails after an update moved the connection elsewhere",
+      async (_label, call) => {
+         // The statement ran on SALES_DB.FINANCE, so losing it is still that
+         // connection's outage, whatever the config says by the time it fails.
+         const error = await call(
+            controllerOnSnowflake(
+               { database: "SALES_DB", schema: "FINANCE" },
+               { database: "OTHER_DB", schema: "OTHER" },
+            ),
          ).then(
             () => undefined,
             (e: unknown) => e,
