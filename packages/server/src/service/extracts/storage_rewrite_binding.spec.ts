@@ -181,9 +181,9 @@ source: orders is pg.table('main.src_orders_r') -> { select: id, name, amount } 
 source: totals is orders extend { measure: total is amount.sum() }
 `;
 
-/** A named query target. */
+/** A query-shaped source target. */
 const ORDER_ROWS = `#@ persist storage="lake" freshness.window="1h"
-query: order_rows is pg.table('main.src_orders_r') -> { select: id, name, amount }
+source: order_rows is pg.table('main.src_orders_r') -> { select: id, name, amount }
 `;
 
 beforeAll(async () => {
@@ -270,7 +270,7 @@ describe("a rewritten storage= declaration, bound", () => {
          generatedFrom: {
             modelPath: "m.malloy",
             annotation: "persist",
-            queryName: "order_rows",
+            sourceName: "order_rows",
          },
       });
       expect(planned.address).toMatch(
@@ -370,10 +370,10 @@ describe("a rewritten storage= declaration, bound", () => {
       expect(d.exactCompare).toEqual(["name"]);
       // The cast is in what it builds, never in the text its address hashes.
       expect(d.queryText).toBe(
-         "order_rows is pg . table ( 'main.src_orders_r' ) -> { select: id , name , amount }",
+         "__publisher_extract_query is pg . table ( 'main.src_orders_r' ) -> { select: id , name , amount }",
       );
       expect(d.compileText.split("\n").pop()).toBe(
-         `query: order_rows is (pg . table ( 'main.src_orders_r' ) -> { select: id , name , amount }) -> { select: id, name, amount is amount::"DECIMAL(38,9)" }`,
+         `query: __publisher_extract_query is (pg . table ( 'main.src_orders_r' ) -> { select: id , name , amount }) -> { select: id, name, amount is amount::"DECIMAL(38,9)" }`,
       );
       const [planned] = await binder.planExtracts();
       expect(planned.exactCompare).toEqual(["name"]);
@@ -966,7 +966,7 @@ source: report is activity extend { }
 }
 
 #@ persist storage="lake"
-query: report is patients -> { select: id, full_name }
+source: report is patients -> { select: id, full_name }
 `,
             7,
             "report",
@@ -979,7 +979,7 @@ query: report is patients -> { select: id, full_name }
 }
 
 #@ persist storage="lake"
-query: report is patients -> { select: id, nm is full_name }
+source: report is patients -> { select: id, nm is full_name }
 `,
             7,
             "report",
@@ -993,7 +993,7 @@ query: report is patients -> { select: id, nm is full_name }
 source: visits is pg.table('main.src_orders_r') -> { select: id } extend { join_one: p is patients on id = p.id }
 
 #@ persist storage="lake"
-query: report is visits -> { select: id, nm is p.full_name }
+source: report is visits -> { select: id, nm is p.full_name }
 `,
             8,
             "report",
@@ -1006,7 +1006,7 @@ query: report is visits -> { select: id, nm is p.full_name }
 }
 
 #@ persist storage="lake"
-query: report is patients -> { select: id, up is upper(full_name) }
+source: report is patients -> { select: id, up is upper(full_name) }
 `,
             7,
             "report",
@@ -1217,7 +1217,7 @@ source: report is activity extend { }
 }
 
 #@ persist storage="lake"
-query: report is patients -> { select: id, full_name }
+source: report is patients -> { select: id, full_name }
 `;
       const dir = packageDir({ "m.malloy": text("") });
       const healthy = binderFor(dir, { pg: before });
@@ -1352,9 +1352,9 @@ source:
       );
    });
 
-   it("fails the load for a storage= over a managed database, on a #@ persist query and a #(materialize) source, and still rewrites one over a regular origin", async () => {
+   it("fails the load for a storage= over a managed database, on a #@ persist source and a #(materialize) source, and still rewrites one over a regular origin", async () => {
       for (const text of [
-         `#@ persist storage="lake"\nquery: by_name is credible.table('main.orders') -> { select: id }\n`,
+         `#@ persist storage="lake"\nsource: by_name is credible.table('main.orders') -> { select: id }\n`,
          `#(materialize) storage="lake"\nsource: by_name is credible.table('main.orders') -> { select: id }\n`,
       ]) {
          expect(
@@ -1367,15 +1367,15 @@ source:
       await regular.adopt(await regular.scan());
       const [planned] = await regular.planExtracts();
       expect(planned).toMatchObject({
-         generatedFrom: { annotation: "persist", queryName: "order_rows" },
+         generatedFrom: { annotation: "persist", sourceName: "order_rows" },
       });
    });
 
-   it("fails the load for a nested result, on a #@ persist query and a #(materialize) query-shaped source", async () => {
+   it("fails the load for a nested result, on a #@ persist and a #(materialize) query-shaped source", async () => {
       const nest =
          "pg.table('main.src_orders_r') -> { group_by: name; nest: rows is { select: id, amount } }";
       for (const [text, line] of [
-         [`#@ persist storage="lake"\nquery: by_name is ${nest}\n`, 2],
+         [`#@ persist storage="lake"\nsource: by_name is ${nest}\n`, 2],
          [`#(materialize) storage="lake"\nsource: by_name is ${nest}\n`, 2],
       ] as const) {
          expect(

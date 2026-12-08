@@ -253,7 +253,7 @@ source: ops is ${TABLE} extend {
 
    it.each([
       ["an unknown key", '#@ persist nmae="x"', "persist-unknown-key"],
-      ["an empty storage=", '#@ persist storage=""', "persist-view-invalid"],
+      ["an empty storage=", '#@ persist storage=""', "persist-retired-key"],
       [
          "a line that does not parse",
          '#@ persist name="x',

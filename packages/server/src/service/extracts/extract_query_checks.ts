@@ -19,7 +19,8 @@
  * - **A `timezone:` query** (its own, on any stage, or its head source's)
  *   that reads a copy's zone-dependent output, through any field, join or
  *   query-shaped source that reads it, is 400 `EXTRACT_TIMEZONE_REFUSED`,
- *   naming the field.
+ *   naming the field, unless every zone it sets is the one the copy was
+ *   built in.
  *
  * Both fail closed: a target whose shape could not be read admits no
  * refinement `where:`, and holds every column zone-dependently.
@@ -28,11 +29,14 @@
  */
 
 import type { ModelDef } from "@malloydata/malloy";
+import { ParseUtil } from "@malloydata/malloy-tag";
 import {
    ExtractRefinementRefusedError,
    ExtractTimezoneRefusedError,
    type ExtractDeclaredBy,
 } from "../../errors";
+import { sameZone } from "../governance/ir/compiled_model";
+import { lexAll } from "../malloy_lexer_core";
 import { extractTargetTableOf, REROOT_MARKER_PREFIX } from "./extract_scan";
 import {
    fieldOf,
@@ -102,6 +106,35 @@ export function markedTarget(filter: unknown): string | undefined {
    return text.startsWith(prefix)
       ? text.slice(prefix.length).toLowerCase()
       : undefined;
+}
+
+/**
+ * Refuse caller text that writes a re-root marker: a string holding
+ * {@link REROOT_MARKER_PREFIX}, however it is escaped. Only the extracts
+ * compile writes one; a forged one would take a target's live drill
+ * metadata onto another query's answer. Fails closed: text that does not
+ * lex is read whole.
+ */
+export function assertNoCallerRerootMarker(text: string): void {
+   const tokens = lexAll(text);
+   const strings = tokens
+      ? tokens
+           .filter((t) => t.kind === "other" && /["'`]/.test(t.text))
+           .map((t) => t.text)
+      : [text];
+   for (const raw of strings) {
+      const forms = [raw, raw.replaceAll("\\", "")];
+      try {
+         forms.push(ParseUtil.parseString(raw, raw[0]));
+      } catch {
+         // Not one string: its raw forms are read.
+      }
+      if (forms.some((f) => f.toLowerCase().includes(REROOT_MARKER_PREFIX))) {
+         throw new ExtractRefinementRefusedError(
+            `A query may not write ${REROOT_MARKER_PREFIX}: that marker is the extracts compile's own`,
+         );
+      }
+   }
 }
 
 /** A re-root's projection stage, the target it reads, and the filters merged into it. */
@@ -247,16 +280,42 @@ export function assertRefinementWhere(
    }
 }
 
-/** Whether `query` sets `timezone:`: on any stage, a nested one included, or on its head source. */
-function setsTimezone(query: Node, head: Node | undefined): boolean {
-   if (typeof head?.queryTimezone === "string") return true;
-   const segments = (q: Node): boolean =>
-      pipelineOf(q).some(
-         (s) =>
-            typeof s.queryTimezone === "string" ||
-            queryFieldsOf(s).some((f) => f.type === "turtle" && segments(f)),
-      );
-   return segments(query);
+/**
+ * Each `timezone:` `query` sets anywhere it reads: on any stage, a nested
+ * one included, on its head source, or on a query-shaped source or join it
+ * reads through, however deep (Malloy does not lift an inner stage's zone
+ * onto the source built on it). Fails closed: a zone anywhere on the read
+ * counts.
+ */
+function zonesSet(query: Node, modelDef: Pick<ModelDef, "contents">): string[] {
+   const zones: string[] = [];
+   const seen = new Set<unknown>();
+   const zoneOf = (n: Node) => {
+      if (typeof n.queryTimezone === "string") zones.push(n.queryTimezone);
+   };
+   const inQuery = (q: Node) => {
+      if (seen.has(q)) return;
+      seen.add(q);
+      for (const s of pipelineOf(q)) {
+         zoneOf(s);
+         for (const f of queryFieldsOf(s)) {
+            if (f.type === "turtle") inQuery(f);
+         }
+      }
+      const head = structOf(q.structRef, modelDef);
+      if (head) inStruct(head);
+   };
+   const inStruct = (struct: Node) => {
+      if (seen.has(struct)) return;
+      seen.add(struct);
+      zoneOf(struct);
+      if (isNode(struct.query)) inQuery(struct.query);
+      for (const f of fieldsOf(struct)) {
+         if (Array.isArray(f.fields)) inStruct(f);
+      }
+   };
+   inQuery(query);
+   return zones;
 }
 
 /** The target whose copy `struct` is, when it is one. */
@@ -436,9 +495,15 @@ export function assertTimezoneReads(
    targets: readonly ExtractQueryTarget[],
 ): void {
    if (!isNode(query) || !modelDef || targets.length === 0) return;
-   const head = structOf(query.structRef, modelDef);
-   if (!setsTimezone(query, head)) return;
-   const hit = queryRead(query, modelDef, targets, new Set<string>());
+   const zones = zonesSet(query, modelDef);
+   if (zones.length === 0) return;
+   // A copy built in the zone the query sets answers as live: every
+   // truncation it holds was computed there.
+   const otherZone = targets.filter((t) => {
+      const built = t.shape?.buildZone;
+      return !built || !zones.every((z) => sameZone(z, built.zone));
+   });
+   const hit = queryRead(query, modelDef, otherZone, new Set<string>());
    if (hit) {
       throw new ExtractTimezoneRefusedError(hit.target.declaredBy, hit.field);
    }

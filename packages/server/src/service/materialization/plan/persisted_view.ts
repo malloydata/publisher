@@ -262,6 +262,19 @@ function planSourcePersistedViews(
       const annotations = new Annotations({ notes } as ConstructorParameters<
          typeof Annotations
       >[0]);
+      // `storage=` on a view is retired, named or empty: reported as that,
+      // never as a placement it cannot have.
+      const storage = persistKeysRetiredFindings(annotations, "view").filter(
+         (f) => f.key === "storage",
+      );
+      if (storage.length > 0) {
+         for (const finding of storage) {
+            refuse(`${finding.message}; ${finding.rewrite}`, {
+               malformed: finding.code,
+            });
+         }
+         continue;
+      }
       // A line reading `@env.`, a `storage=` naming nothing, a bad `name=`.
       const problems = persistDeclarationProblems(annotations);
       if (problems.length > 0) {

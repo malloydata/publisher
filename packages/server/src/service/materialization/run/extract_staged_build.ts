@@ -21,6 +21,7 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
+import type { QueryMetadata } from "../../query_metadata";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import {
    stageOriginRead,
@@ -41,13 +42,17 @@ import type { OriginDescribe } from "../host";
 import { ExtractBuildRefusedError } from "./extract_build_errors";
 import {
    claimGeneration,
-   confirmedWithFacts,
+   confirmedApart,
    quoted,
-   rowsOf,
+   rowCountOf,
    settleCommit,
    type Site,
 } from "./extract_catalog";
-import { commitDelta, type GenerationWritten } from "./extract_delta";
+import {
+   commitDelta,
+   confirmDelta,
+   type GenerationWritten,
+} from "./extract_delta";
 import {
    addedColumns,
    originReadFor,
@@ -73,6 +78,8 @@ export async function buildStagedGeneration(
    describe: OriginDescribe,
    options: {
       signal?: AbortSignal;
+      /** The query metadata each origin read carries (extract_build.ts). */
+      queryMetadata?: QueryMetadata;
       originReads?: ExtractOriginReads;
       /** Test seam: the registered row streamers. */
       originStreams?: ReadonlyMap<string, OriginRowStream>;
@@ -94,6 +101,9 @@ export async function buildStagedGeneration(
       stageOriginRead(origin, sql, columns, staging.dir, {
          subselect: subselectFor(order.planned.originDialect),
          ...(options.signal ? { signal: options.signal } : {}),
+         ...(options.queryMetadata
+            ? { queryMetadata: options.queryMetadata }
+            : {}),
          ...(options.originStreams ? { streams: options.originStreams } : {}),
       }).catch((error: unknown) => {
          // The stream, not the data, ended early: a retry is not the fix.
@@ -121,7 +131,7 @@ export async function buildStagedGeneration(
       );
    try {
       if (order.mode === "incremental") {
-         return await onSession((session) =>
+         const committed = await onSession((session) =>
             commitDelta(
                order,
                site,
@@ -132,17 +142,28 @@ export async function buildStagedGeneration(
                nonce,
             ),
          );
+         return await confirmDelta(site, order, committed);
       }
       const { select } = await stage(read.wrap(planned.sql));
-      return await onSession((session) =>
+      const schema = await onSession((session) =>
          writeFull(order, site, session, select, read, nonce),
       );
+      return {
+         ...(await confirmedApart(site, order, (session, snapshot) =>
+            rowCountOf(session, site, order, snapshot),
+         )),
+         schema,
+      };
    } finally {
       await staging.remove();
    }
 }
 
-/** A full generation from the staged rows `select` reads, written once. */
+/**
+ * A full generation from the staged rows `select` reads, written once: its
+ * columns, less the read's checks. {@link buildStagedGeneration} confirms
+ * it once the session is done.
+ */
 async function writeFull(
    order: ExtractBuildOrder,
    site: Site,
@@ -150,7 +171,7 @@ async function writeFull(
    select: string,
    read: ExtractOriginRead,
    nonce: string,
-): Promise<GenerationWritten> {
+): Promise<{ name: string; type: string }[]> {
    const target = quoted(site.destinationName, site.schema, order.table);
    const checks = new Set(addedColumns(read));
    const state = { claimed: false, committed: false };
@@ -181,19 +202,11 @@ async function writeFull(
       await settleCommit(error, order, site, nonce, state);
       return [];
    });
-   const [counted] = await rowsOf(
-      session,
-      `SELECT count(*) AS n FROM ${target}`,
-   ).catch(() => []);
-   return {
-      ...(await confirmedWithFacts(session, site, order)),
-      schema: schema.flatMap((c) =>
-         c.name && c.type && !checks.has(c.name)
-            ? [{ name: c.name, type: c.type }]
-            : [],
-      ),
-      rowCount: Number.isFinite(Number(counted?.n)) ? Number(counted?.n) : null,
-   };
+   return schema.flatMap((c) =>
+      c.name && c.type && !checks.has(c.name)
+         ? [{ name: c.name, type: c.type }]
+         : [],
+   );
 }
 
 /**

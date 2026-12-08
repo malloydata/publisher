@@ -25,7 +25,7 @@ On the comment-carrying backends the bag is part of the statement text, so it sh
 
 Session-scoped mechanisms (Trino client tags, Databricks `SET QUERY_TAGS`, Postgres `application_name`) are deliberately not used: a pooled session serves many queries, so a session-level tag would attribute all of them to whichever one set it last.
 
-**An extract's build carries none.** It reads its origin through DuckDB's native query-passthrough, where no Malloy connector is in the call path to apply a per-statement tag, and Publisher sets no session tag in its place.
+**An extract's build carries it on every origin read.** A read through DuckDB's native query-passthrough is tagged as a stored build's is (BigQuery labels, a Snowflake `QUERY_TAG`, the leading comment elsewhere), and a staged read passes the bag to its connector. The bag is the origin connection's default and enforced layers, the package's declared `queryMetadata`, and the run's context with `source` naming the extract's query.
 
 ## What Publisher adds by itself
 
@@ -162,6 +162,6 @@ Two things worth knowing:
 
 - **Schema fetches.** The bag is attached per query and Malloy's schema fetch takes no query options, so package-load introspection carries no attribution.
 - **`POST …/sqlTemporaryTable`.** It issues a real `CREATE TEMPORARY TABLE AS`, through a driver call that takes no query options.
-- **An extract's build.** Neither its origin read, issued through DuckDB's query-passthrough, nor its destination statements carry the bag.
+- **An extract's describe and destination statements.** The describe that reads an origin's column types is a schema read, as above, and the statements that write the extract's copy run in the destination, not the warehouse.
 
 Put no secrets or personal data in a tag — it is visible to anyone who can read the backend's query history, and on the comment-carrying backends it is visible in the query text itself.

@@ -108,8 +108,9 @@ const MISTAKES: Mistake[] = [
             '#@ preaggregate grain="category" name=""',
             "rollup-invalid",
          ],
-         view: ['#@ persist storage=""', "persist-view-invalid"],
-         query: ['#@ persist storage=""', "persist-query-invalid"],
+         // Retired on a result, named or empty: never read.
+         view: ['#@ persist storage=""', "persist-retired-key"],
+         query: ['#@ persist storage=""', "persist-retired-key"],
       },
    },
    {

@@ -10116,7 +10116,7 @@ components:
                 extract's staged delta held a null or duplicate merge key, so nothing was written; not retryable, and the
                 host reseeds with a full generation) and `EXTRACT_GENERATION_UNCONFIRMED` (the build's
                 transaction committed but its snapshot could not be confirmed; not retryable, since the generation may
-                exist: build the next generation) and `EXTRACT_BUILD_CONFLICT` (a concurrent build of the address committed first, so nothing was written; retryable, `message` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`). None of the three carries `extractFinding`. `MANAGED_BUILD_DESTINATION_AMBIGUOUS` (a source on a connection configured `managed`, whose tables are written with the credentials of the storage destination over its catalog, when more than one destination is over that catalog and none is singled out; `message` names them; only that source is refused, and it answers live until one destination is left over the catalog). An open set: a client treats a reason it does not know as a generic build
+                exist: build the next generation) and `EXTRACT_BUILD_CONFLICT` (a concurrent build of the address committed first, so nothing was written; retryable, `message` `generation <n> of <address> was not written: a concurrent build of <address> committed first. Build again`). None of the three carries `extractFinding`. `INCREMENTAL_MERGE_KEY_NULL` (a stored incremental build's delta held a NULL merge key, which no merge can match to a stored row, so nothing was written and the table is left as it was; not retryable, and never rebuilt in full). `MANAGED_BUILD_DESTINATION_AMBIGUOUS` (a source on a connection configured `managed`, whose tables are written with the credentials of the storage destination over its catalog, when more than one destination is over that catalog and none is singled out; `message` names them; only that source is refused, and it answers live until one destination is left over the catalog). An open set: a client treats a reason it does not know as a generic build
                 failure."
               type: string
               enum:
@@ -10135,6 +10135,7 @@ components:
                 - EXTRACT_MERGE_KEY_INVALID
                 - EXTRACT_GENERATION_UNCONFIRMED
                 - EXTRACT_BUILD_CONFLICT
+                - INCREMENTAL_MERGE_KEY_NULL
                 - MANAGED_BUILD_DESTINATION_AMBIGUOUS
             extractFinding:
               $ref: "#/components/schemas/ExtractFinding"

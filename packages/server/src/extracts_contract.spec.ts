@@ -2575,6 +2575,7 @@ source: orders is pg.table('public.orders') -> {
          "extract-and-stored",
          "extract-raw-sql",
          "extract-destination-unconfigured",
+         "extract-origin-unconfigured",
          "extract-merge-key-invalid",
          "extract-generation-unconfirmed",
          "extract-build-conflict",

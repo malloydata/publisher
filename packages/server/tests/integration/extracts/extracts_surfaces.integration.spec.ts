@@ -1043,7 +1043,7 @@ describe.skipIf(!url)("extracts, phase 4: every surface fails closed", () => {
          }
          for (const scope of ["file", "package"]) {
             const compiled = await post("/models/surf.malloy/compile", {
-               source: `${SURF}\nrun: s_daily -> { timezone: 'UTC'; group_by: d }\n`,
+               source: `${SURF}\nrun: s_daily -> { timezone: 'America/New_York'; group_by: d }\n`,
                scope,
             });
             expect([scope, compiled.status, compiled.body.reason]).toEqual([

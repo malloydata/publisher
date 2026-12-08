@@ -29,7 +29,7 @@ import {
 import { fromSubselect, subselectFor } from "../subselect";
 import {
    claimGeneration,
-   confirmedWithFacts,
+   confirmedApart,
    settleCommit,
    quoted,
    rowsOf,
@@ -165,7 +165,8 @@ async function refuseReshapedDelta(
  * runs: a staged read stages its rows here). Then, in one transaction, the
  * head check and the same mark again, the delta staged, its checks, its
  * columns' types against the table's, its merge keys, its apply, and the
- * claim and tag of its generation with this build's `nonce`.
+ * claim and tag of its generation with this build's `nonce`. What it
+ * committed is confirmed by {@link confirmDelta}, once the session is done.
  */
 export async function commitDelta(
    order: ExtractBuildOrder,
@@ -175,7 +176,7 @@ export async function commitDelta(
    read: ExtractOriginRead,
    readDelta: (deltaSQL: string) => Promise<string>,
    nonce: string,
-): Promise<GenerationWritten> {
+): Promise<CommittedDelta> {
    const { planned } = order;
    const incremental = planned.incremental!;
    const target = quoted(site.destinationName, site.schema, order.table);
@@ -309,18 +310,36 @@ export async function commitDelta(
    }).catch((error: unknown) =>
       settleCommit(error, order, site, nonce, { claimed, committed: false }),
    );
-   // Committed: whatever fails from here never reports the generation as a
-   // retryable failure.
-   const { snapshot, storedTable } = await confirmedWithFacts(
-      session,
-      site,
-      order,
+   return { target, watermark, kind };
+}
+
+/** A delta {@link commitDelta} committed: its table and watermark, as {@link confirmDelta} reads them. */
+export interface CommittedDelta {
+   target: string;
+   watermark: string;
+   kind: string;
+}
+
+/**
+ * The generation `committed` wrote, confirmed apart from the build's
+ * session (extract_catalog.ts, `confirmedApart`), with what it reached.
+ * Committed: whatever fails from here never reports the generation as a
+ * retryable failure.
+ */
+export function confirmDelta(
+   site: Site,
+   order: ExtractBuildOrder,
+   committed: CommittedDelta,
+): Promise<GenerationWritten> {
+   return confirmedApart(site, order, (session, snapshot) =>
+      reachedAt(
+         session,
+         committed.target,
+         committed.watermark,
+         committed.kind,
+         snapshot,
+      ),
    );
-   return {
-      snapshot,
-      ...(storedTable ? { storedTable } : {}),
-      ...(await reachedAt(session, target, watermark, kind, snapshot)),
-   };
 }
 
 /**

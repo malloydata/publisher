@@ -53,7 +53,7 @@ import {
 import {
    declaresRoute,
    EXTRACT_KEYS,
-   sigilLineOpens,
+   sigilLineNames,
 } from "../annotation_reader";
 import { COLUMN_COMPARE_VALUE, readColumnNote } from "../column_note";
 import { parseMalloynb } from "../deprecated/malloynb";
@@ -1953,6 +1953,27 @@ function sourceRefNamesOf(
  * inside `extend`, a `#@ persist` view).
  */
 function storesATable(file: ParsedFile, def: Definition): boolean {
+   const inner = innerNotesOf(file, def);
+   const own = [...def.blockNotes, ...def.notes];
+   const persistLine = (notes: readonly (string | { text: string })[]) =>
+      notes.some((n) => {
+         const text = typeof n === "string" ? n : n.text;
+         return (
+            sigilLineNames(text, "@", "persist") ||
+            sigilLineNames(text, "@", "preaggregate")
+         );
+      });
+   return (
+      declaresRoute(own, "materialize") ||
+      declaresRoute(own, "rollup") ||
+      persistLine(own) ||
+      declaresRoute(inner, "rollup") ||
+      persistLine(inner)
+   );
+}
+
+/** The notes inside `def`'s own text: its fields' and views'. */
+function innerNotesOf(file: ParsedFile, def: Definition): string[] {
    const inner: string[] = [];
    if (def.node.start && def.node.stop) {
       for (
@@ -1966,22 +1987,16 @@ function storesATable(file: ParsedFile, def: Definition): boolean {
          inner.push(token.text ?? "");
       }
    }
-   const own = [...def.blockNotes, ...def.notes];
-   const persistLine = (notes: readonly (string | { text: string })[]) =>
-      notes.some((n) => {
-         const text = typeof n === "string" ? n : n.text;
-         return (
-            sigilLineOpens(text, "@", "persist") ||
-            sigilLineOpens(text, "@", "preaggregate")
-         );
-      });
-   return (
-      declaresRoute(own, "materialize") ||
-      declaresRoute(own, "rollup") ||
-      persistLine(own) ||
-      declaresRoute(inner, "rollup") ||
-      persistLine(inner)
-   );
+   return inner;
+}
+
+/** The rollup a field inside `def` declares, as a finding names it. */
+function innerRollupOf(file: ParsedFile, def: Definition): string | undefined {
+   const inner = innerNotesOf(file, def);
+   if (declaresRoute(inner, "rollup")) return "#(rollup)";
+   return inner.some((text) => sigilLineNames(text, "@", "preaggregate"))
+      ? "#@ preaggregate"
+      : undefined;
 }
 
 /**
@@ -2503,10 +2518,17 @@ function declarationsOf(
                message,
                line,
             });
-         if (read.stored) {
+         // A rollup inside a hand-written extract: one inside a rewritten
+         // storage= declaration is refused alone (readerStored).
+         const stored =
+            read.stored ??
+            (generated.has(`${file.file.modelPath}\u0000${line}`)
+               ? undefined
+               : innerRollupOf(file.file, def));
+         if (stored) {
             finding(
                "extract-and-stored",
-               `${def.kind === "view" ? `${def.parent}.${def.name}` : def.name} declares both #(extract) and ${read.stored}: an extract is a copy that replaces its origin, and ${read.stored} stores a table in the source's own database, so keep one`,
+               `${def.kind === "view" ? `${def.parent}.${def.name}` : def.name} declares both #(extract) and ${stored}: an extract is a copy that replaces its origin, and ${stored} stores a table in the source's own database, so keep one`,
             );
             continue;
          }

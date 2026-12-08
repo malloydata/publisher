@@ -243,6 +243,26 @@ describe("judgeExtractColumns", () => {
       expect(d.findings.every((f) => f.fix[0].requiresConfirmation)).toBe(true);
    });
 
+   it("writes a column name a cast fixes as Malloy reads it: quoted when it is no bare name", () => {
+      const d = judgeExtractColumns(
+         ["order date", "select", "plain"].map((name) => ({
+            name,
+            type: {
+               kind: "unmapped" as const,
+               origin: "interval",
+               fix: { cast: '::"text"', changesValues: true },
+            },
+         })),
+         CTX,
+      );
+      expect(
+         d.findings.map((f) => {
+            const edit = f.fix[0].edits[0];
+            return edit.kind === "set_query_column" ? edit.expression : "";
+         }),
+      ).toEqual(['`order date`::"text"', '`select`::"text"', 'plain::"text"']);
+   });
+
    it("fixes a nested member by selecting it as its own column, cast", () => {
       const d = judgeExtractColumns(
          [

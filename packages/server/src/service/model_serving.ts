@@ -26,6 +26,7 @@ import {
    type LiveCall,
 } from "./extracts/extract_result_metadata";
 import {
+   assertNoCallerRerootMarker,
    assertRefinementWhere,
    assertTimezoneReads,
    type ExtractQueryTarget,
@@ -431,6 +432,22 @@ interface RoutedRead {
    readonly compilerKeys: Snapshot["compilerKeys"];
 }
 
+/** A call of an extract's view target, as the run reads it. */
+export type ViewCall =
+   | {
+        /** Re-rooted on its copy: the call's drill metadata as live gives it. */
+        live: Promise<LiveCall | undefined>;
+        /** The target's source, by name, whose `#(filter)`s the call takes. */
+        source: string;
+     }
+   | {
+        /**
+         * Refused, naming its target: answered only after the boundary and
+         * the gates admit the caller's query as written.
+         */
+        refused: Error;
+     };
+
 /** The query's request fields and privileges, read once. */
 interface QueryContext {
    readonly audit: QueryAudit;
@@ -438,11 +455,12 @@ interface QueryContext {
    readonly privileges: QueryPrivileges;
    readonly startTime: number;
    /**
-    * A call of a view target re-rooted on its copy: the call's drill
-    * metadata as live gives it (extract_result_metadata.ts), read while
-    * the query runs; undefined when it could not be read.
+    * A call of an extract's view target: re-rooted on its copy, with the
+    * call's drill metadata as live gives it (extract_result_metadata.ts),
+    * read while the query runs, and the target's source, whose `#(filter)`s
+    * the call takes as live does; or refused once the gates admit it.
     */
-   readonly viewCallLive?: Promise<LiveCall | undefined>;
+   readonly viewCall?: ViewCall;
    /**
     * How the pinned tables came to be (`Snapshot.mode`), once pinned: on
     * every metric, so a simulated table's answer is never counted as a
@@ -492,7 +510,7 @@ export class ModelServing {
       audit: QueryAudit,
       request: QueryRequest,
       privileges: QueryPrivileges,
-      viewCallLive?: Promise<LiveCall | undefined>,
+      viewCall?: ViewCall,
    ): Promise<ModelQueryResults> {
       // A stored table is read only by a leg that reports it in the path
       // report: the served copy, the rollup leg or the view leg. The live
@@ -503,7 +521,7 @@ export class ModelServing {
          request,
          privileges,
          startTime: performance.now(),
-         ...(viewCallLive ? { viewCallLive } : {}),
+         ...(viewCall ? { viewCall } : {}),
       };
       this.assertCompiled();
       if (
@@ -542,6 +560,9 @@ export class ModelServing {
          }
          const governed = await this.govern(ctx, admitted, prepared, answer);
          // After the gates, so a denied caller learns nothing of the target.
+         if (ctx.viewCall && "refused" in ctx.viewCall) {
+            throw ctx.viewCall.refused;
+         }
          await this.assertExtractReads(prepared);
          await this.refuseUnbuiltIndexSource(ctx, {
             pinned,
@@ -650,6 +671,7 @@ export class ModelServing {
    private async prepare(ctx: QueryContext): Promise<Prepared> {
       const { givens } = ctx.request;
       assertNoCallerAnnotations(ctx.request);
+      if (ctx.request.query) assertNoCallerRerootMarker(ctx.request.query);
       let queryString = this.queryStringOf(ctx);
       const injected = this.injectFilters(ctx, queryString);
       queryString = injected.queryString;
@@ -756,9 +778,13 @@ export class ModelServing {
       let injectedFilters: FilterDefinition[] | undefined;
       let injectedFilterSourceName: string | undefined;
       if (!ctx.privileges.bypassFilters) {
-         const effectiveSource = isAdHocQuery
-            ? this.host.governor.resolveFilterSource(query)
-            : sourceName;
+         const effectiveSource =
+            (ctx.viewCall && "source" in ctx.viewCall
+               ? ctx.viewCall.source
+               : undefined) ??
+            (isAdHocQuery
+               ? this.host.governor.resolveFilterSource(query)
+               : sourceName);
          if (effectiveSource) {
             const filters = this.host.getFilters(effectiveSource);
             if (filters.length > 0) {
@@ -1687,7 +1713,9 @@ export class ModelServing {
       restoreTargetOutputMetadata(
          queryResults,
          this.host.extractQueryTargets?.() ?? [],
-         await ctx.viewCallLive,
+         ctx.viewCall && "live" in ctx.viewCall
+            ? await ctx.viewCall.live
+            : undefined,
       );
       let serializedWithinCaps: ReturnType<typeof serializeWithinCaps>;
       try {

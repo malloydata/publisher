@@ -28,6 +28,11 @@
  */
 
 import type { Connection } from "@malloydata/malloy";
+import { mergeQueryMetadata, type QueryMetadata } from "../../query_metadata";
+import {
+   connectionMetadataLayers,
+   type BuildQueryMetadata,
+} from "./build_query_tag";
 import { randomUUID } from "node:crypto";
 import { logger } from "../../../logger";
 import { connectionTypeOf } from "../../connection_type";
@@ -50,22 +55,27 @@ import type { BuildEnvironment } from "./build_upstreams";
 import {
    ExtractBuildRefusedError,
    ExtractReseedError,
-   ExtractUnconfirmedError,
    extractFailureOf,
 } from "./extract_build_errors";
 import {
    afterCommitFailed,
    claimGeneration,
-   confirmedWithFacts,
+   confirmedApart,
    ensureAddressHead,
    settleCommit,
    quoted,
    refuseWrittenGeneration,
+   rowCountOf,
    rowsOf,
    siteOf,
    type Site,
 } from "./extract_catalog";
-import { commitDelta, type GenerationWritten } from "./extract_delta";
+import {
+   commitDelta,
+   confirmDelta,
+   type CommittedDelta,
+   type GenerationWritten,
+} from "./extract_delta";
 import { reportSourceBuilt, reportSourceFailed } from "./run_telemetry";
 import {
    addedColumns,
@@ -136,6 +146,13 @@ export interface ExtractBuildContext {
    originReads?: ExtractOriginReads;
    /** Test seam for the staged origins' row streamers. */
    originStreams?: ReadonlyMap<string, OriginRowStream>;
+   /**
+    * The run's query-metadata layers: each origin read carries the origin
+    * connection's default and enforced metadata, the package's declared
+    * bag, and the run's context naming the extract, as a stored build's
+    * warehouse statements do. Absent: none is attached.
+    */
+   buildMetadata?: BuildQueryMetadata;
    /**
     * A standalone run: an incremental build that cannot extend its base
     * ({@link ExtractReseedError}) is built in full, in the same run, rather
@@ -422,6 +439,38 @@ async function describedAtBuild(
    return describedColumns(order, connection, context.describeOrigin);
 }
 
+/**
+ * The query metadata `order`'s origin reads carry: the origin connection's
+ * default and enforced layers, the package's declared bag and the run's
+ * context naming the extract. Fails open, as a stored build's does: a
+ * dropped property is logged, never a failed build.
+ */
+function originQueryMetadata(
+   order: ExtractBuildOrder,
+   context: ExtractBuildContext,
+): QueryMetadata | undefined {
+   const meta = context.buildMetadata;
+   if (!meta) return undefined;
+   const { planned } = order;
+   const layers = connectionMetadataLayers(
+      context.environment,
+      planned.originConnection,
+   );
+   const resolved = mergeQueryMetadata({
+      connection: layers.default,
+      enforced: layers.enforced,
+      model: meta.packageMaterialization?.queryMetadata ?? null,
+      context: { ...meta.context, source: planned.queryName },
+   });
+   if (resolved.drops.length > 0) {
+      logger.warn("Dropped query-metadata properties for an extract build", {
+         target: planned.target,
+         drops: resolved.drops,
+      });
+   }
+   return resolved.metadata;
+}
+
 /** A generation read from the extract query's origin. */
 async function buildFromOrigin(
    order: ExtractBuildOrder,
@@ -449,6 +498,7 @@ async function buildFromOrigin(
             `its origin ${planned.originConnection} is described at build, which this run cannot`,
          );
       }
+      const queryMetadata = originQueryMetadata(order, context);
       return buildStagedGeneration(
          order,
          site,
@@ -458,6 +508,7 @@ async function buildFromOrigin(
          context.describeOrigin,
          {
             ...(context.signal ? { signal: context.signal } : {}),
+            ...(queryMetadata ? { queryMetadata } : {}),
             ...(context.originReads
                ? { originReads: context.originReads }
                : {}),
@@ -483,6 +534,7 @@ async function buildFromOrigin(
       const r = await passthrough(...args);
       return read.select ? { ...r, selectSQL: read.select(r.selectSQL) } : r;
    };
+   const queryMetadata = originQueryMetadata(order, context);
    const common = {
       destinationName: site.destinationName,
       destinationConnection: site.destinationConnection,
@@ -491,10 +543,11 @@ async function buildFromOrigin(
       physicalTableName: order.table,
       environmentPath: site.environmentPath,
       ...(context.signal ? { signal: context.signal } : {}),
+      ...(queryMetadata ? { queryMetadata } : {}),
       deps: { ...context.deps, read: readThrough },
    };
    if (order.mode === "incremental") {
-      let applied: GenerationWritten | undefined;
+      let applied: CommittedDelta | undefined;
       await buildGeneration({
          ...common,
          delta: async ({ session, sourceType, handle }) => {
@@ -510,17 +563,17 @@ async function buildFromOrigin(
                      sourceType,
                      handle,
                      deltaSQL,
-                     undefined,
+                     queryMetadata,
                   ).then((r) => r.selectSQL),
                nonce,
             );
          },
       }).catch((error: unknown) => {
-         // The delta committed and was confirmed; a step after it failed.
+         // The delta committed; a step after it failed.
          if (applied === undefined) throw error;
          afterCommitFailed(order, error);
       });
-      return applied!;
+      return confirmDelta(site, order, applied!);
    }
    let claimed = false;
    let committed = false;
@@ -560,15 +613,7 @@ async function buildFromOrigin(
       return undefined;
    });
    const checks = new Set(addedColumns(read));
-   const confirmed = await withDestinationSession(
-      site,
-      { purpose: "extract_check", readOnly: true, signal: context.signal },
-      (session) => confirmedWithFacts(session, site, order),
-   ).catch((error: unknown) => {
-      throw error instanceof ExtractUnconfirmedError
-         ? error
-         : new ExtractUnconfirmedError(planned.address, order.generation);
-   });
+   const confirmed = await confirmedApart(site, order, async () => ({}));
    return {
       ...confirmed,
       schema: (built?.schema ?? []).flatMap((c) =>
@@ -617,7 +662,8 @@ async function buildChained(
          "its query reads a table of the managed database besides the package's own extracts, which a chained build does not read",
       );
    }
-   return withDestinationSession(
+   const state = { claimed: false, committed: false };
+   const written = await withDestinationSession(
       site,
       { purpose: "extract_build", build: true, signal: context.signal },
       async (session) => {
@@ -657,29 +703,36 @@ async function buildChained(
          const target = quoted(site.destinationName, site.schema, order.table);
          const schema = await createTableAndDescribe(session, target, sql, {
             writeOnce: true,
-            beforeCommit: () =>
-               claimGeneration(
+            beforeCommit: async () => {
+               await claimGeneration(
                   session,
                   site,
                   planned.address,
                   order.generation,
                   nonce,
                   planned.decision,
-               ),
+               );
+               state.claimed = true;
+            },
+            afterCommit: () => {
+               state.committed = true;
+            },
          });
-         const [counted] = await rowsOf(
-            session,
-            `SELECT count(*) AS n FROM ${target}`,
-         ).catch(() => []);
-         return {
-            ...(await confirmedWithFacts(session, site, order)),
-            schema: schema.flatMap((c) =>
-               c.name && c.type ? [{ name: c.name, type: c.type }] : [],
-            ),
-            rowCount: Number.isFinite(Number(counted?.n))
-               ? Number(counted?.n)
-               : null,
-         };
+         return schema.flatMap((c) =>
+            c.name && c.type ? [{ name: c.name, type: c.type }] : [],
+         );
       },
-   );
+   ).catch(async (error: unknown) => {
+      await settleCommit(error, order, site, nonce, state);
+      // Landed with its reply lost: the DESCRIBE never answered, so the entry
+      // records no schema, as a staged build's does.
+      return [];
+   });
+   if (!Array.isArray(written)) return confirmDelta(site, order, written);
+   return {
+      ...(await confirmedApart(site, order, (session, snapshot) =>
+         rowCountOf(session, site, order, snapshot),
+      )),
+      schema: written,
+   };
 }

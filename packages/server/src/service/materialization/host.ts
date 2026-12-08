@@ -139,8 +139,10 @@ export interface MaterializationPackage extends BuildPlanPackage {
    /**
     * The bound tables a bind found incompatible with their contracts, by
     * address, which a standalone run rebuilds in full rather than carry.
+    * Required: a host object without it (one built against older types, or
+    * plain JS) has every table it would carry rebuilt in full.
     */
-   incompatibleTables?(
+   incompatibleTables(
       prior?: Readonly<Record<string, ManifestEntry>>,
    ): ReadonlySet<string>;
    /**
@@ -204,16 +206,19 @@ export interface MaterializationPackage extends BuildPlanPackage {
    /**
     * The physical names of the database tables this copy is bound to now,
     * as the bind wrote them (possibly quoted): a caller's drop refuses any of
-    * them (Reclaimer.dropConnectionTable).
+    * them (Reclaimer.dropConnectionTable). Required: a host object without
+    * it is taken to be bound to every table, so no drop it could serve goes
+    * through.
     */
-   boundTableNames?(): string[];
+   boundTableNames(): string[];
    /**
     * The tables in storage destination `destination` (every destination
     * when absent) this copy is bound to
     * now, an extract generation's, by bare name: a
     * caller's drop refuses any of them (Reclaimer.dropDestinationTable).
+    * Required, as {@link boundTableNames} is.
     */
-   boundStorageTableNames?(destination?: string): string[];
+   boundStorageTableNames(destination?: string): string[];
 }
 
 /** The part of an environment's version registry a run consults. */
