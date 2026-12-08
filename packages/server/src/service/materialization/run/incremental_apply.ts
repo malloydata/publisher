@@ -1831,7 +1831,7 @@ export async function planIncrementalStep(inputs: {
    const nullKeyProbe = mergeKeyNullProbeSql(
       dialect,
       deltaSQL,
-      (lineage.mergeKeys ?? []).map(column),
+      lineage.mergeKeys ?? [],
    );
    return {
       mode: "delta",
