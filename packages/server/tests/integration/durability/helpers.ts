@@ -27,8 +27,10 @@ export type Reply = { status: number; body: any };
 export const json = { "Content-Type": "application/json" };
 
 /**
- * A settings that would change what a boot does, taken out of the inherited
- * environment so a developer's shell cannot change a spec's outcome.
+ * Settings that would change what a boot or a stop does, taken out of the
+ * inherited environment so a developer's shell cannot change a spec's outcome:
+ * these names, and every name with one of the prefixes (the shutdown drain and
+ * close timeouts, as the crash matrix's harness strips them).
  */
 const UNSET_SETTINGS = [
    "INITIALIZE_STORAGE",
@@ -36,6 +38,7 @@ const UNSET_SETTINGS = [
    "PUBLISHER_CONFIG",
    "PUBLISHER_CONFIG_PATH",
 ];
+const UNSET_PREFIXES = ["SHUTDOWN_", "PUBLISHER_SHUTDOWN_"];
 
 export interface BootOptions {
    /** Pass `--initialize-storage`. */
@@ -66,6 +69,11 @@ export async function boot(
       ...options.env,
    };
    for (const key of UNSET_SETTINGS) env[key] ??= undefined;
+   for (const key of Object.keys(process.env)) {
+      if (UNSET_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+         env[key] ??= undefined;
+      }
+   }
    return spawnServer({
       serverRoot: root,
       env,
@@ -105,6 +113,17 @@ export function loadErrors(ready: string): number {
 }
 
 /** SIGKILL and wait for the exit; the root is left as the process left it. */
+/**
+ * Stop the server cleanly: SIGTERM, then wait for it to exit after its drain
+ * and close. The harness's own `stop()` is a SIGKILL, which runs no shutdown.
+ */
+export async function stopCleanly(server: SpawnedServer): Promise<void> {
+   server.proc.kill("SIGTERM");
+   if (!(await pollUntil(() => server.exited(), 30_000, 50))) {
+      throw new Error("the server did not exit on SIGTERM");
+   }
+}
+
 export async function crash(server: SpawnedServer): Promise<void> {
    if (server.exited()) throw new Error("the server was already gone");
    server.proc.kill("SIGKILL");

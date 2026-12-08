@@ -146,8 +146,10 @@ describe("internalErrorToHttpError: a filesystem write the server cannot make", 
 // over a filled disk image; the server keeps serving and recovers once space
 // returns, so only the uncoded answer is wrong. Runs with
 // DURABILITY_KNOWN_FAILURES=1.
+const knownFailure =
+   process.env.DURABILITY_KNOWN_FAILURES === "1" ? it : it.skip;
+
 describe("internalErrorToHttpError: a write that runs out of space", () => {
-   const knownFailure = process.env.DURABILITY_KNOWN_FAILURES !== "1";
    function outOfSpace(code: "ENOSPC" | "EDQUOT"): NodeJS.ErrnoException {
       const description =
          code === "ENOSPC" ? "no space left on device" : "disk quota exceeded";
@@ -162,7 +164,7 @@ describe("internalErrorToHttpError: a write that runs out of space", () => {
    }
 
    for (const code of ["ENOSPC", "EDQUOT"] as const) {
-      it.skipIf(knownFailure)(
+      knownFailure(
          `${code} is answered naming it, not with the generic body (known failure, #2275)`,
          () => {
             const { status, json } = internalErrorToHttpError(outOfSpace(code));

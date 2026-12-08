@@ -76,6 +76,12 @@ query answers from committed content only), `.staging/` and `.legacy/` are empty
 folder has a row. The crash matrix asserts each recovery in this table; F10 (#2207) is a skipped
 case in it (`CRASH_MATRIX_KNOWN_FAILURES=1` runs it) that starts passing when the gap closes.
 
+The durability specs under `packages/server/tests/integration/durability/` (and a few unit specs) pin
+other known gaps the same way: each asserts the fixed behaviour, names its issue, and is skipped unless
+`DURABILITY_KNOWN_FAILURES=1`. Among them is #2345: nothing checkpoints `publisher.db`, not even a
+clean stop, so a copy of the store taken without its `.wal` restores an empty server. CI sets neither
+variable, so a fix PR unskips the test its issue names.
+
 ## Run leases and stops
 
 A run holds a lease in `publisher.db` (`materializations.lease_owner`, `<hostname>:<pid>:<bootId>`, and `lease_expires_at`). Its process renews it every 30 seconds, and it is valid for two minutes. A periodic sweep marks `FAILED` a run whose lease has expired and that no run in this process tracks, which frees its slot without a restart. A process killed mid-run is the case it covers on a store that outlives the process.

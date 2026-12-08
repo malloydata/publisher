@@ -26,11 +26,10 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import {
-   pollUntil,
    writeSourcePackage,
    type SpawnedServer,
 } from "../../harness/spawn_server";
-import { boot, get, post, settle } from "./helpers";
+import { boot, get, post, settle, stopCleanly } from "./helpers";
 
 type Listing = Record<string, string[]>;
 
@@ -60,13 +59,10 @@ async function bootAndServe(init: boolean): Promise<string> {
 }
 
 /** A clean stop: SIGTERM, then wait for the process to be gone. */
-async function stopCleanly(): Promise<void> {
+async function stopServer(): Promise<void> {
    const s = server;
    if (!s) return;
-   s.proc.kill("SIGTERM");
-   if (!(await pollUntil(() => s.exited(), 30_000, 50))) {
-      throw new Error("the server did not exit on SIGTERM");
-   }
+   await stopCleanly(s);
    server = undefined;
 }
 
@@ -118,7 +114,7 @@ describe("cfg-environments-block: the config seeds the store; the store wins aft
       });
       expect(created.status).toBe(200);
       expect(await listing()).toEqual({ alpha: ["one"], viaapi: [] });
-      await stopCleanly();
+      await stopServer();
    });
 
    it("a restart without init ignores an edited environments block and keeps what the store holds", async () => {
@@ -137,7 +133,7 @@ describe("cfg-environments-block: the config seeds the store; the store wins aft
 
       await bootAndServe(false);
       afterRestart = await listing();
-      await stopCleanly();
+      await stopServer();
 
       expect(afterRestart).toEqual({ alpha: ["one"], viaapi: [] });
    });
@@ -146,7 +142,7 @@ describe("cfg-environments-block: the config seeds the store; the store wins aft
       expect(afterRestart).toBeDefined();
       await bootAndServe(true);
       const rebuilt = await listing();
-      await stopCleanly();
+      await stopServer();
 
       expect(rebuilt).toEqual({ alpha: ["one", "two"], beta: ["two"] });
    });

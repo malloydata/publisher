@@ -66,7 +66,7 @@ describe("downloadAndUnzip removes the downloaded archive", () => {
          downloadAndUnzip(archivePath, async () => {
             fs.writeFileSync(archivePath, "not a zip archive at all");
          }),
-      ).rejects.toThrow();
+      ).rejects.toThrow(/end of central directory/i);
 
       expect(fs.existsSync(archivePath)).toBe(false);
       expect(fs.readdirSync(staging)).toEqual([]);
