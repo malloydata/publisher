@@ -166,8 +166,9 @@ export type ErrorReason =
    // source, a table named twice, a ledger entry that does not fit); the
    // message says which. Retrying unchanged fails the same way.
    | "BUILD_INSTRUCTIONS_INVALID"
-   // No longer returned: SQL on a connection a package extracts into reads
-   // what that connection reads. Kept for clients generated against it.
+   // No longer returned: SQL on a managed connection a package extracts
+   // into reads its main, readableSchemas and the destinations'
+   // destinationSchema. Kept for clients generated against it.
    | "EXTRACT_SQL_REFUSED"
    // 400: a package-scoped read of a connection's table that the package
    // declares an extract target (`extract-target-introspection`): the

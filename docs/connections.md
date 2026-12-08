@@ -480,7 +480,8 @@ only one, and any other value, or a repeated parameter, is a 400.
 
 The collation read runs after the table itself was read, on the same path, and
 is held to what the connection's own reads allow: a `managed` DuckLake
-connection reads only its `main` schema and its `readableSchemas`, and a DuckDB
+connection reads only its `main` schema, its `readableSchemas` and the schema
+each storage destination over its catalog writes into, and a DuckDB
 connection only a table or view its catalog lists as its own, never a file or
 one of DuckDB's own relations.
 

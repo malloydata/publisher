@@ -49,11 +49,12 @@ stands in front of Publisher and does all of the following:
      but a SELECT, that SQL can modify data or the schema as far as those credentials allow; only a
      DuckDB-backed connection and a managed database hold it to a single SELECT (below). Restrict
      these routes to callers you would give the connection's credentials. These routes, and the
-     table and listing routes below, read whatever the connection's credentials reach (a managed
-     DuckLake connection reaches its `main` schema and the schemas its `readableSchemas` lists),
-     and Publisher's own stored tables and extracts are no exception: Publisher hides none of its
-     own tables from them, at environment or package scope, and time travel (`AT (VERSION => n)`)
-     is allowed. Restricting who may call them is the gateway's job;
+     table and listing routes below, read whatever the connection reaches: for a managed DuckLake
+     connection, its `main` schema, the schemas its `readableSchemas` lists, and the schema each
+     storage destination over its catalog writes into (`destinationSchema`), read-only. Publisher's
+     own stored tables and extracts are no exception: Publisher hides none of its own tables from
+     them, at environment or package scope, and time travel (`AT (VERSION => n)`) is allowed.
+     Restricting who may call them is the gateway's job;
    - a connection's table stats route (`…/connections/{connectionName}/schemas/{schemaName}/tables/{tablePath}/stats`,
      on every prefix, from the release that adds it). It returns no row value, but it describes
      the size of any table the connection can read, the model's gates aside. On DuckDB and
@@ -290,8 +291,9 @@ Concretely:
   `--no-duckdb-storage-read-stats`) turns the logging off. It is read when a destination's instance
   opens, so the change takes effect after a restart or a destination edit. See
   [access-record.md](access-record.md#storageread).
-- **A `managed` DuckLake connection reads only its catalog's `main` schema and the schemas its
-  `readableSchemas` lists.** Its storage credential reaches only those schemas' files, and because
+- **A `managed` DuckLake connection reads only its catalog's `main` schema, the schemas its
+  `readableSchemas` lists, and the schema each storage destination over the same catalog writes
+  into.** Its storage credential reaches only those schemas' files, and because
   DuckLake answers some reads from catalog metadata alone (columns, row counts, file statistics,
   listings, inlined rows), SQL on it is also held to those schemas before it runs: a `.table()` or
   `.sql()` source when the model compiles, a raw SQL expression when the package loads, and raw SQL
@@ -377,14 +379,17 @@ a source that should not answer schema questions to outsiders wants a lock as we
   ([materialization.md](materialization.md#the-served-copy-materialization-v2)). An extract's copy
   in a storage destination holds the rows of a query read for no caller, and its gates are enforced
   per caller over the copy ([extracts.md](extracts.md)). Tables are named predictably, by package
-  and source. A model that reads one by its physical name loads with a
-  `physical-table-read-by-name` warning, since the name changes on a rebuild. So **never configure a storage
-  destination's catalog, schema, data path or DuckDB file as an environment connection that models
-  can name**: through it, any package could read another package's gated rows by table name.
-  Publisher warns at environment load when a DuckLake connection names the same catalog and
-  metadata schema as a destination, or a data path that overlaps the destination's. That check is
-  not exhaustive (a DuckDB connection attaching the destination in its `setupSQL` is not caught),
-  so treat it as a backstop, not the control. The destination's own credentials are the control.
+  and source. Publisher hides none of its own tables: a `managed` connection over a destination's
+  catalog reads the destination's schema, and any connection that reaches a destination's
+  catalog, data path or DuckDB file reads its tables by name, every caller's rows, with no gate.
+  Gates apply only to reads through the model; a model that reads one of these tables by its
+  physical name loads with a `physical-table-read-by-name` warning, since the name changes on a
+  rebuild. So who may reach such a connection, through raw SQL, a table route or a package author
+  writing a model, is the gateway's and the operator's to decide, as it is for the destination's
+  own credentials. Publisher warns at environment load when a DuckLake connection other than a
+  read-only `managed` view names the same catalog and metadata schema as a destination, or a data
+  path that overlaps the destination's; that check is not exhaustive (a DuckDB connection attaching the
+  destination in its `setupSQL` is not caught).
 
 - **No stored table is built over a gate reached through a join.** A build goes past only the
   gates it keeps on every read: the entry point's own proven row filter, or an `#(authorize)` lock

@@ -102,6 +102,7 @@ import {
 import {
    connectionConfigOf,
    isManagedConnection,
+   managedSchemas,
    managedSchemasOf,
    MAIN_ONLY,
    recordExtractBoundConnection,
@@ -1574,20 +1575,23 @@ export class ExtractBoundConnection implements Connection {
    }
 
    /**
-    * The table `parts` name in the destination's extract schema, named in
-    * full (`<destination>.<schema>.<table>`), as the destination writes it;
-    * undefined for any other path. Publisher writes extracts there, and a
-    * model reads one by its physical name as any reader of the database may.
+    * The table `parts` name in the destination's extract schema, as the
+    * managed connection names it (`<schema>.<table>`, or
+    * `<connection>.<schema>.<table>`) or as the destination writes it
+    * (`<destination>.<schema>.<table>`); undefined for any other path.
+    * Publisher writes extracts there, and the managed connection reads that
+    * schema as any reader of the database may.
     */
    private publishedPath(parts: readonly string[]): string | undefined {
       const d = this.args.destination!;
-      const [catalog, schema, table] = parts.map((p) =>
-         p.replace(/^"|"$/g, "").toLowerCase(),
-      );
-      return parts.length === 3 &&
-         catalog === d.name.toLowerCase() &&
+      const folded = parts.map((p) => p.replace(/^"|"$/g, "").toLowerCase());
+      const [catalog, schema, table] =
+         folded.length === 2 ? [undefined, ...folded] : folded;
+      const catalogs = [d.name.toLowerCase(), this.args.name.toLowerCase()];
+      return (folded.length === 2 ||
+         (folded.length === 3 && catalogs.includes(catalog!))) &&
          schema === d.schema.toLowerCase() &&
-         isPlainTableName(table)
+         isPlainTableName(table ?? "")
          ? `${d.name}.${d.schema}.${table}`
          : undefined;
    }
@@ -4295,12 +4299,15 @@ export class ExtractBinder {
          connectionConfigOf(managed) as ApiConnection | undefined,
          this.env.destinations(),
       );
-      // Extracts built where the managed connection itself reads (its `main`,
-      // the default destination schema, or a readable schema) would be read by
-      // every package through it, with no binding's check.
+      // Extracts built in a schema the managed connection's own config has it
+      // read (its `main`, the default destination schema, or a readable
+      // schema) would share it with the database's own tables, whose names a
+      // target's would shadow. The schema destinations write into, which it
+      // reads besides, is theirs alone.
+      const config = connectionConfigOf(managed) as ApiConnection | undefined;
       const sharedSchema =
          candidate !== undefined &&
-         [...(managedSchemasOf(managed) ?? MAIN_ONLY)].some(
+         [...managedSchemas(config?.ducklakeConnection?.readableSchemas)].some(
             (s) => s.toLowerCase() === candidate.schema.toLowerCase(),
          );
       if (!candidate || sharedSchema) {

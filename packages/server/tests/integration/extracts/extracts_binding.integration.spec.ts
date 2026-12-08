@@ -2269,19 +2269,15 @@ run: customers -> { aggregate: customer_count }
             });
             return ((answer.body.problems as unknown[]) ?? []).length === 0;
          };
-         // Never as the managed connection's own table.
+         // Never as a table of the managed connection's main.
+         expect(
+            await compiles(`source: x is credible.table('${physical}')`),
+         ).toBe(false);
+         // By its physical name in the extract schema, which the managed
+         // connection reads too.
          for (const attempt of [
             `source: x is credible.table('extracts.${physical}')`,
-            `source: x is credible.table('${physical}')`,
             `source: x is credible.sql("SELECT * FROM extracts.${physical}")`,
-         ]) {
-            expect([attempt, await compiles(attempt)]).toEqual([
-               attempt,
-               false,
-            ]);
-         }
-         // By its physical name, named in full in the destination.
-         for (const attempt of [
             `source: x is credible.table('credible.extracts.${physical}')`,
             `source: x is credible.sql("SELECT * FROM credible.extracts.${physical}")`,
          ]) {
@@ -2352,26 +2348,47 @@ source: probe is credible.table('customers') extend {
             }),
          ]);
 
-         // Raw SQL routes run on the environment's managed connection, which
-         // reads only its own schemas, at either scope.
-         for (const route of [
-            `connections/credible/sqlQuery`,
-            `packages/other/connections/credible/sqlQuery`,
-         ]) {
+         // Raw SQL routes run on the environment's managed connection,
+         // which reads the extract schema beside main and its readable
+         // schemas, read-only, at either scope.
+         const rawSql = async (route: string, sqlStatement: string) => {
             const res = await fetch(
                `${server!.baseUrl}/api/v0/environments/${ENV}/${route}`,
                {
                   method: "POST",
                   headers: { "content-type": "application/json" },
-                  body: JSON.stringify({
-                     sqlStatement: `SELECT name FROM credible.extracts.${physical}`,
-                  }),
+                  body: JSON.stringify({ sqlStatement }),
                },
             );
-            const body = await res.text();
-            expect([route, res.status]).toEqual([route, 400]);
-            expect(body).toContain("readableSchemas");
-            expect(body).not.toContain("A-SECRET");
+            return { status: res.status, body: await res.text() };
+         };
+         for (const route of [
+            `connections/credible/sqlQuery`,
+            `packages/other/connections/credible/sqlQuery`,
+         ]) {
+            const read = await rawSql(
+               route,
+               `SELECT name FROM credible.extracts.${physical} WHERE name = 'A-SECRET'`,
+            );
+            if (readable) {
+               expect([route, read.status]).toEqual([route, 200]);
+               expect(read.body).toContain("A-SECRET");
+            } else {
+               expect([route, read.status]).not.toEqual([route, 200]);
+            }
+            // A write into it is refused, and a schema it does not read is too.
+            for (const refused of [
+               `INSERT INTO credible.extracts.${physical} SELECT * FROM credible.extracts.${physical}`,
+               `DELETE FROM credible.extracts.${physical}`,
+               "SELECT * FROM credible.not_listed.t",
+            ]) {
+               const answer = await rawSql(route, refused);
+               expect([route, refused, answer.status]).toEqual([
+                  route,
+                  refused,
+                  400,
+               ]);
+            }
          }
       }
    });

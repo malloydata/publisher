@@ -4868,8 +4868,10 @@ components:
             `group_by: d is ts.day`, say): the copy holds it in the build's
             zone. The message, and the body's `extract.field`, name the
             field. Not retried.
-          * EXTRACT_SQL_REFUSED: no longer returned. SQL on a connection a
-            package extracts into reads what that connection reads. The
+          * EXTRACT_SQL_REFUSED: no longer returned. SQL on a managed
+            connection a package extracts into reads its `main`, its
+            `readableSchemas` and the destinations' `destinationSchema`,
+            read-only, at package scope as at environment scope. The
             value stays for clients generated against it, until a later
             breaking release removes it.
           * EXTRACT_TARGET_REFUSED: a package-scoped read of a declared
@@ -11443,13 +11445,17 @@ components:
             data path the view's file allowlist is scoped the same way. SQL on
             the connection may name a listed schema's tables as it does
             `main`'s, its schema and table listings show the listed schemas
-            beside `main`, and every other schema stays refused. `main` is
+            beside `main`, and every other schema stays refused, but for the
+            schema each storage destination of the same environment over the
+            same catalog writes into (its `destinationSchema`), which the view
+            reads the same way, read-only: it holds Publisher's own stored
+            tables and extracts, which Publisher hides from no reader. `main` is
             implicit, and the request is refused with a 400 when it lists
             `memory`, `information_schema`, `pg_catalog`, `temp`, `system` or a
             name starting with `__ducklake_metadata_`, or a schema that a storage
             destination of the same environment on the same catalog builds into
-            (that destination's stored copies, gated sources' rows among them,
-            would be readable by name without their gate); the same pair in a
+            (a managed connection already reads that schema, read-only, as
+            the one its destinations write into); the same pair in a
             configured environment fails that environment's load at startup. A
             destination that shares the catalog and builds into `main` must set
             `destinationSchema`. Create a schema in the
@@ -12054,8 +12060,10 @@ components:
             query, means the query sets `timezone:` and reads
             a stored zone-dependent truncation of an extract that cannot be
             carried to read time; the message names the field.
-            EXTRACT_SQL_REFUSED is no longer returned: SQL on a connection a
-            package extracts into reads what that connection reads; the value
+            EXTRACT_SQL_REFUSED is no longer returned: SQL on a managed
+            connection a package extracts into reads its `main`, its
+            `readableSchemas` and the destinations' `destinationSchema`,
+            read-only; the value
             stays for generated clients until a later breaking release
             removes it. EXTRACT_TARGET_REFUSED, on a 400 (in
             development), means a package-scoped read of a declared target's

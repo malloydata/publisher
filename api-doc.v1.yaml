@@ -6041,8 +6041,8 @@ components:
         an extension of its source. EXTRACT_TIMEZONE_REFUSED (400) means a query that sets
         `timezone:` reads a stored zone-dependent truncation of an extract that cannot be carried to read time (an
         aggregated `group_by: d is ts.day`): the copy holds it in the build's zone; the message names the field.
-        EXTRACT_SQL_REFUSED is no longer returned: SQL on a connection a package extracts into reads what that
-        connection reads. The value stays for clients generated against it, until a later breaking release removes it.
+        EXTRACT_SQL_REFUSED is no longer returned: SQL on a managed connection a package extracts into reads its
+        `main`, its `readableSchemas` and the destinations' `destinationSchema`, read-only. The value stays for clients generated against it, until a later breaking release removes it.
         EXTRACT_TARGET_REFUSED (400) means a package-scoped read of a declared
         target's table in `main` (columns, collations, stats), which is not the extract; listings leave the target
         out. In v1 no operation answers EXTRACT_TARGET_REFUSED: a version's connection routes reach only its `duckdb`

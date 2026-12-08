@@ -61,7 +61,7 @@ import {
    validateDuckdbApiSurface,
    validateReservedAttachNames,
 } from "../service/connection_config";
-import { managedSchemas } from "../service/connection_type";
+import { managedReadSchemas } from "../service/connection_type";
 import {
    managedCatalogMessage,
    managedCatalogRefusal,
@@ -870,9 +870,8 @@ export class ConnectionController {
       environment: Environment,
       connectionName: string,
    ): ReadonlySet<string> {
-      return managedSchemas(
-         this.getApiConnectionForLookup(environment, connectionName)
-            .ducklakeConnection?.readableSchemas,
+      return managedReadSchemas(
+         this.getApiConnectionForLookup(environment, connectionName),
       );
    }
 

@@ -119,11 +119,14 @@ the managed connection has a readable schema named `<connection>`; a path that n
 is ambiguous in that way (`<connection>.<t>` where `<connection>` is also a readable schema) is
 refused.
 
-SQL on a connection the package extracts into runs on the storage destination's session, held to
-what the managed connection reads plus the destination's `destinationSchema`: every table named
-in full, in `main` or a schema its `readableSchemas` lists (a base table made only of files the
-managed connection may read), or a base table of the `destinationSchema`, where Publisher writes
-extracts, named in full as `<destination>.<destinationSchema>.<table>` (in a `.table()` path too).
+A managed connection reads its catalog's `main`, the schemas its `readableSchemas` lists, and the
+`destinationSchema` of each storage destination over the same catalog, where Publisher writes
+extracts; all read-only. In a package that declares extracts, SQL on that connection runs on the
+storage destination's session, held to those same schemas: every table named in full, in `main`
+or a `readableSchemas` schema (a base table made only of files the managed connection may read),
+or a base table of the `destinationSchema`, named as the managed connection names it
+(`<schema>.<table>`) or in full as `<destination>.<destinationSchema>.<table>`, in a `.table()`
+path too.
 A reader's own generation is read at the snapshot its binding names; any other read of a table
 there, at any version, is a read of it by name. A `.sql()` source's tables move as a `.table()`
 path's do, each in place in its text,
@@ -151,11 +154,14 @@ and the database's own table of that name is not the extract.`), MCP `search_dat
 included. That is a matter of what the name means, not of access: in the package, the target's
 name means the extract.
 
-Raw SQL is not held. The package-scoped raw-SQL routes (`sqlQuery`, `sqlSource`,
+Raw SQL is not held per package. The package-scoped raw-SQL routes (`sqlQuery`, `sqlSource`,
 `sqlTemporaryTable`) answer as the environment-scoped ones do, on a connection the package extracts
-into too: they read what the connection's credentials reach, where `main.<t>` is the database's own
-table, never the extract. Publisher hides none of its own tables, stored or extracts, from raw SQL
-or a table listing; who may call those routes is the gateway's to decide
+into too: on the managed connection's own session, one SELECT over `main`, its `readableSchemas`
+and the destinations' `destinationSchema`, read-only, where `main.<t>` is the database's own
+table, never the extract, and an extract is read by its physical name in the `destinationSchema`.
+The table and schema listings show the same schemas. Publisher hides none of its own tables,
+stored or extracts, from raw SQL or a table listing; who may call those routes is the gateway's to
+decide
 ([security posture](security-posture.md#operating-model-a-microservice-behind-your-gateway)).
 `EXTRACT_SQL_REFUSED` is no longer returned.
 
