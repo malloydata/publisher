@@ -31,7 +31,9 @@ import {
    deltaSelect,
    deltaStatements,
    isMergeKeyGuardFailure,
+   isMergeKeyNullFailure,
    MERGE_KEY_GUARD_MESSAGE,
+   MERGE_KEY_NULL_MESSAGE,
    planIncrementalStep,
    probeRepeatedKeyInRange,
    warehouseDeltaTarget,
@@ -225,13 +227,12 @@ describe("merge (merge_key= declared)", () => {
       expect(once).toEqual(["1|2024-06-01|11", "2|2024-06-02|22"]);
    });
 
-   it("matches a NULL identity value instead of duplicating the row", async () => {
-      // SQL `=` is not NULL-safe, so the plain form would insert this row again
-      // on every single run. The generated ON clause is NULL-safe for that
-      // reason.
+   it("fails a delta whose merge key is NULL, and leaves the table as it was", async () => {
+      // A NULL key has no identity: no merge can say which stored row it
+      // replaces, so the guard fails the delta before anything is written.
       const name = `nulls_${table++}`;
       await duckdb.runSQL(
-         `CREATE TABLE "${name}" AS SELECT CAST(NULL AS INTEGER) AS "order_id",
+         `CREATE TABLE "${name}" AS SELECT 1 AS "order_id",
              DATE '2024-06-01' AS "order_date", 10 AS "revenue"`,
       );
       const statements = deltaStatements({
@@ -244,8 +245,10 @@ describe("merge (merge_key= declared)", () => {
          start: { malloyType: "date", value: "2024-06-01" },
          end: { malloyType: "date", value: "2024-07-01" },
       });
-      await applyDeltaScript(runner, "postgres", statements);
-      expect(await contents(name)).toEqual(["null|2024-06-02|20"]);
+      await expect(
+         applyDeltaScript(runner, "postgres", statements),
+      ).rejects.toThrow(MERGE_KEY_NULL_MESSAGE);
+      expect(await contents(name)).toEqual(["1|2024-06-01|10"]);
    });
 
    it("leaves a row outside the delta untouched, whatever its watermark", async () => {
@@ -326,13 +329,6 @@ describe.each(["postgres", "duckdb"])(
                [1, "2024-06-02", 12],
             ],
          ],
-         [
-            "a NULL key twice, as the merge matches NULL to NULL",
-            [
-               [null, "2024-06-02", 31],
-               [null, "2024-06-03", 32],
-            ],
-         ],
       ] as [string, [number | null, string, number][]][])(
          "fails on %s, and leaves the table as it was",
          async (_label, rows) => {
@@ -343,19 +339,30 @@ describe.each(["postgres", "duckdb"])(
          },
       );
 
-      it("merges a NULL key beside a non-NULL one: they are distinct keys", async () => {
-         const name = await seed([[1, "2024-06-01", 10]]);
-         expect(
-            await failure(name, [
+      it.each([
+         [
+            "a NULL key twice",
+            [
+               [null, "2024-06-02", 31],
+               [null, "2024-06-03", 32],
+            ],
+         ],
+         [
+            "a NULL key beside a non-NULL one",
+            [
                [null, "2024-06-02", 31],
                [1, "2024-06-03", 12],
-            ]),
-         ).toBeUndefined();
-         expect(await contents(name)).toEqual([
-            "1|2024-06-03|12",
-            "null|2024-06-02|31",
-         ]);
-      });
+            ],
+         ],
+      ] as [string, [number | null, string, number][]][])(
+         "fails the NULL key in %s, and leaves the table as it was",
+         async (_label, rows) => {
+            const name = await seed([[1, "2024-06-01", 10]]);
+            const err = await failure(name, rows);
+            expect(isMergeKeyNullFailure(err)).toBe(true);
+            expect(await contents(name)).toEqual(["1|2024-06-01|10"]);
+         },
+      );
    },
 );
 
