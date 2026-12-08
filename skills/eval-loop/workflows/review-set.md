@@ -4,8 +4,10 @@ Read `concepts.md` first, and its "Set states".
 
 **Goal:** store a person's decisions about the set: which goldens that need
 review, or that an agent repaired (`repaired`), they accept or reject, and which questions to stop or start
-measuring. The person decides. You store what they said, and you never read
-a golden to help them decide (the blind rule).
+measuring. The person decides. You store what they said. You may read a
+dev question's key in the set's working copy to explain it to them; you
+never read a holdout or test key (`concepts.md`, "Who reads which key"):
+the person opens those in the history app.
 
 Before step 1, your host's setup has pulled the set into `<set>`
 (`pull_set.py`), and `R` defined. This workflow measures nothing.

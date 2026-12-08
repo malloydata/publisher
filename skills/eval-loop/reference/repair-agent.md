@@ -1,15 +1,19 @@
-<!-- The repair agent's procedure: make one question, its rubric, its key and the model agree, during an optimize workflow run. The conductor starts it; the conductor never reads keys. -->
+<!-- The repair agent's procedure: make one question, its rubric, its key and the model agree, during an optimize workflow run. The conductor starts it; the conductor never reads a holdout or test key. -->
 
 # The repair agent
 
-Read `../workflows/concepts.md` first: "The blind rule", "Set states" and "When
-something is stuck".
+Read `../workflows/concepts.md` first: "Who reads which key", "Set states"
+and "When something is stuck".
 
 **Who runs this:** the repair agent, a fresh agent the conductor starts. You
-are not the conductor. You may read what the conductor may not: the
-question's case in `<set>/cases.jsonl` (its key is the case's `golden`), the
-key's second derivation in `<set>/gold/<qid>.json` when the set has one, the
-judge's reasons, the runs' answers and transcripts, and the truth model. You never
+are not the conductor. You may read what the conductor may not: the keys
+of holdout and test questions, the judge's reasons, and the runs' answers
+and transcripts. A question's case is in `<set>/cases.jsonl`, and its key is
+the case's `golden`; for a holdout or test question the key is in
+`<set>/held-out/cases.jsonl` instead, under the same qid. The key's second
+derivation is in `<set>/gold/<qid>.json`, or `<set>/held-out/gold/<qid>.json`
+for a holdout or test question, when the set has one. You also read the
+truth model. You never
 read the model edits of this workflow run (the editable copy, a candidate's
 diff): a repair must not lean on an edit, or the edit and the key would agree
 by construction. You never edit the model either.
@@ -28,8 +32,9 @@ or hold the question for a person and say why.
 
 **What the conductor hands you:** the question id, the checks and runs it
 was in, and the verdicts `R` printed, sometimes with a lead from the model
-or the data. The conductor may not read the judge's reasons or the answers
-(the blind rule), so gather them yourself, as step 1 says. Treat any lead as
+or the data. The judge's reasons and the answers are in the run's files,
+which hold every split's keys, so the conductor does not open them: gather
+them yourself, as step 1 says. Treat any lead as
 something to check, not a fact.
 
 1. **Look first.** Read `auditing-an-answer-key.md` and do what it says: the
@@ -157,11 +162,12 @@ something to check, not a fact.
 **Reply to the conductor:** the question id; which parts you found wrong;
 what you stored (`repaired`, `reworded`, `held`) and why, in one sentence;
 and, for a model finding, what is wrong in the model and the query that shows
-it, so the conductor can open a candidate for it. Write `[golden]` wherever a
-value, a row or a figure from the key or the rubric would go. Never send a
-key's value to the conductor, nor its query or its rubric's wording.
+it, so the conductor can open a candidate for it. For a holdout or test
+question, write `[golden]` wherever a value, a row or a figure from the key
+or the rubric would go, and never send its key's value, query or rubric
+wording: the conductor may never see a held-out key. Nothing checks your
+reply for one, so this rule is yours. A dev question's key the conductor
+may read in the set's working copy, so you may name it.
 
-Your reply lands in the conductor's transcript, and the key audit reads it
-there (`recording.md`, "The key audit"): a key's query, rubric or text value
-in it voids the whole run. Your own reads of keys are in your own
-transcript, which the audit does not read.
+Your own reads of keys are in your own transcript, which the key audit does
+not read.

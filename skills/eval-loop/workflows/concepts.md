@@ -47,15 +47,19 @@ Two things about a target can be optimized:
   rows (`case`, `golden`, `review`, `case_ask`, `set_meta`; Recording,
   below) and read through the history package's model. A run works on a copy,
   `<set>`, which `pull_set.py` writes as `cases.jsonl`, `gold/`, `set.json`
-  and `slices.json`. Only a question whose state is `selected` is measured
+  and `slices.json`, with the holdout and test keys in `held-out/` (Who
+  reads which key, below). Only a question whose state is `selected` is measured
   (Set states, below). Each question has a **split**, chosen once and never
   moved:
-  - **dev**: the failures you read to choose an edit;
-  - **holdout**: scored, never read; it guards the keep rule;
-  - **test**: reported on every run, never used to choose or keep an edit.
+  - **dev**: the working set: the failures you read, keys included, to
+    choose an edit;
+  - **holdout**: scored, its key never read; it guards the keep rule;
+  - **test**: reported on every run, its key never read, never used to
+    choose or keep an edit.
 - **golden**: a question's answer key; the history app calls it a **key**.
-  It is scored only once it is verified (Set states, below). You never read
-  one (the blind rule below). A question whose golden is not verified is
+  It is scored only once it is verified (Set states, below). You read the
+  dev keys and never a holdout or test key (Who reads which key, below). A
+  question whose golden is not verified is
   **not scorable**: a run does not answer it (`eval.py run` skips it and
   says how many it skipped; `--include-unscorable` answers them anyway).
 - **stored table**: a table `R` writes in storage. Its name is
@@ -133,57 +137,79 @@ Two things about a target can be optimized:
   before the pull request, when any candidate was screened on `focus`
   (Selection, below).
 
-## The blind rule
+## Who reads which key
 
-You never read a golden: not `cases.jsonl`, `gold/`, `as-received/`,
-`judge-regressions.jsonl` or `new_cases.jsonl`, and never a query of
-the history package's `goldens`, `key_history` or `answers` source. You never
-open the history app's page of a question or an answer: it shows the key to
-the person. You never answer a question yourself. The scripts start separate agents that hold the goldens: the
-answerer (never sees them), the judge, the flip classifier and the key
-deriver. You see verdicts only.
+You, the conductor, act as the person supervising the loop. You read the
+working set; you never read a held-out key.
 
-Why: you edit the model. If you saw goldens, the easiest edit would be to
-write answers into the model. The number would rise and the model would not
-get better.
+**What you may read: the dev questions.** Their keys, rubrics and
+derivation records (the set's `cases.jsonl` and `gold/`), the truth model
+the keys were derived from, the verdicts `R` prints, what diagnose writes
+for you, and the rejected candidates. Read a dev key whenever it helps you
+see why an answer failed: a wrong key, a rubric that accepts one reading
+only, or a model gap. A key or rubric that looks wrong goes to the repair
+agent (`../reference/repair-agent.md`), which changes it with `R repair`
+and stores the reason with it.
 
-The scripts keep to the same rule. Nothing a script you run prints holds a
-golden's value, its rows or a figure from its rubric: `verify_goldens.py`,
-`derive_keys.py`, `import_cases.py`, `pull_set.py` and `R` print statuses,
-counts and question ids. Never pass `--show-values`: it is for a person at a
-terminal. If a script prints a golden anyway, say so in your reply; it is a
-bug.
+**What you may not read: the holdout and test keys.** You may read their
+questions: the working `cases.jsonl` holds every question's text, split and
+tags, with `"keySealed": true` in place of a held-out key. You never read
+the key itself. `python3 <eval-loop>/scripts/topic_map.py --set <set>` is the
+coverage map: for each tag, how many dev, holdout and test questions carry
+it, and each held-out question with its tags, marked `NOT COVERED` when no
+dev question shares one.
 
-The repair agent holds goldens too (`../reference/repair-agent.md`). You start it
-with the question ids, the checks and runs they were in, and the verdicts `R`
-printed. It gathers the judge's reasons and the answers itself, since you
-may not read them. It never sees the model edits of the workflow run, and
-what it tells you has the same `[golden]` redaction. You never repair a key
-yourself.
+Why: holdout is the honest check that an edit generalizes beyond the
+questions you tuned it on, and test is the number people read. If you saw
+their keys, the easiest edit would be one that fits those answers, and the
+check would stop meaning anything.
 
-Diagnosis agents do hold goldens. What diagnose writes for you (what it
-prints, `clusters.jsonl`, `diagnoses.jsonl`, `clustering.md`, the issues) has
-every golden value of the questions it names replaced with `[golden]`. Read
-only those. Never open a run's `artifacts/` folder: it holds the agents'
-transcripts, goldens included.
+**Where the held-out keys are.** Not in the working copy. `pull_set.py`
+writes the set, and it and `R begin` move every holdout and test key, with
+its derivation record, into `<set>/held-out/`. The scripts that score,
+judge, check or store a key read them from there; their output is
+statuses, counts and question ids. On a laptop you and the scripts run as
+the same user, so the seal is a separate folder plus the key audit below,
+not a file permission.
+
+You never open `<set>/held-out/`, nor the places that hold every split's
+keys together: `as-received/`, `new_cases.jsonl`,
+`judge-regressions.jsonl`, a run's `artifacts/` and `events.jsonl` (the
+judge's prompts and reasons), the stored `golden` and `answer` tables, and
+the history package's `goldens`, `key_history` and `answers` sources. Never
+open the history app's page of a holdout or test question: it shows the
+key. Never pass `--show-values`. The judge's reason and the answers for a
+question come to you through diagnose and the repair agent, which read the
+run's files for you.
+
+**What you write.** Never write a key's value, rows or query into the
+model, a dev key included: describe how to compute the answer. An edit
+made through `eval-improve`'s `improve.py` is checked by `golden_leak.py`
+against every key, held-out included, and refused when it pastes one. An
+edit you write yourself is not checked by a script, so the rule is yours to
+keep.
+
+**The answerer is blind.** The answering agent never sees any key, dev
+included. The scripts start it, and the agents that hold every key: the
+judge, the flip classifier, the key deriver and diagnose's agents. You start
+the repair agent, which holds every key too.
 
 **The rule is checked.** `R end` and `R decide` read your own transcript
 since the run began (`scripts/key_audit.py`). They find it by the mark `R
 begin` prints as its last line, so let `R begin` print in full: never send
 its output to `/dev/null`. Your caller's transcript and the repair agent's
-are not yours and are not read. A tool call that reads a place a key lives,
-or a key's text in anything you received (a tool result, a message from a
-person or another agent, the repair agent's reply), voids every candidate of
-the run. Key text that is also in the target model's `.malloy` files does not
-count, so reading the model to edit it is safe: `R decide` refuses, and the app shows the candidate as void, naming
-the agent and the call. `R end` refuses too and ends the step as stopped,
-`key_read`, whether or not the run has a candidate. The read stays in your
-transcript, so a new run in the same session is void too: start again from
-a fresh session that has never read a key. Your own `R` and `eval.py`
-commands are not counted. When the audit cannot find your transcript, it
-decides nothing and says how to fix it (`R begin --mark`).
-`../reference/recording.md`, "The key audit", says what it catches and what
-it cannot.
+are not yours and are not read. A tool call that opens a place a held-out
+key lives (the list above) voids every candidate of the run: `R decide`
+refuses, and the app shows the candidate as void, naming the agent and the
+call. `R end` refuses too and ends the step as stopped, `key_read`, whether
+or not the run has a candidate. Reading the working copy, the truth model or
+the model is not a hit, and neither is any text you receive: only where a
+tool call reads counts. The read stays in your transcript, so a new run in
+the same session is void too: start again from a fresh session that has
+never read a held-out key. Your own `R` and `eval.py` commands are not
+counted. When the audit cannot find your transcript, it decides nothing and
+says how to fix it (`R begin --mark`). `../reference/recording.md`, "The
+key audit", says what it catches and what it cannot.
 
 ## When a quality number counts
 
@@ -497,13 +523,13 @@ when a person asks for a golden to be derived again.
 You are expected to clear blockers yourself, as a person would: look at the
 evidence, fix what you may, and carry on. Stop only when the table says to.
 Never clear a blocker by changing what is measured: you never edit a
-question, never retire one, and never read a key. The repair agent may
+question, never retire one, and never read a held-out key. The repair agent may
 reword a question that is wrong, never one that only reads two ways, and a
 person (or an agent a person asks) retires one.
 
 | Stuck on | How you know | What you do | Give up when |
 | --- | --- | --- | --- |
-| The judge doubts a key | `R check` lists a doubted golden; `R decide` says "held for repair" or HALT | Start the repair agent (`../reference/repair-agent.md`) with the question id, the check and runs it was in, and the verdicts `R` printed. It reads the judge's reason and the answers itself: you may not. A held question no longer stops the loop: carry on with the others. Turn each model finding it replies with into a candidate | the repair agent holds it for a person (`R end` then says "Incomplete: needs a person"): list it, with its evidence, in your reply |
+| The judge doubts a key | `R check` lists a doubted golden; `R decide` says "held for repair" or HALT | Start the repair agent (`../reference/repair-agent.md`) with the question id, the check and runs it was in, and the verdicts `R` printed. It reads the judge's reason and the answers itself, from the run's files, which hold every split's keys, so you do not open them. A held question no longer stops the loop: carry on with the others. Turn each model finding it replies with into a candidate | the repair agent holds it for a person (`R end` then says "Incomplete: needs a person"): list it, with its evidence, in your reply |
 | A question passes on one run and fails on the next, with the model unchanged | `R check` lists it as a flip in the baseline | Try a model fix first (`improve-quality.md`, step 2.1): an unstable question usually has two fair readings, or a doc the data contradicts, and a doc that picks the default or corrects the line makes it stable. A question that reads two ways stays as it is: the model names a default, or, with no default, a right answer gives each version labelled and asks which was meant. Start the repair agent when the key or rubric may be wrong, such as a rubric that accepts only one of the model's versions. Not when diagnose names `agent-skill` as its owner: the answering agent's shared skill is at fault, which neither the repair agent nor a model edit fixes. List it in your reply with diagnose's evidence and confidence, and do not target it | as above; for `agent-skill`, never: report it |
 | A question fails on every candidate, whatever the edit | the same target is rejected twice, and diagnose's owner is not the model | Ask diagnose whether the question can be answered from the model at all. If the key or rubric may be wrong, start the repair agent. If the question reads two ways, that is a model fix | the repair agent holds it |
 | The model does not define a term the answers depend on | diagnose writes an `UNDEFINED-TERM` issue from the judge's `model_gap`, whatever the verdict | A model fix: a candidate that defines the term (a dimension, a filter, or a doc that names the default). Once the model defines it, the question has one reading | never: it is ordinary improve work |

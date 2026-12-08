@@ -12,7 +12,8 @@ again: the new questions are in this run's rows.
 or derived the set's keys (`eval-import`, `sample-logs`, `derive_keys.py`),
 or you cannot tell, say so in the reply: measuring is fine, but an
 `improve-quality` run on this set must start in a fresh session, because
-its conductor must never have seen a key (the blind rule in `concepts.md`).
+its conductor must never have seen a holdout or test key ("Who reads which
+key" in `concepts.md`).
 
 1. Unless the instruction says to use the set as it is, run `sample-logs`
    first, inside this workflow run. It adds the questions people asked since

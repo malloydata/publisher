@@ -119,7 +119,7 @@ a time. Checkpoint only after the acceptance check **accepts**.
 |---|---|
 | **Answerer** | The question and the Malloy tools. Never the golden, `evals/`, the model file, or any hint it is being evaluated. |
 | **Judge** | The golden and the prediction. Never conducts, never answers, never edits. One fresh subagent per verdict (`skill:eval-judge`). |
-| **You (conductor / improver)** | Everything, including goldens and traces. |
+| **You (conductor / improver)** | In this five-step loop, everything, including goldens and traces. In an optimize workflow (`workflows/`), the dev questions' keys, rubrics and truth, and never a holdout or test key: those are sealed in the set's `held-out/` folder, because holdout is the honest check that an edit generalizes (`workflows/concepts.md`, "Who reads which key"). |
 | **Acceptance check** | The edit and the evidence. Never the improver's self-assessment alone. |
 
 The answerer stays blind. That is not optional. A grader-visible answerer

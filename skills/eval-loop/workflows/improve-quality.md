@@ -122,7 +122,7 @@ of up to 3 candidates and what became of each. Candidates are screened on
       (`../reference/repair-agent.md`) if no one has. A held question is not a reason
       to stop.
 
-      When it **refuses because an agent read an answer key**, the run is
+      When it **refuses because an agent read a held-out answer key**, the run is
       void. `R` has marked every candidate of it `key_read`, and nothing
       more can be decided in this session: the read stays in your
       transcript, so every later audit finds it again. Stop the loop and
@@ -130,8 +130,8 @@ of up to 3 candidates and what became of each. Candidates are screened on
       stopped with the reason `key_read`, and refuses: that is expected.
       Report the agent and the call the audit named (`R` printed them, and
       `<out>/audit/<workflow>.json` holds them with no key text). Then start
-      the run again from a fresh agent session that has never read a key
-      (`concepts.md`, "The blind rule"). Never point the audit at
+      the run again from a fresh agent session that has never read a
+      held-out key (`concepts.md`, "Who reads which key"). Never point the audit at
       another transcript to get past it.
 3. **Confirm check.** If a candidate was kept and any candidate was screened
    on `focus` (its check answered only its focus questions; one whose check

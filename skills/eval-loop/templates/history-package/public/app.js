@@ -245,7 +245,7 @@ function rate(name, s) {
       h('i', { class: 'rate__mark', style: { left: `${r * 100}%` } })))
 }
 const SPLIT_NAME = { all: 'Every question', dev: 'Dev', holdout: 'Holdout', test: 'Test', none: 'No split' }
-const SPLIT_FOR = { dev: 'Read to choose an edit: an improve run looks at the dev questions that fail.', holdout: 'Scored and never read: it guards the keep rule against an edit that breaks something else.',
+const SPLIT_FOR = { dev: 'Read to choose an edit: an improve run looks at the dev questions that fail.', holdout: 'Scored, its keys never read: it guards the keep rule against an edit that breaks something else.',
   test: 'The reported number. Never used to choose or keep an edit.', none: 'No split was chosen for these.' }
 const RANGE_NOTE = 'Each pass rate has a 95% range: where the true rate plausibly lies, given how few questions were scored. Two rates whose ranges overlap are not shown to differ.'
 
@@ -1000,7 +1000,7 @@ function measurementPage(s) {
           if (m.kind === 'latency' && usable(m)) put(body, part('Query times', facts([['Typical query', secs(m.p50_ms)], ['Slowest 5% take', `${secs(m.p95_ms)} or more`], ['Under 1 second', pct(m.share_instant ?? 0)], ['Over 5 seconds', pct(m.share_slow ?? 0)], ['Failed', m.failed ? `${m.failed} of ${m.queries}` : 'None']])),
             part('What it cost the warehouse', replayBytes(m)))
           if (sp.length) put(body, part('Pass rate by split', h('div', { class: 'rates' }, sp.map((x) => rate(SPLIT_NAME[x.split] || x.split, x))),
-            h('p', { class: 'missing', text: 'Dev questions are read to choose an edit. Holdout questions are scored and never read. Test questions are never used to decide: theirs is the honest number.' })))
+            h('p', { class: 'missing', text: 'Dev questions are read, keys included, to choose an edit. Holdout questions are scored and their keys never read. Test questions are never used to decide: theirs is the honest number.' })))
         },
       }),
       tableBlock({
@@ -1289,7 +1289,7 @@ function questionPage(s) {
     blocks(
       block({
         kicker: 'The question and its key', period: false, allowEmpty: true, reserve: 320, queries: () => [Q.question(qid), Q.keyHistory(qid)],
-        what: 'Where the question came from, how it is used, and its answer key: the right answer (or, for a question the data cannot answer, the refusal that is right), the canonical query and the verify query that derived it, and each earlier revision. A key is scored only once it is verified. Only modelers can open this app; the agent that edits the model never reads a key.',
+        what: 'Where the question came from, how it is used, and its answer key: the right answer (or, for a question the data cannot answer, the refusal that is right), the canonical query and the verify query that derived it, and each earlier revision. A key is scored only once it is verified. Only modelers can open this app; the agent that edits the model reads the dev keys and never a holdout or test key.',
         headline: ([[q], revs]) => {
           if (!q) return 'This question is not in the set.'
           const no = notScored(q, revs[0])

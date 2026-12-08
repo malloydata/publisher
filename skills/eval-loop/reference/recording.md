@@ -103,9 +103,10 @@ Storage holds two kinds of rows:
 
   Nothing else an agent wrote is stored: no diagnosis prose,
   no rejection note. An answer that passed states its golden, and a judge's
-  reason can quote one, so these rows are as private as the goldens. You do
-  not read them: not the `answer` CSVs in `<out>`, and not the history package's
-  `answers` source (the blind rule).
+  reason can quote one, so these rows are as private as the goldens. They
+  hold every split's answers, so you do not read them: not the `answer` CSVs
+  in `<out>`, and not the history package's `answers` source
+  (`../workflows/concepts.md`, "Who reads which key").
 
 **Blanking stored text.** `R redact --target T --qid Q` (or `--run R`)
 stores those answers again with their text blank (the final query, the
@@ -135,8 +136,9 @@ question's page and an answer's page show the key's value (or, for a
 question the data cannot answer, the refusal that is right), its canonical
 and verify queries and each revision. The app is for the people optimizing,
 and only modelers can read the history package. You are not one of its readers:
-the scripts never print a golden to you, and you never query the sources
-that hold one.
+it holds the holdout and test keys beside the dev ones, so the scripts never
+print a golden to you, and you never query the sources that hold one. You
+read the dev keys in the set's working copy.
 
 **Ending a step early.** When a step cannot go on, end it with why:
 `R end --status stopped --reason <code>` (or `--status skipped`). The code
@@ -175,7 +177,8 @@ that cannot be finished is dropped with `R check --abandon`.
 
 **The key audit.** `R end` and `R decide` run `scripts/key_audit.py` over the
 conductor's own transcript since the run began, and write what it found to
-`<out>/audit/<workflow>.json`. A strong hit writes a `key_read` event for each
+`<out>/audit/<workflow>.json`. It looks for a read of a holdout or test key:
+the conductor may read the dev keys. A hit writes a `key_read` event for each
 candidate of the run, which voids it; `R decide` then refuses. `R end` refuses
 too (exit 1) and ends the step as stopped with reason `key_read`, so a run
 with no candidate, such as a measurement, still records the key read.
@@ -189,10 +192,9 @@ with no candidate, such as a measurement, still records the key read.
   agent, which reads keys by design. Each is a transcript of its own.
   Claude Code keeps the main agent at
   `<config>/projects/<folder>/<$CLAUDE_CODE_SESSION_ID>.jsonl` and each
-  sub-agent at `<session>/subagents/agent-<id>.jsonl`; a long tool result is
-  saved under `<session>/tool-results/` and counts for the transcript that
-  names it. The audit searches those files, or `--transcript <file or
-  folder>` (repeatable), or `$R_TRANSCRIPT` (paths split by `:`).
+  sub-agent at `<session>/subagents/agent-<id>.jsonl`. The audit searches
+  those files, or `--transcript <file or folder>` (repeatable), or
+  `$R_TRANSCRIPT` (paths split by `:`).
 - **Could not audit.** When no transcript searched holds the newest mark,
   `R decide` refuses and decides nothing, and `R end` refuses and ends the
   step as stopped with reason `key_audit_failed`. It never audits another
@@ -200,27 +202,32 @@ with no candidate, such as a measurement, still records the key read.
   conducting the run, with its output shown (no `2>/dev/null`), then run the
   command again. With no transcript at all (no Claude Code session and no
   `--transcript`), `R` says so and audits nothing.
-- **What a sub-agent returns counts.** A sub-agent's reply, the repair
-  agent's included, is a tool result in the conductor's transcript, so the
-  content check reads it: a reply that carries a key's text voids the run.
-  The sub-agent's own tool calls are not audited.
+- **A sub-agent's calls are its own.** A sub-agent's tool calls are not
+  audited, the repair agent's included, and what it replies is not scanned.
+  The repair agent's reply must not carry a held-out key; that is its rule,
+  and nothing checks it.
 - **A key read voids the session, not only the run.** The read stays in the
   conductor's transcript, so a new run in the same agent is void too. Start
-  again from a fresh session that has never read a key.
-- **What it checks.** Inputs: a call to a tool that reads (`Read`, a search's
-  path, a shell command, an MCP query) naming a place a key lives, as the
-  blind rule lists them, or the stored `golden`, `answer` and `answer_text` or
-  `judge_reason` columns. Content: a key's query, verify query, rubric,
-  agreement note or text value, in anything the agent received. Key text
-  that also appears in the target model's `.malloy` files is left out. A
-  key's query often copies a model line, such as a source's filter, and
-  the conductor must read the model to edit it. The model is the folder
-  the set's `eval.toml` names as `[model] repo`, read when the audit runs.
-  A key's numbers count only as weak hits, which void nothing: a correct
-  query result holds the same number.
-- **What it cannot catch.** A script that reads a key and prints only
-  something derived from it; a key that is only numbers; text an agent was
-  told to paraphrase.
+  again from a fresh session that has never read a held-out key.
+- **What it checks.** One thing: a call to a tool that reads (`Read`, a
+  search's path, a shell command, an MCP query) naming a place a held-out
+  key lives. That is the set's sealed folder, `held-out/`, where `pull_set.py`
+  and `R begin` keep the holdout and test keys and their derivation records;
+  the set's `cases.jsonl`, only while it still holds a held-out key (a set
+  that was never sealed); and the places that hold every split's keys
+  together, as `../workflows/concepts.md` lists them (`as-received/`,
+  `new_cases.jsonl`, `judge-regressions.jsonl`, a run's `artifacts/` and
+  `events.jsonl`, the stored `golden` and `answer` rows, the `answer_text`
+  and `judge_reason` columns, the history package's `goldens` and
+  `key_history` sources), and `--show-values`. Reading the working copy's
+  dev keys, the truth model or the target model is not a hit. What the
+  conductor receives is not scanned: a brief that lists the same columns as
+  a key's rubric is not a read.
+- **What it cannot catch.** A command that reads the sealed folder without
+  naming it, such as a recursive search of the whole set folder; a script
+  that reads a key and prints only something derived from it. On a laptop
+  the conductor and the scripts run as one user, so the seal is a separate
+  folder plus this check, not a file permission.
 - **What it gets wrong.** A shell command that names a key's file or column
   while searching code (`grep judge_reason *.py`) counts as a read.
 - **On a hosted agent computer**, the chat keeps a copy of the transcript

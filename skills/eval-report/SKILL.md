@@ -215,7 +215,8 @@ four ways, and each group has its own owner:
 
 A case whose key names no entity is "not checkable" and is counted apart,
 never as found. Name the counts and the groups; never print a key's value,
-or which entities a key names, in the report (the blind rule).
+or which entities a key names, in the report: it covers holdout and test
+questions, whose keys the agent that edits the model never reads.
 
 ### "What to do next" is a checklist, and most of it is derived
 

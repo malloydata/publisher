@@ -89,8 +89,8 @@ them. Three things keep the keys from the answering agent instead: the
 server it answers from serves only the target (`R measure` checks this
 before every measurement), the target's model never names a stored table
 (`R measure` refuses one that does), and the key audit reads what the
-conductor did and voids the run's candidates if it read `gold/`, `truth/` or
-a `goldens` query. So the store, and the history package that reads it, sit in
+conductor did and voids the run's candidates if it opened the set's sealed
+`held-out/` folder or ran a `goldens` query. So the store, and the history package that reads it, sit in
 the same environment as their targets. A run package or the history page
 registers on the truth server for the same reason: never on the model
 server.

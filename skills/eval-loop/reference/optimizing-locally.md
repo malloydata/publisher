@@ -130,10 +130,10 @@ the published version". That line is expected. Do not add `[published]` to
 silence it.
 
 **Run improve from a different session than the one that wrote the set.**
-An agent that authored or derived the keys has seen them, and the improve
-loop's conductor must never see a golden (the blind rule in
-`workflows/concepts.md`). Write or import the set in one Claude Code
-session, then start a new one to run `improve-quality`.
+An agent that authored or derived the keys has seen the holdout and test
+keys too, and the improve loop's conductor must never see one ("Who reads
+which key" in `workflows/concepts.md`). Write or import the set in one
+Claude Code session, then start a new one to run `improve-quality`.
 
 ## Which skills the answerer holds
 
@@ -191,7 +191,7 @@ what the answerer held in its `run.json`: `answererManifest` and
 | an editable copy of the history package | `[truth] package_dir` itself (`<work>/optimization` above). There is no pull request. |
 | the logs query | none locally. For a latency workload, write `workload.jsonl`, or read the model server's log with `E local-history --set <set> --log <server root>/publisher.log --out <dir>`. |
 | a token | none: a local Publisher takes no token. |
-| check a data claim with a query | ask the model server: a source of the target, or a bare `connection.table()` source. Never ask the truth server: the key audit counts a read of its `truth/` folder as a key read. When this session has the `malloy` MCP tools connected to the model server, use `execute_query`. Otherwise use its REST query endpoint, with `[model] port` and `environment` from eval.toml: `curl -s -X POST http://localhost:<port>/api/v0/environments/<env>/packages/<target>/models/<model path>/query -H 'content-type: application/json' -d '{"query":"run: <source> -> { ... }","compactJson":true}' \| jq -r .result`. There is no `E` verb for it, and no script to write. |
+| check a data claim with a query | ask the model server: a source of the target, or a bare `connection.table()` source. Ask the model server, not the truth server: the truth server answers from the frozen truth model the keys were derived on, not from the target you are editing. When this session has the `malloy` MCP tools connected to the model server, use `execute_query`. Otherwise use its REST query endpoint, with `[model] port` and `environment` from eval.toml: `curl -s -X POST http://localhost:<port>/api/v0/environments/<env>/packages/<target>/models/<model path>/query -H 'content-type: application/json' -d '{"query":"run: <source> -> { ... }","compactJson":true}' \| jq -r .result`. There is no `E` verb for it, and no script to write. |
 
 ## Where results land
 

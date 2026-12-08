@@ -662,8 +662,8 @@ KEY_STATUS_LABEL = {"verified": "Verified", "needs_review": "Needs review", "pro
 # Every revision of every golden, with the review of it and the key itself:
 # its value, both derivation queries and what each returned. The app shows
 # these to the person; only modelers can read this package. No script prints
-# them, and an agent that edits the model never queries this source
-# (concepts.md, the blind rule).
+# them, and an agent that edits the model never queries this source: it holds
+# the holdout and test keys (concepts.md, "Who reads which key").
 KEY_HISTORY = """select g.target, g.qid, g.revision, g.target || '|' || g.qid || '|' || g.revision as revision_key,
       g.kind, g.status, g.agree, g.derived_at, g.data_as_of, g."at" as stored_at, g.workflow_run_id,
       g.value_json, g.canonical_query, g.verify_query, g.agreement_note, g.truth_package, g.golden_json,
@@ -2832,8 +2832,8 @@ truth model: the copy every answer key is derived on, never the package being
 optimized. A latency target has no folder. Folder names keep the model paths
 apart, so two targets may each declare a source of the same name.
 
-The answering agent never reads these files. The run's key audit flags any
-read of `truth/`.
+The answering agent never reads these files. The conductor may: a truth
+model is how the keys were derived, not a key.
 """
 
 

@@ -308,10 +308,12 @@ every entity you touched; a doc reword changes no meaning. What you do with
 that list depends on which loop you are in.
 
 **You conduct an optimize workflow** (`workflows/improve-quality.md` in
-`skill:eval-loop`, the loop run with `R`). The blind rule applies to you: you
-never read the case file, a key or a rubric, and the key audit counts a read
-of `cases.jsonl` as a key read that voids the run. Do not do steps 1 to 3
-below. Instead:
+`skill:eval-loop`, the loop run with `R`). You may read the dev keys and
+rubrics in the set's working copy, and never a holdout or test key: those
+are in the set's `held-out/` folder, and the key audit counts opening it as
+a key read that voids the run (`workflows/concepts.md` in `skill:eval-loop`,
+"Who reads which key"). Do not do steps 1 to 3 below: they would miss
+the held-out keys, which only the repair agent reads. Instead:
 
 - Put the list in the candidate's note (`<out>/notes/<candidate>.md`).
 - Measure the candidate on every question (`R measure` with no `--select`),
@@ -360,8 +362,8 @@ rejected direction keeps its record. Where it goes depends on the loop:
   before you edited (`improve-quality.md`, step 2.2), and `R decide` records
   what became of it. Write the report below, and anything the next attempt
   should know, in the candidate's note (`<out>/notes/<candidate>.md`). Never
-  open or write a run's `events.jsonl` here: the key audit counts naming it
-  as a key read.
+  open or write a run's `events.jsonl` here: it holds the judge's reasons
+  for every split, and the key audit counts naming it as a key read.
 - **Started by `improve.py`:** end your reply with the report and the JSON
   object in `reference/output-contract.md`. `improve.py` turns it into the
   `candidate` event. Do not append one yourself, or the run holds two.
