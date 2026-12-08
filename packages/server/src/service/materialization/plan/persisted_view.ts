@@ -300,9 +300,7 @@ function planSourcePersistedViews(
          }
          continue;
       }
-      const incremental = INCREMENTAL_KEYS.filter(
-         (k) => tag.has("persist", k) || tag.has(k),
-      );
+      const incremental = INCREMENTAL_KEYS.filter((k) => tag.has(k));
       if (incremental.length > 0) {
          refuse(
             `a view's result is rebuilt whole, so it takes no incremental key (${incremental.join(", ")})`,
@@ -317,7 +315,7 @@ function planSourcePersistedViews(
          });
          continue;
       }
-      const placed = placementOf(tag, "persist");
+      const placed = placementOf(tag);
       if ("refused" in placed) continue;
       plan(notes.map((n) => n.text.trim()));
    }
@@ -523,7 +521,7 @@ export function planModelPersistedQueries(
       const notes = query.notes;
       const tag = readNotesIfAny(notes, "@");
       if (!tag?.has("persist")) continue;
-      const placed = placementOf(tag, "persist");
+      const placed = placementOf(tag);
       if ("refused" in placed) continue;
       const refuse = (reason: string, refusal: RefusedReason) =>
          refused.push({
