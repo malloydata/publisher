@@ -148,6 +148,23 @@ class Rules(unittest.TestCase):
         self.assertEqual(r["decision"], "rejected")
         self.assertIn("keep (2 of 6", r["rules"]["no regression"]["detail"])
 
+    def test_a_near_match_on_a_stable_pass_is_a_regression(self):
+        # `keep` passed 5 of 5 before and drew near_match on every candidate
+        # try: near_match is not a pass, so it regressed.
+        r = self.check(*self.cands(5, keep="near_match"), bases=self.more_bases(4))
+        self.assertEqual(r["decision"], "rejected")
+        self.assertIn("keep (5 of 5 candidate attempts failed)", r["rules"]["no regression"]["detail"])
+
+    def test_a_stable_pass_voided_on_every_candidate_try_is_not_a_pass(self):
+        # No verdict on any candidate try (out of turns): rerun it, and with
+        # --final the check cannot say, so it is inconclusive, never kept.
+        r = self.check(*self.cands(5, keep=None), bases=self.more_bases(4))
+        self.assertEqual((r["decision"], r["rerun"]["candidate"]), ("more_runs", ["keep"]))
+        r = self.check(*[run(self.runs / f"f{i}", {**self.GOOD, "keep": None}) for i in range(5)],
+                       bases=self.more_bases(4), final=True)
+        self.assertEqual(r["decision"], "inconclusive")
+        self.assertIn("voided", r["rules"]["no regression"]["detail"])
+
     def test_a_question_that_fails_on_both_models_is_not_a_regression(self):
         cs = [run(self.runs / f"c{i}", {**self.GOOD, "keep": "no_match" if i < 3 else "match"}) for i in (1, 2, 3)]
         bases = self.more_bases(1) + [run(self.runs / "base9", {"fix": "no_match", "keep": "no_match", "held": "match"})]
@@ -194,12 +211,13 @@ class Rules(unittest.TestCase):
         self.assertFalse(r["accepted"])
 
     def test_a_doubt_no_candidate_run_matched_halts_it(self):
-        # near_match is no failure, so only the doubt can reject this. The
-        # baseline matched `held`, which does not clear the doubt: an edit
-        # can change what a key means.
+        # One near_match in five runs is noise under --final, so only the
+        # doubt can reject this. The baseline matched `held`, which does not
+        # clear the doubt: an edit can change what a key means.
         hedged = {**self.GOOD, "held": "near_match"}
+        rest = {"fix": "match", "keep": "match"}
         r = self.check(run(self.runs / "a", hedged, doubtedGoldens=[{"qid": "held"}]),
-                       *[run(self.runs / n, hedged) for n in "bcde"], bases=self.more_bases(4))
+                       *[run(self.runs / n, rest) for n in "bcde"], bases=self.more_bases(4), final=True)
         self.assertTrue(all(x["ok"] for x in r["rules"].values()), r["rules"])
         self.assertEqual((r["doubtedGoldens"], r["doubtedButMatched"]), (["held"], {}))
         self.assertEqual(r["decision"], "rejected")

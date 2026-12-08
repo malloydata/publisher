@@ -23,7 +23,10 @@ run (`--run`, repeated) the other, and a case counts once per run that scored it
                  cases with no split) can be targets
   no regression  a stable pass (it passed every one of 3 or more baseline
                  tries) is a regression when it fails 2 or more of its
-                 candidate attempts: it passes at most 1 of 3. One that failed
+                 candidate attempts: it passes at most 1 of 3. A failure is
+                 any verdict that is not a pass, near_match included. A case
+                 voided on every candidate try (no verdict) is rerun; with
+                 --final it makes the check inconclusive. One that failed
                  once (2 of 3) is rerun on the candidate until it has 6
                  tries; failing once in those is noise. A case short of 3
                  baseline tries is rerun on the baseline first; one that
@@ -323,13 +326,20 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     # has REGRESSION_ATTEMPTS tries; failing once in those is noise.
     regressions, noise, suspects, suspect_base, unstable_both = [], [], [], [], []
     suspect_cand: list[str] = []
+    unmeasured: list[str] = []
     regressed: set[str] = set()
     for q in answered:
         if q in targets or q in set_aside or q in held:
             continue
         seen = [v[q]["passed"] for v in Bs.values() if q in v and v[q].get("verdict") is not None]
-        f = sum(1 for C in runs.values() if q in C and C[q]["passed"] is False)
-        n = sum(1 for C in runs.values() if q in C and C[q].get("verdict") is not None)
+        # A candidate failure is any verdict that is not a pass, near_match
+        # included, as tally() counts it. A void (no verdict: out of turns,
+        # unreadable judge) measures nothing, so a case voided on every
+        # candidate try is unmeasured, never a pass.
+        f, n = tally(runs, q)
+        if seen and all(x is True for x in seen) and not n:
+            unmeasured.append(q)
+            continue
         if not seen or not all(x is True for x in seen):
             # It failed on the base too: unstable on both, never a regression.
             if seen and f and any(x is True for x in seen):
@@ -354,9 +364,15 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     elif suspects:
         rules["no regression"] = {"ok": None, "detail": "more runs needed: failed with the candidate, which "
                                   "cannot yet tell a regression from a question unstable on both models; "
-                                  f"rerun: {', '.join(suspects)}"}
-        rerun_cand += [q for q in suspect_cand if q not in rerun_cand]
+                                  f"rerun: {', '.join(suspects + unmeasured)}"}
+        rerun_cand += [q for q in suspect_cand + unmeasured if q not in rerun_cand]
         rerun_base += [q for q in suspect_base if q not in rerun_base]
+    elif unmeasured:
+        rules["no regression"] = {"ok": None, "detail": (
+            "inconclusive: " if final else "more runs needed: ") + "a stable pass got no verdict on "
+            f"any candidate try (voided), so whether it held is unknown: {', '.join(unmeasured)}"}
+        if not final:
+            rerun_cand += [q for q in unmeasured if q not in rerun_cand]
     else:
         rules["no regression"] = {"ok": True, "detail": "none" + (
             f" (failed once, noise: {', '.join(noise)})" if noise else "") + (

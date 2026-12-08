@@ -57,7 +57,11 @@ the baseline. Each target needs 3 tries on each side first, or 5 when the
 edit has a single target. A target that passed every candidate try is
 solved; one that passed some is still open, and the edit is kept with it
 open. A **stable pass** (it passed every one of 3 or more baseline tries) is
-a regression when it fails 2 or more of its candidate tries. One that failed
+a regression when it fails 2 or more of its candidate tries. A failure is
+any verdict that is not a pass, so a `near_match` counts as one. A try with
+no verdict (out of turns, an unreadable judge) is a void, not a pass: a
+stable pass voided on every candidate try is rerun, and under `--final` it
+makes the check `inconclusive`. One that failed
 once is rerun on the candidate until it has 6 tries, and failing once in
 those is noise; one that fails on the baseline too is unstable, not a
 regression. When the evidence cannot decide yet, the check exits 4 and names
