@@ -298,6 +298,41 @@ class RepeatedAnswers(unittest.TestCase):
             self.assertIn("answer t2", text)
 
 
+class AFailedFetchWritesNothing(unittest.TestCase):
+    """It exited 0 after every log query failed, and took a page cut at
+    --row-limit as the whole turn."""
+
+    def fetch(self, answer):
+        import contextlib
+        import io
+        import tempfile
+        from unittest import mock
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, d, ignore_errors=True)
+        (d / "set").mkdir()
+        (d / "set" / "cases.jsonl").write_text(json.dumps({"qid": "q1", "question": "?", "source": "r1"}) + "\n")
+        with mock.patch.object(ft.hosted_query, "query", side_effect=answer), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            code = ft.main(["--set", str(d / "set"), "--out", str(d / "out"), "--tier", "T1",
+                            "--mcp-url", "u", "--logs-scope", "o/e/p"])
+        return code, list((d / "out").rglob("answerer.jsonl")), err.getvalue()
+
+    def test_every_query_failing_exits_non_zero_and_writes_nothing(self):
+        code, written, err = self.fetch(lambda *a: ([], False, "HTTP 401"))
+        self.assertEqual((code, written), (1, []))
+        self.assertIn("HTTP 401", err)
+
+    def test_a_page_cut_at_the_row_limit_exits_non_zero_and_writes_nothing(self):
+        code, written, err = self.fetch(lambda *a: ([{"request_id": "r1", "session_id": "s1"}], True, None))
+        self.assertEqual((code, written), (1, []))
+        self.assertIn("row limit", err)
+
+    def test_a_clean_fetch_writes_its_transcript(self):
+        code, written, _ = self.fetch(lambda *a: ([{"request_id": "r1", "session_id": "s1", "tool": "execute_query"}],
+                                                     False, None))
+        self.assertEqual((code, len(written)), (0, 1))
+
+
 def search(rid, ts, prompt=None, who="u@x.com", session=None, org="o"):
     return {"request_id": rid, "timestamp": ts, "user_email": who,
             "organization_id": org, "user_prompt": prompt,

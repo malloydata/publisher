@@ -146,13 +146,18 @@ def run_query(a: argparse.Namespace, source: str,
         workdir=a.out, model=a.model, timeout=a.timeout)
     rows, cut, err = hosted_query.query(target, a.logs_package,
                                         a.logs_model_path, query)
+    # Each problem is kept on `a`, and main() writes nothing when there is one:
+    # a transcript built from a failed or cut query is not the turn it names.
+    problems = a.__dict__.setdefault("fetch_problems", [])
     if cut:
         # A silently truncated page makes an agent look decisive: its later
         # calls vanish and the earlier ones read as the whole turn.
-        print(f"    ! {source}: hit the {a.row_limit}-row limit, so the newest "
-              f"rows are missing. Raise --row-limit or fetch fewer cases.")
+        problems.append(f"{source}: hit the {a.row_limit}-row limit, so the newest "
+                        f"rows are missing. Fix: raise --row-limit or fetch fewer cases")
+        print(f"    ! {problems[-1]}")
     if err:
-        print(f"    ! {source}: {err[:200]}")
+        problems.append(f"{source}: {err[:200]}")
+        print(f"    ! {problems[-1]}")
     return rows
 
 
@@ -575,8 +580,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  --unit window logs no prose, so this is a T1 fetch, not "
               f"{a.tier}: retrieval only, no verdict")
         a.tier = "T1"
+    a.fetch_problems = []
     windows = fetch_windows(a, ids) if a.unit == "window" else {}
     data = fetch_all(a, ids) if a.unit != "window" else {}
+    if a.fetch_problems:
+        print(f"\n! {len(a.fetch_problems)} log query(ies) failed or were cut, so no "
+              f"transcript was written:\n  " + "\n  ".join(a.fetch_problems), file=sys.stderr)
+        return 1
     depth = max(len(ids_of(c)) for c in cases)
     # (run directory, case, id): one run per position when the map holds
     # lists, so every repeat is scored by the unchanged run_baseline.

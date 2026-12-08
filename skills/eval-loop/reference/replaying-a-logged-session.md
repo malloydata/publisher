@@ -49,7 +49,9 @@ look complete.
    --mcp-url <url> --hosted-mcp-server <name> --logs-scope <org>/<env>/<pkg>`
    writes `artifacts/<qid>/answerer.jsonl` per case. It writes no ledger event
    and makes no scoring decision. Every case is fetched in one query per
-   source, because each query is a spawned `claude -p` at about $0.10.
+   source, because each query is a spawned `claude -p` at about $0.10. When
+   any query fails, or returns a page cut at `--row-limit`, it writes nothing
+   and exits 1: a transcript built from part of the log is not the turn.
 3. **Score with the existing command.** `run_baseline.py --set <set> --out
    <runDir> --rebuild --rejudge --target platform --environment <org>
    --package <workspace>`. There is no log-specific scoring path; `--rebuild`
