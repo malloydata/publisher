@@ -210,7 +210,7 @@ const readerAnswer = async (
       },
       connections: {
          lookupConnection: async (n) =>
-            n === "credible" ? binder.lookup("credible") : origin,
+            n === "credible" ? (await binder.lookup("credible"))! : origin,
       },
    });
    return runtime
