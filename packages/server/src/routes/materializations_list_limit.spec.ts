@@ -4,6 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import request from "supertest";
 import type { MaterializationController } from "../controller/materialization.controller";
+import { DEFAULT_MATERIALIZATION_LIST_LIMIT } from "../route_params";
 import { API_PREFIX, buildRouteApp } from "../test_helpers/route_app";
 
 function app() {
@@ -31,10 +32,12 @@ describe("GET …/materializations ?limit", () => {
       expect(seen[0]).toMatchObject({ limit: 5, offset: 2 });
    });
 
-   it("leaves the page unset when no limit is asked for", async () => {
+   it("asks for the default page when no limit is asked for", async () => {
       const { app: a, seen } = app();
       expect((await request(a).get(LIST)).status).toBe(200);
-      expect((seen[0] as { limit?: number }).limit).toBeUndefined();
+      expect((seen[0] as { limit?: number }).limit).toBe(
+         DEFAULT_MATERIALIZATION_LIST_LIMIT,
+      );
    });
 
    for (const bad of ["abc", "0", "-1", "1.5", "5x", "NaN"]) {
@@ -50,7 +53,9 @@ describe("GET …/materializations ?limit", () => {
    it("reads an empty limit as unset, as an absent one", async () => {
       const { app: a, seen } = app();
       expect((await request(a).get(`${LIST}?limit=`)).status).toBe(200);
-      expect((seen[0] as { limit?: number }).limit).toBeUndefined();
+      expect((seen[0] as { limit?: number }).limit).toBe(
+         DEFAULT_MATERIALIZATION_LIST_LIMIT,
+      );
    });
 
    it("refuses a repeated limit", async () => {

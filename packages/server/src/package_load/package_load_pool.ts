@@ -65,6 +65,7 @@ import { withMetrics } from "../telemetry";
 import type { PlanDiagnostic } from "../service/materialization/domain/plan_diagnostic";
 import { reportUnreturnedPlanFindings } from "./unreturned_plan_findings";
 import { ImportOutsidePackageError, errMessage } from "../utils";
+import { fetchSchemaForTablesBounded } from "./schema_fetch_concurrency";
 import { Settings, settings } from "../settings";
 import { plansProxiesAsHost } from "../service/simulation";
 import type {
@@ -1533,7 +1534,7 @@ export class PackageLoadPool {
                        options,
                        retryRequestedAt ?? ctx.refreshRequestedAt,
                     )
-                  : conn.fetchSchemaForTables(tables, options),
+                  : fetchSchemaForTablesBounded(conn, tables, options),
          );
          this.noteRefusal(
             ctx,
@@ -1581,7 +1582,8 @@ export class PackageLoadPool {
             const asked = Object.entries(tables).filter(([, p]) =>
                wanted.has(p),
             );
-            const read = await conn.fetchSchemaForTables(
+            const read = await fetchSchemaForTablesBounded(
+               conn,
                Object.fromEntries(asked),
                options,
             );

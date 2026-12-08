@@ -6,6 +6,10 @@
  * and deleting one names it too, so the server refuses a run of another
  * version (404) or of an archived one (410) rather than deleting by id alone.
  *
+ * The list answers each run without its manifest, so the detail dialog reads
+ * the opened run's full record (GET …/materializations/{id}) for the manifest,
+ * for the pinned version, and only once the run is opened.
+ *
  * The build plan the detail dialog shows is fetched only once a run is opened,
  * falls back to the package response's inline plan on a server without the
  * route (404), and reads as unavailable on any other failure.
@@ -42,6 +46,28 @@ const deleteMaterialization = mock(
       _materializationId: string,
       _versionId?: string,
    ) => Promise.resolve({ data: undefined }),
+);
+
+const RUN_MANIFEST = {
+   entries: {
+      "entity-1": {
+         sourceEntityId: "entity-1",
+         sourceName: "orders_by_region",
+         physicalTableName: "orders_daily_9f3a",
+         connectionName: "duckdb",
+      },
+   },
+};
+
+const getMaterialization = mock(
+   (
+      _environmentName: string,
+      _packageName: string,
+      _materializationId: string,
+      _versionId?: string,
+      _options?: unknown,
+   ): Promise<{ data: unknown }> =>
+      Promise.resolve({ data: { ...RUN, manifest: RUN_MANIFEST } }),
 );
 
 const EMPTY_PLAN = { graphs: [], sources: {} };
@@ -88,7 +114,11 @@ const getPackage = mock(
 mockServerProvider(
    {
       packages: { getPackage, getPackageBuildPlan },
-      materializations: { listMaterializations, deleteMaterialization },
+      materializations: {
+         listMaterializations,
+         deleteMaterialization,
+         getMaterialization,
+      },
    },
    { mutable: true },
 );
@@ -99,6 +129,10 @@ beforeEach(() => {
    clearCache();
    listMaterializations.mockClear();
    deleteMaterialization.mockClear();
+   getMaterialization.mockReset();
+   getMaterialization.mockImplementation(() =>
+      Promise.resolve({ data: { ...RUN, manifest: RUN_MANIFEST } }),
+   );
    getPackageBuildPlan.mockReset();
    getPackageBuildPlan.mockImplementation(() =>
       Promise.resolve({ data: EMPTY_PLAN }),
@@ -240,4 +274,39 @@ it("says the plan is unavailable, not empty, when the server cannot produce it",
    expect(
       screen.queryByText("This package has no materialized sources."),
    ).toBeNull();
+});
+
+it("reads the opened run's full record for its manifest, for the pinned version", async () => {
+   await openTheRun("publisher://environments/env/packages/pkg?versionId=v2");
+
+   await waitFor(() => expect(getMaterialization).toHaveBeenCalledTimes(1));
+   expect(getMaterialization.mock.calls[0]?.slice(0, 4)).toEqual([
+      "env",
+      "pkg",
+      "run-1",
+      "v2",
+   ]);
+   expect(await screen.findByText("orders_daily_9f3a")).toBeTruthy();
+});
+
+it("does not read a run's record before it is opened", async () => {
+   render(
+      <Materializations resourceUri="publisher://environments/env/packages/pkg" />,
+      { wrapper: serverWrapper },
+   );
+   await screen.findByRole("button", {
+      name: "View materialization run-1 details",
+   });
+
+   expect(getMaterialization).not.toHaveBeenCalled();
+});
+
+it("shows the list row's fields while the run's record is read", async () => {
+   getMaterialization.mockImplementation(() => pending());
+
+   await openTheRun("publisher://environments/env/packages/pkg");
+
+   await waitFor(() => expect(getMaterialization).toHaveBeenCalled());
+   expect(screen.getByText("run-1", { selector: "span, p" })).toBeTruthy();
+   expect(screen.queryByText("orders_daily_9f3a")).toBeNull();
 });

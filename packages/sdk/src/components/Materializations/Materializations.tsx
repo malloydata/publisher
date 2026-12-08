@@ -126,6 +126,36 @@ export default function Materializations({
       enabled: selectedId !== null,
    });
 
+   // The list answers each run without its manifest, so the opened run is read
+   // whole, from its own route. It polls while the run is active, as the list
+   // does, so its status and manifest settle when the run does.
+   const runQuery = useQueryWithApiError({
+      queryKey: [
+         "materialization",
+         environmentName,
+         packageName,
+         versionId,
+         selectedId,
+      ],
+      queryFn: ({ signal }) =>
+         apiClients.materializations.getMaterialization(
+            environmentName,
+            packageName,
+            selectedId as string,
+            versionId,
+            { signal },
+         ),
+      enabled: selectedId !== null,
+      refetchInterval: (query) => {
+         const run = (
+            query.state.data as { data?: Materialization } | undefined
+         )?.data;
+         return run && isActiveStatus(run.status)
+            ? MATERIALIZATION_POLL_MS
+            : false;
+      },
+   });
+
    const invalidateList = () =>
       queryClient.invalidateQueries({
          queryKey: ["materializations", environmentName, packageName],
@@ -257,8 +287,15 @@ export default function Materializations({
    });
 
    const materializations = (listQuery.data?.data ?? []) as Materialization[];
-   const selected =
+   // The list row until the run's own record arrives, then that record: the
+   // row has no manifest.
+   const selectedRow =
       materializations.find((row) => row.id === selectedId) ?? null;
+   const selectedRun = runQuery.data?.data as Materialization | undefined;
+   const selected =
+      selectedRow && selectedRun?.id === selectedRow.id
+         ? { ...selectedRow, ...selectedRun }
+         : selectedRow;
    const hasActive = materializations.some((row) => isActiveStatus(row.status));
    const isMutating =
       createMaterialization.isPending ||

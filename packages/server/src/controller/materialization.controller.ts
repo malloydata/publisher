@@ -39,6 +39,18 @@ function toWire(
    return wire;
 }
 
+/**
+ * A run as the list answers it: {@link toWire} without the `manifest`, which
+ * grows with the run's tables. A run's manifest is read with
+ * {@link MaterializationController.getMaterialization}.
+ */
+function toSummary(
+   run: Materialization,
+): Omit<ReturnType<typeof toWire>, "manifest"> {
+   const { manifest: _manifest, ...summary } = toWire(run);
+   return summary;
+}
+
 export class MaterializationController {
    constructor(private materializationService: MaterializationService) {}
 
@@ -642,7 +654,7 @@ export class MaterializationController {
             packageName,
             options,
          )
-      ).map(toWire);
+      ).map(toSummary);
    }
 
    async getMaterialization(

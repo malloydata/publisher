@@ -567,8 +567,11 @@ describe("live reload of what a package's workflows serve", () => {
 });
 
 describe("coalescedReloads", () => {
+   const WINDOW = 200;
+
    /** A reload that holds until the test lets it finish, recording the order things happened in. */
    function gatedReload() {
+      const clock = manualClock();
       const log: string[] = [];
       const gates: Array<() => void> = [];
       const reload = async (key: string) => {
@@ -577,55 +580,227 @@ describe("coalescedReloads", () => {
          log.push(`end ${key}`);
          return true;
       };
+      const schedule = coalescedReloads(reload, {
+         debounceMs: WINDOW,
+         setTimer: clock.setTimer,
+         clearTimer: clock.clearTimer,
+      });
       /** Lets the running reload end, and yields until the next one has started or none follows. */
       const finishOne = async () => {
          gates.shift()!();
          await new Promise<void>((resolve) => setImmediate(resolve));
       };
-      return { log, reload, finishOne, running: () => gates.length };
+      return { log, schedule, clock, finishOne, running: () => gates.length };
    }
 
-   it("runs one reload and at most one more for a burst of 200 events on one package", async () => {
-      const { log, reload, finishOne } = gatedReload();
-      const schedule = coalescedReloads(reload);
+   it("runs one reload for a burst of 200 events on one package, and one more only for events during it", async () => {
+      const { log, schedule, clock, finishOne } = gatedReload();
       const done = Array.from({ length: 200 }, () => schedule("pkg"));
+      await clock.advance(WINDOW);
+      expect(log).toEqual(["start pkg"]);
+      done.push(...Array.from({ length: 200 }, () => schedule("pkg")));
+      await clock.advance(WINDOW);
       await finishOne();
       await finishOne();
-      expect(await Promise.all(done)).toEqual(Array(200).fill(true));
+      expect(await Promise.all(done)).toEqual(Array(400).fill(true));
       expect(log).toEqual(["start pkg", "end pkg", "start pkg", "end pkg"]);
    });
 
-   it("starts the trailing reload after the last event, so it reads the burst's last write", async () => {
-      const { log, reload, finishOne } = gatedReload();
-      const schedule = coalescedReloads(reload);
+   it("starts the reload after the last event, so it reads the burst's last write", async () => {
+      const { log, schedule, clock, finishOne } = gatedReload();
       const first = schedule("pkg");
       const last = schedule("pkg");
       log.push("last event");
-      await finishOne();
+      await clock.advance(WINDOW);
       await finishOne();
       await Promise.all([first, last]);
-      expect(log).toEqual([
-         "start pkg",
-         "last event",
-         "end pkg",
-         "start pkg",
-         "end pkg",
-      ]);
+      expect(log).toEqual(["last event", "start pkg", "end pkg"]);
    });
 
    it("keeps packages apart and starts a fresh reload for an event after the run ended", async () => {
-      const { log, reload, finishOne } = gatedReload();
-      const schedule = coalescedReloads(reload);
+      const { log, schedule, clock, finishOne } = gatedReload();
       const a = schedule("a");
       const b = schedule("b");
+      await clock.advance(WINDOW);
       await finishOne();
       await finishOne();
       await Promise.all([a, b]);
       expect(log).toEqual(["start a", "start b", "end a", "end b"]);
       const again = schedule("a");
+      await clock.advance(WINDOW);
       await finishOne();
       await again;
       expect(log.slice(4)).toEqual(["start a", "end a"]);
+   });
+});
+
+/**
+ * A scheduler the test advances by hand, so a debounce window is measured on a
+ * clock the test owns and no spec sleeps.
+ */
+function manualClock() {
+   let now = 0;
+   let nextId = 1;
+   const timers = new Map<number, { at: number; fn: () => void }>();
+   const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+   return {
+      now: () => now,
+      pending: () => timers.size,
+      setTimer: (fn: () => void, ms: number) => {
+         const id = nextId++;
+         timers.set(id, { at: now + ms, fn });
+         return id;
+      },
+      clearTimer: (id: unknown) => {
+         timers.delete(id as number);
+      },
+      /** Moves the clock on, firing each timer that falls due in order, then lets pending promises settle. */
+      advance: async (ms: number) => {
+         const end = now + ms;
+         for (;;) {
+            const due = [...timers.entries()]
+               .filter(([, t]) => t.at <= end)
+               .sort((a, b) => a[1].at - b[1].at)[0];
+            if (!due) break;
+            timers.delete(due[0]);
+            now = due[1].at;
+            due[1].fn();
+            await flush();
+         }
+         now = end;
+         await flush();
+      },
+   };
+}
+
+describe("coalescedReloads debounce", () => {
+   const WINDOW = 200;
+
+   function setup() {
+      const clock = manualClock();
+      const log: string[] = [];
+      const gates: Array<() => void> = [];
+      let hold = false;
+      const reload = async (key: string) => {
+         log.push(`start ${key} @${clock.now()}`);
+         if (hold) await new Promise<void>((resolve) => gates.push(resolve));
+         log.push(`end ${key} @${clock.now()}`);
+         return true;
+      };
+      const schedule = coalescedReloads(reload, {
+         debounceMs: WINDOW,
+         setTimer: clock.setTimer,
+         clearTimer: clock.clearTimer,
+      });
+      return {
+         clock,
+         log,
+         schedule,
+         holdReloads: () => (hold = true),
+         finishOne: async () => {
+            gates.shift()!();
+            await new Promise<void>((resolve) => setImmediate(resolve));
+         },
+      };
+   }
+
+   it("runs one reload, after the last event, for a burst of 5 inside the window", async () => {
+      const { clock, log, schedule } = setup();
+      const done: Array<Promise<boolean>> = [];
+      for (let i = 0; i < 5; i++) {
+         done.push(schedule("pkg"));
+         await clock.advance(50);
+      }
+      // 50 ms after the last event: the window is 200 ms, so nothing has started.
+      expect(log).toEqual([]);
+      await clock.advance(WINDOW - 50 - 1);
+      expect(log).toEqual([]);
+      await clock.advance(1);
+      expect(log).toEqual([
+         `start pkg @${5 * 50 + WINDOW - 50}`,
+         `end pkg @${5 * 50 + WINDOW - 50}`,
+      ]);
+      expect(await Promise.all(done)).toEqual(Array(5).fill(true));
+   });
+
+   it("cancel drops an open window: the reload never runs and its caller gets false", async () => {
+      const { clock, log, schedule } = setup();
+      const done = schedule("pkg");
+      await clock.advance(WINDOW - 1);
+      schedule.cancel();
+      await clock.advance(WINDOW * 2);
+      expect(log).toEqual([]);
+      expect(await done).toBe(false);
+   });
+
+   it("cancel during a running reload drops the follow-up an event during it asked for", async () => {
+      const { clock, log, schedule, holdReloads, finishOne } = setup();
+      holdReloads();
+      const first = schedule("pkg");
+      await clock.advance(WINDOW);
+      expect(log).toEqual([`start pkg @${WINDOW}`]);
+      // An event during the run, its window elapsed: a follow-up is owed.
+      const second = schedule("pkg");
+      await clock.advance(WINDOW);
+      schedule.cancel();
+      await finishOne();
+      await clock.advance(WINDOW * 2);
+      expect(log).toEqual([`start pkg @${WINDOW}`, `end pkg @${2 * WINDOW}`]);
+      expect(await first).toBe(true);
+      expect(await second).toBe(true);
+   });
+
+   it("runs one reload after the window for a single event", async () => {
+      const { clock, log, schedule } = setup();
+      const done = schedule("pkg");
+      await clock.advance(WINDOW - 1);
+      expect(log).toEqual([]);
+      await clock.advance(1);
+      expect(log).toEqual([`start pkg @${WINDOW}`, `end pkg @${WINDOW}`]);
+      expect(await done).toBe(true);
+   });
+
+   it("debounces two packages independently", async () => {
+      const { clock, log, schedule } = setup();
+      const a = schedule("a");
+      await clock.advance(100);
+      const b = schedule("b");
+      // a's window ends at 200, and b's events do not extend it.
+      await clock.advance(100);
+      expect(log).toEqual(["start a @200", "end a @200"]);
+      // A second event for a restarts only a's window.
+      const a2 = schedule("a");
+      await clock.advance(100);
+      expect(log.slice(2)).toEqual(["start b @300", "end b @300"]);
+      await clock.advance(100);
+      expect(log.slice(4)).toEqual(["start a @400", "end a @400"]);
+      await Promise.all([a, b, a2]);
+   });
+
+   it("queues one follow-up for events during a running reload, started after the window", async () => {
+      const { clock, log, schedule, holdReloads, finishOne } = setup();
+      holdReloads();
+      const first = schedule("pkg");
+      await clock.advance(WINDOW);
+      expect(log).toEqual([`start pkg @${WINDOW}`]);
+      // A burst while the first reload runs.
+      const during = Array.from({ length: 5 }, () => schedule("pkg"));
+      await clock.advance(WINDOW - 1);
+      // The window has not elapsed since the last event; still one run, none queued.
+      expect(log).toEqual([`start pkg @${WINDOW}`]);
+      await clock.advance(1);
+      // Window elapsed but the first reload still runs: never two at once.
+      expect(log).toEqual([`start pkg @${WINDOW}`]);
+      await finishOne();
+      expect(log).toEqual([
+         `start pkg @${WINDOW}`,
+         `end pkg @${2 * WINDOW}`,
+         `start pkg @${2 * WINDOW}`,
+      ]);
+      await finishOne();
+      const results: boolean[] = await Promise.all([first, ...during]);
+      expect(results).toEqual(Array(6).fill(true));
+      expect(log.filter((l) => l.startsWith("start"))).toHaveLength(2);
    });
 });
 

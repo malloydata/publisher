@@ -42,37 +42,100 @@ const ASSET_EXTS = new Set([
 const MODEL_EXTS = new Set([".malloy", ".malloynb", ".md"]);
 
 /**
- * A reload per key that never queues behind itself: one runs at a time, and an
- * event that arrives while it does sets a flag that makes it run once more, so
- * a burst of N events costs two loads, the second started after the last event.
- * Every caller gets the result of the last run its key had.
+ * How long a package's files must stay quiet before watch mode reloads it. An
+ * editor that saves several files, or a formatter or `git checkout` that
+ * rewrites a tree, raises its events over a few tens of milliseconds, so the
+ * window is long enough to hold one such burst and short enough that a single
+ * save still shows up as an instant edit.
  */
+export const WATCH_RELOAD_DEBOUNCE_MS = 200;
+
+export interface CoalescedReloadOptions {
+   /** Quiet time, from the last event for a key, before its reload starts. */
+   debounceMs?: number;
+   /** The timer functions, replaceable so a test owns the clock. */
+   setTimer?: (fn: () => void, ms: number) => unknown;
+   clearTimer?: (timer: unknown) => void;
+}
+
+/**
+ * A reload per key that waits for quiet and never queues behind itself. The
+ * reload starts once no event for its key has arrived for `debounceMs`, each
+ * event restarting that window, so a burst of N events costs one reload,
+ * started after the last. One runs at a time per key: a window that ends while
+ * a reload runs makes it run once more when it finishes, so the last event is
+ * never left unloaded. Every caller gets the result of the last run its key
+ * had. `cancel()` drops every pending window (its callers get `false`) and
+ * any follow-up a running reload owes, for a watcher that is going away.
+ */
+export type CoalescedReloads<K> = ((key: K) => Promise<boolean>) & {
+   cancel(): void;
+};
+
 export function coalescedReloads<K>(
    reload: (key: K) => Promise<boolean>,
-): (key: K) => Promise<boolean> {
-   const running = new Map<K, { dirty: boolean; done: Promise<boolean> }>();
-   return (key) => {
-      const slot = running.get(key);
-      if (slot) {
-         slot.dirty = true;
-         return slot.done;
+   {
+      debounceMs = WATCH_RELOAD_DEBOUNCE_MS,
+      setTimer = (fn, ms) => setTimeout(fn, ms),
+      clearTimer = (timer) => clearTimeout(timer as NodeJS.Timeout),
+   }: CoalescedReloadOptions = {},
+): CoalescedReloads<K> {
+   interface Slot {
+      timer: unknown;
+      running: boolean;
+      dirty: boolean;
+      waiters: Array<(ok: boolean) => void>;
+   }
+   const slots = new Map<K, Slot>();
+
+   const run = async (key: K, slot: Slot): Promise<void> => {
+      slot.running = true;
+      let ok = false;
+      try {
+         do {
+            slot.dirty = false;
+            ok = await reload(key);
+         } while (slot.dirty);
+      } catch {
+         ok = false;
       }
-      const fresh = { dirty: false, done: Promise.resolve(false) };
-      fresh.done = (async () => {
-         try {
-            let ok: boolean;
-            do {
-               fresh.dirty = false;
-               ok = await reload(key);
-            } while (fresh.dirty);
-            return ok;
-         } finally {
-            running.delete(key);
-         }
-      })();
-      running.set(key, fresh);
-      return fresh.done;
+      slot.running = false;
+      // An event during the run has restarted the window; its run answers
+      // everyone still waiting.
+      if (slot.timer !== undefined) return;
+      slots.delete(key);
+      for (const resolve of slot.waiters) resolve(ok);
    };
+
+   const reloadOf = (key: K): Promise<boolean> => {
+      let slot = slots.get(key);
+      if (!slot) {
+         slot = { timer: undefined, running: false, dirty: false, waiters: [] };
+         slots.set(key, slot);
+      }
+      const owned = slot;
+      if (owned.timer !== undefined) clearTimer(owned.timer);
+      owned.timer = setTimer(() => {
+         owned.timer = undefined;
+         if (owned.running) owned.dirty = true;
+         else void run(key, owned);
+      }, debounceMs);
+      return new Promise<boolean>((resolve) => owned.waiters.push(resolve));
+   };
+   return Object.assign(reloadOf, {
+      cancel(): void {
+         for (const [key, slot] of slots) {
+            slot.dirty = false;
+            if (slot.timer !== undefined) {
+               clearTimer(slot.timer);
+               slot.timer = undefined;
+            }
+            if (slot.running) continue; // its run answers its waiters
+            slots.delete(key);
+            for (const resolve of slot.waiters) resolve(false);
+         }
+      },
+   });
 }
 
 /**
@@ -121,6 +184,10 @@ export class WatchModeController {
    watchingPath: string | null;
    watchingEnvironmentName: string | null;
    watcher: FSWatcher | null = null;
+   // The current watcher's package reloads, cancelled with it so a window still
+   // open when it closes never reloads a package of an environment no longer
+   // watched.
+   private reloads: CoalescedReloads<string> | null = null;
    // Serializes ensureWatching: concurrent callers that both close and
    // recreate the watcher would orphan one and leak its OS file handles.
    private setupChain: Promise<void> | null = null;
@@ -180,6 +247,7 @@ export class WatchModeController {
                await this.watcher.close();
                this.watcher = null;
             }
+            this.reloads?.cancel();
             this.startWatcher(environmentName, watchPath, env);
          });
       this.setupChain = run;
@@ -293,6 +361,7 @@ export class WatchModeController {
             return false;
          }
       });
+      this.reloads = reloadPackage;
       const onEvent =
          (kind: "add" | "change" | "unlink") => async (filePath: string) => {
             logger.info(`Watch ${kind}: ${filePath}; environment=${watchName}`);
@@ -369,6 +438,8 @@ export class WatchModeController {
          await this.watcher.close();
          this.watcher = null;
       }
+      this.reloads?.cancel();
+      this.reloads = null;
       this.watchingPath = null;
       this.watchingEnvironmentName = null;
    }

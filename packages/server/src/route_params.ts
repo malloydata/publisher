@@ -53,6 +53,20 @@ export function limitParam(
    return parsed.value;
 }
 
+/**
+ * How many runs `GET …/materializations` answers when no `limit` is asked for.
+ * It bounds the HTTP list only: the store's own read, and the run history the
+ * server reads internally, are unbounded.
+ */
+export const DEFAULT_MATERIALIZATION_LIST_LIMIT = 100;
+
+/** The materialization list's page size: the request's `limit`, else the default. */
+export function materializationListLimit(
+   req: Pick<Request, "query" | "path" | "method">,
+): number {
+   return limitParam(req) ?? DEFAULT_MATERIALIZATION_LIST_LIMIT;
+}
+
 /** Read a boolean query param (absent is `false`); throw a 400 for an unusable value. */
 export function booleanParam(
    req: Pick<Request, "query" | "path" | "method">,

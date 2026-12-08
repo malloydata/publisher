@@ -4399,9 +4399,12 @@ paths:
       summary: List materializations for a package
       description: >-
         Returns the materialization history for the package, ordered by
-        most recent first. For a package with published versions, the runs of
+        most recent first, one page at a time: the newest 100 runs when no
+        `limit` is given. For a package with published versions, the runs of
         one version (the one `versionId` names, or `latest`), together with
-        the runs from before the package's first versioned publish.
+        the runs from before the package's first versioned publish. A row is a
+        run without its `manifest`, which grows with the run's tables; read a
+        run's manifest with `GET …/materializations/{materializationId}`.
       parameters:
         - $ref: "#/components/parameters/environmentName"
         - $ref: "#/components/parameters/packageName"
@@ -4411,7 +4414,10 @@ paths:
           schema:
             type: integer
             minimum: 1
-          description: Maximum number of materializations to return
+            default: 100
+          description: >-
+            Maximum number of materializations to return. The newest 100 when
+            omitted.
         - name: offset
           in: query
           required: false
@@ -4422,13 +4428,15 @@ paths:
         - $ref: "#/components/parameters/versionId"
       responses:
         "200":
-          description: List of materializations
+          description: >-
+            One page of materializations, newest first, each without its
+            `manifest`.
           content:
             application/json:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/Materialization"
+                  $ref: "#/components/schemas/MaterializationListItem"
         "400":
           $ref: "#/components/responses/BadRequest"
         "404":
@@ -12853,72 +12861,112 @@ components:
           type: ["string", "null"]
           description: Error message if the materialization failed
         metadata:
-          type: ["object", "null"]
+          oneOf:
+            - $ref: "#/components/schemas/MaterializationMetadata"
+            - type: "null"
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    MaterializationMetadata:
+      type: object
+      description: >-
+        Materialization metadata including build options, source counts,
+        and durations. Free-form object — fields such as `trigger`
+        (`on_demand` | `scheduler`, the words `RunContext.trigger` uses;
+        releases before this one wrote `ON_DEMAND` | `SCHEDULER`, which a
+        reader of older runs must still accept) live here deliberately, so a strict-schema
+        client does not need to know them. Promoting any such field to a
+        top-level `Materialization` property is a breaking schema change
+        that orchestrated clients must adopt first; do not do it casually.
+        `errorRetryable` (boolean) is set on a FAILED run that built
+        nothing, the whole run's answer beside each source's own in
+        `manifest.failures`: `false` when every source failed
+        deterministically or was refused, `true` when any failure was
+        transient, with the same rules as `SourceFailure.retryable`.
+        Absent when unclassified, for a cancelled run, and from a
+        Publisher that predates it.
+        `errorAtCancel` (string) is set on a CANCELLED run whose last
+        error was not the cancellation itself: the message of the failure
+        the cancel raced, which `error` reports only as "Cancelled".
+        `keptTables` (array) is set on an auto-run that lists the tables
+        a rename or move left and Publisher keeps rather than drops (see
+        the `table-kept` warning).
+      additionalProperties: true
+      properties:
+        keptTables:
+          type: array
           description: >-
-            Materialization metadata including build options, source counts,
-            and durations. Free-form object — fields such as `trigger`
-            (`on_demand` | `scheduler`, the words `RunContext.trigger` uses;
-            releases before this one wrote `ON_DEMAND` | `SCHEDULER`, which a
-            reader of older runs must still accept) live here deliberately, so a strict-schema
-            client does not need to know them. Promoting any such field to a
-            top-level `Materialization` property is a breaking schema change
-            that orchestrated clients must adopt first; do not do it casually.
-            `errorRetryable` (boolean) is set on a FAILED run that built
-            nothing, the whole run's answer beside each source's own in
-            `manifest.failures`: `false` when every source failed
-            deterministically or was refused, `true` when any failure was
-            transient, with the same rules as `SourceFailure.retryable`.
-            Absent when unclassified, for a cancelled run, and from a
-            Publisher that predates it.
-            `errorAtCancel` (string) is set on a CANCELLED run whose last
-            error was not the cancellation itself: the message of the failure
-            the cancel raced, which `error` reports only as "Cancelled".
-            `keptTables` (array) is set on an auto-run that lists the tables
-            a rename or move left and Publisher keeps rather than drops (see
-            the `table-kept` warning).
-          additionalProperties: true
-          properties:
-            keptTables:
-              type: array
-              description: >-
-                Tables an auto-run replaced and Publisher keeps, carried
-                forward by later runs until no committed run names the table
-                in its place, the name is built again in its own place, or a
-                run finds the table gone. An older server leaves out an entry
-                whose `reason` it does not know.
-              items:
-                type: object
-                required:
-                  [sourceEntityId, physicalTableName, connectionName, reason]
-                properties:
-                  sourceEntityId:
-                    type: string
-                    description: The source the table was built for.
-                  sourceName:
-                    type: string
-                    description: The source's name, when the run recorded it.
-                  physicalTableName:
-                    type: string
-                    description: The kept table, as the run that built it wrote it.
-                  connectionName:
-                    type: string
-                    description: The source's connection.
-                  storageDestinationName:
-                    type: string
-                    description: >-
-                      The storage destination holding the table; absent for a
-                      table in the connection's own database.
-                  reason:
-                    type: string
-                    enum: [author_name, destination_missing, may_be_served]
-                    description: >-
-                      `author_name`: at an author's exact `name=`, which
-                      Publisher never drops. `destination_missing`: in a
-                      storage destination no longer configured, which
-                      Publisher cannot reach. `may_be_served`: under the
-                      table segment the source is served under now, in
-                      another place or container, so it may be the very
-                      table served, and is never dropped.
+            Tables an auto-run replaced and Publisher keeps, carried
+            forward by later runs until no committed run names the table
+            in its place, the name is built again in its own place, or a
+            run finds the table gone. An older server leaves out an entry
+            whose `reason` it does not know.
+          items:
+            type: object
+            required:
+              [sourceEntityId, physicalTableName, connectionName, reason]
+            properties:
+              sourceEntityId:
+                type: string
+                description: The source the table was built for.
+              sourceName:
+                type: string
+                description: The source's name, when the run recorded it.
+              physicalTableName:
+                type: string
+                description: The kept table, as the run that built it wrote it.
+              connectionName:
+                type: string
+                description: The source's connection.
+              storageDestinationName:
+                type: string
+                description: >-
+                  The storage destination holding the table; absent for a
+                  table in the connection's own database.
+              reason:
+                type: string
+                enum: [author_name, destination_missing, may_be_served]
+                description: >-
+                  `author_name`: at an author's exact `name=`, which
+                  Publisher never drops. `destination_missing`: in a
+                  storage destination no longer configured, which
+                  Publisher cannot reach. `may_be_served`: under the
+                  table segment the source is served under now, in
+                  another place or container, so it may be the very
+                  table served, and is never dropped.
+
+    MaterializationListItem:
+      type: object
+      description: >-
+        A run as the list answers it: a `Materialization` without its
+        `manifest`, which grows with the run's tables. Read a run's manifest
+        with `GET …/materializations/{materializationId}`.
+      properties:
+        id:
+          type: string
+        environmentId:
+          type: string
+        packageName:
+          type: string
+        status:
+          $ref: "#/components/schemas/MaterializationStatus"
+        startedAt:
+          type: ["string", "null"]
+          format: date-time
+        completedAt:
+          type: ["string", "null"]
+          format: date-time
+        error:
+          type: ["string", "null"]
+          description: Error message if the materialization failed
+        metadata:
+          oneOf:
+            - $ref: "#/components/schemas/MaterializationMetadata"
+            - type: "null"
         createdAt:
           type: string
           format: date-time

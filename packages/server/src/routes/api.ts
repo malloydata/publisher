@@ -33,7 +33,7 @@ import {
    queryVersionRefOf,
    assertNoCollectionReload,
    assertNoDropTables,
-   limitParam,
+   materializationListLimit,
    versionRefOf,
 } from "../route_params";
 import { processStorageDestinationsOrThrow } from "../service/connection_config";
@@ -1001,7 +1001,7 @@ function registerMaterializationRoutes(
             req.params.environmentName,
             req.params.packageName,
             {
-               limit: limitParam(req),
+               limit: materializationListLimit(req),
                offset: parseNonNegativeIntParam(req.query.offset),
                versionId: versionRefOf(req),
             },
