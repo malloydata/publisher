@@ -651,7 +651,7 @@ export function watermarkTextSql(
          return malloyType === "date"
             ? `TO_CHAR(${expression}, 'YYYY-MM-DD')`
             : `TO_CHAR(CONVERT_TIMEZONE('UTC', ${expression})::TIMESTAMP_NTZ, ` +
-                 `'YYYY-MM-DD HH24:MI:SS')`;
+                 `'YYYY-MM-DD HH24:MI:SS.FF9')`;
       case "standardsql":
          return `CAST(${expression} AS STRING)`;
       case "postgres":
@@ -661,7 +661,7 @@ export function watermarkTextSql(
          // source is rebuilt rather than started an hour late.
          return malloyType === "date"
             ? `to_char(${expression}, 'YYYY-MM-DD')`
-            : `to_char(${expression}, 'YYYY-MM-DD HH24:MI:SSOF')`;
+            : `to_char(${expression}, 'YYYY-MM-DD HH24:MI:SS.USOF')`;
       case "duckdb":
       case "databricks":
       case "trino":

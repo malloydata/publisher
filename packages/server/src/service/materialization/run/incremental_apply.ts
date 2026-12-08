@@ -65,14 +65,11 @@ export interface WatermarkBound {
 }
 
 /**
- * `YYYY-MM-DD HH:MM:SS` from ISO-8601 text, truncated to whole seconds.
- *
- * Safe because the range is half-open and the ledger records the value actually
- * used: a truncated `end` leaves trailing sub-second rows for the next run, and
- * a truncated `start` reads them again. It avoids depending on how each dialect
- * spells fractional seconds.
+ * `YYYY-MM-DD HH:MM:SS[.f]` from ISO-8601 text: its fraction of a second kept
+ * to nine digits, less trailing zeros, so one instant has one spelling and two
+ * compare as text in time order.
  */
-function secondsPrecision(value: string): string {
+function timestampText(value: string): string {
    // Anchored at BOTH ends. A zone offset is refused rather than dropped: dropping
    // `+05:30` would relabel a local bound as UTC, and east of UTC that moves
    // `covered_through` AHEAD of the table, skipping rows permanently. A bare `Z`
@@ -82,14 +79,15 @@ function secondsPrecision(value: string): string {
    const match = value
       .trim()
       .match(
-         /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.\d+)?(?:Z|\s?[+-]00(?::?00)?)?$/,
+         /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(?:Z|\s?[+-]00(?::?00)?)?$/,
       );
    if (!match) {
       throw new Error(
          `not a UTC ISO-8601 timestamp: ${JSON.stringify(value)} (expected YYYY-MM-DDTHH:MM:SS, with no zone offset)`,
       );
    }
-   return `${match[1]} ${match[2]}`;
+   const fraction = (match[3] ?? "").slice(0, 9).replace(/0+$/, "");
+   return `${match[1]} ${match[2]}${fraction ? `.${fraction}` : ""}`;
 }
 
 /** `YYYY-MM-DD` from ISO-8601 date or timestamp text. */
@@ -107,11 +105,12 @@ function datePrecision(value: string): string {
  * The bound as a SQL literal, spelled for the watermark's own type: on a strict
  * dialect, comparing a `date` column to a timestamp literal is an error.
  *
- * The timestamp spelling is timezone-naive and every bound is UTC text (see
- * canonicalBoundValue). Postgres and BigQuery read it as UTC; Snowflake and
- * DuckDB read it in session time, so their sessions are pinned to UTC (the
- * Snowflake driver does it; for DuckDB see `pinSessionToUTC`). Otherwise the
- * range would silently land on the wrong rows.
+ * Every literal is the one an extract's bound takes (watermarkLiteralSql). A
+ * timestamp keeps its fraction of a second, and every bound is UTC text (see
+ * canonicalBoundValue): BigQuery's literal names UTC, Postgres reads a naive
+ * one as written, and Snowflake and DuckDB read it in session time, so their
+ * sessions are pinned to UTC (the Snowflake driver does it; for DuckDB see
+ * `pinSessionToUTC`). Otherwise the range would silently land on the wrong rows.
  */
 export function renderSqlBound(bound: WatermarkBound, dialect: string): string {
    switch (bound.malloyType) {
@@ -122,7 +121,11 @@ export function renderSqlBound(bound: WatermarkBound, dialect: string): string {
             dialect,
          );
       case "timestamp":
-         return `TIMESTAMP '${secondsPrecision(bound.value)}'`;
+         return watermarkLiteralSql(
+            "timestamp",
+            timestampText(bound.value),
+            dialect,
+         );
       case "number":
          return watermarkLiteralSql(
             "number",
@@ -242,7 +245,10 @@ export function canonicalBoundValue(
       const iso = raw.toISOString();
       return {
          malloyType,
-         value: malloyType === "date" ? iso.slice(0, 10) : iso.slice(0, 19),
+         value:
+            malloyType === "date"
+               ? iso.slice(0, 10)
+               : iso.slice(0, 23).replace(/\.?0+$/, ""),
       };
    }
    const text = String(
@@ -255,7 +261,7 @@ export function canonicalBoundValue(
       case "date":
          return { malloyType, value: datePrecision(text) };
       case "timestamp":
-         return { malloyType, value: secondsPrecision(text) };
+         return { malloyType, value: timestampText(text) };
       case "number":
          return { malloyType, value: renderNumber(text) };
       default:
@@ -274,7 +280,7 @@ const MS_PER_DAY = 86_400_000;
 function boundMillis(bound: WatermarkBound): number {
    return bound.malloyType === "date"
       ? Date.parse(`${datePrecision(bound.value)}T00:00:00Z`)
-      : Date.parse(`${secondsPrecision(bound.value).replace(" ", "T")}Z`);
+      : Date.parse(`${timestampText(bound.value).replace(" ", "T")}Z`);
 }
 
 /**

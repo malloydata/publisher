@@ -774,14 +774,17 @@ describe.each(WAREHOUSES)("incremental boundaries on %s", (_name, open) => {
          [3, ts("2026-01-01 14:00:00.75"), 1],
       ];
 
-      it("stored: each bound is the second, so the row at the mark is read again and the newest left for the next run", async () => {
+      it("stored: each bound keeps its fraction of a second, so the row at the mark is not read again and the newest is", async () => {
          const out = await storedRefresh(wh, { shape: TS, seed, origin });
          expect(stepOf(out.step)).toEqual({
             mode: "delta",
-            start: "2026-01-01 12:00:00",
-            end: "2026-01-01 14:00:00",
+            start: "2026-01-01 12:00:00.25",
+            end: "2026-01-01 14:00:00.75",
          });
-         expect(out.rows).toEqual(["1:2", "2:1"]);
+         expect(out.sql).toContain(
+            `("w" IS NULL OR ("w" > TIMESTAMP '2026-01-01 12:00:00.25' AND "w" <= TIMESTAMP '2026-01-01 14:00:00.75'))`,
+         );
+         expect(out.rows).toEqual(["1:1", "2:1", "3:1"]);
       });
 
       it("extract: the bound keeps microseconds", async () => {

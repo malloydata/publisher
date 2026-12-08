@@ -203,12 +203,12 @@ describe.skipIf(!POSTGRES_URL)(
          ]);
          await expectParity(first);
 
-         // New rows past the boundary (the seed's newest value), then a
-         // rollup at another grain: the base advances by a delta, and the new
-         // rollup reads the advanced table.
+         // New rows past the boundary (the seed's newest value), stamped to
+         // the millisecond, then a rollup at another grain: the base advances
+         // by a delta, and the new rollup reads the advanced table.
          await sql(`INSERT INTO ${q("ev")} VALUES
-           ('west', 7.25, TIMESTAMP '2026-03-01 00:00:00'),
-           ('north', 1.0, TIMESTAMP '2026-03-01 00:00:00')`);
+           ('west', 7.25, TIMESTAMP '2026-03-01 00:00:00.304'),
+           ('north', 1.0, TIMESTAMP '2026-03-01 00:00:00.304')`);
          fs.writeFileSync(path.join(envPath, PKG, "m.malloy"), modelOf("d"));
          await env.getPackage(parsePackageName(PKG), true);
          const second = await build();
