@@ -1,0 +1,92 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+// Project FeederWatch: winter bird counts at backyard feeders across the US and Canada.
+//
+// The workshop's reference model: the end of Lab 1, the model the recorded eval and optimize
+// runs were measured on. It reads the Parquet files scripts/fetch.sh writes into data/. The
+// data is Project FeederWatch's (Cornell Lab of Ornithology and Birds Canada) and its
+// participants'; see README.md.
+//
+// Three choices a modeler could make differently, each stated in the docs where it applies:
+//   - only rows FeederWatch marks valid count (observations_base.malloy);
+//   - a season is named by the year it starts (season 2023 is November 2023 to April 2024);
+//   - "species" means full species (species.malloy).
+
+##! experimental.access_modifiers
+
+import "species.malloy"
+import "sites.malloy"
+import "observations_base.malloy"
+
+#(doc) Bird counts at backyard feeders. Use for how many birds, checklists, sites and species were counted, by season, month, state or province, country, species or site habitat. For questions about whole checklists, such as how many species one checklist recorded, use checklists.
+source: observations is observations_base extend {
+  #(doc) The species counted: its common and scientific name and the full species it counts as. Every counted species has a match.
+  join_one: species with SPECIES_CODE
+
+  #(doc) How the participant described the count site for that season: habitat, feeders, cats, housing density. About one in four site-seasons has no description, so a habitat breakdown puts those counts in an empty group (about a fifth of checklists).
+  join_one: sites on LOC_ID = sites.loc_id and PROJ_PERIOD_ID = sites.proj_period_id
+
+  measure:
+    #(doc) Species richness: the number of distinct full species reported. Subspecies groups and domestic types count as their parent species; hybrids, slashes and "sp." entries are not counted. That definition is this model's choice.
+    species_richness is count(species.species_level_code)
+}
+
+#(doc) FeederWatch checklists: one row per checklist, which is one two-day count at one site, built from the valid observations. A checklist that reported no birds, or whose every row is unvalidated, is not here (about 11,000 of 982,000). Use for questions about checklists themselves, such as how many species or birds one checklist recorded, or how many checklists passed a threshold.
+source: checklists is (
+  observations -> {
+    group_by:
+      checklist_id
+      site_id
+      season
+      state_province
+      country
+      observation_date
+    aggregate:
+      species_on_checklist is species_richness
+      birds_on_checklist is birds_counted
+      effort_hours_at_least is effort_hours_at_least.max()
+  }
+)
+include {
+  public:
+    #(doc) Checklist identifier, such as "S12345678".
+    checklist_id
+
+    #(doc) Site (location) identifier, such as "L100016".
+    site_id
+
+    #(doc) FeederWatch season, named by the year it starts: season 2023 runs November 2023 to April 2024.
+    season
+
+    #(doc) State or province code, such as "US-NY" or "CA-ON".
+    state_province
+
+    #(doc) Country: "US" or "CA".
+    country
+
+    #(doc) The date the count started.
+    observation_date
+
+    #(doc) Number of full species recorded on the checklist.
+    species_on_checklist
+
+    #(doc) Total birds counted on the checklist.
+    birds_on_checklist
+
+    #(doc) How long the participant watched, as the floor of a bucket: 0.001 under 1 hour, 1.001 for 1 to 4 hours, 4.001 for 4 to 8 hours, 8.001 over 8 hours.
+    effort_hours_at_least
+}
+extend {
+  primary_key: checklist_id
+
+  measure:
+    #(doc) Number of checklists.
+    checklist_count is count()
+
+    #(doc) Average number of full species recorded on a checklist.
+    avg_species_per_checklist is species_on_checklist.avg()
+
+    #(doc) Average birds counted on a checklist.
+    avg_birds_per_checklist is birds_on_checklist.avg()
+}

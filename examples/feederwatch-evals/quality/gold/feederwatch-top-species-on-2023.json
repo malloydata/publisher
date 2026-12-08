@@ -1,0 +1,55 @@
+{
+ "qid": "feederwatch-top-species-on-2023",
+ "truthQuery": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024' and SUBNATIONAL1_CODE = 'CA-ON'; group_by: name is s.american_english_name; aggregate: value is HOW_MANY.sum(); order_by: value desc, name; limit: 5 }",
+ "verifyQuery": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024' and SUBNATIONAL1_CODE = 'CA-ON'; group_by: name is s.american_english_name, SUB_ID; aggregate: n is HOW_MANY.sum() } -> { group_by: name; aggregate: value is n.sum(); order_by: value desc, name; limit: 5 }",
+ "truthRows": [
+  {
+   "name": "American Goldfinch",
+   "value": 118309
+  },
+  {
+   "name": "Dark-eyed Junco",
+   "value": 94405
+  },
+  {
+   "name": "Mourning Dove",
+   "value": 66001
+  },
+  {
+   "name": "House Sparrow",
+   "value": 62608
+  },
+  {
+   "name": "Black-capped Chickadee",
+   "value": 52144
+  }
+ ],
+ "verifyRows": [
+  {
+   "name": "American Goldfinch",
+   "value": 118309
+  },
+  {
+   "name": "Dark-eyed Junco",
+   "value": 94405
+  },
+  {
+   "name": "Mourning Dove",
+   "value": 66001
+  },
+  {
+   "name": "House Sparrow",
+   "value": 62608
+  },
+  {
+   "name": "Black-capped Chickadee",
+   "value": 52144
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on name, value"
+ },
+ "derivedAt": "2026-12-08",
+ "truthPackage": "feederwatch-truth"
+}

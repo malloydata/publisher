@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-checklists-dec-2023",
+ "truthQuery": "run: t_observations -> { where: `Year` = 2023 and `Month` = 12; aggregate: value is count(SUB_ID) }",
+ "verifyQuery": "run: t_observations -> { group_by: SUB_ID, d is concat(cast(`Year` as string), '-', cast(`Month` as string), '-', cast(`Day` as string))::date } -> { where: d ? @2023-12; aggregate: value is count() }",
+ "truthRows": [
+  {
+   "value": 43292
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 43292
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-08",
+ "truthPackage": "feederwatch-truth"
+}

@@ -1,0 +1,21 @@
+{
+ "qid": "feederwatch-sites-2020",
+ "truthQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2021'; aggregate: value is count(LOC_ID) }",
+ "verifyQuery": "run: t_observations -> { where: PROJ_PERIOD_ID = 'PFW_2021'; group_by: LOC_ID } -> { aggregate: value is count() }",
+ "truthRows": [
+  {
+   "value": 17893
+  }
+ ],
+ "verifyRows": [
+  {
+   "value": 17893
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on value"
+ },
+ "derivedAt": "2026-12-08",
+ "truthPackage": "feederwatch-truth"
+}

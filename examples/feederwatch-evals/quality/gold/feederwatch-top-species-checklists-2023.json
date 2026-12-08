@@ -1,0 +1,55 @@
+{
+ "qid": "feederwatch-top-species-checklists-2023",
+ "truthQuery": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024'; group_by: name is s.american_english_name; aggregate: value is count(SUB_ID); order_by: value desc, name; limit: 5 }",
+ "verifyQuery": "run: t_observations extend { join_one: s is t_species on SPECIES_CODE = s.species_code } -> { where: PROJ_PERIOD_ID = 'PFW_2024'; group_by: name is s.american_english_name, SUB_ID } -> { group_by: name; aggregate: value is count(); order_by: value desc, name; limit: 5 }",
+ "truthRows": [
+  {
+   "name": "Dark-eyed Junco",
+   "value": 150231
+  },
+  {
+   "name": "House Finch",
+   "value": 145377
+  },
+  {
+   "name": "Downy Woodpecker",
+   "value": 145180
+  },
+  {
+   "name": "Northern Cardinal",
+   "value": 142659
+  },
+  {
+   "name": "Mourning Dove",
+   "value": 134838
+  }
+ ],
+ "verifyRows": [
+  {
+   "name": "Dark-eyed Junco",
+   "value": 150231
+  },
+  {
+   "name": "House Finch",
+   "value": 145377
+  },
+  {
+   "name": "Downy Woodpecker",
+   "value": 145180
+  },
+  {
+   "name": "Northern Cardinal",
+   "value": 142659
+  },
+  {
+   "name": "Mourning Dove",
+   "value": 134838
+  }
+ ],
+ "agreement": {
+  "agree": true,
+  "note": "agree on name, value"
+ },
+ "derivedAt": "2026-12-08",
+ "truthPackage": "feederwatch-truth"
+}

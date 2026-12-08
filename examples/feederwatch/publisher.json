@@ -1,0 +1,5 @@
+{
+  "name": "feederwatch",
+  "version": "0.0.1",
+  "description": "Project FeederWatch winter bird counts at backyard feeders across the US and Canada, 2020-21 to 2023-24, with each site's habitat and FeederWatch's species list. The workshop's reference model. Run scripts/fetch.sh first: the data is downloaded, never committed."
+}

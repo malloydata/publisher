@@ -1,0 +1,5 @@
+# A run belongs to whoever ran it, not to this repository. The set is the questions and the
+# answer key; everything an arm produces (the record, the transcripts, the write-up, the built
+# report package) stays out.
+*/runs/
+run-package-*/
