@@ -20,14 +20,9 @@ SPDX-License-Identifier: MIT
 > [below](#decided) settle what a failing test does, where `#(test)`
 > attaches, and how custom tests are written. In the
 > [appendix](#appendix-consistency-across-dbt-extracts-and-testing), rows 1, 2 and 4 are decided,
-> and rows 3 and 5 to 8 stand as the verdicts given there. The bar is parity with dbt
-> ([section 2](#2-what-dbt-offers)) and with current test frameworks
-> ([2b](#2b-what-modern-test-frameworks-offer)). T1 takes parameterized cases, expected-refusal
-> tests, a frozen clock and zone, tolerance, `skip` and strict `xfail`, golden-file review, random
-> order with isolated state, key-aligned row diffs, JUnit XML and fixture-table defaults; later
-> phases take property tests, mutation testing, logic coverage, doc tests, watch and shard runs, and
-> keyed reconciliation diffs. Those are decided as direction; their key spellings stay sketches.
-> Open question 12 (precision) is resolved by the `tolerance.*` keys.
+> and rows 3 and 5 to 8 stand as the verdicts given there. The practices taken from current test
+> frameworks ([2b](#2b-what-modern-test-frameworks-offer); T1, T1b and later phases) are decided as
+> direction; their key spellings stay sketches. Open question 12 is resolved.
 > **Open:** the questions in [section 7](#7-open-questions-for-reviewers), each with a
 > recommendation. Feedback is most useful there.
 
@@ -67,10 +62,9 @@ than restating them.
 
 A team should be able to test a Malloy package the way they test code: fast, in CI, with no
 warehouse, and with the same tests able to run against real data on demand. The bar is parity with
-every testing capability dbt offers, and with what a current code test framework gives its users
-(parameterized cases, a frozen clock, reviewed snapshots, random order, property tests), and better
-where Malloy's semantic model allows: measures, joins, access rules and what an agent is told can
-be tested, not only tables.
+every testing capability dbt offers and every practice of a current code test framework that
+applies to a model, and better where Malloy's semantic model allows: measures, joins, access rules
+and what an agent is told can be tested, not only tables.
 
 **Principles**
 
@@ -121,14 +115,13 @@ publish, only a CI run.
 
 ## 2b. What modern test frameworks offer
 
-As each project documents it in December 2026; re-verify before relying on a detail. dbt is not
-the only bar: code test frameworks have practices a model's tests should have too. The
-[parity table](#4-parity-and-where-this-is-better) says where each lands here.
+As each project documents it in December 2026; re-verify before relying on a detail.
+[Section 4](#4-parity-and-where-this-is-better) says where each lands here.
 
 | Capability | Practice | What it offers | Needs the warehouse? |
 |---|---|---|---|
 | Parameterized cases | Go table tests, pytest `parametrize`, Vitest `test.each` | one test body run over a table of cases, each case named and reported on its own | no |
-| Expected failures as assertions | `pytest.raises`; `expect-type` and trybuild for types and compile errors | a test that passes only when the code raises the expected error, or refuses to compile with the expected message | no |
+| Expected failures as assertions | `pytest.raises`; trybuild and `tsd`'s `expectError` for compile failures | a test that passes only when the code raises the expected error, or refuses to compile with the expected message | no |
 | Controlled time | Jest fake timers, freezegun | the clock frozen or moved by the test, so code that reads the current time answers the same every run | no |
 | Approximate comparison | `pytest.approx` | floating-point values compared within a relative or an absolute tolerance | no |
 | Skips and expected failures | pytest `skip`, strict `xfail` | a known-broken test stays in the suite with a reason; under strict, one that starts passing fails the run, so a fix is noticed | no |
@@ -136,14 +129,14 @@ the only bar: code test frameworks have practices a model's tests should have to
 | Random order | pytest-randomly, `go test -shuffle` | tests run in a shuffled order, the seed printed so a failing order replays; hidden order dependence shows up as a failure | no |
 | Readable failures | pytest assertion rewriting | a failing assertion shows both values and a diff of the structures, not only that it failed | no |
 | Machine-readable results | JUnit XML | one result file every CI system reads, with each test passed, failed or skipped | no |
-| Property tests | Hypothesis, fast-check | generated inputs checked against an invariant; a failure shrinks to a minimal example and replays from its seed | no |
+| Property tests | Hypothesis, fast-check | generated inputs checked against an invariant; a failure shrinks to a minimal example, which Hypothesis saves in its example database and replays first on the next run (fast-check replays from a printed seed and path) | no |
 | Mutation testing | Stryker, mutmut | small changes made to the code under test; a change no test catches (a surviving mutant) is a gap that line coverage misses | no |
 | Branch coverage | Istanbul | which branches of each condition ran, not only which lines | no |
 | Doc tests | Rust doctests | examples in the documentation compiled and run as tests, so the documentation stays true | no |
 | Fast loops | Vitest watch, pytest `--lf`, Vitest `--shard` | rerun only what a change affects; rerun the last failures; split one suite across CI machines | no |
 | Test data builders | factory_boy, pytest fixtures | rows built from defaults plus the fields a test cares about; shared setup scoped per run, module or test | no |
 | SQL audits and unit tests | SQLMesh | audits, as above; unit tests with input and expected rows, run by default on a local DuckDB connection with the SQL transpiled to its dialect | audits yes; unit tests no by default |
-| Table diffs | Datafold-style data-diff | two tables compared by primary key: rows only in one, and the values that differ, column by column | yes |
+| Table diffs | keyed table diffs, as Datafold's open-source data-diff did (archived in 2024) | two tables compared by primary key: rows only in one, and the values that differ, column by column | yes |
 
 Almost none of these needs a warehouse, because a code framework tests code. The
 [fixture connection](#32-fixtures-the-hermetic-mechanism) is what lets a Malloy model take the same
@@ -199,10 +192,13 @@ revenue.test.malloy
 
   A column a fixture file or an inline row leaves out takes the default, and null when there is
   none. A default for a column the table does not have is a `fixture-*` finding.
-- **Layering.** A test may replace a table of its set inline with
-  `fixture_rows.<connection>.<table>=[{…}]`, stating only the columns that matter to it; the rest
-  come from the defaults. `#(test) fixture_rows.shop.orders=[{ order_total=-5 }]` is one complete
-  order with a negative total.
+- **Layering.** A test may replace tables of its set inline with
+  `fixture_rows=[{ table="<name>" rows=[{…}] }, …]`, stating only the columns that matter; the rest
+  come from the defaults. `#(test) fixture_rows=[{ table="shop.orders" rows=[{ order_total=-5 }] }]`
+  is one complete order with a negative total. The table is a quoted string, named as its fixture
+  file is (`<connection>.<table>`), so a multi-part name (`shop.analytics.orders`) is not split
+  into nested keys; how a file name escapes a multi-part name is
+  [open question 9](#7-open-questions-for-reviewers), and this string follows the same rule.
 - **Loaded once, isolated per test.** Each set is loaded once per run. Each test then sees the set
   as loaded plus its own inline rows, never another test's (a copy of the loaded database, or a
   transaction rolled back after the test; which is a runner detail).
@@ -291,7 +287,7 @@ Where a test attaches decides what it may say (D2). Keys are proposed; the set i
 
 | Placement | Kind | Keys |
 |---|---|---|
-| a named query (`query:`) | unit or access test | an expectation: exactly one of `expect.rows=[{…}]`, `expect.file="<csv>"` or the bare flag `expect.empty`, or else a refusal, `expect.refused="<outcome>"` and/or `expect.error="<code>"`; `tolerance.abs=`, `tolerance.rel=`; `fixtures="<set>"`; `fixture_rows.<connection>.<table>=[{…}]`; `givens.<NAME>=`; `cases=[{ id="…" … }, …]` |
+| a named query (`query:`) | unit or access test | an expectation: exactly one of `expect.rows=[{…}]`, `expect.file="<csv>"` or the bare flag `expect.empty`, or else a refusal, `expect.refused="<outcome>"` and/or `expect.error="<code>"`; `tolerance.abs=`, `tolerance.rel=`; `fixtures="<set>"`; `fixture_rows=[{ table="…" rows=[{…}] }]`; `givens.<NAME>=`; `cases=[{ id="…" … }, …]` |
 | a dimension or measure | field test | the bare flags `unique` and `not_null`; `accepted_values=["a","b"]`; `relationships="<source>.<field>"`; `range.min=`, `range.max=` |
 | a source | source test | `recency.field="<field>"` with its age bound; `rows.min=`, `rows.max=` |
 | any of the four | custom test (D3) | `use="<view or named query>"`, which returns the failing rows |
@@ -364,7 +360,7 @@ query: avg_basket_nets_refunds is orders -> { aggregate: avg_basket is order_tot
 
 - **Parameterized cases.** `cases=[…]` runs one named query once per case. Each case is a tag object
   with a required `id`, unique within the query, and any of `givens.*`, `expect.*`, `tolerance.*`,
-  `fixtures`, `fixture_rows.*`, `now`, `timezone`, `skip` and `xfail`. A key written beside `cases`
+  `fixtures`, `fixture_rows`, `now`, `timezone`, `skip` and `xfail`. A key written beside `cases`
   is the default for every case, and a case's own key replaces it. Each case is reported on its own
   as `<query>[<id>]`, so a CI annotation names the role that failed. A long list is written as a
   `#|(test) … |#` block; its elements need commas between them (see the parse results below). The
@@ -372,28 +368,39 @@ query: avg_basket_nets_refunds is orders -> { aggregate: avg_basket is order_tot
 - **Expected refusals.** `expect.refused="<outcome>"` passes only when the query is refused with
   that outcome, named as the [access record](access-record.md) names it: `denied_lock` (an
   `#(authorize)` lock refused the caller), `denied_filter` or `refused_surface`.
-  `expect.error="<code>"` passes only when the query fails with that error code, for a query that
-  must not compile or must fail at run time. A test may write both when it pins a refusal's
+  `expect.error="<code>"` passes only when the query fails at run time with that error code.
+  It does not cover a query that must not compile: a test file is one Malloy compile, and a compile
+  error fails the whole file, taking every test in it down, so a deliberate compile error cannot be
+  told apart from a broken one. The alternative, a must-not-compile test alone in its own file,
+  works only while nobody adds a second test to that file. Recommended: run-time errors and
+  refusals only, so every test file compiles, and check mode, `compile_model` and editors treat test
+  files like any other. A test may write both when it pins a refusal's
   outcome and its code. They are exclusive with `expect.rows`, `expect.file` and `expect.empty`: a
   test that writes a refusal key and a result key is `test-invalid`. A refusal with a different
   outcome, or a success, fails the test, and the message says what happened instead.
-- **A frozen clock and zone.** `now="<ISO timestamp>"` fixes the current time and
-  `timezone="<IANA zone>"` the query's time zone, per test or per case, with a default in the
-  set's `fixture-set.json`. It covers `now`-relative filters (`f'last 7 days'`,
-  `? now - 7 days to now`), recency tests, and any source that reads the current time, which
-  otherwise answers differently every day. Probed on 0.0.442: on DuckDB Malloy compiles `now` to
+- **A frozen clock and zone.** `now="<ISO timestamp>"` fixes Malloy's own `now`, and
+  `timezone="<IANA zone>"` sets the run's default time zone, per test or per case, with a default
+  in the set's `fixture-set.json`. It covers `now`-relative filters (`f'last 7 days'`,
+  `? now - 7 days to now`), recency tests, and any Malloy expression over `now`, which otherwise
+  answers differently every day. Probed on 0.0.442: on DuckDB Malloy compiles `now` to
   `LOCALTIMESTAMP`, and a session macro `current_localtimestamp()` that returns a fixed timestamp
   pins it (`now`, `now.day` and `? now - 7 days to now` all read the pinned time). That overrides a
   DuckDB built-in, which is not a documented interface, so the runner needs a test that catches a
-  DuckDB upgrade breaking it. What a test that reads the clock without `now=` does is
-  [open question 19](#7-open-questions-for-reviewers).
+  DuckDB upgrade breaking it.
+  - **The limit:** the macro pins only what Malloy writes as `LOCALTIMESTAMP`. A `now()` or a
+    `current_timestamp` written inside a `.sql()` source is not pinned. Such a test is reported,
+    never run silently unpinned ([open question 19](#7-open-questions-for-reviewers)), but finding
+    it means scanning hand-written SQL text, which can miss a call made through a view or a macro,
+    so the detection is best effort.
+  - **Zones:** a query's own `timezone:` statement wins over `timezone=`, as it does when the query
+    is served; the key sets only the zone a query with no `timezone:` runs in.
 - **Tolerance.** `tolerance.abs=` and `tolerance.rel=` set how far a number may be from its
   expected value; a value within either bound passes, as with `pytest.approx`. With neither, the
   defaults in [open question 12](#7-open-questions-for-reviewers) apply. Strings, integers, dates
   and timestamps always compare exactly, and null equals null.
 - **`skip` and strict `xfail`.** Both take a reason, and a bare `skip` or `xfail` with no reason
   is `test-invalid`. A skipped test does not run and reports `test-skipped`. An `xfail` test runs:
-  failing is expected and reported as `test-xfailed`, and passing fails the run as
+  failing is expected and reported as `test-xfailed`, and passing fails CI as
   `test-xpassed`, so a fix is noticed and the marker removed. Neither is a pass in the coverage
   count.
 - **Rows compare as a multiset** unless the query writes an `order_by:`; Malloy's default ordering
@@ -406,9 +413,9 @@ query: avg_basket_nets_refunds is orders -> { aggregate: avg_basket is order_tot
   accepts it by replacing the golden file, or rejects it by deleting the `.new` file.
 - For an inline `expect.rows=[…]`, `--update` rewrites the value in place in the `.malloy` file,
   and the pull request's diff is the review.
-- In CI (when `CI` is set) `--update` is refused, and a leftover `.new` file fails the run: an
+- In CI (when `CI` is set) `--update` is refused, and a leftover `.new` file fails CI: an
   expectation is never accepted by the run that checks it.
-- A golden file under `tests/expected/` that no test names is an orphan and fails the run, so a
+- A golden file under `tests/expected/` that no test names is an orphan and fails CI, so a
   renamed test cannot leave a stale expectation behind.
 
 Field and source tests sit on the model, where the author already documents the field (dbt's
@@ -463,7 +470,8 @@ Probed on Malloy 0.0.442, the version main pins, by compiling each note and read
   expect.refused="denied_lock" }]` (each element reads back as a tag object with its dotted keys
   nested), `expect.refused="…"`, `expect.error="…"`, `now="2026-03-01T09:00:00Z"`,
   `timezone="Europe/Berlin"`, `tolerance.abs=0.005`, `tolerance.rel=1e-9` (read back as the number
-  `1e-9`), `skip="…"`, `xfail="…"` and `fixture_rows.shop.orders=[{ order_total=-5 }]`. A
+  `1e-9`), `skip="…"`, `xfail="…"` and `fixture_rows=[{ table="shop.analytics.orders"
+  rows=[{ order_total=-5 }] }]`. A
   `#|(test) … |#` block note parses the same as one line. The `revenue.test.malloy` example
   above, with stub sources in place of its import, compiles and every note reads back with no parse
   log.
@@ -526,12 +534,12 @@ dbt has no counterpart for the rest; current test frameworks do
 | `pytest.raises`, compile-fail tests | `expect.refused="<outcome>"` and `expect.error="<code>"` |
 | fake timers, freezegun | `now=` and `timezone=` on a test, a case or a fixture set |
 | `pytest.approx` | `tolerance.abs=` and `tolerance.rel=` |
-| `skip`, strict `xfail` | `skip="<reason>"` and `xfail="<reason>"`; an `xfail` that passes fails the run |
+| `skip`, strict `xfail` | `skip="<reason>"` and `xfail="<reason>"`; an `xfail` that passes fails CI |
 | snapshots with review | `expect.file` golden files: `--update` writes `.new` files, `review` accepts them, CI refuses `--update`, orphans fail; inline `expect.rows` is rewritten in place |
 | random order | a shuffled order with a printed seed, per-test isolated DuckDB state, no retries |
 | assertion diffs | key-aligned row diffs ([3.7](#37-where-results-go)) |
 | JUnit XML | `--format junit` ([3.7](#37-where-results-go)) |
-| factory_boy, pytest fixtures | per-table defaults in `fixture-set.json`; a set loaded once per run, isolated per test |
+| factory_boy, pytest fixtures | per-table defaults in `fixture-set.json`, and `fixture_rows=` for inline rows; a set loaded once per run, isolated per test |
 
 ### 3.5 Checks that need no rows
 
@@ -597,7 +605,11 @@ warehouse. The checks below are proposed.
   from the expected ones) and `test-not-run` (the run was refused, timed out or did not compile)
   appear where warnings already do: `/status`, `get_status`, the Console's package warnings, and on
   `get_context` where an agent retrieves the source ("failed `unique` on `order_key`, 2h ago").
-  They come from the latest run on that version; a new version starts with none.
+  They come from the latest run on that version; a new version starts with none. A run also
+  reports `test-skipped` (a `skip=` test, not run), `test-xfailed` (an `xfail=` test that failed, as
+  expected) and `test-xpassed` (an `xfail=` test that passed, which fails CI under strict `xfail`).
+  These are results of a run, like `test-failed`: under D1 none of them touches a load, a publish or
+  serving.
 - **No row values in a warning.** A warning is visible to anyone who can read `/status`, so it
   carries counts and the test's name. Failing rows go back only to the caller who started the run.
 - **A managed offering:** scheduled data-test runs per environment, result history, alerts routed by
@@ -661,18 +673,12 @@ frameworks' ([2b](#2b-what-modern-test-frameworks-offer)).
 | Observability packages | later phase | results land where agents and reports read, not only in a report of their own |
 | — | new | access tests, join-integrity tests, stored-equals-live reconciliation, eval sets, generated and captured fixtures |
 
+The T1 and T1b practices map one to one onto keys and flags in
+[3.4](#34-configuration-parity-with-dbts-data-test-configs-and-test-framework-practice), at parity.
+The rest land later:
+
 | Test-framework capability | Parity | Here, and the phase |
 |---|---|---|
-| Parameterized cases | yes | `cases=[…]`, each case reported on its own; the main use is one access test across roles (T1) |
-| Expected failures as assertions | yes | `expect.refused` and `expect.error`: a gate that must refuse is tested like one that must admit (T1) |
-| Controlled time | yes | `now=` and `timezone=` per test, case or fixture set (T1) |
-| Approximate comparison | yes | `tolerance.abs=` and `tolerance.rel=`, with defaults for floats and decimals (T1) |
-| Skips and strict expected failures | yes | `skip=` and `xfail=`, each with a required reason; an `xfail` that passes fails the run (T1) |
-| Snapshots with review | yes | golden files with pending `.new` files, a review step, `--update` refused in CI, orphans failing, inline rewrite (T1) |
-| Random order | yes | shuffled with a printed seed, per-test isolated state, no retries (T1) |
-| Readable failures | yes, better for rows | diffs aligned on the query's grain, showing only the cells that differ (T1) |
-| Machine-readable results | yes | `--format junit` beside `--format github` and the check format (T1) |
-| Test data builders | yes | per-table defaults in `fixture-set.json`; inline rows state only what matters (T1) |
 | Property tests | yes | invariants derived from the model (additivity, monotonicity, no fan-out, access subset, stored equals live), shrunk to a reviewable fixture set (T8) |
 | Mutation testing | yes | mutants of measures, filters and joins (T4) |
 | Branch coverage | yes | `pick` and `case` arms and filter predicates reached (T4) |
@@ -697,18 +703,21 @@ frameworks' ([2b](#2b-what-modern-test-frameworks-offer)).
 
 | Phase | Contents | Depends on | Breaks |
 |---|---|---|---|
-| **T1 the route and the hermetic runner** | `test` un-reserved: attaches to source, named query, dimension and measure, keys checked per placement, sub-keys (`expect.*`, `range.*`, `recency.*`, `rows.*`, `givens.*`) checked too; the fixture connection and sets; unit, field, source, `use=` and access tests **on fixtures**; the skip rule (`*.test.malloy` and `tests/`); check mode's `--check-tests`; the check format's JSON document; a fixture run runs an extract target's query live; `cases=` with per-case results; `expect.refused` and `expect.error`; `now=` and `timezone=`; `tolerance.*`; `skip=` and strict `xfail=`; golden files (`--update` writing `.new` files, `review`, `--update` refused in CI, orphans failing, inline rewrite); random order with a printed seed and per-test isolated state, no retries; key-aligned row diffs; `--format junit`; `fixture-set.json` defaults and `fixture_rows.*` | the hosted service's scan of its deployed packages; open questions 1 to 4, 7, 9, 18 and 19; the check format's JSON document | **yes**: a deployed `#(test)` note that is misplaced, does not parse, has an unknown key or covers two or more fields stops loading; so does a near miss such as `#(tests)`, if open question 10 is accepted. Scan first |
+| **T1 the route and the hermetic runner** | `test` un-reserved: attaches to source, named query, dimension and measure, keys checked per placement, sub-keys (`expect.*`, `range.*`, `recency.*`, `rows.*`, `givens.*`, `tolerance.*`) and the keys `cases`, `fixture_rows`, `skip`, `xfail`, `now` and `timezone` checked too; the fixture connection and sets; unit, field, source, `use=` and access tests **on fixtures**; the skip rule (`*.test.malloy` and `tests/`); check mode's `--check-tests`; the check format's JSON document; a fixture run runs an extract target's query live; `cases=` with per-case results; `expect.refused` and `expect.error` (run-time only); `now=` and `timezone=`; `tolerance.*`; `skip=` and strict `xfail=`; `fixture_rows=` | the hosted service's scan of its deployed packages; open questions 1 to 4, 7, 9, 18 and 19; the check format's JSON document | **yes**: a deployed `#(test)` note that is misplaced, does not parse, has an unknown key or covers two or more fields stops loading; so does a near miss such as `#(tests)`, if open question 10 is accepted. Scan first |
+| **T1b runner practices** | random order with a printed seed and per-test isolated state, no retries; key-aligned row diffs; `--format junit`; golden-file review (`--update` writing `.new` files, `review`, `--update` refused in CI, orphans failing, inline rewrite of `expect.rows`); `fixture-set.json` table defaults, each set loaded once per run | T1's fixture connection and runner only: not the route's load checks, so not the hosted scan | nothing: runner behaviour, no load check |
 | **T2 data runs and surfacing** | `on="data"` through the serve path; the run identity; `test-runs` (v1) and MCP `run_tests`; `test-failed` and `test-not-run` as package warnings and on `get_context`; tests in the access record; the results channel for hosted deployments | T1; open questions 5, 6 and 8 | nothing: new warning codes only |
 | **T3 declared shapes** | shapes for sources; fixtures checked against shapes; the offline compile check; the upstream contract at load; `#(column) type=` read | the virtual form and the four items the dbt roadmap lists for it; shared with the dbt roadmap's P4 column pins | nothing: `#(column) type=` goes from a load failure to read |
 | **T4 contracts and coverage** | `#(contract)` downstream contracts, breaking-change classes, docs and test coverage; logic coverage (`pick` and `case` arms, filter predicates); mutation testing; doc tests from `#(doc)` examples | T3 for contracts; T1 alone for logic coverage, mutation testing and doc tests | `contract` un-reserved: the same scan as T1 |
 | **T5 join integrity** | generated join-integrity tests on the fixture set (no fan-out past the declared key) | T1 | nothing |
 | **T6 CI selection** | content-addressed results, `--select changed`, pull-request-schema data tests with deferral, `--warehouse`; watch-mode reruns of the tests a save changed, `--last-failed`, `--shard i/n` | T1, T2; the dbt roadmap's S10; watch mode (exists) | nothing |
-| **T7 reconciliation** | stored-equals-live, rollup against base, MetricFlow reconciliation; each reports a keyed diff (rows only on one side, and the cells that differ), as Datafold-style data-diff does, not only pass or fail | T2; the dbt roadmap's reconciliation harness (P1) | nothing |
+| **T7 reconciliation** | stored-equals-live, rollup against base, MetricFlow reconciliation; each reports a keyed diff (rows only on one side, and the cells that differ), as keyed table-diff tools do, not only pass or fail | T2; the dbt roadmap's reconciliation harness (P1) | nothing |
 | **T8 fixtures at scale** | generated rows, `test capture` with classification masking; property tests with shrinking (additivity, filter monotonicity, join no-fanout, access subset, stored equals live), each failure written as a reviewable fixture set and reproducible from its printed seed | T3; [classification](classification.md) (exists); T5 for join no-fanout on generated rows | nothing |
 | **T9 managed surfaces** | scheduled runs, history, alerts, UI; `store_failures`, which is held | T2; the held freshness and schedule rework | nothing |
 | **T10 eval sets and anomaly tests** | eval sets over a fixture set: the bundled `eval-loop` skill's cases, goldens, blind answerer and judge, with the server swapped for fixture connections; distribution and volume anomaly tests, which need T9's history | T1; T9 for anomaly tests | nothing |
 
-T1 and T2 alone reach parity with dbt's unit and data tests, and are hermetic over the
+Only T1's load checks on the route need the hosted scan; its fixture connection and runner do not,
+so T1b can ship as soon as the runner exists, without waiting on the scan. T1 and T2 alone reach
+parity with dbt's unit and data tests, and are hermetic over the
 `conn.table()` form. T3 is what makes the compile offline and ties testing to the dbt binding.
 
 ## 7. Open questions for reviewers
@@ -895,15 +904,19 @@ Question 12 is resolved.
     case per line without them does not parse (`Expected ',' or ']' in array`), so the
     `test-unparseable` message for a `cases=` note should say so.
 
-19. **A test that reads the clock without `now=`.**
+19. **A test that reads the clock without `now=`.** Only a run can see it, so it is a run
+    result, never a load code.
     - (a) It reads the real clock, and its answer can change from day to day.
     - (b) Every fixture run pins one fixed default instant.
-    - (c) It is `test-invalid`: the runner sees the current time in the compiled SQL, and a test
-      that reads it must set `now=`, on itself, its case or its fixture set.
+    - (c) It is reported as `test-not-run`, naming `now=` as the fix: the runner sees Malloy's
+      `now` (`LOCALTIMESTAMP`) in the compiled SQL and does not run the test until `now=` is set
+      on it, its case or its fixture set.
 
     **Recommend (c).** A default instant (b) hides the dependence and makes "last 7 days" mean an
-    arbitrary week; (a) brings back the failures a frozen clock exists to remove. Under (c) the
-    first run of such a test says what to add.
+    arbitrary week; (a) brings back the failures a frozen clock exists to remove. Malloy's own
+    `now` is found reliably, because Malloy writes it. A current-time call inside a `.sql()`
+    source cannot be pinned even with `now=`; the runner reports it the same way when its scan of
+    the SQL text finds one, and the scan is best effort ([3.3](#33-writing-a-test)).
 
 **Held, not for now:** where data-test schedules live (the package or the environment); "new data
 arrived" as the trigger for data tests; `freshness.max` on stored tables; `store_failures`; and
