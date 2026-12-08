@@ -67,13 +67,12 @@ describe("first-boot readiness line", () => {
       const lines = readyLines();
       expect(lines).toHaveLength(1);
       // The URL host/port are the ones the server was actually started with,
-      // so a script can dial what the line says. The counts include the
-      // built-in logs environment and its package.
+      // so a script can dial what the line says.
       expect(lines[0]).toMatch(
          new RegExp(
             `^PUBLISHER_READY url=http://127\\.0\\.0\\.1:${server.restPort} ` +
                `mcp=http://127\\.0\\.0\\.1:\\d+ ` +
-               `environments=2 packages=2 load_errors=0$`,
+               `environments=1 packages=1 load_errors=0$`,
          ),
       );
    });

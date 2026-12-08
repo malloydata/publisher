@@ -14,7 +14,7 @@ import { Settings } from "../settings";
  * points the settings at a server root a spec already made instead.
  */
 export interface SettingsInput {
-   env?: Record<string, string>;
+   env?: Record<string, string | undefined>;
    argv?: string[];
    file?: Record<string, unknown> | string;
    cwd?: string;
@@ -51,6 +51,14 @@ export function installSettings(input: SettingsInput = {}): {
          argv: input.argv ?? [],
          env: {
             NODE_ENV: process.env.NODE_ENV,
+            // The logs store is off unless a spec names the variable: with
+            // it on, every EnvironmentStore a spec builds also sets up the
+            // built-in `logs` environment (logs_off_by_default.ts). A spec
+            // about the settings themselves passes it as undefined, to see
+            // the registry's own default.
+            ...(input.env && "PUBLISHER_LOGS_ENABLED" in input.env
+               ? {}
+               : { PUBLISHER_LOGS_ENABLED: "false" }),
             // Strict-origin mode's origin is a DuckDB connection with
             // setupSQL (conformance/strict_origin.ts); off by default.
             ...(process.env.PUBLISHER_TEST_STRICT_ORIGIN === "1"
@@ -112,4 +120,19 @@ export function installVariables(
    return () => {
       Settings.install(previous);
    };
+}
+
+/**
+ * {@link withSettings}, but with the registry's own default for every
+ * setting, the logs store's included: for a spec about the settings
+ * themselves.
+ */
+export function withRegistrySettings<T>(
+   input: SettingsInput,
+   fn: (context: SettingsContext) => T,
+): T {
+   return withSettings(
+      { ...input, env: { PUBLISHER_LOGS_ENABLED: undefined, ...input.env } },
+      fn,
+   );
 }
