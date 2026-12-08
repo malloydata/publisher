@@ -511,6 +511,56 @@ describe("an extract's staged origin read", () => {
       }
    });
 
+   // Open descriptors are counted from /dev/fd, which Windows does not have.
+   it.skipIf(process.platform === "win32")(
+      "closes its file when the read fails at the origin, is cancelled, or lacks a key",
+      async () => {
+         const openFiles = () => fs.readdirSync("/dev/fd").length;
+         const origin = (
+            stream: () => AsyncIterable<Record<string, unknown>>,
+         ) => ({ name: "fake", runSQLStream: stream }) as never;
+         const failing = async function* () {
+            yield { id: 1, __publisher_total: 2 };
+            throw new Error("the origin dropped its connection");
+         };
+         const cancel = new AbortController();
+         const cancelled = async function* () {
+            yield { id: 1, __publisher_total: 2 };
+            cancel.abort();
+            yield { id: 2, __publisher_total: 2 };
+         };
+         const keyless = async function* () {
+            yield { id: 1, __publisher_total: 2 };
+            yield { __publisher_total: 2 };
+         };
+         const reads = [
+            [failing, {}, "the origin dropped its connection"],
+            [cancelled, { signal: cancel.signal }, "the build was cancelled"],
+            [keyless, {}, "row 2 of the origin's read has no value for id"],
+         ] as const;
+         const staging = await stagingDirectory();
+         try {
+            const before = openFiles();
+            for (let round = 0; round < 10; round++) {
+               for (const [stream, options, message] of reads) {
+                  await expect(
+                     stageOriginRead(
+                        { connection: origin(stream) },
+                        "SELECT id FROM t",
+                        [{ name: "id", type: "BIGINT" }],
+                        staging.dir,
+                        options,
+                     ),
+                  ).rejects.toThrow(message);
+               }
+            }
+            expect(openFiles()).toBe(before);
+         } finally {
+            await staging.remove();
+         }
+      },
+   );
+
    it("reads a sample once, so its own total agrees with its rows", async () => {
       const staging = await stagingDirectory();
       try {

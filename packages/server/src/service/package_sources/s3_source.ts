@@ -4,7 +4,6 @@
 import { GetObjectCommand, type S3 } from "@aws-sdk/client-s3";
 import * as fs from "fs";
 import * as path from "path";
-import { Writable } from "stream";
 import { EnvironmentNotFoundError } from "../../errors";
 import { logger } from "../../logger";
 import {
@@ -20,16 +19,35 @@ export function isS3URL(location: string): boolean {
 }
 
 /**
- * Stream an object's body to `filePath`, settling when the file is written.
- * Awaited, so an error mid-transfer (the network, the disk) rejects the
- * download rather than surfacing as an unhandled rejection.
+ * Write an object's body to `filePath` chunk by chunk, each write awaited,
+ * so memory stays at one chunk and nothing waits on a stream's `drain`
+ * (which Bun's `fs.WriteStream` can fail to emit). An error mid-transfer
+ * (the network, the disk) cancels the body, closes the file and rejects the
+ * download, rather than surfacing as an unhandled rejection.
  */
 async function writeBody(
-   body: { transformToWebStream(): ReadableStream },
+   body: { transformToWebStream(): ReadableStream<Uint8Array> },
    filePath: string,
 ): Promise<void> {
-   const file = fs.createWriteStream(filePath);
-   await body.transformToWebStream().pipeTo(Writable.toWeb(file));
+   const reader = body.transformToWebStream().getReader();
+   const out = await fs.promises.open(filePath, "w").catch(async (error) => {
+      await reader.cancel(error).catch(() => undefined);
+      throw error;
+   });
+   try {
+      for (
+         let chunk = await reader.read();
+         !chunk.done;
+         chunk = await reader.read()
+      ) {
+         await out.writeFile(chunk.value);
+      }
+   } catch (error) {
+      await reader.cancel(error).catch(() => undefined);
+      await out.close().catch(() => undefined);
+      throw error;
+   }
+   await out.close();
 }
 
 /** Every object under an S3 prefix, or one archive extracted. */

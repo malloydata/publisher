@@ -449,10 +449,30 @@ describe("a package's extract-bound connection", () => {
       expect(refused.schemas).toEqual({});
    });
 
-   it("refuses .sql(), with the contract's wording", async () => {
-      const answer = await bound.fetchSchemaForSQLStruct();
-      expect(answer.error).toBe(
-         "extract-raw-sql: A .sql() source on 'credible' is refused in a package that declares extracts into 'credible': its SQL would run on the storage destination's session, which reads every package's tables. Read the table with credible.table() instead.",
+   it("answers .sql() with its tables moved as a .table() path's are, held to its scope", async () => {
+      const sqlSource = (selectStr: string) =>
+         bound.fetchSchemaForSQLStruct(
+            { connection: "credible", selectStr },
+            {},
+         );
+      const answer = await sqlSource(
+         "SELECT customer_name FROM customers WHERE customer_name <> 'customers'",
+      );
+      expect(answer.error).toBeUndefined();
+      expect(answer.structDef?.selectStr).toBe(
+         "SELECT customer_name FROM credible.main.customers WHERE customer_name <> 'customers'",
+      );
+      expect(answer.structDef?.connection).toBe("credible");
+      expect(answer.structDef?.fields.map((f) => f.name)).toEqual([
+         "customer_name",
+      ]);
+      // A declared target is read through its .table(), never main's table.
+      expect((await sqlSource("SELECT * FROM main.orders")).error).toBe(
+         "A .sql() source on 'credible' names 'main.orders', the extract target credible.orders: read an extract through its target's .table()",
+      );
+      // A schema the managed connection does not read is refused as on it.
+      expect((await sqlSource("SELECT * FROM crm.secret")).error).toBe(
+         "A .sql() source on managed connection 'credible' names 'crm.secret', which it may not: a managed connection reads only its own catalog's tables, in the catalog's main schema or one its readableSchemas lists.",
       );
    });
 
@@ -519,12 +539,10 @@ describe("a package's extract-bound connection", () => {
       expect(escaped.rows).toEqual([{ q: "'", e: address, [address]: "Acme" }]);
       // Under another schema's qualifier it is not the extract's name.
       expect(
-         errorReason(
-            await failureOf(
-               bound.runSQL(`SELECT name FROM credible.main."${address}"`),
-            ),
+         await failureOf(
+            bound.runSQL(`SELECT name FROM credible.main."${address}"`),
          ),
-      ).not.toBe(undefined);
+      ).toBeInstanceOf(BadRequestError);
       // DuckDB's own error echoes the renamed statement: never shown.
       const unknownColumn = await failureOf(
          bound.runSQL(
@@ -541,10 +559,8 @@ describe("a package's extract-bound connection", () => {
       ).toBe(false);
       // Unqualified, it is never renamed, and so never read.
       expect(
-         errorReason(
-            await failureOf(bound.runSQL(`SELECT name FROM ${address}`)),
-         ),
-      ).toBe("EXTRACT_SQL_REFUSED");
+         await failureOf(bound.runSQL(`SELECT name FROM ${address}`)),
+      ).toBeInstanceOf(BadRequestError);
       // Its bound generation's columns now answer the schema, at its address.
       const { schemas } = await bound.fetchSchemaForTables({ k: "orders" }, {});
       expect(schemas.k.tablePath).toBe(`credible.extracts.${address}`);
@@ -604,21 +620,47 @@ describe("a package's extract-bound connection", () => {
       }
    });
 
-   it("refuses, before it runs, every statement that names anything but its own bound generations and the managed database's schemas", async () => {
+   it("reads another table of the extract schema by its physical name, as any reader of the database may", async () => {
       const other = binderFor(
-         "other2",
-         writePackage("other2", { "o.malloy": SALES }),
+         "other3",
+         writePackage("other3", { "o.malloy": SALES }),
       );
       const theirs = (await other.lookup("credible")) as ExtractBoundConnection;
       const theirAddress = [...theirs.addresses][0];
-      await generation(theirAddress, 1, `SELECT 'B-SECRET' AS name`);
+      await generation(theirAddress, 1, `SELECT 'B-ROWS' AS name`);
+      // Another package's extract generation, and its own unbound one.
+      expect(
+         (
+            await bound.runSQL(
+               `SELECT (SELECT max(name) FROM credible.extracts.${theirAddress}__g1) AS theirs`,
+            )
+         ).rows,
+      ).toEqual([{ theirs: "B-ROWS" }]);
+      expect(
+         (
+            await bound.runSQL(
+               `SELECT name FROM credible.extracts.${address}__g2`,
+            )
+         ).rows,
+      ).toEqual([{ name: "Acme v2" }]);
+      // By .table() too, named in full in the destination's extract schema.
+      const byTable = await bound.fetchSchemaForTables(
+         { k: `credible.extracts.${theirAddress}__g1` },
+         {},
+      );
+      expect(byTable.errors).toEqual({});
+      expect(byTable.schemas.k.tablePath).toBe(
+         `credible.extracts.${theirAddress}__g1`,
+      );
+      // An address no build writes is no base table.
+      const error = await failureOf(
+         bound.runSQL(`SELECT * FROM credible.extracts.${theirAddress}`),
+      );
+      expect(error).toBeInstanceOf(BadRequestError);
+   });
+
+   it("refuses, before it runs, every statement that names anything past the managed database's schemas and the extract schema", async () => {
       for (const sql of [
-         // Another package's extract, by its computable names.
-         `SELECT * FROM credible.extracts.${theirAddress}__g1`,
-         `SELECT * FROM credible.extracts.${theirAddress}`,
-         `SELECT (SELECT max(name) FROM credible.extracts.${theirAddress}__g1) AS leak`,
-         // Its own generation that is not the bound one.
-         `SELECT * FROM credible.extracts.${address}__g2`,
          // Unqualified: only a CTE the statement declares.
          `SELECT * FROM ${address}__g1`,
          `SELECT * FROM extracts.${address}__g1`,
@@ -632,14 +674,10 @@ describe("a package's extract-bound connection", () => {
          `SELECT 1 AS one; SELECT name FROM credible.extracts.${address}`,
       ]) {
          const error = await failureOf(bound.runSQL(sql));
-         expect([sql, errorReason(error)]).toEqual([
-            sql,
-            "EXTRACT_SQL_REFUSED",
-         ]);
-         // Tables as the model writes them: never a bound generation, an
-         // address, or another package's table.
+         expect([sql, error instanceof BadRequestError]).toEqual([sql, true]);
+         // Tables as the model writes them: never a bound generation or an
+         // address.
          const message = String((error as Error).message);
-         expect(message).not.toContain("B-SECRET");
          expect([sql, /__x[0-9a-f]{16}|__g[0-9]/.test(message)]).toEqual([
             sql,
             false,

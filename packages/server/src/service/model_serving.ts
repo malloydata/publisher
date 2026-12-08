@@ -69,7 +69,6 @@ import {
    AccessDeniedError,
    BadRequestError,
    ExtractRefinementRefusedError,
-   ExtractSqlRefusedError,
    ExtractTimezoneRefusedError,
    ExtractUnavailableError,
    IndexSourceUnbuiltError,
@@ -1927,7 +1926,6 @@ function extractRefusalReasonOf(
    }
    if (error instanceof ExtractRefinementRefusedError) return "refinement";
    if (error instanceof ExtractTimezoneRefusedError) return "timezone";
-   if (error instanceof ExtractSqlRefusedError) return "sql";
    return undefined;
 }
 
