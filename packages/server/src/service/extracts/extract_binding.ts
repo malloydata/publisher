@@ -317,6 +317,12 @@ export class ExtractDeclarationError extends BadRequestError {
    }
 }
 
+/** The origin-state codes of an origin that could not be described. */
+const UNDESCRIBED_CODES: ReadonlySet<string> = new Set([
+   "extract-origin-unreachable",
+   "extract-origin-incompatible",
+]);
+
 /** A refusal of one extract at load: its finding's code, message and, when known, why. */
 interface ExtractRefusal {
    code: string;
@@ -4697,9 +4703,25 @@ export class ExtractBinder {
       const bound = await this.boundConnections(scan);
       const all: { target: BoundTarget; refusal?: ExtractRefusal }[] = [];
       const destinationOf = new Map<string, ExtractDestination | undefined>();
+      const entries = this.manifestEntries();
       for (const connection of bound.values()) {
+         // A finding about what the origin holds, with no generation bound,
+         // refuses the extract alone (`loadOutcome`), and nothing builds it
+         // until a load no longer finds it. An origin that could not be
+         // described is built once it answers.
+         const refusedAlone = new Map(
+            (await connection.loadVerdicts(entries))
+               .filter(
+                  (v) =>
+                     v.finding &&
+                     !UNDESCRIBED_CODES.has(v.finding.code) &&
+                     loadOutcome(v.finding, v.generationBound) === "refused",
+               )
+               .map((v) => [v.declaration, v.finding!]),
+         );
          for (const t of await connection.boundTargets()) {
-            all.push(t);
+            const refusal = t.refusal ?? refusedAlone.get(t.target.declaration);
+            all.push({ target: t.target, ...(refusal ? { refusal } : {}) });
             destinationOf.set(t.target.address, connection.destination);
          }
       }

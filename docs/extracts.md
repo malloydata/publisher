@@ -1111,6 +1111,11 @@ hand-written extract and a generated one alike:
 | the origin's state: `extract-origin-unreachable`, `extract-origin-incompatible`, `extract-type-unmapped`, `extract-numeric-unconstrained`, `extract-collation-unacknowledged`, `extract-collation-unsupported`, `extract-watermark-unsupported` | that extract alone is refused: its readers fail `EXTRACT_REFUSED`, `/status` reports it `refused` with its `finding`, and the rest of the package serves | it holds: it stays `bound` and keeps serving that generation, with `finding` set and a package warning naming the finding, and its next build fails without changing what serves |
 | `extract-upstream-refused` | that extract alone is refused, as above | that extract alone is refused: it reads a stored table the build plan refused, and is never built from the origin's raw rows |
 
+An extract refused alone by a finding about what its origin holds (every origin-state code but
+`extract-origin-unreachable` and `extract-origin-incompatible`) carries that finding as its plan
+entry's `refusal`, so no build runs it until a load no longer finds it. One whose origin could not
+be described is built once the origin answers.
+
 An extract's address is computed from its text and its connections' dataset identities, and a
 connection's dataset identity is read from the environment's configuration of it, never from the
 connection opened or from an answer of its origin. So an origin that is down still leaves the

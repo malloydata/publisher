@@ -939,6 +939,15 @@ query: sibling_extract is pg.table('main.src_orders') -> { select: id }
             "tagged_extract.tags is sql native on pg; no DuckDB type holds it exactly",
          ],
       ]);
+      // Nothing builds it: its plan entry carries the refusal.
+      expect(
+         (await alone.planExtracts())
+            .map((p) => [p.target, p.refusal?.code])
+            .sort(),
+      ).toEqual([
+         ["credible.sibling", undefined],
+         ["credible.tagged", "extract-type-unmapped"],
+      ]);
       await generation(t, 1, `SELECT 1 AS id`);
       // A bound generation outlasts it, serving, with a package warning
       // naming the finding.
