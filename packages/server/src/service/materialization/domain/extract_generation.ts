@@ -185,9 +185,22 @@ export function namesExtractGeneration(table: string | undefined): boolean {
    return /__x[0-9a-f]{16}__g[1-9][0-9]*$/i.test(table ?? "");
 }
 
+/**
+ * Every extract table a statement or its text names, qualified up to
+ * `catalog.schema.`: an address (`<target>__x<16 hex>`, or `__xrefused`
+ * for one refused at load) or a generation of one (`…__g<n>`).
+ */
+export const EXTRACT_TABLE_NAME =
+   /(?:[A-Za-z0-9_]+\.){0,2}[A-Za-z0-9_]+__x(?:[0-9a-f]{16}|refused)(?:__g[0-9]+)?\b/g;
+
+/** What every generation table of `address` begins with: `<address>__g`. */
+export function generationPrefix(address: string): string {
+   return `${address}__g`;
+}
+
 /** The table a generation of `address` is written to: `<address>__g<generation>`. */
 export function generationTable(address: string, generation: number): string {
-   return `${address}__g${generation}`;
+   return `${generationPrefix(address)}${generation}`;
 }
 
 /**
@@ -198,7 +211,7 @@ export function tableGeneration(
    table: string | undefined,
    address: string,
 ): number | undefined {
-   const prefix = `${address}__g`;
+   const prefix = generationPrefix(address);
    if (typeof table !== "string" || !table.startsWith(prefix)) {
       return undefined;
    }

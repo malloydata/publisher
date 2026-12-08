@@ -38,8 +38,6 @@ import { logger } from "../../../logger";
 import { connectionTypeOf } from "../../connection_type";
 import { renameIdentifiers } from "../../extracts/extract_rename";
 import { boundCatalogReads } from "../../managed_catalog_scope";
-import { quoteIdentifier } from "../../quoting";
-import { STORAGE_DIALECT } from "../domain/dialect";
 import {
    chainedDataAsOf,
    extractManifestEntry,
@@ -59,16 +57,14 @@ import {
 } from "./extract_build_errors";
 import {
    afterCommitFailed,
-   claimGeneration,
    confirmedApart,
    ensureAddressHead,
-   settleCommit,
-   quoted,
    refuseWrittenGeneration,
-   rowCountOf,
    rowsOf,
    siteOf,
    type Site,
+   confirmedWithRowCount,
+   fullGenerationCommit,
 } from "./extract_catalog";
 import {
    commitDelta,
@@ -78,11 +74,9 @@ import {
 } from "./extract_delta";
 import { reportSourceBuilt, reportSourceFailed } from "./run_telemetry";
 import {
-   addedColumns,
    ORIGIN_BUILDS,
    originReadFor,
    plainRead,
-   refuseOnFindings,
    DESCRIBED_PASSTHROUGHS,
    refuseReservedOutputs,
    STAGED_ORIGINS,
@@ -93,7 +87,6 @@ import {
    describedColumns,
 } from "./extract_staged_build";
 import type { OriginDescribe } from "../host";
-import type { OriginRowStream } from "../../extracts/staged_origin_read";
 import type { ExtractDescribedColumn } from "../../extracts/extract_types";
 import {
    buildGeneration,
@@ -127,11 +120,6 @@ export interface ExtractBuildContext {
     */
    describeOrigin?: OriginDescribe;
    /**
-    * A generation of upstream `target` (lower case) the run neither wrote
-    * nor was given: a standalone run's newest of it. Absent: none.
-    */
-   upstreamGeneration?(target: string): EchoedGeneration | undefined;
-   /**
     * For an extract over stored tables (`PlannedExtract.storedUpstreams`):
     * its query routed over the stored tables of the run, and what it read
     * (materialization_service.ts). Throws `ExtractBuildRefusedError` when
@@ -144,8 +132,6 @@ export interface ExtractBuildContext {
    deps?: BuildSessionDeps;
    /** Test seam for the origins' exact reads. */
    originReads?: ExtractOriginReads;
-   /** Test seam for the staged origins' row streamers. */
-   originStreams?: ReadonlyMap<string, OriginRowStream>;
    /**
     * The run's query-metadata layers: each origin read carries the origin
     * connection's default and enforced metadata, the package's declared
@@ -305,7 +291,7 @@ async function buildOne(
    const site = siteOf(order.planned.destination!.name, context.environment);
    const nonce = randomUUID();
    const chained = order.planned.upstreams.length > 0;
-   const upstreams = chained ? upstreamsOf(order, written, context) : [];
+   const upstreams = chained ? upstreamsOf(order, written) : [];
    // Over stored tables, it reads their tables, never the origin's raw rows.
    const stored = (order.planned.storedUpstreams ?? []).length
       ? await storedReadOf(order, context)
@@ -387,17 +373,13 @@ async function storedReadOf(
    return read;
 }
 
-/** Each upstream generation a chained build reads: this run's, else the echoed, else the run's own record. */
+/** Each upstream generation a chained build reads: this run's, else the echoed. */
 function upstreamsOf(
    order: ExtractBuildOrder,
    written: ReadonlyMap<string, Written>,
-   context: ExtractBuildContext,
 ): EchoedGeneration[] {
    return order.planned.upstreams.map((target) => {
-      const generation =
-         written.get(target) ??
-         order.upstreamEntries[target] ??
-         context.upstreamGeneration?.(target);
+      const generation = written.get(target) ?? order.upstreamEntries[target];
       if (!generation) {
          throw new ExtractBuildRefusedError(
             `no generation of its upstream ${target} is built in this run or named in its instruction's extract.upstreams`,
@@ -502,7 +484,7 @@ async function buildFromOrigin(
       return buildStagedGeneration(
          order,
          site,
-         { connection, ...(config ? { config } : {}) },
+         { connection },
          staged,
          nonce,
          context.describeOrigin,
@@ -511,9 +493,6 @@ async function buildFromOrigin(
             ...(queryMetadata ? { queryMetadata } : {}),
             ...(context.originReads
                ? { originReads: context.originReads }
-               : {}),
-            ...(context.originStreams
-               ? { originStreams: context.originStreams }
                : {}),
          },
       );
@@ -575,52 +554,22 @@ async function buildFromOrigin(
       });
       return confirmDelta(site, order, applied!);
    }
-   let claimed = false;
-   let committed = false;
+   const commit = fullGenerationCommit(order, site, nonce, read);
    const built = await buildGeneration({
       ...common,
       declaredColumns: planned.columns,
       extract: {
-         beforeCommit: async (session) => {
-            // In the transaction: a finding rolls the table back.
-            const target = quoted(
-               site.destinationName,
-               site.schema,
-               order.table,
-            );
-            await refuseOnFindings(session, target, read);
-            for (const added of addedColumns(read)) {
-               await session.runSQL(
-                  `ALTER TABLE ${target} DROP COLUMN ${quoteIdentifier(added, STORAGE_DIALECT)}`,
-               );
-            }
-            await claimGeneration(
-               session,
-               site,
-               planned.address,
-               order.generation,
-               nonce,
-               planned.decision,
-            );
-            claimed = true;
-         },
-         afterCommit: () => {
-            committed = true;
-         },
+         beforeCommit: commit.beforeCommit,
+         afterCommit: commit.afterCommit,
       },
    }).catch(async (error: unknown) => {
-      await settleCommit(error, order, site, nonce, { claimed, committed });
+      await commit.settle(error);
       return undefined;
    });
-   const checks = new Set(addedColumns(read));
    const confirmed = await confirmedApart(site, order, async () => ({}));
    return {
       ...confirmed,
-      schema: (built?.schema ?? []).flatMap((c) =>
-         c.name && c.type && !checks.has(c.name)
-            ? [{ name: c.name, type: c.type }]
-            : [],
-      ),
+      schema: commit.columns(built?.schema ?? []),
       rowCount: built?.rowCount ?? null,
       ...(typeof built?.readCost?.bytesScanned === "number"
          ? { readBytes: built.readCost.bytesScanned }
@@ -662,7 +611,7 @@ async function buildChained(
          "its query reads a table of the managed database besides the package's own extracts, which a chained build does not read",
       );
    }
-   const state = { claimed: false, committed: false };
+   const commit = fullGenerationCommit(order, site, nonce, plainRead());
    const written = await withDestinationSession(
       site,
       { purpose: "extract_build", build: true, signal: context.signal },
@@ -700,37 +649,22 @@ async function buildChained(
                nonce,
             );
          }
-         const target = quoted(site.destinationName, site.schema, order.table);
-         const schema = await createTableAndDescribe(session, target, sql, {
-            writeOnce: true,
-            beforeCommit: async () => {
-               await claimGeneration(
-                  session,
-                  site,
-                  planned.address,
-                  order.generation,
-                  nonce,
-                  planned.decision,
-               );
-               state.claimed = true;
+         const schema = await createTableAndDescribe(
+            session,
+            commit.target,
+            sql,
+            {
+               writeOnce: true,
+               beforeCommit: () => commit.beforeCommit(session),
+               afterCommit: commit.afterCommit,
             },
-            afterCommit: () => {
-               state.committed = true;
-            },
-         });
-         return schema.flatMap((c) =>
-            c.name && c.type ? [{ name: c.name, type: c.type }] : [],
          );
+         return commit.columns(schema);
       },
    ).catch(async (error: unknown) => {
-      await settleCommit(error, order, site, nonce, state);
+      await commit.settle(error);
       return [];
    });
    if (!Array.isArray(written)) return confirmDelta(site, order, written);
-   return {
-      ...(await confirmedApart(site, order, (session, snapshot) =>
-         rowCountOf(session, site, order, snapshot),
-      )),
-      schema: written,
-   };
+   return { ...(await confirmedWithRowCount(site, order)), schema: written };
 }

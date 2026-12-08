@@ -398,6 +398,26 @@ describe("a package's extract-bound connection", () => {
       expect(await sales.lookup("credible")).toBe(bound);
    });
 
+   it("scrubs a served text: its own extract named by its target, another package's by no name", async () => {
+      const other = binderFor(
+         "other_scrub",
+         writePackage("other_scrub", { "o.malloy": SALES }),
+      );
+      const theirs = [
+         ...((await other.lookup("credible")) as ExtractBoundConnection)
+            .addresses,
+      ][0];
+      const shown = sales.scrubbed(
+         `{"tablePath":"credible.extracts.${address}__g2","other":"credible.extracts.${theirs}"}`,
+      );
+      expect(shown).toBe(
+         `{"tablePath":"credible.orders","other":"a table that is not one of this package's extracts"}`,
+      );
+      expect(other.scrubbed(`credible.extracts.${address}`)).toBe(
+         "a table that is not one of this package's extracts",
+      );
+   });
+
    it("is undefined for a connection the package declares no extract into", async () => {
       expect(await sales.lookup("other_conn")).toBeUndefined();
    });

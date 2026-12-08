@@ -14,7 +14,7 @@
 import type { GivenValue } from "@malloydata/malloy";
 import type { Materialization } from "../../../../src/storage/DatabaseInterface";
 import { DATA_FILES, POSTGRES_RAW_MODEL, RAW_MODEL } from "./data";
-import { type ExtractOrigin, type KnownBug } from "./extract_expectations";
+import { type ExtractOrigin } from "./extract_expectations";
 import type { Tolerance } from "./field_difference";
 
 export interface ExtractQuery {
@@ -31,8 +31,6 @@ export interface ExtractQuery {
    expect?: "extract" | "live" | "refused" | "denied";
    /** With `refused` or `denied`: text the served refusal's message holds. */
    refusal?: string;
-   /** A known bug its answer shows. */
-   bug?: KnownBug;
    /** Metadata differences it may have from live's, each named; none by default. */
    tolerate?: Tolerance[];
    /** The origins it runs on (default the shape's). */
@@ -53,8 +51,6 @@ export interface ExtractShape {
    queries: ExtractQuery[];
    /** The extract package must fail to load, its error holding this text. */
    loadRefusal?: string | Partial<Record<ExtractOrigin, string>>;
-   /** A known bug keeps it from loading. */
-   bug?: KnownBug;
    /** Each build must fail every extract with this text, and nothing else. */
    buildFailure?: string;
    /**
