@@ -70,18 +70,41 @@ and what an agent is told can be tested, not only tables.
 
 1. **Hermetic by default.** A test's result depends only on files in the repository: no
    credentials, no network, no warehouse. Running against the warehouse is an explicit mode.
-2. **One declaration, several checks.** A declared shape (a Malloy `type:`) is what the model
+2. **Depend on declared shapes; inject the data.** A source written `shop.virtual('orders')::OrdersT`
+   depends on the shape `OrdersT`, an interface, not on a warehouse relation. The `virtualMap` entry
+   for the handle is the binding, and it injects the implementation: a fixture table in a unit
+   test, generated rows in a property test, a captured sample, a pull request's schema, or the
+   production relation when serving. The model never changes between them. This is dependency
+   injection, or ports and adapters: depend on an abstraction and supply the concrete thing at the
+   boundary. The same `orders.malloy` is bound to `tests/fixtures/small_shop` in a test and to
+   `shop.orders` in production:
+
+   ```
+   handle 'orders' on connection 'shop'
+     test run:  → the fixture table loaded from tests/fixtures/small_shop/shop.orders.csv
+     serving:   → shop.orders
+   ```
+
+   It buys hermetic, fast tests with no warehouse; the same test run against different
+   implementations (`on="fixtures"`, `on="data"`, `on="both"`); substitutable test doubles
+   ([3.2](#32-fixtures-the-hermetic-mechanism)); a contract test for every binding, since each
+   bound relation is checked against the shape with the compiler's own codes
+   (`user-type-field-missing`, `user-type-type-mismatch`; the runner and the load make that check,
+   as [below](#declared-shapes-and-what-malloy-does-today) says); and models composed from other models' declared outputs, each one
+   injectable on its own. The first phase gets there by a cruder route, the connection swap
+   ([3.2](#32-fixtures-the-hermetic-mechanism)); declared shapes (T3) are the target.
+3. **One declaration, several checks.** A declared shape (a Malloy `type:`) is what the model
    compiles against, what fixtures are checked against, and what the warehouse relation is checked
    against.
-3. **Tests are Malloy.** A test is a query. No YAML dialect, no templating.
-4. **One result format.** Every check (compile, unit, data, recency, contract, reconciliation)
+4. **Tests are Malloy.** A test is a query. No YAML dialect, no templating.
+5. **One result format.** Every check (compile, unit, data, recency, contract, reconciliation)
    reports through the [shared check format](check-format.md); `--format github` and
    `--format junit` are renderings of it.
-5. **A test result is a signal** (D1). `severity=` routes CI: fail where the model owner owns the
+6. **A test result is a signal** (D1). `severity=` routes CI: fail where the model owner owns the
    fix, warn where the data owner does. In Publisher, nothing a test finds stops a load, a publish
    or a source serving; whether a host may gate on results is
    [open question 17](#7-open-questions-for-reviewers).
-6. **Open source first.** The declaration surface, the runner and the checks land in Malloy and the
+7. **Open source first.** The declaration surface, the runner and the checks land in Malloy and the
    open-source Publisher. A managed offering adds scheduling, history, alerting and UI.
 
 ## 2. What dbt offers
@@ -134,6 +157,7 @@ As each project documents it in December 2026; re-verify before relying on a det
 | Branch coverage | Istanbul | which branches of each condition ran, not only which lines | no |
 | Doc tests | Rust doctests | examples in the documentation compiled and run as tests, so the documentation stays true | no |
 | Fast loops | Vitest watch, pytest `--lf`, Vitest `--shard` | rerun only what a change affects; rerun the last failures; split one suite across CI machines | no |
+| Dependency injection and test doubles | dependency injection; ports and adapters (hexagonal architecture); test doubles as Meszaros names them in _xUnit Test Patterns_ (stub, fake, mock, spy, dummy) | code depends on an interface, and the test supplies the implementation at the boundary: a stub with canned answers, a fake that works but is not production-grade; the code under test does not change | no |
 | Test data builders | factory_boy, pytest fixtures | rows built from defaults plus the fields a test cares about; shared setup scoped per run, module or test | no |
 | SQL audits and unit tests | SQLMesh | audits, as above; unit tests with input and expected rows, run by default on a local DuckDB connection with the SQL transpiled to its dialect | audits yes; unit tests no by default |
 | Table diffs | keyed table diffs, as Datafold's open-source data-diff did (archived in 2024) | two tables compared by primary key: rows only in one, and the values that differ, column by column | yes |
@@ -141,7 +165,9 @@ As each project documents it in December 2026; re-verify before relying on a det
 Almost none of these needs a warehouse, because a code framework tests code. The
 [fixture connection](#32-fixtures-the-hermetic-mechanism) is what lets a Malloy model take the same
 practices: once the warehouse is replaced by in-process DuckDB, a test of a measure is as cheap as a
-unit test of a function.
+unit test of a function. The dependency-injection row underlies the others: a model that
+depends on a declared shape, not on a relation, can be handed any implementation of that shape
+([principle 2](#1-goal)).
 
 ## 3. The design
 
@@ -161,6 +187,22 @@ unit test of a function.
 | **Eval set** | an agent answers the set's questions correctly: a blind answerer answers each case, and a judge scores the answer against the case's verified golden and which entities retrieval delivered, as the bundled `eval-loop` skill runs it | a served package (a fixture set in T10) | none |
 
 ### 3.2 Fixtures: the hermetic mechanism
+
+A fixture is an injected implementation of a declared shape
+([principle 2](#1-goal)). The shape is the interface the model is written against; a fixture set,
+generated rows, a captured sample and the warehouse relation are each something a binding can
+supply. In the vocabulary Meszaros gives test doubles:
+
+| Test double | Here | What it is for |
+|---|---|---|
+| stub | inline `fixture_rows=[…]`: fixed rows stated in the test | one case, stated where it is read |
+| fake | a fixture set: files loaded into an in-process DuckDB table, a working relation that is not the warehouse | most unit, field and access tests |
+| generated | `generate=N`, and property tests' generated rows (T8) | shape, null-handling and invariant tests over rows nobody wrote |
+| captured sample | `test capture`: a bounded, masked sample of real data, kept as a fixture set | realistic data, reviewable in the pull request |
+| the real thing | the warehouse relation, under `on="data"` | data tests, recency, reconciliation |
+
+Mocks and spies, which record how they were called, have no counterpart: a test of a model checks
+the rows it returns, not the queries it sent.
 
 A test run replaces each connection the package reads with a **fixture connection**: an in-process
 DuckDB connection of the same name whose tables are loaded from fixture files.
@@ -226,6 +268,16 @@ may not compile or may answer differently (the dbt roadmap's
 still reads the fixture tables' columns, so it is hermetic but does not prove the model against a
 declared shape. Declared shapes (T3) add that.
 
+The connection swap is the stepping stone, not the target. It is closer to monkeypatching a global,
+or to a service locator, than to injection: the model still names a concrete relation, and the test
+replaces what that name resolves to everywhere at once. That works with no new syntax, but it
+replaces the whole connection rather than one source, so a test cannot put fixtures under `orders`
+and the warehouse under `customers`; it compiles against whatever columns the fixture files happen
+to have, so a fixture that drifts from the warehouse still passes; and nothing states what the model
+needs, so there is no interface to check either side against. The virtual form fixes all three: the
+model depends on the shape, each handle is bound on its own, and every binding, fixture or
+warehouse, is checked against the same shape.
+
 A fixture run reads no stored table: nothing is bound, so a `#(materialize)` source, a persisted
 view or query and a `#(rollup)` answer live over the fixtures. A stored table equals live by
 contract, so the test proves the definition, not the build; checking the build is reconciliation
@@ -269,6 +321,13 @@ reads the same code and has the same findings):
   for virtual source 'h' on connection 'shop'". Mapping the handle to a fixture table runs the query
   against fixtures (probed with a DuckDB table), and mapping it to the warehouse relation serves it. This is the hermetic form, and the offline compile
   check depends on it.
+- **The compiler does not check a binding against the shape.** A `virtualMap` entry is substituted
+  into the generated SQL as it stands. Bound to a table that lacks a declared column, or types it
+  differently, the query fails in the database (DuckDB's `Binder Error: … does not have a column
+  named "order_total"`), not in the compiler (probed on Malloy 0.0.436). The check exists one form
+  over: compiling `shop.table('<bound relation>')::OrdersT` reports `user-type-field-missing` and
+  `user-type-type-mismatch`. So the contract test for each binding is Publisher's to run, through
+  that form: the runner for each fixture table, the load for each warehouse relation (T3).
 - **A shape field's notes carry onto the source's field,** `#(test)` and `#(column)` included. The
   `#(test) unique not_null` on the shape's `order_id` reads back on the source's `order_id`, so it
   is read as a note on that field, and a shape field needs no placement of its own. Publisher's
@@ -659,7 +718,7 @@ frameworks' ([2b](#2b-what-modern-test-frameworks-offer)).
 
 | dbt capability | Parity | Better because |
 |---|---|---|
-| Unit tests | yes | no warehouse; fixtures checked against a declared shape; tests measures, views and joins, not only models |
+| Unit tests | yes | no warehouse; fixtures checked against a declared shape; tests measures, views and joins, not only models; the interface is explicit (see below) |
 | Generic data tests | yes | declared on the field beside its docs; the same test runs on fixtures and on data |
 | Singular data tests | yes | written in Malloy against the semantic model, so they reuse measures and joins |
 | Test configs | yes | a closed key set checked per placement, so a misspelled or misplaced key fails the load instead of checking nothing |
@@ -672,6 +731,15 @@ frameworks' ([2b](#2b-what-modern-test-frameworks-offer)).
 | Semantic-layer validation | yes | metrics are unit-testable; reconciliation against MetricFlow numbers |
 | Observability packages | later phase | results land where agents and reports read, not only in a report of their own |
 | — | new | access tests, join-integrity tests, stored-equals-live reconciliation, eval sets, generated and captured fixtures |
+
+**Explicit interfaces.** dbt's unit tests inject rows, but the interface they inject into is
+implicit: column types are read from the live relations, so a unit test needs the warehouse to know
+what its own fixture means, and nothing written down says what the model requires of its inputs.
+Here the interface is the declared shape ([principle 2](#1-goal)). It is in the repository, the
+model compiles against it with no warehouse, and every implementation bound to it, a fixture set,
+generated rows, a captured sample or the production relation, is checked against it the same way.
+A test that passes on fixtures and the serve that runs on the warehouse are then held to one
+contract, not to two sets of columns that happen to agree.
 
 The T1 and T1b practices map one to one onto keys and flags in
 [3.4](#34-configuration-parity-with-dbts-data-test-configs-and-test-framework-practice), at parity.
@@ -706,7 +774,7 @@ The rest land later:
 | **T1 the route and the hermetic runner** | `test` un-reserved: attaches to source, named query, dimension and measure, keys checked per placement, sub-keys (`expect.*`, `range.*`, `recency.*`, `rows.*`, `givens.*`, `tolerance.*`) and the keys `cases`, `fixture_rows`, `skip`, `xfail`, `now` and `timezone` checked too; the fixture connection and sets; unit, field, source, `use=` and access tests **on fixtures**; the skip rule (`*.test.malloy` and `tests/`); check mode's `--check-tests`; the check format's JSON document; a fixture run runs an extract target's query live; `cases=` with per-case results; `expect.refused` and `expect.error` (run-time only); `now=` and `timezone=`; `tolerance.*`; `skip=` and strict `xfail=`; `fixture_rows=` | the hosted service's scan of its deployed packages; open questions 1 to 4, 7, 9, 18 and 19; the check format's JSON document | **yes**: a deployed `#(test)` note that is misplaced, does not parse, has an unknown key or covers two or more fields stops loading; so does a near miss such as `#(tests)`, if open question 10 is accepted. Scan first |
 | **T1b runner practices** | random order with a printed seed and per-test isolated state, no retries; key-aligned row diffs; `--format junit`; golden-file review (`--update` writing `.new` files, `review`, `--update` refused in CI, orphans failing, inline rewrite of `expect.rows`); `fixture-set.json` table defaults, each set loaded once per run | T1's fixture connection and runner only: not the route's load checks, so not the hosted scan | nothing: runner behaviour, no load check |
 | **T2 data runs and surfacing** | `on="data"` through the serve path; the run identity; `test-runs` (v1) and MCP `run_tests`; `test-failed` and `test-not-run` as package warnings and on `get_context`; tests in the access record; the results channel for hosted deployments | T1; open questions 5, 6 and 8 | nothing: new warning codes only |
-| **T3 declared shapes** | shapes for sources; fixtures checked against shapes; the offline compile check; the upstream contract at load; `#(column) type=` read | the virtual form and the four items the dbt roadmap lists for it; shared with the dbt roadmap's P4 column pins | nothing: `#(column) type=` goes from a load failure to read |
+| **T3 declared shapes** | shapes for sources, written `conn.virtual('h')::T`, so the binding injects each implementation per source; every binding (fixture table, warehouse relation) checked against its shape; fixtures checked against shapes; the offline compile check; the upstream contract at load; `#(column) type=` read | the virtual form and the four items the dbt roadmap lists for it; shared with the dbt roadmap's P4 column pins | nothing: `#(column) type=` goes from a load failure to read |
 | **T4 contracts and coverage** | `#(contract)` downstream contracts, breaking-change classes, docs and test coverage; logic coverage (`pick` and `case` arms, filter predicates); mutation testing; doc tests from `#(doc)` examples | T3 for contracts; T1 alone for logic coverage, mutation testing and doc tests | `contract` un-reserved: the same scan as T1 |
 | **T5 join integrity** | generated join-integrity tests on the fixture set (no fan-out past the declared key) | T1 | nothing |
 | **T6 CI selection** | content-addressed results, `--select changed`, pull-request-schema data tests with deferral, `--warehouse`; watch-mode reruns of the tests a save changed, `--last-failed`, `--shard i/n` | T1, T2; the dbt roadmap's S10; watch mode (exists) | nothing |
@@ -718,7 +786,12 @@ The rest land later:
 Only T1's load checks on the route need the hosted scan; its fixture connection and runner do not,
 so T1b can ship as soon as the runner exists, without waiting on the scan. T1 and T2 alone reach
 parity with dbt's unit and data tests, and are hermetic over the
-`conn.table()` form. T3 is what makes the compile offline and ties testing to the dbt binding.
+`conn.table()` form, by the connection swap. T3 is what turns that swap into real injection: the
+model depends on a declared shape, each source's binding is chosen on its own, and each binding is
+checked against the shape. It also makes the compile offline and ties testing to the dbt binding.
+The `#(test)` notes and fixture sets written in T1 carry over unchanged; the sources move to the
+virtual form, and a fixture set becomes what a handle is bound to instead of what a connection is
+replaced by.
 
 ## 7. Open questions for reviewers
 
