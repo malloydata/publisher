@@ -20,6 +20,8 @@ import {
    type StorageRewritten,
 } from "./storage_rewrite";
 import type { SourceRoot } from "../governance/ir/source_root";
+import { MATERIALIZE_KEYS, PERSIST_KEYS } from "../annotation_reader";
+import { FRESHNESS_KEYS } from "../materialization/domain/freshness";
 
 const dirs: string[] = [];
 
@@ -756,7 +758,7 @@ describe("the keys a storage= declaration carries onto its extract", () => {
       ];
       for (const [note, code, message] of cases) {
          const r = await rewrite(note);
-         expect(r.findings).toEqual([[code, 1, message]]);
+         expect(r.findings).toEqual([[code, 0, message]]);
       }
       const both = await rewrite(
          '#@ persist storage="lake" query_metadata.team="a" queryMetadata.team="b"',
@@ -764,10 +766,115 @@ describe("the keys a storage= declaration carries onto its extract", () => {
       expect(both.findings).toEqual([
          [
             "extract-invalid",
-            1,
-            `orders's storage="lake" is retired, and it declares both query_metadata and queryMetadata, so which labels its extract's reads carry cannot be decided: keep query_metadata`,
+            0,
+            `#@ persist storage="lake" on orders (m.malloy:1): it declares both query_metadata and queryMetadata, so which labels its extract's reads carry cannot be decided: keep query_metadata`,
          ],
       ]);
+   });
+
+   it("carries freshness.max=, and drops every other key an extract does not read with a warning, never silently", async () => {
+      for (const authored of [
+         '#@ persist storage="lake"',
+         '#(materialize) storage="lake"',
+      ]) {
+         const r = await rewrite(
+            `${authored} freshness.window="1h" freshness.max="1d" freshness.fallback="live" freshness.ttl="2h" query_metadata="x" query_metadata.team="a" query_metadata.deep.leaf="b"`,
+         );
+         expect(r.findings).toEqual([]);
+         expect(r.note).toBe(
+            `${into()} freshness.window="1h" freshness.max="1d"`,
+         );
+         expect(r.declarations[0]).toMatchObject({
+            freshnessMax: "1d",
+            queryMetadata: { team: "a" },
+         });
+         const at = `m.malloy:1: [storage-rewritten-key] orders: on ${authored}`;
+         expect(r.warnings).toEqual([
+            `${at}, freshness.fallback="live" is dropped: an extract is never answered live, so remove it.`,
+            `${at}, freshness.ttl="2h" is dropped: an extract takes only freshness.window= and freshness.max=, so remove it.`,
+            `${at}, query_metadata="x" is dropped: an extract's query metadata holds only name="value" properties, so write it as one.`,
+            `${at}, query_metadata.deep is dropped: an extract's query metadata holds only name="value" properties, so write it as one.`,
+         ]);
+      }
+   });
+
+   it("cites the line of the note that writes each key, when a declaration's keys are split over notes", async () => {
+      const s = await scan({
+         "m.malloy": `#@ persist storage="lake"
+#@ refresh="incremental" watermark="seq" merge_key="id"
+${rows}
+
+#(materialize) storage="lake"
+#(materialize) refresh="incremental" watermark="seq" merge_key=["id","seq"]
+source: other is pg.table('public.orders') -> { select: id, seq }
+`,
+      });
+      expect(s.storageWarnings?.map((w) => w.message)).toEqual([
+         'm.malloy:2: [storage-rewritten-key] orders: on #@ persist storage="lake", merge_key="id" is carried onto its extract as merge_key=["id"], the list form #(extract) takes: write it so.',
+      ]);
+      expect(s.findings.map((f) => [f.code, f.line, f.message])).toEqual([
+         [
+            "extract-merge-key-invalid",
+            5,
+            '#(materialize) storage="lake" on other (m.malloy:6): merge_key= names one output column: compound keys are not supported on extracts yet, so write one, as merge_key=["order_id"]',
+         ],
+      ]);
+   });
+
+   it("carries or warns for every key its own route takes, on #@ persist and #(materialize): none is dropped silently", async () => {
+      /** A value each key takes; any other key, one a future release adds, gets "x". */
+      const sample: Record<string, string> = {
+         name: '"analytics.kept"',
+         refresh: '"incremental" watermark="seq"',
+         watermark: '"seq" refresh="incremental"',
+         merge_key: '"id" refresh="incremental" watermark="seq"',
+         lookback:
+            '"2d" refresh="incremental" watermark="seq" merge_key=["id"]',
+         inline: '["c"]',
+      };
+      const routes: [string, ReadonlySet<string>][] = [
+         ["#@ persist", PERSIST_KEYS],
+         ["#(materialize)", MATERIALIZE_KEYS],
+      ];
+      for (const [route, keys] of routes) {
+         const written = [...keys]
+            .filter(
+               (k) =>
+                  ![
+                     "persist",
+                     "storage",
+                     "freshness",
+                     "query_metadata",
+                  ].includes(k),
+            )
+            .map((k) => `${k}=${sample[k] ?? '"x"'}`)
+            .concat(
+               [...FRESHNESS_KEYS, "max", "unknown"].map(
+                  (k) =>
+                     `freshness.${k}=${k === "fallback" ? '"live"' : '"1h"'}`,
+               ),
+               ['query_metadata.team="a"', 'queryMetadata.tier="b"'],
+            );
+         for (const key of written) {
+            const r = await rewrite(`${route} storage="lake" ${key}`);
+            const name = key.split("=")[0];
+            const carried =
+               (r.note ?? "").includes(name) ||
+               (name === "name" && (r.note ?? "").includes(".kept")) ||
+               (name.startsWith("query") &&
+                  Object.keys(r.declarations[0]?.queryMetadata ?? {}).length >
+                     0);
+            const warned = r.warnings.some((w) => w.includes(name));
+            const failed = r.findings.some((f) =>
+               String(f[2]).includes(name.split(".")[0]),
+            );
+            expect([route, key, carried || warned || failed]).toEqual([
+               route,
+               key,
+               true,
+            ]);
+         }
+      }
    });
 
    it("keeps failing the same keys on a hand-written #(extract), named as #(extract)", async () => {
@@ -798,6 +905,7 @@ describe("the storage-rewritten warning", () => {
       note: '#(extract) into="credible.m__orders__abcd" freshness.window="1h"',
       authored: '#(materialize) storage="lake"',
       annotationLine: 2,
+      notes: [],
       generatedFrom: {
          modelPath: "m.malloy",
          annotation: "materialize",

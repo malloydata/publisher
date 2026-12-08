@@ -693,7 +693,7 @@ describe.skipIf(!url)("retired storage= declarations, end to end", () => {
          ),
       );
       expect(failed).toContain(
-         'keys_refused.malloy:2: [extract-merge-key-invalid] #@ persist storage=\\"lake\\" on keyed (keys_refused.malloy:1): merge_key= names one output column',
+         'keys_refused.malloy:1: [extract-merge-key-invalid] #@ persist storage=\\"lake\\" on keyed (keys_refused.malloy:1): merge_key= names one output column',
       );
       expect(failed).not.toContain("#(extract) on keyed");
    });

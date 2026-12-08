@@ -80,6 +80,7 @@ import {
    type StorageRewriteContext,
    type StorageRewritten,
    type StorageWarning,
+   keyLineOf,
 } from "./storage_rewrite";
 
 /** The route an extract is declared on: `#(extract)`. */
@@ -2526,11 +2527,29 @@ function declarationsOf(
                line,
             });
          const rewrite = generated.get(`${file.file.modelPath}\u0000${line}`);
-         /** How a finding names the declaration: as its author wrote it. */
-         const declaredOn = (q: string) =>
-            rewrite
-               ? `${rewrite.authored} on ${q} (${rewrite.modelPath}:${rewrite.annotationLine + 1})`
-               : `#(extract) on ${q}`;
+         /**
+          * A finding on the declaration about `message`, which starts with
+          * the key it is about: a hand-written one's at its definition,
+          * named `#(extract) on <q>`; a rewritten one's at the line of its
+          * note that writes that key, named as its author wrote it.
+          */
+         const declarationFinding = (
+            code: string,
+            q: string,
+            message: string,
+         ) => {
+            if (!rewrite) {
+               finding(code, `#(extract) on ${q}: ${message}`);
+               return;
+            }
+            const at = keyLineOf(rewrite, /^[A-Za-z_]*/.exec(message)![0]);
+            findings.push({
+               code,
+               modelPath: file.file.modelPath,
+               line: at,
+               message: `${rewrite.authored} on ${q} (${rewrite.modelPath}:${at + 1}): ${message}`,
+            });
+         };
          // A rollup inside a hand-written extract: one inside a rewritten
          // storage= declaration is refused alone (readerStored).
          const stored =
@@ -2545,9 +2564,10 @@ function declarationsOf(
          }
          const target = targetOf(file.file, def);
          if ("notQuery" in target) {
-            finding(
+            declarationFinding(
                "extract-not-query",
-               `${declaredOn(`source ${def.name}`)}: an extract annotates a query-shaped target (a named query, a view, or a source written as a query, as source: ${def.name} is … -> { select: … }), never a table-shaped source`,
+               `source ${def.name}`,
+               `an extract annotates a query-shaped target (a named query, a view, or a source written as a query, as source: ${def.name} is … -> { select: … }), never a table-shaped source`,
             );
             continue;
          }
@@ -2558,12 +2578,14 @@ function declarationsOf(
                code: "extract-unparseable",
                modelPath: file.file.modelPath,
                line: problem.line ?? line,
-               message: `${declaredOn(q)}: the payload does not parse (${problem.message}), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"`,
+               message: `${rewrite ? `${rewrite.authored} on ${q}` : `#(extract) on ${q}`}: the payload does not parse (${problem.message}), so none of its keys can be read: fix its syntax, as #(extract) into="credible.orders"`,
             });
          }
          // A payload that does not parse has no keys to check.
          if (read.problems.length > 0) continue;
-         const declared = readDeclaration(read.tag, declaredOn(q), finding);
+         const declared = readDeclaration(read.tag, (code, message) =>
+            declarationFinding(code, q, message),
+         );
          if (!declared || findings.length > before) continue;
          // The window, most specific layer first: the tag's, the model
          // file's, the package's. An inherited value that is not a window
@@ -2580,9 +2602,10 @@ function declarationsOf(
             freshnessWindowSeconds(declared.freshnessMax)! <
                freshnessWindowSeconds(window)!
          ) {
-            finding(
+            declarationFinding(
                "extract-invalid",
-               `${declaredOn(q)}: freshness.max= is shorter than its freshness window (${window}): an extract would fail before it is ever stale`,
+               q,
+               `freshness.max= is shorter than its freshness window (${window}): an extract would fail before it is ever stale`,
             );
             continue;
          }
@@ -3504,8 +3527,7 @@ function readExtractMergeKey(
 /** The declaration's keys, or undefined with a finding for each that is wrong. */
 function readDeclaration(
    tag: Tag,
-   /** How a finding names it: `#(extract) on <q>`, or the declaration it was generated from. */
-   declaredOn: string,
+   /** A finding on it, its message starting with the key it is about. */
    finding: (code: string, message: string) => void,
 ):
    | Pick<
@@ -3520,7 +3542,7 @@ function readDeclaration(
    let ok = true;
    const fail = (code: string, message: string) => {
       ok = false;
-      finding(code, `${declaredOn}: ${message}`);
+      finding(code, message);
    };
    for (const [k] of tag.entries()) {
       if (!tag.has(k)) continue;

@@ -167,6 +167,19 @@ export interface GeneratedFrom {
    viewName?: string;
 }
 
+/**
+ * The 0-based line of the note of `r` that writes `key`, the first that
+ * does; the line of its `storage=` when none does (a key the rewrite wrote
+ * itself, `into=`).
+ */
+export function keyLineOf(
+   r: Pick<StorageRewritten, "notes" | "annotationLine">,
+   key: string,
+): number {
+   const written = new RegExp(`(?<![A-Za-z0-9_.])${key}(?![A-Za-z0-9_])`);
+   return r.notes.find((n) => written.test(n.text))?.line ?? r.annotationLine;
+}
+
 /** One rewritten declaration. */
 export interface StorageRewritten {
    modelPath: string;
@@ -182,8 +195,10 @@ export interface StorageRewritten {
    note: string;
    /** The declaration as its author wrote it, for a message: `#@ persist storage="<dest>"`. */
    authored: string;
-   /** 0-based line of the note it was declared on. */
+   /** 0-based line of its note that declares `storage=`. */
    annotationLine: number;
+   /** Its notes on its route, each with its 0-based line: where each key was written ({@link keyLineOf}). */
+   notes: { line: number; text: string }[];
    /** Its `query_metadata` properties, which its extract's origin reads carry. */
    queryMetadata?: QueryMetadata;
    generatedFrom: GeneratedFrom;
@@ -588,15 +603,28 @@ function otherKeys(tag: Tag, annotation: "materialize" | "persist"): string[] {
 
 /**
  * The properties of a `query_metadata` collection, as a source's build reads
- * them (plan/plan_layers.ts): each with a text value, verbatim.
+ * them (plan/plan_layers.ts): each `name="value"`, verbatim. What a bag of
+ * names and text cannot hold (a value of its own on the collection, a
+ * nested property, a list) is in `unheld`, as written.
  */
-function queryMetadataProperties(node: Tag | undefined): QueryMetadata {
-   const out: QueryMetadata = {};
-   for (const [name, value] of node?.entries() ?? []) {
-      const text = value.text();
-      if (text !== undefined) out[name] = text;
+function queryMetadataProperties(
+   node: Tag | undefined,
+   spelled: string,
+): { properties: QueryMetadata; unheld: string[] } {
+   const properties: QueryMetadata = {};
+   const unheld: string[] = [];
+   if (!node) return { properties, unheld };
+   const own = written(node);
+   if (own !== undefined) unheld.push(`${spelled}=${own}`);
+   for (const [name, value] of node.entries()) {
+      const text = value.array() === undefined ? value.text() : undefined;
+      if (text !== undefined && !value.hasProperties()) {
+         properties[name] = text;
+      } else {
+         unheld.push(`${spelled}.${name}`);
+      }
    }
-   return out;
+   return { properties, unheld };
 }
 
 /**
@@ -617,6 +645,12 @@ function oneItemMergeKey(node: Tag | undefined): string | undefined {
    return list && items[0] === name ? undefined : canonical;
 }
 
+/** A key the rewrite translated or dropped: the key as written, and what became of it. */
+interface KeyChange {
+   key: string;
+   text: string;
+}
+
 /**
  * The `#(extract)` note a declaration is rewritten to, what it does not
  * apply, each key it translated or dropped, and the query metadata it
@@ -629,7 +663,7 @@ function extractNote(
    | {
         note: string;
         notApplied: string[];
-        keyChanges: string[];
+        keyChanges: KeyChange[];
         queryMetadata?: QueryMetadata;
      }
    | { problem: string } {
@@ -639,24 +673,41 @@ function extractNote(
             "its inline= has no extract form: drop inline= and join the source to an extract of its own, or drop storage=",
       };
    }
-   if (decl.has("query_metadata") && decl.has("queryMetadata")) {
-      return {
-         problem:
-            "it declares both query_metadata and queryMetadata, so which labels its extract's reads carry cannot be decided: keep query_metadata",
-      };
-   }
-   const keyChanges: string[] = [];
    const parts = [`#(extract) into=${quoted(into)}`];
-   const window = decl.at("freshness", "window");
-   if (window !== undefined) parts.push(`freshness.window=${quoted(window)}`);
+   const keyChanges: KeyChange[] = [];
+   const freshness = decl.node("freshness");
+   const freshnessValue = freshness ? written(freshness) : undefined;
+   if (freshnessValue !== undefined) {
+      keyChanges.push({
+         key: "freshness",
+         text: `freshness=${freshnessValue} is dropped: an extract takes freshness.window= and freshness.max=, so write one of those`,
+      });
+   }
+   for (const [k, node] of freshness?.entries() ?? []) {
+      if (k === "window" || k === "max") {
+         const value = written(node);
+         if (value !== undefined) parts.push(`freshness.${k}=${value}`);
+      } else if (k === "fallback") {
+         keyChanges.push({
+            key: "freshness",
+            text: `freshness.fallback=${written(node) ?? ""} is dropped: an extract is never answered live, so remove it`,
+         });
+      } else {
+         keyChanges.push({
+            key: "freshness",
+            text: `freshness.${k}${written(node) !== undefined ? `=${written(node)}` : ""} is dropped: an extract takes only freshness.window= and freshness.max=, so remove it`,
+         });
+      }
+   }
    for (const key of CARRIED) {
       let value = decl.value(key);
       if (key === "merge_key") {
          const list = oneItemMergeKey(decl.node(key));
          if (list !== undefined) {
-            keyChanges.push(
-               `merge_key=${value} is carried onto its extract as merge_key=${list}, the list form #(extract) takes: write it so`,
-            );
+            keyChanges.push({
+               key,
+               text: `merge_key=${value} is carried onto its extract as merge_key=${list}, the list form #(extract) takes: write it so`,
+            });
             value = list;
          }
       }
@@ -668,20 +719,25 @@ function extractNote(
       const value = decl.value(key);
       parts.push(value !== undefined ? `${key}=${value}` : key);
    }
-   const fallback = decl.at("freshness", "fallback");
-   if (fallback !== undefined) {
-      keyChanges.push(
-         `freshness.fallback="${fallback}" is dropped: an extract is never answered live, so remove it`,
-      );
-   }
    if (decl.has("queryMetadata")) {
-      keyChanges.push(
-         "queryMetadata is read as query_metadata, its spelling now, and its labels ride its extract's origin reads: write query_metadata",
-      );
+      keyChanges.push({
+         key: "queryMetadata",
+         text: "queryMetadata is read as query_metadata, its spelling now, and its labels ride its extract's origin reads: write query_metadata",
+      });
    }
-   const queryMetadata = queryMetadataProperties(
-      decl.node("query_metadata") ?? decl.node("queryMetadata"),
+   const spelled = decl.has("queryMetadata")
+      ? "queryMetadata"
+      : "query_metadata";
+   const { properties: queryMetadata, unheld } = queryMetadataProperties(
+      decl.node(spelled),
+      spelled,
    );
+   for (const u of unheld) {
+      keyChanges.push({
+         key: spelled,
+         text: `${u} is dropped: an extract's query metadata holds only name="value" properties, so write it as one`,
+      });
+   }
    const notApplied: string[] = [];
    if (Object.keys(queryMetadata).length > 0) {
       notApplied.push(
@@ -878,24 +934,39 @@ export function rewriteStorage(
          }
          const leaf = decl.at("name")?.split(".").pop();
          const into = `${managed}.${leaf || generatedTableName(file.modelPath, def)}`;
-         const note = extractNote(decl, into);
-         if ("problem" in note) {
-            fail("extract-invalid", `${retired}, and ${note.problem}`);
-            continue;
-         }
          // The declaration's own notes on its route: the first becomes the
          // extract's, the rest are blanked.
          const own = [...def.blockNotes, ...def.notes].filter((n) =>
             onRoute(n, decl.route),
          );
          const authored = `${decl.annotation === "persist" ? "#@ persist" : "#(materialize)"} storage="${decl.destination}"`;
-         const annotationLine = own[0]?.line ?? def.line;
+         const notes = own.map((n) => ({ line: n.line, text: n.text }));
+         const annotationLine = keyLineOf(
+            { notes, annotationLine: own[0]?.line ?? def.line },
+            "storage",
+         );
+         const at = (key: string) => keyLineOf({ notes, annotationLine }, key);
+         if (decl.has("query_metadata") && decl.has("queryMetadata")) {
+            const line = at("queryMetadata");
+            result.findings.push({
+               code: "extract-invalid",
+               modelPath: file.modelPath,
+               line,
+               message: `${authored} on ${subject} (${file.modelPath}:${line + 1}): it declares both query_metadata and queryMetadata, so which labels its extract's reads carry cannot be decided: keep query_metadata`,
+            });
+            continue;
+         }
+         const note = extractNote(decl, into);
+         if ("problem" in note) {
+            fail("extract-invalid", `${retired}, and ${note.problem}`);
+            continue;
+         }
          for (const change of note.keyChanges) {
             result.warnings.push({
                code: STORAGE_REWRITTEN_KEY_CODE,
                modelPath: file.modelPath,
                subject,
-               message: `${file.modelPath}:${annotationLine + 1}: [${STORAGE_REWRITTEN_KEY_CODE}] ${subject}: on ${authored}, ${change}.`,
+               message: `${file.modelPath}:${at(change.key) + 1}: [${STORAGE_REWRITTEN_KEY_CODE}] ${subject}: on ${authored}, ${change.text}.`,
             });
          }
          own.forEach((n, i) =>
@@ -927,6 +998,7 @@ export function rewriteStorage(
             note: note.note,
             authored,
             annotationLine,
+            notes,
             ...(note.queryMetadata
                ? { queryMetadata: note.queryMetadata }
                : {}),

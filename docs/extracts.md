@@ -658,9 +658,12 @@ its place. On a view or a named query `storage=` already fails the load, as
   `storage=`, with a warning, and becomes a database-tier rollup in the base's warehouse.
 - **Stored readers.** A stored table that is not an extract over a rewritten source is refused alone (its own mechanism's `*-not-built` code, reason `extract_reader_stored`); the package keeps loading. A chained `storage=` source is rewritten into an extract built from its
   upstream's copy, so it is not a stored reader.
-- **Freshness.** `freshness.window` carries over. `freshness.fallback` is dropped, with a
-  `storage-rewritten-key` warning (below), and `#@ -persist` on a reader is ignored, with a
-  warning: the reader reads the copy. A `freshness.fallback` other than `live` or `stale_ok` (the
+- **Every key is carried, or dropped with a warning.** No key on a rewritten declaration is
+  dropped silently: each is carried onto the extract, dropped with a `storage-rewritten-key`
+  warning (below), or fails the load.
+- **Freshness.** `freshness.window` and `freshness.max` carry over. `freshness.fallback`, and any
+  other `freshness.*` key, is dropped with a `storage-rewritten-key` warning, and `#@ -persist` on
+  a reader is ignored, with a warning: the reader reads the copy. A `freshness.fallback` other than `live` or `stale_ok` (the
   retired `fail` included) is not dropped: it fails the load on the declaration's route
   (`persist-invalid`, `materialize-invalid`) before the rewrite.
 - **The keys it carries.** `refresh=`, `watermark=`, `merge_key=` and `lookback=` carry onto the
@@ -678,12 +681,16 @@ its place. On a view or a named query `storage=` already fails the load, as
   They are carried beside the `#(extract)` note, never in it: `#(extract)` takes no
   `query_metadata`, and a hand-written one fails the load (`extract-unknown-key`). The camelCase
   `queryMetadata` is read as `query_metadata`, with a `storage-rewritten-key` warning; a declaration
-  that writes both fails the load (`extract-invalid`).
+  that writes both fails the load (`extract-invalid`). What a bag of names and text cannot hold (a
+  value on `query_metadata` itself, a nested property, a list) is dropped with a
+  `storage-rewritten-key` warning.
 - **Naming the declaration.** A finding the extract's own rules raise on a rewritten declaration
   (a key it refuses, a `merge_key=` of more than one column) names the declaration as its author
   wrote it, `` `#@ persist storage="<dest>"` on <q> (<file>:<line>) `` or
-  `` `#(materialize) storage="<dest>"` on <q> (<file>:<line>) ``, the line its note is on, never
-  the `#(extract)` it was rewritten to. A hand-written `#(extract)` keeps `#(extract) on <q>`, and
+  `` `#(materialize) storage="<dest>"` on <q> (<file>:<line>) ``, and its load line cites the same
+  line: that of the note that writes the key the finding is about (of its `storage=` note when the
+  finding is about none), never the source's line, and never the `#(extract)` it was rewritten
+  to. A hand-written `#(extract)` keeps `#(extract) on <q>`, and
   keeps failing the load for every one of these keys.
 - **Load lines and warnings.** Each finding the rewrite itself raises, as a load line
   `<file>:<line>: [<code>] <message>`, `<q>` the declaration's target and `<dest>` its `storage=`:
@@ -732,9 +739,10 @@ its place. On a view or a named query `storage=` already fails the load, as
     storage= in both #(materialize) and #@ persist: keep one storage= declaration`; and for one note
     over a statement of several definitions: `<q>'s storage="<dest>" is retired, and its note
     covers <names>, defined in one statement: give each its own statement and note, or drop
-    storage=`; and for both `query_metadata` and `queryMetadata` on one declaration: `<q>'s
-    storage="<dest>" is retired, and it declares both query_metadata and queryMetadata, so which
-    labels its extract's reads carry cannot be decided: keep query_metadata`.
+    storage=`; and for both `query_metadata` and `queryMetadata` on one declaration, at the line
+    of the note that writes `queryMetadata`: `<the declaration as written> on <q> (<file>:<line>):
+    it declares both query_metadata and queryMetadata, so which labels its extract's reads carry
+    cannot be decided: keep query_metadata`.
   - `extract-collation-unacknowledged`, for an inferred-exact column an access gate or a
     given-reading `where:` reads, on the target or on a definition that reads it, which refuses
     the extract alone and is its `finding`'s message rather than a load line: `<q>'s access
@@ -770,12 +778,15 @@ its place. On a view or a named query `storage=` already fails the load, as
   carried onto `#(extract)` as written, so a key it does not read fails as `extract-unknown-key`.
 
   Each key the rewrite translated or dropped is a `storage-rewritten-key` warning (severity
-  `warn`), at the line of the declaration's note: `` <file>:<line>: [storage-rewritten-key] <q>: on
-  <the declaration as written>, <change>. `` where `<change>` is one of `merge_key=<as written> is
-  carried onto its extract as merge_key=["<name>"], the list form #(extract) takes: write it so`,
-  `freshness.fallback="<value>" is dropped: an extract is never answered live, so remove it`, and
-  `queryMetadata is read as query_metadata, its spelling now, and its labels ride its extract's
-  origin reads: write query_metadata`.
+  `warn`), at the line of the note that writes the key: `` <file>:<line>: [storage-rewritten-key]
+  <q>: on <the declaration as written>, <change>. `` where `<change>` is one of `merge_key=<as
+  written> is carried onto its extract as merge_key=["<name>"], the list form #(extract) takes:
+  write it so`; `freshness.fallback="<value>" is dropped: an extract is never answered live, so
+  remove it`; `freshness.<key>=<value> is dropped: an extract takes only freshness.window= and
+  freshness.max=, so remove it`; `queryMetadata is read as query_metadata, its spelling now, and
+  its labels ride its extract's origin reads: write query_metadata`; and `<query_metadata as
+  written> is dropped: an extract's query metadata holds only name="value" properties, so write
+  it as one`.
   A generated extract on an origin with no describer (every dialect but Postgres, BigQuery,
   Snowflake, DuckDB, SQL Server and a `publisher` proxy) fails its load (`extract-origin-unsupported`).
 - **Upgrade.** An extract cannot adopt a `storage=` table, so on the release that brings the rewrite

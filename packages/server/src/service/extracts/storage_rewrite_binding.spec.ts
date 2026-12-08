@@ -372,7 +372,7 @@ source: order_rows is raw -> { select: id, name, amount }
          }).scan(),
       );
       expect(message).toContain(
-         'm.malloy:4: [extract-merge-key-invalid] #(materialize) storage="lake" on order_rows (m.malloy:3): merge_key= names one output column',
+         'm.malloy:3: [extract-merge-key-invalid] #(materialize) storage="lake" on order_rows (m.malloy:3): merge_key= names one output column',
       );
       expect(message).not.toContain("#(extract) on");
    });
