@@ -55,8 +55,7 @@ export interface Capabilities {
    incrementalSourceRange: boolean;
    /**
     * Its transactional delta apply is proven, the target side, where the DML
-    * lands. DuckDB only as a `storage=` destination; a DuckDB source is never
-    * materialized.
+    * lands.
     */
    incrementalTargetDml: boolean;
    /** It has a `MERGE INTO` statement, which `merge_key=` needs. */
@@ -66,11 +65,6 @@ export interface Capabilities {
     * merge refresh probes the server's version first.
     */
    mergeGatedByServerVersion: boolean;
-   /**
-    * A pair table's delta, which replaces whole parents by their key, can be
-    * applied in it: DuckDB, the target of every `storage=` table.
-    */
-   pairDelta: boolean;
    /**
     * DDL is transactional and a swap reaches one session, so a build's swap
     * is one transaction. Not
@@ -92,6 +86,21 @@ export interface Capabilities {
     */
    needsQualifiedTable: boolean;
    /**
+    * A database-tier table cannot hold two column names that differ only by
+    * case: it refuses the second (BigQuery), or renames it (DuckDB stores
+    * `name_1`, so reading `name` reads the other column). A `storage=`
+    * destination cannot on any dialect. A Postgres or Snowflake table, whose
+    * quoted names keep their case, holds both.
+    */
+   caseBlindColumnNames: boolean;
+   /**
+    * Of two column names that differ only by case, the table keeps the
+    * second under another name (DuckDB: `name_1`) rather than refusing it,
+    * so the build succeeds and reading `name` reads the first column. Only
+    * meaningful with {@link caseBlindColumnNames}.
+    */
+   renamesCaseFoldedColumn: boolean;
+   /**
     * A stored table can hold nested (array and record) columns that Malloy
     * reads back as it built them.
     */
@@ -105,14 +114,14 @@ export interface Capabilities {
    /**
     * Its live answer rounds a 64-bit integer past 2^53 through JSON in the
     * way measured (to the nearest double, a BigInt below 1e21 and a number
-    * from it), so a `storage=` answer is read exactly and rounded the same
+    * from it), so an extract's answer is read exactly and rounded the same
     * way after it runs (`live_big_integers.ts`). Postgres alone: the other
     * dialects whose live answer rounds are unmeasured.
     */
    liveRoundsBigIntegersMeasured: boolean;
    /**
     * Its live answer writes a float4 as the shortest text that reads back as
-    * it (Postgres's `float4out`, through its JSON stage), so a `storage=`
+    * it (Postgres's `float4out`, through its JSON stage), so an extract's
     * answer's float4 values, which a DuckDB read widens to a double, are
     * written the same way after it runs (`live_float4.ts`).
     */
@@ -140,7 +149,7 @@ export interface Capabilities {
     * segment folded as the engine folds it, a quoted one kept), so it probes
     * the target's columns (`run/incremental_apply.ts`,
     * decodeTablePathSegments): Postgres, Snowflake, BigQuery, and DuckDB (a
-    * `storage=` destination's `<destination>.[<schema>.]<name>`). Elsewhere a
+    * storage destination's `<destination>.[<schema>.]<name>`). Elsewhere a
     * refresh seeds.
     */
    decodedTablePath: boolean;
@@ -152,6 +161,25 @@ export interface Capabilities {
     */
    utcSessions: boolean;
    /**
+    * An incremental extract's naive `timestamp` watermark bound reads exactly
+    * at an origin of this dialect: the naive literal is compared with a naive
+    * column as written (Postgres, DuckDB, and SQL Server, which has no
+    * session time zone), BigQuery's TIMESTAMP is UTC by
+    * definition, or the passthrough session's zone is pinned to UTC
+    * (Snowflake). Elsewhere such an extract is refused at load
+    * (`extract-watermark-unsupported`).
+    */
+   naiveWatermarkExact: boolean;
+   /**
+    * A string comparison can be forced bytewise at an origin of this
+    * dialect, whatever the column's collation (Postgres `COLLATE "C"`,
+    * BigQuery's and Snowflake's `COLLATE(col, '')`, DuckDB's default), so an
+    * incremental extract's string watermark bounds the rows its bytewise copy
+    * deletes. Elsewhere such an extract is refused at load
+    * (`extract-watermark-unsupported`).
+    */
+   bytewiseStringCompare: boolean;
+   /**
     * The longest leaf a table Publisher names itself may have
     * (`domain/table_name.ts`): its identifier limit less the 13 characters a
     * build appends for its staging and aside copies, capped at 120 for
@@ -162,7 +190,7 @@ export interface Capabilities {
     */
    leafBudget: number;
    /**
-    * A `storage=` build's DuckDB passthrough reads some of its exact decimals
+    * An extract build's DuckDB passthrough reads some of its exact decimals
     * as DOUBLE (Postgres: an unconstrained `numeric`, a `numeric(p,s)` with
     * p > 38, and every numeric expression), so the build reads those columns
     * as the warehouse's text and stores the DECIMAL that holds them
@@ -177,8 +205,8 @@ export interface Capabilities {
     */
    catalogHidesTables: boolean;
    /**
-    * How a string column's comparison is read, for a gate or a `where:` a
-    * `storage=` copy re-applies byte-exact (`serve/admission_lookup.ts`):
+    * How a string column's comparison is read, for a gate or a `where:` an
+    * extract's copy re-applies byte-exact (`serve/admission_lookup.ts`):
     * `binary` (always byte-exact), `instance` (byte-exact unless the DuckDB
     * instance sets a `default_collation` or a `COLLATE` is written), `column`
     * (the column's own collation, read with Postgres's `pg_collation_for`),
@@ -211,6 +239,15 @@ export interface Capabilities {
       | { malloy: readonly string[]; native: readonly string[] }
       | undefined;
    /**
+    * Whether two of its integer types that Malloy records alike, as a
+    * `bigint` number with no native type, compare through a DOUBLE: DuckDB's
+    * `HUGEINT` against `UHUGEINT` (each other integer pair it compares in an
+    * integer type). An inlined join's bigint key is then proven only by
+    * reading both sides' native types at build (`KeyTypeProbe`). No other
+    * dialect has an unsigned 128-bit integer.
+    */
+   mixedBigintKeys: boolean;
+   /**
     * The key types its `GROUP BY` is not yet proven to group as its `=`
     * compares them, so an inlined join_one keyed on one is refused: its
     * uniqueness check could be finer than the join and pass a fan-out. A
@@ -222,8 +259,8 @@ export interface Capabilities {
    /**
     * Its native type names (as its catalog spells them, compared whole,
     * trimmed and case-blind) that are an IEEE 754 binary64 whose comparisons are
-    * DuckDB's: NaN equal to itself and above every other value. A
-    * `storage=` copy holds such a column as a DuckDB DOUBLE bit for bit, so a
+    * DuckDB's: NaN equal to itself and above every other value. An
+    * extract's copy holds such a column as a DuckDB DOUBLE bit for bit, so a
     * gate or a scope compares the copy as live compares the column
     * (`domain/gate_policy.ts`). Not BigQuery's FLOAT64, whose comparisons
     * with NaN are false, nor a 4-byte float (Postgres's and DuckDB's
@@ -254,11 +291,12 @@ const NONE: Capabilities = Object.freeze({
    incrementalTargetDml: false,
    merge: false,
    mergeGatedByServerVersion: false,
-   pairDelta: false,
    transactionalSwap: false,
    relationProbe: false,
    tableOwnership: false,
    needsQualifiedTable: false,
+   caseBlindColumnNames: false,
+   renamesCaseFoldedColumn: false,
    nestedColumns: false,
    driverKeepsBigIntegers: false,
    liveRoundsBigIntegersMeasured: false,
@@ -268,12 +306,15 @@ const NONE: Capabilities = Object.freeze({
    foldsTableNameCase: false,
    decodedTablePath: false,
    utcSessions: false,
+   naiveWatermarkExact: false,
+   bytewiseStringCompare: false,
    leafBudget: 50,
    passthroughNumericAsDouble: false,
    catalogHidesTables: false,
    stringCollation: undefined,
    describesWithoutRunning: false,
    ungroupableTypes: undefined,
+   mixedBigintKeys: false,
    unprovenKeyGrouping: undefined,
    binary64Types: undefined,
    containerCatalog: undefined,
@@ -283,9 +324,11 @@ const NONE: Capabilities = Object.freeze({
 export const CAPABILITIES: Record<DialectName, Capabilities> = {
    duckdb: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
+      renamesCaseFoldedColumn: true,
+      incrementalSourceRange: true,
       incrementalTargetDml: true,
       merge: true,
-      pairDelta: true,
       transactionalSwap: true,
       relationProbe: true,
       tableOwnership: true,
@@ -295,15 +338,20 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
       foldsTableNameCase: true,
       decodedTablePath: true,
       utcSessions: true,
+      naiveWatermarkExact: true,
+      bytewiseStringCompare: true,
       leafBudget: 120,
       stringCollation: "instance",
       describesWithoutRunning: true,
+      mixedBigintKeys: true,
       binary64Types: ["DOUBLE", "FLOAT8"],
       containerCatalog: "duckdb_schemas",
    }),
    postgres: Object.freeze({
       ...NONE,
       containerCatalog: "pg_namespace",
+      naiveWatermarkExact: true,
+      bytewiseStringCompare: true,
       stringCollation: "column",
       describesWithoutRunning: true,
       passthroughNumericAsDouble: true,
@@ -342,12 +390,15 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
    standardsql: Object.freeze({
       ...NONE,
       decodedTablePath: true,
+      naiveWatermarkExact: true,
+      bytewiseStringCompare: true,
       incrementalSourceRange: true,
       incrementalTargetDml: true,
       merge: true,
       relationProbe: true,
       tableOwnership: true,
       needsQualifiedTable: true,
+      caseBlindColumnNames: true,
       // A BigQuery table holds an ARRAY or STRUCT column natively, and a
       // Malloy nest is stored as one (not as JSON, as on Postgres or
       // Snowflake), so Malloy reads it back as the list or record it built.
@@ -366,6 +417,8 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
    snowflake: Object.freeze({
       ...NONE,
       containerCatalog: "schemata",
+      naiveWatermarkExact: true,
+      bytewiseStringCompare: true,
       decodedTablePath: true,
       catalogHidesTables: true,
       incrementalSourceRange: true,
@@ -398,6 +451,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
    }),
    databricks: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
       relationProbe: true,
       tableOwnership: true,
       castsToIntegerType: true,
@@ -406,6 +460,7 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
    }),
    trino: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
       relationProbe: true,
       tableOwnership: true,
       castsToIntegerType: true,
@@ -413,21 +468,25 @@ export const CAPABILITIES: Record<DialectName, Capabilities> = {
    }),
    presto: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
       tableOwnership: true,
       castsToIntegerType: true,
       foldsTableNameCase: true,
    }),
    mysql: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
       catalogHidesTables: true,
       tableOwnership: true,
    }),
    sqlserver: Object.freeze({
       ...NONE,
+      caseBlindColumnNames: true,
       relationProbe: true,
       tableOwnership: true,
       castsToIntegerType: true,
       foldsTableNameCase: true,
+      naiveWatermarkExact: true,
       leafBudget: 115,
    }),
 };
@@ -445,6 +504,15 @@ export function isBinary64Type(dialect: unknown, nativeType: string): boolean {
 export function capabilitiesOf(dialect: unknown): Capabilities {
    const name = registeredDialect(dialect);
    return name === undefined ? NONE : CAPABILITIES[name];
+}
+
+/**
+ * Whether `dialect` reads string collations per dataset (BigQuery's
+ * `INFORMATION_SCHEMA`), not off a statement or the instance: a table's are
+ * read from its dataset's catalog, and a build SQL's from a dry run.
+ */
+export function readsCollationsPerDataset(dialect: unknown): boolean {
+   return capabilitiesOf(dialect).stringCollation === "dataset";
 }
 
 /**

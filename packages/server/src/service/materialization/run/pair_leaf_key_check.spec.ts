@@ -24,7 +24,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { DatabaseTier } from "./database_build_strategy";
 import { tempBuildPlanPackages } from "../../../test_helpers/incremental_test_harness";
 import { installSettings } from "../../../test_helpers/settings_env";
-import { computeSourceEntityId } from "../plan/build_plan";
+import { computeSourceEntityId } from "../plan/addressing";
 import { compilePackageBuildPlan } from "../plan/build_plan_compile";
 import type { MaterializePlan } from "../domain/table_plans";
 import {
@@ -84,19 +84,12 @@ async function scenario() {
    if (!leaf) throw new Error("no leaf key check planned");
    const environment = {
       getApiConnection: () => ({ name: "duckdb", type: "duckdb" }),
-      getStorageDestination: () => {
-         throw new Error("no storage in this spec");
-      },
       getEnvironmentName: () => "env",
       getEnvironmentPath: () => pkg.getPackagePath(),
    } as unknown as BuildEnvironment;
-   const storage: Parameters<typeof buildSource>[1] = async () => {
-      throw new Error("no storage in this spec");
-   };
    const build = new InstructedBuild({
-      buildOneSource: (options) => buildSource(options, storage),
+      buildOneSource: buildSource,
       tableNotOwned: async () => undefined,
-      reclaimStorageTablesFromFailedRun: async () => {},
    });
    const instruction = {
       sourceEntityId: address,

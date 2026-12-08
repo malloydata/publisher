@@ -36,8 +36,6 @@ import {
 import { durationSeconds } from "../domain/freshness";
 import type { BuildPlan } from "../domain/types";
 import { lateRowWarnings, incrementalCheckWarnings } from "../package_warnings";
-import { sessionRunner } from "./incremental_storage";
-import { createIsolatedBuildSession } from "./materialization_build_session";
 import { watermarkTextSql, withStatementTimeout } from "./warehouse_sql";
 
 const ts = (value: string): WatermarkBound => ({
@@ -136,6 +134,21 @@ describe("lateRowsWindowStart", () => {
       ).toEqual({ malloyType: "number", value: "7" });
    });
 
+   it("keeps a number window exact past 2^53 and through a decimal", () => {
+      expect(
+         lateRowsWindowStart(
+            { malloyType: "number", value: "9007199254740995" },
+            { malloyType: "number", value: "9007199254740998" },
+         ),
+      ).toEqual({ malloyType: "number", value: "9007199254740992" });
+      expect(
+         lateRowsWindowStart(
+            { malloyType: "number", value: "0.3" },
+            { malloyType: "number", value: "0.45" },
+         ),
+      ).toEqual({ malloyType: "number", value: "0.15" });
+   });
+
    it("caps a time window at seven days, or the lookback when longer", () => {
       // A source quiet for a month: its newest stored row is 30 days old.
       expect(
@@ -197,19 +210,23 @@ describe("a stored timestamp read back as text", () => {
 });
 
 describe("durationSeconds", () => {
-   it("reads a window's letters and the units' words", () => {
-      expect(durationSeconds("2 days")).toBe(172_800);
-      expect(durationSeconds("1 day")).toBe(86_400);
+   it("reads a window's letters, the one duration grammar", () => {
+      expect(durationSeconds("2d")).toBe(172_800);
+      expect(durationSeconds("1d")).toBe(86_400);
       expect(durationSeconds("36h")).toBe(129_600);
-      expect(durationSeconds("90 minutes")).toBe(5400);
-      expect(durationSeconds("1 week")).toBe(604_800);
-      expect(durationSeconds("45 seconds")).toBe(45);
+      expect(durationSeconds("90m")).toBe(5400);
+      expect(durationSeconds("1w")).toBe(604_800);
+      expect(durationSeconds("45s")).toBe(45);
    });
 
-   it("refuses anything else", () => {
+   it("refuses anything else, word units included", () => {
       for (const text of [
          "",
          "2",
+         "2 days",
+         "1 day",
+         "90 minutes",
+         "1 week",
          "0 days",
          "-1 day",
          "1.5 days",
@@ -381,19 +398,7 @@ describe("the late-row check, on DuckDB", () => {
       expect(found).toEqual({});
    });
 
-   it("is skipped for a pair table, and on a target that cannot read the window", async () => {
-      const pair = {
-         ...lineage(["id"]),
-         pair: { parentKey: "id", parentRow: "__parent_row" },
-      };
-      expect(
-         await countLateRows({
-            target: target(pair),
-            lineage: pair,
-            start: ts("2026-11-18 10:00:00"),
-            end: ts("2026-11-18T12:00:00"),
-         }),
-      ).toEqual({});
+   it("is skipped on a target that cannot read the window", async () => {
       const { windowRows: _none, ...blind } = target(lineage(["id"]));
       expect(
          await countLateRows({
@@ -484,45 +489,6 @@ describe("the late-row check, on DuckDB", () => {
       });
       expect(found.lateRows).toEqual(carried);
       expect(found.error).toContain("longer than 20 ms");
-   });
-
-   it("frees a storage= session when it times out: the statement is interrupted", async () => {
-      // A DuckDB session behind the storage runner, reading a window slow
-      // enough to outlast the timeout many times over.
-      const { session, dispose } = createIsolatedBuildSession("boundary-spec");
-      try {
-         await session.runSQL(`CREATE TABLE ${SRC} AS SELECT * FROM (VALUES
-            (1, 'a', TIMESTAMP '2026-11-18 08:00:00')
-         ) AS t(id, region, loaded_at)`);
-         await session.runSQL(`CREATE TABLE ${TBL} AS SELECT * FROM ${SRC}`);
-         const slow: DeltaTarget = {
-            ...warehouseDeltaTarget({
-               dialect: "duckdb",
-               runner: sessionRunner(session),
-               quotedTablePath: TBL,
-               lineage: lineage(["id"]),
-               sourceSQL:
-                  `SELECT s.id, s.region, s.loaded_at FROM ${SRC} AS s, ` +
-                  `range(400000000) AS r(n) WHERE r.n % 7 = 0`,
-            }),
-         };
-         const started = Date.now();
-         const found = await countLateRows({
-            target: slow,
-            lineage: lineage(["id"]),
-            start: ts("2026-11-18 10:00:00"),
-            end: ts("2026-11-18T12:00:00"),
-            timeoutMs: 200,
-         });
-         expect(found.error).toContain("longer than 200 ms");
-         expect(Date.now() - started).toBeLessThan(5_000);
-         // The session is free at once for the build's next statement.
-         const next = Date.now();
-         await session.runSQL("SELECT 1 AS one");
-         expect(Date.now() - next).toBeLessThan(1_000);
-      } finally {
-         await dispose();
-      }
    });
 
    it("joins on the watermark's equality, which BigQuery requires of an outer join", () => {
@@ -786,6 +752,9 @@ describe("the late-row warning", () => {
       });
       expect(w.message).toContain('merge_key="id" is not unique');
       expect(w.message).toContain("merge_key_not_unique");
+      expect(w.message).toContain(
+         "a key repeated among them fails every refresh",
+      );
       expect(
          incrementalCheckWarnings(
             plan("persist", { merge_key: "id" }),

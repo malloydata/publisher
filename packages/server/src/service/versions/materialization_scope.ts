@@ -3,7 +3,7 @@
 
 import { leafKey } from "../materialization/domain/physical_table";
 import { contractWithoutPassedKeys } from "../materialization/domain/column_contract";
-import { isActiveRun } from "../materialization/domain/types";
+import { isActiveRun, entryDestination } from "../materialization/domain/types";
 import { createHash } from "crypto";
 import type {
    Materialization,
@@ -13,6 +13,7 @@ import {
    isLegacyFailedEntry,
    type ManifestEntry,
 } from "../materialization/domain/types";
+import { readRunHistory } from "./run_history";
 
 /**
  * Who owns the tables a published version's materializations build, decided
@@ -251,7 +252,7 @@ export function newestIncrementalEntries(
 function recordedTable(entry: ManifestEntry): string {
    return JSON.stringify([
       entry.connectionName ?? null,
-      entry.storageDestinationName ?? null,
+      entryDestination(entry) ?? null,
       tableIdentity(entry.physicalTableName),
    ]);
 }
@@ -276,15 +277,19 @@ export function tableIdentity(physicalTableName: string): string {
  * until a bind after the run ends (the run's own load binds what it found).
  * A check that found its key repeated stays bound: it only ever declines.
  */
-export function storageBindingResolverFor(
-   repository: Pick<ResourceRepository, "listMaterializations">,
+export function runStoreBindingResolverFor(
+   repository: Pick<
+      ResourceRepository,
+      "listMaterializations" | "listRunHistory"
+   >,
    environmentId: string,
 ): (
    packageName: string,
    reader: ServingReader,
 ) => Promise<Record<string, ManifestEntry>> {
    return async (packageName, reader) => {
-      const runs = await repository.listMaterializations(
+      const runs = await readRunHistory(
+         repository,
          environmentId,
          packageName,
          reader.owned !== undefined ? { version: reader.owned } : undefined,

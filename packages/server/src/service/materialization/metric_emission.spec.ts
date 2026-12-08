@@ -111,7 +111,7 @@ source: by_category is orders -> { group_by: category; aggregate: n is count() }
 const ONE_PERSIST_SOURCE = `##! experimental.persistence
 source: orders is duckdb.sql("select 1 as id, 'a' as category")
 
-#@ persist name="by_category"
+#(materialize) name="by_category"
 source: by_category is orders -> { group_by: category; aggregate: n is count() }
 `;
 
@@ -119,9 +119,7 @@ describe("publisher_materialization_eligibility_refused_total", () => {
    it("counts one refused source once per plan", async () => {
       const pkg = await packages.create(NOW_SOURCE);
       const outcome = await computePackageBuildPlan(pkg);
-      expect(
-         Object.keys(outcome.sourceEligibility?.refused ?? {}),
-      ).toHaveLength(1);
+      expect(Object.keys(outcome.plan?.refusedSources ?? {})).toHaveLength(1);
       // Deriving counts; it records nothing until the plan is adopted.
       expect(
          await harness.collectCounter(
@@ -162,9 +160,7 @@ describe("publisher_materialization_eligibility_refused_total", () => {
    }, 30_000);
 
    it("counts no source the plan does not refuse", async () => {
-      // Database and buildable on the package's DuckDB sandbox, which a
-      // `storage=` build cannot pass through: the storage gate's verdict
-      // (only whether it may be served from a stored table) is not a refusal.
+      // Database and buildable on the package's DuckDB sandbox.
       const pkg = await packages.create(ONE_PERSIST_SOURCE);
       const compiled = await compilePackageBuildPlan(pkg);
       const outcome = derivePackagePlan(
@@ -173,9 +169,6 @@ describe("publisher_materialization_eligibility_refused_total", () => {
       );
       recordEligibilityRefusals(outcome.eligibilityRefused);
       expect(outcome.plan?.refusedSources ?? {}).toEqual({});
-      expect(Object.values(outcome.sourceEligibility.refused)).toEqual([
-         expect.stringContaining("cannot be passed through"),
-      ]);
       expect(
          await harness.collectCounter(
             "publisher_materialization_eligibility_refused_total",
@@ -413,7 +406,7 @@ describe("the build loop's instruments", () => {
 });
 
 describe("a storage build's instruments", () => {
-   it("publisher_storage_build_attribution_skipped_total: a labelled BigQuery read whose jobs cannot be listed", async () => {
+   it("publisher_extract_build_attribution_skipped_total: a labelled BigQuery read whose jobs cannot be listed", async () => {
       const runSQL = async (sql: string) => {
          if (sql.includes("maxResults := 1")) {
             throw new Error("Access Denied: bigquery.jobs.list");
@@ -431,17 +424,17 @@ describe("a storage build's instruments", () => {
       expect(read.jobId).toBeNull();
       expect(
          await harness.collectAttributes(
-            "publisher_storage_build_attribution_skipped_total",
+            "publisher_extract_build_attribution_skipped_total",
          ),
       ).toEqual([{ reason: "job_listing_unavailable" }]);
       expect(
          await harness.collectCounter(
-            "publisher_storage_build_attribution_skipped_total",
+            "publisher_extract_build_attribution_skipped_total",
          ),
       ).toBe(1);
    });
 
-   it("publisher_storage_column_type_mismatch_total: a declared-type cast that refuses a value", async () => {
+   it("publisher_extract_column_type_mismatch_total: a declared-type cast that refuses a value", async () => {
       const { session, dispose } = createIsolatedBuildSession(
          "metric_emission_cast",
       );
@@ -453,13 +446,13 @@ describe("a storage build's instruments", () => {
             {
                columns: [{ name: "flag", type: "boolean" }],
             },
-         );
+         ).catch(() => undefined);
       } finally {
          await dispose();
       }
       expect(
          await harness.collectAttributes(
-            "publisher_storage_column_type_mismatch_total",
+            "publisher_extract_column_type_mismatch_total",
          ),
       ).toEqual([{ stage: "build", declared: "cast_failed" }]);
    });

@@ -6,8 +6,7 @@
  * out: the innermost definition statement around an offset, and within it the
  * one `<name> is …` holding the offset, with its annotations.
  *
- * `definitionCutAt` is read by the cross-connection join blanking
- * (cross_connection_text.ts) and the inlined-join rewrite
+ * `definitionCutAt` is read by the inlined-join rewrite
  * (inlined_join_text.ts). A cut is undefined when no definition holds the
  * offset or the text does not lex; never a guess.
  *
@@ -35,37 +34,21 @@ const DEFINITION_KEYWORDS = new Set([
    "query",
 ]);
 
-/** One definition left out of a file. */
-export interface LeftOutDefinition {
-   /** The file it was left out of, as the compiler names it. */
-   url: string;
+/** The definition a cut leaves out. */
+interface CutDefinition {
    /** Its statement's keyword: `join_many`, `dimension`, `view`, `source`, … */
    keyword: string;
    /** The definition's name. */
    name: string;
    /** The top-level source or query it sits in, when it is not one itself. */
    declaration?: string;
-   /** True for a join Malloy refused across connections; false for what read it. */
-   crossConnection: boolean;
-   /**
-    * For a top-level source or query left out whole because a join refused
-    * across connections inside it could not be left out alone: that join.
-    */
-   join?: string;
-   /**
-    * For a join Malloy refused across connections: the connection the joined
-    * source is on, and the one of the source it joins into, as the compiler
-    * named them (a served-copy alias among them, which only the server log
-    * may show).
-    */
-   connections?: { joined: string; into: string };
 }
 
 /** A half-open character range of a file to blank. */
 export interface Cut {
    start: number;
    end: number;
-   left: Omit<LeftOutDefinition, "url" | "crossConnection">;
+   left: CutDefinition;
    /**
     * For one definition of a statement that holds several (`join_one: a is
     * …, b is …`): the whole statement's range, and how many definitions it

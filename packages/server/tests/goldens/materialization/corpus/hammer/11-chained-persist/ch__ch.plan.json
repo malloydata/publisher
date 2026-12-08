@@ -1,6 +1,27 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "ch.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"ch_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "ch.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"ch_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "rollup"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -64,8 +85,7 @@
     "sources": {
       "daily@<hammer>/ch/ch.malloy": {
         "annotationFields": {
-          "name": "ch_daily",
-          "storage": "lake"
+          "name": "ch_daily"
         },
         "columns": [
           {
@@ -98,8 +118,7 @@
       },
       "rollup@<hammer>/ch/ch.malloy": {
         "annotationFields": {
-          "name": "ch_rollup",
-          "storage": "lake"
+          "name": "ch_rollup"
         },
         "columns": [
           {

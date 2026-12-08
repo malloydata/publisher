@@ -150,13 +150,13 @@ the wire `BuildPlan` the REST API and a control plane read. A **run** (`run/`) c
 once and reads it as a `RunPlan` (`run/run_plan.ts`): the same `PackagePlan`'s build data beside what
 only a compile holds (each table's live source, the connections, the key-check compilers), and the
 run's load gate reads that `PackagePlan`. It takes its instructions from that plan or from a host,
-builds each table in build order on its **tier**
-(database, in the source's own warehouse, or `storage=`, loaded into a DuckDB or DuckLake
-destination) by its **method** (a full build or a delta), checks its keys, and commits one manifest.
-Every session on a storage destination runs its work under the DuckDB lockdown, confined to the
-destination's own data path: the session's setup runs first (attaching the destination, Publisher's
-own session settings, and for a federated build attaching the source), then the lockdown, then the
-build's, drop's or listing's own SQL.
+builds each table in build order in its source's own warehouse (the **database** tier) by its
+**method** (a full build or a delta), checks its keys, and commits one manifest. An
+[extract](extracts.md) is the one table built elsewhere, in a storage destination. Every session on a
+storage destination runs its work under the DuckDB lockdown, confined to the destination's own data
+path: the session's setup runs first (attaching the destination, Publisher's own session settings,
+and for an extract's build attaching the origin), then the lockdown, then the build's, drop's or
+listing's own SQL.
 The facade then **binds** the manifest into a new snapshot, swapped by reference, and computes each
 source's serve verdict and the package's warnings.
 
@@ -166,11 +166,8 @@ flowchart TB
   DECL --> PLAN["Plan: one table plan per table,<br/>or a refusal or omission"]
   PLAN -->|"wire projection"| WIRE["BuildPlan<br/>REST, the control plane"]
   PLAN --> RUN["Run: its own instructions, or a host's"]
-  RUN --> TIER{"Tier"}
-  TIER --> COL["Database"]
-  TIER --> STO["storage="]
+  RUN --> COL["Build in the source's own warehouse"]
   COL --> ENTRY["Manifest entry"]
-  STO --> ENTRY
   ENTRY --> COMMIT["Commit one manifest"]
   COMMIT --> BIND["Bind: a new snapshot"]
   PLAN --> BIND

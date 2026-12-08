@@ -9,7 +9,7 @@ import {
    loadTestRuntime,
 } from "../../../test_helpers/incremental_test_harness";
 import {
-   findsComposite,
+   scanStruct,
    persistentStructs,
    relationReadsGiven,
 } from "./persist_build_ids";
@@ -131,7 +131,13 @@ describe("persistentStructs", () => {
    });
 });
 
-describe("findsComposite", () => {
+/** Whether `node` holds a composite: undefined when the walk could not tell. */
+function findsComposite(node: unknown): boolean | undefined {
+   const { composite, tooDeep } = scanStruct(node);
+   return composite ? true : tooDeep ? undefined : false;
+}
+
+describe("scanStruct's composite", () => {
    it("finds a composite source at any depth, inside a join included", () => {
       expect(findsComposite({ type: "table" })).toBe(false);
       expect(

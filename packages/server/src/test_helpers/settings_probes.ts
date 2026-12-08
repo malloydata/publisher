@@ -9,6 +9,9 @@ import {
 import {
    assertDuckDBResourceConfig,
    getDefaultQueryRowLimit,
+   getDuckDBDestinationCacheValidation,
+   getDuckDBDestinationMemoryLimit,
+   getDuckDBDestinationThreads,
    getDuckDBMemoryLimit,
    getDuckDBThreads,
    getDuckDBTempDirectory,
@@ -25,7 +28,6 @@ import {
    getMcpCorsOrigins,
    getMemoryGovernorConfig,
    getModelPageMode,
-   getPersistAddressIncludesDestination,
    getPostgresPoolMax,
    getSnowflakeApplicationName,
    getPublisherConfig,
@@ -115,6 +117,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
    "admin.port": () => settings.get("admin.port") ?? null,
    "admin.host": () => settings.get("admin.host"),
    "admin.requestTimeoutMs": () => settings.get("admin.requestTimeoutMs"),
+   "admin.loadSlots": () => catalogAdminConfig()?.loadSlots ?? null,
    "admin.memoryLimit": () => {
       assertDuckDBResourceConfig();
       return settings.get("admin.memoryLimit");
@@ -159,6 +162,13 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       return getDuckDBThreads();
    },
    "duckdb.sessionsPerDestination": () => sessionsPerDestination(),
+   "duckdb.destinationMemoryLimit": () => {
+      assertDuckDBResourceConfig();
+      return getDuckDBDestinationMemoryLimit();
+   },
+   "duckdb.destinationThreads": () => getDuckDBDestinationThreads(),
+   "duckdb.destinationCacheValidation": () =>
+      getDuckDBDestinationCacheValidation(),
    "duckdb.tempDirectory": () => {
       assertDuckDBResourceConfig();
       return getDuckDBTempDirectory();
@@ -171,8 +181,7 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       assertDuckDBResourceConfig();
       return getDuckLakeTargetFileSizeBytes();
    },
-   "persist.addressIncludesDestination": () =>
-      getPersistAddressIncludesDestination(),
+   "duckdb.storageReadStats": () => settings.get("duckdb.storageReadStats"),
    "materialize.simulate": () => settings.get("materialize.simulate"),
    "materialization.schedulerEnabled": () =>
       getMaterializationSchedulerConfig() !== null,
@@ -238,6 +247,10 @@ export const PROBES: Record<string, (context: SettingsContext) => unknown> = {
       getRetrievalConfig(context.serverRoot)?.embedding?.projectId ?? null,
    "retrieval.embedding.location": (context) =>
       getRetrievalConfig(context.serverRoot)?.embedding?.location ?? null,
+   "retrieval.embedding.credentialFile": (context) =>
+      getRetrievalConfig(context.serverRoot)?.embedding?.credentialFile ?? null,
+   "retrieval.llm.credentialFile": (context) =>
+      llm(context)?.credentialFile ?? null,
    "retrieval.embedding.queryPrefix": (context) =>
       getRetrievalConfig(context.serverRoot)?.embedding?.queryPrefix ?? "",
    "retrieval.embedding.documentPrefix": (context) =>

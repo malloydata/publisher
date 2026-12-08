@@ -35,7 +35,7 @@ export interface BuildQueryMetadata {
  * the tags, never the statement.
  */
 export function connectionMetadataLayers(
-   environment: BuildEnvironment,
+   environment: Pick<BuildEnvironment, "getApiConnection">,
    connectionName: string,
 ): { default: QueryMetadata | null; enforced: QueryMetadata | null } {
    try {

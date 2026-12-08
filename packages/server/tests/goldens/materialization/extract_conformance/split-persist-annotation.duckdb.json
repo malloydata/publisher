@@ -1,0 +1,52 @@
+{
+  "extracts": [
+    {
+      "target": "credible.split_daily",
+      "targetKind": "source",
+      "queryName": "split_daily",
+      "modelPath": "m.malloy",
+      "origin": "duckdb (duckdb)",
+      "columns": [
+        {
+          "name": "region",
+          "type": "string"
+        },
+        {
+          "name": "total",
+          "type": "number"
+        }
+      ],
+      "upstreams": []
+    }
+  ],
+  "rounds": [
+    [
+      {
+        "query": "the source the split tag persists",
+        "servedBy": "extract",
+        "rows": [
+          {
+            "region": "east",
+            "t": 885
+          },
+          {
+            "region": "north",
+            "t": 1316
+          },
+          {
+            "region": "south",
+            "t": 1257.5
+          },
+          {
+            "region": "west",
+            "t": 1112.5
+          },
+          {
+            "region": null,
+            "t": 71.5
+          }
+        ]
+      }
+    ]
+  ]
+}

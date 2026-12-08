@@ -52,7 +52,7 @@ source: base is duckdb.table('data/orders.csv') include { private: id; internal:
 }
 
 #(access_filter) region in $GROUPS
-#(materialize) storage="lake"
+#(materialize)
 source: orders is base extend {
   dimension: secret is amount * 2
   dimension: north is region_code = 'NORTH'
@@ -62,7 +62,7 @@ source: orders is base extend {
     secret_total is secret.sum()
 } include { public: * }
 
-#(materialize) storage="lake"
+#(materialize)
 source: wide is duckdb.table('data/orders.csv') include { private: amount; public: * } extend {
   measure: amt is amount.sum()
 }
@@ -77,7 +77,7 @@ source: base is duckdb.table('data/orders.csv') include { private: id; internal:
 }
 
 #(access_filter) region in $GROUPS
-#(materialize) storage="lake"
+#(materialize)
 source: orders is base extend {
   private dimension: secret is amount * 2
   dimension: north is region_code = 'NORTH'
@@ -87,7 +87,7 @@ source: orders is base extend {
     secret_total is secret.sum()
 }
 
-#(materialize) storage="lake"
+#(materialize)
 source: wide is duckdb.table('data/orders.csv') include { public: amount; public: * } extend {
   measure: amt is amount.sum()
 } include { public: * }
@@ -97,7 +97,7 @@ source: wide is duckdb.table('data/orders.csv') include { public: amount; public
 import { orders__mat__base is orders } from 'm.malloy.0.materialize-build.malloy'
 import { wide__mat__base is wide } from 'm.malloy.1.materialize-build.malloy'
 
-#@ persist name="orders" storage="lake"
+#@ persist name="orders"
 source: orders__mat is orders__mat__base -> {
   select:
     customer_id,
@@ -113,7 +113,7 @@ source: orders__mat is orders__mat__base -> {
     north
 }
 
-#@ persist name="wide" storage="lake"
+#@ persist name="wide"
 source: wide__mat is wide__mat__base -> {
   select:
     id,

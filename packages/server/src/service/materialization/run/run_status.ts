@@ -20,7 +20,9 @@ export { isActiveRun } from "../domain/types";
 
 /**
  * Allowed status transitions: PENDING → MANIFEST_ROWS_READY (tables built) →
- * MANIFEST_FILE_READY. MANIFEST_FILE_READY, FAILED and CANCELLED are terminal.
+ * MANIFEST_FILE_READY, and any active status to FAILED or CANCELLED. A
+ * terminal status (`TERMINAL_RUN_STATUSES`, domain/types.ts) moves nowhere;
+ * run_status.spec.ts holds the two to agreement.
  */
 export const VALID_TRANSITIONS: Record<
    MaterializationStatus,

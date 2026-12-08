@@ -5,6 +5,7 @@
         "code": "rollup-not-built",
         "message": "#(rollup) on measure \"total\" of source \"zoned\" is not built, so the measure is served live: the source sets its own time zone (`timezone: 'America/Los_Angeles'`), and a query on it is never read from a rollup, whose stored times would be read in another zone, nor through a join (no source in the same zone joins it), so its table would cost a build no query reads.",
         "model": "m.malloy",
+        "outcome": "unservable",
         "refused": {
           "name": "zoned.total",
           "reason": "time_zone",
@@ -12,8 +13,7 @@
           "tier": "database"
         },
         "route": "rollup",
-        "subject": "zoned.total",
-        "tier": "unservable"
+        "subject": "zoned.total"
       }
     ],
     "builds": [
@@ -103,8 +103,7 @@
         ],
         "nameDefaulted": true,
         "persist": {
-          "name": "mat",
-          "storage": "lake"
+          "name": "mat"
         },
         "sourceID": "mat@<pkg>/m.malloy",
         "sourceName": "mat",
@@ -230,10 +229,26 @@
         "inline": [
           "customers"
         ],
+        "keyTypeProbe": {
+          "keys": [
+            {
+              "column": "id",
+              "join": "customers",
+              "joined": [
+                "customers",
+                "id"
+              ],
+              "joining": [
+                "customer_id"
+              ]
+            }
+          ],
+          "queryName": "wide__mat__key_types",
+          "sql": "SELECT \n   customers_0.\"id\" as \"k0_joined\",\n   base.\"customer_id\" as \"k0_joining\"\nFROM (\n  SELECT CAST(id AS BIGINT) AS id, CAST(customer_id AS BIGINT) AS customer_id,\n         region, status,\n         CAST(amount AS DOUBLE) AS amount, CAST(discount AS DOUBLE) AS discount,\n         CAST(order_date AS DATE) AS order_date,\n         CAST(created_at AS TIMESTAMP) AS created_at,\n         CAST(\"order\" AS BIGINT) AS \"order\"\n  FROM read_csv('data/orders.csv', header=true, all_varchar=true)\n) as base\n LEFT JOIN (\n  SELECT CAST(id AS BIGINT) AS id, name, segment, home_region,\n         CAST(signup_date AS DATE) AS signup_date\n  FROM read_csv('data/customers.csv', header=true, all_varchar=true)\n) AS customers_0\n  ON customers_0.\"id\"=base.\"customer_id\"\n"
+        },
         "nameDefaulted": true,
         "persist": {
-          "name": "wide",
-          "storage": "lake"
+          "name": "wide"
         },
         "sourceID": "wide@<pkg>/m.malloy",
         "sourceName": "wide",
@@ -441,8 +456,7 @@
     "sources": {
       "mat@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "mat",
-          "storage": "lake"
+          "name": "mat"
         },
         "columns": [
           {
@@ -535,8 +549,7 @@
       },
       "wide@<pkg>/m.malloy": {
         "annotationFields": {
-          "name": "wide",
-          "storage": "lake"
+          "name": "wide"
         },
         "columns": [
           {

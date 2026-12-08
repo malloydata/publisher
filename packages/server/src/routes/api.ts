@@ -33,6 +33,7 @@ import {
    queryVersionRefOf,
    assertNoCollectionReload,
    assertNoDropTables,
+   limitParam,
    versionRefOf,
 } from "../route_params";
 import { processStorageDestinationsOrThrow } from "../service/connection_config";
@@ -470,6 +471,20 @@ function registerConnectionRoutes(
          ),
       );
    };
+   // A proxy's extract describe (service/extracts/proxy_describe.ts): this
+   // server's connection describes an extract query whose origin it is.
+   // Environment-scoped only, as a proxy names an environment's connection.
+   app.post(
+      `${conn}/extractDescribe`,
+      querySlots.middleware,
+      apiRoute((req) =>
+         connectionController.describeExtract(
+            req.params.environmentName,
+            req.params.connectionName,
+            req.body,
+         ),
+      ),
+   );
    bothScopes("/sqlSource", (req, packageName, versionId) =>
       connectionController.getConnectionSqlSource(
          req.params.environmentName,
@@ -986,7 +1001,7 @@ function registerMaterializationRoutes(
             req.params.environmentName,
             req.params.packageName,
             {
-               limit: parseNonNegativeIntParam(req.query.limit),
+               limit: limitParam(req),
                offset: parseNonNegativeIntParam(req.query.offset),
                versionId: versionRefOf(req),
             },
@@ -1043,6 +1058,38 @@ function registerMaterializationRoutes(
             req.params.environmentName,
             req.params.packageName,
             req.params.connectionName,
+            req.params.tableName,
+            {
+               ...(materializationId !== undefined
+                  ? { materializationId }
+                  : {}),
+               versionId: versionRefOf(req),
+            },
+         );
+         res.status(204).send();
+      }),
+   );
+   // The same guarded drop for a table in a storage destination (an
+   // extract's generation table); MaterializationService
+   // .dropStorageMaterializedTable decides it.
+   app.delete(
+      `${pkg}/storageDestinations/:destinationName/materializedTables/:tableName`,
+      apiRoute(async (req, res) => {
+         const materializationId = req.query.materializationId;
+         if (
+            materializationId !== undefined &&
+            (typeof materializationId !== "string" || materializationId === "")
+         ) {
+            throw new BadRequestError(
+               `Invalid materializationId ${JSON.stringify(materializationId)}: ` +
+                  `expected one run id. Fix: ${req.method} ${req.path}` +
+                  `?materializationId=<id>, or omit it.`,
+            );
+         }
+         await materializationController.dropStorageMaterializedTable(
+            req.params.environmentName,
+            req.params.packageName,
+            req.params.destinationName,
             req.params.tableName,
             {
                ...(materializationId !== undefined

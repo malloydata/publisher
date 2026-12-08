@@ -14,6 +14,7 @@
  * pass compiles inline. Either way the compile is the same, so the answer is.
  */
 
+import { errorCodeOf } from "../error_code";
 import {
    MalloyError,
    type MalloyConfig,
@@ -21,6 +22,7 @@ import {
    type ModelMaterializer,
 } from "@malloydata/malloy";
 import { logger } from "../logger";
+import { extractRerooterOf } from "../service/extracts/extract_rerooter";
 import { makeHydrationRuntime } from "../service/model_runtime";
 import type { GraftRuntime } from "../service/gate_classification";
 import type { PackageLoadPool } from "./package_load_pool";
@@ -35,7 +37,7 @@ const DEFAULT_CONNECTION = "duckdb";
 /**
  * A compile failure as the inline compile throws it: a `MalloyError` with its
  * problems (what containment places on a re-root, and what the
- * cross-connection and left-out-column steps read), else an `Error` of the
+ * left-out-column step reads), else an `Error` of the
  * same name and message.
  */
 export function servedCopyCompileError(serialized: SerializedError): Error {
@@ -68,6 +70,8 @@ export async function compileServedCopyOnWorker(
    | { materializer: ModelMaterializer; def: unknown; runtime: GraftRuntime }
    | undefined
 > {
+   // The worker refuses any extract note the package's load did not bind.
+   const extractBound = await extractRerooterOf(args.config)?.boundFiles?.();
    const pending = pool?.compileServedCopy({
       packagePath: args.packagePath,
       // The worker's schema cache is scoped by this: the package directory
@@ -78,6 +82,7 @@ export async function compileServedCopyOnWorker(
       defaultConnectionName: DEFAULT_CONNECTION,
       files: args.files,
       ...(args.virtualMap ? { virtualMap: args.virtualMap } : {}),
+      ...(extractBound ? { extractBound } : {}),
    });
    if (!pending) return undefined;
    let result: Awaited<typeof pending>;
@@ -88,7 +93,7 @@ export async function compileServedCopyOnWorker(
          "A served copy's compile on the load worker failed; compiling it here",
          {
             modelPath: args.modelPath,
-            error: error instanceof Error ? error.message : String(error),
+            code: errorCodeOf(error),
          },
       );
       return undefined;

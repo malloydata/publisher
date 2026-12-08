@@ -1013,12 +1013,12 @@ run: mid_ungated -> { aggregate: c }`,
          /retrieval: unknown key 'rephrase'\. Valid keys: sourceSummary, prompts, fcj\./,
       ],
       [
-         "an invalid retrieval.fcj.perTarget",
+         "an invalid retrieval.fcj.valueCap",
          JSON.stringify({
             name: "pkg",
-            retrieval: { fcj: { perTarget: 0 } },
+            retrieval: { fcj: { valueCap: 0 } },
          }),
-         /retrieval\.fcj\.perTarget: expected an integer from 1 to 500/,
+         /retrieval\.fcj\.valueCap: expected an integer from 1 to 1000000/,
       ],
       [
          "an invalid retrieval.sourceSummary.enabled",
@@ -1077,7 +1077,7 @@ run: mid_ungated -> { aggregate: c }`,
          JSON.stringify({
             name: "pkg",
             retrieval: {
-               fcj: { perTarget: 50 },
+               fcj: { valueCap: 50 },
                prompts: { judge: "prompts/j.md" },
             },
          }),
@@ -1090,7 +1090,7 @@ run: mid_ungated -> { aggregate: c }`,
       try {
          const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
          const settings = pkg.getRetrievalSettings();
-         expect(settings.fcj?.perTarget).toBe(50);
+         expect(settings.fcj?.valueCap).toBe(50);
          expect(settings.prompts.judge?.text).toBe("first prompt");
 
          // A package with no block takes the defaults.
@@ -1123,7 +1123,7 @@ run: mid_ungated -> { aggregate: c }`,
                sourceMatch: { enabled: false },
                // No such file: a prompt of a removed step is never read.
                prompts: { refine: "prompts/refine.md" },
-               fcj: { perTarget: 50 },
+               fcj: { valueCap: 50, perTarget: 50 },
             },
          }),
       );
@@ -1136,7 +1136,7 @@ run: mid_ungated -> { aggregate: c }`,
          const pkg = await Package.create("env", "pkg", tempDir, malloyConfig);
          // The settings that still work are read; the rest are not in them.
          expect(pkg.getRetrievalSettings()).toEqual({
-            fcj: expect.objectContaining({ perTarget: 50 }),
+            fcj: expect.objectContaining({ valueCap: 50 }),
             prompts: {},
          });
          const messages = (pkg.getPackageMetadata().warnings ?? []).map(
@@ -1149,6 +1149,7 @@ run: mid_ungated -> { aggregate: c }`,
             "retrieval.rerank",
             "retrieval.sourceMatch",
             "retrieval.prompts.refine",
+            "retrieval.fcj.perTarget",
          ]) {
             const mine = messages.filter((m) =>
                m?.startsWith(`publisher.json ${key} no longer does anything`),
@@ -1183,14 +1184,14 @@ source: base is duckdb.sql("select 1 as org_id, 10 as amount, 'A' as category")
 
 import "base.malloy"
 
-#@ persist name="by_category"
+#(materialize) name="by_category"
 source: by_category is base -> { group_by: category; aggregate: total is amount.sum() }
 
-#@ persist name="stored" storage=lake
-source: stored is base -> { group_by: org_id; aggregate: n is count() }
+#(materialize) name="stored"
+source: stored is base -> { where: org_id = $ORG; group_by: org_id; aggregate: n is count() }
 
 #(access_filter) org_id = $ORG
-#@ persist name="gated"
+#(materialize) name="gated"
 source: gated is base -> { select: org_id } extend {}
 `,
          );
@@ -1251,20 +1252,18 @@ source: orders is duckdb.sql("""
                   .map((source) => `${source.origin}:${source.name}`)
                   .sort(),
             ).toEqual([
-               "persist:by_category",
-               "persist:gated",
+               "materialize:by_category",
+               "materialize:gated",
                // The rollup leg's name for the v1 rollup (the v1 cutover, G4).
                "rollup:orders__rollup__category__81e09214",
             ]);
-            // `stored` is a `storage=` source on the package's DuckDB
-            // sandbox, which a storage build cannot read: the worker, which
-            // knows the sandbox only from the main thread's connection
-            // metadata, refuses it as the main thread does.
+            // `stored`'s query reads a given: the worker refuses it as the
+            // main thread does.
             expect(
                Object.values(mainThread.plan?.refusedSources ?? {})
                   .filter((source) => source.name === "stored")
                   .map((source) => source.reason),
-            ).toEqual(["storage_source_unsupported"]);
+            ).toEqual(["reads_given"]);
 
             // A plan the worker left at its soft deadline is derived here, and
             // it is the same plan.

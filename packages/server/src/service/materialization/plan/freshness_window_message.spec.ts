@@ -12,13 +12,12 @@
 
 import { Annotations } from "@malloydata/malloy";
 import { describe, expect, it } from "bun:test";
-import {
-   freshnessValueProblem,
-   PERSIST_INVALID_CODE,
-   readRouteTag,
-} from "../../annotation_reader";
+import { PERSIST_INVALID_CODE, readRouteTag } from "../../annotation_reader";
 import { parseRouteTag } from "../../motly";
-import { FRESHNESS_WINDOW_PROBLEM } from "../domain/freshness";
+import {
+   FRESHNESS_WINDOW_PROBLEM,
+   freshnessValueProblem,
+} from "../domain/freshness";
 import { readFreshnessGroup } from "./freshness_declaration";
 
 /** Annotations over `lines`, one note per line, as the translator records them. */
@@ -72,7 +71,7 @@ describe("a freshness.window= that is not a positive duration", () => {
          );
          expect(findings).toContainEqual(
             expect.objectContaining({
-               tier: "malformed",
+               outcome: "malformed",
                code: PERSIST_INVALID_CODE,
                message: `\`#@ persist\` ${POSITIVE}`,
             }),

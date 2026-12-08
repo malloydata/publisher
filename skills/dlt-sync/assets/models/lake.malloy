@@ -1,0 +1,4 @@
+// A source over a table dlt-sync loaded. After the first `run` creates the table, declare a source over
+// `lake.table('<sync>.<stream>')` here (the dlt source's name and a resource's name) and save; watch mode recompiles it.
+//
+//   source: orders is lake.table('<sync>.<stream>')

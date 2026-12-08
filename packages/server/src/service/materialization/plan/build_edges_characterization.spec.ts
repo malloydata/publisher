@@ -83,7 +83,7 @@ source: pr is pq extend { join_one: pz on pz.id = id join_one: pa on pa.id = id 
       name: "a persisted view over a join of two persisted sources",
       model: `${RAW}${PA}${PB}source: v is pb extend {
   join_one: pa on pa.id = id
-  #@ persist name="vv"
+  #(materialize) name="vv"
   view: by_c is { group_by: pa.c, aggregate: n is count() }
 }
 `,
@@ -131,7 +131,7 @@ source: ma is pa extend { join_one: pb on pb.id = id
   dimension: c2 is upper(c)
   #(rollup) grain=["c2"]
   measure: n is count()
-  #@ persist name="ev"
+  #(materialize) name="ev"
   view: by_c2 is { group_by: c2, aggregate: n2 is count() }
 }
 `,

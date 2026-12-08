@@ -58,7 +58,7 @@ FROM __stage0 as base
 
 source: orders is orders_pg.table('public.cti_orders')
 
-                                        
+                           
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -68,15 +68,15 @@ source: daily_wide is daily -> { select: * } extend {
   dimension: big_day is total_amount > 100
 }
 
-                                         
+                            
 source: rollup is daily_wide -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="cti_daily" storage=lake
+#@ persist name="cti_daily"
 source: daily__persist is daily
 
-#@ persist name="cti_rollup" storage=lake
+#@ persist name="cti_rollup"
 source: rollup__persist is rollup
 
 -- ==== <hammer>/cti/cti.malloy (text 2 of 2)
@@ -85,7 +85,7 @@ source: rollup__persist is rollup
 
 source: orders is orders_pg.table('public.cti_orders')
 
-#@ persist name="cti_daily" storage=lake
+#@ persist name="cti_daily"
 source: daily is orders -> {
   group_by: order_date
   aggregate: total_amount is amount.sum()
@@ -95,10 +95,10 @@ source: daily_wide is daily -> { select: * } extend {
   dimension: big_day is total_amount > 100
 }
 
-                                         
+                            
 source: rollup is daily_wide -> {
   aggregate: grand_total is total_amount.sum()
 }
 
-#@ persist name="cti_rollup" storage=lake
+#@ persist name="cti_rollup"
 source: rollup__persist is rollup

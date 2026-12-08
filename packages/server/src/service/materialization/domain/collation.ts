@@ -143,26 +143,6 @@ export function duckdbTableCollations(definition: string): TableCollations {
       : { byColumn, otherwise: BINARY_COLLATION };
 }
 
-/**
- * Each column's collation in a table a DuckLake catalog stores, read as
- * {@link duckdbTableCollations} reads its definition, without reading it:
- * every column `binary`, compared under the reading session's
- * `default_collation` (`setting`). DuckLake refuses a collation in any table
- * it stores: `CREATE TABLE lake.t (s VARCHAR COLLATE nocase)` and a CTAS of
- * a collated expression both fail with "Collations are not supported in
- * DuckLake storage", and its catalog's `ducklake_column` records no
- * collation. So no definition of a DuckLake table names a `COLLATE`, and
- * this is what the definition read answers for every one of them
- * (`run/stored_table_read.spec.ts` holds the two reads equal).
- */
-export function ducklakeTableCollations(setting: unknown): TableCollations {
-   return {
-      byColumn: new Map(),
-      otherwise: BINARY_COLLATION,
-      defaultCollation: duckdbDefaultCollation(setting),
-   };
-}
-
 /** A name with its double quotes off. */
 function unquoted(name: string): string {
    return /^".*"$/.test(name) ? name.slice(1, -1).replace(/""/g, '"') : name;
@@ -310,31 +290,13 @@ export type DryRunGap =
  * build's log and the `stored-strings-compare-unknown` warning carry: a
  * {@link DryRunGap} folded to what an author can act on.
  */
-export type StringsUnknownReason =
+type StringsUnknownReason =
    | "dry_run_failed"
    | "dry_run_unverified"
    | "dry_run_incomplete"
    | "referenced_table_unread"
    | "referenced_table_unsupported"
    | "referenced_table_collated";
-
-/** A {@link DryRunGap} as a {@link StringsUnknownReason}. */
-export function stringsUnknownReason(gap: DryRunGap): StringsUnknownReason {
-   switch (gap) {
-      case "dry_run_failed":
-         return "dry_run_failed";
-      case "canary_failed":
-         return "dry_run_unverified";
-      case "referenced_table_unread":
-         return "referenced_table_unread";
-      case "referenced_table_unsupported":
-         return "referenced_table_unsupported";
-      case "referenced_table_collated":
-         return "referenced_table_collated";
-      default:
-         return "dry_run_incomplete";
-   }
-}
 
 /** A field of a BigQuery `tables.get` schema, as far as its type is read. */
 interface BigQueryTableGetField {
@@ -398,11 +360,13 @@ export function bigqueryTableGetColumns(resource: {
    columns: { name: string; nativeType: string }[];
    collations: TableCollations;
    defaultCollation: string;
+   members: BigQueryFieldPath[];
 } {
    const fields = (resource.schema?.fields ?? []).filter(
       (f) => typeof f.name === "string" && f.name !== "",
    );
    return {
+      members: fields.flatMap((f) => bigqueryNestedPaths(f, f.name as string)),
       columns: fields.map((f) => ({
          name: f.name as string,
          nativeType: bigqueryFieldType(f),
@@ -418,6 +382,47 @@ export function bigqueryTableGetColumns(resource: {
       },
       defaultCollation: bigqueryColumnCollation(resource.defaultCollation),
    };
+}
+
+/**
+ * One field of a BigQuery table below its top-level columns, as
+ * `INFORMATION_SCHEMA.COLUMN_FIELD_PATHS` names it: its dotted path through
+ * every `STRUCT` (an `ARRAY<STRUCT>` adds no segment), its type, and its
+ * collation identity ({@link bigqueryColumnCollation}).
+ */
+export interface BigQueryFieldPath {
+   readonly path: string;
+   readonly nativeType: string;
+   readonly collation: string;
+}
+
+/** The fields below `field`, a `tables.get` field at `path`, at any depth. */
+function bigqueryNestedPaths(
+   field: BigQueryTableGetField,
+   path: string,
+): BigQueryFieldPath[] {
+   return (field.fields ?? [])
+      .filter((f) => typeof f.name === "string" && f.name !== "")
+      .flatMap((f) => {
+         const at = `${path}.${f.name as string}`;
+         return [
+            {
+               path: at,
+               nativeType: bigqueryFieldType(f),
+               collation: bigqueryColumnCollation(f.collation),
+            },
+            ...bigqueryNestedPaths(f, at),
+         ];
+      });
+}
+
+/**
+ * Whether a BigQuery column or field of `nativeType` carries a collation of
+ * its own: a `STRING` or an `ARRAY<STRING>`. A `STRUCT` never does, whatever
+ * its fields hold; each field carries its own.
+ */
+export function bigqueryHoldsOwnCollation(nativeType: string): boolean {
+   return /^\s*(ARRAY\s*<\s*)?STRING\b/i.test(nativeType);
 }
 
 /**
@@ -461,7 +466,7 @@ export const DUCKDB_COLLATE_DEFINITIONS =
  * did not: a read that failed or saw too little. Bounded, so a log line
  * carries one of these and never a driver's text.
  */
-export type BigQueryBuildUnreadReason =
+type BigQueryBuildUnreadReason =
    /** The build's SQL names a COLLATE, which no catalog read accounts for. */
    | "collate_in_sql"
    /**
@@ -488,47 +493,27 @@ export type BigQueryBuildUnreadReason =
    | "dataset_unread"
    /** A dataset's own read did not list the table, or not as a table. */
    | "dataset_table_not_listed"
+   /**
+    * The host a `publisher` proxy forwards to answered for the table, but
+    * not in a way that proves each string's collation: a view, a field it
+    * did not list, a table with too many fields to read, a column list the
+    * proxy cut, collations it read where a build does not, or a host on a
+    * release that says neither. The same until the table or the host
+    * changes.
+    */
+   | "host_table_unread"
+   /**
+    * The host a `publisher` proxy forwards to answered for the table that a
+    * read of its own failed: its kind, its collations or its fields. A later
+    * read may complete it. The host does not say why its kind did not read,
+    * so an account refused `tables.get`, which no later read clears, is
+    * labeled this way too.
+    */
+   | "host_read_failed"
+   /** The host a `publisher` proxy forwards to did not answer for the table. */
+   | "host_unreachable"
    /** A read threw where none of the above names it. */
    | "read_failed";
-
-/**
- * Whether a BigQuery build's unproved read is one a rebuild may complete: a
- * read of the catalog that failed or did not list a table the build reads,
- * or a dry run that failed. A project-wide read the caller was refused (`projectReadDenied`, a
- * dataset-scoped account) fails the same on every build until a grant, so
- * the reasons it causes (`project_unread`: author SQL or a view, proved only
- * project-wide; `table_types_unread`: more datasets than are read one by
- * one) are settled, as is any reason no read can change (a `COLLATE` in the
- * SQL, a table no read can place, a project that holds a collated dataset,
- * no project to read, a dry run whose collation report failed the canary or
- * that cannot list every table, a referenced table holding a collated
- * column).
- */
-export function bigqueryUnreadMayRead(unread: BigQueryBuildUnread): boolean {
-   switch (unread.reason) {
-      case "table_types_unread":
-      case "project_unread":
-         return unread.projectReadDenied !== true;
-      case "table_not_listed":
-      case "dataset_unread":
-      case "dataset_table_not_listed":
-      case "read_failed":
-      case "dry_run_failed":
-      case "referenced_table_unread":
-         return true;
-      case "dry_run_unverified":
-      case "dry_run_incomplete":
-      case "referenced_table_unsupported":
-      case "referenced_table_collated":
-         return false;
-      case "collate_in_sql":
-      case "no_job_project":
-      case "table_on_other_connection":
-      case "table_unplaceable":
-      case "project_collated":
-         return false;
-   }
-}
 
 /**
  * Where a BigQuery build's failed catalog read was looking, never a

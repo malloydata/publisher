@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
+import validatorManifest from "@malloydata/render-validator/package.json";
 import type { RenderTagWarning } from "./model";
 import {
    RENDER_VALIDATOR_VERSION,
@@ -28,6 +29,7 @@ describe("RenderTagFindingsCache", () => {
 
    it("keys on the installed validator by default", () => {
       expect(RENDER_VALIDATOR_VERSION).toMatch(/^\d+\.\d+\.\d+/);
+      expect(RENDER_VALIDATOR_VERSION).toBe(validatorManifest.version);
       expect(renderTagFindingsKey("d")).toBe(
          renderTagFindingsKey("d", RENDER_VALIDATOR_VERSION),
       );

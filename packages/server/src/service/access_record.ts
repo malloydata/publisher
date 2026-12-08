@@ -38,6 +38,11 @@ import {
    type ErrorKind,
 } from "../errors";
 import { logger, traceIdOf } from "../logger";
+import type {
+   StorageRead,
+   StorageReadOutcome,
+   StorageReadUnavailable,
+} from "./storage_read";
 import { redactConnectionSecretShapes } from "../pg_helpers";
 import { settings } from "../settings";
 import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
@@ -112,7 +117,7 @@ interface QueryAccessSummary {
    /** Rows returned, after the cap. */
    rowCount: number;
    /**
-    * The query's workload shape, literals replaced (materialization v2, T1):
+    * The query's workload shape, literals replaced:
     * what the workload log groups by. Absent when the compiled query could
     * not be read.
     */
@@ -525,7 +530,7 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
     */
    scannedBytes?: number;
    /**
-    * What answered the query, from its path report (materialization v2, D1),
+    * What answered the query, from its path report,
     * kept compact: the table that answered and each table considered, with
     * why it was skipped, which is what a workload analysis counts. The query's
     * shape is `shape`; the report's nearby tables and skip details stay on the
@@ -539,6 +544,17 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
     * live with nothing considered".
     */
    pathUnavailable?: true;
+   /**
+    * What the query read from the storage of the extract that answered it:
+    * HTTP requests and bytes, row groups and files (storage_read.ts). Absent
+    * when no extract answered it, or `duckdb.storageReadStats` is off.
+    */
+   storageRead?: StorageRead;
+   /**
+    * Why a query an extract answered has no `storageRead`
+    * ({@link StorageReadUnavailable}), so its absence reads as unknown.
+    */
+   storageReadUnavailable?: StorageReadUnavailable;
    /** The refusal's message, on a non-ok outcome. Never a gate's detail: the route already redacts those. */
    error?: string;
 }
@@ -548,7 +564,16 @@ export interface AccessRecord extends Partial<QueryAccessSummary> {
  * same facts as attributes on the active span when there is one.
  */
 export function emitAccessRecord(record: AccessRecord): void {
+   logAccessRecord(record);
+   setAccessSpanAttributes(record);
+}
+
+function logAccessRecord(record: AccessRecord): void {
    logger.info("Access record", record);
+}
+
+/** The `publisher.access.*` attributes of `record`, on the active span. */
+function setAccessSpanAttributes(record: AccessRecord): void {
    const span = trace.getActiveSpan();
    if (!span) return;
    span.setAttributes({
@@ -598,6 +623,12 @@ export interface QueryAudit {
    scannedBytes?: number;
    path?: AccessPath;
    pathUnavailable?: true;
+   /**
+    * The run's `storageRead`, or why there is none. It settles a few
+    * milliseconds after the response, so an `ok` record that carries one is
+    * emitted when it settles; never rejects.
+    */
+   storageRead?: Promise<StorageReadOutcome>;
 }
 
 /** What a route knows before it runs the request. */
@@ -639,10 +670,33 @@ function recordedErrorText(error: unknown, answered: string): string {
    return text.slice(0, MAX_RECORDED_ERROR_CHARS);
 }
 
+/**
+ * The longest an access record waits for its query's `storageRead` after the
+ * response. A read the log took longer to give back is recorded as
+ * `storageReadUnavailable: "timed_out"`, so a hung read cannot hold back
+ * the record. Measured reads settle in 5 to 20 ms.
+ */
+export const STORAGE_READ_RECORD_WAIT_MS = 2_000;
+
+/**
+ * Records still waiting for their storage read. Shutdown awaits them before
+ * it closes the logger, so a query answered just before SIGTERM still gets
+ * its record. Each one settles within {@link STORAGE_READ_RECORD_WAIT_MS}.
+ */
+const pendingRecords = new Set<Promise<void>>();
+
+/** Wait for every record still waiting for its storage read to be written. */
+export async function flushPendingAccessRecords(): Promise<void> {
+   await Promise.allSettled([...pendingRecords]);
+}
+
 /** Emit a record such that a failure to build or write it never replaces the query's own answer. */
-function emitBestEffort(build: () => AccessRecord): void {
+function emitBestEffort(
+   build: () => AccessRecord,
+   emit: (record: AccessRecord) => void = emitAccessRecord,
+): void {
    try {
-      emitAccessRecord(build());
+      emit(build());
    } catch (failure) {
       try {
          logger.error("Access record not emitted", { error: failure });
@@ -689,14 +743,17 @@ export async function withAccessRecord<T>(
       });
       throw error;
    }
-   emitBestEffort(() => ({
+   // Read now, so a record held back for its storage read still says how
+   // long the request took.
+   const tookMs = durationMs();
+   const okRecord = (storageRead?: StorageReadOutcome): AccessRecord => ({
       event: "access",
       ...base,
       ...(audit.version ? { version: audit.version } : {}),
       ...audit.summary,
       outcome: "ok",
       status: 200,
-      durationMs: durationMs(),
+      durationMs: tookMs,
       ...(audit.servedFrom !== undefined
          ? { servedFrom: audit.servedFrom }
          : {}),
@@ -709,7 +766,37 @@ export async function withAccessRecord<T>(
          : {}),
       ...(audit.path !== undefined ? { path: audit.path } : {}),
       ...(audit.pathUnavailable ? { pathUnavailable: true as const } : {}),
-   }));
+      ...(storageRead ?? {}),
+   });
+   if (audit.storageRead) {
+      // The response does not wait for the storage read; the log line does,
+      // for a bounded time. The span's attributes, which carry nothing of
+      // the read, are set now: the span ends with the response.
+      emitBestEffort(okRecord, setAccessSpanAttributes);
+      const pending = audit.storageRead;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timedOut = new Promise<StorageReadOutcome>((resolve) => {
+         timer = setTimeout(
+            () => resolve({ storageReadUnavailable: "timed_out" }),
+            STORAGE_READ_RECORD_WAIT_MS,
+         );
+         timer.unref?.();
+      });
+      const written = Promise.race([pending, timedOut]).then(
+         (outcome) => {
+            clearTimeout(timer);
+            emitBestEffort(() => okRecord(outcome), logAccessRecord);
+         },
+         () => {
+            clearTimeout(timer);
+            emitBestEffort(() => okRecord(), logAccessRecord);
+         },
+      );
+      pendingRecords.add(written);
+      void written.finally(() => pendingRecords.delete(written));
+   } else {
+      emitBestEffort(() => okRecord());
+   }
    return result;
 }
 

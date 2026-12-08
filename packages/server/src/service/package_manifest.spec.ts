@@ -359,14 +359,43 @@ describe("service/package_manifest", () => {
          });
       });
 
-      it("drops invalid freshness fields rather than defaulting them", () => {
-         // A bad value is reported as absent — never substituted — so the
-         // control plane sees exactly what was (validly) declared.
+      it("refuses a window that is not a positive duration, which fails the load", () => {
+         for (const window of [24, "a day", "0h", "1.5h"]) {
+            expect(() =>
+               parsePackageMaterialization({ freshness: { window } }),
+            ).toThrow(
+               "materialization.freshness in publisher.json: has a freshness.window= that is not a positive duration",
+            );
+         }
          expect(
-            parsePackageMaterialization({
-               freshness: { window: 24, fallback: "retry" },
-            }),
-         ).toEqual({ schedule: null, freshness: {}, queryMetadata: null });
+            parsePackageMaterialization({ freshness: { window: "24h" } }),
+         ).toEqual({
+            schedule: null,
+            freshness: { window: "24h" },
+            queryMetadata: null,
+         });
+      });
+
+      it("refuses a fallback outside live and stale_ok, fail included, which fails the load", () => {
+         expect(() =>
+            parsePackageMaterialization({ freshness: { fallback: "retry" } }),
+         ).toThrow(
+            "materialization.freshness in publisher.json: has a freshness.fallback= that is not one of live, stale_ok",
+         );
+         expect(() =>
+            parsePackageMaterialization({ freshness: { fallback: "fail" } }),
+         ).toThrow(
+            'materialization.freshness in publisher.json: `freshness.fallback="fail"` is no longer supported: remove it, or use "live" or "stale_ok"',
+         );
+         for (const fallback of ["live", "stale_ok"] as const) {
+            expect(
+               parsePackageMaterialization({ freshness: { fallback } }),
+            ).toEqual({
+               schedule: null,
+               freshness: { fallback },
+               queryMetadata: null,
+            });
+         }
       });
 
       it("degrades a non-object freshness to null", () => {

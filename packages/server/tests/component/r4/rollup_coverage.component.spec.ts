@@ -5,13 +5,12 @@
  * R4 for rollup cases the other specs do not reach, each answered against
  * live and, where it must be, from the rollup:
  *
- *  - join-to-rollup through a v1 `#@ preaggregate`, database and in a
- *    `storage=` destination beside the joining source;
+ *  - join-to-rollup through a v1 `#@ preaggregate`, the joining source
+ *    live and stored by `#@ persist`;
  *  - a rollup on a zoned source read through a join from a source in the
  *    same zone, the one reader a zoned rollup has (v1 and v2);
  *  - the column types a rollup stores (v1 and v2): a BIGINT partial past
- *    2^53, a TIMESTAMPTZ grain, a DECIMAL partial and grain; all exact,
- *    database and in a `storage=` destination.
+ *    2^53, a TIMESTAMPTZ grain, a DECIMAL partial and grain; all exact.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -19,7 +18,6 @@ import { strictRowDifference } from "../../../src/test_helpers/conformance/answe
 import { installSettings } from "../../../src/test_helpers/settings_env";
 import {
    buildScenario,
-   DESTINATION,
    disposeScenarios,
    rowDifference,
    type R4Fixture,
@@ -60,9 +58,9 @@ const FLIGHTS_SEED = [
     ) AS t(seg_id, flight_id, miles)`,
 ];
 
-for (const [label, placement] of [
-   ["database", ""],
-   ["storage=", ` storage="${DESTINATION}"`],
+for (const [label, stored] of [
+   ["the joining source live", false],
+   ["the joining source stored", true],
 ] as const) {
    describe(`R4: join-to-rollup through a v1 #@ preaggregate [${label}]`, () => {
       let restore: () => void;
@@ -74,14 +72,14 @@ for (const [label, placement] of [
                "m.malloy": `##! experimental { persistence }
 source: segments is duckdb.table('segs_raw') extend {
   primary_key: seg_id
-  #@ preaggregate grain="flight_id"${placement}
+  #@ preaggregate grain="flight_id"
   measure: seg_miles is miles.sum()
-  #@ preaggregate grain="flight_id"${placement}
+  #@ preaggregate grain="flight_id"
   measure: seg_count is count()
 }
 ${
-   placement
-      ? `#@ persist storage="${DESTINATION}"
+   stored
+      ? `#@ persist
 source: flights is duckdb.table('flights_raw') -> { select: * } extend {`
       : `source: flights is duckdb.table('flights_raw') extend {`
 }
@@ -193,73 +191,66 @@ const TYPED_SEED = [
 ];
 
 const ROUTES = {
-   v2: (grain: string, placement: string) =>
-      `#(rollup) grain=["${grain}"]${placement}`,
-   v1: (grain: string, placement: string) =>
-      `#@ preaggregate grain="${grain}"${placement}`,
+   v2: (grain: string) => `#(rollup) grain=["${grain}"]`,
+   v1: (grain: string) => `#@ preaggregate grain="${grain}"`,
 };
 
 for (const [route, annotate] of Object.entries(ROUTES)) {
-   for (const [label, placement] of [
-      ["database", ""],
-      ["storage=", ` storage="${DESTINATION}"`],
-   ] as const) {
-      describe(`R4: the column types a ${route} rollup stores [${label}]`, () => {
-         let restore: () => void;
-         let fixture: R4Fixture;
-         beforeAll(async () => {
-            restore = installSettings(SETTINGS).restore;
-            fixture = await buildScenario({
-               files: {
-                  "m.malloy": `##! experimental { persistence }
+   describe(`R4: the column types a ${route} rollup stores`, () => {
+      let restore: () => void;
+      let fixture: R4Fixture;
+      beforeAll(async () => {
+         restore = installSettings(SETTINGS).restore;
+         fixture = await buildScenario({
+            files: {
+               "m.malloy": `##! experimental { persistence }
 source: typed is duckdb.table('typed') extend {
-  ${annotate("g", placement)}
+  ${annotate("g")}
   measure: big_sum is big.sum()
-  ${annotate("tstz", placement)}
+  ${annotate("tstz")}
   measure: n_by_tstz is count()
-  ${annotate("g", placement)}
+  ${annotate("g")}
   measure: dec_sum is dec.sum()
-  ${annotate("dec", placement)}
+  ${annotate("dec")}
   measure: n_by_dec is count()
 }
 `,
-               },
-               seedSql: TYPED_SEED,
-               preaggregate: true,
-            });
+            },
+            seedSql: TYPED_SEED,
+            preaggregate: true,
          });
-         afterAll(async () => {
-            restore();
-            await disposeScenarios();
-         });
-         for (const [name, malloy] of [
-            [
-               "a BIGINT sum past 2^53",
-               "run: typed -> { group_by: g; aggregate: big_sum; order_by: g }",
-            ],
-            [
-               "a TIMESTAMPTZ grain",
-               "run: typed -> { group_by: tstz; aggregate: n_by_tstz; order_by: tstz }",
-            ],
-            [
-               "a DECIMAL sum",
-               "run: typed -> { group_by: g; aggregate: dec_sum; order_by: g }",
-            ],
-            [
-               "a DECIMAL grain",
-               "run: typed -> { group_by: dec; aggregate: n_by_dec; order_by: dec }",
-            ],
-         ] as const) {
-            it(`${name}: served from the rollup, rows and types equal to live`, async () => {
-               const run = await fixture.run({ name, malloy });
-               expectRollup(run);
-               // A stored number loses its integer/decimal subtype (known
-               // limitation 12), so subtypes are not compared.
-               expect(withoutSubtype(run.servedFields)).toEqual(
-                  withoutSubtype(run.liveFields),
-               );
-            });
-         }
       });
-   }
+      afterAll(async () => {
+         restore();
+         await disposeScenarios();
+      });
+      for (const [name, malloy] of [
+         [
+            "a BIGINT sum past 2^53",
+            "run: typed -> { group_by: g; aggregate: big_sum; order_by: g }",
+         ],
+         [
+            "a TIMESTAMPTZ grain",
+            "run: typed -> { group_by: tstz; aggregate: n_by_tstz; order_by: tstz }",
+         ],
+         [
+            "a DECIMAL sum",
+            "run: typed -> { group_by: g; aggregate: dec_sum; order_by: g }",
+         ],
+         [
+            "a DECIMAL grain",
+            "run: typed -> { group_by: dec; aggregate: n_by_dec; order_by: dec }",
+         ],
+      ] as const) {
+         it(`${name}: served from the rollup, rows and types equal to live`, async () => {
+            const run = await fixture.run({ name, malloy });
+            expectRollup(run);
+            // A stored number loses its integer/decimal subtype (known
+            // limitation 12), so subtypes are not compared.
+            expect(withoutSubtype(run.servedFields)).toEqual(
+               withoutSubtype(run.liveFields),
+            );
+         });
+      }
+   });
 }

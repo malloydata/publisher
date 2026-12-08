@@ -12,10 +12,8 @@ import {
    BuildPlan,
 } from "../service/materialization/domain/types";
 import type { PackagePlan } from "../service/materialization/domain/package_plan";
-import {
-   CompiledBuildPlan,
-   plannedSources,
-} from "../service/materialization/plan/build_plan";
+import { CompiledBuildPlan } from "../service/materialization/plan/build_plan";
+import { plannedSources } from "../service/materialization/plan/addressing";
 import { setTestAddressForTarget } from "../service/materialization/plan/addressing";
 import type { WorkerBuildPlan } from "../package_load/protocol";
 import type {
@@ -106,7 +104,7 @@ type FakeTagTree = { [key: string]: string | FakeTagTree };
  * build plan uses: `entries()` (scalar `#@ persist` key=value pairs, for
  * deriveAnnotationFields), the path-based `text(...at)` (dotted
  * `freshness.window`, for resolveFreshness) and `tag(...at)` (a property
- * collection — `queryMetadata { … }`, or the `materialization` envelope).
+ * collection — `query_metadata { … }`, or the `materialization` envelope).
  */
 function fakeTagFromTree(tree: FakeTagTree) {
    const walk = (at: string[]): string | FakeTagTree | undefined => {
@@ -133,6 +131,10 @@ function fakeTagFromTree(tree: FakeTagTree) {
       has(...at: string[]): boolean {
          return walk(at) !== undefined;
       },
+      // Every leaf is a scalar: no list-valued key.
+      array(): undefined {
+         return undefined;
+      },
       tag(...at: string[]) {
          const node = walk(at);
          return node !== undefined && typeof node === "object"
@@ -157,7 +159,7 @@ function tagTree(pieces: {
    if (pieces.freshness?.freshness) {
       tree.freshness = { ...pieces.freshness.freshness } as FakeTagTree;
    }
-   if (pieces.queryMetadata) tree.queryMetadata = { ...pieces.queryMetadata };
+   if (pieces.queryMetadata) tree.query_metadata = { ...pieces.queryMetadata };
    if (pieces.materialization) {
       const envelope: FakeTagTree = {};
       if (pieces.materialization.freshness?.freshness) {
@@ -190,9 +192,9 @@ export function fakeSource(opts: {
       freshness?: FakeFreshnessSchedule;
       queryMetadata?: Record<string, string>;
    };
-   /** Source-level (`#@ persist queryMetadata.*`) per-query metadata. */
+   /** Source-level (`#@ query_metadata.*`) per-query metadata. */
    queryMetadata?: Record<string, string>;
-   /** Model-file-level bare (`## queryMetadata.*`) per-query metadata. */
+   /** Model-file-level (`## query_metadata.*`) per-query metadata. */
    modelQueryMetadata?: Record<string, string>;
    /**
     * Spy on the args Malloy's SQL generation is handed — chiefly the
@@ -202,8 +204,7 @@ export function fakeSource(opts: {
    onGetSQL?: (sqlOpts: unknown) => string | void;
    /**
     * The compiled `_sourceDef` the materialization-eligibility gate walks
-    * (parameters/givens). Defaults to an empty def (eligible); the gate only
-    * runs for `storage=` sources, so database fakes never touch it.
+    * (parameters/givens). Defaults to an empty def (eligible).
     */
    sourceDef?: unknown;
    /**
@@ -389,11 +390,6 @@ export function gatesIn(
    return fieldIn(plan, "gate");
 }
 
-/** Each planned table's stored-table key check, by sourceID. */
-export function storedKeyChecksIn(plan: Planned): Record<string, string> {
-   return fieldIn(plan, "storedKeyCheck");
-}
-
 /**
  * A two-source wire plan over two connections (`conn_a`, `conn_b`), for the
  * specs that need sources on more than one connection: `a@m.malloy` at
@@ -440,7 +436,6 @@ export function makePlanOutcome(
       eligibilityRefused: {},
       annotationFindings: [],
       modelGateLines: { nearMiss: [], nameProblems: [] },
-      sourceEligibility: { eligible: [], refused: {} },
       databaseSourceEligibility: { eligibleEntityIds: new Set(), refused: {} },
       incrementalDeclarations: {},
       buildConnectionNames: [],

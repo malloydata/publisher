@@ -22,15 +22,15 @@ describe("a materialization warning's reason", () => {
             sourceName: "orders",
             sourceID: "orders@file:///m.malloy",
             origin: "persist",
-            tier: "storage",
+            tier: "database",
             verdict: "live",
-            reason: "destination_missing",
-            message: "not configured.",
+            reason: "connection_cannot_hold_table",
+            message: "cannot hold a table.",
          },
       ]);
       expect(w).toMatchObject({
-         code: "materialization-destination-missing",
-         reason: "destination_missing",
+         code: "materialization-connection-cannot-hold-table",
+         reason: "connection_cannot_hold_table",
       });
    });
 });
@@ -88,12 +88,6 @@ describe("ducklake-data-inlining-on", () => {
    const plan = {
       graphs: [],
       sources: {
-         "orders@file:///m.malloy": {
-            name: "orders",
-            modelPath: "m.malloy",
-            connectionName: "warehouse",
-            annotationFields: { storage: "lake" },
-         },
          "items@file:///m.malloy": {
             name: "items",
             modelPath: "m.malloy",
@@ -108,16 +102,14 @@ describe("ducklake-data-inlining-on", () => {
    } as unknown as BuildPlan;
 
    it("warns for each source stored where the catalog records inlining on, naming the limit", () => {
-      const limits: Record<string, number> = { lake: 10, managed_db: 5 };
+      const limits: Record<string, number> = { managed_db: 5 };
       const found = dataInliningWarnings(plan, (name) => limits[name]);
       expect(found.map((w) => [w.subject, w.code, w.severity])).toEqual([
-         ["orders", "ducklake-data-inlining-on", "warn"],
          ["items", "ducklake-data-inlining-on", "warn"],
       ]);
       expect(found[0].message).toContain(
-         "storage destination `lake`, whose DuckLake catalog records data_inlining_row_limit 10",
+         "connection `managed_db`, whose DuckLake catalog records data_inlining_row_limit 5",
       );
-      expect(found[1].message).toContain("connection `managed_db`");
    });
 
    it("warns nothing where no catalog was found recording a limit above 0", () => {

@@ -23,11 +23,12 @@ const notebookLintProblems = notebookLintProblemsAll;
 const FIXTURES = path.resolve(__dirname, "../../tests/fixtures");
 
 /** A linear report, which lists its tiles; it is linted as a grid one is. */
-const HEADER = "## artifact { layout=linear tiles=[] }\n";
+const HEADER = '## artifact { layout="linear" tiles=[] }\n';
 /** A linear report whose one text tile is the `intro` block. */
-const INTRO = "## artifact { layout=linear tiles=[intro { kind=text }] }\n";
+const INTRO =
+   '## artifact { layout="linear" tiles=["intro" { kind="text" }] }\n';
 /** The retired cell format: a linear tag with no `tiles`. */
-const CELLS = "## artifact { layout=linear }\n";
+const CELLS = '## artifact { layout="linear" }\n';
 const SOURCE = 'source: a is duckdb.sql("select 1 as x")\n';
 /** A second top-level statement, for a note attached to one; a `run:` would draw `notebook-layout-run`. */
 const SOURCE2 = 'source: b is duckdb.sql("select 2 as y")\n';
@@ -78,7 +79,7 @@ describe("notebook lint", () => {
             line: 2,
             code: "notebook-markdown-opener",
             message:
-               "Line 2: `##| markdown` opens a block that is not on the `(markdown)` route, so its body is not a text tile. Fix: write `##|(markdown) name` and list `name { kind=text }` in `tiles`.",
+               'Line 2: `##| markdown` opens a block that is not on the `(markdown)` route, so its body is not a text tile. Fix: write `##|(markdown) name` and list `"name" { kind="text" }` in `tiles`.',
          },
       ]);
    });
@@ -91,7 +92,7 @@ describe("notebook lint", () => {
    );
 
    describe("the earlier prose spellings after the tag", () => {
-      const DASH_INTRO = "## artifact { tiles=[intro { kind=text }] }\n";
+      const DASH_INTRO = '## artifact { tiles=["intro" { kind="text" }] }\n';
 
       it("reads a (text) tile block in a dashboard as a tile, with no finding", () => {
          expect(
@@ -136,14 +137,14 @@ describe("notebook lint", () => {
    it("says to put a space after the route only for a dashboard tile's bare-word name", () => {
       const dash = (opener: string) =>
          lint(
-            `## artifact { tiles=[intro { kind=text }] }\n${opener}\nhi\n|##\n${SOURCE}`,
+            `## artifact { tiles=["intro" { kind="text" }] }\n${opener}\nhi\n|##\n${SOURCE}`,
             "dashboards/d.malloy",
          )[0].message;
       expect(dash("##|(markdown)intro")).toContain(
-         "Fix: put a space after the route, as in `##|(markdown) intro`, and list `intro { kind=text }` in `tiles`.",
+         'Fix: put a space after the route, as in `##|(markdown) intro`, and list `"intro" { kind="text" }` in `tiles`.',
       );
       expect(dash("##|(markdown)two words")).toContain(
-         "Fix: write `##|(markdown) name`, put `two words` on the line below it, and list `name { kind=text }` in `tiles`.",
+         'Fix: write `##|(markdown) name`, put `two words` on the line below it, and list `"name" { kind="text" }` in `tiles`.',
       );
    });
 
@@ -162,7 +163,7 @@ describe("notebook lint", () => {
    it("leaves a named (markdown) block alone in a dashboard that lists it as a tile", () => {
       expect(
          lint(
-            `## artifact { tiles=[intro { kind=text }] }\n##|(markdown) intro\nhi\n|##\n${SOURCE}`,
+            `## artifact { tiles=["intro" { kind="text" }] }\n##|(markdown) intro\nhi\n|##\n${SOURCE}`,
             "dashboards/d.malloy",
          ),
       ).toEqual([]);
@@ -171,7 +172,7 @@ describe("notebook lint", () => {
    it("warns about a (markdown) block no tiles entry names", () => {
       expect(
          lint(
-            `## artifact { tiles=["a -> v", other { kind=text }] }\n${SOURCE}##|(markdown) intro\nhi\n|##\n`,
+            `## artifact { tiles=["a -> v", "other" { kind="text" }] }\n${SOURCE}##|(markdown) intro\nhi\n|##\n`,
             "dashboards/d.malloy",
          ),
       ).toEqual([
@@ -179,7 +180,7 @@ describe("notebook lint", () => {
             line: 3,
             code: "notebook-markdown-block-unreferenced",
             message:
-               "Line 3: the `(markdown)` block `intro` is not named by any entry in `tiles=[…]`, so it is not shown on the dashboard. Fix: delete the block, or list `intro { kind=text }` in `tiles`.",
+               'Line 3: the `(markdown)` block `intro` is not named by any entry in `tiles=[…]`, so it is not shown on the dashboard. Fix: delete the block, or list `"intro" { kind="text" }` in `tiles`.',
          },
       ]);
    });
@@ -195,7 +196,7 @@ describe("notebook lint", () => {
             line: 3,
             code: "notebook-markdown-block-unnamed",
             message:
-               "Line 3: an unnamed `(markdown)` block is not shown on a dashboard, whose text tiles are named blocks listed in `tiles=[…]`. Fix: write `##|(markdown) name` and list `name { kind=text }` in `tiles`, or delete the block.",
+               'Line 3: an unnamed `(markdown)` block is not shown on a dashboard, whose text tiles are named blocks listed in `tiles=[…]`. Fix: write `##|(markdown) name` and list `"name" { kind="text" }` in `tiles`, or delete the block.',
          },
       ]);
    });
@@ -211,7 +212,7 @@ describe("notebook lint", () => {
             line: 2,
             code: "notebook-markdown-block-unnamed",
             message:
-               "Line 2: `##(markdown) hi` is a floating `(markdown)` line, which a dashboard does not show, since its text tiles are named blocks listed in `tiles=[…]`. Fix: write `##|(markdown) name` and list `name { kind=text }` in `tiles`, or delete the line.",
+               'Line 2: `##(markdown) hi` is a floating `(markdown)` line, which a dashboard does not show, since its text tiles are named blocks listed in `tiles=[…]`. Fix: write `##|(markdown) name` and list `"name" { kind="text" }` in `tiles`, or delete the line.',
          },
       ]);
    });
@@ -226,7 +227,7 @@ describe("notebook lint", () => {
          code: "notebook-markdown-opener-text",
          severity: "error",
          message:
-            "Line 3: `my-intro` is not a valid name for a `(markdown)` tile, which takes one bare word of letters, digits and underscores that does not start with a digit. Fix: write `##|(markdown) my_intro` and list `my_intro { kind=text }` in `tiles`.",
+            'Line 3: `my-intro` is not a valid name for a `(markdown)` tile, which takes one bare word of letters, digits and underscores that does not start with a digit. Fix: write `##|(markdown) my_intro` and list `"my_intro" { kind="text" }` in `tiles`.',
       });
       expect(dash("##|(markdown) 2024")[0].message).toContain(
          "Fix: write `##|(markdown) _2024` and list",
@@ -326,7 +327,7 @@ describe("notebook lint", () => {
    it("reads a text tile entry with kind=query as clean", () => {
       expect(
          lint(
-            `## artifact { layout=grid tiles=[q { kind=query }] }\n${SOURCE}`,
+            `## artifact { layout="grid" tiles=[q { kind=query }] }\n${SOURCE}`,
             "dashboards/d.malloy",
          ),
       ).toEqual([]);
@@ -343,7 +344,7 @@ describe("notebook lint", () => {
             line: 2,
             code: "notebook-heading-line",
             message:
-               "Line 2: `## How to read this page` is read as model tags, not shown as prose. Fix: write `##|(markdown) name` and list `name { kind=text }` in `tiles`, with the text as its body.",
+               'Line 2: `## How to read this page` is read as model tags, not shown as prose. Fix: write `##|(markdown) name` and list `"name" { kind="text" }` in `tiles`, with the text as its body.',
          },
       ]);
       expect(
@@ -356,8 +357,8 @@ describe("notebook lint", () => {
 
    it.each([
       '## title="A non-prose note"',
-      "## autorun=false",
-      "## artifact { layout=linear }",
+      "## autorun=@false",
+      '## artifact { layout="linear" }',
       '##(filters) ["a"]',
       "## experimental",
    ])("leaves the tag line %s alone", (line) => {
@@ -424,7 +425,7 @@ describe("notebook lint", () => {
             line: 4,
             code: "notebook-text-after-closer",
             message:
-               "Line 4: the text after the closing `|##` (`extra text`) is dropped, not shown. Fix: put it in its own text tile (write `##|(markdown) name` and list `name { kind=text }` in `tiles`), or inside the block.",
+               'Line 4: the text after the closing `|##` (`extra text`) is dropped, not shown. Fix: put it in its own text tile (write `##|(markdown) name` and list `"name" { kind="text" }` in `tiles`), or inside the block.',
          },
       ]);
    });
@@ -486,8 +487,8 @@ describe("notebook lint", () => {
          "makes no report of a linear tag with no tiles, the retired cell format, as one error, in %s",
          (modelPath) => {
             for (const tag of [
-               "## artifact { layout=linear }",
-               '## artifact { layout=linear title="x" }',
+               '## artifact { layout="linear" }',
+               '## artifact { layout="linear" title="x" }',
                // Linear by default: neither a layout nor tiles.
                '## artifact { title="x" }',
                "## artifact { }",
@@ -512,7 +513,7 @@ describe("notebook lint", () => {
       it("names the tag's own line for a cell-format tag below the header", () => {
          expect(
             all(
-               `##! experimental.givens\n##" About it\n##| artifact { layout=linear\n  title="x"\n}\n|##\n${SOURCE}`,
+               `##! experimental.givens\n##" About it\n##| artifact { layout="linear"\n  title="x"\n}\n|##\n${SOURCE}`,
             ),
          ).toEqual([
             {
@@ -525,12 +526,12 @@ describe("notebook lint", () => {
       });
 
       it("names an unknown layout, not the cell format, for a tileless tag", () => {
-         expect(all(`## artifact { layout=dashboard }\n${SOURCE}`)).toEqual([
+         expect(all(`## artifact { layout="dashboard" }\n${SOURCE}`)).toEqual([
             {
                line: 1,
                code: "report-layout-unknown",
                message:
-                  "Line 1: `layout=dashboard` is not a layout Publisher knows (grid, linear), and the tag lists no tiles, so this file is not a report. Fix: write `layout=grid` or `layout=linear`, and list the tiles in `tiles=[…]`.",
+                  'Line 1: `layout=dashboard` is not a layout Publisher knows (grid, linear), and the tag lists no tiles, so this file is not a report. Fix: write `layout="grid"` or `layout="linear"`, and list the tiles in `tiles=[…]`.',
                severity: "error",
             },
          ]);
@@ -538,7 +539,7 @@ describe("notebook lint", () => {
 
       it("says a `tiles` that is not a list does not parse, with the tile-entry fix", () => {
          const [finding] = all(
-            `## artifact { layout=linear tiles=foo }\n${SOURCE}`,
+            `## artifact { layout="linear" tiles=foo }\n${SOURCE}`,
          );
          expect(finding?.code).toBe("notebook-artifact-unparsed");
          expect(finding?.severity).toBe("error");
@@ -554,7 +555,7 @@ describe("notebook lint", () => {
       it("says nothing of a tag that writes layout=", () => {
          expect(all(`${HEADER}${SOURCE}`)).toEqual([]);
          expect(
-            all(`## artifact { layout=grid tiles=["a -> v"] }\n${SOURCE}`),
+            all(`## artifact { layout="grid" tiles=["a -> v"] }\n${SOURCE}`),
          ).toEqual([]);
       });
 
@@ -563,7 +564,7 @@ describe("notebook lint", () => {
          ["kind=dashboard", '## artifact { kind=dashboard tiles=["a -> v"] }'],
          [
             "kind=notebook",
-            '## artifact { layout=grid kind=notebook tiles=["a -> v"] }',
+            '## artifact { layout="grid" kind=notebook tiles=["a -> v"] }',
          ],
          ["kind=text", "## artifact { kind=text }"],
          ["kind=report", "## artifact { kind=report }"],
@@ -574,7 +575,7 @@ describe("notebook lint", () => {
                {
                   line: 1,
                   code: "report-kind-removed",
-                  message: `Line 1: \`${kind}\` is no longer read, so this file is not a report. Fix: remove \`${kind}\` and write \`layout=grid\` or \`layout=linear\`.`,
+                  message: `Line 1: \`${kind}\` is no longer read, so this file is not a report. Fix: remove \`${kind}\` and write \`layout="grid"\` or \`layout="linear"\`.`,
                   severity: "error",
                },
             ]);
@@ -583,15 +584,15 @@ describe("notebook lint", () => {
 
       it("errors on a layout= it does not know", () => {
          expect(
-            all(`## artifact { layout=wide tiles=["a -> v"] }\n${SOURCE}`).map(
-               (f) => [f.code, f.severity],
-            ),
+            all(
+               `## artifact { layout="wide" tiles=["a -> v"] }\n${SOURCE}`,
+            ).map((f) => [f.code, f.severity]),
          ).toEqual([["report-layout-unknown", "error"]]);
       });
    });
 
    describe("a notebook written as tiles", () => {
-      const TAG = `## artifact { layout=linear tiles=[intro { kind=text }, "a -> v"] }`;
+      const TAG = `## artifact { layout="linear" tiles=["intro" { kind="text" }, "a -> v"] }`;
       const TILES = `${TAG}\n`;
       const BLOCK = "##|(markdown) intro\nhi\n|##\n";
       const TILES_12 = `${TAG} dashboard { columns=12 }\n`;
@@ -609,7 +610,7 @@ describe("notebook lint", () => {
                line: 6,
                code: "notebook-markdown-block-unreferenced",
                message:
-                  "Line 6: the `(markdown)` block `extra` is not named by any entry in `tiles=[…]`, so it is not shown on the notebook. Fix: delete the block, or list `extra { kind=text }` in `tiles`.",
+                  'Line 6: the `(markdown)` block `extra` is not named by any entry in `tiles=[…]`, so it is not shown on the notebook. Fix: delete the block, or list `"extra" { kind="text" }` in `tiles`.',
             },
          ]);
       });
@@ -639,7 +640,7 @@ describe("notebook lint", () => {
 
       it("reads an unquoted source -> view entry as a layout and says how to quote it", () => {
          const found = lint(
-            `## artifact { layout=linear tiles=[intro { kind=text }, orders_tiles -> headline] }\n${SOURCE}${BLOCK}`,
+            `## artifact { layout="linear" tiles=["intro" { kind="text" }, orders_tiles -> headline] }\n${SOURCE}${BLOCK}`,
          );
          expect(found.map((f) => f.code)).toEqual([
             "notebook-artifact-unparsed",
@@ -647,20 +648,20 @@ describe("notebook lint", () => {
          expect(found[0].message).toContain(
             'every `source -> view` entry in `tiles` is a quoted string (`"orders_tiles -> headline"`)',
          );
-         expect(found[0].message).not.toContain("layout=linear }`.");
+         expect(found[0].message).not.toContain('layout="linear" }`.');
       });
 
-      it("says a bare entry naming a block needs kind=text", () => {
+      it('says a bare entry naming a block needs kind="text"', () => {
          expect(
             lint(
-               `## artifact { layout=linear tiles=[intro, "a -> v"] }\n${SOURCE}${BLOCK}`,
+               `## artifact { layout="linear" tiles=[intro, "a -> v"] }\n${SOURCE}${BLOCK}`,
             ),
          ).toEqual([
             {
                line: 3,
                code: "notebook-markdown-block-unreferenced",
                message:
-                  "Line 3: the `(markdown)` block `intro` is named by a tile with no `kind=text`, so that tile is read as a query and the block is not shown. Fix: write `intro { kind=text }` in `tiles`.",
+                  'Line 3: the `(markdown)` block `intro` is named by a tile with no `kind="text"`, so that tile is read as a query and the block is not shown. Fix: write `"intro" { kind="text" }` in `tiles`.',
             },
          ]);
       });
@@ -668,7 +669,7 @@ describe("notebook lint", () => {
       it("warns that colspan and break mean nothing on a one-column notebook", () => {
          expect(
             lint(
-               `## artifact { layout=linear tiles=[intro { kind=text colspan=2 break }, "a -> v"] }\n${SOURCE}${BLOCK}`,
+               `## artifact { layout="linear" tiles=["intro" { kind="text" colspan=2 break }, "a -> v"] }\n${SOURCE}${BLOCK}`,
             ),
          ).toEqual([
             {
@@ -683,7 +684,7 @@ describe("notebook lint", () => {
       it("warns that a rowspan means nothing on a query entry of a notebook", () => {
          expect(
             lint(
-               `## artifact { layout=linear tiles=[intro { kind=text }, "a -> v" { rowspan=3 }] }\n${SOURCE}${BLOCK}`,
+               `## artifact { layout="linear" tiles=["intro" { kind="text" }, "a -> v" { rowspan=3 }] }\n${SOURCE}${BLOCK}`,
             ).map((finding) => finding.message),
          ).toEqual([
             "Line 1: `rowspan` on the `a -> v` entry is ignored, since a notebook is one column and every tile fills it. Fix: remove it.",
@@ -691,7 +692,7 @@ describe("notebook lint", () => {
       });
 
       it("reads the artifact tag written as a ##| block", () => {
-         const block = `##| artifact { layout=linear\n  tiles=[\n    intro { kind=text },\n    "a -> v"\n  ]\n}\n|##\n`;
+         const block = `##| artifact { layout="linear"\n  tiles=[\n    "intro" { kind="text" },\n    "a -> v"\n  ]\n}\n|##\n`;
          expect(lint(`${block}${SOURCE}${BLOCK}`)).toEqual([]);
          expect(
             lint(`${block}${SOURCE}${BLOCK}${RUN}`).map((f) => f.code),
@@ -707,7 +708,7 @@ describe("notebook lint", () => {
          expect(messages(TILES)).toContain("a notebook reads no attached note");
          expect(
             messages(
-               `## artifact { tiles=[intro { kind=text }] }\n`,
+               `## artifact { tiles=["intro" { kind="text" }] }\n`,
                "dashboards/d.malloy",
             ),
          ).toContain("a dashboard reads no attached note");
@@ -893,7 +894,7 @@ describe("notebook lint", () => {
             "dashboards/d.malloy",
          )[0].message,
       ).toContain(
-         "Fix: write `##|(markdown) name` and list `name { kind=text }` in `tiles`, with the text as its body.",
+         'Fix: write `##|(markdown) name` and list `"name" { kind="text" }` in `tiles`, with the text as its body.',
       );
    });
 
@@ -1051,7 +1052,7 @@ describe("notebook lint: attached #| blocks and one-line slips", () => {
             line: 2,
             code: "notebook-block-opener-spacing",
             message:
-               "Line 2: `##(markdown)word` has no space after the route, so Malloy drops the note. Fix: write `##|(markdown) name` and list `name { kind=text }` in `tiles`, with the text as its body.",
+               'Line 2: `##(markdown)word` has no space after the route, so Malloy drops the note. Fix: write `##|(markdown) name` and list `"name" { kind="text" }` in `tiles`, with the text as its body.',
          },
       ]);
    });
@@ -1080,7 +1081,7 @@ describe("notebook lint: a (markdown) note nothing reads", () => {
          ["notebook-markdown-nested", "warn", 7],
       ]);
       expect(found[0].message).toBe(
-         "Line 3: `#|(markdown) Revenue per order` sits inside a statement, where nothing reads a `(markdown)` note, so it is not shown. Fix: a notebook reads no attached note, so write `##|(markdown) name` and list `name { kind=text }` in `tiles`, with the text as its body, or delete it.",
+         'Line 3: `#|(markdown) Revenue per order` sits inside a statement, where nothing reads a `(markdown)` note, so it is not shown. Fix: a notebook reads no attached note, so write `##|(markdown) name` and list `"name" { kind="text" }` in `tiles`, with the text as its body, or delete it.',
       );
    });
 
@@ -1108,19 +1109,19 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
    const NB = "notebooks/n.malloy";
    const DASH = "dashboards/d.malloy";
    const DASH_TAG = '## artifact { tiles=["a -> v"] }\n';
-   const DASH_INTRO = "## artifact { tiles=[intro { kind=text }] }\n";
+   const DASH_INTRO = '## artifact { tiles=["intro" { kind="text" }] }\n';
    const sub = (from: string | RegExp, to: string) => (t: string) =>
       t.replace(from, to);
    const listTile = (name: string) =>
-      sub('tiles=["a -> v"]', `tiles=["a -> v", ${name} { kind=text }]`);
+      sub('tiles=["a -> v"]', `tiles=["a -> v", ${name} { kind="text" }]`);
    const steps =
       (...fns: ((t: string) => string)[]) =>
       (t: string) =>
          fns.reduce((acc, fn) => fn(acc), t);
    const TILE =
-      "write `##|(markdown) name` and list `name { kind=text }` in `tiles`";
+      'write `##|(markdown) name` and list `"name" { kind="text" }` in `tiles`';
    const TWO_WORDS =
-      "write `##|(markdown) name`, put `two words` on the line below it, and list `name { kind=text }` in `tiles`";
+      'write `##|(markdown) name`, put `two words` on the line below it, and list `"name" { kind="text" }` in `tiles`';
    const NESTED = `${HEADER}source: a is duckdb.sql("select 1 as x") extend {\n  #(markdown)text\n  dimension: y is x\n}\n`;
 
    type Case = {
@@ -1178,7 +1179,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          path: DASH,
          text: `${DASH_TAG}## Some heading text\n${SOURCE}`,
          code: "notebook-heading-line",
-         fix: "write `##|(markdown) name` and list `name { kind=text }` in `tiles`",
+         fix: 'write `##|(markdown) name` and list `"name" { kind="text" }` in `tiles`',
          apply: (t) =>
             t
                .replace(
@@ -1187,7 +1188,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
                )
                .replace(
                   'tiles=["a -> v"]',
-                  'tiles=["a -> v", name { kind=text }]',
+                  'tiles=["a -> v", "name" { kind="text" }]',
                ),
       },
       {
@@ -1211,7 +1212,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          path: DASH,
          text: `${DASH_INTRO}##|(markdown)intro\nhi\n|##\n${SOURCE}`,
          code: "notebook-block-opener-spacing",
-         fix: "put a space after the route, as in `##|(markdown) intro`, and list `intro { kind=text }` in `tiles`",
+         fix: 'put a space after the route, as in `##|(markdown) intro`, and list `"intro" { kind="text" }` in `tiles`',
          apply: sub("##|(markdown)intro", "##|(markdown) intro"),
       },
       {
@@ -1219,7 +1220,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          path: DASH,
          text: `${DASH_TAG}##|(markdown)intro\nhi\n|##\n${SOURCE}`,
          code: "notebook-block-opener-spacing",
-         fix: "put a space after the route, as in `##|(markdown) intro`, and list `intro { kind=text }` in `tiles`",
+         fix: 'put a space after the route, as in `##|(markdown) intro`, and list `"intro" { kind="text" }` in `tiles`',
          apply: steps(
             sub("##|(markdown)intro", "##|(markdown) intro"),
             listTile("intro"),
@@ -1230,7 +1231,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          path: DASH,
          text: `${DASH_TAG}##|(markdown)my-intro\nhi\n|##\n${SOURCE}`,
          code: "notebook-block-opener-spacing",
-         fix: "write `##|(markdown) name`, put `my-intro` on the line below it, and list `name { kind=text }` in `tiles`",
+         fix: 'write `##|(markdown) name`, put `my-intro` on the line below it, and list `"name" { kind="text" }` in `tiles`',
          apply: steps(
             sub("##|(markdown)my-intro", "##|(markdown) name\nmy-intro"),
             listTile("name"),
@@ -1241,7 +1242,7 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          path: DASH,
          text: `${DASH_TAG}${SOURCE}##|(markdown) my-intro\nhi\n|##\n`,
          code: "notebook-markdown-opener-text",
-         fix: "write `##|(markdown) my_intro` and list `my_intro { kind=text }` in `tiles`",
+         fix: 'write `##|(markdown) my_intro` and list `"my_intro" { kind="text" }` in `tiles`',
          apply: steps(
             sub("##|(markdown) my-intro", "##|(markdown) my_intro"),
             listTile("my_intro"),
@@ -1263,13 +1264,13 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          path: DASH,
          text: `${DASH_TAG}${SOURCE}##|(markdown)\nhi\n|##\n`,
          code: "notebook-markdown-block-unnamed",
-         fix: "write `##|(markdown) name` and list `name { kind=text }` in `tiles`",
+         fix: 'write `##|(markdown) name` and list `"name" { kind="text" }` in `tiles`',
          apply: (t) =>
             t
                .replace("##|(markdown)\n", "##|(markdown) name\n")
                .replace(
                   'tiles=["a -> v"]',
-                  'tiles=["a -> v", name { kind=text }]',
+                  'tiles=["a -> v", "name" { kind="text" }]',
                ),
       },
       {
@@ -1277,13 +1278,13 @@ describe("notebook lint: a fix lints clean when applied literally", () => {
          path: DASH,
          text: `${DASH_TAG}##(markdown) hi\n${SOURCE}`,
          code: "notebook-markdown-block-unnamed",
-         fix: "write `##|(markdown) name` and list `name { kind=text }` in `tiles`",
+         fix: 'write `##|(markdown) name` and list `"name" { kind="text" }` in `tiles`',
          apply: (t) =>
             t
                .replace("##(markdown) hi", "##|(markdown) name\nhi\n|##")
                .replace(
                   'tiles=["a -> v"]',
-                  'tiles=["a -> v", name { kind=text }]',
+                  'tiles=["a -> v", "name" { kind="text" }]',
                ),
       },
       {
@@ -1439,7 +1440,7 @@ describe("the lint parses only text that can carry an artifact tag", () => {
    });
 
    it("still reads an artifact tag written on a later ## line", () => {
-      const text = `## title="x"\n## artifact { layout=linear }\n${SOURCE}${RUN}`;
+      const text = `## title="x"\n## artifact { layout="linear" }\n${SOURCE}${RUN}`;
       expect(carriesArtifactTag(text)).toBe(true);
    });
 });

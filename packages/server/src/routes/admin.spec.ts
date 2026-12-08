@@ -6,7 +6,7 @@ import request from "supertest";
 import type { WatchModeController } from "../controller/watch-mode.controller";
 import { EnvironmentNotFoundError } from "../errors";
 import {
-   type CatalogAdmin,
+   CatalogAdmin,
    CatalogAdminError,
    catalogAdminConfig,
    connectionStringAsRole,
@@ -148,6 +148,42 @@ describe("the admin listener", () => {
       expect(ifAbsent).toBe(true);
    });
 
+   it("routes a define PUT to the service with its body, If-None-Match and Idempotency-Key as given, and answers its 201", async () => {
+      const seen: unknown[] = [];
+      const app = createAdminApp(
+         catalogs({
+            putTable: async (_c, _s, _t, body, absent, key) => {
+               seen.push([body, absent, key]);
+               return {
+                  table: {
+                     schema: "s",
+                     name: "t",
+                     columns: [{ name: "id", type: "BIGINT" }],
+                     rowCount: 0,
+                     partitionedBy: [],
+                  },
+                  created: true,
+               };
+            },
+         }),
+         watch,
+      );
+      const path = "/api/v0/catalogs/ds_x/schemas/s/tables/t";
+      const body = {
+         columnsFrom: { objects: ["gs://b/p/a.parquet"], key: ["id"] },
+      };
+      const res = await request(app)
+         .put(path)
+         .set("If-None-Match", "*")
+         .send(body);
+      expect([res.status, res.body.rowCount]).toEqual([201, 0]);
+      await request(app).put(path).set("Idempotency-Key", "k").send(body);
+      expect(seen).toEqual([
+         [body, true, undefined],
+         [body, false, "k"],
+      ]);
+   });
+
    it("routes a load POST with the body and Idempotency-Key as given: 201 with a Location for a created load, 200 with none for a no-op, and a refusal's detail", async () => {
       const seen: unknown[] = [];
       let refuse: CatalogAdminError | undefined = undefined;
@@ -158,6 +194,7 @@ describe("the admin listener", () => {
          rowsReplaced: 0,
          rowsUnchanged: 0,
          rowsDeleted: 0,
+         rowsStale: 0,
          rowCount: 1,
          cursorMax: null,
       };
@@ -242,6 +279,72 @@ describe("the admin listener", () => {
          reason: "LOAD_FILES_LOST",
          detail: { id: "abc", snapshotId: 7 },
       });
+   });
+
+   it("sends an admin refusal's headers: Retry-After on LOAD_IN_PROGRESS, and none on one that has none", async () => {
+      let refuse: CatalogAdminError;
+      const app = createAdminApp(
+         catalogs({
+            loadTable: async () => {
+               throw refuse;
+            },
+         }),
+         watch,
+      );
+      const path = "/api/v0/catalogs/ds_x/schemas/s/tables/t/loads";
+      const body = { mode: "merge", key: ["id"], objects: ["o"] };
+      refuse = new CatalogAdminError(
+         409,
+         "LOAD_IN_PROGRESS",
+         "still running",
+         undefined,
+         { "Retry-After": "10" },
+      );
+      const running = await request(app).post(path).send(body);
+      expect(running.status).toBe(409);
+      expect(running.headers["retry-after"]).toBe("10");
+      expect(running.body).toEqual({
+         code: 409,
+         message: "still running",
+         reason: "LOAD_IN_PROGRESS",
+      });
+      refuse = new CatalogAdminError(503, "LOAD_BUSY", "busy", {
+         cause: "slot",
+      });
+      const busy = await request(app).post(path).send(body);
+      expect(busy.status).toBe(503);
+      expect(busy.headers["retry-after"]).toBeUndefined();
+      expect(busy.body.detail).toEqual({ cause: "slot" });
+   });
+
+   it("routes a compaction: a POST that answers 200 with its counts, and refuses a query parameter before it reaches the service", async () => {
+      const seen: unknown[] = [];
+      const app = createAdminApp(
+         catalogs({
+            compactTable: async (c, s, t, body) => {
+               seen.push([c, s, t, body]);
+               return {
+                  filesRewritten: 1,
+                  filesMerged: 3,
+                  snapshotIds: [7, 8],
+               };
+            },
+         }),
+         watch,
+      );
+      const path = "/api/v0/catalogs/ds_x/schemas/s/tables/t/compactions";
+      const done = await request(app).post(path);
+      expect([done.status, done.body]).toEqual([
+         200,
+         { filesRewritten: 1, filesMerged: 3, snapshotIds: [7, 8] },
+      ]);
+      expect(seen).toEqual([["ds_x", "s", "t", {}]]);
+      const extra = await request(app).post(`${path}?threshold=1`);
+      expect([extra.status, extra.body.reason]).toEqual([
+         400,
+         "INVALID_REQUEST",
+      ]);
+      expect(seen).toHaveLength(1);
    });
 
    it("routes a load's reads: one by id, and a list with its limit and cursor, refusing a limit outside 1 to 1000", async () => {
@@ -440,12 +543,30 @@ describe("the admin listener", () => {
 });
 
 describe("the admin listener's configuration", () => {
+   it("sizes the load slots from admin.loadSlots, with a 60 s wait", () => {
+      const db = "host=h dbname=d user=a";
+      const config = (slots: Record<string, string>) =>
+         catalogConfigFrom({
+            PUBLISHER_ADMIN_CATALOG_DATABASE: db,
+            ...slots,
+         })!;
+      expect(config({}).loadSlots).toBe(1);
+      expect(config({ PUBLISHER_ADMIN_LOAD_SLOTS: "3" }).loadSlots).toBe(3);
+      expect(new CatalogAdmin(config({})).slots).toMatchObject({
+         capacity: 1,
+         waitMillis: 60_000,
+      });
+      expect(
+         new CatalogAdmin(config({ PUBLISHER_ADMIN_LOAD_SLOTS: "3" })).slots,
+      ).toMatchObject({ capacity: 3, waitMillis: 60_000 });
+   });
+
    it("is null without a catalog database, and reads each storage provider", () => {
       expect(catalogConfigFrom({})).toBeNull();
       const db = "host=h dbname=ducklake user=a password=p";
       expect(
          catalogConfigFrom({ PUBLISHER_ADMIN_CATALOG_DATABASE: db }),
-      ).toEqual({ catalogDatabase: db, storage: undefined });
+      ).toEqual({ catalogDatabase: db, storage: undefined, loadSlots: 1 });
       expect(
          catalogConfigFrom({
             PUBLISHER_ADMIN_CATALOG_DATABASE: db,

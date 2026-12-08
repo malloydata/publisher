@@ -635,6 +635,10 @@ jobs:
         # their own ports, so the container above is untouched. Extracted to a
         # script so it runs identically on a laptop.
         run: scripts/docker-smoke-fs-write-errors.sh malloy-publisher:smoke-test
+      - name: Assert the image serves a storefront query
+        run: scripts/docker-smoke-query.sh malloy-publisher:smoke-test
+      - name: Assert every external imports from the pruned image
+        run: scripts/docker-smoke-externals.sh malloy-publisher:smoke-test
       - name: Container logs (always)
         if: always()
         run: docker logs malloy-publisher-smoke || true

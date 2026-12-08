@@ -1,6 +1,37 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"orders_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "base.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"orders_base\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "orders_base"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"orders_rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "base.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"orders_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "orders_rollup"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"orders_rollup_x\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "rollup.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"orders_rollup_x\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "orders_rollup_x"
+      }
+    ],
     "builds": [
       {
         "connectionName": "duckdb",
@@ -54,7 +85,29 @@
       "orders_rollup_x@<pkg>/rollup.malloy": "rollup.malloy"
     }
   },
-  "loadWarnings": [],
+  "loadWarnings": [
+    {
+      "code": "deprecated-persist-keys",
+      "message": "#@ persist source \"orders_base\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load; write `#(materialize) name=\"orders_base\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "base.malloy",
+      "severity": "warn",
+      "subject": "orders_base"
+    },
+    {
+      "code": "deprecated-persist-keys",
+      "message": "#@ persist source \"orders_rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load; write `#(materialize) name=\"orders_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "base.malloy",
+      "severity": "warn",
+      "subject": "orders_rollup"
+    },
+    {
+      "code": "deprecated-persist-keys",
+      "message": "#@ persist source \"orders_rollup_x\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load; write `#(materialize) name=\"orders_rollup_x\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+      "model": "rollup.malloy",
+      "severity": "warn",
+      "subject": "orders_rollup_x"
+    }
+  ],
   "wirePlan": {
     "graphs": [
       {

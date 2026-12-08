@@ -56,7 +56,7 @@ source: deal_progress is deal_events extend {
   aggregate: max_stage_rank is max(stage_rank) { where: is_durable }
 }
 
-#(materialize) name="gtm_deals_including_deleted" storage=lake
+#(materialize) name="gtm_deals_including_deleted"
 source: deals_including_deleted is deal_progress
 include {
   public: deal_id, is_deleted, max_stage_rank

@@ -57,7 +57,7 @@ function modelOf(persist: string, mergeKey = 'merge_key="id"'): string {
    return `##! experimental.persistence
 source: ev is warehouse.table('${q("ev")}')
 
-#@ persist name="${q("events")}" refresh="incremental" watermark="loaded_at" ${mergeKey} ${persist}
+#(materialize) name="${q("events")}" refresh="incremental" watermark="loaded_at" ${mergeKey} ${persist}
 source: events is ev -> { select: id, loaded_at, amt }
 `;
 }
@@ -320,7 +320,7 @@ describe.skipIf(!POSTGRES_URL)(
       }
 
       it("reads a lookback= window below the boundary, so the merge key catches the row", async () => {
-         await writeModel(`lookback="1 hour"`);
+         await writeModel(`lookback="1h"`);
          await build();
          await sql(`INSERT INTO ${q("ev")} VALUES
            (4, LOCALTIMESTAMP(0) - INTERVAL '150 minutes', 400.0)`);

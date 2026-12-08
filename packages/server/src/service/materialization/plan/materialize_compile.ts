@@ -10,7 +10,6 @@
  * against the author's edits.
  */
 
-import { tierOf } from "./refusal_key";
 import { errorCodeOf } from "../../../error_code";
 import type { RefusedReason } from "../domain/types";
 import {
@@ -19,9 +18,7 @@ import {
    modelDefOf,
 } from "../../governance/ir/compiled_model";
 import {
-   FixedConnectionMap,
    type Runtime,
-   type Connection,
    type Model as MalloyModel,
    type ModelMaterializer,
 } from "@malloydata/malloy";
@@ -30,7 +27,7 @@ import { identifier, stringLiteral } from "../../malloy_text";
 import { fileURLToPath, pathToFileURL } from "url";
 import { reportPlanDiagnostic } from "./plan_diagnostics";
 import type { Omission } from "../domain/omitted_sources";
-import { capabilitiesOf, STORAGE_DIALECT } from "../domain/dialect";
+import { capabilitiesOf } from "../domain/dialect";
 import {
    keyCheckCompilerKey,
    type KeyCheckCompiler,
@@ -52,11 +49,6 @@ import {
    withoutParent,
 } from "./build_file_generator";
 import {
-   extensionOverStoredModel,
-   storedChainText,
-   type StoredColumnType,
-} from "./materialize_stored_chain";
-import {
    chainVerdict,
    storedParentOf,
    extensionRefusal,
@@ -74,9 +66,7 @@ import { splitSourceID, type MaterializePlan } from "../domain/table_plans";
 import { UPSTREAM_TABLE_UNUSABLE_REASON } from "./downstream_upstreams";
 import type { TermUse } from "../domain/read_time_terms";
 import { SourceMap } from "../text/source_map";
-import { wholeImportsOf } from "../text/declaration_text";
 import {
-   compileInMemory,
    companionFailure,
    companionOmissions,
    type CompanionFailure,
@@ -259,13 +249,6 @@ export async function tryCompileMaterializeCompanion(args: {
       // judge a compile that succeeded, two of them by compiling again, so
       // running them after every round would add compiles, and a later
       // check's recompile would reopen an earlier one's decision.
-      round = await unchainStoredChainsNotCompiling(
-         round,
-         compile,
-         args,
-         refused,
-         foreign,
-      );
       round = await withoutLeakedBuilds(round, compile, modelFile, refused);
       round = await withCrossFileColumnsKept(
          round,
@@ -420,42 +403,6 @@ function companionCompiler(
 }
 
 /**
- * A `storage=` extension table builds in its destination from its chain
- * alone, over its parent's stored table. One whose chain does not compile
- * there is refused (`upstream_table_unusable`), never built over the raw
- * chain from the warehouse: the companion is compiled again without it.
- */
-async function unchainStoredChainsNotCompiling(
-   round: CompanionRound,
-   compile: CompanionCompile,
-   args: CompanionArgs,
-   refused: MaterializeRefusal[],
-   foreign: CrossFileParents = NO_CROSS_FILE_PARENTS,
-): Promise<CompanionRound> {
-   const unstored = round.generated
-      ? await storedChainsNotCompiling(round.generated, foreign.parents)
-      : new Map<string, string>();
-   if (unstored.size === 0) return round;
-   for (const [sourceID, why] of unstored) {
-      const plan = planOf(round.plans, sourceID);
-      if (!plan) continue;
-      reportPlanDiagnostic(
-         "warn",
-         "storage_extension_unchained",
-         "A storage= extension table does not compile over its parent's stored table alone; it is refused",
-         { modelPath: args.modelPath, sourceName: plan.sourceName },
-      );
-      refuseUnchained(
-         refused,
-         plan,
-         `whose stored table its build does not compile over in its ` +
-            `destination (${why})`,
-      );
-   }
-   return compile(round.plans.filter((p) => !unstored.has(p.sourceID)));
-}
-
-/**
  * Refuse `plan`, an extension table that cannot be built over its parent's
  * table, as `upstream_table_unusable` naming the parent and `why`: it is
  * never built over the raw chain from the warehouse instead, and answers
@@ -556,7 +503,7 @@ async function withoutLeakedBuilds(
                      : leftOutWindowTerms(plan.readTimeTerms).length > 0
                        ? "current_time"
                        : "no_stored_columns",
-               tier: tierOf(plan.persist.storage),
+               tier: "database",
             },
          },
          reason:
@@ -789,6 +736,20 @@ async function compileCompanion(
    // run whose parent build reads the joined source's persisted table checks
    // that table (inline_uniqueness.ts).
    for (const plan of plans) {
+      // The key type probe's SQL, which a build describes and never runs.
+      if (plan.keyTypeProbe) {
+         plan.keyTypeProbe.sql = await materializer
+            .loadQueryByName(plan.keyTypeProbe.queryName)
+            .getSQL()
+            .catch((error: unknown) => {
+               throw new CompanionCompileError(
+                  error,
+                  overlay,
+                  copyOwners,
+                  plan.sourceID,
+               );
+            });
+      }
       for (const check of plan.uniquenessChecks ?? []) {
          check.sql = await materializer
             .loadQueryByName(check.queryName)
@@ -842,142 +803,6 @@ async function compileCompanion(
            }
          : {}),
    };
-}
-
-/**
- * The `storage=` extension tables among `generated`'s plans whose build
- * does not compile in a destination from {@link extensionOverStoredModel}
- * alone, by sourceID, with why. Checked here, at plan time, against a
- * stand-in for the destination that has DuckDB's dialect and no table, and
- * the parent's stored columns as its build source declares them, so a chain
- * that reaches anything but the parent's table (a join to a warehouse source,
- * a table named in place) never chains, and its build is never refused for a
- * shape the plan could have seen.
- */
-async function storedChainsNotCompiling(
-   generated: GeneratedMaterialize,
-   foreign: ReadonlyMap<string, CrossFileParent> = new Map(),
-): Promise<Map<string, string>> {
-   const out = new Map<string, string>();
-   for (const plan of generated.plans) {
-      const over = plan.buildsOver;
-      const chain = over?.overStored;
-      const destination = plan.persist.storage;
-      if (!over || !chain || destination === undefined) continue;
-      // A parent in another file is declared by that file's companion.
-      const across = over.crossFile ? foreign.get(plan.sourceID) : undefined;
-      const parent = over.crossFile
-         ? across?.plan
-         : planOf(generated.plans, over.sourceID);
-      try {
-         // A `#@ persist` parent is the persist leg's: its columns are its
-         // source's own.
-         const columns = over.persistParent
-            ? storedColumnTypes(over.persistParent.columnTypes)
-            : parent
-              ? parentStoredColumns(
-                   across ? across.model : generated.model,
-                   parent.buildSourceName,
-                )
-              : undefined;
-         if (!columns) throw new Error("its parent is no longer planned");
-         const handle = "stand_in";
-         const url = "file:///materialize-stored-chain/m.malloy";
-         const { runtime, model } = await compileInMemory(
-            new Map([
-               [
-                  url,
-                  extensionOverStoredModel({
-                     plan,
-                     chain,
-                     connectionName: destination,
-                     virtualHandle: handle,
-                     columns,
-                  }),
-               ],
-            ]),
-            url,
-            new FixedConnectionMap(
-               new Map([[destination, destinationStandIn(destination)]]),
-               destination,
-            ),
-         );
-         const targets = await runtime.getBuildTargets(model, {
-            virtualMap: new Map([[destination, new Map([[handle, "t"]])]]),
-         });
-         const built = targets.connections.some((c) =>
-            c.targets.some((t) =>
-               t.sources.some((s) => s.name === plan.buildSourceName),
-            ),
-         );
-         if (!built) throw new Error("its build source is not planned there");
-      } catch (error) {
-         out.set(
-            plan.sourceID,
-            error instanceof Error ? error.message : String(error),
-         );
-      }
-   }
-   return out;
-}
-
-/**
- * The parent's stored columns as its generated build source declares them,
- * each with the Malloy type a stored table of it reads back as. Throws for a
- * column of a type a stored table does not carry faithfully.
- */
-function parentStoredColumns(
-   model: MalloyModel,
-   buildSourceName: string,
-): StoredColumnType[] {
-   return storedColumnTypes(
-      model
-         .getExploreByName(buildSourceName)
-         .allFields.filter((f) => f.isAtomicField())
-         .map((f) => ({ name: f.name, type: String(f.type) })),
-   );
-}
-
-/** Each column as its stored table reads it back, or a throw naming one that cannot be. */
-function storedColumnTypes(
-   columns: readonly { name: string; type: string }[],
-): StoredColumnType[] {
-   return columns.map(({ name, type }) => {
-      const stored = STORED_TYPES[type];
-      if (!stored) throw new Error(`column '${name}' is of type ${type}`);
-      return { name, type: stored };
-   });
-}
-
-/** The Malloy type a stored column of each atomic type reads back as. */
-const STORED_TYPES: Readonly<Record<string, string>> = {
-   string: "string",
-   number: "number",
-   boolean: "boolean",
-   date: "date",
-   timestamp: "timestamp",
-   timestamptz: "timestamp",
-   json: "json",
-};
-
-/**
- * A destination for a plan-time compile: DuckDB's dialect (every destination
- * is DuckDB or DuckLake), and no table or SQL to read, so anything a chain
- * names but its parent's stored table fails to compile.
- */
-export function destinationStandIn(name: string): Connection {
-   const none = "not available to an extension table's build";
-   const standIn = {
-      name,
-      dialectName: STORAGE_DIALECT,
-      getDigest: () => `materialize-stored-chain:${name}`,
-      fetchSchemaForTables: async (tables: Record<string, string>) => ({
-         schemas: {},
-         errors: Object.fromEntries(Object.keys(tables).map((k) => [k, none])),
-      }),
-      fetchSchemaForSQLStruct: async () => ({ error: none }),
-   };
-   return standIn as unknown as Connection;
 }
 
 /** The plan of `sourceID` among `plans`. */
@@ -1160,7 +985,7 @@ async function withBuildCopies(
             outcome: {
                refused: {
                   reason: copied.refusal,
-                  tier: tierOf(copied.plan.persist.storage),
+                  tier: "database",
                },
             },
          });
@@ -1233,7 +1058,7 @@ async function copiedPlan(
    const columns = original.columns.filter(
       (c) => c.access === undefined || lifted?.has(liftedName(c)),
    );
-   let plan: MaterializePlan =
+   const plan: MaterializePlan =
       columns.length === original.columns.length
          ? original
          : { ...original, columns };
@@ -1253,7 +1078,7 @@ async function copiedPlan(
    if (reason) return { plan, ...reason };
    const leftOut = given || windowsOut.length > 0;
    if (plan.buildsOver?.persistParent) {
-      return overPersistParent(plan, text, leftOut || liftAccess);
+      return overPersistParent(plan, leftOut || liftAccess);
    }
    const foreign = plan.buildsOver?.crossFile
       ? ctx.foreign.get(plan.sourceID)
@@ -1287,40 +1112,6 @@ async function copiedPlan(
       return unchained(
          "declared in a file its build copy cannot re-root it in",
       );
-   }
-   // A `storage=` extension of a stored parent also carries what its build
-   // compiles in the destination over the parent's stored table, lifted as
-   // its build copy is. One of a database parent builds in the warehouse
-   // over the parent's table, as a database extension does, and is copied in.
-   if (
-      plan.buildsOver &&
-      parent &&
-      plan.persist.storage !== undefined &&
-      plan.buildsOver.mode.tier !== "storage_over_database"
-   ) {
-      const overStored =
-         foreign && !foreign.carriesAlike
-            ? undefined
-            : storedChainText(text as string, plan, parent, {
-                 liftAccess,
-                 ...(foreign
-                    ? {
-                         parentText: foreign.text,
-                         between: new Map(
-                            foreign.via.map((v) => [
-                               pathToFileURL(v.modelFile).href,
-                               v.text,
-                            ]),
-                         ),
-                      }
-                    : {}),
-              });
-      if (!overStored) {
-         return unchained(
-            "whose stored table its build cannot be written over in its destination",
-         );
-      }
-      plan = { ...plan, buildsOver: { ...plan.buildsOver, overStored } };
    }
    if (plan.buildsOver?.crossFile && foreign) {
       const made = crossFileCopy(plan, foreign, ctx, liftAccess);
@@ -1384,18 +1175,15 @@ async function copiedPlan(
 
 /**
  * {@link copiedPlan} for an extension of a `#@ persist` parent, which needs
- * no build copy: a build in the parent's warehouse (a database extension, or
- * a `storage=` one copied in) reads the parent's table through Malloy's build
- * manifest, as any build over a `#@ persist` source does, and applies the
- * extension's own refinements over it. A `storage=` extension of a parent in
- * a destination builds there, from the stored chain over the parent's table
- * (`overStored`). One whose build would leave terms out or lift hidden
- * fields needs a build copy, which would declare the parent a second time,
- * so it is refused, never built over the raw chain.
+ * no build copy: a build in the parent's warehouse reads the parent's table
+ * through Malloy's build manifest, as any build over a `#@ persist` source
+ * does, and applies the extension's own refinements over it. One whose build
+ * would leave terms out or lift hidden fields needs a build copy, which
+ * would declare the parent a second time, so it is refused, never built over
+ * the raw chain.
  */
 function overPersistParent(
    plan: MaterializePlan,
-   text: string | undefined,
    needsCopy: boolean,
 ):
    | { plan: MaterializePlan; level: number }
@@ -1414,24 +1202,7 @@ function overPersistParent(
             "declares the source a second time",
       );
    }
-   if (
-      plan.persist.storage === undefined ||
-      over.mode.tier === "storage_over_database"
-   ) {
-      return { plan, level: 0 };
-   }
-   // A parent in another file: the chain was written when it was linked.
-   const overStored = over.crossFile
-      ? over.overStored
-      : text === undefined
-        ? undefined
-        : storedChainText(text, plan, over.persistParent);
-   if (!overStored) {
-      return unchained(
-         "whose stored table its build cannot be written over in its destination",
-      );
-   }
-   return { plan: { ...plan, buildsOver: { ...over, overStored } }, level: 0 };
+   return { plan, level: 0 };
 }
 
 /**
@@ -1624,6 +1395,24 @@ interface CompileProblem {
    at?: { url?: unknown; range?: { start?: { line?: unknown } } };
 }
 
+/** A compile failure's problems, as Malloy reports them. */
+function problemsOf(
+   failure: Pick<CompanionCompileError, "error">,
+): CompileProblem[] {
+   return ((failure.error as { problems?: unknown } | null)?.problems ??
+      []) as CompileProblem[];
+}
+
+/** The problems Malloy names a file for, in order. */
+function locatedProblems(
+   problems: CompileProblem[],
+): (CompileProblem & { at: { url: string } })[] {
+   return problems.filter(
+      (p): p is CompileProblem & { at: { url: string } } =>
+         typeof p?.at?.url === "string",
+   );
+}
+
 /**
  * The planned source whose generated text a companion's compile failure is
  * in, by sourceID, or undefined when it cannot be told. A problem in a build
@@ -1638,12 +1427,7 @@ function failingSourceOf(
    plans: readonly MaterializePlan[],
 ): string | undefined {
    if (failure.sourceID !== undefined) return failure.sourceID;
-   const problems = ((failure.error as { problems?: unknown } | null)
-      ?.problems ?? []) as CompileProblem[];
-   const located = problems.filter(
-      (p): p is CompileProblem & { at: { url: string } } =>
-         typeof p?.at?.url === "string",
-   );
+   const located = locatedProblems(problemsOf(failure));
    const inCopy = located.find((p) => failure.copyOwners.has(p.at.url));
    if (inCopy) return failure.copyOwners.get(inCopy.at.url);
    const names = plans.map((plan) => ({
@@ -1690,8 +1474,7 @@ function copyOmissions(
       ([, id]) => id === plan.sourceID,
    )?.[0];
    if (url === undefined) return [];
-   const problems = ((failure.error as { problems?: unknown } | null)
-      ?.problems ?? []) as CompileProblem[];
+   const problems = problemsOf(failure);
    const key = (d: TermUse) =>
       `${d.url}:${d.range.start.line}:${d.range.start.character}`;
    const seen = new Set((plan.buildsOver?.omit ?? []).map(key));
@@ -1713,13 +1496,51 @@ function copyOmissions(
    return out;
 }
 
-/** The first problem's message, or the error's own, for a refusal reason. */
-function firstProblem(failure: CompanionCompileError): string {
-   const [problem] = ((failure.error as { problems?: unknown } | null)
-      ?.problems ?? []) as CompileProblem[];
-   const message =
-      typeof problem?.message === "string" ? problem.message : failure.message;
-   return message.split("\n")[0];
+/**
+ * The compile problem a failure is logged and refused with: the first
+ * problem Malloy located, or, when none is located, the first problem, or
+ * the error's own message. Its message is its first line; `file` and `line`
+ * (1-based) are where that same problem is, never another's. `file` is a
+ * generated file (a companion, a level file or a build copy) or an author's:
+ * a problem in generated text is blamed on the plan its line names, which
+ * need not be the plan whose compile wrote that file, so the log says which
+ * file it was. Never the line's text, which can hold a `sql()` block.
+ */
+export function compileProblemOf(
+   failure: Pick<CompanionCompileError, "error" | "message">,
+): {
+   message: string;
+   file?: string;
+   line?: number;
+} {
+   const problems = problemsOf(failure);
+   const problem = locatedProblems(problems)[0] ?? problems[0];
+   const message = (
+      typeof problem?.message === "string" ? problem.message : failure.message
+   ).split("\n")[0];
+   const url = problem?.at?.url;
+   const line = problem?.at?.range?.start?.line;
+   return {
+      message,
+      ...(typeof url === "string" ? { file: url } : {}),
+      ...(typeof url === "string" && typeof line === "number"
+         ? { line: line + 1 }
+         : {}),
+   };
+}
+
+/** The log fields of {@link compileProblemOf}. */
+function compileProblemFields(failure: CompanionCompileError): {
+   problem: string;
+   problemFile?: string;
+   problemLine?: number;
+} {
+   const { message, file, line } = compileProblemOf(failure);
+   return {
+      problem: message,
+      ...(file !== undefined ? { problemFile: file } : {}),
+      ...(line !== undefined ? { problemLine: line } : {}),
+   };
 }
 
 /**
@@ -1845,12 +1666,17 @@ function nextRound(
          "warn",
          "extension_not_over_parent",
          "An extension table of a #(materialize) model did not compile over its parent's build source; it is refused",
-         { modelPath, sourceName: plan.sourceName, code: errorCodeOf(error) },
+         {
+            modelPath,
+            sourceName: plan.sourceName,
+            code: errorCodeOf(error),
+            ...compileProblemFields(error),
+         },
       );
       ctx.refuse(
          unchainedRefusal(
             plan,
-            `whose table its build does not compile over: ${firstProblem(error)}`,
+            `whose table its build does not compile over: ${compileProblemOf(error).message}`,
          ),
       );
       return plans.filter((p) => p !== plan);
@@ -1860,7 +1686,12 @@ function nextRound(
          "error",
          "generated_build_failed",
          "A #(materialize) source's generated build did not compile; it is not built, and the model's other sources are",
-         { modelPath, sourceName: plan.sourceName, code: errorCodeOf(error) },
+         {
+            modelPath,
+            sourceName: plan.sourceName,
+            code: errorCodeOf(error),
+            ...compileProblemFields(error),
+         },
       );
       ctx.refuse({
          sourceName: plan.sourceName,
@@ -1868,12 +1699,12 @@ function nextRound(
          outcome: {
             refused: {
                reason: "generated_build_failed",
-               tier: tierOf(plan.persist.storage),
+               tier: "database",
             },
          },
          reason:
             "its generated build did not compile, so it is not built " +
-            `(a Publisher bug; please report it): ${firstProblem(error)}`,
+            `(a Publisher bug; please report it): ${compileProblemOf(error).message}`,
       });
       return plans.filter((p) => p !== plan);
    }
@@ -1884,14 +1715,18 @@ function nextRound(
          "warn",
          "extensions_not_over_parents",
          "Extension tables of a #(materialize) model did not compile over their parents' build sources; they are refused",
-         { modelPath, code: errorCodeOf(error) },
+         {
+            modelPath,
+            code: errorCodeOf(error),
+            ...compileProblemFields(error),
+         },
       );
       for (const p of plans.filter((q) => q.buildsOver)) {
          ctx.refuse(
             unchainedRefusal(
                p,
                `and the model's builds over their parents' tables do not ` +
-                  `compile: ${firstProblem(error)}`,
+                  `compile: ${compileProblemOf(error).message}`,
             ),
          );
       }
@@ -1927,13 +1762,6 @@ interface CrossFileParent {
       text: string;
       contents?: Record<string, unknown>;
    }[];
-   /**
-    * Whether the chain's declarations read every name alike when carried out
-    * of their files into one text (a `storage=` build's, {@link
-    * storedChainText}): each file imports the next whole, and no file on the
-    * chain names another's chain source otherwise ({@link carriesAlike}).
-    */
-   carriesAlike: boolean;
 }
 
 /**
@@ -2076,7 +1904,6 @@ async function crossFileParents(
    if (candidates.length === 0)
       return { plans, parents: new Map(), refused: [] };
    const stack = new Set([...(args.crossFileStack ?? []), modelFile]);
-   const files = GeneratedFiles.over(args.getRuntime);
    const companions = args.crossFileCompanions ?? new Map();
    const companionOf = (file: string) => {
       let found = companions.get(file);
@@ -2105,9 +1932,6 @@ async function crossFileParents(
    const parents = new Map<string, CrossFileParent>();
    const chained = new Map<string, MaterializePlan>();
    const refused: MaterializeRefusal[] = [];
-   let ownText: Promise<string | undefined> | undefined;
-   const readOwnText = () =>
-      (ownText ??= files.read(pathToFileURL(modelFile)).catch(() => undefined));
    for (const { plan, entry, path: below } of candidates) {
       // The chain enters `file` at `entryID`. A file that plans no parent on
       // it and declares no `#(materialize)` there is passed through: the
@@ -2150,30 +1974,12 @@ async function crossFileParents(
             break;
          }
          if (found && "persisted" in found) {
-            const linked = overPersistAcrossFiles(
-               found.persisted,
-               { modelFile, text: await readOwnText() },
-               args.contents,
-               companion,
-               via,
-            );
-            if ("refuse" in linked) refused.push(linked.refuse);
-            else chained.set(plan.sourceID, linked.plan);
+            chained.set(plan.sourceID, found.persisted);
             break;
          }
          if (found) {
             chained.set(plan.sourceID, found.plan);
-            parents.set(plan.sourceID, {
-               ...found.parent,
-               carriesAlike: carriesAlike(
-                  { modelFile, text: await readOwnText() },
-                  args.contents,
-                  plan.sourceID,
-                  via,
-                  { ...found.parent, sourceID: found.parent.plan.sourceID },
-                  companion.modelDef,
-               ),
-            });
+            parents.set(plan.sourceID, found.parent);
             break;
          }
          const through = chainThroughFile(
@@ -2245,7 +2051,7 @@ function chainOver(
    below: TermUse[],
    via: CrossFileParent["via"],
 ):
-   | { plan: MaterializePlan; parent: Omit<CrossFileParent, "carriesAlike"> }
+   | { plan: MaterializePlan; parent: CrossFileParent }
    | { persisted: MaterializePlan }
    | { refuse: MaterializeRefusal }
    | undefined {
@@ -2374,127 +2180,6 @@ function chainOver(
       };
    }
    return undefined;
-}
-
-/**
- * An extension linked to a `#@ persist` parent in another file
- * ({@link chainOver}), as {@link overPersistParent} then reads it: a build in
- * the parent's warehouse needs nothing more, since it reads the parent's
- * table through Malloy's build manifest; a `storage=` one in a destination
- * carries its stored chain, each declaration read from the file that declares
- * it ({@link storedChainText}). That chain is refused unless its declarations
- * read every name alike carried into one text ({@link carriesAlike}).
- */
-function overPersistAcrossFiles(
-   plan: MaterializePlan,
-   own: { modelFile: string; text: string | undefined },
-   ownContents: Record<string, unknown>,
-   companion: CrossFileCompanion,
-   via: CrossFileParent["via"],
-): { plan: MaterializePlan } | { refuse: MaterializeRefusal } {
-   const over = plan.buildsOver;
-   if (
-      !over?.persistParent ||
-      plan.persist.storage === undefined ||
-      over.mode.tier === "storage_over_database"
-   ) {
-      return { plan };
-   }
-   const alike =
-      own.text !== undefined &&
-      carriesAlike(
-         own,
-         ownContents,
-         plan.sourceID,
-         via,
-         {
-            sourceID: over.sourceID,
-            modelFile: companion.modelFile,
-            text: companion.text,
-         },
-         companion.modelDef,
-      );
-   const overStored =
-      alike && own.text !== undefined
-         ? storedChainText(own.text, plan, over.persistParent, {
-              parentText: companion.text,
-              between: new Map(
-                 via.map((v) => [pathToFileURL(v.modelFile).href, v.text]),
-              ),
-           })
-         : undefined;
-   if (!overStored) {
-      return {
-         refuse: extensionRefusal(
-            plan,
-            over.sourceName,
-            "declared in another file, and its build cannot be written over " +
-               "that source's stored table in its destination",
-         ),
-      };
-   }
-   return { plan: { ...plan, buildsOver: { ...over, overStored } } };
-}
-
-/**
- * Whether the declarations on a cross-file chain read every name alike when
- * carried out of their files into one text, as a `storage=` build compiles
- * them ({@link storedChainText}), the rule a served copy's kept blocks keep
- * across files: each file on the chain imports the next one whole (a
- * selective import may leave a name out for the importing file to declare
- * itself), and no file on the chain binds the name of a chain source declared
- * in another file to any other source. Otherwise a carried declaration could
- * read, in the one text, a source its own file never meant.
- */
-function carriesAlike(
-   own: { modelFile: string; text: string | undefined },
-   ownContents: Record<string, unknown>,
-   extensionID: string,
-   via: CrossFileParent["via"],
-   parent: { sourceID: string; modelFile: string; text: string },
-   parentDef: unknown,
-): boolean {
-   const parentContents = (parentDef as { contents?: Record<string, unknown> })
-      ?.contents;
-   const chainFiles = [
-      { modelFile: own.modelFile, text: own.text, contents: ownContents },
-      ...via,
-      {
-         modelFile: parent.modelFile,
-         text: parent.text,
-         contents: parentContents,
-      },
-   ];
-   for (let k = 0; k + 1 < chainFiles.length; k++) {
-      const from = chainFiles[k];
-      if (from.text === undefined) return false;
-      const whole = wholeImportsOf(
-         from.text,
-         pathToFileURL(from.modelFile).href,
-      );
-      const next = pathToFileURL(chainFiles[k + 1].modelFile).href;
-      if (!whole?.includes(next)) return false;
-   }
-   // The chain's sources, by file: the extension's own file's from the
-   // extension down to where it leaves the file, and the parent's and each
-   // file between's from the plan's path.
-   const chainIDs = new Set<string>([parent.sourceID]);
-   const map = SourceMap.of({ contents: ownContents });
-   if (map.node(extensionID)) {
-      for (const id of map.refinementChain(extensionID)) chainIDs.add(id);
-   }
-   for (const file of chainFiles) {
-      const href = pathToFileURL(file.modelFile).href;
-      for (const id of chainIDs) {
-         const split = splitSourceID(id);
-         if (!split || split.url === href) continue;
-         const bound = (
-            file.contents?.[split.name] as { sourceID?: unknown } | undefined
-         )?.sourceID;
-         if (bound !== undefined && bound !== id) return false;
-      }
-   }
-   return true;
 }
 
 /**

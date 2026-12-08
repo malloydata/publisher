@@ -55,12 +55,10 @@ ${root("up")}
 ${root("jq")}
 ${root("jh")}
 ${root("st")}
-${root("sq")}
 ${root("bw")}
 ${root("bd")}
 ${root("vw")}
 ${root("own")}
-${root("sown")}
 ${root("plain")}
 source: base_where is ev_bw extend { where: ts < now }
 source: base_dim is ev_bd extend { dimension: past is ts < now }
@@ -68,9 +66,6 @@ source: base_view is ev_vw extend { view: recent is { where: ts < now; select: i
 
 #@ persist name="q_now"
 source: q_now is ev_q -> { where: ts < now; select: id, ts }
-
-#@ persist name="sq_now" storage="lake"
-source: sq_now is ev_sq -> { where: ts < now; select: id, ts }
 
 #@ persist name="base_where_now"
 source: base_where_now is base_where -> { select: id, ts }
@@ -110,9 +105,6 @@ source: star_now is star_base -> { select: * }
 #@ persist name="own_now"
 source: own_now is ev_own extend { where: ts < now }
 
-#@ persist name="sown_now" storage="lake"
-source: sown_now is ev_sown extend { where: ts < now }
-
 #@ persist name="plain"
 source: plain is ev_plain -> { select: id, ts }
 `,
@@ -121,7 +113,6 @@ source: plain is ev_plain -> { select: id, ts }
 
 const AS_OF_BUILD = [
    "q_now",
-   "sq_now",
    "base_where_now",
    "base_dim_now",
    "view_now",
@@ -133,7 +124,7 @@ const AS_OF_BUILD = [
    "join_now",
    "star_now",
 ];
-const BUILT = ["own_now", "sown_now", "plain"];
+const BUILT = ["own_now", "plain"];
 
 /** The query each source is asked, and the ids it answers before and after the moving row's time. */
 const QUERY: Record<string, string> = {
@@ -250,7 +241,6 @@ describe("v1 #@ persist over now, through a real package", () => {
       // the rewrite does not change.
       const rewritten = holding.map((t) => t.split(".").pop());
       expect(rewritten).toContain('"own_now"');
-      expect(rewritten).toContain('"sown_now"');
       const after: Record<string, ReturnType<typeof ids>> = {};
       for (const s of sources) {
          after[s] = ids(await fixture.run("now.malloy", query(s)));

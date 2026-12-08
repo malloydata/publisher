@@ -26,10 +26,10 @@ given:
 
 source: raw is orders_pg.sql('SELECT order_id, org_id, amount FROM public.tsp_orders')
 
-                                         
+                              
 source: orders is raw -> { select: * } extend {
   where: org_id = $ORG_ID
 }
 
-#@ persist name="tsp_orders" storage=lake
+#@ persist name="tsp_orders_t"
 source: orders__persist is orders

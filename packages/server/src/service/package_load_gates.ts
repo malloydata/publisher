@@ -14,6 +14,8 @@ import { logger } from "../logger";
 import type { LoadPackageOutcome } from "../package_load/package_load_pool";
 import { PackageLoadProtocolError } from "../package_load/protocol_decode";
 import type { PreparedCeilingQueries } from "./classification_report";
+import { ExtractDeclarationError } from "./extracts/extract_binding";
+import { EXTRACT_DECLARATIONS_HEADER } from "./extracts/extract_scan";
 import type { components } from "../api";
 import {
    DEFAULT_PACKAGE_RETRIEVAL,
@@ -36,6 +38,7 @@ export interface LoadGatedPackage {
    formatArrayQueryJoins(): string;
    formatCarriesCeilingLeaks(prepared: PreparedCeilingQueries): string;
    formatAuthorSqlRefusals(): Promise<string>;
+   formatExtractRefined(): string[];
 }
 
 /**
@@ -50,9 +53,11 @@ export async function loadOutcomeOrThrow(
    } catch (err: unknown) {
       // A pool rejection is an infra failure (shutdown, spawn, crash, RPC
       // timeout) the client should retry. Compile and manifest errors keep
-      // their class across the wire and bubble untouched for their 4xx. A
-      // protocol error is not retryable (the worker bundle disagrees with
-      // the server), so it bubbles untouched as an internal 500.
+      // their class across the wire and bubble untouched for their 4xx, as
+      // does an extract declaration the load cannot bind, which a retry
+      // refuses the same way. A protocol error is not retryable (the worker
+      // bundle disagrees with the server), so it bubbles untouched as an
+      // internal 500.
       const realError =
          err instanceof Error
             ? err
@@ -61,6 +66,7 @@ export async function loadOutcomeOrThrow(
          realError instanceof MalloyError ||
          realError instanceof ModelCompilationError ||
          realError instanceof PackageManifestError ||
+         realError instanceof ExtractDeclarationError ||
          realError instanceof PackageLoadProtocolError ||
          // Already a 503 (a busy database, a DuckDB instance being replaced or
          // lost), and its message names the cause.
@@ -134,9 +140,40 @@ export async function applyLoadGates(
 ): Promise<void> {
    // Author SQL on a DuckDB connection reads as one SELECT, or the package
    // does not load (duckdb_lockdown.ts): independent of any listing.
-   const authorSql = await pkg.formatAuthorSqlRefusals();
+   refuseAuthorSql(
+      pkg.getPackageName(),
+      await pkg.formatAuthorSqlRefusals(),
+      pkg.formatExtractRefined(),
+   );
+   // The only await ahead of the listing, so no request is served under one the gates have not judged.
+   const prepared = await pkg.prepareCeilingQueries();
+   pkg.underListing(listing, () => judgeLoadGates(pkg, prepared));
+}
+
+/**
+ * Fails the load when `refusals` (the package's author SQL refusals, one per
+ * line) or `extractRefined` (its extract-refined lines) holds one. Author SQL
+ * on a connection the package extracts into is a declaration finding of its
+ * extracts (docs/extracts.md, "Findings"), listed under their heading, as is a
+ * model-level refinement of an extract's target its copy cannot answer.
+ */
+export function refuseAuthorSql(
+   packageName: string,
+   refusals: string,
+   extractRefined: readonly string[],
+): void {
+   const lines = refusals ? refusals.split("\n") : [];
+   const extractLines = [
+      ...lines.filter((l) => / \[extract-raw-sql\] /.test(l)),
+      ...extractRefined,
+   ];
+   const authorSql = [
+      ...(extractLines.length > 0
+         ? [EXTRACT_DECLARATIONS_HEADER, ...extractLines]
+         : []),
+      ...lines.filter((l) => !extractLines.includes(l)),
+   ].join("\n");
    if (authorSql) {
-      const packageName = pkg.getPackageName();
       logger.error(
          `Package ${packageName} has author SQL that is not one SELECT`,
          {
@@ -146,9 +183,24 @@ export async function applyLoadGates(
       );
       throw new BadRequestError(authorSql);
    }
-   // The only await ahead of the listing, so no request is served under one the gates have not judged.
-   const prepared = await pkg.prepareCeilingQueries();
-   pkg.underListing(listing, () => judgeLoadGates(pkg, prepared));
+}
+
+/**
+ * Fails the load with `invalid`, the load gate's text (`formatLoadGateText`),
+ * when it holds a line: every invalid annotation in the package, each with
+ * its code, so one republish fixes them all.
+ */
+export function refuseInvalidAnnotations(
+   packageName: string,
+   invalid: string,
+): void {
+   if (!invalid) return;
+   // Logged too: the throw is the author's copy, the log the operator's.
+   logger.error(`Package ${packageName} has an invalid annotation`, {
+      packageName,
+      detail: invalid,
+   });
+   throw new BadRequestError(invalid);
 }
 
 function judgeLoadGates(
@@ -174,15 +226,7 @@ function judgeLoadGates(
    // BadRequestError gives a 400 (a control plane defaults to 424); the
    // message carries every one, with its code, so one republish fixes them
    // all. A valid annotation Publisher cannot build only warns.
-   const invalid = pkg.formatLoadGateText();
-   if (invalid) {
-      // Logged too: the throw is the author's copy, the log the operator's.
-      logger.error(
-         `Package ${packageName} has an invalid materialization annotation`,
-         { packageName, detail: invalid },
-      );
-      throw new BadRequestError(invalid);
-   }
+   refuseInvalidAnnotations(packageName, pkg.formatLoadGateText());
    // A join inside a query on an array is read by none of the access checks,
    // so a model that declares one refuses it rather than serve reads nothing
    // accounts for (a `#(carries)` ceiling or a gate it would pass unseen).

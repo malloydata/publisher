@@ -1,6 +1,37 @@
 {
   "internal": {
-    "annotationFindings": [],
+    "annotationFindings": [
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "a.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"tim_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "daily"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"weekly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "b.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"tim_weekly\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "weekly"
+      },
+      {
+        "code": "deprecated-persist-keys",
+        "key": "name",
+        "message": "#@ persist source \"monthly\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "model": "c.malloy",
+        "outcome": "deprecated",
+        "rewrite": "write `#(materialize) name=\"tim_monthly\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
+        "route": "@",
+        "subject": "monthly"
+      }
+    ],
     "builds": [
       {
         "connectionName": "orders_pg",
@@ -108,8 +139,7 @@
     "sources": {
       "daily@<hammer>/tim/a.malloy": {
         "annotationFields": {
-          "name": "tim_daily",
-          "storage": "lake"
+          "name": "tim_daily"
         },
         "columns": [
           {
@@ -142,8 +172,7 @@
       },
       "monthly@<hammer>/tim/c.malloy": {
         "annotationFields": {
-          "name": "tim_monthly",
-          "storage": "lake"
+          "name": "tim_monthly"
         },
         "columns": [
           {
@@ -172,8 +201,7 @@
       },
       "weekly@<hammer>/tim/b.malloy": {
         "annotationFields": {
-          "name": "tim_weekly",
-          "storage": "lake"
+          "name": "tim_weekly"
         },
         "columns": [
           {

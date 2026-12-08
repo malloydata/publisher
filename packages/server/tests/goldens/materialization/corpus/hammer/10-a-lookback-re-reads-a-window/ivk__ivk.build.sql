@@ -22,8 +22,8 @@ FROM public.ivk_events as base
 
 source: ev is orders_pg.table('public.ivk_events')
 
-                                                                                                        
+                                                                                                   
 source: events is ev -> { select: id, amount, loaded_at }
 
-#@ persist name="ivk_rows" refresh="incremental" watermark="loaded_at" merge_key="id" lookback="3 hours"
+#@ persist name="ivk_rows" refresh="incremental" watermark="loaded_at" merge_key="id" lookback="3h"
 source: events__persist is events

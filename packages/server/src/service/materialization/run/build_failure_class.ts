@@ -30,8 +30,6 @@ import {
    UnconfiguredConnectionError,
    ContractCaptureFailedError,
    SchemaIncompatibleError,
-   UpstreamContractInsufficientError,
-   UpstreamContractUnreadError,
    UpstreamConnectionUnprovenError,
 } from "../../../errors";
 import {
@@ -45,6 +43,7 @@ import {
    HostSuppliedWrongTierError,
    strictMissSourceId,
 } from "./build_upstreams";
+import { MergeKeyNullError } from "./incremental_apply";
 import { InlinedJoinNotUniqueError } from "./inline_uniqueness";
 import type { RefusedSource, SourceFailure } from "../domain/types";
 
@@ -248,8 +247,8 @@ function isPostgresPrivilegeRefusal(err: unknown): boolean {
 
 /**
  * Whether `err` is the refusal of a build whose persisted upstream no
- * manifest holds: the chained `storage=` refusal, or Malloy's strict manifest
- * miss on a database build. On its own it is unclassified (see
+ * manifest holds: a build's own missing-upstream refusal, or Malloy's strict
+ * manifest miss. On its own it is unclassified (see
  * {@link BuildRetryable}); {@link classifySourceFailure} classifies it when
  * the upstream failed in this run.
  */
@@ -265,8 +264,8 @@ function isUpstreamMissingError(err: unknown): boolean {
  * of the run. See {@link BuildRetryable} for the three answers.
  */
 export function classifyBuildError(err: unknown): BuildRetryable {
-   // The host supplied an upstream at the wrong tier: the same instructions
-   // fail the same way, so the host must change them.
+   // The host supplied an upstream entry the build cannot use: the same
+   // instructions fail the same way, so the host must change them.
    if (err instanceof HostSuppliedWrongTierError) return false;
    // An upstream entry that does not prove its connection: the same
    // references fail the same way until the host names it.
@@ -276,16 +275,13 @@ export function classifyBuildError(err: unknown): BuildRetryable {
    // The plan was stale: the package derives it again, and a retry builds
    // or the plan refuses.
    if (err instanceof SchemaIncompatibleError) return true;
-   // Its upstreams, once rebuilt (`staleUpstreams`), let it build.
-   if (err instanceof UpstreamContractInsufficientError) return true;
-   // Its upstreams, rebuilt (`staleUpstreams`), read the catalog again.
-   if (err instanceof UpstreamContractUnreadError) return true;
    // An upstream no manifest holds: unclassified on its own (see above).
    if (isUpstreamMissingError(err)) return undefined;
    // A property of the model, the package or the environment's configuration.
    if (
       err instanceof MaterializationEligibilityError ||
       err instanceof InlinedJoinNotUniqueError ||
+      err instanceof MergeKeyNullError ||
       err instanceof ChainedShapeNotCarriedError ||
       err instanceof ModelCompilationError ||
       err instanceof MalloyError ||
