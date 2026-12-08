@@ -78,9 +78,12 @@ case in it (`CRASH_MATRIX_KNOWN_FAILURES=1` runs it) that starts passing when th
 
 The durability specs under `packages/server/tests/integration/durability/` (and a few unit specs) pin
 other known gaps the same way: each asserts the fixed behaviour, names its issue, and is skipped unless
-`DURABILITY_KNOWN_FAILURES=1`. Among them is #2345: nothing checkpoints `publisher.db`, not even a
-clean stop, so a copy of the store taken without its `.wal` restores an empty server. CI sets neither
-variable, so a fix PR unskips the test its issue names.
+`DURABILITY_KNOWN_FAILURES=1`. CI sets neither variable, so a fix PR unskips the test its issue names.
+
+A clean stop closes `publisher.db` last, which checkpoints it, so after one the store has no `.wal`
+(#2345, `cor_wal_loss.integration.spec.ts`). A crash or a SIGKILL still leaves one, which the next boot
+replays, logging `store_not_closed` and counting `publisher_store_opens_total{previous_close="unclean"}`.
+A copy taken from a running server, or after a crash, still needs the `.wal` with it.
 
 ## Run leases and stops
 

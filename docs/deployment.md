@@ -63,6 +63,14 @@ curl -s http://localhost:4000/api/v0/environments | jq '.[].name'    # → list 
 - **`draining`** — graceful shutdown in progress: the server is waiting for in-flight requests to
   finish before closing. Controlled by `PUBLISHER_SHUTDOWN_DRAIN_DURATION_SECONDS` and
   `PUBLISHER_SHUTDOWN_GRACEFUL_CLOSE_TIMEOUT_SECONDS` (see [configuration.md](configuration.md)).
+  The last thing shutdown closes before the logger is `publisher.db`, which checkpoints it: the next
+  process opens a store with no write-ahead log to replay, and a root on a volume that outlives the
+  container is safe to copy as `publisher.db` alone. The close waits for a statement in flight and
+  gives up after 10 seconds, so budget the orchestrator's grace period (`terminationGracePeriodSeconds`)
+  at the drain plus the graceful-close wait plus 10 seconds. It logs `Publisher's own database closed`,
+  or at `warn` `store_close_timeout` or `store_close_failed` and exits anyway. The next boot then
+  replays the log, logs `store_not_closed` at `warn`, and counts it in
+  `publisher_store_opens_total{previous_close="unclean"}`, as after a crash or a SIGKILL.
 - **`throttled`** — the memory governor has hit its back-pressure limit and is rejecting new package
   loads and queries to stay under `PUBLISHER_MEMORY_MAX_BYTES`. Already-loaded packages remain
   serviceable; the control plane should treat the worker as unhealthy for new load until memory

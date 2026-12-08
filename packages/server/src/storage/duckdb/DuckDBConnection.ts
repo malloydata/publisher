@@ -103,6 +103,11 @@ export class DuckDBConnection {
       this.dbPath = dbPath || path.join(process.cwd(), "publisher.db");
    }
 
+   /** The file this connection opens (`:memory:` for an in-memory database). */
+   get path(): string {
+      return this.dbPath;
+   }
+
    async initialize(): Promise<void> {
       try {
          await this.open();

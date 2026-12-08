@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { existsSync } from "fs";
 import { errorCodeOf } from "../error_code";
 import { logger } from "../logger";
 import { settings } from "../settings";
@@ -108,6 +109,41 @@ const interruptedRunSweepFailureCounter = lazyCounter(
 );
 
 /**
+ * Opens of publisher.db by how the previous process left it: `none` (a new
+ * store), `clean` (closed and checkpointed), `unclean` (its write-ahead log
+ * still there, so it exited without closing the store: a crash, a SIGKILL, or
+ * a shutdown that ran out of time). Read with the deployment's restarts: an
+ * `unclean` open after a planned restart means shutdown is not reaching the
+ * close.
+ */
+const storeOpensCounter = lazyCounter(
+   "publisher_store_opens_total",
+   "Opens of publisher.db by how the previous process left it (previous_close = none, clean or unclean). An unclean open replays the write-ahead log the previous process left.",
+);
+
+export type PreviousClose = "none" | "clean" | "unclean";
+
+/** How the previous process left the store at `dbPath`, read before it is opened. */
+export function previousClose(dbPath: string): PreviousClose {
+   if (!existsSync(dbPath)) return "none";
+   return existsSync(`${dbPath}.wal`) ? "unclean" : "clean";
+}
+
+function recordOpen(previous: PreviousClose): void {
+   const counter = storeOpensCounter();
+   // Every label seeded, so an increase() over the first unclean open reads 1.
+   for (const label of ["none", "clean", "unclean"] as const) {
+      counter.add(label === previous ? 1 : 0, { previous_close: label });
+   }
+   if (previous === "unclean") {
+      logger.warn(
+         "publisher.db was not closed by the previous process; replaying its write-ahead log",
+         { code: "store_not_closed" },
+      );
+   }
+}
+
+/**
  * Owns the storage backend (DuckDB) and exposes the resource repository. Only
  * the publisher's own control records live here; build manifests are returned
  * inline on the materialization resource and persisted by the control plane.
@@ -141,6 +177,8 @@ export class StorageManager {
          throw new Error(`Unsupported storage type: ${this.config.type}`);
       }
       const connection = new DuckDBConnection(this.config.duckdb?.path);
+      const previous =
+         connection.path === ":memory:" ? null : previousClose(connection.path);
       try {
          await connection.initialize();
          await initializeSchema(connection, reinit);
@@ -158,6 +196,7 @@ export class StorageManager {
       }
 
       this.connection = connection;
+      if (previous) recordOpen(previous);
       const lease = this.leases.policy ?? createRunLeasePolicy();
       this.repository = createDuckDBRepository(connection, lease);
 
