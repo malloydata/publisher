@@ -31,6 +31,7 @@ edit is an honest open question; a cluster with a fabricated one is worse than
 nothing.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import collections
@@ -162,11 +163,12 @@ def main(argv: list[str] | None = None) -> int:
             "owner": r["owner"], "lever": LEVER_BY_OWNER.get(r["owner"]),
             "qids": [], "evidence": [], "proposedEdit": "", "confidence": None})
         g["qids"].append(r["qid"])
-        why = (c.get("golden") or {}).get("rubric") or ""
+        # No rubric: it is the key's text, and this file and the --json print
+        # are read by the conductor, which must never see a key.
         g["evidence"].append({
             "qid": r["qid"], "question": c.get("question"),
             "verdict": r["verdict"], "missing": r.get("missing") or [],
-            "recall": r["recall"], "rubric": why[:200]})
+            "recall": r["recall"]})
 
     ordered = sorted(groups.values(), key=lambda g: (-len(g["qids"]),
                                                      g["clusterId"]))

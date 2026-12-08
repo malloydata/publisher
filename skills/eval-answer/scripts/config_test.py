@@ -10,7 +10,7 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import config  # noqa: E402
 
-TOUR = config.CLONE / "examples" / "storefront" / "evals" / "storefront-tour"
+TOUR = config.CLONE / "examples" / "storefront-evals" / "storefront-tour"
 
 
 def make_set(files: dict[str, str]) -> pathlib.Path:
@@ -113,6 +113,64 @@ class Within(unittest.TestCase):
         self.assertTrue(config.within(root / "PKG" / "t", root / "pkg"))
 
 
+class Performance(unittest.TestCase):
+    def test_defaults_and_values(self):
+        cfg = config.load(make_set({"eval.toml": "[performance]\nbudget_ms = 2000\n"}))
+        self.assertEqual((cfg.get("performance", "budget_ms"), cfg.get("performance", "repeats"),
+                          cfg.get("performance", "latency_band")), (2000, 5, 0.2))
+        self.assertIsNone(config.load(make_set({})).get("performance", "budget_ms"))
+
+    def test_the_objective_defaults_and_takes_limits_and_prices(self):
+        cfg = config.load(make_set({}))
+        self.assertEqual((cfg.get("performance", "objective"),
+                          cfg.get("performance", "table_read_ms")), ("targets", 40.0))
+        # Build cost is a limit with a default: a daily refresh, and an hour
+        # of warehouse time a day to build in. A second is a slow query.
+        self.assertEqual((cfg.get("performance", "max_staleness_hours"),
+                          cfg.get("performance", "max_build_ms_per_day"),
+                          cfg.get("performance", "slow_query_ms")), (24.0, 3_600_000.0, 1000.0))
+        cfg = config.load(make_set({"eval.toml": "[performance]\nobjective = \"p95_ms\"\n"
+                                                 "max_staleness_hours = 24\n"
+                                                 "usd_per_compute_hour = 2.5\n"}))
+        self.assertEqual((cfg.get("performance", "objective"),
+                          cfg.get("performance", "max_staleness_hours"),
+                          cfg.get("performance", "usd_per_compute_hour")), ("p95_ms", 24.0, 2.5))
+        cfg = config.load(make_set({"eval.toml": "[performance]\n"
+                                                 "source_bytes = { observations = 9.2e9 }\n"}))
+        self.assertEqual(cfg.get("performance", "source_bytes"), {"observations": 9.2e9})
+
+    def test_a_domain_overrides_the_package_targets_and_serving_sets_where_tables_live(self):
+        cfg = config.load(make_set({"eval.toml": "[performance]\ntail_ms = 900\n"
+                                                 "[performance.domain.orders]\nfreshness_hours = 1\n"}))
+        self.assertEqual(cfg.get("performance", "domain"), {"orders": {"freshness_hours": 1.0}})
+        self.assertEqual(cfg.get("performance", "tail_ms"), 900.0)
+        self.assertEqual(config.table_storage(config.load(make_set({}))), "credible")
+        warehouse = config.load(make_set({"eval.toml": "[performance]\nserving = \"warehouse\"\n"}))
+        self.assertEqual(config.table_storage(warehouse), "warehouse")
+        old = config.load(make_set({"eval.toml": "[performance]\ntable_storage = \"either\"\n"}))
+        self.assertEqual(config.table_storage(old), "either")
+        both = config.load(make_set({"eval.toml": "[performance]\nserving = \"credible\"\n"
+                                                  "table_storage = \"warehouse\"\n"}))
+        with self.assertRaises(SystemExit) as e:
+            config.table_storage(both)
+        self.assertIn("delete table_storage", str(e.exception))
+        with self.assertRaises(config.ConfigError) as e:
+            config.load(make_set({"eval.toml": "[performance.domain.orders]\ntail = 800\n"}))
+        self.assertIn("freshness_hours and tail_ms", str(e.exception))
+
+    def test_bad_values_say_what_was_expected(self):
+        for text, expect in (("budget_ms = 0", "at least 1"),
+                             ("repeats = true", "at least 1"),
+                             ("latency_band = 20", "between 0 and 1"),
+                             ("max_staleness_hours = 0", "above 0"),
+                             ("usd_per_compute_hour = true", "above 0"),
+                             ("source_bytes = 9e9", "source names to sizes in bytes"),
+                             ("source_bytes = { orders = 0 }", "source names to sizes in bytes")):
+            with self.assertRaises(config.ConfigError) as e:
+                config.load(make_set({"eval.toml": f"[performance]\n{text}\n"}))
+            self.assertIn(expect, str(e.exception))
+
+
 class Formats(unittest.TestCase):
     def test_eval_json_is_read_the_same_way(self):
         d = make_set({"eval.json": json.dumps({"model": {"environment": "e"}})})
@@ -160,12 +218,34 @@ class Formats(unittest.TestCase):
 
 class TourSet(unittest.TestCase):
     @unittest.skipIf(config.tomllib is None, "reading eval.toml needs 3.11+")
+    @unittest.skipUnless(TOUR.is_dir(), "the example set lives in a Publisher checkout, not in a copy of the skills")
     def test_the_tour_config_points_at_things_that_exist(self):
         cfg = config.load(TOUR)
         self.assertTrue((cfg.get("model", "repo") / "publisher.json").exists())
         self.assertTrue(cfg.truth_package_dir().is_dir())
         self.assertNotEqual(cfg.model_publisher(), cfg.truth_publisher())
 
+
+
+
+class MalloyFiles(unittest.TestCase):
+    """A host's dev command writes AGENTS.md, CLAUDE.md, .mcp.json and a
+    `.<host>/` server root (with its own copy of every package) into the
+    folder it serves. A package's model files are never read from those."""
+
+    def test_a_host_server_root_and_agent_files_are_not_models(self):
+        import tempfile, shutil
+        d = pathlib.Path(tempfile.mkdtemp())
+        try:
+            for f in ("m.malloy", "sub/n.malloy", ".host/publisher_data/e/p/1.0.0/m.malloy",
+                      "node_modules/x/y.malloy", "AGENTS.md", "CLAUDE.md", ".mcp.json"):
+                (d / f).parent.mkdir(parents=True, exist_ok=True)
+                (d / f).write_text("x")
+            self.assertEqual([str(f.relative_to(d)) for f in config.malloy_files(d)],
+                             ["m.malloy", "sub/n.malloy"])
+            self.assertEqual([f.name for f in config.malloy_files(d, recursive=False)], ["m.malloy"])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,290 @@
+# Optimizing a model locally
+
+Run the optimize workflows (`workflows/`) on a laptop: Claude Code, two
+local Publishers, and plain files for storage. No host is needed. This file
+is the "host's setup" the workflows refer to, for that case.
+
+**A local speed loop predicts and proposes. It never accepts.** It cannot
+build a table, so it measures live times and forecasts what a table would
+do. The measured check comes only after a person publishes the change: the
+host builds the tables, and a confirm replay there (`measure-latency
+--confirm`) says whether the forecast held. `eval.py publish` and
+`experiment start` refuse when the model server reaches its data through a
+proxy to a host (`type: "publisher"`), since a publish would build through
+the host; `--allow-proxy-connections` overrides that. A quality loop is not
+affected: it reloads the watched package.
+
+## The commands, start to finish
+
+`E` is `python3 skills/eval-loop/scripts/eval.py`. `R <verb>` is
+`skills/eval-loop/scripts/R <verb>`, a small sh script that runs
+`python3 skills/eval-loop/scripts/record.py <verb> --set "$R_SET" --out "$R_OUT"`
+and then your flags: the verb comes first. Both run from a clone of this
+repository. Set the two variables before you start Claude Code, so every
+command it runs has them:
+
+    export R_SET=<set> R_OUT=<work>/opt
+    claude
+
+Calling `python3 skills/eval-loop/scripts/record.py <verb> --set <set> --out
+<work>/opt` yourself does the same.
+
+Do not keep a command or several flags in one shell variable (`R="python3
+…"`, then `$R measure`). zsh does not split an unquoted variable into words,
+so the command reaches the shell as one word and fails. Type flags out, or
+use an array: `flags=(--count-rows --label s1); skills/eval-loop/scripts/R
+exec -- EVAL simulate --set <set> "${flags[@]}"`.
+
+    # 1. a truth package for the target, outside the target's folder
+    python3 skills/eval-answer/scripts/init_truth_package.py \
+      --package <repo>/<target> --out <work>/optimization --name optimization
+
+    # 2. eval.toml in <set> (below), then two Publishers, both watching
+    E serve model --set <set> --watch-env <model env> --reinit
+    E serve truth --set <set> --watch-env <truth env> --reinit
+
+    # 3. store the set once, from a set folder you have
+    R set-rows --from <a set folder>
+    R push
+
+A set that arrives with keys needs each `rows` or `scalar` key's value in
+`golden.value` (the truth query's result), and both of its queries written
+against the truth package, before `verify_goldens.py --promote` can verify
+it: `skill:eval-import`, `reference/case-format.md`, "A set that arrives with
+keys".
+
+    # 4. the history app, once
+    python3 skills/eval-loop/scripts/history_model.py --target <target> \
+      --local <work>/optimization/rows --package <work>/optimization \
+      --set <set> --new-package
+
+Then start Claude Code in the clone and say, for example:
+
+> Read skills/eval-loop/workflows/concepts.md and
+> skills/eval-loop/reference/optimizing-locally.md, then run
+> skills/eval-loop/workflows/measure-quality.md on `<target>`. The set is
+> `<set>`. `R <verb>` is `skills/eval-loop/scripts/R <verb>` (the verb
+> first, then the flags); R_SET and R_OUT are set.
+
+Use `improve-quality.md` to improve the model; `measure-latency.md` to time
+the queries, which proposes nothing, and `improve-latency.md` to propose a
+change that makes them faster; `review-set.md` to accept or reject keys.
+`sample-logs.md` and `optimize-quality.md` need a host's question logs: run
+them on a host.
+
+`--reinit` is for the first start only. Leave it out after that.
+
+## What you need
+
+- Node.js 24 or newer for Publisher, and Python 3.11 or newer.
+- Claude Code, with `claude` on your PATH: the scripts start the answerer,
+  the judge and the other agents with it. They cost money: `R measure` caps
+  each quality run at $15 (`--max-cost-usd`).
+- Publisher: a built clone (`bun install`, then `bun run build`), or none,
+  in which case `serve` runs the published server through npx. Pin its
+  version with `[paths] publisher_version` so every run uses the same one.
+- The target package in a git repository. Improve loops edit its files.
+
+## eval.toml
+
+Put it in `<set>`, the folder a run works on. Paths resolve from the file.
+
+    [model]                     # the server the answerer queries
+    environment = "local"
+    package     = "<target>"
+    repo        = "<repo>/<target>"
+    port        = 4811
+    mcp_port    = 4812
+
+    [truth]                     # the server only the scripts reach
+    environment = "opt"
+    package_dir = "<work>/optimization"
+    port        = 4881
+    mcp_port    = 4882
+
+    [paths]
+    workdir = "<work>/runs-root"
+
+    [storage]
+    kind = "local"              # rows go to <work>/optimization/rows/
+
+`set.json` names the truth package: `"truthPackage": "optimization"`.
+
+**The history package's name.** Locally it is the truth package: the truth
+server serves `[truth] package_dir` under the name in set.json's
+`truthPackage`, whatever the folder is called. Step 1 names it
+`optimization`, the name a host uses. A set made when each target had a
+history package of its own names it `<target>-opt`, and then every address
+below takes `<target>-opt` where it says `optimization`, and `pull_set.py`
+takes `--package <target>-opt`. To see the name the running server uses,
+list its packages: `curl -s http://localhost:4881/api/v0/environments/opt/packages`
+(`[truth] port` and `environment` from eval.toml).
+
+Leave `[storage]` out and the conductor asks you whether you want local files or a
+loader command, and writes your answer here.
+
+Leave `[published]` out on a local run: it names a host that holds the
+target's published version, and a laptop has none. Each measurement then
+prints "no [published] in eval.toml: the served model is not compared with
+the published version". That line is expected. Do not add `[published]` to
+silence it.
+
+**Run improve from a different session than the one that wrote the set.**
+An agent that authored or derived the keys has seen them, and the improve
+loop's conductor must never see a golden (the blind rule in
+`workflows/concepts.md`). Write or import the set in one Claude Code
+session, then start a new one to run `improve-quality`.
+
+## Which skills the answerer holds
+
+The answerer holds the skills of one manifest group, so a run measures the
+model as an agent with those skills meets it. By default that is this
+checkout's `publisher-local#analysis`. To measure the skills a host ships
+instead, point `[paths] skills_root` at that host's skills checkout and name
+its manifest:
+
+    [paths]
+    skills_root = "<the host's skills checkout>"
+
+    [answerer]
+    manifest = "analysis-app"     # or another manifest that checkout ships
+
+A host's skills checkout may ship one manifest per surface, for example one
+for its in-app chat (`analysis-app`) and one for what its IDE install adds
+(`modeling-ide`); its own README says which is which. A skill is taken from
+the skills root when it holds one, else from this checkout: so the host's
+own skills come from the skills root, and the malloy-* skills from this
+checkout unless the root carries its own copies. The eval-* skills always
+come from this checkout.
+`--answerer-manifest` on `eval.py run` wins over the file. Each run records
+what the answerer held in its `run.json`: `answererManifest` and
+`answererSkills`.
+
+## Why two servers, and why both watch
+
+- **The model server** serves only the target. An answerer can reach
+  anything it serves, so the history package, which holds every answer key, is
+  never served there. `R measure` refuses a server that serves it.
+- **The truth server** serves the history package: the truth model the keys are
+  derived on, the history model, the app, and the rows under `rows/`.
+- **The model server must watch the target.** The improve loops edit the
+  target's files and reload them. A published version never changes, so a
+  reload answers it unchanged and every candidate would measure the base.
+  `R begin` checks before an improve loop starts (`GET
+  /api/v0/watch-mode/status` on the model server) and refuses with the fix.
+  You can also look for the package as a symlink under the server root's
+  `publisher_data/<env>/`.
+  The fix: stop the server, then `E serve model --set <set> --watch-env <env>`,
+  with `--reinit` once if the package was first loaded without watching.
+- **The truth server watches the history package** so the app reads new rows as
+  soon as `R push` writes them, with no rebuild.
+
+## How each "host's setup" step is done locally
+
+| The workflow says | Locally |
+|---|---|
+| pull the set into `<set>` | `python3 skills/eval-loop/scripts/pull_set.py --target <target> --out <set> --publisher http://localhost:4881 --environment opt --local <work>/opt` (eval.toml in `<set>` is kept) |
+| load the rows | `R push` |
+| an editable copy of the target | the watched package in your repository. Work on a branch. |
+| serve the base while a candidate is open (`R measure --rerun` on the base) | check out the base's commit in the watched package (for the first candidate, the branch point; after a kept one, its commit), rerun, then check the candidate's commit out again |
+| open a pull request | yours to open from that branch. Run `R pr --url <url>` only once one exists. |
+| an editable copy of the history package | `[truth] package_dir` itself (`<work>/optimization` above). There is no pull request. |
+| the logs query | none locally. For a latency workload, write `workload.jsonl`, or read the model server's log with `E local-history --set <set> --log <server root>/publisher.log --out <dir>`. |
+| a token | none: a local Publisher takes no token. |
+| check a data claim with a query | ask the model server: a source of the target, or a bare `connection.table()` source. Never ask the truth server: the key audit counts a read of its `truth/` folder as a key read. When this session has the `malloy` MCP tools connected to the model server, use `execute_query`. Otherwise use its REST query endpoint, with `[model] port` and `environment` from eval.toml: `curl -s -X POST http://localhost:<port>/api/v0/environments/<env>/packages/<target>/models/<model path>/query -H 'content-type: application/json' -d '{"query":"run: <source> -> { ... }","compactJson":true}' \| jq -r .result`. There is no `E` verb for it, and no script to write. |
+
+## Where results land
+
+| What | Where |
+|---|---|
+| each run (answers, transcripts, verdicts) | `[paths] workdir`/`runs/<label>/` |
+| the rows `R` stores | `<work>/optimization/rows/<table>/`, one file per batch |
+| `R`'s state, and CSVs not yet pushed | `<work>/opt/` |
+| the app | `http://localhost:4881/environments/opt/packages/<history package>/index.html?target=<target>`, where `<history package>` is set.json's `truthPackage`: `optimization`, or `<target>-opt` for an older set |
+
+Rebuild the app (step 4) only when `eval-loop` changes. Add `?check=1` to
+its address to see a banner that says whether any section failed.
+
+## Latency, measured locally
+
+**A local latency number is the live warehouse time, never a stored table's
+time.** A local server cannot build tables. A table's effect is only
+predicted here (`simulate`). It is measured only after a person publishes
+the change and the host builds the table, by a confirm replay there
+(`measure-latency --confirm`). Label every local latency `live`, and never
+quote it as what a table would serve. This is the rule in
+[the materialization design](../../../docs/materialization-dev-experience-design.md):
+no skill quotes a simulated latency or cost as the table's. How simulation
+works: [Simulated materialization](../../../docs/materialization.md#simulated-materialization).
+
+Say which connection produced the timing:
+
+- **A direct connection** to the warehouse: the time is from this laptop to
+  the warehouse.
+- **A proxy connection to a host** (`type: "publisher"`, which a host's dev
+  command writes): each query runs on the host's warehouse through the
+  proxy, so the time includes that extra hop.
+
+**A replay costs warehouse time.** It runs every workload query 3 times,
+cold, against the real warehouse, and `simulate --count-rows` adds one count
+per source. Before replaying against a production warehouse, tell the person
+how many queries will run and ask. Do not ask again when the set's
+`eval.toml` records their yes (`[performance] replay_approved = true`). To
+run fewer, replay a smaller written workload (`R measure --workload <file>`),
+or pass `query-replay`'s own `--only <qid>` after `--`. Keep the 3
+repeats: a replay is compared only with one replayed the same way.
+
+## An extract, dry-run locally
+
+A local server with no managed DuckLake destination cannot load a package
+that declares `#(extract)`. The dry run fails with `extract-into-invalid` (no
+managed DuckLake connection by the `into=` name) or
+`extract-destination-unconfigured` (one, but no storage destination over its
+catalog). Both are declaration findings: they fail the whole load, before
+any origin is described. `simulate` says so on its "dry run:" line.
+
+To check an extract locally, give the environment both halves over one
+DuckLake catalog. The catalog must be a Postgres database: Publisher matches
+a destination to its connection by the catalog's host, port, database and
+`metadataSchema` (docs/ducklake.md).
+
+- A `connections` entry named as `into=` names it (`credible`), with
+  `"type": "ducklake"`, `"managed": true`, and `ducklakeConnection.catalog`
+  and `storage.bucketUrl` (a local directory works).
+- A `storageDestinations` entry with the same catalog and data path, and a
+  `destinationSchema` that is not `main` and not one the connection reads.
+  No build creates that schema: create it in the catalog first.
+
+Put both lists in a JSON file beside eval.toml, `{"connections": [...],
+"storageDestinations": [...]}`, and name it under `[model]` as
+`environment_file = "environment.json"`. `E serve model` writes them into
+the model server's environment. The file holds the catalog's password, so
+keep it out of eval.toml and out of git. Restart with `--reinit` after
+changing it.
+
+A package whose only tables are extracts comes back from Publisher's dry run
+with no build plan: Publisher sends one only when the package also declares a
+persist source. The package loaded, so every declaration bound, but the dry
+run did not say whether each extract is planned or refused. simulate reports
+that as not checkable here. On the model server, which watches the package,
+`GET …/packages/<target>/build-plan` lists each extract, and `GET
+/api/v0/status` gives its state.
+
+A dry run builds nothing. A real build needs a server started without
+`--materialize-simulate`, which refuses every build, and a person's yes:
+it runs the extract's query on the origin. Over a `publisher` proxy, a dry run asks the host to
+describe the extract's origin; when the host cannot, the extract is refused
+alone as `extract-origin-unreachable`, and simulate reports the dry run as
+not checkable here.
+
+A local build binds until the package next reloads. Publisher does not
+restore a watched package's tables from its own builds when the server was
+started with `--init`, which a fresh or `--reinit` start is. After any edit
+the extract is `awaiting_build` again, and its queries fail with
+`EXTRACT_AWAITING_BUILD`, until it is built again.
+
+## What a local run cannot do
+
+- Read a host's question logs, so `sample-logs` does not run here.
+- Build a table, so no latency is ever a table's measured time.
+- Publish. A person publishes the target, and the host serves the result.

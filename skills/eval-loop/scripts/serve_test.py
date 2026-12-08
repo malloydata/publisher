@@ -12,6 +12,8 @@ It cannot just be dropped: `--init` is also what makes the server read
 `publisher.config.json` rather than the database, so a config edit does not
 take without it. Both halves are pinned here.
 """
+import io
+import contextlib
 import json
 import pathlib
 import sys
@@ -308,6 +310,13 @@ class ServerCmd(unittest.TestCase):
                 self.assertEqual(cmd[cmd.index("--port") + 1], "4811")
                 self.assertEqual(cmd[cmd.index("--mcp_port") + 1], "4040")
 
+    def test_without_a_clone_the_pinned_release_runs_through_npx(self):
+        cmd = serve.server_cmd(serve.npx_launch("0.12.5"), pathlib.Path("/root"),
+                               4811, 4040, seed=False)
+        self.assertEqual(cmd[:3], ["npx", "-y", "@malloy-publisher/server@0.12.5"])
+        self.assertIn("--no-mcp-config", cmd)
+        self.assertEqual(serve.npx_launch(None)[2], "@malloy-publisher/server@latest")
+
     def test_a_second_server_gets_its_own_mcp_port(self):
         # Two Publishers on one machine (the model under test and the truth
         # server) collide on the default MCP port otherwise.
@@ -346,6 +355,24 @@ class Roles(unittest.TestCase):
         self.assertEqual(got, {"frozenConfig": False, "environments": [
             {"name": "examples", "connections": [], "packages": [
                 {"name": "storefront", "location": str((d / "pkg").resolve())}]}]})
+
+    def test_the_model_role_takes_its_connections_and_destinations_from_the_environment_file(self):
+        env = {"connections": [{"name": "credible", "type": "ducklake", "managed": True}],
+               "storageDestinations": [{"name": "lake", "type": "ducklake"}]}
+        d = a_set(TOML.replace('mcp_port = 4040', 'mcp_port = 4040\nenvironment_file = "env.json"'))
+        (d / "env.json").write_text(json.dumps(env))
+        (e,) = serve.role_config(serve.config.load(d), "model")["environments"]
+        self.assertEqual((e["connections"], e["storageDestinations"]),
+                         (env["connections"], env["storageDestinations"]))
+        # Never the truth server's: it serves only the history package.
+        (t,) = serve.role_config(serve.config.load(d), "truth")["environments"]
+        self.assertEqual(t["connections"], [])
+        self.assertNotIn("storageDestinations", t)
+        # A key it does not know is refused, not dropped.
+        (d / "env.json").write_text(json.dumps({"storageDestination": []}))
+        with self.assertRaises(SystemExit) as e:
+            serve.role_config(serve.config.load(d), "model")
+        self.assertIn("got ['storageDestination']", str(e.exception))
 
     def test_the_truth_role_serves_only_the_truth_package(self):
         # This is the heredoc the tour README used to have people paste.
@@ -466,6 +493,27 @@ class Roles(unittest.TestCase):
         self.assertIn(str(pathlib.Path("no/such/server").resolve()),
                       str(e.exception))
 
+    def test_a_server_that_reports_init_failed_is_a_failed_start(self):
+        """Its port can answer while storage failed; its own signal decides."""
+        d = a_set(TOML)
+        root = pathlib.Path(tempfile.mkdtemp(prefix="serve-root-"))
+        (root / "publisher.log").write_text("PUBLISHER_INIT_FAILED from an earlier start\n")
+        pub = pathlib.Path(tempfile.mkdtemp(prefix="serve-pub-"))
+        (pub / "dist").mkdir()
+        (pub / "dist" / "server.mjs").write_text("")
+        says = [sys.executable, "-c",
+                "import time; print('PUBLISHER_INIT_FAILED error=lock', flush=True); time.sleep(30)"]
+        out = io.StringIO()
+        with mock.patch.object(serve, "listening", return_value=False), \
+             mock.patch.object(serve, "alive", return_value=True), \
+             mock.patch.object(serve, "server_cmd", return_value=says), \
+             contextlib.redirect_stdout(out):
+            code = serve.main(["--role", "model", "--set", str(d), "--server-root", str(root),
+                               "--publisher-dir", str(pub), "--wait", "5",
+                               "--no-warm-retrieval"])
+        self.assertEqual(code, 1, out.getvalue())
+        self.assertIn("failed to initialise", out.getvalue())
+
     def test_a_start_that_never_answers_is_stopped_and_the_config_restored(self):
         """A timeout ends like a crash: nothing left running, the old config back."""
         d = a_set(TOML)
@@ -544,6 +592,29 @@ class WarmByDefault(unittest.TestCase):
     def test_the_truth_server_is_never_warmed(self):
         """Nothing ranks on it; the answerer never reaches it."""
         self.assertFalse(serve.warm_by_default("truth", False, {"EMBEDDING_API_KEY": "k"}))
+
+
+
+
+class EmbeddingKeyNames(unittest.TestCase):
+    def test_either_name_counts(self):
+        self.assertTrue(serve.has_embedding_key({"PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY": "k"}))
+        self.assertTrue(serve.has_embedding_key({"EMBEDDING_API_KEY": "k"}))
+        self.assertFalse(serve.has_embedding_key({"PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY": " "}))
+
+
+class OldNode(unittest.TestCase):
+    """A server that exits on an old Node says which Node, and which it needs."""
+
+    def test_the_versions_are_named(self):
+        log = ("PUBLISHER_UNSUPPORTED_NODE required=>=24 detected=v20.19.6\n"
+               "Malloy Publisher supports Node.js 24 and newer\n")
+        msg = serve.old_node(log)
+        self.assertIn("needs Node >=24", msg)
+        self.assertIn("v20.19.6", msg)
+
+    def test_any_other_exit_is_not_blamed_on_node(self):
+        self.assertIsNone(serve.old_node("Error: listen EADDRINUSE :::4851\n"))
 
 
 if __name__ == "__main__":

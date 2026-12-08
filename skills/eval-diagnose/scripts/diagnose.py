@@ -42,6 +42,7 @@ writing the issue" -- and a diagnosis that cannot run a query is guessing at
 exactly the point the skill says not to. It still may not edit.
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import concurrent.futures as futures
@@ -59,8 +60,12 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
 from agent_harness import (NO_EDITS, NO_SHELL, default_manifest,  # noqa: E402
                            manifest_skills, skills_roots, spawn_agent)
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
+                       / "eval-improve" / "scripts"))
 import config  # noqa: E402
+import golden_leak  # noqa: E402
 import ledger  # noqa: E402
+import slices  # noqa: E402
 import cluster_failures  # noqa: E402
 import golden_rows  # noqa: E402
 import score_retrieval  # noqa: E402
@@ -152,6 +157,9 @@ def evidence_for(qid: str, case: dict[str, Any],
     for c in calls:
         if c.get("tool") != "get_context":
             continue
+        # None means the response was never logged: not measured, which is
+        # different from a search that returned nothing.
+        measured = c.get("rankedSummary") is not None
         summary = c.get("rankedSummary") or {}
         asked.append({"targets": c.get("targets"),
                       # Without this a narrow scope is invisible, and a miss it
@@ -160,7 +168,7 @@ def evidence_for(qid: str, case: dict[str, Any],
                       # about a call scoped to one source, and charged the miss
                       # to retrieval on that premise.
                       "scopes": c.get("scopes"),
-                      "returnedInRankOrder": summary.get("entityIds") or [],
+                      "returnedInRankOrder": (summary.get("entityIds") or []) if measured else None,
                       "resultCount": summary.get("resultCount"),
                       "error": c.get("error")})
 
@@ -201,6 +209,30 @@ def evidence_for(qid: str, case: dict[str, Any],
     }
 
 
+def golden_case(case: dict[str, Any], set_dir: pathlib.Path | None) -> tuple[Any, str]:
+    """A case's golden as `golden_leak.redact` takes it: (its key, the text
+    its rubric accepts)."""
+    g = case.get("golden") or {}
+    try:
+        key = golden_rows.key_value(g, set_dir, case.get("qid") or "")
+    except golden_rows.GoldenRowsError:
+        key = g.get("value")
+    return key, golden_leak.accepted_text(g)
+
+
+def redacted(obj: Any, cases: list[dict[str, Any]], set_dir: pathlib.Path | None) -> Any:
+    """What this script writes for a reader who must not see goldens (the
+    conductor of an improve loop): every golden value of `cases` replaced. The
+    transcripts under artifacts/ keep everything, and are not for that reader.
+    Publisher's tool names and the component values are never rewritten: a
+    key may hold a tool name as a value, and `get_context/model` read as
+    `[golden]/model`. A key whose value is a tool name is the cost: that
+    name stays visible."""
+    from run_baseline import PUBLISHER_MCP_TOOLS
+    return golden_leak.redact_obj(obj, [golden_case(c, set_dir) for c in cases],
+                                  keep=(*PUBLISHER_MCP_TOOLS, *COMPONENTS))
+
+
 # Thin on purpose. The skill says how to diagnose; this says what to look at and
 # what shape to answer in. Anything here that explains the ladder is a second
 # copy of the skill, so there is nothing here that explains the ladder.
@@ -218,6 +250,8 @@ EVIDENCE FROM THE RUN
 
 In `getContextCalls`, `targets` is what the agent searched for, `scopes` is
 the scope it searched UNDER, and `returnedInRankOrder` is what came back.
+A `returnedInRankOrder` of null means the response was not logged, so what
+came back is unknown: do not read it as a search that returned nothing.
 
 **If `passedInAnotherArm` is present, start there.** Another run of the SAME
 model answered this question correctly. That is a matched pair: same question,
@@ -262,11 +296,12 @@ the analysis inside it is.
 def diagnose_one(qid: str, case: dict[str, Any], events: list[dict[str, Any]],
                  a: argparse.Namespace, art: pathlib.Path, *,
                  answered_correctly: bool = False,
+                 effort: dict[str, Any] | None = None,
                  passed_elsewhere: dict[str, Any] | None = None) -> dict[str, Any]:
     d = art / qid
     out = d / "diagnosis.json"
     if out.exists() and not a.force:
-        return {**json.loads(out.read_text()), "qid": qid, "_cached": True}
+        return {**redacted(json.loads(out.read_text()), [case], a.set_dir), "qid": qid, "_cached": True}
 
     # Said up front, because the evidence would otherwise read as a wrong
     # answer and the diagnosis would go looking for one. The finding here is
@@ -280,6 +315,14 @@ def diagnose_one(qid: str, case: dict[str, Any], events: list[dict[str, Any]],
                     "answer that is right without the model's own entity is "
                     "right for now, not right by design.\n"
                     if answered_correctly else "")
+    if effort:
+        correct_line = (f"\nTHIS ANSWER WAS CORRECT, but it took {effort['calls']} tool "
+                        f"calls (against {effort['median']} for the yardstick: the same "
+                        f"case in --compare-run, else this run's median) and {effort['errors']} failed queries. Diagnose the "
+                        f"EFFORT only: what sent the agent the wrong way before it found "
+                        f"the answer. Quote the doc, skill instruction or name that misled "
+                        f"it (code MISLED, owner where that text lives), or say nothing "
+                        f"misled it (code STUMBLED). Do NOT look for a wrong number.\n")
     platform = a.target == "platform"
     scope_line = ""
     if platform and a.scope:
@@ -317,7 +360,7 @@ def diagnose_one(qid: str, case: dict[str, Any], events: list[dict[str, Any]],
         mcp_server=a.hosted_mcp_server if platform else "publisher")
 
     d.mkdir(parents=True, exist_ok=True)
-    (d / "diagnosis.md").write_text(r.text)
+    (d / "diagnosis.md").write_text(redacted(r.text or "", [case], a.set_dir))
     if r.json is None:
         return {"qid": qid, "error": r.error or "unparseable",
                 "cost_usd": r.cost_usd}
@@ -325,7 +368,7 @@ def diagnose_one(qid: str, case: dict[str, Any], events: list[dict[str, Any]],
     lifted = salvage_cluster_shape(body)
     if lifted is not None:
         body = {**body, **lifted}
-    obj = {**body, "qid": qid, "cost_usd": r.cost_usd,
+    obj = {**redacted(body, [case], a.set_dir), "qid": qid, "cost_usd": r.cost_usd,
            "wall_seconds": r.wall_seconds, "attempts": r.attempts}
     out.write_text(json.dumps(obj, indent=2))
     return obj
@@ -558,7 +601,8 @@ the improve step's job, not yours.
 
 def cluster(issues: list[dict[str, Any]], a: argparse.Namespace,
             out: pathlib.Path,
-            controls: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+            controls: list[dict[str, Any]] | None = None,
+            cases: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     keep = ("qid", "component", "primary_code", "contributing_codes", "owner",
             "sufficiency", "severity", "diagnosis", "sharedWith")
     compact = [{k: v for k, v in i.items() if k in keep} for i in issues]
@@ -575,10 +619,44 @@ def cluster(issues: list[dict[str, Any]], a: argparse.Namespace,
         # too tight the moment the prompt stops carrying everything.
         mcp_url=None, blocked=READ_ONLY, turns=14, timeout=a.timeout,
         retries=a.retries, save_transcript=out / "clustering.jsonl")
-    (out / "clustering.md").write_text(r.text)
-    res = r.json or {"clusters": [], "reasoning": r.error or "unparseable"}
+    (out / "clustering.md").write_text(redacted(r.text or "", cases or [], a.set_dir))
+    res = redacted(r.json or {"clusters": [], "reasoning": r.error or "unparseable"}, cases or [], a.set_dir)
     res["_cost_usd"] = r.cost_usd
     return res
+
+
+EFFORT_MIN_CALLS = 8
+EFFORT_FACTOR = 2
+EFFORT_ERRORS = 3
+
+
+def calls_of(events: list[dict[str, Any]]) -> dict[str, int]:
+    return {e["qid"]: (e.get("n_get_context") or 0) + (e.get("n_execute") or 0)
+            for e in events if e.get("kind") == "attempt" and e.get("qid")}
+
+
+def effortful(events: list[dict[str, Any]], passed: list[str],
+              before: list[dict[str, Any]] | None = None) -> dict[str, dict[str, Any]]:
+    """Passing cases that took far more effort than they should have: at least
+    EFFORT_FACTOR times the yardstick and EFFORT_MIN_CALLS tool calls, or
+    EFFORT_ERRORS failed queries. The yardstick is the same case's calls in an
+    earlier run (`before`, the --compare-run), when it has one, because advice
+    that slows every case also raises the run's own median; otherwise the
+    median of this run's passes. qid -> {calls, median, errors}."""
+    att = {e["qid"]: e for e in events if e.get("kind") == "attempt" and e.get("qid") in passed}
+    calls = {q: (e.get("n_get_context") or 0) + (e.get("n_execute") or 0) for q, e in att.items()}
+    if not calls:
+        return {}
+    ordered = sorted(calls.values())
+    median = ordered[len(ordered) // 2]
+    earlier = calls_of(before or [])
+    out = {}
+    for q, n in calls.items():
+        errors = att[q].get("n_execute_errors") or 0
+        yard = earlier.get(q, median)
+        if (n >= EFFORT_MIN_CALLS and n >= EFFORT_FACTOR * max(yard, 1)) or errors >= EFFORT_ERRORS:
+            out[q] = {"calls": n, "median": yard, "errors": errors}
+    return out
 
 
 def select_cases(events: list[dict[str, Any]],
@@ -634,6 +712,16 @@ def select_cases(events: list[dict[str, Any]],
             # says which, and none of them is a model failure.
             exclude(f"unscored ({e.get('reason') or 'no reason recorded'})",
                     qid)
+        elif case.get("split") == "test":
+            # Never diagnosed, and no flag makes it so. `test` is the split the
+            # reported number comes from: a diagnosis of one of its failures is
+            # read by the improve step, and then the number has been tuned on.
+            # Holdout can be spent by choice (--include-holdout); this cannot.
+            if verdict == "match":
+                excluded_passes.setdefault(
+                    "test, never diagnosed", []).append(qid)
+            else:
+                exclude("test, never diagnosed", qid)
         elif case.get("split") == "holdout" and not include_holdout:
             # Ahead of the verdict checks, beside contamination and for the
             # same reason: what split a case is on does not depend on how it
@@ -712,6 +800,87 @@ def select_cases(events: list[dict[str, Any]],
     return failed, passed, retrieval_only, excluded, excluded_passes
 
 
+def gap_issues(events: list[dict[str, Any]], cases: dict[str, dict[str, Any]],
+               run_name: str) -> list[dict[str, Any]]:
+    """One `UNDEFINED-TERM` issue per term the judge named in `model_gap`.
+
+    Mechanical, with no agent: the judge already named the term and the source,
+    and the fix is always the model's, to define it. Written whatever the
+    verdict, because an answer that said "the model does not define summer"
+    passes and still leaves the gap. Dev cases only, and never a contaminated
+    attempt, for the reasons `select_cases` gives. The diagnosis quotes the
+    judge's few words and nothing from the golden, so the conductor can read it.
+    """
+    by_term: dict[str, dict[str, Any]] = {}
+    for e in events:
+        if e.get("kind") != "score" or ledger.is_contaminated(e):
+            continue
+        case = cases.get(e.get("qid")) or {}
+        if case.get("split") in ("holdout", "test") or not case:
+            continue
+        for g in e.get("model_gap") or []:
+            if not isinstance(g, str) or not g.strip():
+                continue
+            k = re.sub(r"[^a-z0-9]+", "-", g.strip().lower()).strip("-")[:48] or "term"
+            item = by_term.setdefault(k, {"term": g.strip(), "qids": []})
+            if e["qid"] not in item["qids"]:
+                item["qids"].append(e["qid"])
+    out: list[dict[str, Any]] = []
+    for k, item in sorted(by_term.items()):
+        issue_id = f"{run_name}:model-gap-{k}"
+        out.append(ledger.event(
+            "issue", issue_id=issue_id, qids=item["qids"],
+            primary_code="UNDEFINED-TERM", contributing_codes=["UNDEFINED-TERM"],
+            component="get_context/model", owner="model", severity="medium",
+            confidence="high", sufficiency="sufficient", traceIds=[],
+            diagnosis=(f"The model does not define \"{item['term']}\", or defines it in "
+                       f"competing versions, and the answer depended on it. Define it: a "
+                       f"dimension, a filter, or a doc that names the default."),
+            evidence=[f"the judge named this gap on {len(item['qids'])} answer(s)"],
+            diagnosedBy="judge model_gap"))
+        out.append(ledger.event("issue_status", issue_id=issue_id,
+                                status="open", at=ledger.now()))
+    return out
+
+
+def write_gap_issues(run: pathlib.Path, gaps: list[dict[str, Any]]) -> None:
+    """Replace this run's model-gap issues with `gaps`, leaving every other issue."""
+    ledger.replace_events(
+        run / "events.jsonl",
+        keep=lambda e: (e.get("kind") not in ("issue", "issue_status")
+                        or not str(e.get("issue_id", "")).startswith(f"{run.name}:model-gap-")),
+        new=gaps)
+
+
+def both_arms(failed: list[str], passed: list[str], retrieval_only: list[str],
+              excluded: dict[str, list[str]], cases: dict[str, dict[str, Any]],
+              theirs: dict[str, dict[str, Any]], want_verdicts: set[str] | tuple[str, ...],
+              only: str | None = None) -> tuple[list[str], list[str], list[str], list[str]]:
+    """Widen `select_cases` to the other run of the same model (--both-arms).
+
+    A dev case that was near_match in both runs joins the failures: a stable
+    near_match is a finding, a one-armed one is the judge hedging. A dev case
+    that passed here and failed there is diagnosed from that run's evidence
+    (`other_only`). Updates `excluded` in place.
+    Returns (failed, passed, retrieval_only, other_only).
+    """
+    dev = {q for q, c in cases.items() if c.get("split") == "dev"}
+    key = "near_match, not in --verdicts"
+    near = excluded.get(key, [])
+    both_near = [q for q in near if q in dev and (theirs.get(q) or {}).get("verdict") == "near_match"]
+    if both_near:
+        failed = failed + [q for q in both_near if q not in failed]
+        excluded[key] = [q for q in near if q not in both_near]
+        if not excluded[key]:
+            del excluded[key]
+    other_only = [q for q in passed if q in dev and (theirs.get(q) or {}).get("verdict") in want_verdicts]
+    if only:
+        want = {x.strip() for x in only.split(",")}
+        other_only = [q for q in other_only if q in want]
+    return (failed, [q for q in passed if q not in other_only],
+            [q for q in retrieval_only if q not in other_only], other_only)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", required=True, type=pathlib.Path)
@@ -741,6 +910,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--timeout", type=int, default=900)
     ap.add_argument("--retries", type=int, default=2)
     ap.add_argument("--only", default=None, help="comma-separated qids")
+    slices.add_arguments(ap)
     ap.add_argument("--verdicts", default="no_match",
                     help="comma-separated verdicts to diagnose. A near_match "
                          "that is STABLE across two arms is a coverage "
@@ -754,6 +924,11 @@ def main(argv: list[str] | None = None) -> int:
                          "findings -- the answer was right by another route -- "
                          "so this is an opt-out for a run that only wants "
                          "answer failures, not a default.")
+    ap.add_argument("--no-effort", action="store_true",
+                    help="do not diagnose a case that answered correctly but "
+                         "took far more tool calls or failed queries than the "
+                         "run's other passing cases. Those usually point at a "
+                         "doc or skill that misled the agent.")
     ap.add_argument("--include-holdout", action="store_true",
                     help="diagnose holdout cases too. Holdout is normally "
                          "withheld so the acceptance check keeps something "
@@ -769,6 +944,12 @@ def main(argv: list[str] | None = None) -> int:
                          "names the cause outright. Without it a flipped case "
                          "is diagnosed from one side only, which is the "
                          "richest evidence in the run going unread")
+    ap.add_argument("--both-arms", action="store_true",
+                    help="with --compare-run: also diagnose the dev cases that "
+                         "failed only in that arm (from its own evidence, with "
+                         "this run's pass as the matched pair), and the dev "
+                         "cases that were near_match in both. The improve loop "
+                         "reads both runs of its baseline check this way")
     ap.add_argument("--limit", type=int, default=None,
                     help="how many to process; each one spawns a real agent. Omit for no limit. 0 means zero, not unlimited.")
     ap.add_argument("--no-cluster", action="store_true")
@@ -847,8 +1028,16 @@ def main(argv: list[str] | None = None) -> int:
               "may not be the version this run measured. Pass --target-version "
               "or --scope ENV/PACKAGE@VERSION.")
 
+    if run_meta.get("phase") == "query-replay":
+        # Timings, not verdicts: every finding is read off the replay, so no
+        # agent runs and none of the flags above apply.
+        import perf_findings
+        perf_findings.report(a.run, perf_findings.write(a.run))
+        return 0
+
     events = read_jsonl(a.run / "events.jsonl")
     cases = {c["qid"]: c for c in read_jsonl(a.set_dir / "cases.jsonl")}
+    slices.narrow(a, a.set_dir, list(cases.values()))
     codes = skill_codes()
 
     # Dev failures only. A holdout case the improve step never saw is the only
@@ -884,8 +1073,34 @@ def main(argv: list[str] | None = None) -> int:
     # why did the model not deliver what the answer needed. They are told
     # apart on the way in, so the prompt can say the answer was right, and on
     # the way out, so a reader never mistakes one for a wrong number.
-    to_diagnose = failed + retrieval_only
+    before = (read_jsonl(a.compare_run / "events.jsonl")
+              if a.compare_run and (a.compare_run / "events.jsonl").is_file() else None)
+    other_only: list[str] = []
+    if a.both_arms:
+        if before is None:
+            raise SystemExit("--both-arms needs --compare-run naming the other run of the same model")
+        import flip_table
+        failed, passed, retrieval_only, other_only = both_arms(
+            failed, passed, retrieval_only, excluded, cases, flip_table.verdicts(a.compare_run),
+            want_verdicts, a.only)
+    effort = {} if a.no_effort or a.limit is not None or a.only else effortful(events, passed, before)
+    effort = {q: v for q, v in effort.items() if q not in retrieval_only
+              and (cases.get(q) or {}).get("split") not in ("test", "holdout")}
+    effort = {q: v for q, v in effort.items() if q not in other_only}
+    to_diagnose = failed + other_only + retrieval_only + sorted(effort)
+    gaps = [] if a.only or a.limit is not None else gap_issues(events, cases, a.run.name)
+    if gaps:
+        print(f"{len(gaps) // 2} term(s) the model does not define, from the judge's model_gap "
+              f"(one UNDEFINED-TERM issue each, owner model):")
+        # The issue id and its questions only. The diagnosis quotes the term
+        # as the judge named it, and the judge holds the key: this console is
+        # the conductor's, so the text stays in the issue event.
+        for g in gaps:
+            if g["kind"] == "issue":
+                print(f"  {g['issue_id']}  {', '.join(g['qids'])}")
     if not to_diagnose:
+        if gaps:
+            write_gap_issues(a.run, gaps)
         print("no diagnosable failures in this run")
         # An empty clusters.jsonl records "diagnosed, nothing to cluster", so
         # the report builder does not refuse a run where everything passed.
@@ -900,6 +1115,10 @@ def main(argv: list[str] | None = None) -> int:
     art.mkdir(parents=True, exist_ok=True)
     extra = (f" + {len(retrieval_only)} that answered correctly without a "
              f"required entity" if retrieval_only else "")
+    if other_only:
+        extra += f" + {len(other_only)} that failed only in the other run"
+    if effort:
+        extra += f" + {len(effort)} right but far more effort than the rest"
     print(f"tier 1: {len(failed)} failed dev cases{extra}, {a.model}, "
           f"{a.parallel} at a time  ({len(codes)} codes in the skill)")
 
@@ -917,9 +1136,14 @@ def main(argv: list[str] | None = None) -> int:
         label = (json.loads((a.compare_run / "run.json").read_text())
                  .get("label") if (a.compare_run / "run.json").exists()
                  else a.compare_run.name)
+        mine = flip_table.verdicts(a.run)
+        for q in other_only:
+            v = mine.get(q) or {}
+            other_arm[q] = {"arm": a.run.name, "verdict": v.get("verdict"),
+                            "finalQuery": v.get("final_query"), "finalGivens": v.get("final_givens")}
         for q in to_diagnose:
             v = theirs.get(q)
-            if v and v.get("passed"):
+            if v and v.get("passed") and q not in other_only:
                 other_arm[q] = {"arm": label, "verdict": v["verdict"],
                                 "finalQuery": v.get("final_query"),
                                 "finalGivens": v.get("final_givens")}
@@ -929,8 +1153,9 @@ def main(argv: list[str] | None = None) -> int:
 
     issues: list[dict[str, Any]] = []
     with futures.ThreadPoolExecutor(max_workers=a.parallel) as ex:
-        fut = {ex.submit(diagnose_one, q, cases[q], events, a, art,
+        fut = {ex.submit(diagnose_one, q, cases[q], before if q in other_only else events, a, art,
                          answered_correctly=q in retrieval_only,
+                         effort=effort.get(q),
                          passed_elsewhere=other_arm.get(q)): q
                for q in to_diagnose}
         for i, f in enumerate(futures.as_completed(fut), 1):
@@ -946,7 +1171,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 obj["_invalid"] = validate(obj, codes)
                 tag = "=" if obj.get("_cached") else ("!" if obj["_invalid"] else ".")
-                mark = " (answered correctly)" if q in retrieval_only else ""
+                mark = (" (answered correctly)" if q in retrieval_only
+                        else " (right, far more effort)" if q in effort else "")
                 print(f"  [{i}/{len(to_diagnose)}] {tag} {q}{mark} "
                       f"{obj.get('component')}/{obj.get('primary_code')} "
                       f"-> {obj.get('owner')}"
@@ -974,10 +1200,14 @@ def main(argv: list[str] | None = None) -> int:
                "falsified here")
         print(f"\ntier 2: clustering {len(good)} diagnoses with "
               f"{a.cluster_model} ({how})")
-        clusters = cluster(good, a, a.run, controls=controls)
+        clusters = cluster(good, a, a.run, controls=controls,
+                           cases=[cases[i["qid"]] for i in good if i.get("qid") in cases])
+        # Count, id and owner only. A root cause is written by an agent that
+        # held the keys, and a figure-only redaction let one through (a key's
+        # date window) on this line. The conductor reads this console.
         for c in clusters.get("clusters", []):
             print(f"  {len(c.get('qids', [])):>2} cases  {c.get('cluster_id')} "
-                  f"({c.get('owner')})  {(c.get('rootCause') or '')[:66]}")
+                  f"({c.get('owner')})  {', '.join(c.get('qids') or [])}")
 
     # One issue per cluster: the cluster is the unit of work, so a per-case
     # issue would enter the same root cause into the backlog six times.
@@ -1023,7 +1253,7 @@ def main(argv: list[str] | None = None) -> int:
         keep=lambda e: (e.get("kind") not in ("issue", "issue_status")
                         or not str(e.get("issue_id", ""))
                         .startswith(f"{a.run.name}:")),
-        new=new)
+        new=new + gaps)
     ledger.update_run(a.run, diagnoserModel=a.model,
                       diagnoserManifest=a.manifest if a.role_skills else None)
     (a.run / "diagnoses.jsonl").write_text(
@@ -1063,6 +1293,7 @@ def main(argv: list[str] | None = None) -> int:
     invalid = [i for i in good if i.get("_invalid")]
     spend = sum(i.get("cost_usd") or 0 for i in issues) + \
         (clusters.get("_cost_usd") or 0)
+    ledger.update_run(a.run, diagnoseCostUsd=round(spend, 4))
     print(f"\n{len(good)}/{len(to_diagnose)} diagnosed, "
           f"{len(clusters.get('clusters', []))} clusters, "
           f"{len(new) // 2} issues in {ev_path}")

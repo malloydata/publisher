@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Model Optimization</title>
+<style>
+  /* Tokens first; every color below reads one. Blue is today / the main line,
+     amber is a forecast or an experiment, green and red are right and wrong. */
+  :root {
+    --bg: #f5f6f4; --surface: #fff; --text: #1b1e1c; --text-2: #5b625e; --border: #dfe3de;
+    --accent: #2f6fb3; --accent-bg: #e6eef8; --amber: #a86a12; --amber-bg: #fbf0dc;
+    --good: #2b7a32; --good-bg: #e5f2e6; --bad: #b0261e; --bad-bg: #fae8e6; --track: #eceeeb;
+    --font: system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, monospace;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+    --bg: #141615; --surface: #1c1f1d; --text: #e7eae8; --text-2: #a0a7a3; --border: #323734;
+    --accent: #79aee6; --accent-bg: #1e2c3b; --amber: #e3b265; --amber-bg: #392d18;
+    --good: #8fd19e; --good-bg: #1e3223; --bad: #f2b3ae; --bad-bg: #3a2220; --track: #2a2e2c;
+    color-scheme: dark; } }
+  :root[data-theme="dark"] {
+    --bg: #141615; --surface: #1c1f1d; --text: #e7eae8; --text-2: #a0a7a3; --border: #323734;
+    --accent: #79aee6; --accent-bg: #1e2c3b; --amber: #e3b265; --amber-bg: #392d18;
+    --good: #8fd19e; --good-bg: #1e3223; --bad: #f2b3ae; --bad-bg: #3a2220; --track: #2a2e2c;
+    color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 var(--font); }
+  header { background: var(--surface); border-bottom: 1px solid var(--border); }
+  .wrap { max-width: 1040px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px));
+          padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  header .wrap { padding-block: 20px 0; }
+  h1 { margin: 0; font-size: 24px; line-height: 1.25; text-wrap: balance; }
+  h2 { margin: 0 0 4px; font-size: 19px; text-wrap: balance; }
+  h3 { margin: 0 0 6px; font-size: 15px; }
+  .lede { color: var(--text-2); margin: 6px 0 14px; max-width: 75ch; }
+  nav.tabs { display: flex; gap: 4px; overflow-x: auto; }
+  nav.tabs a { padding: 10px 14px; color: var(--text-2); text-decoration: none; border-bottom: 2px solid transparent;
+               white-space: nowrap; font-weight: 500; }
+  nav.tabs a[aria-current="page"] { color: var(--text); border-bottom-color: var(--accent); }
+  main.wrap { padding-block: 24px 72px; display: grid; gap: 22px; }
+  section[hidden] { display: none !important; }
+  .tab { display: grid; gap: 18px; }
+  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+  .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+  .kpi { min-height: 118px; display: grid; align-content: start; gap: 2px; text-align: left; font: inherit; color: inherit;
+         cursor: pointer; }
+  .kpi:hover { border-color: var(--accent); }
+  .kpi .k { color: var(--text-2); font-size: 13px; }
+  .kpi .big { font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.2; }
+  .kpi .s { color: var(--text-2); font-size: 13px; }
+  .flow { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 10px; counter-reset: step; }
+  .step { position: relative; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+  .step b { display: block; font-size: 14px; }
+  .step b::before { counter-increment: step; content: counter(step) ". "; color: var(--accent); }
+  .step span { color: var(--text-2); font-size: 13px; }
+  .step .loops { margin-top: 6px; display: grid; gap: 3px; font-size: 12px; }
+  .did { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 0 16px; padding: 0; margin: 0; list-style: none; }
+  .did li { padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .did li b { font-variant-numeric: tabular-nums; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { font-weight: 500; color: var(--text-2); font-size: 13px; }
+  td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  tr.click { cursor: pointer; }
+  tr.click:hover td { background: var(--accent-bg); }
+  .scroll { overflow-x: auto; }
+  .pill { display: inline-block; padding: 0 8px; border-radius: 9px; font-size: 12px; white-space: nowrap; }
+  .good { background: var(--good-bg); color: var(--good); }
+  .bad { background: var(--bad-bg); color: var(--bad); }
+  .amber { background: var(--amber-bg); color: var(--amber); }
+  .blue { background: var(--accent-bg); color: var(--accent); }
+  .grey { background: var(--track); color: var(--text-2); }
+  .muted { color: var(--text-2); font-size: 13px; }
+  .note { color: var(--text-2); font-size: 13.5px; max-width: 80ch; margin: 0; }
+  .crumbs { font-size: 13px; color: var(--text-2); }
+  a { color: var(--accent); }
+  pre, code { font: 12.5px/1.45 var(--mono); }
+  pre { background: var(--track); padding: 10px 12px; border-radius: 6px; overflow-x: auto; white-space: pre-wrap;
+        overflow-wrap: anywhere; margin: 0; max-height: 420px; }
+  dl.facts { display: grid; grid-template-columns: minmax(120px, 190px) 1fr; gap: 6px 14px; margin: 0; }
+  dl.facts dt { color: var(--text-2); font-size: 13px; }
+  dl.facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  .calls { display: grid; gap: 10px; }
+  .call { border-left: 3px solid var(--border); padding: 4px 0 4px 12px; min-width: 0; }
+  .call.search { border-left-color: var(--accent); }
+  .call.query { border-left-color: var(--amber); }
+  .call.err { border-left-color: var(--bad); }
+  .bars { display: grid; gap: 6px; }
+  .bar { display: grid; grid-template-columns: minmax(90px, 170px) 1fr minmax(70px, 120px); gap: 10px; align-items: center; cursor: pointer; }
+  .bar .name { font: 12.5px var(--mono); overflow-wrap: anywhere; }
+  .track { height: 14px; background: var(--track); border-radius: 3px; position: relative; overflow: hidden; }
+  .fill { position: absolute; inset: 0 auto 0 0; background: var(--accent); border-radius: 3px; }
+  .fill.amber { background: var(--amber); }
+  .v { font: 12.5px var(--mono); text-align: right; font-variant-numeric: tabular-nums; }
+  .chart { width: 100%; height: auto; display: block; }
+  .chart text { fill: var(--text-2); font: 11px var(--font); }
+  .chart .axis { stroke: var(--border); }
+  .chart .pt { cursor: pointer; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12.5px; color: var(--text-2); }
+  .is-error { color: var(--bad); font-size: 13.5px; }
+  .skeleton { min-height: 90px; border-radius: 8px; background: var(--track); }
+  select { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <h1 id="title">Model optimization</h1>
+    <p class="lede">What Credible did to make this package's agent answers right more often, and its queries faster and cheaper. Every number is a measure in this package's own Malloy model, so each can be checked with a query. Click any number or row to see what is behind it.</p>
+    <nav class="tabs" aria-label="Sections">
+      <a href="#overview">Overview</a>
+      <a href="#quality">Quality</a>
+      <a href="#questions">Questions</a>
+      <a href="#cost">Speed and cost</a>
+      <a href="#runs">Every run</a>
+    </nav>
+  </div>
+</header>
+<main class="wrap">
+  <section id="tab-overview" class="tab" hidden></section>
+  <section id="tab-quality" class="tab" hidden></section>
+  <section id="tab-questions" class="tab" hidden></section>
+  <section id="tab-cost" class="tab" hidden></section>
+  <section id="tab-runs" class="tab" hidden></section>
+</main>
+<script src="/sdk/publisher.js"></script>
+<script src="./app.js"></script>
+</body>
+</html>

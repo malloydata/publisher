@@ -4,6 +4,11 @@
 
 ## Golden side door (not a sixth step)
 
+In an optimize workflow run (`../workflows/`), the conductor never reads a
+key, so it does not repair one: it starts the repair agent
+(`repair-agent.md`), which follows this file and stores its
+repair with `R repair`. The steps below are the craft that agent uses.
+
 Bad and ambiguous goldens show up immediately. That is not improve. A
 checkpoint that mixes model edits and silent golden rewrites is useless for
 rollback. Keep hold and repair here, outside the five steps.

@@ -107,7 +107,11 @@ means the edit did not reach what is served. After the reload, read the guide
 back from the server and confirm it is your text.
 
 Compile-check the edit before saving (scope `file` for an edit), then reload
-the package. Confirm it is not serving a stale model.
+the package. Confirm it is not serving a stale model. A check at scope
+`append` can answer 403 `INHERITED_FILTER_UNVERIFIED` for a source imported
+from a file whose base has a `where:`, while `/query` serves the same query.
+That is a Publisher bug: check again at scope `file` (the model's text plus
+the query), and say you did.
 
 This step needs a target you control: a local server, or a host that can
 execute a draft. A run whose answerers queried a published model cannot be
@@ -129,8 +133,11 @@ environment is a published version, which is immutable: a reload answers it
 
 ## Step 3: One smallest edit
 
-Prefer edits that add no entities. New sources compete for retrieval and
-displace answers that already worked.
+Prefer edits that add no new sources. New sources compete for retrieval and
+displace answers that already worked. One exception: when many questions need
+the same concept and the model makes every answerer derive it (a `season`
+that each question must compute from a code), a dimension that names it is
+better than a doc telling every answerer how to derive it.
 
 | Rank | Edit |
 |---|---|
@@ -189,6 +196,99 @@ new modeling mistake. `improve.py` installs it with the rest of the `modeling`
 manifest group, so it is loaded alongside this skill rather than reached from
 here.
 
+### A speed edit (component `performance`)
+
+An issue from a query replay (`SLOW-QUERY`, `HOT-SOURCE`, `TABLE-REFUSED`) is a speed gap,
+not a wrong answer. Its edit adds a table that answers the issue's queries, or
+fixes the refusal the build plan reported. Write it with the
+`malloy-materialization` skill (in the `modeling` manifest group, not the
+`eval` group), which covers each annotation, chaining, and the access-filter
+cases where a table must not be added at all.
+
+Pick the annotation from each query's `shape` (its path report: `groupedBy`,
+`filteredBy`, `measures`):
+
+- **`#(rollup) grain=[...]` on the measures** when the queries aggregate. The
+  grain must hold every field the queries group or filter by, and every
+  measure they use must be one a rollup can merge (sum, count, min, max and
+  arithmetic over them; not `avg`, `count(distinct)` or `stddev`). One grain
+  that covers several queries beats one table per query.
+- **`#(materialize)` on the source** when the queries read rows, or the
+  source is slow to compute. Not over a base that declares measures, views or
+  joins: that table is built and never read (`fields_not_carried`).
+- **`#@ persist` on a view or a named query** when one call dominates.
+  Only there: a source takes `#(materialize)`, never `#@ persist`, and a
+  rollup is always `#(rollup)`, never `#@ preaggregate`. Improve mode and
+  `simulate --candidate` refuse an edit that adds either.
+
+That list is the rule when `[performance] table_storage` is `warehouse`. The
+rule for every mode, including where no table may be built in the warehouse,
+is in eval-loop's `reference/latency-concepts.md`.
+
+**Annotations first.** Add annotations to the model as it is. A change to its
+shape (a new, split or extracted source, a restructured join, a field moved)
+is the last resort: propose it with its diff, and make it only when the person
+approves that change by itself, in improve mode too.
+
+**A candidate's speed is a prediction until its table is built and replayed.**
+Before that, say what is known and how: which queries it answers, and the
+time and cost it should save, each marked exact, predicted or not knowable
+here (the `basis` simulate writes on every option). Check a candidate without
+building it: `simulate --candidate` dry-runs the edited package and reads its
+materialization summary. On a local server started with
+`--watch-env <env> --materialize-simulate` over direct warehouse connections,
+also replay the workload against the edited package and pass that replay as
+`simulate --served`: the router's own choice for each query is then exact.
+Without simulation (a hosted server, or a connection through Credible's proxy,
+which simulation does not predict yet), coverage is the grain rule's,
+predicted, and the dry run's verdicts are the server's word on what builds.
+
+`skipped` says why an existing table did not answer: `GRAIN_TOO_COARSE` names
+a field the grain lacks, `MISSING_FIELD` a measure it does not store. Fix that
+before adding another table. The acceptance check requires the targeted
+queries to be answered by your table, so a table they cannot use is rejected.
+
+Two differences from every other edit here:
+
+1. **Propose it, then wait for the user.** A stored table costs storage and
+   a rebuild on every refresh, and whether that is worth the speedup is the
+   user's call. Show the annotation, the issue's queries and their times, and
+   the source's build cost from its materialization history. Make the edit only
+   when they say yes. `TABLE-NOT-BUILT` needs no edit at all: build and replay.
+   The one exception is a run whose prompt says nobody is here to ask (the
+   routine's improve mode): then make the edit. It is measured as an
+   experiment, left on a branch with its speedup and its build cost in the
+   commit message, and approved by whoever merges it.
+2. **It changes no name and no doc.** Keep it that way. A speed edit that also
+   renames or redocuments something is two edits; split them.
+
+Its acceptance is a query replay, not an answer run (`skill:eval-loop`,
+`reference/query-performance.md`).
+
+### Read what was already tried, and keep the answer out of the edit
+
+Your prompt carries the attempts already made on this set, from
+`<set>/attempts.jsonl`: each edit put to the acceptance check, whether it was
+accepted, and the rule it failed if not. Read them before Step 3.
+
+- Do not make a rejected edit again, and do not make it again in other words.
+  If the rejection names a regression, your edit has to be one that could not
+  cause it. If you think the rejection was noise, say so in `disagreement` and
+  make no edit: a person decides that, not a second attempt.
+- An accepted edit is already in the model. Build on it.
+
+Two things about your diff are checked by a script when you finish, and
+either one stops the acceptance check until a person has looked:
+
+- **It states a case's answer.** A number in a line you added that equals a
+  number in any case's key (five significant digits or more), or a golden
+  query pasted whole. A doc says what a field MEANS and how it is computed. It
+  does not say what it currently adds up to. A value in a doc passes the case
+  that asks for it and teaches the model nothing, and it is wrong by next
+  month.
+- **It is the same edit as a rejected attempt**, compared by the lines it adds
+  and removes.
+
 ## Step 4: Check what your edit did to the answer key
 
 An edit that changes what a field *means* can silently invalidate goldens for
@@ -203,8 +303,29 @@ correct and targeted. It also silently moved `top_customer` (defined over it)
 from 108 customers to 87, and left two rubrics asserting the pre-fix behaviour.
 Two correct answers were marked wrong for a full run before anyone noticed.
 
-So before handing off, for **every entity whose meaning you changed** -- not
-every entity you touched; a doc reword changes no meaning:
+So before handing off, list **every entity whose meaning you changed** -- not
+every entity you touched; a doc reword changes no meaning. What you do with
+that list depends on which loop you are in.
+
+**You conduct an optimize workflow** (`workflows/improve-quality.md` in
+`skill:eval-loop`, the loop run with `R`). The blind rule applies to you: you
+never read the case file, a key or a rubric, and the key audit counts a read
+of `cases.jsonl` as a key read that voids the run. Do not do steps 1 to 3
+below. Instead:
+
+- Put the list in the candidate's note (`<out>/notes/<candidate>.md`).
+- Measure the candidate on every question (`R measure` with no `--select`),
+  not on `focus`. `focus` re-answers only the targets and a guard of earlier
+  passes, so a question that reads the changed entity may not be asked.
+- Read what `R check` and `R decide` print. A flip classed `key_wrong`, or a
+  question `R decide` says is held for repair, is how a key that encodes the
+  old meaning shows up. Start the repair agent for it, as the row "The judge
+  doubts a key" in `concepts.md`, "When something is stuck", says. The keys
+  in this loop are derived on the frozen truth model, not on the target, so
+  your edit never moves a stored value: a question can only start failing.
+
+**You were started by `improve.py`** (a plain local run, the five steps in
+`skill:eval-loop`). Your prompt names the case file, and you may read it:
 
 1. Grep the case file for the entity name. Any rubric, `canonicalQuery` or
    stated value that mentions it is now in question.
@@ -232,13 +353,27 @@ each one, because a rerun against stale goldens measures nothing.
 ## Step 5: Verify, report, hand off
 
 Compile, reload, run one trivial query against each source you touched.
-Append a `candidate` event to the run's `events.jsonl` (shape in
-`skill:eval-answer` `reference/ledger-schema-events.md`): the files touched, a
-one-line diff summary per file, the issue_ids, probe receipts, and this
-report. Every proposal gets its event, accepted or not; a rejected direction
-keeps its record. Then stop and wait for the acceptance check in `skill:eval-loop`. That
-skill writes the `acceptance_check` event, accepts or reverts, and **only on accept**
-checkpoints. This skill never checkpoints and never self-accepts.
+Then record the proposal. Every proposal is recorded, accepted or not; a
+rejected direction keeps its record. Where it goes depends on the loop:
+
+- **An optimize workflow, run with `R`:** `R candidate` opened the candidate
+  before you edited (`improve-quality.md`, step 2.2), and `R decide` records
+  what became of it. Write the report below, and anything the next attempt
+  should know, in the candidate's note (`<out>/notes/<candidate>.md`). Never
+  open or write a run's `events.jsonl` here: the key audit counts naming it
+  as a key read.
+- **Started by `improve.py`:** end your reply with the report and the JSON
+  object in `reference/output-contract.md`. `improve.py` turns it into the
+  `candidate` event. Do not append one yourself, or the run holds two.
+- **A plain local run you conduct by hand,** with no `improve.py`: append a
+  `candidate` event to the run's `events.jsonl` (shape in `skill:eval-answer`
+  `reference/ledger-schema-events.md`): the files touched, a one-line diff
+  summary per file, the issue_ids, probe receipts, and this report.
+
+Then stop and wait for the acceptance check in `skill:eval-loop`: `R decide`
+in an optimize workflow, else the `acceptance_check` event the conductor
+writes. It accepts or reverts, and **only on accept** checkpoints. This skill
+never checkpoints and never self-accepts.
 
 ```
 COMPONENT / PRIMARY_CODE / OWNER

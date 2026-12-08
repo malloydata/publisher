@@ -45,6 +45,7 @@ CLI, for a spot check:
     python3 check_must_not_use.py --query-file q.malloy shipped_at delivered_at
 """
 from __future__ import annotations
+import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
 import json

@@ -1,0 +1,78 @@
+// A rough estimate in dollars of what each replayed row and each simulated
+// option costs the warehouse, at each target's prices (the `prices` source in
+// history.malloy): its price card, the set's [performance] prices as a run
+// last priced its options, or, for a target with no card, BigQuery on demand's
+// public list prices. `price_basis` says which: `price_card` or `list_price`.
+// Not a bill: a discount, a reservation or a flat-rate plan changes it. The history app
+// shows bytes and time, never these dollars; read them here when you want a
+// price.
+//
+// history_model.py writes this file on every build. To change a price, change
+// the set's eval.toml and run R options again: the next card is the one used.
+// A price a card does not set is unknown, never zero, and so is a row whose
+// warehouse reported no bytes. A warehouse billed by uptime has no cost per
+// query (one query has no cost of its own), so its rows stay null.
+// reference/latency-data.md defines every column.
+import "history.malloy"
+
+#(doc) Each replayed row, priced at its target's prices (`price_basis` says whether a price card or public list prices): by bytes (at least the per-query minimum; a row the result cache answered, 0 bytes, is free), by the seconds it ran, or nothing extra on a fixed-cost database.
+source: timing_costs is timings extend {
+  join_one: price is prices on price.target = target
+  dimension:
+    price_basis is price.basis
+    usd_per_byte is coalesce(price.usd_per_tib_scanned / 1099511627776.0, price.usd_per_tb_scanned / 1000000000000.0)
+    usd_once is
+      pick null when price.warehouse_billing is null
+      pick 0.0 when price.warehouse_billing = 'fixed'
+      pick median_ms / 3600000.0 * price.usd_per_compute_hour when price.warehouse_billing = 'time'
+      pick null when price.warehouse_billing != 'bytes'
+      pick null when `bytes` is null
+      pick 0.0 when `bytes` = 0
+      else greatest(`bytes`, coalesce(price.min_bytes_per_query, 10485760)) * usd_per_byte
+    usd_as_run is usd_once * coalesce(times_run, 1)
+  measure:
+    usd_once_total is usd_once.sum()
+    usd_as_run_total is usd_as_run.sum()
+  #(doc) One replay's estimated cost: each row once, and as often as the workload runs it, with how many rows had a price. A total over some unpriced rows is not the whole: compare priced_rows with rows. Filter by target.
+  view: by_replay is {
+    group_by: target, run_id, measurement_label, measured_at, price_basis
+    aggregate: usd_once_total, usd_as_run_total, priced_rows is count(usd_once), rows is count()
+    order_by: measured_at desc
+  }
+}
+
+#(doc) Each simulated option, priced at its target's prices (`price_basis` says whether a price card or public list prices) when the warehouse bills by bytes: a day of the warehouse's reads with it, one refresh of its tables, and its stored tables a month at the warehouse's storage price (per 10^9 bytes). The simulator's own `usd_per_day` already prices every billing mode; these are the parts in bytes.
+source: option_costs is options extend {
+  // An option also stores the basis the simulator priced it at; here the basis is the prices these views use.
+  except: price_basis
+  join_one: price is prices on price.target = target
+  dimension:
+    price_basis is price.basis
+    usd_per_byte is coalesce(price.usd_per_tib_scanned / 1099511627776.0, price.usd_per_tb_scanned / 1000000000000.0)
+    bytes_billed is price.warehouse_billing = 'bytes'
+    reads_usd_per_day is pick warehouse_bytes_per_day * usd_per_byte when bytes_billed else null
+    build_usd is pick build_bytes * usd_per_byte when bytes_billed else null
+    storage_usd_per_month is stored_bytes / 1000000000.0 * price.usd_per_gb_month
+  #(doc) Every option's estimate, the newest simulation first. Filter by target.
+  view: at_card_prices is {
+    select: target, simulation_id, `option`, kind, `source`, price_basis, reads_usd_per_day, build_usd,
+      storage_usd_per_month, usd_per_day, simulated_at
+    order_by: simulated_at desc
+  }
+}
+
+#(doc) Per analytical domain, what the option a simulation picked costs a day in dollars, beside whether it meets the domain's targets. The cost is the whole option's, shared by its domains, not split. `price_basis` says whether the simulator priced it at a price card or public list prices; null when a price or a byte count it needs was unknown.
+source: domain_costs is domain_results extend {
+  #(doc) The newest simulation's pick, per domain. Filter by target.
+  view: picked_usd is {
+    where: newest and chosen
+    select: target, `domain`, serving, `option`, closest, option_usd_per_day, price_basis, meets, why_not, simulated_at
+    order_by: target, `domain`
+  }
+  #(doc) Every option of the newest simulation per domain, cheapest first: what each would cost a day and whether it meets the targets.
+  view: options_usd is {
+    where: newest
+    select: target, `domain`, `option`, chosen, closest, option_usd_per_day, price_basis, meets, why_not
+    order_by: target, `domain`, option_usd_per_day
+  }
+}
