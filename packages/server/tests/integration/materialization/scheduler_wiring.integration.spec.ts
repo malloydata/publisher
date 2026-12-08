@@ -130,9 +130,13 @@ describe("MaterializationScheduler wiring (E2E, real env-var timer)", () => {
             150_000,
             1_000,
          );
-         const entries = (
-            built!.manifest as { entries: Record<string, unknown> }
-         ).entries;
+         // A list row carries no manifest: the run's own record does.
+         const run = (await (
+            await fetch(
+               `${baseUrl}${API}/materializations/${String(built!.id)}`,
+            )
+         ).json()) as { manifest: { entries: Record<string, unknown> } };
+         const entries = run.manifest.entries;
          expect(Object.keys(entries).length).toBe(1);
 
          // Stop the timer before the test ends so it can't fire into other files.

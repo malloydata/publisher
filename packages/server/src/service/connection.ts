@@ -1349,6 +1349,26 @@ const PG_POOL_WAIT_TIMEOUT_MESSAGE = "timeout exceeded when trying to connect";
  * applies regardless of what the constructor is given.
  */
 export class EnvironmentPooledPostgresConnection extends PooledPostgresConnection {
+   private pool: Promise<Pool> | undefined;
+
+   /**
+    * The connection's one pool. db-postgres creates it after awaiting the
+    * connection's config, so callers that ask at once on a cold connection
+    * (a load's concurrent schema reads, two first queries) would each create
+    * a pool of their own, each with its own session cap. They share one
+    * creation here; one that fails is forgotten, so a later call retries.
+    */
+   async getPool(): Promise<Pool> {
+      if (!this.pool) {
+         const creating = super.getPool();
+         this.pool = creating;
+         creating.catch(() => {
+            if (this.pool === creating) this.pool = undefined;
+         });
+      }
+      return this.pool;
+   }
+
    // Per-process cap on open sessions (PUBLISHER_POSTGRES_POOL_MAX). pg-pool
    // applies the timeout to waiting for a free session as well as to connecting.
    protected poolLimits(): { max: number; connectionTimeoutMillis: number } {
