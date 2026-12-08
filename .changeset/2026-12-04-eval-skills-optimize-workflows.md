@@ -14,4 +14,6 @@ Eval skills: the optimize workflows run on a laptop, the acceptance check pools 
 
 **[feature] The history app shows what each run did.** Each answer's transcript, every replayed query beside its base (only queries both sides answered are compared), the builds a hosted package ran during a replay, and the tables a candidate built. Under hosted serving, a latency option is an `#(extract)`.
 
+**[change] The conductor reads the working set; only held-out keys are hidden.** An improve loop's conductor may read the keys, rubrics, answers and truth package of the `dev` questions, so it can fix them. The keys of `holdout` and `test` questions move to `<set>/held-out/`, which the scoring scripts read and the key audit guards: opening it voids the run's candidates. The audit no longer scans the conductor's transcript for key text. `topic_map.py` shows which held-out topics the dev questions cover. **What to do:** nothing; a set is sealed the first time a script writes it.
+
 **[change] The storefront example's two eval optimizers are now skill sets and workflows** (`quality-nightly-run`, `quality-nightly-improve`, `latency-cost-nightly-run`, `latency-cost-nightly-improve`), since package agents are gone. Their schedules are dropped: nothing runs a workflow on a schedule.
