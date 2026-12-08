@@ -153,7 +153,9 @@ export async function applySessionResourceLimits(
    // threshold, so without it the process grows statement by statement past
    // the limit until the kernel kills it (see docs/performance.md). Unlike
    // memory_limit it bounds nothing DuckDB enforces, so a session that refuses
-   // it still opens, as it did before the setting existed.
+   // it still opens, as it did before the setting existed. A connection Malloy
+   // locks as it opens (a package sandbox, or an environment connection with
+   // setupSQL and no attached database) returned above and keeps the default.
    try {
       await connection.runSQL(
          `SET allocator_bulk_deallocation_flush_threshold = '${escapeSQL(getDuckDBBulkDeallocationFlushThreshold())}'`,

@@ -35,7 +35,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { applySessionResourceLimits } from "../../src/service/duckdb_session_setup";
+import {
+   applySessionResourceLimits,
+   escapeSQL,
+} from "../../src/service/duckdb_session_setup";
 import { duckDBInstanceOf } from "../../src/service/duckdb_lockdown";
 import {
    applyLoadSessionSettings,
@@ -88,8 +91,8 @@ async function attachedSession(dir: string) {
    await session.runSQL("INSTALL ducklake");
    await session.runSQL("LOAD ducklake");
    await session.runSQL(
-      `ATTACH 'ducklake:${join(dir, "catalog.ducklake")}' AS lake ` +
-         `(DATA_PATH '${join(dir, "data")}/', DATA_INLINING_ROW_LIMIT 0)`,
+      `ATTACH 'ducklake:${escapeSQL(join(dir, "catalog.ducklake"))}' AS lake ` +
+         `(DATA_PATH '${escapeSQL(join(dir, "data"))}/', DATA_INLINING_ROW_LIMIT 0)`,
    );
    return lake;
 }
@@ -101,7 +104,7 @@ async function setup(dir: string) {
       await lake.session.runSQL("DROP TABLE IF EXISTS lake.s.t");
       await lake.session.runSQL(`CREATE TABLE lake.s.t AS ${rowsSql(stored)}`);
       await lake.session.runSQL(
-         `COPY (${rowsSql(replace)}) TO '${join(dir, "object.parquet")}' (FORMAT parquet)`,
+         `COPY (${rowsSql(replace)}) TO '${escapeSQL(join(dir, "object.parquet"))}' (FORMAT parquet)`,
       );
    } finally {
       await lake.session.runSQL("DETACH lake");

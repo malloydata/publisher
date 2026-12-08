@@ -453,9 +453,10 @@ never happens, and DuckDB's default threshold of 512 MiB is rarely crossed by on
 statement's hash tables are freed after it and stay resident, so the process grows statement by
 statement while DuckDB's own accounting stays under the limit, until the kernel kills it.
 `duckdb.bulkDeallocationFlushThreshold` sets the threshold (64MB by default) on every session Publisher
-opens through its session setup and on the metadata store. Package sandboxes, locked as they open with
-only the options `@malloydata/db-duckdb` passes, keep DuckDB's default; they run with the general thread
-pool, whose idle worker threads flush. macOS and Windows use the system allocator, so the effect, and the run below, are Linux's.
+opens through its session setup and on the metadata store. Connections Malloy locks as they open, with
+only the options it passes, keep DuckDB's default: package sandboxes, and an environment `duckdb`
+connection that has `setupSQL` and no attached database (its configuration is locked around that setup,
+so no `SET` reaches it). They run with the general thread pool, whose idle worker threads flush. macOS and Windows use the system allocator, so the effect, and the run below, are Linux's.
 
 ### Run it
 
@@ -463,7 +464,8 @@ From `packages/server`, in a Linux container capped as a pod is, so an over-limi
 than swapped:
 
 ```bash
-docker run --rm --memory=4g --memory-swap=4g -v "$PWD/../..":/src -w /src/packages/server \
+docker run --rm --memory=4g --memory-swap=4g \
+  -e PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD -v "$PWD/../..":/src -w /src/packages/server \
   oven/bun:1.4.4 bun run perf:keyed-replace-memory --stored 18558380 --replace 4940000
 ```
 

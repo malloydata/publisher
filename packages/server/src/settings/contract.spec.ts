@@ -1767,6 +1767,18 @@ export const CONTRACT: Record<string, Case[]> = {
          expect: value("256MiB"),
       },
       {
+         name: "short unit",
+         env: { PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD: "64M" },
+         expect: value("64M"),
+      },
+      {
+         name: "non-breaking space is refused",
+         env: {
+            PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD: "64\u00a0MB",
+         },
+         expect: fails("PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD"),
+      },
+      {
          name: "blank",
          env: { PUBLISHER_DUCKDB_BULK_DEALLOCATION_FLUSH_THRESHOLD: "" },
          expect: value("64MB"),
