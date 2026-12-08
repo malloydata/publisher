@@ -656,10 +656,6 @@ function declaring(
       setStringCapabilityReader: () => {},
       setScopeFactsRecorder: () => {},
       prepareServedCopy: async () => {},
-      prepareServedCopyOver: async () => {},
-      refreshStringCapabilities: async () => {},
-      servedCopyStale: () => false,
-      recordScopeFactsOver: async () => {},
       persistedViewBuilds: () => [],
       servedCopyProblems: () => [],
       gateLoadWarnings: () => [],
@@ -699,13 +695,13 @@ describe("a key check, bound for serving", () => {
       }
    });
 
-   it("forgets a bound record when a run is about to write its table", async () => {
+   it("forgets a bound record when a run is about to write its table", () => {
       const materialization = new PackageMaterialization({
          models: () => new Map(),
          packageName: () => "pkg",
          packagePath: () => "/nowhere",
       } as unknown as PackageMaterializationOwner);
-      await materialization.bindCompiled({
+      materialization.bind({
          databaseAsGiven: true,
          database: {
             a: { tableName: "r_t", contract: rollupChecked("k", true) },
@@ -727,11 +723,11 @@ describe("a key check, bound for serving", () => {
          });
       };
       forgotten();
-      await materialization.bindCompiled({ models: "installed" });
+      materialization.bind({ models: "installed" });
       forgotten();
    });
 
-   it("warns the package of a rollup whose build found its join_one key repeated, while that is bound", async () => {
+   it("warns the package of a rollup whose build found its join_one key repeated, while that is bound", () => {
       const materialization = new PackageMaterialization({
          models: () => new Map(),
          packageName: () => "pkg",
@@ -755,7 +751,7 @@ describe("a key check, bound for serving", () => {
          },
       } as never;
       const repeated = rollupChecked("flight_id", false);
-      await materialization.bindCompiled({
+      materialization.bind({
          databaseAsGiven: true,
          database: {
             a: { tableName: "r_t", contract: repeated },
@@ -777,7 +773,7 @@ describe("a key check, bound for serving", () => {
       ).toEqual(["crew"]);
    });
 
-   it("warns, under the same code, of a join_one the grain reads whose key the build found repeated", async () => {
+   it("warns, under the same code, of a join_one the grain reads whose key the build found repeated", () => {
       const materialization = new PackageMaterialization({
          models: () => new Map(),
          packageName: () => "pkg",
@@ -805,7 +801,7 @@ describe("a key check, bound for serving", () => {
             },
          },
       });
-      await materialization.bindCompiled({
+      materialization.bind({
          databaseAsGiven: true,
          database: {
             a: { tableName: "r_t", contract: grainJoin(false) },
@@ -824,7 +820,7 @@ describe("a key check, bound for serving", () => {
       );
    });
 
-   it("does not warn of a join_one key for a rollup whose build ran only query source key checks", async () => {
+   it("does not warn of a join_one key for a rollup whose build ran only query source key checks", () => {
       const materialization = declaring({
          flights: { sourceID: "flights@m", primaryKey: "id" },
       });
@@ -845,7 +841,7 @@ describe("a key check, bound for serving", () => {
       // No own key check (no join_one reads the rollup through its key):
       // only what each query source's primary key check found.
       for (const unique of [true, false]) {
-         await materialization.bindCompiled({
+         materialization.bind({
             databaseAsGiven: true,
             database: {
                a: {
@@ -1006,7 +1002,7 @@ describe("a bind's key checks, read only off the table's contract", () => {
       },
    ];
    for (const row of rows) {
-      it(row.name, async () => {
+      it(row.name, () => {
          const materialization = declaring({
             flights: { sourceID: "flights@m", primaryKey: "id" },
             segs: { sourceID: "segs@m", primaryKey: "seg_id" },
@@ -1032,7 +1028,7 @@ describe("a bind's key checks, read only off the table's contract", () => {
                },
             } as unknown as MaterializePlan,
          };
-         await materialization.bindCompiled({
+         materialization.bind({
             databaseAsGiven: true,
             database: { [row.table]: { tableName: "t", ...row.entry } },
          });

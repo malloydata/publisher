@@ -350,7 +350,7 @@ source: orders is ${ROWS} -> { select: * ; where: region = $REGION }
          (s) => s.name === "orders",
       );
       expect(orders).toBeDefined();
-      await loaded.pkg.materialization().bindCompiled({
+      loaded.pkg.materialization().bind({
          database: {
             [orders!.sourceEntityId]: {
                tableName: "orders_t",

@@ -52,7 +52,11 @@ import {
    type SourceRoot,
    type Uncarried,
 } from "../governance/ir/source_root";
-import { readRoute, storageOf } from "../materialization/plan/declaration";
+import {
+   placedNameOf,
+   readRoute,
+   storageOf,
+} from "../materialization/plan/declaration";
 import { declaresRoute, sigilLineOpens } from "../annotation_reader";
 
 /** One note as the scan parsed it: its text, 0-based line and UTF-16 span (its line break excluded). */
@@ -336,16 +340,10 @@ function storageDeclaration(def: StorageDefinition):
       }
    }
    // `#@ persist storage=` on a view or named query fails the load
-   // (persist-retired-key, annotation_reader.ts): never rewritten. On a
-   // source it is rewritten written inside `persist { … }` too, the form
-   // inside winning, even when it names nothing.
+   // (persist-retired-key, annotation_reader.ts): never rewritten.
    const persist = def.kind === "source" ? routeTag(notes, "@") : undefined;
    if (persist?.has("persist")) {
-      const destination = (
-         persist.has("persist", "storage")
-            ? persist.text("persist", "storage")
-            : persist.text("storage")
-      )?.trim();
+      const destination = storageOf(persist, "persist");
       if (destination) {
          const at = (...path: string[]) =>
             persist.text("persist", ...path) ?? persist.text(...path);
@@ -783,7 +781,12 @@ export function rewriteStorage(
                headEnd = at;
             }
          }
-         const leaf = decl.at("name")?.split(".").pop();
+         const leaf = placedNameOf(
+            decl.tag,
+            decl.annotation === "persist" ? "persist" : undefined,
+         )
+            ?.split(".")
+            .pop();
          const into = `${managed}.${leaf || generatedTableName(file.modelPath, def)}`;
          const note = extractNote(decl, into);
          if ("problem" in note) {

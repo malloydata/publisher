@@ -133,8 +133,7 @@ const MISTAKES: Mistake[] = [
    {
       name: "an unknown key written inside the directive or a group",
       lines: {
-         // On a source every key inside `persist { … }` is an old key form.
-         persist: ['#@ persist { nmae="t" }', "annotation-old-key-form"],
+         persist: ['#@ persist { nmae="t" }', "persist-unknown-key"],
          materialize: [
             '#(materialize) freshness.windw="1h"',
             "materialize-unknown-key",

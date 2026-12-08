@@ -145,7 +145,7 @@ describe("each way it can differ binds in full", () => {
    it("a direct bind since", async () => {
       const { binding } = await lifecycle();
       await bindManifest(binding);
-      await binding.bindCompiled({ extracts: {} });
+      binding.bind({ extracts: {} });
       expect(binding.manifestRebindUnchanged(KEY)).toBe(false);
    });
 

@@ -840,7 +840,7 @@ function upstreamTableOf(
    );
    if (!notesDeclarePersist(own)) return undefined;
    const tag = readNotesIfAny(own, "@");
-   const placed = tag ? placementOf(tag) : undefined;
+   const placed = tag ? placementOf(tag, "persist") : undefined;
    if (!placed || !("placement" in placed)) return "unreadable";
    const spans = own.flatMap((n) => {
       const at = (n as { at?: NotePosition }).at;

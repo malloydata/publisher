@@ -63,7 +63,7 @@ export function deriveAnnotationFields(
 /** Whether a persist source's `storage=` names nothing, which refuses it. */
 export function declaresEmptyStorage(persistSource: PersistSource): boolean {
    const tag = readRouteIfAny(persistSource.annotations, "@");
-   return tag !== undefined && "refused" in placementOf(tag);
+   return tag !== undefined && "refused" in placementOf(tag, "persist");
 }
 
 /**

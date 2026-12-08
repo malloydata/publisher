@@ -257,8 +257,8 @@ for (const variant of VARIANTS) {
                }),
             ),
          );
-         await mz.bindCompiled({ database: {} });
-         await mz.bindCompiled({
+         mz.bind({ database: {} });
+         mz.bind({
             database: database as never,
             observed: await mz.readDatabaseColumns(database as never),
          });

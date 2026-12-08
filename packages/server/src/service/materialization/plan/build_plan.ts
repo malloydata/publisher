@@ -1731,9 +1731,13 @@ function addOwnFreshnessFindings(
 ): void {
    const tag = ownAtTag(annotations);
    if (!tag) return;
-   const group = tag.tag("freshness");
-   const problem = group ? freshnessValueProblem(group) : undefined;
-   if (problem !== undefined) {
+   for (const group of [
+      tag.tag("freshness"),
+      tag.tag("persist", "freshness"),
+   ]) {
+      if (!group) continue;
+      const problem = freshnessValueProblem(group);
+      if (problem === undefined) continue;
       addAnnotationFinding(parts, {
          route: "@",
          outcome: "malformed",

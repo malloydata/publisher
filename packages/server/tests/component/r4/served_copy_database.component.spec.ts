@@ -416,7 +416,7 @@ source: gated is orders_raw extend {
                .materialization()
                .boundTables()
                .boundDatabaseEntries() ?? {};
-         await fixture.pkg.materialization().bindCompiled({ database: {} });
+         fixture.pkg.materialization().bind({ database: {} });
          const unbound = await fixture.run("m.malloy", QUERY, {
             REGIONS: CALLERS[0],
          });
@@ -427,25 +427,20 @@ source: gated is orders_raw extend {
          // (a reload): the served copy's bind applies it itself.
          const materialization = fixture.pkg.materialization() as unknown as {
             plan: { databaseSourceEligibility: unknown };
-            bindCompiled(update: {
+            bind(update: {
                database: Record<string, unknown>;
                databaseAsGiven: true;
-            }): Promise<void>;
+            }): void;
          };
          const known = materialization.plan.databaseSourceEligibility;
          materialization.plan.databaseSourceEligibility = undefined;
-         await materialization.bindCompiled({
-            database: entries,
-            databaseAsGiven: true,
-         });
+         materialization.bind({ database: entries, databaseAsGiven: true });
          const model = fixture.pkg.getModel("m.malloy") as unknown as {
             servedCopy: { hasBindings(): boolean };
          };
          expect(model.servedCopy.hasBindings()).toBe(false);
          materialization.plan.databaseSourceEligibility = known;
-         await fixture.pkg
-            .materialization()
-            .bindCompiled({ database: entries });
+         fixture.pkg.materialization().bind({ database: entries });
          expect(model.servedCopy.hasBindings()).toBe(true);
          for (const [i, REGIONS] of CALLERS.entries()) {
             const outcome = await fixture.run("m.malloy", QUERY, { REGIONS });

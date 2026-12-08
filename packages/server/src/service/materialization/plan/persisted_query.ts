@@ -243,10 +243,11 @@ export function persistQueryProblems(
    if (problems.length > 0) return problems.map(invalid);
    const tag = readNotesIfAny(query.notes, "@");
    const incremental = [
-      ...(tag?.text("refresh") === "incremental"
+      ...(tag?.text("persist", "refresh") === "incremental" ||
+      tag?.text("refresh") === "incremental"
          ? ['refresh="incremental"']
          : []),
-      ...INCREMENTAL_KEYS.filter((k) => tag?.has(k)),
+      ...INCREMENTAL_KEYS.filter((k) => tag?.has("persist", k) || tag?.has(k)),
    ];
    return incremental.length > 0
       ? [

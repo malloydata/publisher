@@ -103,7 +103,7 @@ async function buildAndBind(
          await recordedNativeSchema(connection, table),
       );
    }
-   await pkg.materialization().bindCompiled({ database: bound as never });
+   pkg.materialization().bind({ database: bound as never });
 }
 
 async function pathOf(
@@ -455,7 +455,7 @@ describe("the path report over a database rollup", () => {
       await connection.runSQL(
          `CREATE OR REPLACE TABLE built_rollup AS ${rollup.sql}`,
       );
-      await pkg.materialization().bindCompiled({
+      pkg.materialization().bind({
          database: {
             [rollupId]: withNativeSchema(
                { tableName: "built_rollup", connectionName: "duckdb" },

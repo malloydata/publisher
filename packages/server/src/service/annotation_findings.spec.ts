@@ -220,6 +220,10 @@ source: daily is raw -> { where: category = $CAT; group_by: category; aggregate:
          "a list-valued",
          `${RAW}#@ persist name="t" partition=[category]\n${ROLLUP}\n`,
       ],
+      [
+         "a nested",
+         `${RAW}#@ persist { name="t" partition="category" }\n${ROLLUP}\n`,
+      ],
       ["an otherwise-refused source's", GIVEN_IN_QUERY],
    ])(
       "%s #@ persist partition=, saying to remove it",
@@ -230,19 +234,6 @@ source: daily is raw -> { where: category = $CAT; group_by: category; aggregate:
          expect(message).toContain("remove it");
          expect(message).toContain("[persist-retired-key]");
          // Not the vaguer unknown key.
-         expect(message).not.toContain("[persist-unknown-key]");
-      },
-      { timeout: 30000 },
-   );
-
-   it(
-      "a key inside #@ persist { … } on a source, as an old key form alone",
-      async () => {
-         const message = await loadError(
-            `${RAW}#@ persist { name="t" partition="category" }\n${ROLLUP}\n`,
-         );
-         expect(message).toContain("[annotation-old-key-form]");
-         expect(message).not.toContain("[persist-retired-key]");
          expect(message).not.toContain("[persist-unknown-key]");
       },
       { timeout: 30000 },

@@ -656,13 +656,13 @@ describe("service/package", () => {
          return pkg;
       };
 
-      it("drops a refused source's entry and keeps its eligible neighbour", async () => {
+      it("drops a refused source's entry and keeps its eligible neighbour", () => {
          const pkg = packageWith({
             eligibleEntityIds: new Set(["eid-eligible"]),
             refused: { "eid-refused": "row_level but not attributed" },
          });
 
-         await pkg.materialization().bindCompiled({
+         pkg.materialization().bind({
             database: {
                "eid-eligible": { tableName: "t_eligible" },
                "eid-refused": { tableName: "t_refused" },
@@ -674,10 +674,10 @@ describe("service/package", () => {
          });
       });
 
-      it("refuses every entry when the build plan could not be computed", async () => {
+      it("refuses every entry when the build plan could not be computed", () => {
          const pkg = packageWith(undefined);
 
-         await pkg.materialization().bindCompiled({
+         pkg.materialization().bind({
             database: {
                "eid-eligible": { tableName: "t_eligible" },
             },
@@ -688,13 +688,13 @@ describe("service/package", () => {
          ).toBeUndefined();
       });
 
-      it("refuses an entry naming a source never examined (absence is not eligibility)", async () => {
+      it("refuses an entry naming a source never examined (absence is not eligibility)", () => {
          const pkg = packageWith({
             eligibleEntityIds: new Set(["eid-known"]),
             refused: {},
          });
 
-         await pkg.materialization().bindCompiled({
+         pkg.materialization().bind({
             database: {
                "eid-known": { tableName: "t_known" },
                "eid-unknown": { tableName: "t_unknown" },

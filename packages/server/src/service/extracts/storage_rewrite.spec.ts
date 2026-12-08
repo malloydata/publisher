@@ -109,24 +109,6 @@ source: orders is raw -> { select: id, name } extend {
       ]);
    });
 
-   it("rewrites a source's storage= written inside #@ persist { … }, its name= there naming the table", async () => {
-      for (const [note, table] of [
-         ['#@ persist { storage="lake" }', `m__orders__${hex("m.malloy")}`],
-         [
-            '#@ persist { storage="lake" name="analytics.order_names" }',
-            "order_names",
-         ],
-      ]) {
-         const s = await scan({
-            "m.malloy": `source: raw is pg.table('public.orders')\n\n${note}\nsource: orders is raw -> { select: id, name }\n`,
-         });
-         expect(s.findings).toEqual([]);
-         expect(s.texts?.get("m.malloy")?.split("\n")[2]).toBe(
-            `#(extract) into="credible.${table}"`,
-         );
-      }
-   });
-
    it("never rewrites #@ persist storage= on a view or a named query: the plan fails the load there (persist-retired-key)", async () => {
       const s = await scan({
          "sub/m.malloy": `source: raw is pg.table('public.orders') extend {

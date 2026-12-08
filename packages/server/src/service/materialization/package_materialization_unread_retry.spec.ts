@@ -118,7 +118,7 @@ afterEach(() => {
 describe("the unread-table retry", () => {
    it("reads again with backoff (1s, doubling, capped at 60s), ten times at most", async () => {
       const { m, state, pending } = await facade();
-      await m.bindCompiled({
+      m.bind({
          database: entries(),
          databaseAsGiven: true,
          observed: unread(),
@@ -146,7 +146,7 @@ describe("the unread-table retry", () => {
 
    it("stops once the table reads", async () => {
       const { m, state, pending } = await facade();
-      await m.bindCompiled({
+      m.bind({
          database: entries(),
          databaseAsGiven: true,
          observed: unread(),
@@ -179,7 +179,7 @@ describe("the unread-table retry", () => {
             );
          // One that recovers: its second retry reads the table.
          const recovering = await facade();
-         await recovering.m.bindCompiled({
+         recovering.m.bind({
             database: entries(),
             databaseAsGiven: true,
             observed: unread(),
@@ -201,7 +201,7 @@ describe("the unread-table retry", () => {
 
          // One that never reads: ten tries, then it gives up, once.
          const stuck = await facade();
-         await stuck.m.bindCompiled({
+         stuck.m.bind({
             database: entries(),
             databaseAsGiven: true,
             observed: unread(),
@@ -234,28 +234,20 @@ describe("the unread-table retry", () => {
 
    it("schedules nothing for a bind that read every table, or that read none (a hand-made bind)", async () => {
       const { m, state } = await facade();
-      await m.bindCompiled({
-         database: entries(),
-         databaseAsGiven: true,
-         observed: read(),
-      });
-      await m.bindCompiled({ database: entries(), databaseAsGiven: true });
+      m.bind({ database: entries(), databaseAsGiven: true, observed: read() });
+      m.bind({ database: entries(), databaseAsGiven: true });
       await advance(10 * 60_000);
       expect(state.reads).toBe(0);
    });
 
    it("cancels the pending retry when a bind replaces the entries", async () => {
       const { m, state } = await facade();
-      await m.bindCompiled({
+      m.bind({
          database: entries(),
          databaseAsGiven: true,
          observed: unread(),
       });
-      await m.bindCompiled({
-         database: entries(),
-         databaseAsGiven: true,
-         observed: read(),
-      });
+      m.bind({ database: entries(), databaseAsGiven: true, observed: read() });
       await advance(10 * 60_000);
       expect(state.reads).toBe(0);
       expect(m.hasUnreadDatabaseTables()).toBe(false);
@@ -263,7 +255,7 @@ describe("the unread-table retry", () => {
 
    it("drops a read a bind overtook, and lets the new bind's retry start over", async () => {
       const { m, state } = await facade();
-      await m.bindCompiled({
+      m.bind({
          database: entries(),
          databaseAsGiven: true,
          observed: unread(),
@@ -273,7 +265,7 @@ describe("the unread-table retry", () => {
       await advance(1000);
       expect(state.reads).toBe(1);
       // A new bind while that read waits on the warehouse.
-      await m.bindCompiled({
+      m.bind({
          database: entries(),
          databaseAsGiven: true,
          observed: unread(),
@@ -292,7 +284,7 @@ describe("the unread-table retry", () => {
 
    it("schedules nothing once the package is released, even with a read in flight", async () => {
       const { m, state, pending } = await facade();
-      await m.bindCompiled({
+      m.bind({
          database: entries(),
          databaseAsGiven: true,
          observed: unread(),
@@ -303,7 +295,7 @@ describe("the unread-table retry", () => {
       expect(state.reads).toBe(0);
 
       const second = await facade();
-      await second.m.bindCompiled({
+      second.m.bind({
          database: entries(),
          databaseAsGiven: true,
          observed: unread(),
@@ -323,7 +315,7 @@ describe("the unread-table retry", () => {
       const other = {
          "another-definition": { ...entries()[ADDRESS] },
       } as unknown as FreshnessManifest;
-      await m.bindCompiled({
+      m.bind({
          database: other,
          databaseAsGiven: true,
          observed: new Map([

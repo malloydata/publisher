@@ -51,6 +51,20 @@ describe("one container rule for every stored mechanism", () => {
       });
    });
 
+   it("lets a rollup container start with a hyphen, as #(materialize)'s name= already could", () => {
+      expect(tableNameProblem("-proj.analytics.orders")).toBeUndefined();
+      expect(readRollupContainer({ name: "-proj.analytics.orders" })).toEqual({
+         container: "-proj.analytics",
+         prefix: "orders",
+      });
+   });
+
+   it("lends a base table's digit-led container to the rollups that inherit it", () => {
+      // rollup_base.ts reads a base's container through nameContainer.
+      expect(nameContainer("2024_q1.orders")).toBe("2024_q1");
+      expect(nameContainer("stage$1.orders")).toBeUndefined();
+   });
+
    it("refuses `$` in a rollup container, as #(materialize) does", () => {
       expect(readRollupContainer({ namespace: "stage$1" })).toEqual({
          invalid:
