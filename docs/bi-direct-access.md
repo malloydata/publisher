@@ -481,7 +481,8 @@ one view name fail the load (sketch code: `expose-name-collision`).
   statement that names it, mid-session and mid-refresh. A long-poll returns as soon as a new
   version exists, so the bound is the time to reconnect after a dropped poll (sketch: 5 s); a
   sidecar that has not heard from Publisher for longer than a maximum (sketch: 30 s) refuses every
-  statement until it has, so a lost connection never extends the bound. A broken refresh is the right outcome there. A statement already running finishes,
+  statement until it has, so a lost connection never extends the bound. A broken refresh is the
+  right outcome there. A statement already running finishes,
   bounded by the statement timeout.
 - **Columns are a contract.** An Import model, a Tableau extract and a Looker explore all fix the
   columns they read. The manifest records each view's columns and types. A change that adds a column
