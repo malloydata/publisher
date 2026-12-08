@@ -73,7 +73,11 @@ findings on one source share a `location` and a host groups by it.
 ### The id
 
 `id` is the first 16 characters of the lowercase hex SHA-256 of the UTF-8 bytes of this JSON array,
-serialized with no whitespace, in this order, with `null` for an absent value:
+serialized with no whitespace and with non-ASCII characters written as themselves, never escaped as
+`\uXXXX` (what JavaScript's `JSON.stringify` and Python's
+`json.dumps(a, ensure_ascii=False, separators=(",", ":"))` both produce). Every position is always
+present, in this order; an absent value is JSON `null` in its position, so the array always has
+eleven elements:
 
 ```json
 ["<environment>", "<package>", "<versionId>", "<scope>", "<code>", "<subject>",
@@ -88,6 +92,8 @@ serialized with no whitespace, in this order, with `null` for an absent value:
 - `cause`, `message`, `phase` and `detectedAt` are left out: they can differ between two reports of
   the same finding (`cause` depends on whether the text compiled earlier in this process).
 
+The `id` values in the examples below are illustrative, not computed.
+
 **Model names only, outside `detail`.** `message`, `why`, `fix` and `location` name files, sources,
 queries, fields and columns as the model writes them, never a physical table, a connection's host or
 a source curation hides. A `load-dependency-refused` message names only the refused part, never what
@@ -98,7 +104,8 @@ it depends on. Physical names and the dependency go in `detail`, which only oper
 - `connection` when a connection could not be opened or authenticated, its database is gone, or a
   read of a table was refused for permission; also for a configuration finding that fails a load.
 - `origin` when text that compiled in this version stops compiling, a schema read finds a table
-  gone, or a gate's column changes collation or Malloy type, or any column changes Malloy type ([section 10](#collation-and-type-changes)). A published
+  gone, a column the text reads changes Malloy type, or a column a gate compares changes Malloy type
+  or collation ([section 10](#collation-and-type-changes)). A published
   version's text never changes, so every new finding on a published version is `origin` or
   `connection`.
 - `model_text` otherwise: text that has never compiled in this version (a first publish, a draft
@@ -111,10 +118,12 @@ it depends on. Physical names and the dependency go in `detail`, which only oper
   is `subject`; `scope`, `cause`, `phase`, `detectedAt`, `id` and an extract's output `location.column`
   go in `detail`. An absent `fix` stays absent.
 - **To a v1 `Problem`** (decision A45, R4: one diagnostic shape): `severity`, `message` and `code`
-  carry over, `location.file` is `modelPath`, `location.sourceName` is `sourceName`, and
-  `location.line` and `location.character` start `range`. `id`, `scope`, `cause`, `phase`,
-  `detectedAt`, `why`, `fix` and the other `location` members are extension members on that
-  `Problem`, not a new type.
+  carry over; `location.file` is `modelPath`; `location.sourceName` is `sourceName`; a named
+  query (`queryName`) or a view (`source.view`) is `subject`; `range.start` is `location.line` and
+  `location.character`, and `range.end` is the end of the declaring statement (exclusive, as v1's
+  `Range` is), so the range spans the refused declaration. A `model`- or `package`-scope finding has
+  no `range`. `id`, `scope`, `cause`, `phase`, `detectedAt`, `why`, `fix`, an extract's target and
+  output `location.column` are extension members on that `Problem`, not a new type.
 - **From an `ExtractFinding`:** its `code`, `severity`, `message`, `why` and `location` carry over.
   Its `fix: []` maps to an absent `fix`. `ExtractFinding` gains `scope` (always `extract`) and
   `cause` as additive fields, so a reader of today's shape is unaffected; an extract finding is
@@ -134,7 +143,7 @@ The `load-` family. Like the extract family, its outcome is set by `scope`, not 
 | `load-connection-unavailable` | `model` or `source` | a connection cannot be opened or authenticated, or its database is gone |
 | `load-import-refused` | `model` or `source` | the file imports a refused file, or a refused definition by name |
 | `load-dependency-refused` | `source` | the definition depends on a refused one; `detail.via` is `join`, `extend`, `query` or `gate` |
-| `load-gate-compare-changed` | `source` | a column a gate compares changed collation or type, so it may compare differently |
+| `load-gate-compare-changed` | `source` | a column a gate compares changed collation or Malloy type, so it may compare differently |
 | `load-type-changed` | `source` | a column the text reads changed Malloy type (a string became a number, say) although the text still compiles |
 | `load-refusal-unbounded` | `model` | source-level refusal did not converge within its bound, so the whole file is refused ([section 5](#5-source-level-refusal-the-target)) |
 | `load-curation-refused` | `package` | `index.malloy` is refused, so the package did not load ([section 6](#6-refusing-never-widens-access)) |
@@ -473,18 +482,20 @@ against that record.
   in a `group_by:`) refuses the sources that read the column, as `load-type-changed`. The published
   model's meaning changed with it: its filters, measures and answers are typed by the old type.
 - **A database type change within one Malloy type** (an `INT` widened to `BIGINT`, a `VARCHAR(50)`
-  to `VARCHAR(200)`) is not a finding on an ungated column: the model reads the same values the same
-  way.
+  to `VARCHAR(200)`) is not a finding, on a gated column or an ungated one: the model reads the same
+  values the same way.
 - **A collation change on an ungated column** is not a finding. A live query compares as the
   database now compares, which is what the model reads.
 - **A column a gate compares** (in an `#(access_filter)`, a `#(secure)` given's `where:`, or an
-  `#(authorize)` expression): any type or collation change refuses the gated source as
+  `#(authorize)` expression): a change of Malloy type or of collation refuses the gated source as
   `load-gate-compare-changed`, `cause: origin`. A comparison that turns case-insensitive, or
-  changes type, can widen what an allow-list term matches, so the gate no longer means what was
-  published.
+  compares another type, can widen what an allow-list term matches, so the gate no longer means
+  what was published. A database type change within one Malloy type does not refuse a gated source
+  either: an `INT` widened to `BIGINT` is a number before and after, so the gate compares the same
+  values the same way.
 
 The service design refuses a part for any type or collation change. This doc matches it for a
-change of Malloy type and for every change a gate can see, and differs for a database type change
+change of Malloy type anywhere and for a collation change on a gated column, and differs for a database type change
 within one Malloy type and a collation change on an ungated column (open question 3).
 
 ## 11. Field-level refusal (later)
@@ -551,7 +562,7 @@ today's behaviour turns `refuseOnDrift` off.
    built table keeps serving its last good copy" then holds for extracts, and for a stored source
    whose refresh fails while its definition still compiles.
 3. **Type and collation changes (to settle with the service).** **Recommend** refusing for a change
-   of Malloy type and for any change on a column a gate compares, and no finding for a database
+   of Malloy type and for a collation change on a column a gate compares, and no finding for a database
    type change within one Malloy type or a collation change on an ungated column (section 10). The
    service design refuses for any type or collation change; the cases left are ones where the model
    reads the same values the same way.
