@@ -19,7 +19,7 @@ import {
    beginStorageRead,
    cutByTruncation,
    enableStorageReadLogging,
-   isStorageReadLogEmptyingForTesting,
+   nextStorageReadLogEmptyingForTesting,
    setStorageReadLogMaxRowsForTesting,
    type StorageRead,
 } from "./storage_read";
@@ -508,16 +508,18 @@ describe("a storage read's numbers", () => {
       // moment and begin the next read in it. Nothing waits for the
       // truncation, so the read either is granted after it (a whole count)
       // or during it (log_emptied): never a count missing its deleted rows.
+      // The hook resolves as the emptying begins, before it can finish, so
+      // the next read begins inside it however fast the truncation is.
+      const emptying = nextStorageReadLogEmptyingForTesting();
       const first = measured(
          sessions[0],
          `SELECT count(*) FROM '${url("a.parquet")}?run=${randomUUID()}'`,
       );
-      let settled = false;
-      void first.then(() => (settled = true));
-      while (!isStorageReadLogEmptyingForTesting()) {
-         if (settled) throw new Error("never saw the log being emptied");
-         await new Promise((resolve) => setImmediate(resolve));
-      }
+      const sawEmptying = await Promise.race([
+         emptying.then(() => true),
+         first.then(() => false),
+      ]);
+      if (!sawEmptying) throw new Error("never saw the log being emptied");
       const file = `${url("b.parquet")}?run=${randomUUID()}`;
       const next = beginStorageRead();
       const seen = await serverSaw("b.parquet", async () => {
