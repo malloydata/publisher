@@ -1,55 +1,26 @@
 // The app's words and number formats. No DOM here: `node --test words.test.mjs` covers it.
 //
-// GLOSSARY is the same list as "The words" in eval-loop/workflows/concepts.md, in the app's vocabulary.
-// A word the app uses that is not here is a bug: add it, or use one that is.
+// GLOSSARY: the few words the app cannot avoid, each said in plain words. The workflows use the same words
+// (eval-loop/workflows/concepts.md, "The words"). A page explains any other word where it uses it.
 export const GLOSSARY = [
-  { term: 'Target', plain: 'The package being optimized. This app covers one target.' },
-  { term: 'Domain', plain: 'A source the package publishes: an entry point its index.malloy exposes. Each has a freshness target and a tail target; nothing is set per query.' },
-  { term: 'Tail target', plain: 'The time a domain’s slowest 5% of runs, each report tile on its slowest repeat, and each report’s load must stay under. 1 second unless the domain sets its own.' },
-  { term: 'Report load time', plain: 'An estimate of how long a report takes to show every tile: its tiles share a few parallel slots and load in waves, each as long as its slowest tile.' },
-  { term: 'Set', plain: 'The target’s questions and their keys. Only questions whose state is selected are measured.' },
-  { term: 'Question', match: ['questions'], plain: 'One thing a person might ask the model. Storage calls it a case.' },
-  { term: 'Key', match: ['keys', 'golden'], plain: 'A question’s answer key, also called a golden: the value or rows that are right, or, for a question the data cannot answer, the refusal that is right. A question’s page and an answer’s page show the key, with the two queries it was derived by. Only modelers can open this app. The agent that edits the model reads the dev keys and never a holdout or test key, and no script prints one.' },
-  { term: 'Canonical query, verify query', match: ['canonical query', 'verify query', 'derivations'], plain: 'The two ways a key was derived. The canonical query computes the answer on a frozen copy of the model. The verify query computes it again another way. A key is verified on its own only when both returned the same rows.' },
-  { term: 'Key status', plain: 'Verified: the key is scored. Needs review: a person must accept or reject it before it is scored. Provisional: nobody has checked it, so it is not scored. Rejected in review: a person rejected it. No key: the question has none.' },
-  { term: 'Scorable', match: ['scored', 'not scored'], plain: 'A question whose key is verified. Only its answers get a verdict. A run does not answer a question that cannot be scored.' },
-  { term: 'Split', match: ['dev', 'holdout', 'test split'], plain: 'The use a question has, chosen once. Dev questions are read, keys included, to choose an edit. Holdout questions are scored and their keys never read; they guard the keep rule. Test questions are reported, their keys never read, and never used to decide anything, so theirs is the honest number.' },
-  { term: 'Run', match: ['workflow run', 'runs'], plain: 'One request, start to finish: for example "improve quality on this package". Its full name is a workflow run. It can hold several workflows, one after another.' },
-  { term: 'Step', match: ['steps'], plain: 'One thing a run did: start a workflow, take a measurement, run a command. A step that stopped says why, when the run recorded a reason. “No end recorded” means the run never said the step ended: its computer was lost, or the run was cut off.' },
-  { term: 'Retried', match: ['failed once'], plain: 'A command that failed and then passed when the run ran it again. It is not a stop: the run went on. A run reads as stopped only when its workflow ended stopped, or never recorded an end.' },
-  { term: 'Measurement', match: ['measurements'], plain: 'One eval run (every question answered once and judged) or one replay (every workload query timed). The app names one by when it ran and which model it measured.' },
-  { term: 'Try', match: ['tries', 'try 1', 'try 2'], plain: 'One of the two measurements of a check. The same model is measured twice, try 1 and try 2, so that chance can be told from a real change.' },
-  { term: 'Answer', match: ['answers'], plain: 'One question answered once in one measurement, with its verdict.' },
-  { term: 'Verdict', plain: 'The judge’s decision on one answer. Match is right. No match is wrong. Near match is neither: it is scored, and counts as not right. No verdict means the answer was cut off, errored, was set aside, or the question has no usable key.' },
-  { term: 'Check', match: ['checks'], plain: 'Two measurements (tries) of the same model, compared. A quality number counts only from a valid check. Storage calls the tries run a and run b.' },
-  { term: 'VALID, INVALID, unverified', match: ['valid', 'invalid'], plain: 'A check is INVALID when the harness failed, not the model: too many answers had no verdict, the judge doubted too many keys, or a run failed. One measurement on its own is unverified.' },
-  { term: 'Flip', match: ['flips', 'flipped'], plain: 'A question that passed in one measurement of a check and failed in the other. Each flip has a class that says who fixes it: the model, the set, the harness, or nobody.' },
-  { term: '95% range', match: ['range'], plain: 'Where the true pass rate plausibly lies, given how few questions were scored. Two ranges that overlap do not show a difference.' },
-  { term: 'Candidate', match: ['candidates'], plain: 'One attempt to improve the target: a set of edits, measured against the model it started from.' },
-  { term: 'Base', plain: 'The model a candidate started from: the published model, or the last kept candidate of the same run.' },
-  { term: 'Targets of a candidate', match: ['targets'], plain: 'The dev questions a candidate is meant to fix, named before it is measured.' },
-  { term: 'Keep rule', plain: 'What decides a quality candidate. It is kept only if its targets never fail on it, the evidence is strong enough, and no other question regresses. Otherwise it is rejected, or inconclusive when its targets never failed but the runs allowed could not show a fix.' },
-  { term: 'Rerun', match: ['reruns'], plain: 'A measurement of only some questions, which the keep rule asked for.' },
-  { term: 'Selection', match: ['focus', 'focus questions'], plain: 'The questions one measurement answers, and the rule that picked them. All is every question in the set. Focus is a candidate’s targets, every holdout question that passed both tries of the baseline check, and a fixed sample of as many dev questions that did: what the keep rule needs, and no more. Rerun is the questions the keep rule asked to rerun. When focus would be too thin to guard the keep rule, the candidate is measured on every question, and the measurement says why.' },
-  { term: 'Recently asked', match: ['asked recently'], plain: 'The stored questions people asked in the 7 days before a check, found by the log samples. The quality headline is how many of those passed, on the holdout and test questions only, because no edit was chosen from them. A question counts as passed when every try that scored it passed. Each window holds different questions, so two checks are compared only by whether their ranges overlap.' },
-  { term: 'Headline', match: ['too few'], plain: 'The quality number the Overview leads with. It is never a rate over fewer than 10 questions: one question right out of one is not 100%. The app uses the recently asked questions when the latest valid check scored 10 or more of them, else the test split when it has 10 or more, else every split together, and it says which and why.' },
-  { term: 'Confirm check', plain: 'A check of every question with every kept edit, made before the pull request when the candidates were measured on focus questions. No question that passed both tries of the baseline check may fail on both of its tries. Its test split is the number the pull request reports.' },
-  { term: 'Role', plain: 'What a measurement was for: baseline (the base model), candidate (the edited copy) or confirm (the candidate once a person published it: merged into the package, or published as a test package or a version not made latest). A confirm check of the kept edits is a candidate measurement of every question.' },
-  { term: 'Workload', plain: 'The target’s queries for a latency measurement, with how often each ran.' },
-  { term: 'Replay', match: ['replays'], plain: 'A latency measurement: each workload query run cold (no result cache) three times. A query’s time is the median of the three.' },
-  { term: 'Typical query', match: ['typical'], plain: 'The time half of the workload’s queries finish within (the median, or p50). A query the workload runs ten times counts ten times.' },
-  { term: 'Slowest 5%', match: ['p95'], plain: 'The time the slowest one in twenty queries take or exceed (the 95th percentile, or p95), counted the same way.' },
-  { term: 'Noise band', match: ['band'], plain: 'The fastest to the slowest of a query’s repeats. A change smaller than the band is noise.' },
-  { term: 'Stored table', match: ['served from', 'answered by'], plain: 'A table Publisher built ahead of time so a query does not have to compute its answer in the warehouse. A query not answered by one was answered by the warehouse, live.' },
-  { term: 'Option', match: ['options'], plain: 'One set of tables the latency simulator scored: stored copies of sources, rollups, or both, with each query’s predicted time before and after and the time its builds take. A latency candidate writes one.' },
-  { term: 'Stored copy', match: ['stored copies', 'stored source'], plain: 'A source kept as a table in storage, rebuilt on a schedule. The model does not change: the same source, dimensions and measures, read from storage instead of the warehouse. Its data is as of its last build.' },
-  { term: 'Latency goal', plain: 'What an improve-latency run tries for: lower latency for each query a person runs (the typical query, the slowest 5%, the share over 1 second), with every answer unchanged. Build time is a limit it must stay within, never weighed against the time saved.' },
-  { term: 'Build budget', plain: 'The most warehouse time a day’s table builds may take: one hour unless the run was told otherwise. An option over it is not chosen. Build time is a limit, never subtracted from the time the tables save.' },
-  { term: 'Refresh', match: ['refreshed', 'cadence'], plain: 'One rebuild of an option’s tables. How often they are rebuilt (once a day unless the run was told otherwise) decides how old the data a query reads can be, and how much build time a day the option takes.' },
-  { term: 'Bytes read', match: ['bytes'], plain: 'How much data the warehouse read to answer a query, or to build a table. It is what a warehouse that bills by data read charges for, so the app shows it beside time. A day’s bytes count each query as often as the workload runs it. “Not recorded” means the warehouse reported none for that replay; it is never shown as zero.' },
-  { term: 'Build cost', plain: 'What one refresh of an option’s tables takes from the warehouse: its time and the bytes it reads. The app shows cost in time and bytes, never in money.' },
-  { term: 'Log sample', plain: 'One read of the logs over a window, to find the questions people ask.' },
-  { term: 'Entities found', match: ['search missed', 'search found', 'not checkable', 'recall'], plain: 'The model entities a question’s key names (a source, dimension, measure, view or join) that came back from search (get_context) to the answerer. Where the key names two alternatives, one is enough. The share is pooled: entities found out of entities needed, over every checked answer. A key that names no entity cannot be checked, and is never counted as found.' },
+  { term: 'Run', match: ['runs'], plain: 'One request to the eval loop, start to finish: for example "improve quality on this package".' },
+  { term: 'Step', match: ['steps'], plain: 'One thing a run did: start a workflow, take a measurement, run a command. “No end recorded” means the run never said the step ended.' },
+  { term: 'Measurement', match: ['measurements'], plain: 'One pass over the questions (each answered once and judged) or over the workload queries (each timed).' },
+  { term: 'Check', match: ['checks', 'try 1', 'try 2', 'tries'], plain: 'The same model measured twice, try 1 and try 2, so a lucky answer is not taken for a real change. A quality number counts only from a valid check.' },
+  { term: 'Key', match: ['keys', 'golden'], plain: 'The right answer to a question, found by two different queries that returned the same rows. Only a verified key is scored.' },
+  { term: 'Split', match: ['dev', 'holdout', 'test split'], plain: 'Each question’s one use, chosen once: dev (read to choose an edit), holdout (catches an edit that breaks something else) or test (never used to decide, so its number is the honest one).' },
+  { term: 'Verdict', plain: 'The judge’s call on one answer: right, wrong, near match (counted as wrong), or none when the answer was cut off or errored.' },
+  { term: 'Flip', match: ['flips', 'flipped'], plain: 'A question that one try got right and the other got wrong.' },
+  { term: 'Candidate', match: ['candidates'], plain: 'One change tried to improve the package: an edit to the model, or a set of tables to build.' },
+  { term: 'Keep rule', plain: 'An edit is kept only when the questions it targets pass more often with it and no question that always passed starts to fail.' },
+  { term: 'Focus questions', match: ['focus'], plain: 'A smaller list of questions an edit is measured on: its targets, plus a sample of questions that already passed, to catch breakage.' },
+  { term: 'Replay', match: ['replays'], plain: 'A latency measurement: each workload query run cold (no result cache) three times. Its time is the middle of the three.' },
+  { term: 'Typical query', match: ['p50', 'typical'], plain: 'The time half the queries finish within (p50). A query the workload runs ten times counts ten times.' },
+  { term: 'Slowest 5%', match: ['p95'], plain: 'The time one query in twenty takes or exceeds (p95).' },
+  { term: 'Noise band', match: ['band'], plain: 'The fastest to the slowest of a query’s three timed runs. A change smaller than the band is noise.' },
+  { term: 'Stored table', match: ['stored copy', 'rollup'], plain: 'A table Publisher builds ahead of time, so a query reads it instead of computing its answer in the database. A rollup stores a measure already added up by a few fields.' },
+  { term: 'Build budget', plain: 'The most database time a day’s table builds may take. A set of tables over it is not chosen.' },
+  { term: 'Search found', match: ['search missed', 'not checkable'], plain: 'How much of what a question needs (the sources, fields and views its key names) the search tool returned to the agent.' },
 ]
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
@@ -280,9 +251,33 @@ export function errorText(error) {
     try {
       const m = JSON.parse(text.slice(at)).message
       if (m) return String(m)
-    } catch { /* not JSON: fall through */ }
+    } catch {
+      // A stored error is often cut short, so its JSON never closes: take the message as far as it goes.
+      const cut = /"message"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(text.slice(at))
+      if (cut) return `${cut[1].replace(/\\(.)/g, (_, ch) => ch).slice(0, 300)}…`
+    }
   }
   return text.split('\n')[0].slice(0, 200)
+}
+/**
+ * Which baseline a confirm replay is compared with, in one line. `basis` is the model's `baseline_basis`: 'beside'
+ * (replayed beside the confirm) or 'same_run' (replayed in the same workflow run) are on the same server; anything
+ * else is the candidate's earlier baseline, from another server session.
+ */
+export const baselineLine = (basis) => (basis === 'beside' || basis === 'same_run'
+  ? 'Compared with the baseline replayed on the same server, in the same run.'
+  : 'Compared with the earlier baseline, from another server session. Part of the difference may be the server, not the change.')
+/**
+ * Why a confirm replay refused a change, one line per query: a query that ran on the base and failed with the new
+ * tables, or returned different rows. `pairs` are candidate_pairs rows. Empty when no query explains it.
+ */
+export function refusalLines(pairs) {
+  const text = (p) => `“${String(p.query_text || p.query_id || '').replace(/\s+/g, ' ').trim()}”`
+  return (pairs || []).flatMap((p) => {
+    if (p.candidate_error && !p.base_error) return [`${text(p)} ran on the base and failed with the new tables: ${errorText(p.candidate_error)}`]
+    if (p.base_ms != null && p.candidate_ms != null && (p.same_rows === false || p.same_rows === 'false')) return [`${text(p)} returned different rows with the new tables.`]
+    return []
+  })
 }
 /** Where a question came from, without a file path or a commit: "The logs, Nov 30 to Dec 3" or "Written with the package". */
 export function sourceWords(source) {
@@ -337,12 +332,12 @@ export function notScored(q, latest) {
  * names each answer's group (`retrieval_group`); these are its words.
  */
 export const SEARCH_GROUPS = [
-  { key: 'found_right', label: 'Search found everything, answer right', who: 'Nothing to fix.' },
-  { key: 'found_wrong', label: 'Search found everything, answer wrong', who: 'The answerer had what it needed and built or read the answer wrong: the last part of the work.' },
-  { key: 'missed_right', label: 'Search missed something, answer right anyway', who: 'The answerer reached the data another way, or the key names more than the answer needs.' },
-  { key: 'missed_wrong', label: 'Search missed something, answer wrong', who: 'A gap the model owner can fix: the model’s docs did not let search find what the question needs.' },
+  { key: 'found_right', label: 'Right, and search found everything it needed', who: 'Nothing to fix.' },
+  { key: 'found_wrong', label: 'Wrong, though search found everything it needed', who: 'The agent had the data and built or read the answer wrong.' },
+  { key: 'missed_right', label: 'Right, though search missed something', who: 'The agent found the data another way, or the key names more than the answer needs.' },
+  { key: 'missed_wrong', label: 'Wrong, and search missed something', who: 'The model’s docs did not let search find what the question needs. The model owner can fix this.' },
 ]
-export const SEARCH_WORDS = { ...Object.fromEntries(SEARCH_GROUPS.map((g) => [g.key, g.label])), not_checkable: 'Not checkable: the key names no entity', not_scored: 'Not scored' }
+export const SEARCH_WORDS = { ...Object.fromEntries(SEARCH_GROUPS.map((g) => [g.key, g.label])), not_checkable: 'Not checked: the key names nothing in the model', not_scored: 'Not scored' }
 /** "k of n entities found", for one answer or pooled over many. Null when nothing was needed. */
 export function entitiesFound(found, needed) {
   if (!needed) return null
@@ -565,3 +560,109 @@ export function groupTries(rows) {
 export const tryWords = (t) => `${of(t.passed, t.questions) ?? 'Not scored'}${t.passed == null ? '' : ' right'}, measured in ${plural(t.parts.length, 'part')}`
 /** Whether stored text was cut when it was stored (record.py's CUT mark). */
 export const wasCut = (text) => / \[…\]$/.test(String(text || ''))
+
+// ---- The three stories: traffic, quality over time, latency over time ----
+/** "People ran 18 different queries 104 times, on 3 sources, and asked 12 questions." Null when nothing is recorded. */
+export function trafficLine({ queries = 0, runs = 0, sources = 0, asks = 0 } = {}) {
+  const parts = []
+  if (runs) parts.push(`People ran ${plural(queries, 'different query', 'different queries')} ${runs === 1 ? 'once' : `${runs} times`}, on ${plural(sources, 'source')}`)
+  if (asks) parts.push(`${runs ? 'and asked' : 'People asked'} ${plural(asks, 'question')}`)
+  return parts.length ? `${parts.join(', ')}.` : null
+}
+/** One scored try of the model in use, in a sentence: "18 of 20 answers right (90%). Search found 84% of what they needed." */
+export function qualityNow(p) {
+  if (!p || !p.scored) return null
+  const found = p.entities_needed ? ` Search found ${pct(p.entities_found / p.entities_needed)} of what they needed.` : ''
+  return `${of(p.passed, p.scored)} answers right (${pct(p.passed / p.scored)}).${found}`
+}
+/** The latest replay in a sentence: "Typical query 0.84 s, slowest 5% 3.20 s; 22% of runs take over 1 second." */
+export function latencyNow(m) {
+  if (!m || m.p50_ms == null) return null
+  const over = m.share_instant == null ? '' : `; ${pct(1 - Number(m.share_instant))} of runs take over 1 second`
+  return `Typical query ${secs(m.p50_ms)}, slowest 5% ${secs(m.p95_ms)}${over}.`
+}
+/** A change on a trend chart, in two or three words: "Edit rejected", "Tables proposed". The reason after a colon is left to the list. */
+export const changeMark = (c) => `${c.kind === 'latency' ? 'Tables' : 'Edit'} ${String(c.status_label || c.status || 'tried').split(':')[0].trim().toLowerCase()}`
+/**
+ * Where each change goes on a trend: on the last point measured at or before it (or the first, when it came before
+ * every point). `times` are the points' times, oldest first; `changes` are { at, text }. Two changes on one point are
+ * said as a count. Returns [{ index, text }], in point order.
+ */
+export function marksOn(times, changes) {
+  const t = (v) => new Date(v).getTime()
+  const at = new Map()
+  for (const c of changes || []) {
+    if (!c.at || !times.length || Number.isNaN(t(c.at))) continue
+    let i = -1
+    times.forEach((x, k) => { if (t(x) <= t(c.at)) i = k })
+    i = Math.max(0, i)
+    at.set(i, [...(at.get(i) || []), c.text])
+  }
+  return [...at].sort((a, z) => a[0] - z[0]).map(([index, texts]) => ({ index, text: texts.length === 1 ? texts[0] : `${texts.length} changes tried` }))
+}
+
+// ---- The rules each page is measured by, read from the recorded rows ----
+/**
+ * The quality rules, one line each: what the questions are, how each model is measured, the keep rule and the
+ * smallest rate shown. `c` is the app's count of the questions: { live, scorable, splits: [{ split, n }] }.
+ */
+export function qualityRules(c) {
+  const n = (s) => (c?.splits || []).find((x) => x.split === s)?.n || 0
+  const uses = [n('dev') && `${n('dev')} dev questions are read to choose an edit`, n('holdout') && `${n('holdout')} holdout questions catch an edit that breaks something else`,
+    n('test') && `${n('test')} test questions are never used to decide, so theirs is the honest number`].filter(Boolean)
+  return [
+    c?.live ? `Questions: ${plural(c.live, 'question')}${c.scorable < c.live ? `, ${c.scorable} with a key that can be scored` : ''}. A key is the right answer, found by two queries that agree.` : null,
+    uses.length ? `${cap1(uses.join('. '))}.` : null,
+    'Every model is measured twice, so a lucky answer is not taken for a real change.',
+    'Keep rule: an edit is kept only when the questions it targets pass more often with it, and no question that always passed starts to fail.',
+    `A rate is never shown over fewer than ${MIN_HEADLINE} questions.`,
+  ].filter(Boolean)
+}
+/** How often tables are rebuilt, in words: "once a day", "every hour", "3 times a day". */
+export function cadenceWords(perDay) {
+  const n = Number(perDay)
+  if (perDay == null || perDay === '' || !Number.isFinite(n) || n <= 0) return null
+  if (n === 1) return 'once a day'
+  if (n === 24) return 'every hour'
+  return n > 1 ? `${Math.round(n * 10) / 10} times a day` : `every ${Math.round(1 / n)} days`
+}
+/** "1 hour", "2 hours", or "45 min 0 s" for a time that is not whole hours. */
+export const hoursWords = (ms) => (Number(ms) % 3600000 === 0 ? plural(Number(ms) / 3600000, 'hour') : dur(Number(ms) / 1000))
+/**
+ * The latency rules, one line each, with the values the recorded run used. `o` is a simulated option (its budget,
+ * refresh rate and slow-query line); `domains` the per-source targets. A line whose value was not recorded is left out.
+ */
+export function latencyRules(o, domains = []) {
+  const slow = o?.slow_query_ms != null ? secs(o.slow_query_ms).replace(/^1\.00 s$/, '1 second') : '1 second'
+  const cadence = cadenceWords(o?.refreshes_per_day)
+  const fresh = [...new Set((domains || []).map((d) => d.freshness_hours).filter((v) => v != null).map(Number))]
+  const tails = [...new Set((domains || []).map((d) => d.tail_ms).filter((v) => v != null).map(Number))]
+  return [
+    `Goal: lower the typical query time (p50), the slow-query time (p95), and the share of runs over ${slow}.`,
+    'Answers must not change: a change that alters any query’s rows is rejected.',
+    o?.max_build_ms_per_day != null ? `Build budget: at most ${hoursWords(o.max_build_ms_per_day)} of table builds a day.` : null,
+    cadence ? `Freshness: tables refresh ${cadence}${fresh.length === 1 ? `, so data is at most ${fresh[0]} hours old` : ''}.` : null,
+    tails.length === 1 ? `Each source’s target: its slowest 5% of runs under ${secs(tails[0]).replace(/^1\.00 s$/, '1 second')}.` : tails.length > 1 ? 'Each source has its own target for its slowest 5% of runs.' : null,
+    'Priority: queries that run more often are fixed first.',
+  ].filter(Boolean)
+}
+/** How many times a replay times each query. Fixed by the replay (eval.py replay): a warm-up, then three timed runs. */
+export const TIMED_RUNS = 3
+/** The workload in one line: "18 different queries, 104 runs a day. Each is timed 3 times, cold." Null with no queries. */
+export function workloadLine({ queries = 0, runs = null } = {}) {
+  if (!queries) return null
+  return `${plural(queries, 'different query', 'different queries')}${runs ? `, ${runs} runs a day` : ''}. Each is timed ${TIMED_RUNS} times, cold (no result cache).`
+}
+
+// ---- Bytes read: shown only where the database reported them ----
+/** Whether a list of byte counts was recorded: 'none', 'some' or 'all'. An empty list is 'none'. */
+export function bytesKnown(values) {
+  const have = (values || []).filter((v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v))).length
+  return !have ? 'none' : have === values.length ? 'all' : 'some'
+}
+/** Said once, where cost is shown, when no row has bytes. `db` names the database when the rows record it. */
+export const noBytesNote = (db) => `${db || 'This database'} doesn’t report how much data a query reads, so cost here is time only.`
+/** Said once under a table where some rows have bytes and some do not. */
+export const SOME_BYTES_NOTE = 'A dash means the database reported no bytes for that row.'
+/** A byte count in a table cell: its size, or a dash when it was not reported. */
+export const bytesCell = (v) => bytes(v) ?? '–'

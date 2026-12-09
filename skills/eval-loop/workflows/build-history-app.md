@@ -9,8 +9,8 @@ candidate and what became of it, and the pull requests. A person picks the
 target on the Overview (it stays in the address as `?target=<target>`), then
 can open any run, then a measurement in it, then one answer (the question,
 the verdict, the judge's reason, the answer and its final query), and any
-question or candidate from wherever it is named. Its Glossary page defines
-every word it uses. It is its own package so a target's model never reads its
+question or candidate from wherever it is named. Its "What the words mean"
+page defines the few terms it cannot avoid. It is its own package so a target's model never reads its
 own history.
 
 When every batch is merged into its keyed table, the model is the same after
