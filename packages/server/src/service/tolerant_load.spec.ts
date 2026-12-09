@@ -452,6 +452,37 @@ describe("a strict load", () => {
    });
 });
 
+describe("a stored source whose definition no longer compiles", () => {
+   it("is refused with its rollup, never answered from a table, and the rest of its file still plans and serves", async () => {
+      const pkg = await load({
+         "m.malloy": [
+            "##! experimental.persistence",
+            '#(materialize) name="gone_summary"',
+            "source: gone is duckdb.table('data/gone.csv') -> {",
+            "  group_by: a",
+            "  aggregate: n is count()",
+            "}",
+            "source: over_gone is gone extend {}",
+            '#(materialize) name="kept_summary"',
+            `source: kept is ${T} -> {`,
+            "  group_by: name",
+            "  aggregate: n is count()",
+            "}",
+            "",
+         ].join("\n"),
+      });
+      expect(summary(pkg.getLoadFindings())).toEqual([
+         "source load-table-missing gone",
+         "source load-dependency-refused over_gone",
+      ]);
+      const answer = await refusal(count(pkg, "m.malloy", "gone"));
+      expect(answer.status).toBe(409);
+      expect(await count(pkg, "m.malloy", "kept")).toBe(2);
+      const planned = JSON.stringify(pkg.getBuildPlan());
+      expect(planned).not.toContain("gone_summary");
+   });
+});
+
 describe("a published version's manifest bind", () => {
    it("refuses a file that stopped compiling instead of keeping its last compiled model (no stale)", async () => {
       const pkg = await load({

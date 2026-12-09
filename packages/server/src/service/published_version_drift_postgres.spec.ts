@@ -1,0 +1,206 @@
+// Copyright (c) Credible Data Inc.
+// SPDX-License-Identifier: MIT
+
+/**
+ * Schema drift under a published version on Postgres (docs/schema-drift.md,
+ * the service design's §2 rows): a column dropped, a table dropped and a
+ * grant revoked, each refusing only the sources that read what changed, the
+ * rest serving. The version's connection logs in as its own role, so a
+ * `REVOKE SELECT` from that role is the revoked grant. Skipped unless
+ * PUBLISHER_TEST_POSTGRES_URL names a server this test may create roles and
+ * schemas on.
+ */
+import {
+   afterAll,
+   beforeAll,
+   beforeEach,
+   describe,
+   expect,
+   it,
+} from "bun:test";
+import { randomBytes } from "crypto";
+import * as fs from "fs";
+import * as path from "path";
+import { Client } from "pg";
+import { RefusedPartError } from "../errors";
+import type { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
+import type { ResourceRepository } from "../storage/DatabaseInterface";
+import {
+   disposeTempStorage,
+   openTempStorage,
+} from "../test_helpers/temp_storage";
+import { writePackageFiles } from "../test_helpers/temp_package";
+import { unrecordedAudit } from "./access_record";
+import { Environment } from "./environment";
+import type { Package } from "./package";
+
+const POSTGRES_URL = process.env.PUBLISHER_TEST_POSTGRES_URL;
+const SCHEMA = "drift_fixture";
+const ROLE = "drift_reader";
+const PASSWORD = randomBytes(12).toString("hex");
+const PKG = "sales";
+
+const MODEL = [
+   "source: orders is warehouse.table('drift_fixture.orders') extend {",
+   "  dimension: d is discount",
+   "}",
+   "source: users is warehouse.table('drift_fixture.users')",
+   "source: by_user is users extend {",
+   "  join_many: o is orders on id = o.user_id",
+   "}",
+   "",
+].join("\n");
+
+describe.skipIf(!POSTGRES_URL)(
+   "a published version whose Postgres tables change under it",
+   () => {
+      let admin: Client;
+      let root: string;
+      let db: DuckDBConnection;
+      let repo: ResourceRepository;
+      let env: Environment;
+
+      async function count(pkg: Package, source: string): Promise<number> {
+         const result = await pkg
+            .getModel("model.malloy")!
+            .runQuery(unrecordedAudit(), {
+               query: `run: ${source} -> { aggregate: c is count() }`,
+            });
+         return Number(
+            (result as unknown as { compactResult: { c: number }[] })
+               .compactResult[0].c,
+         );
+      }
+
+      async function published(): Promise<Package> {
+         const location = path.join(root, "source");
+         writePackageFiles(
+            location,
+            { "model.malloy": MODEL },
+            { manifest: { name: PKG, version: "1.0.0" } },
+         );
+         const { loaded } = await env
+            .getVersionService()!
+            .publish(
+               PKG,
+               async (staging) =>
+                  fs.promises.cp(location, staging, { recursive: true }),
+               { sourceLocation: location, promotion: "on-publish" },
+            );
+         expect(loaded.getLoadFindings()).toEqual([]);
+         return loaded;
+      }
+
+      const recheck = () => env.getVersionService()!.recheck(PKG, "1.0.0");
+
+      beforeAll(async () => {
+         admin = new Client({ connectionString: POSTGRES_URL });
+         await admin.connect();
+      });
+
+      afterAll(async () => {
+         await admin.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
+         await admin.query(`DROP OWNED BY ${ROLE}`).catch(() => {});
+         await admin.query(`DROP ROLE IF EXISTS ${ROLE}`).catch(() => {});
+         await admin.end();
+      });
+
+      beforeEach(async () => {
+         await env?.closeAllConnections().catch(() => {});
+         if (root) await disposeTempStorage({ db, root });
+         await admin.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`);
+         await admin.query(`DROP OWNED BY ${ROLE}`).catch(() => {});
+         await admin.query(`DROP ROLE IF EXISTS ${ROLE}`);
+         await admin.query(`CREATE ROLE ${ROLE} LOGIN PASSWORD '${PASSWORD}'`);
+         await admin.query(`CREATE SCHEMA ${SCHEMA}`);
+         await admin.query(
+            `CREATE TABLE ${SCHEMA}.orders AS SELECT g AS id, g AS user_id, 0.1::numeric AS discount FROM generate_series(1, 3) g`,
+         );
+         await admin.query(
+            `CREATE TABLE ${SCHEMA}.users AS SELECT g AS id FROM generate_series(1, 2) g`,
+         );
+         await admin.query(`GRANT USAGE ON SCHEMA ${SCHEMA} TO ${ROLE}`);
+         await admin.query(
+            `GRANT SELECT ON ALL TABLES IN SCHEMA ${SCHEMA} TO ${ROLE}`,
+         );
+         ({ root, db, repo } = await openTempStorage("version-drift-pg-", {
+            id: "env-1",
+            name: "testEnv",
+         }));
+         const url = new URL(POSTGRES_URL!);
+         url.username = ROLE;
+         url.password = PASSWORD;
+         env = await Environment.create("testEnv", path.join(root, "env"), [
+            {
+               name: "warehouse",
+               type: "postgres",
+               postgresConnection: { connectionString: url.toString() },
+            },
+         ] as never);
+         env.bindVersions(repo, "env-1", {
+            downloaderFor: (_p, location) => async (staging) => {
+               await fs.promises.cp(location, staging, { recursive: true });
+            },
+         });
+      });
+
+      afterAll(async () => {
+         await env?.closeAllConnections().catch(() => {});
+         if (root) await disposeTempStorage({ db, root });
+      });
+
+      it("a column dropped: refuses the source reading it and the source joining it; the rest serves", async () => {
+         await published();
+         await admin.query(`ALTER TABLE ${SCHEMA}.orders DROP COLUMN discount`);
+         const pkg = await recheck();
+         expect(
+            pkg.getLoadFindings().map((f) => [f.code, f.location?.sourceName]),
+         ).toEqual([
+            ["load-compile-failed", "orders"],
+            ["load-dependency-refused", "by_user"],
+         ]);
+         expect(pkg.getLoadFindings()[0].detail?.tableColumn).toBe("discount");
+         expect(await count(pkg, "users")).toBe(2);
+         await expect(count(pkg, "orders")).rejects.toBeInstanceOf(
+            RefusedPartError,
+         );
+      });
+
+      it("a table dropped: refuses the sources on it and what joins it", async () => {
+         await published();
+         await admin.query(`DROP TABLE ${SCHEMA}.orders`);
+         const pkg = await recheck();
+         expect(
+            pkg.getLoadFindings().map((f) => [f.code, f.location?.sourceName]),
+         ).toEqual([
+            ["load-table-missing", "orders"],
+            ["load-dependency-refused", "by_user"],
+         ]);
+         expect(pkg.getLoadFindings()[0]).toMatchObject({
+            cause: "origin",
+            detail: { connection: "warehouse", table: "drift_fixture.orders" },
+         });
+         expect(await count(pkg, "users")).toBe(2);
+      });
+
+      it("a grant revoked: refuses the parts reading that table as load-table-unreadable (cause connection)", async () => {
+         await published();
+         await admin.query(`REVOKE SELECT ON ${SCHEMA}.orders FROM ${ROLE}`);
+         const pkg = await recheck();
+         expect(
+            pkg
+               .getLoadFindings()
+               .map((f) => [f.code, f.cause, f.location?.sourceName]),
+         ).toEqual([
+            ["load-table-unreadable", "connection", "orders"],
+            ["load-dependency-refused", "origin", "by_user"],
+         ]);
+         expect(await count(pkg, "users")).toBe(2);
+         // Restored, a reload re-checks it and it serves again.
+         await admin.query(`GRANT SELECT ON ${SCHEMA}.orders TO ${ROLE}`);
+         const reloaded = await env.getPackage(PKG as never, true);
+         expect(reloaded.getLoadFindings()).toEqual([]);
+         expect(await count(reloaded, "orders")).toBe(3);
+      });
+   },
+);

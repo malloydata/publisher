@@ -128,6 +128,7 @@ import {
 import { applyExtensionSessionSettings } from "./duckdb_session_setup";
 import type { LoadFinding } from "./load_findings";
 import {
+   confirmUnreadableTables,
    packageRefusal,
    refusalFindings,
    strictFindings,
@@ -2059,6 +2060,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          cause: tolerant ?? ("model_text" as const),
          detectedAt: new Date().toISOString(),
       };
+      if (tolerant) {
+         await confirmUnreadableTables(outcome, (name) =>
+            malloyConfig.connections.lookupConnection(name),
+         );
+      }
       const refusals = tolerant
          ? refusalFindings(outcome, findingContext)
          : new Map<string, LoadFinding[]>();
@@ -4564,6 +4570,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
 
       assertOutcomeStagesAvailable(outcome);
       assertServingIdentityShipped(outcome);
+      if (tolerant) {
+         await confirmUnreadableTables(outcome, (name) =>
+            this.malloyConfig.connections.lookupConnection(name),
+         );
+      }
       const refusals = tolerant
          ? this.refusalsOf(outcome)
          : new Map<string, LoadFinding[]>();

@@ -314,3 +314,45 @@ export function strictFindings(
       );
    });
 }
+
+/**
+ * A table a load could not read, on a dialect whose schema read hides a
+ * table the role may not read (Postgres reads columns from
+ * `information_schema`, which lists only what the role has a privilege on):
+ * when its catalog still has the table, the read was refused for permission,
+ * so its parts are `load-table-unreadable` (a revoked grant), not missing.
+ * Rewrites those parts in place. A probe that fails leaves a part as it is.
+ */
+export async function confirmUnreadableTables(
+   outcome: Pick<LoadPackageOutcome, "models">,
+   lookupConnection: (name: string) => Promise<unknown>,
+): Promise<void> {
+   for (const model of outcome.models) {
+      for (const part of model.refused ?? []) {
+         if (
+            part.code !== "load-table-missing" ||
+            part.connection === undefined ||
+            part.table === undefined
+         ) {
+            continue;
+         }
+         try {
+            const connection = (await lookupConnection(part.connection)) as {
+               dialectName?: string;
+               runSQL(
+                  sql: string,
+               ): Promise<{ rows: Record<string, unknown>[] }>;
+            };
+            if (connection.dialectName !== "postgres") continue;
+            const literal = `'${part.table.replace(/'/g, "''")}'`;
+            // Malloy's Postgres connection reads each row from a `row` column.
+            const { rows } = await connection.runSQL(
+               `SELECT json_build_object('present', to_regclass(${literal}) IS NOT NULL) AS row`,
+            );
+            if (rows[0]?.present === true) part.code = "load-table-unreadable";
+         } catch {
+            // Unconfirmed: it stays missing.
+         }
+      }
+   }
+}
