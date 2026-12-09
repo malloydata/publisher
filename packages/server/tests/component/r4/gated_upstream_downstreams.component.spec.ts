@@ -18,7 +18,7 @@
  *    `x is q extend { … }`), which the served copy re-roots as it does a
  *    `->` declaration;
  *  - a source that joins it, plainly and through an annotated join;
- *  - `#@ preaggregate` and `#(rollup)` rollups over a derivation of it.
+ *  - `#(rollup)` rollups over a derivation of it.
  *
  * Each is queried as three callers whose gates admit different rows, and each served answer
  * must equal live. A downstream that reads an `#(access_filter)` from the
@@ -101,7 +101,7 @@ const ROLLUPS = ["pre1_q", "pre2_q", "pre2_ext"] as const;
 function rollups(g: string): string {
    return `
 source: ${g}_pre1_q is ${g}_a -> { select: * } extend {
-  #@ preaggregate grain="org_id"
+  #(rollup) grain=["org_id"]
   measure: total is amount.sum()
 }
 source: ${g}_pre2_q is ${g}_a -> { select: * } extend {

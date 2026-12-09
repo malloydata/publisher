@@ -4,7 +4,7 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"mid\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "message": "#@ persist source \"mid\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
         "model": "other.malloy",
         "outcome": "deprecated",
         "rewrite": "write `#(materialize) name=\"chsh_other_mid\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
@@ -14,7 +14,7 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "message": "#@ persist source \"daily\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
         "model": "report.malloy",
         "outcome": "deprecated",
         "rewrite": "write `#(materialize) name=\"chsh_daily\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",
@@ -24,7 +24,7 @@
       {
         "code": "deprecated-persist-keys",
         "key": "name",
-        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load",
+        "message": "#@ persist source \"rollup\": `name` on `#@ persist` is deprecated: Publisher's keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release",
         "model": "report.malloy",
         "outcome": "deprecated",
         "rewrite": "write `#(materialize) name=\"chsh_rollup\"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild",

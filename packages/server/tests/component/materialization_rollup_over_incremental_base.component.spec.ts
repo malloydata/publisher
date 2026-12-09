@@ -46,9 +46,9 @@ source: daily is ev -> {
   group_by: d, region
   aggregate: amt_sum is amt.sum(), rows is count()
 } extend {
-  #@ preaggregate grain="${grain}"
+  #(rollup) grain=["${grain}"]
   measure: total is amt_sum.sum()
-  #@ preaggregate grain="${grain}"
+  #(rollup) grain=["${grain}"]
   measure: n is rows.sum()
 }
 `;

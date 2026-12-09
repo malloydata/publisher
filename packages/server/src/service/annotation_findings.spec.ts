@@ -249,12 +249,12 @@ source: daily is raw -> { where: category = $CAT; group_by: category; aggregate:
    );
 
    it(
-      "an unknown key, with the likely spelling",
+      "#12: an unknown key, with the likely spelling",
       async () => {
          const message = await loadError(
             `${RAW}#@ persist nmae="t"\n${ROLLUP}\n`,
          );
-         expect(message).toContain("did you mean `name=`?");
+         expect(message).toContain("did you mean `#(materialize) name=`?");
          expect(message).toContain("[persist-unknown-key]");
       },
       { timeout: 30000 },
@@ -408,7 +408,7 @@ describe("annotation findings on a loaded package", () => {
       "codes a pre-aggregation of a field the source hides",
       async () => {
          const pkg = await loadPackage(`${RAW}source: orders is raw extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   private measure: total is amount.sum()
 }
 `);

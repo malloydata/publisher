@@ -39,6 +39,12 @@ export interface CompiledExtractQuery {
    orderBy?: readonly { field: string | number; dir?: "asc" | "desc" }[];
    /** The time zone it computes in, when one is set (its own or its head's). */
    queryTimezone?: string;
+   /**
+    * The source its compiled query reads (its `structRef`), named as the
+    * query path names a run target's source; absent when it reads none by
+    * name.
+    */
+   runTargetSource?: string;
 }
 
 /**
@@ -59,7 +65,12 @@ export interface ExtractNotice {
 export type ExtractColumnPrediction = (
    | { columns: ExtractColumn[] }
    | {
-        refused: { code: string; message: string };
+        refused: {
+           code: string;
+           message: string;
+           /** Every refusal of its kind, itself first: one per column. */
+           findings?: { code: string; message: string }[];
+        };
         standIn: ExtractColumn[];
      }
 ) & { notices?: ExtractNotice[] };
@@ -140,6 +151,17 @@ function isNestResult(field: FieldDef): boolean {
    );
 }
 
+/**
+ * `field`'s type as a refusal names it: a native column by the origin's own
+ * type (`GEOGRAPHY`), as the describe's refusal names it, else Malloy's.
+ */
+function typeNameOf(field: FieldDef): string {
+   const def = field as unknown as TypeDef;
+   return def.type === "sql native" && def.rawType
+      ? def.rawType.toUpperCase()
+      : String(def.type);
+}
+
 /** The predictor that reads Malloy's result types. */
 export const malloyTypePredictor: ExtractColumnPredictor = {
    async predict(query, declaration) {
@@ -150,7 +172,7 @@ export const malloyTypePredictor: ExtractColumnPredictor = {
          // A nest: result is refused, but its stand-in keeps its record
          // type, so a reader through its rows compiles and is refused.
          if (duckdbType === undefined || isNestResult(field)) {
-            unmapped.push({ name: field.name, type: String(field.type) });
+            unmapped.push({ name: field.name, type: typeNameOf(field) });
          }
          columns.push({
             name: field.name,
@@ -158,15 +180,15 @@ export const malloyTypePredictor: ExtractColumnPredictor = {
          });
       }
       if (unmapped.length === 0) return { columns };
-      // The contract's wording (docs/extracts.md), for the first column; a
-      // refusal names one. Phase 2 reads the origin's own type instead of
-      // Malloy's.
-      const first = unmapped[0];
+      // The contract's wording (docs/extracts.md), one per column; the
+      // refusal is the first's. Phase 2 reads the origin's own type instead
+      // of Malloy's.
+      const findings = unmapped.map((u) => ({
+         code: "extract-type-unmapped",
+         message: `${declaration.queryName}.${u.name} is ${u.type} on ${query.connectionName}; no DuckDB type holds it exactly`,
+      }));
       return {
-         refused: {
-            code: "extract-type-unmapped",
-            message: `${declaration.queryName}.${first.name} is ${first.type} on ${query.connectionName}; no DuckDB type holds it exactly`,
-         },
+         refused: { ...findings[0], findings },
          standIn: columns,
       };
    },

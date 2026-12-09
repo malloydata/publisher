@@ -164,13 +164,14 @@ export function snowflakeOriginRead(
    const label = planned.label ?? planned.queryName;
    const q = (name: string) => `q.${quoted(name)}`;
    // The microseconds from the epoch to a timestamp's UTC wall clock: its
-   // own wall clock, less a TZ's offset, read signed from its text (`TZH`
-   // carries the sign, so -00:30 is negative too).
+   // own wall clock, less a TZ's offset, read signed from its `TZH:TZM` text
+   // (`±HH:MM`, the sign on the whole offset, so -00:30 is negative too).
+   // Never `TZM` alone, which Snowflake does not read as a format element.
    const epoch = (name: string, kind: TimestampKind) => {
       const wall = `DATEDIFF(MICROSECOND, TO_TIMESTAMP_NTZ(0), ${q(name)}::TIMESTAMP_NTZ)`;
       if (kind !== "TIMESTAMP_TZ") return wall;
-      const tzh = `TO_VARCHAR(${q(name)}, 'TZH')`;
-      const minutes = `IFF(LEFT(${tzh}, 1) = '-', -1, 1) * (ABS(TO_NUMBER(${tzh})) * 60 + ABS(TO_NUMBER(TO_VARCHAR(${q(name)}, 'TZM'))))`;
+      const offset = `TO_VARCHAR(${q(name)}, 'TZH:TZM')`;
+      const minutes = `IFF(LEFT(${offset}, 1) = '-', -1, 1) * (TO_NUMBER(SUBSTR(${offset}, 2, 2)) * 60 + TO_NUMBER(SUBSTR(${offset}, 5, 2)))`;
       return `(${wall} - ${minutes} * 60000000)`;
    };
    const checks: Check[] = [];

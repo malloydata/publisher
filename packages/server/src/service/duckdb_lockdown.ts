@@ -74,8 +74,8 @@ import {
    isIntrospectionName,
 } from "./duckdb_introspection";
 import type { AuthorSqlInventory } from "./author_sql_inventory";
+import { runSQLBounded } from "./bounded_sql";
 import type { BoundCatalogScope } from "./connection_type";
-import { extractRawSqlMessage } from "./extracts/extract_scan";
 import {
    boundCatalogReads,
    managedCatalogMessage,
@@ -811,7 +811,9 @@ async function lockDownOnce(
    await step("clear ambient S3 settings", () =>
       clearAmbientS3Settings(connection),
    );
-   await preloadExcel((sql) => connection.runSQL(sql));
+   await preloadExcel(async (sql) => {
+      await connection.runSQL(sql);
+   });
    const temp = await step("read temp_directory", () =>
       setting(connection, "temp_directory"),
    );
@@ -833,7 +835,7 @@ async function lockDownOnce(
    // first after external access is off, it fails, and every later secret
    // lookup (a renewal, a scoped read) with it.
    await step("secret manager start", () =>
-      connection.runSQL("SELECT count(*) FROM duckdb_secrets()"),
+      runSQLBounded(connection, "SELECT count(*) FROM duckdb_secrets()"),
    );
    await step("allowlist", async () => {
       await connection.runSQL(
@@ -863,7 +865,10 @@ async function lockDownOnce(
       // connection off from MotherDuck fails here, by name, not on the first
       // query.
       await step("a catalog read after the lock", () =>
-         connection.runSQL("SELECT count(*) FROM information_schema.schemata"),
+         runSQLBounded(
+            connection,
+            "SELECT count(*) FROM information_schema.schemata",
+         ),
       );
    }
 }
@@ -1348,13 +1353,33 @@ export function runAsInternalStatement<T>(
  * Run Publisher's own `sql` on `connection`, admitted by the gate on a locked
  * instance: a read of the instance's own catalog (which databases are
  * attached, a DuckLake catalog's recorded settings) that caller and author SQL
- * may not make.
+ * may not make. Its rows are read whole, up to `maxRows`, or refused
+ * ({@link runSQLBounded}).
  */
 export function runInternalSQL<R>(
-   connection: { runSQL(sql: string, options?: never): Promise<R> },
+   connection: {
+      runSQL(sql: string, options: { rowLimit: number }): Promise<R>;
+   },
    sql: string,
+   options?: { maxRows?: number },
 ): Promise<R> {
-   return runAsInternalStatement(sql, () => connection.runSQL(sql));
+   return runAsInternalStatement(sql, () =>
+      runSQLBounded(connection, sql, options),
+   );
+}
+
+/**
+ * Run Publisher's own statement `sql` (a `CREATE SECRET`, a commit message)
+ * on `connection`, admitted by the gate on a locked instance. Its rows, if
+ * any, are not read.
+ */
+export async function runInternalStatement(
+   connection: { runSQL(sql: string): Promise<unknown> },
+   sql: string,
+): Promise<void> {
+   await runAsInternalStatement(sql, async () => {
+      await connection.runSQL(sql);
+   });
 }
 
 /**
@@ -1472,15 +1497,13 @@ export async function authorSqlRefusals(
       /**
        * What SQL on the connection of that name may name when it is a
        * package's extract-bound connection (extracts/extract_binding.ts),
-       * undefined when it is not. Author SQL on one is refused outright: a
-       * `.sql()` source or a `sql_*` expression would run on the storage
-       * destination's session, which reads every package's tables.
+       * undefined when it is not. Its `.table()` paths are held to it here;
+       * a `.sql()` source is held to it by the connection as it compiles,
+       * and a `sql_*` expression as each statement runs.
        */
       extractScope?: (
          connectionName: string,
       ) => Promise<BoundCatalogScope | undefined>;
-      /** The package-relative path of a model file URL, when it is the package's. */
-      modelPathOf?: (url: string) => string | undefined;
    } = {},
 ): Promise<string[]> {
    const { sqlSources, tablePaths, expressions, byConnection } = inventory;
@@ -1493,17 +1516,9 @@ export async function authorSqlRefusals(
          }
       }
    }
-   for (const { connection, what, sql, at } of byConnection) {
+   for (const { connection, what, sql } of byConnection) {
       const scope = bound.get(connection);
-      if (!scope) continue;
-      if (what !== "A .table() source") {
-         // A declaration finding's load line (docs/extracts.md, "Findings").
-         const file = (at && options.modelPathOf?.(at.url)) ?? modelPath;
-         refusals.push(
-            `${file}${at ? `:${at.line + 1}` : ""}: [extract-raw-sql] ${extractRawSqlMessage(what, connection)}`,
-         );
-         continue;
-      }
+      if (!scope || what !== "A .table() source") continue;
       const read = await boundCatalogReads(sql, scope);
       if ("refused" in read) {
          refusals.push(

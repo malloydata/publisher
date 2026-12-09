@@ -1716,14 +1716,16 @@ paths:
             database engine and must not be resent unchanged. `reason`: `INVALID_REQUEST`, `COMPILE_ERROR`,
             `QUERY_REJECTED`, `CONNECTION_CRASHED_BY_QUERY`.
             `EXTRACT_REFINEMENT_REFUSED`: a refinement of an extract's target that its stored copy cannot answer.
-            `EXTRACT_TIMEZONE_REFUSED`: a `timezone:` query reads a stored zone-dependent truncation that cannot be carried; the message names the field.
-            `EXTRACT_SQL_REFUSED`: SQL the query runs on an extract-bound connection reads past its extracts' scope."
+            `EXTRACT_TIMEZONE_REFUSED`: a `timezone:` query reads a stored zone-dependent truncation that cannot be carried; the message names the field."
         "409":
           $ref: "#/components/responses/Conflict"
           description: "An extract the query reads cannot answer. `reason`:
             `EXTRACT_AWAITING_BUILD`: no table for its target here yet.
             `EXTRACT_REFUSED`: the extract was refused when the version loaded.
-            `EXTRACT_EXPIRED`: its table is older than its `freshness.max=`."
+            `EXTRACT_EXPIRED`: its table is older than its `freshness.max=`.
+            `STORED_DATA_MISSING`: a data file of a stored table or an extract the query read is gone from its database's
+            storage; the query is fine, a retry fails the same way, and it answers once the table is rebuilt. The body
+            names the source read and no storage path."
         "403":
           $ref: "#/components/responses/Forbidden"
           description: "Refused. `reason`: `ACCESS_DENIED`, a gate (`#(authorize)` or `#(access_filter)`) refused this
@@ -1747,7 +1749,7 @@ paths:
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
             way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED` (the connection's own
-            setup crashes its database engine; a server restart reruns the same setup), `VERSION_LOAD_FAILED`."
+            setup crashes its database engine; a server restart reruns the same setup, so a restart helps only when the cause was outside the configuration), `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3665,7 +3667,7 @@ paths:
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
             way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_SETUP_CRASHED` (the connection's own setup crashes its database
-            engine; a server restart reruns the same setup)."
+            engine; a server restart reruns the same setup, so a restart helps only when the cause was outside the configuration)."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -3912,7 +3914,7 @@ paths:
           $ref: "#/components/responses/DependencyFailed"
           description: "Something the operation depends on failed, so nothing changed. Fix the dependency; retrying fails the same
             way. `reason`: `CONNECTION_AUTH_FAILED`, `CONNECTION_NOT_FOUND`, `CONNECTION_SETUP_CRASHED` (the connection's own
-            setup crashes its database engine; a server restart reruns the same setup), `VERSION_LOAD_FAILED`."
+            setup crashes its database engine; a server restart reruns the same setup, so a restart helps only when the cause was outside the configuration), `VERSION_LOAD_FAILED`."
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -6035,6 +6037,9 @@ components:
         here, refused when the package loaded (the message says why), or older than its `freshness.max=`. An extract is
         never answered live, from its origin or from a same-named table of the managed database; the same query succeeds
         once the extract's state changes. The message names the target as the model writes it, never a physical table.
+        STORED_DATA_MISSING (409) means a data file of a stored table or an extract the query read is gone from its
+        database's storage (deleted under it): the query and the model are fine, a retry on any replica fails the same
+        way, and the same query succeeds once the table is rebuilt. The message names the source read, never a path.
         A call of an extract's target (a named query, `<source> -> <view>`, or a query on a query-shaped source) is
         answered from its stored copy, never live. EXTRACT_REFINEMENT_REFUSED (400) means a
         refinement of the call that the copy cannot answer: it does not compile against the copy, its `where:` reads an
@@ -6042,15 +6047,13 @@ components:
         an extension of its source. EXTRACT_TIMEZONE_REFUSED (400) means a query that sets
         `timezone:` reads a stored zone-dependent truncation of an extract that cannot be carried to read time (an
         aggregated `group_by: d is ts.day`): the copy holds it in the build's zone; the message names the field.
-        EXTRACT_SQL_REFUSED (400) means SQL on a connection the package extracts into
-        that the package may not run: a model query's statement reading past its extracts' scope, or any statement on a
-        package-scoped raw-SQL route; its message names the tables as the caller or model wrote them, never a bound physical name (`<address>__g<n>`) or another
-        package's table. EXTRACT_TARGET_REFUSED (400) means a package-scoped read of a declared
+        EXTRACT_SQL_REFUSED is no longer returned: SQL on a managed connection a package extracts into reads its
+        `main`, its `readableSchemas` and the destinations' `destinationSchema`, read-only. The value stays for clients generated against it, until a later breaking release removes it.
+        EXTRACT_TARGET_REFUSED (400) means a package-scoped read of a declared
         target's table in `main` (columns, collations, stats), which is not the extract; listings leave the target
-        out.  In v1 only `query-model` answers EXTRACT_SQL_REFUSED, in its model-query
-        form, and no operation answers EXTRACT_TARGET_REFUSED: a version's connection routes reach only its `duckdb`
-        sandbox, which binds no extract. v0's package-scoped connection routes and MCP answer both. EXTRACT_DESCRIBE_ORIGIN_REFUSED (400) means the proxy describe route (`describe-extract`) was asked about a DuckDB, DuckLake or
-        MotherDuck connection, which it never describes. None of these is retried: EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED, EXTRACT_SQL_REFUSED, EXTRACT_TARGET_REFUSED and EXTRACT_DESCRIBE_ORIGIN_REFUSED."
+        out. In v1 no operation answers EXTRACT_TARGET_REFUSED: a version's connection routes reach only its `duckdb`
+        sandbox, which binds no extract. v0's package-scoped connection routes and MCP answer it. EXTRACT_DESCRIBE_ORIGIN_REFUSED (400) means the proxy describe route (`describe-extract`) was asked about a DuckDB, DuckLake or
+        MotherDuck connection, which it never describes. None of these is retried: EXTRACT_REFINEMENT_REFUSED, EXTRACT_TIMEZONE_REFUSED, EXTRACT_TARGET_REFUSED and EXTRACT_DESCRIBE_ORIGIN_REFUSED."
       enum:
         - INVALID_REQUEST
         - ACCESS_DENIED
@@ -6066,6 +6069,7 @@ components:
         - EXTRACT_DESCRIBE_ORIGIN_REFUSED
         - STORAGE_ACCESS_DENIED
         - PATH_ACCESS_DENIED
+        - STORED_DATA_MISSING
         - READ_ONLY
         - NOT_FOUND
         - CONFLICT
@@ -6080,6 +6084,7 @@ components:
         - UNAVAILABLE
         - ADMISSION_REFUSED
         - CONNECTION_REPLACING
+        - EXTRACT_CATALOG_UNREADABLE
         - CONNECTION_UNRECOVERABLE
         - STORE_UNRECOVERABLE
         - CONNECTION_CRASHED_BY_QUERY
@@ -6520,6 +6525,20 @@ components:
             timestamp or timestamptz watermark, a number on a `number` one, none on a string) and a naive timestamp watermark on a
             dialect whose session zone Publisher cannot pin to UTC. On BigQuery a `timestamp` is a `TIMESTAMP`, bound `TIMESTAMP '…+00'`, and a `DATETIME` (`sql native`, rawType `datetime`) is bound `DATETIME '…'`. A `number` bound is rendered from the value's exact text. A string watermark is compared bytewise at the origin: Postgres `COLLATE "C"`, only on a server whose `server_encoding` is UTF8, where its byte order matches DuckDB's code-point order, BigQuery and Snowflake `COLLATE(<col>, '')`, DuckDB as it is; on a dialect where Publisher cannot force a bytewise comparison, and on a Postgres server of any other encoding, a string watermark refuses the extract at load (`extract-watermark-unsupported`). Publisher's own
             rendering: a host echoes it unchanged and never parses it.
+        markRule:
+          type: string
+          enum: [zoned_clock, zoneless_clock_minus_12h, newest_value]
+          description: >-
+            For an extract declared `refresh="incremental"`: the rule that
+            placed the boundary this generation recorded in its snapshot's
+            tag, where the next delta starts (less `lookback=`), which is not
+            `watermark`: `zoned_clock`, a timestamptz watermark's newest value
+            at or below the build's UTC clock; `zoneless_clock_minus_12h`, a
+            date or zone-less timestamp watermark's newest value at or below
+            twelve hours behind it; `newest_value`, a number or string
+            watermark's newest value, which no clock caps. Absent on a
+            generation that is not incremental, and on one an earlier release
+            built, whose rule is unknown. A host echoes it unchanged.
         upstreams:
           type: array
           description: >-
@@ -6630,7 +6649,7 @@ components:
             Every replica computes the same one for a version.
         state:
           type: string
-          enum: [bound, awaiting_build, refused, expired]
+          enum: [bound, awaiting_build, refused, expired, catalog_unreadable]
           description: |
             What a reader of the target gets here now.
 
@@ -6664,6 +6683,13 @@ components:
             * `expired`: the bound generation's `dataAsOf` is older than
               `freshnessMaxSeconds`. Readers fail 409 `EXTRACT_EXPIRED` until
               a newer generation binds.
+            * `catalog_unreadable`: the destination's catalog could not be read
+              here (a metadata read failed), and no generation was
+              served here before; `problem` names the error. What the catalog
+              holds is not known, so it is never reported as unbuilt. Readers
+              fail 503, to retry. A target that served a generation here before
+              stays `bound` to it while the catalog cannot be read, with
+              `problem` saying so.
 
             An open set: read a value you do not know as "not serving".
         tableName:
@@ -6716,6 +6742,15 @@ components:
             Why the extract was refused: present when `state` is `refused`,
             and on a `bound` extract kept serving past a finding from the
             origin's state.
+        findings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExtractFinding"
+          description: >-
+            Every finding of the kind `finding` is, `finding` first: present
+            with `finding`. An origin's describe may find several (one per
+            column it cannot copy exactly, each with its own `fix`), so an
+            author can fix them all in one publish.
         problem:
           type: string
           description: >-
@@ -6840,6 +6875,18 @@ components:
         why:
           type: string
           description: Why it matters.
+        detail:
+          type: string
+          description: >-
+            Operator-facing, not for end users: what `message` leaves out, in
+            full. On `extract-origin-unreachable` and
+            `extract-origin-incompatible` from an origin that could not
+            describe the extract's query: the connection, the query as sent
+            (or that it did not compile) and the warehouse's error, never cut
+            short. It may hold the SQL sent to the warehouse, its literals and
+            physical table and schema names; credentials and storage URLs are
+            redacted. Publisher does not decide who reads `/status`: the
+            gateway in front of it does. Absent otherwise.
         fix:
           type: array
           description: The alternative fixes, first preferred. Empty when the fix is not an edit Publisher can state; advice that is only a note goes in `why` or `message`, never in a fix with no edits.
@@ -6989,6 +7036,19 @@ components:
               description: The aggregate function.
             operand:
               $ref: "#/components/schemas/ExtractColumnRef"
+        calculation:
+          type: object
+          description: Present when the column is a window calculation (a `calculate:` output), whose numeric result the describe refuses with a cast of the whole calculation.
+          required: [functions]
+          properties:
+            functions:
+              type: array
+              items:
+                type: string
+              description: The window functions the calculation calls (`lead`), each once, outermost first.
+            wrapped:
+              type: boolean
+              description: True when the calculation is more than one call of one window function (`round(lead(x), 2)`, `lead(x) - lag(x)`).
 
     ExtractColumnRef:
       type: object
@@ -7401,6 +7461,12 @@ components:
             - number
             - string
           description: The Malloy type of `coveredThrough`.
+        markRule:
+          $ref: "#/components/schemas/MarkRule"
+          description: "Which rule placed `coveredThrough`. Set on every boundary this server reports. Optional on an
+            `IncrementalBoundaryInput`, where absent or a value this server does not know reads as `unknown`; a delta or
+            a rebuild records its own rule, and a refresh that applies nothing reports the rule of the boundary it keeps.
+            v0's `LedgerEntry.markRule`."
         watermark:
           type: string
           description: The source's `watermark=` dimension, which the boundary measures.
@@ -7533,7 +7599,7 @@ components:
                     locates it); `CONNECTION_AUTH_FAILED`, `CONNECTION_FAILED` or `CONNECTION_NOT_FOUND`, a connection
                     the load reads refused its credentials, could not be reached or does not exist;
                     `CONNECTION_SETUP_CRASHED`, a connection's own setup crashes its DuckDB engine, which a retry fails
-                    the same way and a restart reruns; `INTERNAL`, the stored content could not be read."
+                    the same way and a restart reruns, so a restart helps only when the cause was outside the configuration; `INTERNAL`, the stored content could not be read."
                 problems:
                   type: array
                   description: The located diagnostics, as `CompileErrorDetails.problems` carries them. Absent when the
@@ -7565,6 +7631,22 @@ components:
           type: string
           description: The last attempt's error, as the database or its driver reported it. Only with `transient`.
       readOnly: true
+
+    MarkRule:
+      type: string
+      enum:
+        - zoned_clock
+        - zoneless_clock_minus_12h
+        - newest_value
+        - unknown
+      description: "Which rule placed an incremental table's recorded mark, the value its next delta starts from, so an
+        operator can tell why it sits where it does. `zoneless_clock_minus_12h`: a date or zone-less timestamp
+        watermark's newest value at or below twelve hours behind the run's UTC clock (the widest any zone runs behind
+        UTC), which for a stored table may be the cap itself. `zoned_clock`: a zoned timestamp's newest value at or below
+        the run's UTC clock. `newest_value`: a number or string watermark's newest value, which no clock caps. A stored
+        extension's mark is also never past its parent's. `unknown`: a mark an earlier release recorded, which named no
+        rule; one recorded before 0.22.0 has no twelve-hour margin, so the first delta from it can miss rows stamped
+        late, and a rebuild once clears it if that refresh reports `lateRows`. A closed list."
 
     ManifestBinding:
       type: object
@@ -7747,6 +7829,25 @@ components:
                   type: string
                   description: "Where it ends (inclusive): the delta's lower bound, spelled as `from` is. The delta reads that
                     value itself, so no row at it is counted."
+            mergeKeyNotUnique:
+              type: object
+              readOnly: true
+              required:
+                - mergeKeys
+              description: "For a source refreshed incrementally with `merge_key=`: present when this run's newest check
+                found one key on more than one row of the source. A delta that read a repeated key was rolled back and
+                the table rebuilt in full (`refreshed: full`), or a rebuilt table held a key twice, so no boundary was
+                recorded (`incremental` is absent) and the next refresh rebuilds in full again; on Snowflake, a delta
+                that committed and left a key repeated reports it beside `refreshed: delta`. The finding the version's
+                warning `persist-incremental-merge-key-not-unique` names, carried on the run so a host reads it on any
+                replica. Absent when the key held, when the check could not run, and for a source with no `merge_key=`.
+                The same field as v0's."
+              properties:
+                mergeKeys:
+                  type: array
+                  items:
+                    type: string
+                  description: The source's `merge_key=` dimensions, in declared order.
 
     MaterializationConfig:
       type: object
@@ -8112,7 +8213,7 @@ components:
         - rollup
       description: "What declared a stored source: `persist`, a source the modeler persists with `#@ persist`; `materialize`,
         a source carrying `#(materialize)`; `view` or `query`, a persisted view or named query; or `rollup`, a rollup the
-        server synthesized from `#(rollup)` annotations (or the deprecated `#@ preaggregate`). An extract's entry reports
+        server synthesized from `#(rollup)` annotations. An extract's entry reports
         its target's kind: `query` for a named query, `view` for a view, and `persist` for a query-shaped source, so
         `persist` also marks a query-shaped-source extract (`ExtractPlan` says which entry is an extract). v0 reports this
         as a serve verdict's or a refusal's `origin`; v1 calls it `kind`, keeping `origin` for provenance."
@@ -8319,7 +8420,7 @@ components:
     RollupPlan:
       type: object
       description: >-
-        Provenance for a rollup source synthesized from `#(rollup)` annotations (or the deprecated `#@ preaggregate`). A
+        Provenance for a rollup source synthesized from `#(rollup)` annotations. A
         query never names a rollup, never changes shape because one exists, and gets the same answer whether one is used or not, so this is the only
         place the set of rollups and the coverage of each is visible at all.
 
@@ -8437,6 +8538,11 @@ components:
         sourceName:
           type: string
           description: The source the problem is about, when it is about one.
+        connection:
+          type: string
+          description: "The connection the problem is about, when it names one: on `extract-destination-unconfigured`, the
+            connection an `#(extract)` declaration's `into=` names, which the environment does not configure (or is still
+            creating), or for which no storage destination builds extracts."
         subject:
           type: string
           description: "What a finding that is not about one source is about: the query or view a render finding sits on, a
@@ -9011,7 +9117,7 @@ components:
         - EXTRACT_READER_STORED
       description: "Why the eligibility check refused a persisted source at compile time. A run's build-time refusals add their
         own codes on `SourceFailure.reason`. `EXTRACT_FINDING` is
-        an extract refused by a load finding, which the entry's `extractFinding` carries. `EXTRACT_READER_STORED` is a stored source (`#(materialize)`, `#(rollup)`, `#@ persist`, `#@ preaggregate`) that builds on, derives from or joins a definition reading an extract's target, whose table an extract's refresh would not rebuild: only that source is refused, never the version's load; the version also gets a `warn` problem with the same message, under the stored source's own mechanism's code (`materialize-not-built`, `rollup-not-built`, `persist-view-not-built`, `persist-query-not-built` or `persist-not-built`), and a query on the source runs over the extract's copy, never the origin."
+        an extract refused by a load finding, which the entry's `extractFinding` carries. `EXTRACT_READER_STORED` is a stored source (`#(materialize)`, `#(rollup)`, `#@ persist`) that builds on, derives from or joins a definition reading an extract's target, whose table an extract's refresh would not rebuild: only that source is refused, never the version's load; the version also gets a `warn` problem with the same message, under the stored source's own mechanism's code (`materialize-not-built`, `rollup-not-built`, `persist-view-not-built`, `persist-query-not-built` or `persist-not-built`), and a query on the source runs over the extract's copy, never the origin."
 
     RefusedSource:
       type: object
@@ -10850,7 +10956,13 @@ components:
                   - serves
                   - after_build
                   - live
+                  - extract
                   - not_judged
+                description: "How queries on it are answered right now: `serves`, from its table; `after_build`, live
+                  until a build binds one; `live`, live for `reason`; `extract`, a refused item with no table of its
+                  own whose queries are answered from the extract it reads, never live (`reason`
+                  `extract_reader_stored`); `not_judged`, no serve verdict was computed. v0's
+                  `MaterializationItem.serves`."
               reason:
                 type: string
                 description: A refusal's reason, `build_failed`, or the serve verdict's reason; absent for an item simply
@@ -10982,7 +11094,7 @@ components:
                     locates it); `CONNECTION_AUTH_FAILED`, `CONNECTION_FAILED` or `CONNECTION_NOT_FOUND`, a connection
                     the load reads refused its credentials, could not be reached or does not exist;
                     `CONNECTION_SETUP_CRASHED`, a connection's own setup crashes its DuckDB engine, which a retry fails
-                    the same way and a restart reruns; `INTERNAL`, the stored content could not be read."
+                    the same way and a restart reruns, so a restart helps only when the cause was outside the configuration; `INTERNAL`, the stored content could not be read."
                 problems:
                   type: array
                   description: The located diagnostics, as `CompileErrorDetails.problems` carries them. Absent when the
@@ -11070,7 +11182,7 @@ components:
             be closed safely. Absent otherwise, as `LoadError.stale` is. It clears on a restart, on an edit that opens
             the handle under a new file or new settings (the same file stays refused), and, for a handle held only for a
             dead instance still draining, when that instance closes. A connection whose own setup crashes DuckDB is
-            never true here: it answers 424 `CONNECTION_SETUP_CRASHED`, which a restart does not clear. `GET /health/liveness?strict=true` fails
+            never true here: it answers 424 `CONNECTION_SETUP_CRASHED`, since a restart reruns the same setup and helps only when the cause was outside the configuration. `GET /health/liveness?strict=true` fails
             exactly while a handle, or a version, is unrecoverable (or the server's own database is lost), and a
             scope no live environment or package owns is neither."
       readOnly: true

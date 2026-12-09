@@ -135,8 +135,9 @@ function spellingProblem(text: string): { why: string; fix: string } {
    if (word === "index_values") {
       const [payload] =
          route === "index_values" ? payloadsOnRoute([text], route) : [];
+      const keys = PUBLISHER_ROUTES.index?.keys;
       const dropped = tagPayloadKeys(payload ?? "").filter(
-         (key) => !INDEX_KEY_PATHS.some((path) => path.split(".")[0] === key),
+         (key) => !keys?.has(key),
       );
       return {
          why: "`#(index_values)` is no longer read",

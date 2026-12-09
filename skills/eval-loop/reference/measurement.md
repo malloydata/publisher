@@ -69,7 +69,11 @@ The variance WAS the finding. Averaging the five would have hidden it, and
 reading them took a day of manual transcript work that the table now does --
 `flip_table.py` prints the two final queries side by side for every flipped
 case, and `diagnose.py --compare-run <other arm>` hands the pair to the
-diagnosing agent.
+diagnosing agent. Add `--both-arms` when the two runs are of the same model
+(the two runs of a baseline): it also diagnoses the dev cases that failed only
+in the other run, from that run's evidence, and the dev cases that were
+`near_match` in both runs. A `near_match` in both is a finding; in one run
+only, it is the judge hedging.
 
 Some flips really are noise, and a set with no band cannot tell an improvement
 from a wobble, so keep the band. What changes is which you do first, and what
@@ -102,6 +106,31 @@ those rubrics buys more measurement power than any change to the answerer.
 An A/A is not a repeat in the sense the sampling rule forbids. It is a one-off
 calibration of the instrument, and the loop's whole acceptance rule rests on
 the constant it produces.
+
+## The check does this part
+
+`eval.py accept` applies the per-case half of all this by itself. It looks for
+a second run of the baseline: another complete run with the baseline's exact
+pins, the model's included. Two nights with no edit between them are one, so a
+set that runs every night usually has it for nothing. `--aa <run>` names one,
+and `--aa none` uses none.
+
+A case whose verdict differs between those two runs is **unstable**. Both
+runs are the baseline side, and the check counts failures out of attempts on
+each side (acceptance-check.md has the rule).
+
+- An unstable failure stays a target: the pass rate pools it with the
+  others, and it needs 3 tries on each side like any target.
+- A case that passed in every baseline run and fails once on the candidate is
+  rerun, not counted. Failing twice, it is a regression.
+
+With no second run the check says so: a fix on a case that fails now and then
+needs more runs than one baseline gives. This is why the first thing to do on
+a new set, or after any change to the judge or the answerer, is to run the
+baseline twice.
+
+The flip-count table above is still yours to read for a broad change. The
+check does not apply it.
 
 ## What CALIBRATION.md holds
 
@@ -156,6 +185,35 @@ retrieval and for nothing else, and the block records that.
 written before the harness recorded this would make the gate unusable rather
 than safe. It is not evidence that the arms matched.
 
+## Timings have a band too
+
+A query replay (`query-performance.md`) times queries rather than scoring
+answers, and timings move with nothing changed: a warm cache, a busy warehouse,
+another tenant. Two replays of one version, back to back, measure how far. Set
+`[performance] latency_band` in `eval.toml` from that, not from the 20% default,
+before you call a 25% speedup real. The floor (`--min-delta-ms`) keeps a 2 ms
+query that took 4 ms out of the count. Changed rows are never noise: they block,
+whatever the band.
+
+## A band belongs to the cases it was measured on
+
+A noise band measured on the whole set says nothing about a 15-case slice, and
+one measured on one slice says nothing about another. So:
+
+- A targeted run is judged by the per-case rules below: name the cases first,
+  then they flip, in two post-edit arms.
+- Quote an aggregate band for a slice only when it was measured on that same
+  slice (`flip_table.py --set <set> --slice <name> --calibration` records the
+  slice in the `CALIBRATION.md` block).
+
+**Comparison is per case.** `flip_table.py` sets a case aside, and lists it,
+when its `question_sha` or `golden_revision` differs between the two runs: that
+case was not the same case, and a flip across the edit is the edit. Every other
+case stays comparable, so a stored full run survives one case's key being
+fixed. This loosens nothing about the judge: the run-level pins (judge model,
+`rubricSha`, `judgePromptSha`, answerer model, retrieval mode) must still match
+for a band to be quoted.
+
 ## A targeted fix needs a targeted test
 
 The flip-count table is the right instrument for a broad change and the wrong
@@ -203,8 +261,9 @@ delivered means returned as a ranked entity, under a sibling source, or named
 in a returned source's documentation). It is measured on the agent's real
 search text against real questions, so it needs no hand-written terms. Read
 it within an arm, to attribute a failure; it moves with the answerer, so a
-cross-arm comparison of retrieval *itself* is not this loop's job -- that is
-the engine-side `eval-retrieval` skill, which ships to no customer.
+cross-arm comparison of retrieval *itself* is not what an answer run is for.
+To compare retrieval on fixed requests, with no answerer, replay them:
+`retrieval-replay.md`, beside this file.
 Coverage (can the model answer this at all) is a property of the model and its
 data and is never reported under a retrieval heading.
 

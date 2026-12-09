@@ -106,7 +106,7 @@ describe("refusal findings, byte for byte", () => {
    }
 
    const MAT_GIVEN =
-      "Source 'm_baked' cannot be materialized (database '#@ persist'): its persisted query references a given. A given the persisted query is built with is substituted at BUILD time, so the table would hold the default's rows and serve them to every caller, ignoring the value each one supplies. Keep the given OUT of the persisted query and apply it when the source is read — a `where:` in the source's extend block, or a dimension, measure or join declared there — where it binds per caller over the materialized rows. Otherwise stop persisting this source.";
+      "Source 'm_baked' cannot be materialized (database): its persisted query references a given. A given the persisted query is built with is substituted at BUILD time, so the table would hold the default's rows and serve them to every caller, ignoring the value each one supplies. Keep the given OUT of the persisted query and apply it when the source is read — a `where:` in the source's extend block, or a dimension, measure or join declared there — where it binds per caller over the materialized rows. Otherwise stop persisting this source.";
    const VIEW_GIVEN =
       '#@ persist on view "by_region" of source "viewed" is not built, so the view is served live: its result reads a given, so it differs per caller and a table holds one caller\'s result.';
    const QUERY_GIVEN =
@@ -123,7 +123,7 @@ describe("refusal findings, byte for byte", () => {
             model: "m.malloy",
             subject: "no_delta",
             message:
-               '#@ persist source "no_delta": `refresh`, `watermark` on `#@ persist` is deprecated: Publisher\'s keys are written on `#(materialize)`. The source still builds and serves as written; the next release fails the load; write `#(materialize) refresh="incremental" watermark="id"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild',
+               '#@ persist source "no_delta": `refresh`, `watermark` on `#@ persist` is deprecated: Publisher\'s keys are written on `#(materialize)`. The source still builds and serves as written. This will fail the load in a future release; write `#(materialize) refresh="incremental" watermark="id"` in place of the `#@ persist` line. The source then rebuilds once: the same table name and rows, under a new entity id, answered live until the rebuild',
             code: "deprecated-persist-keys",
             severity: "warn",
          },
@@ -396,24 +396,6 @@ describe("each mechanism's refusal projector", () => {
          code: "rollup-invalid",
          message: "m1",
          subject: "s.t",
-         model: "m.malloy",
-      });
-      expect(
-         rollupRefusalFinding(
-            {
-               outcome: "deprecated",
-               code: "deprecated-preaggregate-annotation",
-               message: "m2",
-               sourceName: "s",
-            },
-            "m.malloy",
-         ),
-      ).toEqual({
-         route: "rollup",
-         outcome: "deprecated",
-         code: "deprecated-preaggregate-annotation",
-         message: "m2",
-         subject: "s",
          model: "m.malloy",
       });
    });

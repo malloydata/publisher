@@ -194,6 +194,28 @@ describe("withSnowflakeSession", () => {
       expect(p.fate).toEqual(["destroyed"]);
    });
 
+   it("answers the deadline, not the cancel, when the statement's own cancel lands before the deadline's timer", async () => {
+      // A deadline whose own timer never fires, so the statement's cancel is
+      // the only thing that ends the describe: what a statement cancelled at
+      // the deadline's moment looks like when its cancel is the first to
+      // arrive, which timer ordering decides on a loaded machine.
+      const conn = sdkConn(10_000);
+      const p = pool(conn);
+      const deadline = {
+         ms: 20,
+         remaining: () => 20,
+         left: () => 20,
+         bound: <T>(_what: string, work: Promise<T>) => work,
+      } as unknown as DescribeDeadline;
+      await expect(
+         withSnowflakeSession(p.connection as never, deadline, (session) =>
+            session.query("SELECT 1", undefined, 20),
+         ),
+      ).rejects.toBeInstanceOf(DescribeTimeoutError);
+      expect(conn.cancelled()).toBe(1);
+      expect(p.fate).toEqual(["destroyed"]);
+   });
+
    it("destroys a session whose describe finished only after the deadline", async () => {
       const p = pool(sdkConn(1));
       const deadline = new DescribeDeadline(20);

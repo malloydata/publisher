@@ -22,6 +22,7 @@ import { storedColumnsOfOutput } from "../stored_column_types";
 import { capturedNativeSchema } from "./database_native_types";
 import { ManifestEntry } from "../domain/types";
 import { capabilitiesOf } from "../domain/dialect";
+import { markRule } from "../domain/watermark";
 import type {
    DatabaseBuildRequest,
    DatabaseSite,
@@ -35,6 +36,7 @@ import {
    advanceLedgerAfterSeed,
    ledgerExtensionKeys,
    ledgerFields,
+   mergeKeyNotUniqueFields,
    refreshFields,
    resetLedger,
 } from "./incremental_build";
@@ -114,11 +116,12 @@ export class DatabaseTier {
    async drop(site: DatabaseSite, table: DroppedTable): Promise<void> {
       const { connection, runOptions } = site;
       const dialect = connection.dialectName;
-      const dropTable = (name: string) =>
-         connection.runSQL(
+      const dropTable = async (name: string) => {
+         await connection.runSQL(
             `DROP TABLE IF EXISTS ${quoteTablePath(name, dialect)}`,
             runOptions,
          );
+      };
       let dropErr: unknown;
       try {
          await dropTable(table.physicalTableName);
@@ -292,6 +295,9 @@ export class DatabaseTier {
               lineage: incrementalRefresh.lineage,
               quotedTablePath: quotedPhysical,
               dialect,
+              // Statements and one-row reads; a read of a row per column
+              // bounds itself (incremental_apply.ts).
+              // eslint-disable-next-line no-restricted-syntax
               runner: (sql) => connection.runSQL(sql, runOptions),
            })
          : undefined;
@@ -306,6 +312,7 @@ export class DatabaseTier {
          ...ledgerFields(
             incrementalRefresh?.lineage,
             seededThrough,
+            seededThrough ? markRule(seededThrough.malloyType) : "unknown",
             ledgerExtensionKeys(
                incrementalRefresh,
                instruction.reseed,
@@ -316,6 +323,10 @@ export class DatabaseTier {
          // Reported for any incremental source that rebuilt, so a full rebuild
          // is distinguishable from a delta.
          ...refreshFields(incrementalRefresh ? "full" : undefined),
+         ...mergeKeyNotUniqueFields(
+            incrementalRefresh?.context,
+            incrementalRefresh?.lineage,
+         ),
          rowCount: null,
          buildDurationMs: durationMs,
          // The recurring warehouse cost of keeping this source materialized.
@@ -475,7 +486,9 @@ async function swapInTransaction({
    stagingTableName,
    connectionName,
 }: SwapArgs): Promise<void> {
-   const run = (sql: string) => connection.runSQL(sql, runOptions);
+   const run = async (sql: string) => {
+      await connection.runSQL(sql, runOptions);
+   };
    const swap = transactionalSwapSql(dialect, {
       quotedPhysical: quoteTablePath(physicalTableName, dialect),
       quotedStaging: quoteTablePath(stagingTableName, dialect),
@@ -577,7 +590,9 @@ async function swapByRenamingAside({
    backupTableName,
    connectionName,
 }: SwapArgs): Promise<void> {
-   const run = (sql: string) => connection.runSQL(sql, runOptions);
+   const run = async (sql: string) => {
+      await connection.runSQL(sql, runOptions);
+   };
    const quotedPhysical = quoteTablePath(physicalTableName, dialect);
    const quotedStaging = quoteTablePath(stagingTableName, dialect);
    const quotedBackup = quoteTablePath(backupTableName, dialect);

@@ -11,17 +11,18 @@
  * `freshnessWindowSeconds` that is not a positive whole number, which fail
  * the same way. `--fail-only` reports `fallback` `fail` alone.
  *
- *   bun freshness.ts <dir-or-file>... [--json] [--fail-only]
+ *   bun freshness.ts <publisher-checkout> <dir-or-file>... [--json] [--fail-only]
  *
  * It scans a package tree, a directory of packages, or single files:
  *
- *  - `.malloy` / `.malloynb`: annotation lines (`#` / `##`, block notes
- *    included) that set `fallback` to `fail` inside a `freshness` group:
- *    `freshness.fallback="fail"`, `freshness { fallback="fail" }` (also inside
- *    `persist { … }`), and the model-file forms `## freshness.fallback` and
- *    `## materialization.freshness.fallback`. The routes covered are
- *    `#@ persist`, `#@ preaggregate`, `#(materialize)`, `#(rollup)` and the
- *    model-file `##`.
+ *  - `.malloy` / `.malloynb`: the `freshness` group a declaration's notes
+ *    set on `#@ persist`, `#@ preaggregate`, `#(materialize)`, `#(rollup)`,
+ *    `#(preaggregate)` or `#(index)`, and the model file's
+ *    `## freshness` and `## materialization.freshness`. Each route is read as
+ *    the server reads it: Malloy routes the notes (block notes included, a
+ *    `#(doc)` that mentions freshness never), merges a declaration's notes
+ *    on the route, and the server's own `freshnessValueProblem` judges the
+ *    values.
  *  - `publisher.json`: `materialization.freshness.fallback == "fail"`.
  *  - Any other `.json`, read as a build manifest:
  *    `entries.<id>.freshnessFallback == "fail"`, which a host's
@@ -32,12 +33,12 @@
  * (`path:line: where: text`), or JSON with `--json`. It exits 1 when it finds
  * anything, 0 when it finds nothing, and 2 on a usage error.
  *
- * Recall over precision: a line with the value in a comment or a string
- * literal is reported too. Read each finding before acting on it.
+ * JSON is read as text, so recall comes before precision there.
  */
 
 import { readdirSync, readFileSync, statSync } from "fs";
 import { basename, extname, join } from "path";
+import { byTarget, openCheckout, type Checkout } from "./notes";
 
 interface Finding {
   path: string;
@@ -48,12 +49,7 @@ interface Finding {
 
 const SKIP_DIRS = new Set(["node_modules", ".git", "publisher_data"]);
 
-// `fallback` = "fail" / 'fail' / fail, with optional spaces.
-const FALLBACK_VALUE =
-  /\bfallback\s*=\s*(?:"([^"]*)"|'([^']*)'|([A-Za-z_]\w*))/;
 const ACCEPTED = new Set(["live", "stale_ok"]);
-const WINDOW_VALUE = /\bwindow\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s)\]}]+))/;
-const FRESHNESS_BEFORE_WINDOW = /\bfreshness\b[\s\S]*\bwindow\s*=/;
 
 /** Whether a window is one the load reads: a whole number above zero and a unit. */
 function validWindow(value: unknown): boolean {
@@ -68,65 +64,55 @@ function reported(value: unknown): value is string {
   if (typeof value !== "string") return value !== undefined && value !== null;
   return failOnly ? value === "fail" : !ACCEPTED.has(value);
 }
-// `freshness` written before it on the same note (dotted or as a group).
-const FRESHNESS_BEFORE = /\bfreshness\b[\s\S]*\bfallback\s*=/;
+let checkout: Checkout;
 
-/** Each annotation note in Malloy text, with the line it starts on. */
-function notesOf(text: string): { line: number; text: string }[] {
-  const notes: { line: number; text: string }[] = [];
-  const lines = text.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trimStart();
-    // A block note: `#|` … `|#`, possibly over several lines.
-    if (/^#{1,2}\|/.test(trimmed)) {
-      const start = i;
-      let body = trimmed;
-      while (!/\|#\s*$/.test(lines[i]) && i + 1 < lines.length) {
-        i++;
-        body += "\n" + lines[i];
-      }
-      notes.push({ line: start + 1, text: body });
-      continue;
-    }
-    if (trimmed.startsWith("#")) {
-      notes.push({ line: i + 1, text: trimmed });
-      continue;
-    }
-    // A note after code on the same line (`source: x is y  #@ persist …`).
-    const at = lines[i].search(/\s#[@(#]/);
-    if (at > 0) notes.push({ line: i + 1, text: lines[i].slice(at + 1) });
-  }
-  return notes;
-}
-
-/** Where a note sits, as the load would name it. */
-function whereOf(note: string): string {
-  if (note.startsWith("##")) return "model file ##";
-  const route = /^#\s*(@|\(\s*([a-z_]+)\s*\))/.exec(note);
-  if (!route) return "annotation";
-  if (route[1] === "@") {
-    return /^#@\s*preaggregate\b/.test(note) ? "#@ preaggregate" : "#@ persist";
-  }
-  return `#(${route[2]})`;
-}
+/** The routes a `freshness` group is read on, and how a finding names each. */
+const FRESHNESS_ROUTES: Record<string, string> = {
+  "@": "#@ persist",
+  materialize: "#(materialize)",
+  rollup: "#(rollup)",
+  preaggregate: "#(preaggregate)",
+  index: "#(index)",
+};
 
 function scanMalloy(path: string, text: string, out: Finding[]): void {
-  for (const note of notesOf(text)) {
-    const m = FALLBACK_VALUE.exec(note.text);
-    const badFallback =
-      !!m && reported(m[1] ?? m[2] ?? m[3]) && FRESHNESS_BEFORE.test(note.text);
-    const w = failOnly ? null : WINDOW_VALUE.exec(note.text);
-    const badWindow =
-      !!w &&
-      FRESHNESS_BEFORE_WINDOW.test(note.text) &&
-      !validWindow(w[1] ?? w[2] ?? w[3]);
-    if (!badFallback && !badWindow) continue;
-    out.push({
-      path,
-      line: note.line,
-      where: whereOf(note.text),
-      text: note.text.replace(/\s+/g, " ").trim().slice(0, 200),
-    });
+  const { fileNotes, reader, routeTag, noteSetting, freshness } = checkout;
+  const notes = fileNotes(path, text);
+  if (!notes) return;
+  const refused = (group: {
+    has(...p: string[]): boolean;
+    text(...p: string[]): string | undefined;
+  }) =>
+    failOnly
+      ? group.text("fallback") === "fail"
+      : freshness.freshnessValueProblem(group) !== undefined;
+  for (const declaration of byTarget(notes.filter((n) => !n.output))) {
+    const model = declaration[0].placement === "model";
+    const routes = model ? { "": "model file ##" } : FRESHNESS_ROUTES;
+    for (const [route, label] of Object.entries(routes)) {
+      const onRoute = declaration.filter(
+        (n) => reader.routeOfNote(n.text) === route,
+      );
+      if (onRoute.length === 0) continue;
+      const tag = routeTag(onRoute, route);
+      const paths = model
+        ? [["freshness"], ["materialization", "freshness"]]
+        : [["freshness"]];
+      for (const p of paths) {
+        const group = tag?.tag(...p);
+        if (!group || !refused(group)) continue;
+        const note = noteSetting(onRoute, route, p);
+        out.push({
+          path,
+          line: note.line,
+          where:
+            route === "@" && tag?.has("preaggregate")
+              ? "#@ preaggregate"
+              : label,
+          text: note.text.replace(/\s+/g, " ").trim().slice(0, 200),
+        });
+      }
+    }
   }
 }
 
@@ -247,16 +233,19 @@ function walk(path: string, out: Finding[]): void {
   }
 }
 
-function main(argv: string[]): number {
+async function main(argv: string[]): Promise<number> {
   const json = argv.includes("--json");
   failOnly = argv.includes("--fail-only");
-  const roots = argv.filter((a) => a !== "--json" && a !== "--fail-only");
-  if (roots.length === 0) {
+  const [root, ...roots] = argv.filter(
+    (a) => a !== "--json" && a !== "--fail-only",
+  );
+  if (!root || roots.length === 0) {
     process.stderr.write(
-      "usage: bun freshness.ts <dir-or-file>... [--json] [--fail-only]\n",
+      "usage: bun freshness.ts <publisher-checkout> <dir-or-file>... [--json] [--fail-only]\n",
     );
     return 2;
   }
+  checkout = await openCheckout(root);
   const findings: Finding[] = [];
   for (const root of roots) walk(root, findings);
   if (json) {
@@ -272,4 +261,4 @@ function main(argv: string[]): number {
   return findings.length > 0 ? 1 : 0;
 }
 
-process.exit(main(process.argv.slice(2)));
+process.exit(await main(process.argv.slice(2)));

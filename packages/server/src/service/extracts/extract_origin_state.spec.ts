@@ -113,7 +113,6 @@ describe("loadOutcome: the extract outcome rule, decided at load", () => {
       for (const code of [
          "extract-not-query",
          "extract-invalid",
-         "extract-raw-sql",
          "extract-destination-unconfigured",
          "extract-origin-unconfigured",
       ]) {

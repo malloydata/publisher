@@ -875,6 +875,22 @@ describe("malloyGivenToApi: annotations", () => {
       expect(malloyGivenToApi(givenWith([])).secure).toBeUndefined();
    });
 
+   it("flags every spelling the registry reads as #(secure), the glued one included", () => {
+      for (const text of [
+         "#(secure)x\n",
+         "#[secure]\n",
+         "#{secure}\n",
+         "#<secure>\n",
+         "#|(secure)\n",
+         "##(secure)\n",
+      ]) {
+         expect({
+            text,
+            secure: malloyGivenToApi(givenWith([note(text)])).secure,
+         }).toEqual({ text, secure: true });
+      }
+   });
+
    it("carries app-route notes, and drops reserved ones and the given's own (markdown) prose", () => {
       const api = malloyGivenToApi(
          givenWith([

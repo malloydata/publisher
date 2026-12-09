@@ -12,6 +12,7 @@
 
 import type { DuckDBConnection } from "@malloydata/db-duckdb";
 import type { components } from "../../../api";
+import { errorCodeOf } from "../../../error_code";
 import { logger } from "../../../logger";
 import { quoteIdentifier, quoteManifestTablePath } from "../../quoting";
 import { STORAGE_DIALECT } from "../domain/dialect";
@@ -24,7 +25,7 @@ import {
 import {
    readSnapshotTag,
    snapshotIdsOf,
-   snapshotsChangingSql,
+   snapshotsChangingEachSql,
    tagCommitSql,
    taggedSnapshots,
    type TaggedSnapshot,
@@ -42,7 +43,7 @@ import {
 } from "../domain/storage_table_path";
 import { resultRows } from "./build_read_cost";
 import type { BuildEnvironment } from "./build_upstreams";
-import { liveTableId, type CatalogRows } from "./ducklake_metadata";
+import { liveTableIds, type CatalogRows } from "./ducklake_metadata";
 import {
    ExtractBuildConflictError,
    ExtractBuildRefusedError,
@@ -128,48 +129,90 @@ export function claimHeadSql(head: string, generation: number): string {
    return `UPDATE ${head} SET generation = ${generation}`;
 }
 
+/** `schema`.`table` as a snapshot's change may name it: each part bare or double-quoted. */
+function qualifiedNames(schema: string, table: string): string[] {
+   const forms = (part: string) => [part, `"${part.replace(/"/g, '""')}"`];
+   return forms(schema).flatMap((s) => forms(table).map((t) => `${s}.${t}`));
+}
+
 /**
  * Each snapshot of DuckLake catalog `catalog` (an attach alias, read
- * through `run`) that changed `schema`.`table`, oldest first; undefined
- * when the catalog holds no such live table. The table is found through
+ * through `run`) that changed each of `tables` in `schema`, oldest first,
+ * by table; a table the catalog holds no live table of is absent. Three
+ * statements whatever the number of tables: the catalog's kind, the
+ * tables' ids, and one scan of its snapshots. The tables are found through
  * the catalog's metadata, in its configured `metadataSchema`; metadata that
  * cannot be read throws, so a caller fails closed. The extract build and
  * the extract binding both confirm a generation by it.
  */
-export async function snapshotsChanging(
+export async function snapshotsChangingTables(
    run: CatalogRows,
    catalog: string,
    metadataSchema: string | undefined,
    schema: string,
-   table: string,
-): Promise<number[] | undefined> {
-   const id = await liveTableId(
+   tables: readonly string[],
+): Promise<Map<string, number[]>> {
+   const ids = await liveTableIds(
       run,
       catalog,
       metadataSchema,
       schema,
-      table,
+      [...new Set(tables)],
       STORAGE_DIALECT,
    );
-   if (id === undefined) return undefined;
-   const [row] = await run(snapshotsChangingSql(catalog, id, schema, table));
-   return snapshotIdsOf(row);
+   const out = new Map<string, number[]>();
+   if (ids.size === 0) return out;
+   // A snapshot names a table it changed by its id, or, created, by its
+   // name, each part double-quoted when DuckLake quotes it (a schema such as
+   // `my-extracts`). A generation with no rows is named only so: nothing
+   // inserted, its id is in no other change.
+   const tableOf = new Map<string, string>();
+   for (const [table, id] of ids) {
+      tableOf.set(String(id), table);
+      for (const name of qualifiedNames(schema, table)) {
+         tableOf.set(name, table);
+      }
+      out.set(table, []);
+   }
+   const [row] = await run(
+      snapshotsChangingEachSql(catalog, [...tableOf.keys()]),
+   );
+   const changes = Array.isArray(row?.m)
+      ? (row.m as Record<string, unknown>[])
+      : [];
+   for (const change of changes) {
+      const table = tableOf.get(String(change?.e));
+      if (table === undefined) continue;
+      out.set(table, [...out.get(table)!, ...snapshotIdsOf(change)]);
+   }
+   for (const [table, snapshots] of out) {
+      out.set(
+         table,
+         [...new Set(snapshots)].sort((a, b) => a - b),
+      );
+   }
+   return out;
 }
 
-/** {@link snapshotsChanging} for `table` in `site`, on `session`. */
-const siteSnapshotsChanging = (
+/**
+ * {@link snapshotsChangingTables} for `table` in `site`, on `session`:
+ * undefined when the catalog holds no such live table.
+ */
+const siteSnapshotsChanging = async (
    session: DuckDBConnection,
    site: Site,
    table: string,
 ) =>
-   snapshotsChanging(
-      (sql) => rowsOf(session, sql),
-      site.destinationName,
-      site.destinationConnection.ducklakeConnection?.catalog?.metadataSchema ||
-         undefined,
-      site.schema,
-      table,
-   );
+   (
+      await snapshotsChangingTables(
+         (sql) => rowsOf(session, sql),
+         site.destinationName,
+         site.destinationConnection.ducklakeConnection?.catalog
+            ?.metadataSchema || undefined,
+         site.schema,
+         [table],
+      )
+   ).get(table);
 
 /**
  * The newest snapshot that changed `table`: its head, which an incremental
@@ -342,14 +385,25 @@ export async function confirmedSnapshot(
       order.generation,
       order.table,
    )
-      .then(({ tagged, changing }) =>
-         tagged.map((t) => t.snapshot).filter((s) => changing.has(s)),
-      )
-      .catch(() => []);
-   if (found.length !== 1) {
+      .then(({ tagged, changing }) => ({
+         tagged: tagged.length,
+         confirmed: tagged
+            .map((t) => t.snapshot)
+            .filter((s) => changing.has(s)),
+      }))
+      .catch((error: unknown) => ({ error }));
+   if (!("confirmed" in found) || found.confirmed.length !== 1) {
+      // Why, for whoever reads the log: the commit is never built again.
+      logger.warn("An extract generation's commit could not be confirmed", {
+         address,
+         generation: order.generation,
+         ...("error" in found
+            ? { code: errorCodeOf(found.error) }
+            : { tagged: found.tagged, changedTable: found.confirmed.length }),
+      });
       throw new ExtractUnconfirmedError(address, order.generation);
    }
-   return found[0];
+   return found.confirmed[0];
 }
 
 /** `order`'s table's row count at `snapshot`, best-effort: null when unread. */
@@ -394,9 +448,18 @@ export async function confirmedApart<T extends object>(
          return { ...confirmed, ...(await reach(session, confirmed.snapshot)) };
       },
    ).catch((error: unknown) => {
-      throw error instanceof ExtractUnconfirmedError
-         ? error
-         : new ExtractUnconfirmedError(order.planned.address, order.generation);
+      if (error instanceof ExtractUnconfirmedError) throw error;
+      // The read failed, not the commit: say why, since the generation is
+      // burnt either way.
+      logger.warn("An extract generation's commit could not be confirmed", {
+         address: order.planned.address,
+         generation: order.generation,
+         code: errorCodeOf(error),
+      });
+      throw new ExtractUnconfirmedError(
+         order.planned.address,
+         order.generation,
+      );
    });
 }
 

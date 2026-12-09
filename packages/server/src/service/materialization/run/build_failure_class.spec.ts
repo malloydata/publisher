@@ -211,6 +211,42 @@ describe("classifyBuildError", () => {
          expect(classifyBuildError(snowflake("42601"))).toBe(false);
       });
 
+      it("F-59: Snowflake: an error carried as text alone (the DuckDB passthrough) is decided by the SQLSTATE in it", () => {
+         const passthrough = (text: string) =>
+            new Error("build failed", {
+               cause: new Error(`Invalid Input Error: Snowflake: ${text}`),
+            });
+         expect(
+            classifyBuildError(
+               passthrough(
+                  "100038 (22018): Numeric value 'TZM' is not recognized",
+               ),
+            ),
+         ).toBe(false);
+         expect(
+            classifyBuildError(
+               passthrough(
+                  "001003 (42000): SQL compilation error: syntax error",
+               ),
+            ),
+         ).toBe(false);
+         // A missing table stays unclassified; a transient state is never settled.
+         expect(
+            classifyBuildError(
+               passthrough(
+                  "002003 (42S02): SQL compilation error: Object 'T' does not exist or not authorized.",
+               ),
+            ),
+         ).toBeUndefined();
+         expect(
+            classifyBuildError(
+               passthrough(
+                  "000625 (57014): Statement reached its statement or warehouse timeout",
+               ),
+            ),
+         ).not.toBe(false);
+      });
+
       it("BigQuery: an invalidQuery or invalid job error is deterministic", () => {
          expect(
             classifyBuildError(bigquery("invalidQuery", "Bad int64 value: x")),

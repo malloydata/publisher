@@ -90,7 +90,6 @@ import {
    type GateRefusalReason,
 } from "../domain/gate_refusal";
 import { byReadCost } from "../domain/read_cost";
-import { preaggregateLines } from "./preaggregate_synonym";
 import { basePersistNamespace } from "./rollup_base";
 import { rowFilterOnComposite } from "../../composite_row_filter";
 import { collectEntryPointGates } from "../../gate_classification";
@@ -110,11 +109,9 @@ import {
 import { stripMalloyCommentsAndLiterals } from "../../malloy_lexer_core";
 import {
    ROLLUP_INVALID_CODE,
-   DEPRECATED_PREAGGREGATE_ANNOTATION_CODE,
-   ROLLUP_NAMESPACE_DEPRECATED_CODE,
    ROLLUP_NOT_BUILT_CODE,
-   ROLLUP_ROUTE_KEYS,
    routeOfNote,
+   unreadRouteKeys,
    type PackageAnnotationFinding,
    type RefusalKey,
 } from "../../annotation_reader";
@@ -143,7 +140,7 @@ import {
 import { declarationOf, readTimeTermsOf } from "./materialize_read_time";
 import type { SourceDefLike } from "./build_file_generator";
 import type { GivenReadTerm, TermUse } from "../domain/read_time_terms";
-import { namespaceRewrite, readRollupContainer } from "./rollup_container";
+import { readRollupContainer } from "./rollup_container";
 import {
    measureAggregates,
    type MeasureAggregate,
@@ -185,14 +182,6 @@ import { grainColumnOf, grainPathOf } from "../domain/rollup_grain";
 
 /** The route `#(rollup)` is on. */
 const ROLLUP_ROUTE = "rollup";
-
-/** `#(preaggregate)`, a deprecated synonym of `#(rollup)`, read exactly as it. */
-const ROLLUP_ALIAS_ROUTE = "preaggregate";
-
-/** Whether a note is on the rollup route, under either spelling. */
-function isRollupRoute(route: string | undefined): boolean {
-   return route === ROLLUP_ROUTE || route === ROLLUP_ALIAS_ROUTE;
-}
 
 /**
  * A source that may read a rollup through a join keyed on its declared
@@ -252,10 +241,7 @@ function baseGateOf(
    };
 }
 
-/**
- * A rollup the rollup leg planned: a `#(rollup)` one, or a v1
- * `#@ preaggregate` line read as one.
- */
+/** A rollup the rollup leg planned from a `#(rollup)` declaration. */
 function isRollupVariantPlan(plan: unknown): plan is RollupVariantPlan {
    return (
       typeof plan === "object" &&
@@ -269,8 +255,7 @@ function isRollupVariantPlan(plan: unknown): plan is RollupVariantPlan {
  * govern, for rollups): `govern()` grafts and proves the base's gates on the
  * rollup variant, so the tier check that refuses a gated build (the database
  * `authorize` refusal) does not apply to it. True only for a rollup
- * the rollup leg planned (a `#(rollup)` one, or a v1 `#@ preaggregate` line
- * read as one) over a gated base, whose every gate the planner proved exact on
+ * the rollup leg planned over a gated base, whose every gate the planner proved exact on
  * the rollup (table 1: each field a grain dimension, no gated join), at a
  * placement the gate policy allows (`domain/gate_policy.ts`). The build plan,
  * the host-instructed build and the serve bind all ask this one question,
@@ -294,8 +279,7 @@ export function rollupGateEnforcedAtRead(plan: unknown): boolean {
 
 /**
  * Why a declaration was not planned: an invalid one (`malformed`, which fails
- * the load), or a valid one refused alone with its refusal record; or one
- * planned with a warning naming its rewrite (`deprecated`).
+ * the load), or a valid one refused alone with its refusal record.
  */
 export type RollupRefusal = {
    code: string;
@@ -303,11 +287,7 @@ export type RollupRefusal = {
    /** The base source's name in the planning model. */
    sourceName: string;
    measure?: string;
-} & (
-   | { outcome: "malformed" }
-   | { outcome: "deprecated" }
-   | { outcome: "unservable"; refused: RefusalKey }
-);
+} & ({ outcome: "malformed" } | { outcome: "unservable"; refused: RefusalKey });
 
 /**
  * The refusal record of a rollup declaration refused before its rollup is
@@ -434,8 +414,8 @@ function declaredRollupNotes(
    field: FieldLike,
    scope: SourceScope,
 ): AnnotationNote[] {
-   return declaredFieldNotes(def as NotedSourceDef, field, scope).filter((n) =>
-      isRollupRoute(routeOfNote(n.text)),
+   return declaredFieldNotes(def as NotedSourceDef, field, scope).filter(
+      (n) => routeOfNote(n.text) === ROLLUP_ROUTE,
    );
 }
 
@@ -445,11 +425,9 @@ interface Declaration {
    grain: string[];
    /**
     * The schema or dataset its table is created in: its `name=`'s container,
-    * its deprecated `namespace=`, or its base's `name=` container.
+    * or its base's `name=` container.
     */
    namespace?: string;
-   /** {@link namespace} was written as the deprecated `namespace=`. */
-   deprecatedNamespace?: true;
    /** Its `name=`'s leaf, the readable prefix of its table's name. */
    prefix?: string;
    /** Its `freshness` group (freshness_declaration.ts). */
@@ -493,7 +471,16 @@ function readDeclaration(
       );
    }
    const keys = [...tag.entries()].map(([k]) => k);
-   const unknown = keys.filter((k) => !ROLLUP_ROUTE_KEYS.has(k));
+   // The retired `namespace=`, in any case, fails below with its rewrite.
+   const namespaceKey = keys.find((k) => k.toLowerCase() === "namespace");
+   // The `freshness` group is read below, by the freshness grammar.
+   const unknown = unreadRouteKeys(tag, ROLLUP_ROUTE, {
+      countDeleted: true,
+      countOldForms: true,
+   })
+      .filter((key) => key.group === undefined)
+      .map(({ path }) => path)
+      .filter((path) => path !== namespaceKey);
    if (unknown.length > 0) {
       return refuse(
          "rollup-unknown-key",
@@ -535,7 +522,11 @@ function readDeclaration(
       keys.includes(key) ? (tag.text(key) ?? "") : undefined;
    const placedIn = readRollupContainer({
       name: keyText("name"),
-      namespace: keyText("namespace"),
+      namespace:
+         namespaceKey === undefined
+            ? undefined
+            : (tag.text(namespaceKey) ?? ""),
+      grain: grain as string[],
    });
    if ("invalid" in placedIn) {
       return refuse(ROLLUP_INVALID_CODE, placedIn.invalid);
@@ -547,7 +538,6 @@ function readDeclaration(
          byCodepoint,
       ),
       ...(namespace !== undefined ? { namespace } : {}),
-      ...(placedIn.deprecatedNamespace ? { deprecatedNamespace: true } : {}),
       ...(placedIn.prefix !== undefined ? { prefix: placedIn.prefix } : {}),
       ...(fresh.freshness ? { freshness: fresh.freshness } : {}),
    };
@@ -602,11 +592,6 @@ interface RollupPlanContext {
     * standing in for {@link rollupsServeGatedBases}.
     */
    readUnderGates?: boolean;
-   /**
-    * Whether v1 `#@ preaggregate` lines are read as `#(rollup)`
-    * declarations. Absent: they are.
-    */
-   readsPreaggregateLines?: boolean;
 }
 
 /**
@@ -626,12 +611,7 @@ export function planSourceRollups(
       const n = fieldNameOf(f);
       if (n !== undefined) byName.set(n, f);
    }
-   const { declarations, refused } = rollupDeclarationsOf(
-      map,
-      def,
-      sourceName,
-      ctx,
-   );
+   const { declarations, refused } = rollupDeclarationsOf(map, def, sourceName);
    if (declarations.length === 0) return { plans: [], refused };
    const facts = rollupFactsOf(map, node, def, byName, sourceName);
 
@@ -681,8 +661,7 @@ export function planSourceRollups(
 
    // One table has one freshness: measures at one grain and placement that
    // declare different ones are malformed, and the rollup is not planned.
-   // Every such conflict is reported here, whether `#(rollup)` measures,
-   // `#@ preaggregate` lines or both declare it.
+   // Every such conflict is reported here.
    const plans: RollupVariantPlan[] = [];
    const baseFreshness = declaredBaseFreshness(def);
    for (const group of groups.values()) {
@@ -738,78 +717,36 @@ function declaredBaseFreshness(def: SourceLike): DeclaredFreshness | undefined {
 }
 
 /**
- * Every rollup declaration `def` writes, its `#(rollup)` notes and its
- * measures' own v1 `#@ preaggregate` lines, with a refusal
- * for a declaration on a field that is not a measure (malformed).
+ * Every rollup declaration `def` writes, its `#(rollup)` notes, with a
+ * refusal for a declaration on a field that is not a measure (malformed).
  */
 function rollupDeclarationsOf(
    map: SourceMap,
    def: SourceLike,
    sourceName: string,
-   ctx: RollupPlanContext,
 ): { declarations: Declaration[]; refused: RollupRefusal[] } {
    const refused: RollupRefusal[] = [];
    const fields = (def.fields ?? []) as FieldLike[];
    const sources = scopeOf(map);
    const declarations: Declaration[] = [];
-   // One placement rule for both spellings: a grain with no container of its
-   // own is created beside its base's database `name=`,
-   // and a deprecated `namespace=` is read with a warning naming `name=`.
+   // A grain with no container of its own is created beside its base's
+   // database `name=`.
    const inherited = basePersistNamespace(
       { annotations: def.annotations },
       { materialize: true },
    );
-   const deprecationWarned = new Set<string>();
-   const placed = (decl: Declaration): Declaration => {
-      if (decl.deprecatedNamespace && decl.namespace !== undefined) {
-         const key = `${decl.measure}\u0000${decl.namespace}`;
-         if (!deprecationWarned.has(key)) {
-            deprecationWarned.add(key);
-            refused.push({
-               outcome: "deprecated",
-               code: ROLLUP_NAMESPACE_DEPRECATED_CODE,
-               message: `Measure "${decl.measure}" of source "${sourceName}" places its rollup with namespace="${decl.namespace}": ${namespaceRewrite(decl.namespace)}.`,
-               sourceName,
-               measure: decl.measure,
-            });
-         }
-      }
-      return decl.namespace === undefined && inherited !== undefined
+   const placed = (decl: Declaration): Declaration =>
+      decl.namespace === undefined && inherited !== undefined
          ? { ...decl, namespace: inherited }
          : decl;
-   };
    for (const field of fields) {
       const name = fieldNameOf(field);
       if (name === undefined) continue;
       const notes = declaredRollupNotes(def, field, sources);
       if (notes.length === 0) continue;
       if (!isMeasure(field)) {
-         refused.push(notAMeasure("#(rollup)", name, sourceName));
+         refused.push(notAMeasure(name, sourceName));
          continue;
-      }
-      const aliased = notes.filter(
-         (n) => routeOfNote(n.text) === ROLLUP_ALIAS_ROUTE,
-      );
-      if (aliased.length > 0 && aliased.length < notes.length) {
-         // One spelling per measure: two would read as two declarations of
-         // one rollup, and an author editing one would miss the other.
-         refused.push({
-            outcome: "malformed",
-            code: ROLLUP_INVALID_CODE,
-            message: `measure "${name}" of source "${sourceName}" carries both #(rollup) and #(preaggregate); #(preaggregate) is #(rollup)'s deprecated spelling, so write each of its lines as #(rollup)`,
-            sourceName,
-            measure: name,
-         });
-         continue;
-      }
-      if (aliased.length > 0) {
-         refused.push({
-            outcome: "deprecated",
-            code: DEPRECATED_PREAGGREGATE_ANNOTATION_CODE,
-            message: `Measure "${name}" of source "${sourceName}" is annotated #(preaggregate), a deprecated synonym of #(rollup) that takes the same keys and is read exactly as #(rollup). Write #(rollup).`,
-            sourceName,
-            measure: name,
-         });
       }
       for (const note of notes) {
          const read = readDeclaration(note, name, sourceName);
@@ -817,73 +754,24 @@ function rollupDeclarationsOf(
          else declarations.push(placed(read));
       }
    }
-   // A measure's own `#@ preaggregate` lines, `#(rollup)`'s synonym: each is
-   // read as the `#(rollup)` line it means (preaggregate_synonym.ts), by this
-   // route's own reader, so it plans, refuses and fails the load exactly as
-   // that line would.
-   if (ctx.readsPreaggregateLines ?? true) {
-      for (const field of fields) {
-         const name = fieldNameOf(field);
-         if (name === undefined) continue;
-         const lines = preaggregateLines(
-            declaredFieldNotes(def as NotedSourceDef, field, sources),
-         );
-         if (lines.length === 0) continue;
-         if (!isMeasure(field)) {
-            refused.push(notAMeasure(PREAGGREGATE_SPELLING, name, sourceName));
-            continue;
-         }
-         for (const line of lines) {
-            const read = readDeclaration(line.note, name, sourceName);
-            if ("outcome" in read) refused.push(read);
-            else declarations.push(placed(read));
-         }
-      }
-      if (preaggregateLines(ownLevelNotes(def.annotations)).length > 0) {
-         refused.push(
-            notAMeasure(PREAGGREGATE_SPELLING, undefined, sourceName),
-         );
-      }
-   }
    // A source-level declaration names no measure.
-   const sourceNotes = ownLevelNotes(def.annotations).filter((note) =>
-      isRollupRoute(routeOfNote(note.text)),
-   );
-   if (new Set(sourceNotes.map((note) => routeOfNote(note.text))).size > 1) {
-      refused.push({
-         outcome: "malformed",
-         code: ROLLUP_INVALID_CODE,
-         message: `source "${sourceName}" carries both #(rollup) and #(preaggregate); #(preaggregate) is #(rollup)'s deprecated spelling, and neither goes on a source: each goes on the measure to store`,
-         sourceName,
-      });
-   }
-   for (const note of sourceNotes) {
-      refused.push(
-         notAMeasure(
-            routeOfNote(note.text) === ROLLUP_ALIAS_ROUTE
-               ? "#(preaggregate)"
-               : "#(rollup)",
-            undefined,
-            sourceName,
-         ),
-      );
+   for (const note of ownLevelNotes(def.annotations)) {
+      if (routeOfNote(note.text) === ROLLUP_ROUTE) {
+         refused.push(notAMeasure(undefined, sourceName));
+      }
    }
    return { declarations, refused };
 }
 
-/** How a `#@ preaggregate` line is named in a message. */
-const PREAGGREGATE_SPELLING = "#@ preaggregate";
-
 /**
  * A rollup declaration written on a field that is not a measure (`field`),
- * or on the source itself (no `field`), as the malformed refusal it is, in
- * the spelling its author wrote.
+ * or on the source itself (no `field`), as the malformed refusal it is.
  */
 function notAMeasure(
-   spelling: string,
    field: string | undefined,
    sourceName: string,
 ): RollupRefusal {
+   const spelling = "#(rollup)";
    return field === undefined
       ? {
            outcome: "malformed",

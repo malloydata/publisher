@@ -77,8 +77,8 @@ import {
    preparedQueryView,
    readPreparedQuery,
    resolveStructRef,
+   runTargetSourceOf,
    sqlTargetRef,
-   structRefName,
    queryGivenUsageIds,
 } from "./ir/prepared_query";
 import {
@@ -3815,7 +3815,7 @@ export class QueryGovernor {
    }): Promise<string | undefined> {
       try {
          // `as || name`: an empty alias falls through to the name.
-         return structRefName((await readPreparedQuery(runnable)).structRef);
+         return await runTargetSourceOf(runnable);
       } catch {
          // Can't resolve — caller simply has no name to gate on here.
       }

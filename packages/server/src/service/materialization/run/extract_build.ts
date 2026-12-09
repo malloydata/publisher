@@ -29,6 +29,7 @@
 
 import type { Connection } from "@malloydata/malloy";
 import { mergeQueryMetadata, type QueryMetadata } from "../../query_metadata";
+import { layerDeclaredQueryMetadata } from "./run_plan";
 import {
    connectionMetadataLayers,
    type BuildQueryMetadata,
@@ -65,7 +66,9 @@ import {
    type Site,
    confirmedWithRowCount,
    fullGenerationCommit,
+   buildWatermark,
 } from "./extract_catalog";
+import { markRule } from "../domain/watermark";
 import {
    commitDelta,
    confirmDelta,
@@ -318,6 +321,8 @@ async function buildOne(
            nonce,
            context,
         );
+   // The rule its recorded boundary follows, when it records one.
+   const recorded = buildWatermark(order, now());
    return {
       order,
       dataAsOf,
@@ -327,6 +332,7 @@ async function buildOne(
       ...(result.watermark !== undefined
          ? { watermark: result.watermark }
          : {}),
+      ...(recorded ? { markRule: markRule(recorded.kind) } : {}),
       ...(chained
          ? {
               upstreams: upstreams.map((u) => ({
@@ -422,10 +428,15 @@ async function describedAtBuild(
 }
 
 /**
- * The query metadata `order`'s origin reads carry: the origin connection's
- * default and enforced layers, the package's declared bag and the run's
- * context naming the extract. Fails open, as a stored build's does: a
- * dropped property is logged, never a failed build.
+ * The query metadata `order`'s origin reads carry, layered as a query
+ * against its source is (model.ts, `resolveQueryMetadata`): the origin
+ * connection's default, then the declared bag (the package's, under its
+ * file's `## query_metadata`, under its source's `#@ query_metadata`,
+ * under its `#(extract)`'s own `query_metadata`, each winning property
+ * by property), then the connection's enforced layer, then the run's
+ * context naming the extract.
+ * Fails open, as a stored build's does: a dropped property is logged,
+ * never a failed build.
  */
 function originQueryMetadata(
    order: ExtractBuildOrder,
@@ -441,7 +452,12 @@ function originQueryMetadata(
    const resolved = mergeQueryMetadata({
       connection: layers.default,
       enforced: layers.enforced,
-      model: meta.packageMaterialization?.queryMetadata ?? null,
+      model: layerDeclaredQueryMetadata(
+         meta.packageMaterialization?.queryMetadata,
+         planned.modelQueryMetadata,
+         planned.sourceQueryMetadata,
+         planned.queryMetadata,
+      ),
       context: { ...meta.context, source: planned.queryName },
    });
    if (resolved.drops.length > 0) {
@@ -606,7 +622,7 @@ async function buildChained(
          `its query reads ${read.refused}, which a chained extract may not: it reads only the package's own extracts`,
       );
    }
-   if (read.reads.moved.length > 0) {
+   if (read.reads.moved.length > 0 || read.reads.published.length > 0) {
       throw new ExtractBuildRefusedError(
          "its query reads a table of the managed database besides the package's own extracts, which a chained build does not read",
       );

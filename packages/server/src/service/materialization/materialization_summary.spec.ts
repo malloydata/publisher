@@ -223,6 +223,43 @@ describe("materializationSummary", () => {
       });
    });
 
+   it("lists a stored source refused over an extract's reader as refused and answered from the extract", () => {
+      const refusal = {
+         name: "recent",
+         sourceID: "recent@m.malloy",
+         modelPath: "m.malloy",
+         tier: "database",
+         origin: "materialize",
+         reason: "extract_reader_stored",
+         message: "reads an extract's reader",
+      } as const;
+      const summary = materializationSummary(
+         input(
+            { sources: {}, refusedSources: { "recent@m.malloy": refusal } },
+            {
+               verdicts: [
+                  verdict({
+                     sourceName: "recent",
+                     sourceID: "recent@m.malloy",
+                     verdict: "extract",
+                     message: "answered from the extract",
+                  }),
+               ],
+            },
+         ),
+      );
+      expect(summary?.items[0]).toMatchObject({
+         state: "refused",
+         serves: "extract",
+         reason: "extract_reader_stored",
+      });
+      // Not answered from a table of its own, so the digest names it, as
+      // answered from the extract rather than live.
+      expect(materializationDigest(summary!).notServed).toEqual([
+         expect.objectContaining({ name: "recent", serves: "extract" }),
+      ]);
+   });
+
    it("lists a source the bind refuses as refused", () => {
       const orders = source({ name: "orders" });
       const summary = materializationSummary(

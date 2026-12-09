@@ -30,7 +30,7 @@ import {
 import { readTableCollations } from "./database_column_read";
 import { mixedKeyTypes } from "./key_type_probe";
 import { logger } from "../../../logger";
-import { runAsInternalStatement } from "../../duckdb_lockdown";
+import { runInternalSQL } from "../../duckdb_lockdown";
 import { createHash } from "node:crypto";
 import { recordKeyCheck } from "./run_telemetry";
 import { isActiveRun } from "./run_status";
@@ -561,7 +561,8 @@ export async function assertInlinedJoinsUnique(
       }
       let result;
       try {
-         result = await connection.runSQL(sql);
+         // One row answers: any row is a repeated key.
+         result = await connection.runSQL(sql, { rowLimit: 1 });
       } catch (err) {
          recordKeyCheck("inline_join", "not_run");
          throw err;
@@ -633,7 +634,7 @@ export async function runKeyCheck(
    connection: Pick<MalloyConnection, "runSQL">,
 ): Promise<KeyCheckRecord | undefined> {
    try {
-      const result = await connection.runSQL(check.sql);
+      const result = await connection.runSQL(check.sql, { rowLimit: 1 });
       return { keyColumn: check.keyColumn, unique: result.rows.length === 0 };
    } catch {
       return undefined;
@@ -752,8 +753,9 @@ export function keyCollationReader(
          // Catalog reads Publisher makes itself, past a locked-down
          // instance's guard on user statements.
          const first = async (sql: string) =>
-            (await runAsInternalStatement(sql, () => connection.runSQL(sql)))
-               .rows[0] as Record<string, unknown> | undefined;
+            (await runInternalSQL(connection, sql)).rows[0] as
+               | Record<string, unknown>
+               | undefined;
          const c = (
             await first("SELECT current_setting('default_collation') AS c")
          )?.c;

@@ -6,7 +6,8 @@
  * key/value style rule replaced, each of which fails the load with its exact
  * rewrite: a comma string where a list goes, the camelCase `queryMetadata`,
  * a key inside `#@ persist { }`, a number written as a string, and a
- * duration in word units.
+ * duration in word units; and a `## query_metadata` or `#@ query_metadata`
+ * property that is not a plain name with a string value.
  *
  * Read from the note's text with MOTLY's own statement parser, because the
  * tag the readers see cannot tell `lookback=100` from `lookback="100"`: only
@@ -17,6 +18,11 @@
  * `query_metadata.<name>` property are the author's, not Publisher's keys.
  */
 
+import {
+   PLAIN_PROPERTY,
+   QUERY_METADATA_INVALID_CODE,
+   queryMetadataValueProblem,
+} from "./materialization/domain/query_metadata_group";
 // A deep import: the statement parser, which keeps whether a value was
 // quoted, is not on the package's public index. package.json pins the
 // version exactly, so an upgrade that moves the file is a deliberate change
@@ -41,13 +47,20 @@ interface OldKeyForm {
    rewrite: string;
    /** The 0-based line within the note's payload. */
    line: number;
+   /**
+    * The code and message it fails the load with, when not an old form's
+    * own: a value the key's grammar refuses (`query-metadata-invalid`).
+    */
+   code?: string;
+   message?: string;
 }
 
 /** A value as written: whether a string was quoted is the point. */
 type Written =
    | { kind: "string"; text: string; quoted: boolean }
-   | { kind: "number"; text: string }
-   | { kind: "boolean"; value: boolean }
+   | { kind: "number"; text: string; raw: string }
+   | { kind: "boolean"; value: boolean; raw: string }
+   | { kind: "date"; raw: string }
    | { kind: "list"; items: Written[] }
    | { kind: "other" };
 
@@ -58,10 +71,9 @@ interface Assignment {
    line: number;
 }
 
-/** A note's assignments and its flags (`persist`, `preaggregate`, `break`). */
+/** A note's assignments. */
 interface ReadNote {
    assignments: Assignment[];
-   flags: Set<string>;
 }
 
 const NUMBER_TEXT = /^-?\d+(?:\.\d+)?$/;
@@ -95,6 +107,11 @@ function valueOffset(text: string, offset: number): number {
    return at;
 }
 
+/** A scalar's text exactly as written, from `offset` to the end of its token. */
+function rawAt(text: string, offset: number): string {
+   return /^[^\s{}[\],]*/.exec(text.slice(offset))![0];
+}
+
 function readValue(value: TagValue, text: string, offset: number): Written {
    if (value.kind === "array") {
       return {
@@ -115,9 +132,19 @@ function readValue(value: TagValue, text: string, offset: number): Written {
             quoted: quotedAt(text, offset),
          };
       case "number":
-         return { kind: "number", text: String(scalar.value) };
+         return {
+            kind: "number",
+            text: String(scalar.value),
+            raw: rawAt(text, offset),
+         };
       case "boolean":
-         return { kind: "boolean", value: scalar.value };
+         return {
+            kind: "boolean",
+            value: scalar.value,
+            raw: rawAt(text, offset),
+         };
+      case "date":
+         return { kind: "date", raw: rawAt(text, offset) };
       default:
          return { kind: "other" };
    }
@@ -132,10 +159,7 @@ function walk(
    for (const statement of statements) {
       if (statement.kind === "clearAll") continue;
       const path = [...prefix, ...statement.path];
-      if (statement.kind === "define") {
-         if (!statement.deleted) out.flags.add(path.join("."));
-         continue;
-      }
+      if (statement.kind === "define") continue;
       if (statement.kind === "setEq" || statement.kind === "assignBoth") {
          const offset = valueOffset(text, statement.span.begin.offset);
          out.assignments.push({
@@ -170,7 +194,7 @@ function readNote(note: string): ReadNote | undefined {
    const payload = note.replace(/\|##?\s*$/, "");
    for (const text of [payload, blankFilterLiterals(payload)]) {
       try {
-         const out: ReadNote = { assignments: [], flags: new Set() };
+         const out: ReadNote = { assignments: [] };
          walk(parse(text), [], text, out);
          return out;
       } catch {
@@ -189,6 +213,8 @@ function shown(value: Written): string {
          return value.text;
       case "boolean":
          return value.value ? "@true" : "@false";
+      case "date":
+         return value.raw;
       case "list":
          return `[${value.items.map(shown).join(", ")}]`;
       default:
@@ -284,24 +310,56 @@ function queryMetadataForm(a: Assignment, at: number): OldKeyForm | undefined {
 }
 
 /**
+ * A `query_metadata.<name>` that is not a plain name with a string value:
+ * a name that is not plain (`cost-center`, `1abc`) or nested (`a.b`), a
+ * list, or a number, a boolean or a date, as on `#(materialize)` and
+ * `#(extract)`. A scalar is rewritten quoted as written (`0042` stays
+ * `"0042"`, a long id keeps every digit a number would round away), a
+ * boolean as its word.
+ */
+function invalidQueryMetadata(a: Assignment): OldKeyForm | undefined {
+   if (a.path[0] !== "query_metadata" || a.path.length < 2) return undefined;
+   const name = a.path[1];
+   const invalid = (rewrite: string, written = shownAssignment(a)) => ({
+      written,
+      rewrite,
+      line: a.line,
+      code: QUERY_METADATA_INVALID_CODE,
+      message: queryMetadataValueProblem(name),
+   });
+   if (a.path.length > 2 || !PLAIN_PROPERTY.test(name)) {
+      return invalid(
+         "rename it to a plain name: a letter or underscore, then letters, digits and underscores",
+      );
+   }
+   const v = a.value;
+   if (v.kind === "list") return invalid("write one string value");
+   if (v.kind !== "number" && v.kind !== "boolean" && v.kind !== "date") {
+      return undefined;
+   }
+   const text = v.kind === "boolean" ? String(v.value) : v.raw;
+   const path = a.path.join(".");
+   return invalid(
+      `write \`${path}=${JSON.stringify(text)}\``,
+      `${path}=${v.raw}`,
+   );
+}
+
+/** `path=value` as written, for a finding. */
+function shownAssignment(a: Assignment): string {
+   return `${a.path.join(".")}=${shown(a.value)}`;
+}
+
+/**
  * `#@`: the persistence route. Publisher's keys on `#@ persist` move to
  * `#(materialize)`, so an old form there is rewritten straight to it.
  */
 function persistForms(note: ReadNote): OldKeyForm[] {
    const out: OldKeyForm[] = [];
-   const preaggregate = note.flags.has("preaggregate");
    for (const a of note.assignments) {
-      if (
-         preaggregate &&
-         key(a) === "grain" &&
-         a.value.kind === "string" &&
-         a.value.text.includes(",")
-      ) {
-         out.push({
-            written: written(a),
-            rewrite: `write \`#(rollup) grain=${listOf(commaNames(a.value.text))}\``,
-            line: a.line,
-         });
+      const typed = invalidQueryMetadata(a);
+      if (typed) {
+         out.push(typed);
          continue;
       }
       const nested = a.path[0] === "persist" && a.path.length > 1;
@@ -365,7 +423,10 @@ function modelForms(note: ReadNote): OldKeyForm[] {
    const out: OldKeyForm[] = [];
    for (const a of note.assignments) {
       const [head, second] = a.path;
-      if (head === "queryMetadata") {
+      const typed = invalidQueryMetadata(a);
+      if (typed) {
+         out.push(typed);
+      } else if (head === "queryMetadata") {
          out.push(queryMetadataForm(a, 0)!);
       } else if (head === "materialization" && second === "queryMetadata") {
          out.push({

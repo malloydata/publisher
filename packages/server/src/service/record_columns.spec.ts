@@ -353,7 +353,11 @@ describe("a DuckDB schema with STRUCT columns", () => {
          expect((await list()).membersUnread).toBe(true);
          expect(calls).toBe(1);
          await Bun.sleep(250);
-         // Now too old to trust: this listing reads the table itself.
+         // Now too old to trust: this listing reads the table itself. That
+         // read is real, and a cold DuckDB read can take longer than the
+         // short deadline the hung-read steps above need (it did on a loaded
+         // Windows runner), so give it room: only its age is under test.
+         schemaReadLimits.deadlineMs = 10_000;
          const table = await list();
          expect(calls).toBe(2);
          expect(table.membersUnread).toBeUndefined();

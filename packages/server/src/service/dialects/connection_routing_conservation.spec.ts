@@ -129,6 +129,7 @@ async function deleteRelease(type: string): Promise<unknown> {
    let release: (() => Promise<void>) | undefined;
    const environment = {
       listApiConnections: () => [deleted],
+      listStorageDestinations: () => [],
       getApiConnection: () => deleted,
       updateConnections: (
          _config: unknown,

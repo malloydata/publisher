@@ -111,6 +111,10 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
   and the raw `sqlQuery` route answer it alike; the body names what you read and never a storage
   path, which is in the server log. Any other 4xx that carries the database's text has its URLs
   replaced with `<storage path>`.
+- **409 with `reason: STORED_DATA_MISSING`:** the query read a stored table or an extract whose data
+  file is gone from its database's storage (deleted under it, on disk or in an object store). The
+  query and the model are fine; do not retry, which fails the same way on every replica: report it,
+  and it answers once the table is rebuilt. The body names the source read and no path.
 - **502 with `reason: CONNECTION_FAILED`:** the database connection is down: the database could not
   be reached, so the query never ran. The query is fine; retry once, then report it. Without that reason, a 502 is some other
   failure in the database behind the connection.
@@ -129,8 +133,8 @@ A query that fails tells you whose problem it is. Branch on `reason`, not on the
   fails the same way. `/status` lists the connection under `unrecoverable`, and `/health/liveness?strict=true` answers `503` while it is listed; plain `/health/liveness` does not.
 - **424 with `reason: CONNECTION_SETUP_CRASHED`:** the connection's own setup (an attached database, its setup SQL,
   a DuckLake attach, a package sandbox's session setup) crashes its DuckDB engine, so the request never ran. The
-  message names the error class (`INTERNAL` or `FATAL`) but not DuckDB's text. It is the connection's
-  configuration: a retry fails the same way and a restart reruns the same setup, and an edit of that connection clears it (an unrelated edit does
+  message names the connection and the error class (`INTERNAL` or `FATAL`) but not DuckDB's text. It is the connection's
+  configuration: a retry fails the same way and a restart reruns the same setup, so a restart helps only when the cause was outside the configuration (a file the setup reads, say), and an edit of that connection clears it (an unrelated edit does
   not). A file connection whose attach crashed also keeps its file refused until a restart: a lookup of the edited
   connection that meets that file answers 503 `CONNECTION_UNRECOVERABLE` and is listed. `/status` does not list it and `/health/liveness?strict=true` does not fail on it.
 - **503 with `reason: STORE_UNRECOVERABLE` and `Retry-After: 30`:** the server's own database (`publisher.db`)

@@ -34,6 +34,7 @@ import type {
    FederationConfig,
    NamedConnection,
 } from "./types";
+import { runSQLBounded } from "../bounded_sql";
 
 export const SNOWFLAKE: ConnectionDialect = Object.freeze({
    type: "snowflake",
@@ -265,7 +266,10 @@ async function attachSnowflake(
    await installAndLoadExtension(connection, "snowflake", true);
 
    try {
-      const version = await connection.runSQL("SELECT snowflake_version();");
+      const version = await runSQLBounded(
+         connection,
+         "SELECT snowflake_version();",
+      );
       logger.info(`Snowflake ADBC driver verified with version:`, version.rows);
    } catch (error) {
       throw new Error(
@@ -296,7 +300,7 @@ async function attachSnowflake(
 
    await connection.runSQL(statements.createSecret);
 
-   const testresult = await connection.runSQL(statements.test);
+   const testresult = await runSQLBounded(connection, statements.test);
    logger.info(`Testing Snowflake connection:`, testresult.rows);
 
    await connection.runSQL(statements.attach);

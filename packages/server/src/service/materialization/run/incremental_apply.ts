@@ -49,6 +49,7 @@ import {
 import {
    deltaPredicate,
    markCap,
+   type MarkRule,
    rangeSql,
    type DeltaRange,
 } from "../domain/watermark";
@@ -59,6 +60,7 @@ import {
    windowDeleteBefore,
    type RollingWindow,
 } from "../domain/read_time_terms";
+import { runSQLBounded } from "../../bounded_sql";
 
 /**
  * A watermark boundary, held as CANONICAL SCALAR TEXT plus the watermark's Malloy
@@ -521,7 +523,9 @@ export async function probeTargetColumns(
       };
    }
    try {
-      const rows = probeRows((await runner(sql)).rows).filter(
+      const rows = probeRows(
+         (await runSQLBounded({ runSQL: runner }, sql)).rows,
+      ).filter(
          (r): r is Record<string, unknown> & { column_name: string } =>
             typeof r["column_name"] === "string" && r["column_name"] !== "",
       );
@@ -1245,6 +1249,7 @@ export type RecordedBoundary = Pick<
    | "sourceEntityId"
    | "coveredThroughValue"
    | "coveredThroughType"
+   | "markRule"
    | "watermarkDimension"
    | "mergeKeyDimensions"
    | "derivedStrategy"
@@ -1389,6 +1394,8 @@ export type IncrementalStep =
          * reported on the manifest entry like an advanced one.
          */
         coveredThrough?: WatermarkBound;
+        /** The rule that placed the recorded boundary; absent when unknown. */
+        markRule?: MarkRule;
      }
    | {
         mode: "delta";
@@ -1615,7 +1622,11 @@ export function warehouseDeltaTarget(params: {
          if (!read) return {};
          try {
             return {
-               types: read.typesOf(probeRows((await runner(read.sql)).rows)),
+               types: read.typesOf(
+                  probeRows(
+                     (await runSQLBounded({ runSQL: runner }, read.sql)).rows,
+                  ),
+               ),
             };
          } catch (err) {
             return { error: errMessage(err), errorCode: errorCodeOf(err) };
@@ -1784,6 +1795,7 @@ export async function planIncrementalStep(inputs: {
             ? `the watermark frontier could not be read (${end.error})`
             : "the source has no rows with a non-null watermark",
          coveredThrough: recorded,
+         ...(ledgerEntry.markRule ? { markRule: ledgerEntry.markRule } : {}),
       };
    }
    if (compareBounds(end.bound, start) < 0) {
@@ -1794,6 +1806,7 @@ export async function planIncrementalStep(inputs: {
             `the watermark has not reached ${start.value} ` +
             `(frontier: ${end.bound.value})`,
          coveredThrough: recorded,
+         ...(ledgerEntry.markRule ? { markRule: ledgerEntry.markRule } : {}),
       };
    }
 
