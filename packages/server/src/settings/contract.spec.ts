@@ -288,7 +288,11 @@ export const CONTRACT: Record<string, Case[]> = {
          env: { PUBLISHER_STRICT_PUBLISH: "false" },
          expect: value(false),
       },
-      { name: "strict-publish off", argv: ["--no-strict-publish"], expect: value(false) },
+      {
+         name: "strict-publish off",
+         argv: ["--no-strict-publish"],
+         expect: value(false),
+      },
       {
          name: "false in the file",
          file: { strictPublish: false },
@@ -302,7 +306,11 @@ export const CONTRACT: Record<string, Case[]> = {
          env: { PUBLISHER_REFUSE_ON_DRIFT: "false" },
          expect: value(false),
       },
-      { name: "refuse-on-drift off", argv: ["--no-refuse-on-drift"], expect: value(false) },
+      {
+         name: "refuse-on-drift off",
+         argv: ["--no-refuse-on-drift"],
+         expect: value(false),
+      },
       {
          name: "false in the file",
          file: { refuseOnDrift: false },

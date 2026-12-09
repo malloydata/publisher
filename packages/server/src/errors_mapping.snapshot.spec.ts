@@ -641,9 +641,15 @@ const CASES: Array<[string, () => unknown]> = [
                cause: "origin",
                code: "load-table-missing",
                severity: "error",
-               message: "source orders in orders.malloy reads a table that does not exist",
+               message:
+                  "source orders in orders.malloy reads a table that does not exist",
                why: "The table was dropped or renamed.",
-               location: { file: "orders.malloy", line: 3, character: 0, sourceName: "orders" },
+               location: {
+                  file: "orders.malloy",
+                  line: 3,
+                  character: 0,
+                  sourceName: "orders",
+               },
                phase: "load",
                detectedAt: "2026-12-08T00:00:00.000Z",
                detail: { table: "public.orders", connection: "warehouse" },
