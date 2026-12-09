@@ -45,6 +45,7 @@ swallow.
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import pathlib
@@ -675,3 +676,92 @@ def package_identity(base: str, environment: str, package: str) -> dict[str, str
     except Exception:                                   # noqa: BLE001
         return {}
     return {k: d[k] for k in keys if isinstance(d.get(k), str)}
+
+
+# A Publisher with the logs store writes each query, tool call and table
+# build it handles to publisher_data/logs/logs.duckdb and serves them as the
+# `logs` package in the `logs` environment. These read it through the
+# ordinary query route. Every row carries the store's own `event_id` and
+# `recorded_at`, so a reader keys its rows on `event_id`, and pulling the
+# same window twice adds nothing twice.
+LOGS_ENVIRONMENT = "logs"
+LOGS_PACKAGE = "logs"
+LOGS_MODEL = "logs.malloy"
+LOGS_PAGE = 1000
+
+
+class LogsStoreMissing(RuntimeError):
+    """The server answered 404 for the logs environment or package."""
+
+
+def logs_missing_said(base: str, fallback: str) -> str:
+    """The one-line fix for a server with no logs package to read."""
+    return (f"{base} has no logs package to read (404 for environment `{LOGS_ENVIRONMENT}`, "
+            f"package `{LOGS_PACKAGE}`): the logs store is off there (PUBLISHER_LOGS_ENABLED or "
+            f"PUBLISHER_LOGS_PACKAGE_ENABLED is false; serve.py turns the package off on the "
+            f"servers it starts), or the release is older than the store. Fix: read its log "
+            f"instead, with {fallback}")
+
+
+def malloy_literal(text: str) -> str:
+    """A Malloy string literal."""
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def logs_page_query(source: str, fields: list[str], where: str | None,
+                    after: str | None, page: int) -> str:
+    """One page of a logs `source`: rows after `after` in `event_id` order."""
+    conds = ([f"({where})"] if where else []) + (
+        [f"event_id > {malloy_literal(after)}"] if after is not None else [])
+    return ("run: " + source + " -> {\n"
+            + (f"  where: {' and '.join(conds)}\n" if conds else "")
+            + f"  select: {', '.join(fields)}\n"
+            + "  order_by: event_id\n"
+            + f"  limit: {page}\n}}")
+
+
+def logs_rows(base: str, source: str, fields: list[str], where: str | None = None,
+              fallback: str = "--log", page: int | None = None) -> list[dict[str, Any]]:
+    """Every row of `source` in the server's logs package, in `event_id` order.
+
+    Pages on `event_id` with an explicit `limit:` a page, so a long history is
+    never cut at the server's default row limit. `fields` must include
+    `event_id`. Raises LogsStoreMissing, whose message is the fix and names
+    `fallback`, when the server answers 404."""
+    if "event_id" not in fields:
+        raise ValueError("fields must include event_id: the pages are keyed on it")
+    page = page or LOGS_PAGE
+    out: list[dict[str, Any]] = []
+    after = None
+    while True:
+        try:
+            batch = query(base, LOGS_ENVIRONMENT, LOGS_PACKAGE, LOGS_MODEL,
+                          logs_page_query(source, fields, where, after, page))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                raise LogsStoreMissing(logs_missing_said(base, fallback)) from None
+            raise
+        out.extend(batch)
+        if len(batch) < page:
+            return out
+        after = batch[-1]["event_id"]
+
+
+def utc_iso(value: Any) -> str | None:
+    """A stored time (`recorded_at`) as an ISO 8601 time in UTC, or None."""
+    if value in (None, ""):
+        return None
+    t = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    t = t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
+    return t.astimezone(dt.timezone.utc).isoformat()
+
+
+def json_object(value: Any) -> dict[str, Any]:
+    """A stored `json` column as an object: the query route answers it as text."""
+    if isinstance(value, dict):
+        return value
+    try:
+        out = json.loads(value) if isinstance(value, str) else None
+    except ValueError:
+        return {}
+    return out if isinstance(out, dict) else {}
