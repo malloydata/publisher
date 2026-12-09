@@ -301,7 +301,9 @@ there, and one bad entry must not take an environment offline.
 A stored source (`#(materialize)`, `#@ persist`, a rollup) on a `managed` DuckLake
 connection is built inside that connection's catalog, where the connection reads it:
 a bare `name=` in the catalog's `main`, a qualified one in `main` or a
-`readableSchemas` schema. The connection's serve attach is read-only, so its build,
+`readableSchemas` schema. Publisher builds into `main` when asked, but a host may
+refuse `main` as a build target and keep built tables in a schema of its own,
+leaving `main` to users' own tables. The connection's serve attach is read-only, so its build,
 the ownership mark that follows it and a drop of its tables run on a session of
 their own that holds the catalog read-write. That session attaches with the
 **catalog and storage credentials of the storage destination over the same
@@ -480,7 +482,8 @@ only one, and any other value, or a repeated parameter, is a 400.
 
 The collation read runs after the table itself was read, on the same path, and
 is held to what the connection's own reads allow: a `managed` DuckLake
-connection reads only its `main` schema and its `readableSchemas`, and a DuckDB
+connection reads only its `main` schema, its `readableSchemas` and the schema
+each storage destination over its catalog writes into, and a DuckDB
 connection only a table or view its catalog lists as its own, never a file or
 one of DuckDB's own relations.
 

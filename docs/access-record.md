@@ -33,8 +33,11 @@ a request the client abandoned (`cancelled`) each produce one. Four paths write 
   runs the caller's SQL against the connection to read its schema, so it is one of the raw-SQL
   routes a gateway must restrict; see [the operating model](security-posture.md#operating-model-a-microservice-behind-your-gateway));
 - an `execute_query` or `get_context` call the MCP SDK rejects for failing the tool's argument schema
-  before the handler runs (an argument the handler itself refuses is recorded);
-- `get_context` calls that look up no value.
+  before the handler runs (an argument the handler itself refuses is recorded, and so is an
+  `execute_query` a [package URL](ai-agents.md#one-package-the-package-url) refuses for naming
+  another package, as `bad_request` with the package it asked for);
+- `get_context` calls that look up no value, which includes one a package URL refuses before it
+  looks anything up.
 
 Materialization builds run as the system, not as a caller, and are not recorded. The record is separate from the request
 log, which is a debug-grade dump of the request and response bodies, and from the gate metrics,

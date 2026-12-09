@@ -112,6 +112,7 @@ import type { KeptTable } from "./materialization/domain/types";
 import { ApiConnection } from "./model";
 import {
    destinationOverlaps,
+   extractSchemasCurrent,
    refuseListedDestinationSchema,
 } from "./destination_overlap";
 import {
@@ -120,7 +121,7 @@ import {
    SimulationCache,
    simulateBuild,
    simulationNoteMessage,
-   snapshotsChanging,
+   snapshotsChangingTables,
    gateReadsOfSource,
    queryFilterReadsOfQuery,
 } from "./materialization";
@@ -810,6 +811,9 @@ export class Environment {
             let nextMalloyConfig:
                | ReturnType<typeof buildEnvironmentMalloyConfig>
                | undefined;
+            let nextConnectionsOnly:
+               | ReturnType<typeof buildEnvironmentMalloyConfig>
+               | undefined;
             if (payloadConnections) {
                logger.info(
                   `Updating ${payloadConnections.length} connections for environment ${this.environmentName}`,
@@ -831,6 +835,19 @@ export class Environment {
                   mergedConnections,
                   this.environmentPath,
                   isUpdateConnectionRequest,
+                  { destinations: nextDestinations ?? this.destinations },
+               );
+            } else if (
+               nextDestinations &&
+               !extractSchemasCurrent(this.apiConnections, nextDestinations)
+            ) {
+               // The extract schemas a managed connection reads follow the
+               // destinations over its catalog: re-attached with the new ones.
+               nextConnectionsOnly = buildEnvironmentMalloyConfig(
+                  this.apiConnections,
+                  this.environmentPath,
+                  true,
+                  { destinations: nextDestinations },
                );
             }
 
@@ -845,6 +862,9 @@ export class Environment {
             }
             if (nextDestinations) {
                this.applyStorageDestinations(nextDestinations);
+            }
+            if (nextConnectionsOnly) {
+               this.updateConnections(nextConnectionsOnly);
             }
             if (nextMalloyConfig) {
                this.updateConnections(nextMalloyConfig);
@@ -885,6 +905,8 @@ export class Environment {
       const malloyConfig = buildEnvironmentMalloyConfig(
          connections,
          environmentPath,
+         false,
+         { destinations: storageDestinations },
       );
 
       logger.info(
@@ -1408,7 +1430,7 @@ export class Environment {
          describe: describeExtractColumns,
          destinationConfig: () => this.getStorageDestinationMalloyConfig(),
          root: this.environmentPath,
-         snapshotsChanging,
+         snapshotsChangingTables,
          gateReads: (struct, modelDef) => gateReadsOfSource(struct, modelDef),
          queryFilterReads: (runnable) =>
             queryFilterReadsOfQuery(runnable, new Set(), {

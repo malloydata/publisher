@@ -253,9 +253,17 @@ export function cutByTruncation(
    return last.start < now && last.end > grantedAt;
 }
 
-/** Whether any log is being emptied right now; for tests. */
-export function isStorageReadLogEmptyingForTesting(): boolean {
-   return truncations.size > 0;
+/** Who waits for the next log emptying to begin; for tests. */
+const emptyingWaiters: Array<() => void> = [];
+
+/**
+ * Resolves as the next log emptying begins, while it is still running; for
+ * tests. Resolved in the same turn the emptying is registered, so a test
+ * that awaits it runs before the truncation can finish, however fast the
+ * truncation is.
+ */
+export function nextStorageReadLogEmptyingForTesting(): Promise<void> {
+   return new Promise((resolve) => emptyingWaiters.push(resolve));
 }
 
 /** What the holds of one run read, summed as each ends. */
@@ -404,6 +412,7 @@ export function beginStorageRead(): StorageReadTicket {
          },
       );
       truncations.set(instance, truncation);
+      for (const resolve of emptyingWaiters.splice(0)) resolve();
       await truncation;
       emptying.end = wallClockMs();
       truncations.delete(instance);

@@ -57,7 +57,6 @@ type ExtractDeclarationCode =
    | "extract-invalid"
    | "extract-not-query"
    | "extract-origin-unconfigured"
-   | "extract-raw-sql"
    | "extract-refined"
    | "extract-refinement-filters-output"
    | "extract-target-duplicate"
@@ -92,7 +91,6 @@ export const LOAD_CODE_SUBJECTS: Readonly<
    "extract-not-query": "text",
    "extract-origin-unconfigured": "text",
    "extract-origin-unsupported": "text",
-   "extract-raw-sql": "text",
    "extract-refined": "text",
    "extract-refinement-filters-output": "text",
    "extract-table-unqualified": "text",

@@ -222,8 +222,9 @@ export interface PackageMaterializationConfig {
 /**
  * The manifest's `materialization.freshness`. A `window` that is not a
  * positive duration, or a `fallback` other than `live` or `stale_ok` (the
- * retired `fail` included), throws, which fails the load: it is refused,
- * never dropped or read as another value.
+ * retired `fail` included), throws, which fails the load (a publish answers
+ * 400, as the same mistake on an annotation does): it is refused, never
+ * dropped or read as another value.
  */
 function parseFreshness(raw: unknown): PackageFreshnessConfig | null {
    if (!raw || typeof raw !== "object") {
@@ -236,6 +237,7 @@ function parseFreshness(raw: unknown): PackageFreshnessConfig | null {
       if (problem !== undefined) {
          throw new PackageManifestError(
             `materialization.freshness in ${PACKAGE_MANIFEST_NAME}: ${problem}`,
+            400,
          );
       }
       freshness.window = window as string;
@@ -244,6 +246,7 @@ function parseFreshness(raw: unknown): PackageFreshnessConfig | null {
       if (!isFreshnessFallback(fallback)) {
          throw new PackageManifestError(
             `materialization.freshness in ${PACKAGE_MANIFEST_NAME}: ${freshnessFallbackProblem(fallback)}`,
+            400,
          );
       }
       freshness.fallback = fallback;

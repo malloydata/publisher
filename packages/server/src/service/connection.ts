@@ -1,6 +1,7 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
+import { withExtractSchemas } from "./destination_overlap";
 import {
    type DigestConnection,
    FINGERPRINT_FAMILY,
@@ -116,8 +117,9 @@ import { gcpImpersonationOverlay } from "./gcp_impersonation";
 import { assertGoogleCredentialsIsNotADirectory } from "./google_credentials";
 import {
    isManagedConnection,
-   managedSchemas,
+   managedReadSchemas,
    managedSchemasOf,
+   type HeldConnection,
    proxyRemoteTypeOf,
    recordConnectionType,
 } from "./connection_type";
@@ -318,7 +320,11 @@ async function attachDuckLake(
    connection: DuckDBConnection,
    dbName: string,
    ducklakeConfig: components["schemas"]["DucklakeConnection"],
-   options: { origin?: ConnectionOrigin; managed?: boolean } = {},
+   options: {
+      origin?: ConnectionOrigin;
+      managed?: boolean;
+      extractSchemas?: string[];
+   } = {},
 ): Promise<void> {
    // Read-only unless the connection says otherwise in so many words: absent,
    // null and anything but `false` keep the pre-existing read-only attach.
@@ -326,6 +332,7 @@ async function attachDuckLake(
       readOnly: ducklakeConfig.readOnly !== false,
       origin: options.origin,
       managed: options.managed,
+      extractSchemas: options.extractSchemas,
    });
 }
 
@@ -1767,6 +1774,7 @@ export function buildEnvironmentMalloyConfig(
       openProxy: openTunnel = openProxy,
       onDuckDBReopened,
       sessionsPerDestination,
+      destinations = [],
    }: {
       origin?: ConnectionOrigin;
       openProxy?: typeof openProxy;
@@ -1777,6 +1785,13 @@ export function buildEnvironmentMalloyConfig(
        * keeps one session, which `temporaryTable` and caller SQL rely on.
        */
       sessionsPerDestination?: number;
+      /**
+       * The environment's storage destinations: a managed connection over one's
+       * catalog also reads the schema it writes extracts into
+       * (destination_overlap.ts `withExtractSchemas`). What a connection's
+       * config says of them is never read.
+       */
+      destinations?: readonly ApiConnection[];
    } = {},
 ): EnvironmentMalloyConfig {
    const poolSize =
@@ -1784,7 +1799,7 @@ export function buildEnvironmentMalloyConfig(
          ? (sessionsPerDestination ?? destinationSessionsPerDestination())
          : 1;
    const assembled = assembleEnvironmentConnections(
-      connections,
+      withExtractSchemas(connections, destinations),
       environmentPath,
       origin,
    );
@@ -1979,6 +1994,8 @@ export function buildEnvironmentMalloyConfig(
                   {
                      origin,
                      managed: metadata.apiConnection.managed === true,
+                     extractSchemas: (metadata.apiConnection as HeldConnection)
+                        .extractSchemas,
                   },
                );
                if (metadata.apiConnection.managed === true) {
@@ -2789,10 +2806,7 @@ export function buildEnvironmentMalloyConfig(
                // from DuckLake, nor a managed catalog from another).
                recordConnectionType(connection, metadata?.apiConnection.type, {
                   managed: metadata?.apiConnection.managed === true,
-                  schemas: managedSchemas(
-                     metadata?.apiConnection.ducklakeConnection
-                        ?.readableSchemas,
-                  ),
+                  schemas: managedReadSchemas(metadata?.apiConnection ?? {}),
                   config: metadata?.apiConnection,
                   ...proxyRemoteType(connection, metadata?.apiConnection.type),
                });
