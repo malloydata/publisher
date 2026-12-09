@@ -1721,7 +1721,7 @@ export class VersionService<P = unknown> {
       columnRecord: string,
       /** The record the row must still hold (null: none), else nothing is written. */
       expected: string | null,
-   ): Promise<void> {
+   ): Promise<{ stored: true } | { stored: false; current: string | null }> {
       await this.registry.setVersionColumnRecord(
          this.environmentId,
          packageName,
@@ -1729,6 +1729,17 @@ export class VersionService<P = unknown> {
          columnRecord,
          expected,
       );
+      const current =
+         (
+            await this.registry.getVersion(
+               this.environmentId,
+               packageName,
+               versionId,
+            )
+         )?.columnRecord ?? null;
+      return current === columnRecord
+         ? { stored: true }
+         : { stored: false, current };
    }
 
    /** Load a registered version for the cache, restoring a missing tree. */

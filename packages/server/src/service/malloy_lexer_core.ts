@@ -365,6 +365,38 @@ function annotationsBefore(
 }
 
 /**
+ * Every `#` annotation (line or `#|` block, never a `##` one) between `from`
+ * and `to` of `text`, read in the gaps between `tokens` (from {@link lexAll}),
+ * where the lexer leaves annotations as trivia: so one inside a string or a
+ * SQL block is never read as one. In order, each with its text.
+ */
+export function annotationNotesIn(
+   text: string,
+   tokens: readonly Token[],
+   from: number,
+   to: number,
+): { from: number; to: number; text: string }[] {
+   const out: { from: number; to: number; text: string }[] = [];
+   let gapStart = from;
+   const take = (gapEnd: number) => {
+      if (gapEnd <= gapStart) return;
+      for (const span of annotationsBefore(text, gapStart, gapEnd)) {
+         if (!span.model) {
+            out.push({ ...span, text: text.slice(span.from, span.to) });
+         }
+      }
+   };
+   for (const token of tokens) {
+      if (token.end <= from) continue;
+      if (token.start >= to) break;
+      take(Math.min(token.start, to));
+      gapStart = Math.max(gapStart, token.end);
+   }
+   take(to);
+   return out;
+}
+
+/**
  * Where the annotations tagging the statement at `at` start, `#|` blocks
  * included: `at` when it has none. `floor` is where the token before it ends,
  * so only trivia lies between; a `##` annotation is the file's, so the run

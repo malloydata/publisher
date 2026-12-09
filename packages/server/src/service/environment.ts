@@ -3627,7 +3627,7 @@ export class Environment {
          strict: boolean;
          publishing: boolean;
       },
-   ): Promise<void> {
+   ): Promise<{ lostTo: string | null } | undefined> {
       const { stored, compared, placed, strict, publishing } = options;
       const refuse = async (error: Error): Promise<never> => {
          await Environment.releasePackageConnections(
@@ -3726,22 +3726,26 @@ export class Environment {
       const settled = JSON.stringify(baseline);
       if (!publishing && settled !== version.columnRecord) {
          // Only over the row this load read: a load holding a stale row
-         // never overwrites a record another settled meanwhile.
-         await this.versionService
+         // never overwrites a record another settled meanwhile, and judges
+         // again against the one that won.
+         const outcome = await this.versionService
             ?.storeColumnRecord(
                packageName,
                version.versionId,
                settled,
                version.columnRecord ?? null,
             )
-            .catch((error: unknown) =>
+            .catch((error: unknown) => {
                logger.warn("Could not store a version's column record", {
                   packageName,
                   versionId: version.versionId,
                   error: errMessage(error),
-               }),
-            );
+               });
+               return undefined;
+            });
+         if (outcome && !outcome.stored) return { lostTo: outcome.current };
       }
+      return undefined;
    }
 
    /**
@@ -3770,6 +3774,8 @@ export class Environment {
       publishing: boolean = false,
       /** The record a host sent with a placement: this load's baseline. */
       placed?: ColumnRecord,
+      /** This load is the one retry after losing its record's compare-and-set. */
+      retried: boolean = false,
    ): Promise<Package> {
       // The baseline drift is judged against: what a host sent with this
       // placement, else the record stored for the version. Never a file in
@@ -3874,13 +3880,41 @@ export class Environment {
          this.attachDeploymentFacts(loaded);
          if (carriesRecord) loaded.noteIgnoredColumnRecord();
          // Every load of a version settles its baseline, strict or not.
-         await this.settleBaseline(loaded, packageName, version, {
-            stored: storedRecord,
-            compared,
-            placed,
-            strict,
-            publishing,
-         });
+         const settle = await this.settleBaseline(
+            loaded,
+            packageName,
+            version,
+            {
+               stored: storedRecord,
+               compared,
+               placed,
+               strict,
+               publishing,
+            },
+         );
+         // Another load settled the record first: judge against the winner,
+         // so its drift findings are this copy's too, rather than serve a
+         // baseline that was not stored.
+         if (settle && !retried) {
+            logger.info(
+               "Another load settled this version's column record first; loading again against it",
+               { packageName, versionId: version.versionId },
+            );
+            await Environment.releasePackageConnections(
+               loaded,
+               `superseded load of ${packageName}`,
+            );
+            return this.loadVersionPackage(
+               packageName,
+               versionPath,
+               { ...version, columnRecord: settle.lostTo },
+               refreshSchemas,
+               strict,
+               publishing,
+               placed,
+               true,
+            );
+         }
          // The version's serving state lives on its registry row, not in its
          // immutable publisher.json: where it came from, which version it is,
          // and the manifest it is bound to.

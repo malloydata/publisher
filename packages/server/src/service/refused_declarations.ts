@@ -8,29 +8,33 @@
  * table; a source refused because its database changed is not removed, so
  * its declaration stays listed, its `reason` the refusing finding's code.
  * The entries are on the served plan only: nothing builds from them.
+ *
+ * Notes are found by the lexer and routed by the annotation registry
+ * (`isOnRoute`, `sigilLineOpens`), so a block note, a bracket and every
+ * other route form reads as the compiler reads it.
  */
-import { pathToFileURL } from "url";
 import * as path from "path";
+import { pathToFileURL } from "url";
 import type { components } from "../api";
+import { isOnRoute, sigilLineOpens } from "./annotation_reader";
 import type { LoadFinding } from "./load_findings";
-import { topLevelStatements } from "./refusal_text";
+import { annotationNotesIn, lexAll, type Token } from "./malloy_lexer_core";
+import { rollupSourceIDOfNote } from "./materialization";
+import { topLevelStatements, type TopLevelStatement } from "./refusal_text";
 
 type RefusedSource = components["schemas"]["RefusedSource"];
-
-const PERSIST = /#@\s*persist\b/;
-const MATERIALIZE = /#\(\s*materialize\b/;
-/** A `#@ persist` annotation on a `view:` (possibly after other annotations). */
-const PERSISTED_VIEW =
-   /#@\s*persist\b[^\n]*\n(?:\s*#[^\n]*\n)*\s*view:\s*([A-Za-z_][A-Za-z0-9_]*)/g;
+type Origin = NonNullable<RefusedSource["origin"]>;
 
 /** What declared a stored table, as a message names it. */
-const KIND: Record<NonNullable<RefusedSource["origin"]>, string> = {
+const KIND: Record<Origin, string> = {
    materialize: "that the #(materialize) source",
    persist: "that the #@ persist source",
    view: "that the #@ persist view",
    query: "that the #@ persist query",
    rollup: "that the rollup of",
 };
+
+const isPersist = (note: string) => sigilLineOpens(note, "@", "persist");
 
 /** A persisted view's generated build source name, as the plan keys it. */
 function viewBuildName(source: string, view: string): string {
@@ -43,11 +47,34 @@ function queryBuildName(query: string): string {
 }
 
 /**
+ * The name a note tags: the first name after it, past a `view:` or
+ * `measure:` keyword and its colon.
+ */
+function taggedName(
+   tokens: readonly Token[],
+   after: number,
+): string | undefined {
+   const next = tokens.filter((t) => t.start >= after).slice(0, 3);
+   const [first, second, third] = next;
+   if (!first) return undefined;
+   if (
+      first.kind === "word" &&
+      second?.text === ":" &&
+      third?.kind === "word"
+   ) {
+      return third.text;
+   }
+   return first.kind === "word" ? first.text : undefined;
+}
+
+/**
  * The refusal entries for one model file's refused parts: each refused
  * source declared `#(materialize)` or `#@ persist`, each `#@ persist` view
- * in its body, and each refused `#@ persist` named query, keyed by the
- * sourceID the plan gives it. A file refused whole lists every such
- * declaration in it.
+ * and `#(rollup)` measure in its body, and each refused `#@ persist` named
+ * query, keyed by the sourceID the plan gives it. A file refused whole lists
+ * every such declaration in it. A file the lexer cannot read lists, from
+ * its lines, every source a stored-table note tags: listed and refused,
+ * never absent.
  */
 export function refusedStoredDeclarations(
    packagePath: string,
@@ -55,26 +82,17 @@ export function refusedStoredDeclarations(
    text: string,
    findings: readonly LoadFinding[],
 ): Record<string, RefusedSource> {
-   const statements = topLevelStatements(text) ?? [];
    const url = pathToFileURL(path.join(packagePath, modelPath)).href;
    const whole = findings.find((f) => f.scope === "model");
-   const refused: { name: string; code: string }[] = whole
-      ? statements.flatMap((st) =>
-           st.names.map((name) => ({ name, code: whole.code })),
-        )
-      : findings.flatMap((f) => {
-           const name = f.location?.sourceName ?? f.location?.queryName;
-           return f.scope === "source" && name ? [{ name, code: f.code }] : [];
-        });
    const entries: Record<string, RefusedSource> = {};
    const add = (
       name: string,
-      origin: NonNullable<RefusedSource["origin"]>,
+      sourceID: string,
+      origin: Origin,
       code: string,
       /** The declaration as the model names it: a source, `source.view`, or a query. */
       declared: string,
    ) => {
-      const sourceID = `${name}@${url}`;
       entries[sourceID] ??= {
          name,
          sourceID,
@@ -85,24 +103,96 @@ export function refusedStoredDeclarations(
          message: `The stored table ${KIND[origin]} "${declared}" declares is not built here: the source was refused when this version loaded (${code}), and a query on it is refused until a load serves it again. Its declaration is unchanged.`,
       };
    };
-   for (const { name, code } of refused) {
-      const st = statements.find((s) => s.names.includes(name));
-      if (!st) continue;
-      const notes = text.slice(st.from, st.head);
-      const body = text.slice(st.head, st.end);
-      if (st.keyword === "source") {
-         if (MATERIALIZE.test(notes)) {
-            add(name, "materialize", code, name);
-         } else if (PERSIST.test(notes)) {
-            add(name, "persist", code, name);
+   const tokens = lexAll(text);
+   const statements = tokens ? topLevelStatements(text) : undefined;
+   if (!tokens || !statements) {
+      listFromLines(text, url, whole?.code ?? findings[0]?.code, add);
+      return entries;
+   }
+   const refused: { st: TopLevelStatement; name: string; code: string }[] = [];
+   for (const st of statements) {
+      for (const name of st.names) {
+         const finding = whole
+            ? whole
+            : findings.find(
+                 (f) =>
+                    f.scope === "source" &&
+                    (f.location?.sourceName ?? f.location?.queryName) === name,
+              );
+         if (finding) refused.push({ st, name, code: finding.code });
+      }
+   }
+   for (const { st, name, code } of refused) {
+      const notes = annotationNotesIn(text, tokens, st.from, st.head).map(
+         (n) => n.text,
+      );
+      if (st.keyword === "query") {
+         if (notes.some(isPersist)) {
+            const build = queryBuildName(name);
+            add(build, `${build}@${url}`, "query", code, name);
          }
-         for (const match of body.matchAll(PERSISTED_VIEW)) {
-            const view = match[1];
-            add(viewBuildName(name, view), "view", code, `${name}.${view}`);
+         continue;
+      }
+      if (st.keyword !== "source") continue;
+      if (notes.some((n) => isOnRoute(n, "materialize"))) {
+         add(name, `${name}@${url}`, "materialize", code, name);
+      } else if (notes.some(isPersist)) {
+         add(name, `${name}@${url}`, "persist", code, name);
+      }
+      for (const note of annotationNotesIn(text, tokens, st.head, st.end)) {
+         const field = taggedName(tokens, note.to);
+         if (!field) continue;
+         if (isPersist(note.text)) {
+            const build = viewBuildName(name, field);
+            add(build, `${build}@${url}`, "view", code, `${name}.${field}`);
+         } else if (isOnRoute(note.text, "rollup")) {
+            const rollup = rollupSourceIDOfNote(
+               note.text,
+               field,
+               name,
+               modelPath,
+               url,
+            );
+            add(rollup.name, rollup.sourceID, "rollup", code, name);
          }
-      } else if (st.keyword === "query" && PERSIST.test(notes)) {
-         add(queryBuildName(name), "query", code, name);
       }
    }
    return entries;
+}
+
+/**
+ * Every source a `#(materialize)` or `#@ persist` note tags, read line by
+ * line, for a file the lexer cannot read: refused with the file's code.
+ */
+function listFromLines(
+   text: string,
+   url: string,
+   code: string | undefined,
+   add: (
+      name: string,
+      sourceID: string,
+      origin: Origin,
+      code: string,
+      declared: string,
+   ) => void,
+): void {
+   if (!code) return;
+   const lines = text.split("\n");
+   let pending: Origin | undefined;
+   for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed.startsWith("#")) {
+         if (isOnRoute(trimmed, "materialize")) pending = "materialize";
+         else if (isPersist(trimmed)) pending ??= "persist";
+         continue;
+      }
+      if (trimmed === "") continue;
+      if (pending) {
+         const words = trimmed.split(/[\s:]+/);
+         if (words[0]?.toLowerCase() === "source" && words[1]) {
+            add(words[1], `${words[1]}@${url}`, pending, code, words[1]);
+         }
+      }
+      pending = undefined;
+   }
 }

@@ -71,3 +71,5 @@ export {
    dryRunResult,
 } from "./serve/collation/bigquery";
 export { unfinalizedPostgresSQL } from "./serve/collation/postgres";
+// A load lists a refused source's rollups by the sourceID the plan gives them.
+export { rollupSourceIDOfNote } from "./plan/rollup_plan";

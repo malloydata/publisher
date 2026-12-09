@@ -125,6 +125,14 @@ the tables the compiled model reads; and the record is compared with what the lo
 mode, so a strict placement whose record disagrees is refused. A `publisher.columns.json` an author
 puts in the package's tree is never read as a baseline.
 
+**A query parameter only the host may set.** A publish's `strict` (`POST …/packages?strict=`, and the v1
+publish's) is a host or gateway control, like `columnRecord`. `strict=false` loads a version as a
+placement: it accepts a version whose managed destination is missing (its readers refused) and text
+that does not compile (those parts refused, the rest served degraded with a 200). An author must not
+be able to send it: the gateway strips `strict` from an author's publish, or forces `strict=true`.
+An operator who turns `strictPublish` off changes what an absent `strict` means, to `false`, for every
+publish that does not name it.
+
 Without that tier the controls are advisory. Anyone who can reach the port can set their own givens
 and pass any gate. The rest of this page is the detail behind that rule.
 

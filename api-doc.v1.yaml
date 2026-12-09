@@ -4129,7 +4129,9 @@ components:
         (docs/package-versions.md, Refused parts). `true`: any finding fails the load, with every finding. `false`:
         only what drifted is refused, and the rest serves. Absent: a publish and its dry run follow `strictPublish`
         (strict by default); a reload, load or manifest bind of a published version refuses only what drifted. A
-        manifest bind is never strict and refuses `true`. A load that refuses the version whole answers 422
+        manifest bind is never strict and refuses `true`. On a publish, `strict` is a host or gateway control: an author
+        must not be able to send `false`, which accepts a missing destination and text that does not compile as a
+        degraded 200 (docs/security-posture.md). A load that refuses the version whole answers 422
         `VERSION_LOAD_REFUSED`; a strict publish whose `columnRecord` disagrees answers 424 `COLUMN_RECORD_REFUSED`."
     dryRun:
       name: dryRun

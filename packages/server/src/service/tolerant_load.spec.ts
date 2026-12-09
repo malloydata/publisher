@@ -667,6 +667,39 @@ describe("a stored source whose definition no longer compiles", () => {
    });
 });
 
+describe("a rollup on a refused source", () => {
+   it("stays in the served plan under the name the plan gives it when its base serves", async () => {
+      const model = (table: string) =>
+         [
+            `source: sales is duckdb.table('${table}') extend {`,
+            '  #(rollup) grain=["region"]',
+            "  measure: total is count()",
+            "}",
+            `source: ok is ${T}`,
+            "",
+         ].join("\n");
+      const healthy = await load({ "m.malloy": model("data/t.csv") });
+      const planned = Object.values(healthy.getServedBuildPlan().sources)
+         .map((p) => (p as { name?: string }).name)
+         .filter((n) => n?.includes("__rollup__"));
+      expect(planned).toHaveLength(1);
+      // Same model text, its table gone: the rollup is listed, refused.
+      const drifted = await load({
+         "m.malloy": model("data/t.csv").replace("data/t.csv", "data/gone.csv"),
+      });
+      expect(summary(drifted.getLoadFindings())).toEqual([
+         "source load-table-missing sales",
+      ]);
+      const refused = Object.values(
+         drifted.getServedBuildPlan().refusedSources ?? {},
+      ).filter((r) => r.origin === "rollup");
+      expect(refused.map((r) => [r.name, r.reason])).toEqual([
+         [planned[0]!, "load-table-missing"],
+      ]);
+      expect(refused[0].sourceID).toEndWith("/m.malloy.preaggregate.malloy");
+   });
+});
+
 describe("a published version's manifest bind", () => {
    it("refuses a file that stopped compiling instead of keeping its last compiled model (no stale)", async () => {
       const pkg = await load({

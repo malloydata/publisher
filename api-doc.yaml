@@ -1983,10 +1983,19 @@ paths:
           in: query
           required: false
           description: >-
-            Whether a new version's load is strict, any finding (a model that does
-            not compile) rejecting it with every finding in the response's
-            `findings` (true), or tolerant, publishing it with those parts refused
-            (false). Absent, the `strictPublish` setting decides (on by default).
+            How strictly the version loads; tolerance keys on this, never on
+            the route. `true`: publish semantics. Any finding (a model that
+            does not compile, a `columnRecord` that disagrees) rejects it with
+            every finding in the response's `findings` (424), a finding's
+            cause is `model_text`, nothing servable is 422
+            `VERSION_LOAD_REFUSED`, and a lost or unconfigured storage
+            destination is 400 `extract-destination-unconfigured`. `false`: a
+            reload's semantics, the version placed with its broken parts
+            refused: a drift is `origin` or `connection`, nothing servable
+            loads degraded (200, `load-nothing-servable`), and a lost managed
+            destination refuses only its readers. Absent, the `strictPublish`
+            setting decides (on by default). A host or gateway control: an
+            author must not be able to send `false` (docs/security-posture.md).
             A version already published is answered as it is loaded.
           schema:
             type: boolean

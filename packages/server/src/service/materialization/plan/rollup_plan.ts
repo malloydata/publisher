@@ -440,7 +440,7 @@ function declaredRollupNotes(
 }
 
 /** One `#(rollup)` line, read. */
-interface Declaration {
+export interface Declaration {
    measure: string;
    grain: string[];
    /**
@@ -463,7 +463,7 @@ interface Declaration {
  * reference,
  * which is never read from a route Publisher owns. Each fails the load.
  */
-function readDeclaration(
+export function readRollupDeclaration(
    note: AnnotationNote,
    measure: string,
    sourceName: string,
@@ -818,7 +818,7 @@ function rollupDeclarationsOf(
          });
       }
       for (const note of notes) {
-         const read = readDeclaration(note, name, sourceName);
+         const read = readRollupDeclaration(note, name, sourceName);
          if ("outcome" in read) refused.push(read);
          else declarations.push(placed(read));
       }
@@ -840,7 +840,7 @@ function rollupDeclarationsOf(
             continue;
          }
          for (const line of lines) {
-            const read = readDeclaration(line.note, name, sourceName);
+            const read = readRollupDeclaration(line.note, name, sourceName);
             if ("outcome" in read) refused.push(read);
             else declarations.push(placed(read));
          }
@@ -2285,4 +2285,48 @@ export function joinOneKeysOf(map: SourceMap): Set<string> {
       }
    }
    return keys;
+}
+
+/**
+ * The plan's sourceID for the rollup a `#(rollup)` note on `measure` of the
+ * base `baseName` (declared in `modelPath`, at `modelURL`) would plan: its
+ * generated name in the base file's rollup companion. Where the note does
+ * not read, the measure's path, as a rollup refused before it is planned is
+ * keyed. For listing a rollup whose base a load refused.
+ */
+export function rollupSourceIDOfNote(
+   noteText: string,
+   measure: string,
+   baseName: string,
+   modelPath: string,
+   modelURL: string,
+): { name: string; sourceID: string } {
+   const companion =
+      rollupCompanionURLOf(modelURL)?.href ??
+      `${modelURL}${ROLLUP_COMPANION_SUFFIX}`;
+   const decl = readRollupDeclaration(
+      {
+         text: noteText,
+         at: {
+            url: modelURL,
+            range: {
+               start: { line: 0, character: 0 },
+               end: { line: 0, character: 0 },
+            },
+         },
+      } as AnnotationNote,
+      measure,
+      baseName,
+   );
+   if ("grain" in decl) {
+      const name = rollupName(
+         baseName,
+         `${baseName}@${modelPath}`,
+         decl.grain,
+         decl,
+      );
+      return { name, sourceID: `${name}@${companion}` };
+   }
+   const name = `${baseName}.${measure}`;
+   return { name, sourceID: `${name}@${companion}` };
 }

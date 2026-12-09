@@ -731,6 +731,45 @@ describe("a stored column record", () => {
       );
    });
 
+   it("loses its compare-and-set to another load's record, and judges against the winner", async () => {
+      const { env, root, db } = await newEnvironment();
+      await publish(env, source(root, STRINGS));
+      const service = env.getVersionService()!;
+      const accepted = JSON.parse(
+         (await service.getVersion(PKG, "1.0.0")).columnRecord!,
+      );
+      const [table] = Object.keys(accepted.types);
+      // The winner says region was a number: against it, the string column
+      // this load reads is drift.
+      const winner = JSON.stringify({
+         types: { [table]: { ...accepted.types[table], region: "number" } },
+      });
+      await db.run("UPDATE versions SET column_record = NULL");
+      const original = service.storeColumnRecord.bind(service);
+      let raced = false;
+      const spy = spyOn(service, "storeColumnRecord").mockImplementation(
+         async (...args: Parameters<typeof original>) => {
+            if (!raced) {
+               raced = true;
+               // Another load settles first, between this load's read and its write.
+               await db.run("UPDATE versions SET column_record = ?", [winner]);
+            }
+            return original(...args);
+         },
+      );
+      let rechecked: Package;
+      try {
+         rechecked = await service.recheck(PKG, "1.0.0");
+      } finally {
+         spy.mockRestore();
+      }
+      expect(raced).toBe(true);
+      expect(codes(rechecked)).toEqual(["load-type-changed"]);
+      expect((await service.getVersion(PKG, "1.0.0")).columnRecord).toBe(
+         winner,
+      );
+   });
+
    it("is immutable once accepted: a placement sending another reports column-record-conflict and keeps it; a strict one is refused", async () => {
       const first = await newEnvironment();
       const accepted = await (
