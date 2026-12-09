@@ -14,11 +14,7 @@ import {
    isCredentialRejection,
    objectStoreRefusalUrl,
 } from "./driver_errors";
-import {
-   redactPgSecrets,
-   redactSignedUrlParams,
-   redactStorageUrls,
-} from "./pg_helpers";
+import { redactSecrets, redactSecretsDeep } from "./redaction";
 import { RetrievalSettingsError } from "./settings/errors";
 
 export { isConnectionFailure, isCredentialRejection };
@@ -65,10 +61,9 @@ const MAX_LOGGED_DETAIL_CHARS = 2000;
  *   failure and useless for grouping or alerting.
  * - Control characters, NEL and U+2028/U+2029 are stripped so caller text
  *   cannot forge log lines; `format.json()` does not escape the latter three.
- * - Postgres passwords and URI userinfo are redacted: a failed DuckLake attach
- *   echoes the metadata connection string, password included. So is a signed
- *   URL's signature, credential or token (`redactSignedUrlParams`): an object
- *   store's refusal quotes the URL it read.
+ * - Every credential is redacted (`redactSecrets` for the operator): a failed
+ *   DuckLake attach echoes the metadata connection string, password included,
+ *   and an object store's refusal quotes the signed URL it read.
  * - `level` is `warn` for upstream failures, which a caller can drive in a loop,
  *   so they do not flood the error log meant for our own bugs.
  */
@@ -91,8 +86,7 @@ export function logInternalFailure(
       : stack;
    // A signed URL's signature or token is masked; its bucket and path stay,
    // for the operator.
-   const redact = (value: string): string =>
-      redactSignedUrlParams(redactPgSecrets(value));
+   const redact = (value: string): string => redactSecrets(value, "operator");
    logger[level](summary, {
       error: {
          name: error.name,
@@ -605,7 +599,17 @@ export interface HttpErrorAnswer {
  */
 export function internalErrorToHttpError(
    error: Error,
-   { log = true, onLogged }: { log?: boolean; onLogged?: () => void } = {},
+   options: { log?: boolean; onLogged?: () => void } = {},
+): HttpErrorAnswer {
+   // The one place an error becomes a body: every string in it is redacted
+   // here, so no row and no message can forget to.
+   const answer = mappedHttpError(error, options);
+   return { ...answer, json: redactSecretsDeep(answer.json) };
+}
+
+function mappedHttpError(
+   error: Error,
+   { log = true, onLogged }: { log?: boolean; onLogged?: () => void },
 ): HttpErrorAnswer {
    const logInternal: typeof logInternalFailure = (...args) => {
       if (!log) return;
@@ -3535,8 +3539,6 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    malloy: {
       status: 400,
-      // A Malloy error can carry the driver's text, a storage URL with it.
-      message: (error) => redactStorageUrls(error.message),
       mcp: { advice: "malloy" },
    },
    table_not_found: {
@@ -3697,8 +3699,6 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
    },
    model_compilation: {
       status: 424,
-      // A failed load can quote a driver's text, a storage URL with it.
-      message: (error) => redactStorageUrls(error.message),
       mcp: { advice: "malloy" },
       mcpSetup: "resource",
    },

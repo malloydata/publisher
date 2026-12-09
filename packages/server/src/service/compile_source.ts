@@ -37,7 +37,7 @@ import {
 } from "../errors";
 import { logger } from "../logger";
 import { getPackageLoadPool } from "../package_load/package_load_pool";
-import { redactStorageUrls } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 import {
    assertSafePackageName,
    assertSafeRelativeModelPath,
@@ -1123,7 +1123,7 @@ async function loadAppendBase(
             `Cannot validate the submitted source: the model ` +
                `"${modelName}" does not compile, so there is nothing ` +
                `to check the submitted source against. ` +
-               redactStorageUrls(error.message),
+               redactSecrets(error.message),
          );
       }
       // Missing file, permission, anything else: the caller named a

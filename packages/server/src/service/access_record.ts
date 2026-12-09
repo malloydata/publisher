@@ -43,7 +43,7 @@ import type {
    StorageReadOutcome,
    StorageReadUnavailable,
 } from "./storage_read";
-import { redactConnectionSecretShapes } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 import { settings } from "../settings";
 import { ACCESS_FILTER_ROUTE, AUTHORIZE_ROUTE } from "./authorize_routes";
 import { readQueryFieldReads } from "./classification";
@@ -664,9 +664,7 @@ function recordedErrorText(error: unknown, answered: string): string {
    const text = ANSWERED_TEXT_KINDS.has(errorKind(error))
       ? answered
       : // Driver errors quote connection config back; the record is a log line.
-        redactConnectionSecretShapes(
-           String((error as Error)?.message ?? error),
-        );
+        redactSecrets(String((error as Error)?.message ?? error), "operator");
    return text.slice(0, MAX_RECORDED_ERROR_CHARS);
 }
 

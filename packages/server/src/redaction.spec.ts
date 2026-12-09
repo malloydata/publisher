@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "bun:test";
-import { redactConnectionSecretShapes, redactPgSecrets } from "./pg_helpers";
+import { REDACTION_PASSES_FOR_TESTS } from "./redaction";
+
+const { redactConnectionSecretShapes, redactPgSecrets } =
+   REDACTION_PASSES_FOR_TESTS;
 
 describe("redactPgSecrets", () => {
    it("redacts a quoted password carrying a space and an escaped quote", () => {

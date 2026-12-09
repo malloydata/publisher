@@ -40,7 +40,7 @@ import { bigIntReplacer } from "../json_utils";
 import { recordQueryCapExceeded } from "../query_cap_metrics";
 import { logger } from "../logger";
 import { assertBodyNamesPath, assertSafePackageName } from "../path_safety";
-import { redactConnectionSecretShapes } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 import { runWithQueryTimeout } from "../query_timeout";
 import {
    type AccessIdentity,
@@ -2178,7 +2178,7 @@ export class ConnectionController {
             // resolves failures into a ConnectionStatus, so this fires only if
             // it throws before its own catch-all (untestable without a module
             // mock). The redaction that matters is in service/connection.ts.
-            errorMessage: redactConnectionSecretShapes(
+            errorMessage: redactSecrets(
                `Connection test failed: ${
                   error instanceof Error ? error.message : String(error)
                }`,
