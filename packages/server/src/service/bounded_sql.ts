@@ -6,8 +6,8 @@
  * rows), taken whole or refused.
  *
  * A Malloy connection's `runSQL` with no `rowLimit` returns at most the
- * driver's default: 10 rows on DuckDB (so DuckLake and MotherDuck), BigQuery
- * and Trino. A read past that came back cut short, without error, and a
+ * driver's default: 10 rows on DuckDB (so DuckLake and MotherDuck) and
+ * BigQuery. A read past that came back cut short, without error, and a
  * decision made on it saw only its first rows. Every such read passes a
  * limit, and the ESLint rule in packages/server/eslint.config.mjs refuses a
  * `runSQL` whose rows are used without one.
@@ -37,7 +37,9 @@ export function rowsOf(result: unknown): Record<string, unknown>[] {
  * Run `sql` on `connection` and return its whole result, or throw
  * {@link InternalReadTooLargeError} when it has more than `maxRows` rows.
  * Asks the driver for one row past the limit, so a result that fills it
- * is told from one that overflows it.
+ * is told from one that overflows it. Trino's driver applies a limit by
+ * wrapping the statement in `SELECT * FROM (…) LIMIT n`, so on Trino pass
+ * only a SELECT.
  */
 export async function runSQLBounded<R>(
    connection: {

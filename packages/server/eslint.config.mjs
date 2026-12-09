@@ -657,7 +657,7 @@ const RUN_SQL_RESULT_USED =
    ":not([arguments.0.value=/^(SET|RESET|DROP|CREATE|ALTER|ATTACH|DETACH|USE|LOAD|INSTALL|COMMENT|BEGIN|COMMIT|ROLLBACK) /])" +
    ":not([arguments.0.quasis.0.value.raw=/^(SET|RESET|DROP|CREATE|ALTER|ATTACH|DETACH|USE|LOAD|INSTALL|COMMENT|BEGIN|COMMIT|ROLLBACK) /])";
 const UNBOUNDED_RUN_SQL_MESSAGE =
-   "This runSQL reads rows with no rowLimit, so DuckDB, BigQuery and Trino return only their first 10. Use runSQLBounded or boundedRows (src/service/bounded_sql.ts), or runInternalSQL.";
+   "This runSQL reads rows with no rowLimit, so DuckDB and BigQuery return only their first 10. Use runSQLBounded or boundedRows (src/service/bounded_sql.ts), or runInternalSQL.";
 const UNBOUNDED_RUN_SQL = [
    {
       selector: `${RUN_SQL_RESULT_USED}[arguments.length<2]`,
@@ -825,8 +825,8 @@ export default [
    },
    {
       // A `runSQL` whose rows are used names its `rowLimit` (see
-      // src/service/bounded_sql.ts): with none, DuckDB, BigQuery and Trino
-      // return their first 10 rows, without error. Reached by
+      // src/service/bounded_sql.ts): with none, DuckDB and BigQuery return
+      // their first 10 rows, without error. Selected by
       // UNBOUNDED_RUN_SQL; specs and test helpers are exempt.
       files: ["src/**/*.ts"],
       ignores: [
