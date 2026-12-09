@@ -1043,6 +1043,9 @@ was dispatched for: a source whose definition compiles to another address in the
 reads changed at its origin since the plan the host read, an upstream table gaining a column, say)
 builds nothing and fails `definition_changed` under the dispatched address, never moved to the new
 one; not `retryable` until the host reads the plan again and dispatches the address it names.
+Before such a run settles, Publisher derives the package's build plan again, refetching the schemas
+of the tables it reads as a reload does, so the next read of the plan names the new address. A
+derivation that fails (the upstream cannot be read now, say) keeps the plan in force and is logged.
 
 A standalone run of named sources (`sourceNames`) also takes in every persisted upstream they read,
 through the plan's edges. It carries each upstream whose table it can serve and rebuilds the rest:

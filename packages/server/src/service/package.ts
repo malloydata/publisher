@@ -789,6 +789,8 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    private containerRecheck:
       | { at: number; pending: boolean; promise: Promise<boolean> }
       | undefined;
+   /** The {@link replanWhereDefinitionChanged} re-derivation in flight. */
+   private definitionReplan: Promise<boolean> | undefined;
    /** The annotations the entities extraction left out, as warnings. */
    private entitiesWarnings: ApiPackageWarning[] = [];
    private reportWarnings: ApiPackageWarning[] = [];
@@ -3008,15 +3010,18 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
     * in the load worker pool, as a load derives it, so a connection edit's
     * recompile stays off the main thread, at background priority.
     * `retryFailed` re-derives a plan a failed re-derivation left unavailable.
-    * Resolves true when it was derived.
+    * `refreshSchemas` refetches every schema the load reads, as a reload
+    * does. Resolves true when it was derived.
     */
    public refreshBuildPlan(
       options: {
          retryFailed?: boolean;
          isStale?: () => boolean;
          keepOnFailure?: boolean;
+         refreshSchemas?: boolean;
       } = {},
    ): Promise<boolean> {
+      const { refreshSchemas = false, ...refresh } = options;
       return this.mz.refreshBuildPlan(async () => {
          const outcome = await loadOutcomeOrThrow(
             getPackageLoadPool().loadPackage({
@@ -3035,10 +3040,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                // re-derivations never hold a user's load up for more than
                // the one already running.
                background: true,
+               ...(refreshSchemas ? { refreshSchemas: true } : {}),
             }),
          );
          return outcome.buildPlan;
-      }, options);
+      }, refresh);
    }
 
    /**
@@ -3074,6 +3080,67 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       );
       this.mz.markBuildPlanStale();
       return this.refreshBuildPlan({ keepOnFailure: true, ...options });
+   }
+
+   /**
+    * Re-derive the build plan when a run found sources it was dispatched at
+    * addresses of this plan (`dispatched`) compiling to other addresses now
+    * (`definition_changed`): what they read changed at its origin since
+    * this plan was derived. Refetches every table schema the load reads and
+    * plans again in the load worker, as a reload does, behind the same load
+    * gates; the package's files and served models are untouched, so a
+    * published version stays as published, and only its plan, which is
+    * derived from the warehouse, moves. Nothing when this plan names none of
+    * `dispatched` (a re-derivation since has moved them). One at a time: a
+    * run that reports while one is in flight joins it. A failed
+    * re-derivation (an upstream that cannot be read now, say) keeps the
+    * plan in force, and so does one `isStale` says is not this package's.
+    * Resolves true when it re-derived the plan.
+    */
+   public replanWhereDefinitionChanged(
+      dispatched: readonly string[],
+      options: { isStale?: () => boolean } = {},
+   ): Promise<boolean> {
+      if (this.definitionReplan) return this.definitionReplan;
+      const planned = new Set(
+         Object.values(this.mz.plan.servingPlan()?.sources ?? {}).map(
+            (source) => source.sourceEntityId,
+         ),
+      );
+      const moved = dispatched.filter((address) => planned.has(address));
+      if (moved.length === 0) return Promise.resolve(false);
+      const context = {
+         environmentName: this.environmentName,
+         packageName: this.packageName,
+         ...(this.getVersionId() !== undefined
+            ? { versionId: this.getVersionId() }
+            : {}),
+         sourceCount: moved.length,
+      };
+      logger.info(
+         "Re-deriving the build plan: a run found sources compiling to other addresses than the plan names",
+         context,
+      );
+      this.mz.markBuildPlanStale();
+      const replan = this.refreshBuildPlan({
+         keepOnFailure: true,
+         refreshSchemas: true,
+         ...(options.isStale ? { isStale: options.isStale } : {}),
+      })
+         .then((derived) => {
+            if (!derived) {
+               logger.warn(
+                  "Could not re-derive the build plan after a run found sources compiling to other addresses; the plan in force keeps serving, and runs dispatched from it fail definition_changed until a reload",
+                  context,
+               );
+            }
+            return derived;
+         })
+         .finally(() => {
+            this.definitionReplan = undefined;
+         });
+      this.definitionReplan = replan;
+      return replan;
    }
 
    /**
