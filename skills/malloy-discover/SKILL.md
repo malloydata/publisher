@@ -66,6 +66,10 @@ If you do not have `search_database_schema`, a connection may still exist; you j
 source: explore is my_conn.table('schema.table') extend {}
 ```
 
+**Publisher queries only published sources.** An ad-hoc query straight on a table, `run: duckdb.table('data/x.parquet') -> { ... }`, is refused with a 404 `Query target is not queryable.`, and the message does not say why. Put the minimal source in a model file, publish it (in a package with an `index.malloy`, import that file there and add the source to its `export { }`), and reload. Then profile it by name.
+
+**Raw SQL functions belong in the model.** A query you send with `execute_query` may not call a database function directly: `upper!string(x)` is refused with `restricted-construct-forbidden` ("direct SQL function calls (`!type(...)`) are not permitted"), even inside an `extend` in the query. The same call compiles in a model file. When profiling needs one, add it to the minimal source as a dimension and query the dimension.
+
 **In analysis-first mode:** There is no temp file. The analysis `.malloy` file IS your working file. It grows throughout the session and becomes the input for formalizing into a model. See `skill:malloy-model-as-you-go` for that workflow.
 
 ## What to Capture
