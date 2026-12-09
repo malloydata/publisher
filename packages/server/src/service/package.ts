@@ -2389,6 +2389,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    /** The record a publish took, once taken (the publish response carries it). */
    private publishedColumnRecord: ColumnRecord | undefined;
 
+   /** The baseline a publish stored for this version, which its response carries. */
+   public setPublishedColumnRecord(record: ColumnRecord): void {
+      this.publishedColumnRecord = record;
+   }
+
    private async readColumnRecord(): Promise<ColumnRecord> {
       const { types } = columnRecordOf(
          [...this.models.values()].map((model) => model.getModelDef()),

@@ -539,3 +539,19 @@ export async function readCarriedColumnRecord(
       return undefined;
    }
 }
+
+/** Whether two records say the same, whatever order their keys are in. */
+export function sameColumnRecord(a: ColumnRecord, b: ColumnRecord): boolean {
+   const canonical = (value: unknown): unknown =>
+      value && typeof value === "object"
+         ? Object.fromEntries(
+              Object.keys(value as object)
+                 .sort()
+                 .map((k) => [
+                    k,
+                    canonical((value as Record<string, unknown>)[k]),
+                 ]),
+           )
+         : value;
+   return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+}

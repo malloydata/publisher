@@ -5,6 +5,7 @@ import type { LoadFinding } from "./load_findings";
 import {
    CARRIED_COLUMN_RECORD,
    readCarriedColumnRecord,
+   sameColumnRecord,
 } from "./column_record";
 import { settings } from "../settings";
 import type { TransactionQueries } from "../storage/duckdb/DuckDBConnection";
@@ -3485,26 +3486,25 @@ export class Environment {
                   );
                   throw error;
                }),
-            // A publish stores what it read, which its response carries,
-            // and writes it into the version's own tree, replacing any record
-            // the published tree carried (left there from an earlier version,
-            // say): every later load of the version reads exactly that.
-            columnRecordOf: async (loaded) => {
-               if (await readCarriedColumnRecord(loaded.getPackagePath())) {
-                  logger.warn(
-                     "A published tree carried a column record; the publish replaced it with what it read",
-                     {
-                        packageName: loaded.getPackageName(),
-                        versionId: loaded.getVersionId(),
-                     },
+            // The baseline a publish stores, which its response carries. A
+            // strict publish (an accepted version) takes what it read, and
+            // refuses a tree carrying a record that disagrees (a stale or
+            // forged file would become every later load's baseline). A
+            // tolerant publish (a placement of an accepted version) takes the
+            // record the tree carries, else what it read.
+            columnRecordOf: async (loaded, strict) => {
+               const carried = await readCarriedColumnRecord(
+                  loaded.getPackagePath(),
+               );
+               const read = await loaded.getColumnRecord();
+               if (strict && carried && !sameColumnRecord(carried, read)) {
+                  throw new BadRequestError(
+                     `The published tree's ${CARRIED_COLUMN_RECORD} does not match the columns this publish read. Remove it: a publish records its own baseline, and a host carries it only to the version's later placements.`,
                   );
                }
-               const record = JSON.stringify(await loaded.getColumnRecord());
-               await fs.promises.writeFile(
-                  path.join(loaded.getPackagePath(), CARRIED_COLUMN_RECORD),
-                  record,
-               );
-               return record;
+               const baseline = strict ? read : (carried ?? read);
+               loaded.setPublishedColumnRecord(baseline);
+               return JSON.stringify(baseline);
             },
             trackPublish: (packageName, fn) =>
                this.trackPackageLoad(packageName, fn),

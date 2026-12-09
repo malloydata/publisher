@@ -291,32 +291,29 @@ describe("POST …/versions/{version}/checks", () => {
 });
 
 describe("a publish's stored baseline", () => {
-   it("is what the publish read, the record its response carries, never a record its tree carries", async () => {
+   it("refuses a strict publish whose tree carries a record that disagrees with what it read", async () => {
       const { env, root } = await newEnvironment();
-      const stale = {
-         types: { "duckdb:data/t.csv": { region: "number" } },
-      };
-      const { loaded } = await publish(
+      const stale = { types: { "duckdb:data/t.csv": { region: "number" } } };
+      const error = await publish(
          env,
          source(root, STRINGS, {
             [CARRIED_COLUMN_RECORD]: JSON.stringify(stale),
          }),
-      );
+      ).catch((e: unknown) => e);
+      expect(
+         internalErrorToHttpError(error as Error, { log: false }).status,
+      ).toBe(400);
+      expect(
+         (await env.getVersionService()!.listVersions(PKG)).versions,
+      ).toEqual([]);
+   });
+
+   it("stores what it read, its response's record, and judges a later drift against it", async () => {
+      const { env, root } = await newEnvironment();
+      const { loaded } = await publish(env, source(root, STRINGS));
       const response = await loaded.getColumnRecord();
       const row = await env.getVersionService()!.getVersion(PKG, "1.0.0");
       expect(JSON.parse(row.columnRecord!)).toEqual(response);
-      expect(response).not.toEqual(stale);
-      // The version's tree carries what the publish read, not the stale file.
-      expect(
-         JSON.parse(
-            fs.readFileSync(
-               path.join(loaded.getPackagePath(), CARRIED_COLUMN_RECORD),
-               "utf8",
-            ),
-         ),
-      ).toEqual(response);
-      // So a drift after the publish is judged against what it read: the
-      // stale record (region a number) would have hidden this change.
       drift(loaded, NUMBERS);
       const rechecked = await env.getVersionService()!.recheck(PKG, "1.0.0");
       expect(rechecked.getLoadFindings().map((f) => f.code)).toEqual([

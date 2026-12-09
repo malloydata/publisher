@@ -7101,13 +7101,14 @@ components:
             the version's text reads (`types`, by `connection:table`, then
             column) and, on Postgres, the collation of each column its gates
             compare (`collations`). Only a publish's response (`POST
-            …/packages`) carries it: the record that publish read, which it
-            stores as the version's baseline (a `publisher.columns.json` in
-            the published tree is ignored). A host that places the version on
-            other servers writes it into the version's tree as
-            `publisher.columns.json`, and every server loading the version
-            later compares against that file rather than what it reads
-            itself. Absent on every other package response.
+            …/packages`) carries it: the baseline that publish stored. A
+            strict publish stores what it read, and refuses (400) a tree
+            carrying a `publisher.columns.json` that disagrees with it. A host
+            that places the accepted version on other servers writes this
+            record into the version's tree as `publisher.columns.json`; a
+            placement (`strict=false`) stores that file's record, and every
+            server loading the version later compares against it rather than
+            what it reads itself. Absent on every other package response.
           properties:
             types:
               type: object
