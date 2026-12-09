@@ -135,14 +135,16 @@ candidate's note: the season line alone, then the `state_count` doc as its own s
 **The flaw in this run was planted, for a demo.** Before run `261209191328_67b9e8`, the
 `species_richness` doc in the model repo was rewritten to say that "how many species" means
 distinct species codes, which also counts subspecies, hybrids and "sp." entries. That is false
-for this model. The app shows the same warning on the run and on its candidates.
+for this model. The app shows the same warning on the run and on its candidates. The plant is
+`edits/quality-planted-flaw.diff`.
 
 - **Baseline** (planted model, every question, twice): 35/40 and 33/40. Dev 23/26 and 22/26.
 - **Diagnose** grouped four failures on the species definition and blamed the model.
 - **Candidate 1** made the richness doc name itself the answer to "how many species". On its
   focus questions it gained 2 and lost 2, net 0, and the judge doubted a key it lost.
   Rejected.
-- **Candidate 2** put back the model's own line from before the plant. Checked on every
+- **Candidate 2** put back the model's own line from before the plant
+  (`edits/quality-candidate-c2-kept.diff`). Checked on every
   question: 37/40 twice, dev 26/26 and 25/26, holdout 6/7. After two rounds of reruns, the
   target questions passed 10 of 10 tries, against 1 of 10 on the planted model. Dev went from
   49 of 61 tries to 62 of 64: gained 4, lost 1, net +3. The holdout held.
@@ -228,7 +230,8 @@ returned the same rows. The next run, below, avoids the 403 on a released Publis
 ### Confirmed on released 0.22.2, with the base file imported
 
 Workflow run `261209190903_915bf2` (`#/run/261209190903_915bf2`), no model spend. The candidate
-is the same two tables plus one line in the model's `index.malloy`:
+is the same two tables plus one line in the model's `index.malloy`
+(`edits/latency-candidate-c1-confirmed.diff` has the whole change):
 
 ```malloy
 import "observations_base.malloy"
