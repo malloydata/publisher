@@ -402,37 +402,98 @@ function filtersPrefix(base: BaseEdgeDef, ext: BaseEdgeDef): boolean {
 }
 
 /**
- * What a source adds over a base it extends or renames, read from the
- * compiled definitions: whether its filters are more than its base's, the
+ * What a source adds over a base it extends, includes or renames, read from
+ * the compiled definitions: whether its filters are more than its base's, the
  * names whose field it holds differently (a `rename:` onto a base name, or a
- * re-annotated `include:` item), and the fields only it has, in its order.
- * Read across any number of `extend` hops, since each copies its base's
- * fields and appends its own filters.
+ * re-annotated `include:` item), the names whose field differs only by being
+ * more hidden (an `include { private: … }` of a base field: `hidden`), and
+ * the fields only it has, in its order. Read across any number of `extend`
+ * and `include` hops, since each copies its base's fields and appends its own
+ * filters.
  */
 export interface SourceDelta {
    addsFilter: boolean;
    changed: string[];
+   /** Base fields it holds unchanged but more hidden, with its access. */
+   hidden: { name: string; access: "internal" | "private" }[];
    added: unknown[];
+}
+
+const ACCESS_RANK = { public: 0, internal: 1, private: 2 } as const;
+
+/** A field's access: `public` when it records none. */
+function accessOf(field: unknown): keyof typeof ACCESS_RANK {
+   const access = (field as { accessModifier?: unknown } | undefined)
+      ?.accessModifier;
+   return access === "internal" || access === "private" ? access : "public";
+}
+
+/**
+ * A field's signature with its access modifier left out, and an empty
+ * annotation record (an `include { private: * }` item writes one) read as
+ * none.
+ */
+function signatureBesidesAccess(field: unknown): string {
+   if (!field || typeof field !== "object") return String(field);
+   const {
+      accessModifier: _access,
+      annotations,
+      ...rest
+   } = field as Record<string, unknown>;
+   return fieldSignature(
+      isEmptyAnnotation(annotations) ? rest : { ...rest, annotations },
+   );
+}
+
+function isEmptyAnnotation(value: unknown): boolean {
+   if (value === undefined) return true;
+   if (!value || typeof value !== "object") return false;
+   return Object.entries(value as Record<string, unknown>).every(
+      ([, v]) => v === undefined || (Array.isArray(v) && v.length === 0),
+   );
 }
 
 export function sourceDelta(ext: unknown, base: unknown): SourceDelta {
    const e = (ext ?? {}) as BaseEdgeDef;
    const b = (base ?? {}) as BaseEdgeDef;
    const theirs = signaturesByName(b);
+   const baseFields = new Map<string, unknown>();
+   for (const f of Array.isArray(b.fields) ? b.fields : []) {
+      const name = fieldKeyOf(f);
+      if (name !== undefined) baseFields.set(name, f);
+   }
    const changed: string[] = [];
+   const hidden: SourceDelta["hidden"] = [];
    const added: unknown[] = [];
    for (const f of Array.isArray(e.fields) ? e.fields : []) {
       const name = fieldKeyOf(f);
       if (name === undefined) continue;
       const signature = theirs.get(name);
-      if (signature === undefined) added.push(f);
-      else if (signature !== fieldSignature(f)) changed.push(name);
+      if (signature === undefined) {
+         added.push(f);
+         continue;
+      }
+      if (signature === fieldSignature(f)) continue;
+      // An `include` copies a base field and sets its access: the same
+      // field, more hidden, is not a redefinition.
+      const was = baseFields.get(name);
+      const access = accessOf(f);
+      if (
+         access !== "public" &&
+         ACCESS_RANK[access] > ACCESS_RANK[accessOf(was)] &&
+         signatureBesidesAccess(f) === signatureBesidesAccess(was)
+      ) {
+         hidden.push({ name, access });
+      } else {
+         changed.push(name);
+      }
    }
    const own = Array.isArray(e.filterList) ? e.filterList.length : 0;
    const inherited = Array.isArray(b.filterList) ? b.filterList.length : 0;
    return {
       addsFilter: own !== inherited || !filtersPrefix(b, e),
       changed,
+      hidden,
       added,
    };
 }

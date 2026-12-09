@@ -43,7 +43,6 @@ export { storedMalloyType };
 import {
    afterModelHeader,
    declarationSpans,
-   declaredBaseName,
    dropDimensions,
    dropExceptItems,
    hiddenIncludeNames,
@@ -70,7 +69,6 @@ import {
 
 export {
    declarationSpans,
-   declaredBaseName,
    dropDimensions,
    dropJoinDefinition,
    rewriteDimensions,

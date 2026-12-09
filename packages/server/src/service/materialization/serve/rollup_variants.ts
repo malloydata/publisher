@@ -118,7 +118,10 @@ import type {
 } from "@malloydata/malloy";
 import * as path from "path";
 import { logger } from "../../../logger";
-import type { DocumentLocationLike } from "../../filter_binding_guard";
+import {
+   keepsAccess,
+   type DocumentLocationLike,
+} from "../../filter_binding_guard";
 import { fileURLToPath, pathToFileURL } from "url";
 import { EMPTY_BUILD_MANIFEST } from "@malloydata/malloy";
 import type { ModelConnectionInput } from "../../model_runtime";
@@ -402,6 +405,7 @@ export class RollupVariantServe {
          SourceMap.of(this.host.modelDef()),
          this.packagePath,
          this.lookups.declarationOf,
+         this.lookups.declaringModelOf,
       );
    }
 
@@ -1250,8 +1254,7 @@ export class RollupVariantServe {
          );
       }
       const measures = new Set(plan.rollupMeasures.map((m) => m.name));
-      // An extension's dimensions over the grain alone are re-declared on the
-      // variant, and read as grain dimensions here.
+      // An extension's dimensions over the grain: redeclared, read as grain.
       const dimensions = query.extension
          ? extensionDimensions(query.extension, plan, measures)
          : [];
@@ -1331,6 +1334,7 @@ export class RollupVariantServe {
             "the query does not compile against the rollup",
          );
       }
+      checkVariantAccess(query.struct, variant, localName);
       const runnable = variant.materializer.loadRestrictedQuery(
          args.queryString,
       );
@@ -2279,6 +2283,29 @@ function chainBelow(
    return (at < 0 ? chain : chain.slice(0, at)).map(
       (id) => chains.node(id)?.def,
    );
+}
+
+/**
+ * The variant shows each field exactly as hidden as the queried source does
+ * (`keepsAccess`): the variant text restates the access an `include` sets on
+ * the way from the base (rollup_variant_text.ts, `internalPartials`), so a
+ * field the source hides is never read through its rollup. Else
+ * `MISSING_FIELD`, and the query answers live.
+ */
+function checkVariantAccess(
+   struct: object,
+   variant: CompiledVariant,
+   localName: string,
+): void {
+   const declared = (
+      variant.modelDef as { contents?: Record<string, unknown> } | undefined
+   )?.contents?.[localName];
+   if (!keepsAccess(struct, declared)) {
+      throw new LegDecline(
+         "rollup_missing_field",
+         "the rollup could not show the query's source's fields with the access the source gives them",
+      );
+   }
 }
 
 /** A name as a decline message shows it, in backticks. */

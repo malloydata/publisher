@@ -14,7 +14,9 @@
  * from `t3` to it. The chain is read across files instead
  * ({@link keptAncestorChainOrDeclared}): each recorded `extend` or rename
  * hop, in whichever package model declares the next source, and a missing
- * edge read from the declaring file's text. It ends where
+ * edge (an `extend` or `include` of a table-backed source) read from the
+ * declaring file's parse tree and resolved in that file's own compile. It
+ * ends where
  * {@link SourceMap.refinementChain} does: at a query-shaped hop, whose rows
  * are its own.
  */
@@ -24,7 +26,10 @@ import {
    type SourceMap,
    type SourceNode,
 } from "../text/source_map";
-import { keptAncestorChainOrDeclared } from "../text/kept_ancestors";
+import {
+   keptAncestorChainOrDeclared,
+   type DeclaringModelLookup,
+} from "../text/kept_ancestors";
 import { authorModelLiftContext } from "../text/author_model";
 import { compiledTextReader } from "../../../utils";
 
@@ -41,6 +46,7 @@ export class RefinementChains {
       private readonly map: SourceMap,
       private readonly packagePath: string | undefined,
       private readonly declarationOf: DeclarationLookup | undefined,
+      private readonly declaringModelOf: DeclaringModelLookup | undefined,
    ) {}
 
    /** The chains of `map`'s model, built once per model and context. */
@@ -48,16 +54,24 @@ export class RefinementChains {
       map: SourceMap,
       packagePath: string | undefined,
       declarationOf: DeclarationLookup | undefined,
+      /** The compiled model of the file declaring a source, by `sourceID`. */
+      declaringModelOf?: DeclaringModelLookup,
    ): RefinementChains {
       const held = RefinementChains.memo.get(map);
       if (
          held &&
          held.packagePath === packagePath &&
-         held.declarationOf === declarationOf
+         held.declarationOf === declarationOf &&
+         held.declaringModelOf === declaringModelOf
       ) {
          return held;
       }
-      const built = new RefinementChains(map, packagePath, declarationOf);
+      const built = new RefinementChains(
+         map,
+         packagePath,
+         declarationOf,
+         declaringModelOf,
+      );
       RefinementChains.memo.set(map, built);
       return built;
    }
@@ -87,6 +101,7 @@ export class RefinementChains {
                url,
                this.fileText,
                this.declarationOf,
+               this.declaringModelOf,
             ).map((a) => a.sourceID),
          ];
          // The walk across files reads each hop the model's own chain

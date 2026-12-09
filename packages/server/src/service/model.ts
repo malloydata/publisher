@@ -3138,9 +3138,10 @@ export class Model {
       materializePlans: Readonly<Record<string, MaterializePlan>> = {},
       declarationOf?: (sourceID: string) => unknown,
       /**
-       * The compiled model a declaration's rollups are planned in, by its
-       * `sourceID`: how the rollup leg plans a base this model reaches only
-       * across files.
+       * The compiled model of the file that declares a source, by its
+       * `sourceID`: where the rollup leg plans a base this model reaches only
+       * across files, and where a name a declaration reads as its parent
+       * resolves.
        */
       declaringModelOf?: (sourceID: string) => unknown,
    ): void {
@@ -3154,12 +3155,14 @@ export class Model {
          current[0] === packagePath &&
          current[1] === malloyConfig &&
          current[2] === materializePlans &&
-         current[3] === declarationOf;
+         current[3] === declarationOf &&
+         current[4] === declaringModelOf;
       this.servedCopyContext = [
          packagePath,
          malloyConfig,
          materializePlans,
          declarationOf,
+         declaringModelOf,
       ];
       if (!unchanged) this.servedCopy.setContext(...this.servedCopyContext);
       this.persistedViews.setContext(packagePath, malloyConfig);

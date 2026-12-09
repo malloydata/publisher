@@ -38,13 +38,23 @@
  */
 
 import { destinationTablePath } from "../materialization/domain/destination_table_path";
-import { Annotations, MalloyTranslator } from "@malloydata/malloy";
+import { Annotations } from "@malloydata/malloy";
 import { createHash } from "crypto";
 import { ParseUtil, type Tag } from "@malloydata/malloy-tag";
 import * as path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { MalloySQLStatementType } from "@malloydata/malloy-sql";
 import { MODEL_FILE_SUFFIX, NOTEBOOK_FILE_SUFFIX } from "../../constants";
+import {
+   call,
+   callList,
+   idName,
+   parseFile,
+   textOf,
+   type ParsedFile,
+   type ParseNode,
+   type ParseToken,
+} from "../malloy_parse_tree";
 import {
    ImportOutsidePackageError,
    listPackageTree,
@@ -394,93 +404,6 @@ const EXTRACT_NOTE =
 // by the lexer's symbolic token names (stable across Malloy releases).
 // ---------------------------------------------------------------------------
 
-interface ParseToken {
-   type: number;
-   text?: string;
-   start: number;
-   stop: number;
-   line: number;
-   channel?: number;
-   tokenIndex: number;
-}
-
-type ParseNode = Record<string, unknown> & {
-   start?: ParseToken;
-   stop?: ParseToken;
-};
-
-function call<T>(node: ParseNode | undefined, name: string): T | undefined {
-   if (!node) return undefined;
-   const accessor = node[name];
-   return typeof accessor === "function"
-      ? (accessor.call(node) as T)
-      : undefined;
-}
-
-function callList(node: ParseNode | undefined, name: string): ParseNode[] {
-   const out = call<ParseNode[] | ParseNode>(node, name);
-   if (!out) return [];
-   return Array.isArray(out) ? out : [out];
-}
-
-/** The tokens and tree of one file, and how to read them. */
-interface ParsedFile {
-   url: string;
-   modelPath: string;
-   text: string;
-   root: ParseNode;
-   tokens: ParseToken[];
-   symbol: (token: ParseToken) => string;
-   /** UTF-16 index of a code point index (ANTLR indexes code points). */
-   at: (codePoint: number) => number;
-   /** The parse logged an error: its compile reports it. */
-   syntaxError: boolean;
-}
-
-function codePointMap(text: string): Int32Array {
-   const map = new Int32Array([...text].length + 1);
-   let cp = 0;
-   for (let i = 0; i < text.length; ) {
-      map[cp++] = i;
-      i += (text.codePointAt(i) as number) > 0xffff ? 2 : 1;
-   }
-   map[cp] = text.length;
-   return map;
-}
-
-function parseFile(
-   url: string,
-   modelPath: string,
-   text: string,
-): ParsedFile | undefined {
-   const translator = new MalloyTranslator(url, null, {
-      urls: { [url]: text },
-   });
-   const step = translator.parseStep.step(translator);
-   const parse = step.parse;
-   if (!parse) return undefined;
-   const stream = parse.tokenStream as unknown as {
-      tokenSource?: {
-         vocabulary?: { getSymbolicName(type: number): string | null };
-      };
-      getTokens?: () => ParseToken[];
-   };
-   const vocabulary = stream.tokenSource?.vocabulary;
-   const tokens = stream.getTokens?.();
-   if (!vocabulary || !tokens) return undefined;
-   const map = codePointMap(text);
-   return {
-      url,
-      modelPath,
-      text,
-      root: parse.root as unknown as ParseNode,
-      tokens,
-      symbol: (token) => vocabulary.getSymbolicName(token.type) ?? "",
-      at: (cp) => map[Math.min(cp, map.length - 1)],
-      syntaxError: (step.problems ?? []).some((p) => p.severity === "error"),
-   };
-}
-
 /** The tokens that open a note, which carry its route. */
 const NOTE_OPENERS = new Set([
    "ANNOTATION",
@@ -582,21 +505,6 @@ export function persistNoteSpans(
       out.push([from, from + note.length]);
    }
    return out;
-}
-
-/** The source text of `node`. */
-function textOf(file: ParsedFile, node: ParseNode | undefined): string {
-   if (!node?.start || !node.stop) return "";
-   return file.text.slice(
-      file.at(node.start.start),
-      file.at(node.stop.stop + 1),
-   );
-}
-
-/** An identifier's name, with Malloy's own backtick decoding. */
-function idName(file: ParsedFile, node: ParseNode | undefined): string {
-   const text = textOf(file, node);
-   return text.startsWith("`") ? ParseUtil.parseString(text, "`") : text;
 }
 
 /** A Malloy string literal's value: a short string, or its quotes as written. */

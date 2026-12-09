@@ -375,9 +375,15 @@ export function rewriteDimensions(
 }
 
 /**
- * The base a declaration (at `range` in `text`) extends, when it is a bare
- * source name (`<name> is <base> extend { … }` or `<name> is <base>`), else
- * undefined.
+ * The base a declaration (at `range` in `text`) extends, when the declaration
+ * is exactly a bare source name and at most a trailing `extend` run
+ * (`<name> is <base> extend { … }` or `<name> is <base>`), else undefined.
+ *
+ * Not how a source's parent is found (that is text/declared_parent.ts, from
+ * Malloy's parse tree, for every form). A re-root keeps an ancestor's
+ * trailing `extend` run as text (`confirmedAncestors`), which is only all the
+ * child adds when the child is written in this shape: an `include` between
+ * them sets access the kept run would not, so it is not confirmed here.
  */
 export function declaredBaseName(
    text: string,

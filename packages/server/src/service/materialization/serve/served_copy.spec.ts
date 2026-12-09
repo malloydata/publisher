@@ -7,7 +7,6 @@ import {
    accessInclude,
    SERVED_COPY_ACCESS_FLAG,
    declarationSpans,
-   declaredBaseName,
    dropDimensions,
    dropJoinDefinition,
    rerootDeclaration,
@@ -18,6 +17,7 @@ import {
    type Reroot,
    replacePairJoin,
 } from "./served_copy";
+import { declaredBaseName } from "../text/declaration_text";
 import {
    hiddenIncludeNames,
    inverseRenameBlocks,
@@ -691,7 +691,7 @@ source: east is orders extend {
       ).toBe("d is x.virtual('h')::east__served extend {\n  rename: y is x\n}");
    });
 
-   it("names a declaration's base when it is a bare source name", () => {
+   it("names a declaration's base when it is a bare source name, with at most a trailing extend", () => {
       const text =
          "source: a is b extend { measure: n is count() }\nsource: c is b -> { group_by: r }\n";
       expect(

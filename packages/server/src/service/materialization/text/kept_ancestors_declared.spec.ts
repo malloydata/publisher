@@ -10,6 +10,7 @@ import {
    keptAncestorChainOrDeclared,
 } from "./kept_ancestors";
 import { SourceMap } from "./source_map";
+import { splitSourceID } from "../domain/table_plans";
 
 /**
  * F-08: the base a table-backed extension's declaration names, for one the
@@ -61,6 +62,8 @@ async function walk(
       s.sourceID,
       s.location.url,
       text,
+      undefined,
+      await declaringModels(files),
    );
    const name = (id: string) => id.split("@")[0];
    return {
@@ -71,6 +74,24 @@ async function walk(
          s.location.range,
          chain,
       ).map((a) => [name(a.sourceID), a.runText]),
+   };
+}
+
+/**
+ * The package's models, each file compiled as its own, as a package compiles
+ * each: a declaration's names resolve in the model of the file declaring it.
+ */
+async function declaringModels(
+   files: Record<string, string>,
+): Promise<(sourceID: string) => unknown> {
+   const models = await Promise.all(
+      Object.keys(files)
+         .filter((f) => f.endsWith(".malloy"))
+         .map((entry) => mz.compile(files, { entry })),
+   );
+   return (sourceID) => {
+      const url = splitSourceID(sourceID)?.url;
+      return models.find((m) => (m as { modelID?: string }).modelID === url);
    };
 }
 
@@ -114,6 +135,22 @@ source: s is b2 extend { except: mark }
       expect(
          got.confirmed.every(([, run]) => run === undefined || run === RUN),
       ).toBe(true);
+   });
+
+   it("takes the base an include names, and keeps none of its blocks", async () => {
+      // The chain reaches the base, so its rollups are found; a re-root does
+      // not keep the base's run as text, which would drop the include's
+      // access (`declaredBaseName` confirms only `<name> is <base> extend`).
+      const got = await walk({
+         "m.malloy": `##! experimental.access_modifiers
+${measured("ev_measured")}
+source: s is ev_measured include { public: id, n_rows; private: * } extend {
+  dimension: loud is upper(org)
+}
+`,
+      });
+      expect(got.chain).toEqual(["ev_measured"]);
+      expect(got.confirmed).toEqual([]);
    });
 
    it("never takes the model's namesake for the declaring file's name", async () => {
@@ -200,6 +237,7 @@ source: ev_mid is ev_measured ${MID_RUN}
          all[url.slice(url.lastIndexOf("/") + 1)] as string | undefined;
       const elsewhere = (id: string) =>
          maps.map((m) => m.node(id)?.def).find((d) => d !== undefined);
+      const declaring = await declaringModels(all);
       const of = (lookup?: (id: string) => unknown) => {
          const chain = keptAncestorChainOrDeclared(
             map,
@@ -207,6 +245,7 @@ source: ev_mid is ev_measured ${MID_RUN}
             s.location.url,
             text,
             lookup,
+            lookup ? declaring : undefined,
          );
          return {
             chain: chain.map((a) => a.sourceID),

@@ -237,7 +237,10 @@ const TEXT_MAY_IMPORT = (m) =>
    // The Compiler port's factory: text/generated_files.ts compiles through it.
    m === "service/model_runtime" ||
    // The one Malloy lexer core, shared with the caller-text reader.
-   m === "service/malloy_lexer_core";
+   m === "service/malloy_lexer_core" ||
+   // Malloy's own parse tree of a file, shared with the extract scan: where
+   // text/declared_parent.ts reads a declaration's parent.
+   m === "service/malloy_parse_tree";
 // What the read walkers lean on besides domain/ and governance/ir: the
 // authorize grammar's routes, the gate classifier, and the query-text and
 // Malloy-text readers.
@@ -299,7 +302,7 @@ const IMPORT_DIRECTION_RULES = [
       to: (m) => !MZ_TEXT.test(m) && !TEXT_MAY_IMPORT(m),
       allowTypeImports: false,
       message:
-         "materialization/text/ imports only domain/, governance/ir, malloy_text.ts, overlay_key.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory) and malloy_lexer_core.ts",
+         "materialization/text/ imports only domain/, governance/ir, malloy_text.ts, overlay_key.ts, annotation_reader.ts, annotations.ts, model_runtime.ts (the Compiler port's factory), malloy_lexer_core.ts and malloy_parse_tree.ts",
    },
    {
       id: "R11",

@@ -80,7 +80,6 @@ import {
 import { storedMalloyTypeFor } from "../stored_column_types";
 import {
    buildServedCopy,
-   declaredBaseName,
    type InlinedJoin,
    type PairReroot,
    type Reroot,
@@ -95,7 +94,9 @@ import { offsetOf } from "../text/malloy_lexer";
 import {
    confirmedAncestors,
    keptAncestorChainOrDeclared,
+   type DeclaringModelLookup,
 } from "../text/kept_ancestors";
+import { declaredParentOf } from "../text/declared_parent";
 import { classificationFindingsBySource } from "../../classification_findings";
 import { readCompiledSourceClassifications } from "../../classification";
 import { LegDecline, type ServedCopyDeclineCode } from "../domain/leg_decline";
@@ -385,6 +386,8 @@ export class ServedCopyServe {
    private materializePlans: Readonly<Record<string, MaterializePlan>> = {};
    /** A declaration's definition from the package model that holds it. */
    private declarationOf?: (sourceID: string) => unknown;
+   /** The compiled model of the file declaring a source, by `sourceID`. */
+   private declaringModelOf?: DeclaringModelLookup;
    /** The compiled copy per pair-table block, and the compiles in flight. */
    private readonly lanes = new CompiledCopyLanes<Compiled>(
       (key, generation, bindings, lane, asOfMs) =>
@@ -402,11 +405,13 @@ export class ServedCopyServe {
       packageConfig: ModelConnectionInput,
       materializePlans: Readonly<Record<string, MaterializePlan>> = {},
       declarationOf?: (sourceID: string) => unknown,
+      declaringModelOf?: DeclaringModelLookup,
    ): void {
       this.packagePath = packagePath;
       this.packageConfig = packageConfig;
       this.materializePlans = materializePlans;
       this.declarationOf = declarationOf;
+      this.declaringModelOf = declaringModelOf;
       this.invalidate();
    }
 
@@ -1560,6 +1565,7 @@ export class ServedCopyServe {
          map,
          this.packagePath,
          this.declarationOf,
+         this.declaringModelOf,
       );
       for (const node of map.nodes()) {
          if (node.name === undefined) continue;
@@ -1578,6 +1584,7 @@ export class ServedCopyServe {
                at,
                (u) => lift.fileText(u),
                this.declarationOf,
+               this.declaringModelOf,
             );
          // The sources it refines, across files: the chain the rollup leg
          // and the serve verdict read too.
@@ -1666,6 +1673,7 @@ export class ServedCopyServe {
             reroot.url,
             fileText,
             this.declarationOf,
+            this.declaringModelOf,
          ),
       );
       const needed =
@@ -1802,9 +1810,10 @@ export class ServedCopyServe {
       // table: a `#(materialize)` source with its own table, whose
       // re-root keeps its ancestors' blocks in its file (`keptBlocks`), so it
       // loses nothing it inherits from them.
-      // The chain comes from the source map; the declaration's own text,
-      // `<name> is <base> extend …`, answers too, for a chain the compiled
-      // model does not record.
+      // The chain comes from the source map; the parent the declaration
+      // names (`<name> is <base>`, with any `extend` or `include`), read from
+      // its file's parse tree, answers too, for a chain the compiled model
+      // does not record.
       const rerootedIDs = new Set(candidates.map((c) => c.reroot.sourceID));
       const rerootedNames = new Set(candidates.map((c) => c.reroot.sourceName));
       const throughBase: NonNullable<Compiled["throughBase"]>[number][] = [];
@@ -1823,7 +1832,8 @@ export class ServedCopyServe {
          const base =
             text === undefined
                ? undefined
-               : declaredBaseName(text, c.reroot.range);
+               : declaredParentOf(text, c.reroot.url, c.reroot.sourceName)
+                    ?.name;
          const reads =
             refinesRerootedSource(c.reroot.sourceID) ||
             (base !== undefined && rerootedNames.has(base));
