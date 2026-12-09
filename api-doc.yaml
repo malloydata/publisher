@@ -5405,7 +5405,7 @@ components:
             queries to stay under PUBLISHER_MEMORY_MAX_BYTES (see the memory
             governor). Already-loaded packages remain serviceable while throttled;
             callers can treat a throttled server as unhealthy for new load.
-            Only reported when the memory governor is enabled.
+            `throttled` is reported only when the memory governor is enabled.
         version:
           type: string
           readOnly: true
@@ -6922,9 +6922,11 @@ components:
             - package
           default: package
           description: >-
-            Package-level Malloy Persistence scope mode, declared once at the
-            publisher.json root and applied uniformly to every persist
-            source and index in the package. `package` (the default) =
+            Package-level Malloy Persistence scope mode, declared once in
+            publisher.json as `materialization.scope` (a root-level `scope`
+            is still read, with a deprecation warning, and must agree with
+            it) and applied uniformly to every persist source and index in
+            the package. `package` (the default) =
             persisted artifacts are package-scoped: reused across the package's
             published versions whenever they still satisfy freshness. `version`
             = version-scoped: each artifact is owned by one published version.
@@ -11850,8 +11852,11 @@ components:
             - composite_type
             - relation
           description: |
-            With `include=collations`: what the catalog says the relation is.
-            On BigQuery, read from the table's own metadata, `table` is a base
+            With `include=collations`: what the catalog says the relation is,
+            in the catalog's own words (Postgres's `relkind` names). An open
+            set that grows with the catalogs read: a client treats a value it
+            does not know as `relation`, and branches only on the kinds it
+            needs. On BigQuery, read from the table's own metadata, `table` is a base
             table, a snapshot or a clone, the only relations whose columns
             carry their own collation, and `foreign_table` is an external
             table. A view, a materialized view or an external table answers

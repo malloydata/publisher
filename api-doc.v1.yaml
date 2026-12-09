@@ -10668,7 +10668,10 @@ components:
                 - relation
               description: |
                 With `include=collations`: what the catalog says the relation
-                is. On BigQuery, read from the table's own metadata, `table` is
+                is, in the catalog's own words (Postgres's `relkind` names). An
+                open set that grows with the catalogs read: a client treats a
+                value it does not know as `relation`, and branches only on the
+                kinds it needs. On BigQuery, read from the table's own metadata, `table` is
                 a base table, a snapshot or a clone, the only relations whose
                 columns carry their own collation, and `foreign_table` is an
                 external table. A view, a materialized view or an external
