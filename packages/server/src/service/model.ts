@@ -557,6 +557,7 @@ export class Model {
            model?: LoadFinding;
            parts: ReadonlyMap<string, LoadFinding>;
            exported: ReadonlySet<string>;
+           declarations: ReadonlyMap<string, string>;
         }
       | undefined;
    /** Why the reader refused this linear report's cells; the model itself still compiled and serves. */
@@ -1513,6 +1514,14 @@ export class Model {
     */
    public getIndexedSourceText(): string | undefined {
       return this.rerootedSourceText ?? this.compiledSourceText;
+   }
+
+   /** A notebook's code cells, one after another: the Malloy it declares. */
+   public getNotebookCodeText(): string | undefined {
+      return this.runnableNotebookCells
+         ?.filter((cell) => cell.type === "code")
+         .map((cell) => cell.text)
+         .join("\n");
    }
 
    /**
@@ -2845,6 +2854,8 @@ export class Model {
       findings: readonly LoadFinding[],
       /** The refused names this file's exports reached, which a caller may be told of. */
       exported: ReadonlySet<string> = new Set(),
+      /** Each refused source's own declaration text, by name. */
+      declarations: ReadonlyMap<string, string> = new Map(),
    ): void {
       const parts = new Map<string, LoadFinding>();
       let model: LoadFinding | undefined;
@@ -2859,6 +2870,7 @@ export class Model {
          ...(model ? { model } : {}),
          parts,
          exported,
+         declarations,
       };
    }
 
@@ -2890,10 +2902,7 @@ export class Model {
     */
    public refusedPartError(name: string): RefusedPartError | undefined {
       const refusals = this.refusals;
-      if (
-         !this.boundaryInert() &&
-         !(this.fileOnSurface() && refusals?.exported.has(name))
-      ) {
+      if (!this.boundaryInert() && !this.refusedNameOnSurface(name)) {
          return undefined;
       }
       const finding = refusals?.parts.get(name);
@@ -2908,9 +2917,26 @@ export class Model {
    /** The names of this file's refused sources and named queries. */
    public refusedPartNames(): string[] {
       return [...(this.refusals?.parts.keys() ?? [])].filter(
-         (name) =>
-            this.boundaryInert() ||
-            (this.fileOnSurface() && this.refusals!.exported.has(name)),
+         (name) => this.boundaryInert() || this.refusedNameOnSurface(name),
+      );
+   }
+
+   /**
+    * Whether the package surface reaches refused `name`, so a caller may be
+    * told it is refused: this file is on the surface and exports it, and a
+    * served report's own source was built on curated sources, read from its
+    * refused declaration. Anything else answers as it would healthy (404).
+    */
+   private refusedNameOnSurface(name: string): boolean {
+      const refusals = this.refusals;
+      if (!refusals || !this.fileOnSurface() || !refusals.exported.has(name)) {
+         return false;
+      }
+      if (this.queryBoundary.layout === undefined) return true;
+      const declaration = refusals.declarations.get(name);
+      return (
+         declaration !== undefined &&
+         this.derivesFromCurated(name, undefined, declaration)
       );
    }
 

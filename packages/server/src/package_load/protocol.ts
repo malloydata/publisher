@@ -331,6 +331,8 @@ export interface WireRefusedPart {
    via?: "join" | "extend" | "query" | "gate";
    /** The file's export list named it, and refusal dropped it from that list. */
    exported?: boolean;
+   /** The removed statement's own text, which the query boundary reads its bases from. */
+   declaration?: string;
 }
 
 // ──────────────────────────────────────────────────────────────────────

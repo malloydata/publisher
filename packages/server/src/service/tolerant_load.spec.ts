@@ -406,6 +406,36 @@ describe("imports and curation", () => {
       }
    });
 
+   it("answers a report's own source over an off-surface source the same 404 whether its base is healthy or refused", async () => {
+      const files = (broken: boolean) => ({
+         "hidden.malloy": `source: hidden is ${T}${broken ? " extend { dimension: d is nope }" : ""}\n`,
+         "shown.malloy": `source: shown is ${T}\n`,
+         "index.malloy": ['import "shown.malloy"', "export { shown }", ""].join(
+            "\n",
+         ),
+         "r.malloy": [
+            '## artifact { layout="grid" title="R" tiles=["mine -> v"] } dashboard { columns=12 }',
+            'import "hidden.malloy"',
+            "source: mine is hidden extend { view: v is { group_by: name } }",
+            "",
+         ].join("\n"),
+      });
+      const answers: unknown[] = [];
+      for (const broken of [false, true]) {
+         const pkg = await load(files(broken));
+         const error = await pkg
+            .getModel("r.malloy")!
+            .runQuery(unrecordedAudit(), { sourceName: "mine", queryName: "v" })
+            .catch((e: unknown) => e);
+         const answer = internalErrorToHttpError(error as Error, {
+            log: false,
+         });
+         answers.push([answer.status, answer.json.reason]);
+      }
+      expect(answers[1]).toEqual(answers[0]);
+      expect((answers[0] as unknown[])[0]).toBe(404);
+   });
+
    it("leaves the package absent when index.malloy is refused (load-curation-refused)", async () => {
       const error = await load({
          "orders.malloy": `source: orders is ${T}\n`,

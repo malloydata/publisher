@@ -3550,8 +3550,10 @@ export class Environment {
                this.transition(packageName, { type: "unregister" });
                hooks.packageRemoved?.(packageName, purgeAttempted);
             },
-            recordsChanged: (packageName) =>
-               this.refreshStatusVersions(packageName),
+            recordsChanged: async (packageName) => {
+               await this.forgetDeletedRefusedVersions(packageName);
+               await this.refreshStatusVersions(packageName);
+            },
             onVersionLoaded: (packageName, loaded, isLatest) => {
                this.refusedVersions.delete(
                   `${packageName}@${loaded.getVersionId()}`,
@@ -6779,11 +6781,12 @@ export class Environment {
    }
 
    /**
-    * A version whose tolerant load left nothing it may serve is absent. When
-    * it is the package's `latest` (what a request naming no version reaches),
-    * `/status` names the package under `loadErrors` with its findings, which
-    * reads as absent; an older version refused while `latest` serves is
-    * only logged, so the package never reads as absent while it serves.
+    * A version refused whole (its tolerant load left nothing it may serve)
+    * is absent. When it is the package's `latest` (what a request naming no
+    * version reaches), `/status` names the package under `loadErrors` with
+    * its findings, which reads as absent; any other version refused whole
+    * is listed under `degraded` by its `versionId`, so the package never
+    * reads as absent while `latest` serves.
     */
    private async noteLoadRefusal(
       packageName: string,
@@ -6811,6 +6814,25 @@ export class Environment {
          type: "recordLoadError",
          message: error.message,
       });
+   }
+
+   /** Drop from `degraded` each refused version of `packageName` its registry no longer holds. */
+   private async forgetDeletedRefusedVersions(
+      packageName: string,
+   ): Promise<void> {
+      const keys = [...this.refusedVersions.keys()].filter((key) =>
+         key.startsWith(`${packageName}@`),
+      );
+      if (keys.length === 0) return;
+      const held = await this.versionService
+         ?.listVersions(packageName)
+         .then(({ versions }) => new Set(versions.map((v) => v.versionId)))
+         .catch(() => new Set<string>());
+      for (const key of keys) {
+         if (!held?.has(key.slice(packageName.length + 1))) {
+            this.refusedVersions.delete(key);
+         }
+      }
    }
 
    /** Forget any recorded failure for a package, whatever its cause. */

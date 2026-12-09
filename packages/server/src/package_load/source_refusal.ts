@@ -370,6 +370,7 @@ function classify(
       code: "load-compile-failed",
       names: statement.names,
       keyword: statement.keyword,
+      declaration: text.slice(statement.head, statement.end),
       line: head.line,
       character: head.character,
       ...endOf(text, statement.end),

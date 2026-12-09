@@ -46,11 +46,14 @@ function tablesOf(
    const fields = Array.isArray(struct.fields)
       ? (struct.fields as FieldLike[])
       : [];
-   if (
-      struct.type === "table" &&
-      typeof struct.connection === "string" &&
-      typeof struct.tablePath === "string"
-   ) {
+   const key = relationKey(struct);
+   if (struct.type === "query_source") {
+      // A source derived from a query reads what the query's base reads.
+      const base = (struct as { query?: { structRef?: unknown } }).query
+         ?.structRef;
+      if (base && typeof base === "object") tablesOf(base as FieldLike, into);
+   }
+   if (key !== undefined) {
       const columns: Record<string, string> = {};
       for (const field of fields) {
          if (
@@ -62,13 +65,33 @@ function tablesOf(
             columns[field.name] = field.type;
          }
       }
-      into.set(`${struct.connection}:${struct.tablePath}`, columns);
+      into.set(key, { ...into.get(key), ...columns });
    }
    for (const field of fields) {
       if (field.join !== undefined) tablesOf(field, into);
    }
    return into;
 }
+
+/**
+ * What a struct reads directly, as a record key: `connection:table` for a
+ * table, `connection:sql:<select>` for a `.sql()` source; undefined for
+ * anything else (a query, whose base is read instead).
+ */
+function relationKey(struct: FieldLike): string | undefined {
+   if (typeof struct.connection !== "string") return undefined;
+   if (struct.type === "table" && typeof struct.tablePath === "string") {
+      return `${struct.connection}:${struct.tablePath}`;
+   }
+   const select = (struct as { selectStr?: unknown }).selectStr;
+   if (struct.type === "sql_select" && typeof select === "string") {
+      return `${struct.connection}:${SQL_PREFIX}${select}`;
+   }
+   return undefined;
+}
+
+/** The table part of a {@link relationKey} for a `.sql()` source. */
+const SQL_PREFIX = "sql:";
 
 /** The sources a model declares or imports, by name. */
 function sourcesOf(modelDef: unknown): [string, FieldLike][] {
@@ -158,7 +181,11 @@ export function columnChanges(
       const own = statementOf(name);
       const notes =
          text !== undefined && own ? text.slice(own.from, own.head) : "";
-      const compared = gateComparedColumns(source, notes);
+      const compared = gateComparedColumns(
+         source,
+         notes,
+         text !== undefined && own ? text.slice(own.head, own.end) : "",
+      );
       const gated = (table: string, column: string) =>
          compared.has(columnKey(table, column));
       let change: ColumnChange | undefined;
@@ -212,55 +239,106 @@ interface CollationConnection {
 }
 
 /**
- * The physical columns, by {@link columnKey}, the gates in `notes` compare
- * on `source`: each field a gate expression names, resolved through the
- * compiled IR (a dimension's own expression, a join's struct) down to the
- * table columns it reads.
+ * The physical columns, by {@link columnKey}, the gates of `source` compare.
+ * Each field a gate expression (`notes`) names is resolved through the
+ * compiled IR (a dimension's own expression, a rename to its column, a join
+ * by its alias) to the table columns it reads. When that resolution is not
+ * complete and certain (a field it cannot follow, a source over `.sql()` or
+ * a query, a `where:` in `body` that reads a given beside the gate), every
+ * column the source reads, through its whole chain, counts as compared:
+ * precise resolution only ever narrows what a change refuses.
  */
 export function gateComparedColumns(
    source: FieldLike,
    notes: string,
+   body: string,
 ): Set<string> {
+   const notesOnGates = gateNotes(notes);
+   if (notesOnGates.length === 0) return new Set();
    const keys = new Set<string>();
-   for (const note of gateNotes(notes)) {
+   let complete =
+      source.type === "table" &&
+      // A `where:` reading a given scopes rows as a gate does.
+      !/\$[A-Za-z_]/.test(stripNotes(body));
+   for (const note of notesOnGates) {
       const expression = note.replace(/^\s*#\((access_filter|authorize)\)/, "");
       for (const path of malloyPaths(expression)) {
-         for (const key of columnsReached(source, path, new Set())) {
-            keys.add(key);
-         }
+         const reached = columnsReached(source, path, new Set());
+         if (reached === undefined) complete = false;
+         else for (const key of reached) keys.add(key);
       }
    }
-   return keys;
+   if (complete) return keys;
+   const all = new Set<string>();
+   for (const [table, columns] of tablesOf(source)) {
+      for (const column of Object.keys(columns)) {
+         all.add(columnKey(table, column));
+      }
+   }
+   return all;
 }
 
-/** The table columns, by {@link columnKey}, `path` reaches from `struct`. */
+/** `text` without its `#` annotation lines. */
+function stripNotes(text: string): string {
+   return text
+      .split("\n")
+      .filter((line) => !/^\s*#/.test(line))
+      .join("\n");
+}
+
+/** Malloy's words a gate expression names that are no field. */
+const GATE_WORDS = new Set([
+   "and",
+   "or",
+   "not",
+   "in",
+   "is",
+   "null",
+   "true",
+   "false",
+   "like",
+   "ilike",
+]);
+
+/**
+ * The table columns, by {@link columnKey}, `path` reaches from `struct`, or
+ * undefined when it cannot be followed with certainty to a table column.
+ * A Malloy word (`in`, `and`) reaches nothing.
+ */
 function columnsReached(
    struct: FieldLike,
    path: readonly string[],
    seen: Set<unknown>,
-): string[] {
+): string[] | undefined {
+   if (path.length === 1 && GATE_WORDS.has(path[0].toLowerCase())) return [];
    const fields = Array.isArray(struct.fields)
       ? (struct.fields as FieldLike[])
       : [];
-   // A join is named by its alias (`as`); its `name` is what it reads.
+   // A join or a renamed column is named by its alias (`as`); its `name`
+   // is what it reads.
    const field = fields.find((f) => (f.as ?? f.name) === path[0]);
-   if (!field || seen.has(field)) return [];
+   if (!field || seen.has(field)) return undefined;
    if (path.length > 1) {
-      return field.join !== undefined
+      return field.join !== undefined && field.type === "table"
          ? columnsReached(field, path.slice(1), seen)
-         : [];
+         : undefined;
    }
    if (field.e !== undefined) {
       seen.add(field);
-      return fieldReferences(field.e).flatMap((ref) =>
-         columnsReached(struct, ref, seen),
-      );
+      const keys: string[] = [];
+      for (const ref of fieldReferences(field.e)) {
+         const reached = columnsReached(struct, ref, seen);
+         if (reached === undefined) return undefined;
+         keys.push(...reached);
+      }
+      return keys;
    }
+   const key = relationKey(struct);
    return struct.type === "table" &&
-      typeof struct.connection === "string" &&
-      typeof struct.tablePath === "string"
-      ? [columnKey(`${struct.connection}:${struct.tablePath}`, path[0])]
-      : [];
+      key !== undefined &&
+      typeof field.name === "string"
+      ? [columnKey(key, field.name)]
+      : undefined;
 }
 
 /** Every field path a compiled expression references. */
@@ -300,6 +378,7 @@ export function gatedTables(
       for (const key of gateComparedColumns(
          source,
          text!.slice(own.from, own.head),
+         text!.slice(own.head, own.end),
       )) {
          tables.add(key.split("\u0000")[0]);
       }
@@ -316,16 +395,62 @@ export function gatedTables(
  */
 export async function readCollations(
    tables: readonly string[],
+   types: ColumnRecord["types"],
    lookupConnection: (name: string) => Promise<unknown>,
 ): Promise<NonNullable<ColumnRecord["collations"]>> {
    const collations: NonNullable<ColumnRecord["collations"]> = {};
    const byConnection = new Map<string, string[]>();
+   const selects: { key: string; connectionName: string; select: string }[] =
+      [];
    for (const table of new Set(tables)) {
       const [connectionName, ...rest] = table.split(":");
+      const name = rest.join(":");
+      if (name.startsWith(SQL_PREFIX)) {
+         selects.push({
+            key: table,
+            connectionName,
+            select: name.slice(SQL_PREFIX.length),
+         });
+         continue;
+      }
       byConnection.set(connectionName, [
          ...(byConnection.get(connectionName) ?? []),
-         rest.join(":"),
+         name,
       ]);
+   }
+   for (const { key, connectionName, select } of selects) {
+      // Only text has a collation (`COLLATION FOR` refuses any other type).
+      const columns = Object.entries(types[key] ?? {})
+         .filter(([, type]) => type === "string")
+         .map(([column]) => column);
+      if (columns.length === 0) continue;
+      try {
+         const connection = (await lookupConnection(
+            connectionName,
+         )) as CollationConnection;
+         if (connection.dialectName !== "postgres") continue;
+         // `COLLATION FOR` reads a column's collation from its type, so a
+         // row of NULLs (the outer join, over no rows) still answers it.
+         const pairs = columns
+            .map(
+               (column) =>
+                  `'${column.replace(/'/g, "''")}', collation for (q."${column.replace(/"/g, '""')}")`,
+            )
+            .join(", ");
+         const { rows } = await connection.runSQL(
+            `SELECT json_build_object(${pairs}) AS row ` +
+               `FROM (SELECT 1) one LEFT JOIN (${select}) q ON false`,
+         );
+         const row = (rows as Record<string, unknown>[])[0] ?? {};
+         collations[key] = Object.fromEntries(
+            columns.map((column) => [
+               column,
+               typeof row[column] === "string" ? (row[column] as string) : null,
+            ]),
+         );
+      } catch {
+         // Unread: this source's collations are not compared.
+      }
    }
    for (const [connectionName, names] of byConnection) {
       try {
@@ -374,6 +499,7 @@ export async function changedCollations(
    if (!record.collations) return [];
    const now = await readCollations(
       Object.keys(record.collations),
+      record.types,
       lookupConnection,
    );
    const changed: string[] = [];

@@ -1778,7 +1778,10 @@ function refuseNotebookColumnChanges(
    const [change] = columnChanges(
       modelPath,
       notebook.modelDef,
-      undefined,
+      (notebook.notebookCells ?? [])
+         .filter((cell) => cell.type === "code")
+         .map((cell) => cell.text)
+         .join("\n"),
       bound.columnRecord!,
       new Set(bound.collationChanged ?? []),
       false,

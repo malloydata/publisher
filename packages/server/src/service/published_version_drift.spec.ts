@@ -189,6 +189,9 @@ describe("a refused version that is not latest", () => {
       const [entry] = env.getDegradedCopies();
       expect(entry).toMatchObject({ packageName: PKG, versionId: "1.0.0" });
       expect(entry.findings[0].code).toBe("load-nothing-servable");
+      // Deleted, it leaves degraded at once.
+      await env.getVersionService()!.deleteVersion(PKG, "1.0.0");
+      expect(env.getDegradedCopies()).toEqual([]);
       expect(
          await count(
             await env.getPackage(parsePackageName(PKG), false),

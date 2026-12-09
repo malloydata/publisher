@@ -5478,6 +5478,10 @@ components:
             package and version. The package stays listed and serving under
             `environments`; only its refused parts answer 409
             (`MODEL_UNAVAILABLE`, `SOURCE_UNAVAILABLE`, `EXTRACT_REFUSED`).
+            A version other than the package's `latest` that is refused whole
+            (nothing in it may be served) is listed here too, by its
+            `versionId`, with its `package`-scope finding, until it loads again
+            or is deleted; a refused `latest` is under `loadErrors` instead.
             Kept apart from `loadErrors`, where an entry without `stale`
             means the package is absent. A version can appear in both: a
             `stale` entry there, and its refused parts here. Present only

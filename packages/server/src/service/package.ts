@@ -131,6 +131,7 @@ import {
    confirmUnreadableTables,
    exportedRefusals,
    packageRefusal,
+   refusedDeclarations,
    refusalFindings,
    strictFindings,
 } from "./load_refusals";
@@ -2390,11 +2391,16 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          [...this.models.values()].map((model) => model.getModelDef()),
       );
       const gated = [...this.models.values()].flatMap((model) =>
-         gatedTables(model.getModelDef(), model.getIndexedSourceText()),
+         gatedTables(
+            model.getModelDef(),
+            model.isNotebook()
+               ? model.getNotebookCodeText()
+               : model.getIndexedSourceText(),
+         ),
       );
       const collations =
          gated.length > 0
-            ? await readCollations(gated, (name) =>
+            ? await readCollations(gated, types, (name) =>
                  this.malloyConfig.connections.lookupConnection(name),
               )
             : {};
@@ -2439,6 +2445,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                this.environmentName,
                findings,
                wire ? exportedRefusals(wire) : new Set(),
+               wire ? refusedDeclarations(wire) : new Map(),
             );
       }
    }

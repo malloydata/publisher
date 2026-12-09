@@ -234,6 +234,18 @@ export function exportedRefusals(model: {
    );
 }
 
+/** Each refused source's own declaration text, by the names it declared. */
+export function refusedDeclarations(model: {
+   refused?: WireRefusedPart[];
+}): Map<string, string> {
+   const out = new Map<string, string>();
+   for (const part of model.refused ?? []) {
+      if (part.declaration === undefined) continue;
+      for (const name of part.names) out.set(name, part.declaration);
+   }
+   return out;
+}
+
 /**
  * The `package`-scope finding that fails a tolerant load, or undefined when
  * it may serve: `load-curation-refused` when the root `index.malloy` is

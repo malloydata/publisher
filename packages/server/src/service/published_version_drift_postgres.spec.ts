@@ -72,11 +72,24 @@ describe.skipIf(!POSTGRES_URL)(
          );
       }
 
-      async function published(model = MODEL): Promise<Package> {
+      async function alterRegionCollation(): Promise<void> {
+         await admin.query(`DROP COLLATION IF EXISTS ${SCHEMA}.ci`);
+         await admin.query(
+            `CREATE COLLATION ${SCHEMA}.ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)`,
+         );
+         await admin.query(
+            `ALTER TABLE ${SCHEMA}.users ALTER COLUMN region TYPE text COLLATE ${SCHEMA}.ci`,
+         );
+      }
+
+      async function published(
+         model = MODEL,
+         more: Record<string, string> = {},
+      ): Promise<Package> {
          const location = path.join(root, "source");
          writePackageFiles(
             location,
-            { "model.malloy": model },
+            { "model.malloy": model, ...more },
             { manifest: { name: PKG, version: "1.0.0" } },
          );
          const { loaded } = await env
@@ -320,6 +333,88 @@ describe.skipIf(!POSTGRES_URL)(
             expect(await count(pkg, "plain")).toBe(2);
          },
       );
+
+      it.each([
+         [
+            "through a renamed column",
+            [
+               "#(access_filter) rg in $REGIONS",
+               "source: gated is warehouse.table('drift_fixture.users') extend {",
+               "  rename: rg is region",
+               "}",
+            ],
+         ],
+         [
+            "on a source over .sql()",
+            [
+               "#(access_filter) region in $REGIONS",
+               'source: gated is warehouse.sql("SELECT id, region FROM drift_fixture.users")',
+            ],
+         ],
+         [
+            "on a source derived from a query",
+            [
+               "source: base is warehouse.table('drift_fixture.users')",
+               "#(access_filter) region in $REGIONS",
+               "source: gated is base -> { select: * }",
+            ],
+         ],
+         [
+            "through a secure where: beside a gate on another column",
+            [
+               "#(authorize) 'x' in $REGIONS",
+               "source: gated is warehouse.table('drift_fixture.users') extend {",
+               "  where: region in $REGIONS",
+               "}",
+            ],
+         ],
+      ])(
+         "a collation changed on a column a gate compares %s: refuses the gated source",
+         async (_how, gate) => {
+            const model = [
+               "##! experimental.givens",
+               "#(secure)",
+               "given: REGIONS :: string[]",
+               ...gate,
+               "source: plain is warehouse.table('drift_fixture.orders')",
+               "",
+            ].join("\n");
+            await published(model);
+            await alterRegionCollation();
+            const pkg = await recheck();
+            expect(
+               pkg
+                  .getLoadFindings()
+                  .filter((f) => f.location?.sourceName === "gated")
+                  .map((f) => f.code),
+            ).toEqual(["load-gate-compare-changed"]);
+            expect(await count(pkg, "plain")).toBe(3);
+         },
+      );
+
+      it("a collation changed on a column a notebook's gate compares: refuses the notebook", async () => {
+         await published(MODEL, {
+            "n.malloynb": [
+               ">>>malloy",
+               "##! experimental.givens",
+               "#(secure)",
+               "given: REGIONS :: string[]",
+               "#(access_filter) region in $REGIONS",
+               "source: gated is warehouse.table('drift_fixture.users')",
+               ">>>malloy",
+               "run: gated -> { aggregate: c is count() }",
+               "",
+            ].join("\n"),
+         });
+         await alterRegionCollation();
+         const pkg = await recheck();
+         expect(
+            pkg
+               .getLoadFindings()
+               .filter((f) => f.location?.file === "n.malloynb")
+               .map((f) => [f.scope, f.code]),
+         ).toEqual([["model", "load-gate-compare-changed"]]);
+      });
 
       it("credentials made invalid: the parts on that connection are refused as load-connection-unavailable", async () => {
          await published();
