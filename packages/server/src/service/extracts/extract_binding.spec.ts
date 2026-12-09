@@ -3724,7 +3724,7 @@ query: und_b is pg.table('main.src_orders') -> { select: id }
          expect(f.detail).toStartWith("connection: pg; query: SELECT");
          expect(f.detail).toContain("src_orders");
          expect(f.detail).toEndWith(
-            `; error: ${errors[name].replace("\n", " ")}`,
+            `; error: ${errors[name].replaceAll("\n", " ")}`,
          );
       }
    });
