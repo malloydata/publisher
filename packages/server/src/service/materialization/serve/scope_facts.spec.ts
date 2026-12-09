@@ -504,4 +504,51 @@ describe("recorded scope facts", () => {
          (Object.keys(model.contents).length * pairs.length) / 2,
       );
    });
+
+   it("tell apart sets whose source IDs would spell the same text joined by a newline", async () => {
+      // A quoted name may hold a newline, so one ID can read as two joined:
+      // `x@m\ny@m` against `x@m` and `y@m`. A binding stores the two; a set
+      // storing the one is another set, and its walk reads otherwise.
+      const x = table("x");
+      const y = table("y");
+      const xy = table("x@m\ny");
+      const join = (t: ReturnType<typeof table>) => ({
+         ...t,
+         join: "one",
+         filterList: [REGION_US],
+      });
+      const hub = {
+         ...table("hub"),
+         filterList: [REGION_US],
+         fields: [
+            { type: "string", name: "region" },
+            join(x),
+            join(y),
+            join(xy),
+         ],
+      };
+      const model = {
+         contents: { hub, x, y, [xy.name]: xy },
+         exports: [],
+      } as unknown as ModelDef;
+      expect(xy.sourceID).toBe(`${x.sourceID}\n${y.sourceID}`);
+      const both = new Set([x.sourceID, y.sourceID]);
+      const snapshot = makeSnapshot([
+         { sourceIDs: [...both], virtualHandle: "h0" } as never,
+      ]);
+      const runtime = {};
+      await recordScopeFacts(runtime, { modelDef: model, snapshot });
+      const facts = scopeFactsOf(runtime, snapshot)!;
+      const none = new Set<string>();
+      const one = new Set([xy.sourceID]);
+      const walked = gateReadsOfSource(hub, model, one, none);
+      // The case this guards: the two walks read differently.
+      expect(showReads(walked)).not.toBe(
+         showReads(gateReadsOfSource(hub, model, both, none)),
+      );
+      const looked = recordedReads(facts, "hub", one, none);
+      if (looked !== "unrecorded") {
+         expect(showReads(looked)).toBe(showReads(walked));
+      }
+   });
 });

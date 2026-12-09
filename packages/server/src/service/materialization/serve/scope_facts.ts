@@ -88,11 +88,20 @@ interface SourceReads {
    readonly walks: readonly AskedWalk[];
 }
 
+/**
+ * A set of source IDs as a key: the JSON of its IDs, sorted. Never the IDs
+ * joined by a separator: a quoted name may hold any character, so one ID
+ * could spell two joined (`a\nb` against `a` and `b`).
+ */
+function idsKey(ids: Iterable<string>): string {
+   return JSON.stringify([...ids].sort());
+}
+
 /** The IDs of `set` among `asked`, as a key. */
 function heldKey(set: ReadonlySet<string>, asked: ReadonlySet<string>): string {
    const held: string[] = [];
    for (const id of set) if (asked.has(id)) held.push(id);
-   return held.sort().join("\n");
+   return idsKey(held);
 }
 
 /** The walk of `source` that answers for `stored` and `rerooted`, if any. */
@@ -115,9 +124,7 @@ function setsKey(
    stored: ReadonlySet<string>,
    rerooted: ReadonlySet<string>,
 ): string {
-   return [[...stored].sort().join("\n"), [...rerooted].sort().join("\n")].join(
-      "\0",
-   );
+   return `${idsKey(stored)}${idsKey(rerooted)}`;
 }
 
 /** Whether a source's gate reads name nothing any stored set could change. */
@@ -270,8 +277,8 @@ export async function recordScopeFacts(
       const first: AskedWalk = {
          askedStored: askedStored.asked,
          askedRerooted: askedRerooted.asked,
-         heldStored: "",
-         heldRerooted: "",
+         heldStored: idsKey([]),
+         heldRerooted: idsKey([]),
          reads: none,
       };
       if (readsNothing(none)) {
