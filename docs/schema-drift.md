@@ -462,9 +462,11 @@ materialization run or an extract refresh, which re-checks the refused parts tha
 it reads. A restart re-checks everything, as a load. Healthy parts are refused only when a compile
 fails, so a re-check never takes away a working part on a guess.
 
-**The re-check is an endpoint, and Publisher runs no timer.** The control plane coordinates every
+**The re-check is a resource, and Publisher runs no timer.** The control plane coordinates every
 periodic re-check, with its own per-connection and per-organization caps (the service's D-S7), by
-calling `POST …/packages/{pkg}/recheck?versionId=<v>` (v1: `…/versions/{v}:recheck`) with a mode:
+creating a check: `POST …/packages/{pkg}/versions/{v}/checks`, a noun collection, as the API rules
+want, never a verb segment. The body names the mode, `{ "mode": "refused" }` or
+`{ "mode": "gates" }`:
 
 - `refused`: re-read the tables behind the version's refused parts and recompile them; a part
   whose cause is gone serves again. This is how a query-time refusal (a revoked grant, then
@@ -473,7 +475,8 @@ calling `POST …/packages/{pkg}/recheck?versionId=<v>` (v1: `…/versions/{v}:r
   compare, against the version's baseline (section 10); a change refuses the gated source. This is
   the service's gate-column re-check (D-B4).
 
-It answers the findings it added and cleared. A lost managed table is not re-checked into service:
+It answers the check's result, the findings it added and cleared, or, when the check runs long,
+202 with the check resource, which the control plane reads until it is done. A lost managed table is not re-checked into service:
 its recovery is a rebuild. A part comes back only when a re-check or a load compiles it, so it
 cannot flap between refused and serving on query traffic.
 
@@ -565,7 +568,7 @@ and refuses a source whose gate reads a broken field (section 6).
 | Phase | Delivers | Depends on |
 |---|---|---|
 | 0 | this doc; the finding and the two reasons agreed | |
-| 2.1 | findings on the load response, `/status` (per version, with `degraded`) and `get_status`; `scope` and `cause` on `ExtractFinding`; model-file refusal; `MODEL_UNAVAILABLE` (v0 `finding`, v1 `Problem` details); 422 `VERSION_LOAD_REFUSED`; `strict` on every load, bind and reload, and `strictPublish`; the `refuseOnDrift` switch; the baseline carried in the version; a lost managed table refusing only its readers; recovery on reload, bind and refresh, and the `recheck` endpoint | 0 |
+| 2.1 | findings on the load response, `/status` (per version, with `degraded`) and `get_status`; `scope` and `cause` on `ExtractFinding`; model-file refusal; `MODEL_UNAVAILABLE` (v0 `finding`, v1 `Problem` details); 422 `VERSION_LOAD_REFUSED`; `strict` on every load, bind and reload, and `strictPublish`; the `refuseOnDrift` switch; the baseline carried in the version; a lost managed table refusing only its readers; recovery on reload, bind and refresh, and the `checks` endpoint | 0 |
 | 2.2 | source-level refusal by text edits, with the bound; the dependency rules of section 6, a refused `index.malloy` included; type and gate collation checks, and the `gates` re-check mode; `SOURCE_UNAVAILABLE`; `get_context` marks | 2.1 |
 | 2.3 | query-time drift: the per-dialect classifier, the check, permission confirmation and the rate limit | 2.2 |
 | later | field-level refusal | malloydata/malloy#3320 |
