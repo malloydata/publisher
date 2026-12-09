@@ -122,6 +122,50 @@ class RoundTrip(unittest.TestCase):
         self.assertEqual(set_store.ledger.seal_set(b), 0)
         self.assertEqual((b / "cases.jsonl").read_bytes(), before)
 
+    def test_a_held_out_question_moved_to_dev_gets_its_key_back(self):
+        make_set(self.tmp / "a")
+        (self.tmp / "a" / "gold" / "t-gap.json").write_text(json.dumps({"qid": "t-gap", "truthQuery": "run: g"}))
+        b = self.tmp / "b"
+        set_store.write_set("t", set_store.rows_from_set(self.tmp / "a", "t", "w", "x"), b)
+        (b / "held-out" / "goldens").mkdir()
+        (b / "held-out" / "goldens" / "t-gap.json").write_text("[]")
+        lines = [json.loads(l) for l in (b / "cases.jsonl").read_text().splitlines()]
+        for c in lines:
+            if c["qid"] == "t-gap":
+                c["split"] = "dev"
+        keys = [json.loads(l) for l in (b / "held-out" / "cases.jsonl").read_text().splitlines()]
+        for k in keys:
+            if k["qid"] == "t-gap":
+                k["golden"]["path"] = "goldens/t-gap.json"
+        (b / "held-out" / "cases.jsonl").write_text("".join(json.dumps(k) + "\n" for k in keys))
+        (b / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in lines))
+        self.assertGreater(set_store.ledger.seal_set(b), 0)
+        working = {json.loads(l)["qid"]: json.loads(l) for l in (b / "cases.jsonl").read_text().splitlines()}
+        self.assertEqual(working["t-gap"]["golden"]["rubric"], "says no")
+        self.assertNotIn("keySealed", working["t-gap"])
+        self.assertTrue((b / "gold" / "t-gap.json").is_file())
+        self.assertFalse((b / "held-out" / "gold" / "t-gap.json").exists())
+        self.assertTrue((b / "goldens" / "t-gap.json").is_file())
+        self.assertNotIn("t-gap", (b / "held-out" / "cases.jsonl").read_text())
+        # t-rows is still held out and still sealed.
+        self.assertTrue(working["t-rows"]["keySealed"])
+        self.assertIn("t-rows", (b / "held-out" / "cases.jsonl").read_text())
+
+    def test_a_sealed_key_a_working_line_still_names_is_never_dropped(self):
+        make_set(self.tmp / "a")
+        b = self.tmp / "b"
+        set_store.write_set("t", set_store.rows_from_set(self.tmp / "a", "t", "w", "x"), b)
+        # A dev line that still says keySealed and also carries a key of its
+        # own: the sealed key it named stays where it is.
+        lines = [json.loads(l) for l in (b / "cases.jsonl").read_text().splitlines()]
+        for c in lines:
+            if c["qid"] == "t-gap":
+                c["split"] = "dev"
+                c["golden"] = {"kind": "unanswerable", "status": "provisional", "rubric": "other"}
+        (b / "cases.jsonl").write_text("".join(json.dumps(c) + "\n" for c in lines))
+        set_store.ledger.seal_set(b)
+        self.assertIn("says no", (b / "held-out" / "cases.jsonl").read_text())
+
     def test_eval_toml_is_kept(self):
         make_set(self.tmp / "a")
         (self.tmp / "b").mkdir()

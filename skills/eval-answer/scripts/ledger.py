@@ -545,15 +545,40 @@ def cases_bytes(set_dir: pathlib.Path) -> bytes:
 def seal_set(set_dir: pathlib.Path) -> int:
     """Move the keys of the holdout and test questions out of the working
     copy into `<set>/held-out/`. Idempotent; a line it does not change keeps
-    its bytes. Returns how many keys and records it moved; prints nothing."""
+    its bytes. Returns how many keys and records it moved; prints nothing.
+
+    A question whose split moved from held out to dev gets its key back: the
+    sealed key returns to its working line, and its derivation record and
+    rows file return to `gold/` and their path. A sealed key a working line
+    still points to is never dropped."""
     work = set_dir / "cases.jsonl"
     if not work.is_file():
         return 0
     old = sealed_keys(set_dir)
     sealed: dict[str, dict[str, Any]] = {}
-    lines, moved, held = [], 0, set()
+    lines, moved, held, released = [], 0, set(), set()
     for line in work.read_text().splitlines(keepends=True):
         c = json.loads(line) if line.strip() else None
+        if isinstance(c, dict) and c.get("qid") and c.get("keySealed") and not is_held_out(c):
+            qid = c["qid"]
+            if qid in old and not any(k in c for k in KEY_FIELDS):
+                lines.append(json.dumps(unseal(c, old), ensure_ascii=False) + "\n")
+                released.add(qid)
+                moved += 1
+                rel = (old[qid].get("golden") or {}).get("path") \
+                    if isinstance(old[qid].get("golden"), dict) else None
+                src = (set_dir / SEALED / rel).resolve() if isinstance(rel, str) and rel else None
+                if src and src.is_file() and src.is_relative_to((set_dir / SEALED).resolve()):
+                    dst = set_dir / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    src.replace(dst)
+            else:
+                # Nothing to put back: keep the line, and any sealed key it
+                # names, as they are.
+                lines.append(line)
+                if qid in old:
+                    sealed[qid] = old[qid]
+            continue
         if not isinstance(c, dict) or not c.get("qid") or not is_held_out(c):
             lines.append(line)
             continue
@@ -588,7 +613,11 @@ def seal_set(set_dir: pathlib.Path) -> int:
             moved += 1
     if sgold.is_dir():
         for g in sgold.glob("*.json"):
-            if g.stem not in held:
+            if g.stem in released and not (gold / g.name).exists():
+                gold.mkdir(parents=True, exist_ok=True)
+                g.replace(gold / g.name)
+                moved += 1
+            elif g.stem not in held and g.stem not in sealed:
                 g.unlink()
     if sealed or old:
         (set_dir / SEALED).mkdir(exist_ok=True)
