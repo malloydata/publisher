@@ -417,7 +417,8 @@ def source_distinct_needs(repo: pathlib.Path | None) -> dict[str, dict[str, set[
     """distinct_needs for each source, from its own measures."""
     return {s: needs_of({n: e.split("\n")[0] for n, e in d.items()})
             for s, d in source_measure_defs(repo).items()}
-ROLLUP_TAGS = ("#(rollup)", "#(preaggregate)", "#@ preaggregate")
+# The retired spellings (`#(preaggregate)`, `#@ preaggregate`) fail the load, so they declare nothing.
+ROLLUP_TAGS = ("#(rollup)",)
 GRAIN = re.compile(r"""grain\s*=\s*(?:\[([^\]]*)\]|"([^"]*)"|'([^']*)')""")
 
 
@@ -431,8 +432,8 @@ def declared_tables(repo: pathlib.Path | None) -> dict[str, Any]:
     """The tables the model already declares, read from its tags:
     `materialized` (source -> its `storage=` destination, or "" for the
     source's own warehouse) for `#(materialize)` and `#@ persist`, and
-    `rollups`, each (source, sorted grain) of a rollup in any spelling
-    (`#(rollup)`, `#(preaggregate)`, `#@ preaggregate`), and `extracts`,
+    `rollups`, each (source, sorted grain) of a `#(rollup)`, in its line,
+    bracket or block spelling, and `extracts`,
     each source with an `#(extract)`. Locally nothing is built, so a replay
     never shows these served; they are not proposed again, and their effect
     is measured only on a host."""
@@ -987,7 +988,7 @@ def with_version(location: pathlib.Path) -> pathlib.Path:
 
 # Dry-run warnings that say an annotation is an old form the server rewrote:
 # the server's word on it, beside the text check in rules.check_annotations.
-OLD_FORM_WARNINGS = ("storage-rewritten", "deprecated-preaggregate-annotation")
+OLD_FORM_WARNINGS = ("storage-rewritten",)
 
 
 # The line a failed load starts its `#(extract)` findings with, each after it

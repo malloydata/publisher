@@ -3,7 +3,7 @@
 
 // End-to-end serving behaviour the per-surface tests missed, each found by
 // walking a real package through publish, build, bind and query: a rollup on a
-// source an `index.malloy` re-exports, an inherited `#@ preaggregate`, serving
+// source an `index.malloy` re-exports, an inherited `#(rollup)`, serving
 // after a connection edit, and the verdicts and path report agreeing about
 // one package.
 import { contractFor } from "../../src/test_helpers/contract_fixture";
@@ -88,7 +88,7 @@ const ROLLUP_MODEL = `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A'), (20, 'A'), (30, 'B')) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;
@@ -173,7 +173,7 @@ const INHERITED_MODEL = `##! experimental { persistence composite_sources }
 source: orders is duckdb.sql("""
   SELECT * FROM (VALUES (10, 'A'), (20, 'A'), (30, 'B')) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 
@@ -181,7 +181,7 @@ source: orders is duckdb.sql("""
 source: daily is orders -> { group_by: category; aggregate: total }
 `;
 
-describe("a #@ preaggregate measure reused in a persisted query", () => {
+describe("a #(rollup) measure reused in a persisted query", () => {
    it("loads: the query's output column inherits the annotation and is not validated as misplaced", async () => {
       const { pkg } = await loadPackage({
          "model.malloy": INHERITED_MODEL,
@@ -195,7 +195,7 @@ describe("a #@ preaggregate measure reused in a persisted query", () => {
       const refusal = await loadPackage({
          "model.malloy": `${INHERITED_MODEL}
 source: misplaced is orders extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   dimension: big is amount > 15
 }
 `,
@@ -205,10 +205,8 @@ source: misplaced is orders extend {
          (error: unknown) =>
             error instanceof Error ? error.message : String(error),
       );
-      // D8: the line is read as #(rollup), so the refusal is #(rollup)'s
-      // (`rollup-not-a-measure`), naming the spelling the author wrote.
       expect(refusal).toContain(
-         'model.malloy: #@ preaggregate is on "big" of source "misplaced", which is not a measure',
+         'model.malloy: #(rollup) is on "big" of source "misplaced", which is not a measure',
       );
       expect(refusal).toContain("[rollup-not-a-measure]");
       expect(refusal).not.toContain("index.malloy:");
@@ -314,7 +312,7 @@ source: orders is duckdb.sql("""
   ) AS t(id, region, amount, amount_txt)
 """) extend {
   primary_key: id
-  #@ preaggregate grain="region"
+  #(rollup) grain=["region"]
   measure: total is amount.sum()
 }
 

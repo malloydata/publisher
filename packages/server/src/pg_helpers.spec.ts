@@ -366,6 +366,29 @@ describe("redactConnectionSecretShapes", () => {
       expect(redacted).toContain("while dialing bastion");
    });
 
+   it.each([
+      ["ODBC Pwd=", `Driver={ODBC};Server=h;Uid=u;Pwd=${SECRET};Database=d`],
+      ["ODBC PWD= quoted", `DSN=x;PWD='${SECRET}';`],
+      ["ODBC pwd=", `connect failed: pwd=${SECRET} uid=u`],
+      ["Bearer token", `401 from https-less proxy: Bearer ${SECRET} rejected`],
+      ["Authorization header", `request had Authorization: Bearer ${SECRET}`],
+      ["Authorization basic", `"Authorization": "Basic ${SECRET}"`],
+      ["private_key_passphrase", `private_key_passphrase=${SECRET}`],
+      ["PRIVATE_KEY_PASSPHRASE quoted", `PRIVATE_KEY_PASSPHRASE="${SECRET}"`],
+      ["api_key", `api_key=${SECRET}`],
+      ["apikey", `apikey='${SECRET}'`],
+      ["apiKey JSON", `{"apiKey": "${SECRET}"}`],
+      ["API-KEY", `API-KEY=${SECRET}`],
+      ["token=", `retry with token=${SECRET}`],
+      ["Token= quoted", `Token="${SECRET}"`],
+      ["client_secret", `client_secret=${SECRET}`],
+      ["CLIENT_SECRET quoted", `CLIENT_SECRET='${SECRET}'`],
+   ])("redacts %s", (_name, msg) => {
+      const redacted = redactConnectionSecretShapes(msg);
+      expect(redacted).not.toContain(SECRET);
+      expect(redacted).toContain("***");
+   });
+
    it("redacts an OPENSSH private key block", () => {
       const msg = `-----BEGIN OPENSSH PRIVATE KEY-----\n${SECRET}\n-----END OPENSSH PRIVATE KEY-----`;
       expect(redactConnectionSecretShapes(msg)).not.toContain(SECRET);

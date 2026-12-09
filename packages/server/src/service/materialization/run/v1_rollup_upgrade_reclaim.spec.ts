@@ -51,7 +51,7 @@ source: orders is warehouse.sql("""
     (10, 'A'), (20, 'A'), (35, 'B')
   ) AS t(amount, category)
 """) extend {
-  #@ preaggregate grain="category"
+  #(rollup) grain=["category"]
   measure: total is amount.sum()
 }
 `;

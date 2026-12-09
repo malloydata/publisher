@@ -82,7 +82,7 @@ source: roll is ${ROWS} extend {
 
 GATE
 source: roll_v1 is ${ROWS} extend {
-  #@ preaggregate grain="region"
+  #(rollup) grain=["region"]
   measure: v1_total is amount.sum()
 }
 

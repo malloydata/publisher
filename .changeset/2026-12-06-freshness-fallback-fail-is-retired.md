@@ -8,7 +8,7 @@
 
 - a `#@ persist` line on a source, view or named query (`persist-invalid`);
 - `#(materialize)` (`materialize-invalid`);
-- `#(rollup)` and `#@ preaggregate` (`rollup-invalid`);
+- `#(rollup)` (`rollup-invalid`);
 - the model file's `## freshness.fallback` or `## materialization.freshness.fallback` (`materialize-invalid`);
 - a source served through its base's table that writes its own `#@ freshness.fallback` (`persist-invalid`);
 - a `storage=` declaration, on its route, before it is rewritten into an extract (`persist-invalid`, `materialize-invalid`);

@@ -317,6 +317,30 @@ source: bad is base
       ).toEqual({ hits: 0, misses: 0 });
    });
 
+   it("keeps a notebook's scan apart from a .malloy file's of the same IR", async () => {
+      const ir = await compile({
+         "lib.malloy": LIB,
+         "model.malloy": `import "lib.malloy"
+source: rolled is base extend {
+  #(rollup) grain=["category"] bogus=1
+  measure: total is amount.sum()
+}
+`,
+      });
+      const codes = (findings: readonly AnnotationFinding[]) =>
+         findings.map((f) => f.code);
+      // The .malloy check first: its planner reads the key, not the scan.
+      expect(codes(modelAnnotationFindings(ir))).not.toContain(
+         "rollup-unknown-key",
+      );
+      expect(codes(modelAnnotationFindings(ir, { notebook: true }))).toContain(
+         "rollup-unknown-key",
+      );
+      expect(codes(modelAnnotationFindings(ir))).not.toContain(
+         "rollup-unknown-key",
+      );
+   });
+
    it("scans a changed file again", async () => {
       modelAnnotationFindings(
          await compile({ "lib.malloy": LIB, "model.malloy": MODEL }),

@@ -84,8 +84,7 @@
  * (`compileJoinGated`) and proven by `joinGraft`.
  *
  * Rollups are offered in the plan's order, cheapest read first (coarsest);
- * the first that answers is used,
- * `#(rollup)` and its synonym `#@ preaggregate` alike.
+ * the first that answers is used.
  */
 
 import type { RollupQuery } from "./rollup_gates";

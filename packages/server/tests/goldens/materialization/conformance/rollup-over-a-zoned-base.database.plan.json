@@ -53,20 +53,6 @@
       "reason": "time_zone",
       "severity": "warn",
       "subject": "zoned.n"
-    },
-    {
-      "code": "deprecated-preaggregate-annotation",
-      "message": "Measure `total` on source `zoned` uses `#@ preaggregate`, a deprecated synonym of `#(rollup)`: it is read and built exactly as `#(rollup) grain=[\"created_day\"]`. Write `#(rollup)` instead (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md#preaggregate).",
-      "model": "m.malloy",
-      "severity": "warn",
-      "subject": "zoned"
-    },
-    {
-      "code": "deprecated-preaggregate-annotation",
-      "message": "Measure `n` on source `zoned` uses `#@ preaggregate`, a deprecated synonym of `#(rollup)`: it is read and built exactly as `#(rollup) grain=[\"region\"]`. Write `#(rollup)` instead (see https://github.com/malloydata/publisher/blob/main/docs/materialization-migration.md#preaggregate).",
-      "model": "m.malloy",
-      "severity": "warn",
-      "subject": "zoned"
     }
   ],
   "wirePlan": {

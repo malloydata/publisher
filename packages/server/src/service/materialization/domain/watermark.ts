@@ -171,10 +171,50 @@ const ZONELESS_MARGIN_MS = 12 * 3600 * 1000;
  * run until the cap passes it.
  */
 export function markCap(type: string, now: Date): Date | undefined {
-   if (!TEMPORAL.has(type)) return undefined;
-   return type === "timestamptz"
-      ? now
-      : new Date(now.getTime() - ZONELESS_MARGIN_MS);
+   switch (markRule(type)) {
+      case "zoned_clock":
+         return now;
+      case "zoneless_clock_minus_12h":
+         return new Date(now.getTime() - ZONELESS_MARGIN_MS);
+      case "newest_value":
+         return undefined;
+   }
+}
+
+/**
+ * The rule a mark of a watermark of type `type` is recorded under, as the
+ * manifest reports it (`markRule`): `zoned_clock`, a `timestamptz` capped at
+ * the run's UTC clock; `zoneless_clock_minus_12h`, a zone-less `timestamp`
+ * or `date` capped twelve hours behind it; `newest_value`, a number or
+ * string, which has no clock and is the newest value. A mark recorded by a
+ * release before this field reads as `unknown` ({@link readMarkRule}).
+ */
+export type MarkRule =
+   | "zoned_clock"
+   | "zoneless_clock_minus_12h"
+   | "newest_value";
+
+/** The rule {@link markCap} applies to a mark of type `type`. */
+export function markRule(type: string): MarkRule {
+   if (!TEMPORAL.has(type)) return "newest_value";
+   return type === "timestamptz" ? "zoned_clock" : "zoneless_clock_minus_12h";
+}
+
+const MARK_RULES: ReadonlySet<string> = new Set<MarkRule>([
+   "zoned_clock",
+   "zoneless_clock_minus_12h",
+   "newest_value",
+]);
+
+/**
+ * A recorded mark's rule as stored or echoed; undefined, reported as
+ * `unknown`, when there is none (a mark an earlier release recorded) or it
+ * is not one this release knows.
+ */
+export function readMarkRule(value: unknown): MarkRule | undefined {
+   return typeof value === "string" && MARK_RULES.has(value)
+      ? (value as MarkRule)
+      : undefined;
 }
 
 /** {@link markCap} as a mark's text, as {@link markSql} writes one, in UTC. */

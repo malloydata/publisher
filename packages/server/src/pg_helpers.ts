@@ -176,6 +176,12 @@ const SECRET_FIELD_NAMES = [
    "password",
    "privateKey",
    "privateKeyPass",
+   // Snowflake's `private_key_passphrase=`.
+   "privateKeyPassphrase",
+   // ODBC's `PWD=` (SQL Server, Databricks), matched case-insensitively.
+   "pwd",
+   // `api_key=`, `apiKey`, `apikey`.
+   "apiKey",
    "serviceAccountKeyJson",
    "accessToken",
    "oauthClientSecret",
@@ -227,6 +233,13 @@ const SECRET_BARE_PATTERN = new RegExp(
    "gi",
 );
 
+// An HTTP credential a driver echoes: an `Authorization:` header's whole
+// value (whatever its scheme), and a bare `Bearer <token>`. Linear: each
+// character class stops at whitespace or a quote.
+const AUTHORIZATION_HEADER_PATTERN =
+   /(["']?\bAuthorization["']?\s*[:=]\s*["']?)(?:[A-Za-z]+\s+)?[^\s"',;}]+/gi;
+const BEARER_TOKEN_PATTERN = /(\bBearer\s+)[A-Za-z0-9._~+/=-]+/gi;
+
 // A PEM block is the one secret shape with no field name in front of it: a
 // driver reporting "could not parse key: -----BEGIN RSA PRIVATE KEY----- ..."
 // carries the whole key as prose. Matched by its own delimiters instead.
@@ -249,6 +262,37 @@ const PEM_UNTERMINATED_PATTERN =
    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$/;
 
 /**
+ * A DuckDB statement that carries credentials as bare options rather than
+ * `name=value` pairs: `CREATE [OR REPLACE] [PERSISTENT|TEMPORARY] SECRET …
+ * (KEY_ID '…', SECRET '…')` and `ATTACH '…' (…, PASSWORD '…')`. Its text
+ * reaches a finding's `detail` when an extract's query is quoted as sent.
+ */
+const CREDENTIAL_STATEMENT =
+   /\b(?:CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:PERSISTENT|TEMPORARY|TEMP)\s+)?SECRET|ATTACH)\b/i;
+
+/**
+ * A credential option of such a statement and its quoted value, as an
+ * option written first in the list or after a comma, never a word inside
+ * another literal (`'secret' AS kind`): either
+ * quote style, a doubled quote inside it included, written with or without
+ * a space after the option (`SECRET'x'`), or an escape string (`E'a\'b'`),
+ * whose backslash escapes the quote after it.
+ */
+const CREDENTIAL_OPTION =
+   /(?<=[(,]\s*)(KEY_ID|SECRET|SESSION_TOKEN|TOKEN|PASSWORD|ACCOUNT_KEY|CONNECTION_STRING|CLIENT_SECRET|ACCESS_TOKEN|SERVICE_ACCOUNT_KEY)(\s*)(?:[Ee]'(?:\\[\s\S]|''|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*")/gi;
+
+/**
+ * `s` with each credential option's value masked, from the first
+ * `CREATE SECRET` or `ATTACH` on: over-redaction past the statement is the
+ * safe direction.
+ */
+function redactCredentialStatements(s: string): string {
+   const at = CREDENTIAL_STATEMENT.exec(s)?.index;
+   if (at === undefined) return s;
+   return s.slice(0, at) + s.slice(at).replace(CREDENTIAL_OPTION, "$1$2'***'");
+}
+
+/**
  * Redact every connection credential this server can be handed, from a string
  * that is about to reach a caller or a log, by the SHAPE the credential takes.
  *
@@ -268,7 +312,9 @@ const PEM_UNTERMINATED_PATTERN =
  */
 export function redactConnectionSecretShapes(s: string): string {
    return redactPgSecrets(
-      s
+      redactCredentialStatements(s)
+         .replace(AUTHORIZATION_HEADER_PATTERN, "$1***")
+         .replace(BEARER_TOKEN_PATTERN, "$1***")
          .replace(PEM_TERMINATED_PATTERN, "***")
          .replace(PEM_UNTERMINATED_PATTERN, "***")
          .replace(SECRET_QUOTED_PATTERN, "$1***")
@@ -359,4 +405,25 @@ export function initFailedLine(message: string): string {
    return `PUBLISHER_INIT_FAILED error=${JSON.stringify(
       redactSignedUrlParams(redactPgSecrets(message)),
    )}\n`;
+}
+
+/**
+ * Driver or warehouse text made safe for a response body, a stored record or
+ * a log: every credential shape a connection can carry
+ * ({@link redactConnectionSecretShapes}, the Postgres URL and keyword
+ * passwords included), then every object-store or HTTP URL
+ * ({@link redactStorageUrls}), signed or not.
+ */
+export function redactDriverText(s: string): string {
+   return redactStorageUrls(redactConnectionSecretShapes(s));
+}
+
+/**
+ * Text that may name an author's own URL (a finding about the URL an
+ * extract reads) with every credential in it masked: each connection
+ * credential shape, and each signed URL's credential parameters, the URL
+ * itself kept so the author sees which one.
+ */
+export function redactCredentials(s: string): string {
+   return redactSignedUrlParams(redactConnectionSecretShapes(s));
 }

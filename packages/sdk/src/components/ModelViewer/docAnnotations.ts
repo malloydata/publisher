@@ -174,7 +174,8 @@ export function hasPersistTag(
 
 /**
  * Whether a measure's annotations declare a rollup — `#(rollup) grain=[…]`,
- * its former name `#(preaggregate)`, or the legacy v1 spelling — the marker that this measure is rolled up into
+ * or a retired spelling an older server still reads (`#(preaggregate)`,
+ * `#@ preaggregate`) — the marker that this measure is rolled up into
  * a table grouped at that grain.
  *
  * <p>The measure-level counterpart to {@link hasPersistTag}. Like it, this
@@ -187,7 +188,7 @@ export function hasPreaggregateTag(
 ): boolean {
    return (
       hasRouteTag(annotations, "rollup") ||
-      // `#(rollup)`'s former name, still read for one release.
+      // Retired spellings, read by servers before the one that retired them.
       hasRouteTag(annotations, "preaggregate") ||
       hasPersistenceTag(annotations, "preaggregate")
    );

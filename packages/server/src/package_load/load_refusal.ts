@@ -99,7 +99,9 @@ function nearMissLines(model: SerializedModel): string[] {
    if (!modelDef) return [];
    const findings =
       (model.annotationFindings as AnnotationFinding[] | undefined) ??
-      modelAnnotationFindings(modelDef);
+      modelAnnotationFindings(modelDef, {
+         notebook: model.modelType === "notebook",
+      });
    const cells = model.notebookCells?.map((cell) => ({
       line: cell.line,
       modelDef: cell.cellModelDef as ModelDef | undefined,

@@ -121,9 +121,9 @@ source: inherited is rows_base -> { select: id, region, amount }
          }
       }, 120_000);
 
-      it("names the rollup leg for a v1 rollup", async () => {
+      it("names the rollup leg for a rollup", async () => {
          const paths = await preview(
-            "v1 rollup on annotated measures",
+            "rollup on annotated measures",
             "database",
             "cutover",
          );
@@ -191,7 +191,7 @@ given: REGIONS :: string[]
 
 #(access_filter) region in $REGIONS
 source: orders is orders_raw extend {
-  #@ preaggregate grain="region"
+  #(rollup) grain=["region"]
   measure: total is amount.sum()
 }
 `;
@@ -268,7 +268,7 @@ describe("the runner as a library", () => {
 
       it("reports the path that answers, from the package's files", async () => {
          const shape = SHAPES.find(
-            (s) => s.name === "v1 rollup on annotated measures",
+            (s) => s.name === "rollup on annotated measures",
          )!;
          const rows = await runV1CutoverConformance({
             package: { ...DATA_FILES, ...renderFiles(shape, "database") },
@@ -472,7 +472,7 @@ describe("the runner as a CLI", () => {
          "answers a package with a rollup, from the rollup leg",
          async () => {
             const { code, stdout, stderr } = await runScript(
-               "v1 rollup on annotated measures",
+               "rollup on annotated measures",
                "database",
             );
             expect({ code, stderr: code === 0 ? "" : stderr }).toEqual({
