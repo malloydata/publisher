@@ -26,6 +26,7 @@ import {
    topLevelStatements,
    type TopLevelStatement,
 } from "../service/refusal_text";
+import type { ColumnChange } from "../service/column_record";
 import { urlKey, type JobFiles } from "./job_files";
 import type { WireRefusedPart } from "./protocol";
 
@@ -175,6 +176,11 @@ export async function compileWithRefusal<T>(args: {
       problem: LogMessage | undefined,
    ): WireRefusedPart => {
       files.edits.delete(editKey);
+      // An importer must not reuse a translation of this file stored before
+      // it was refused (a compile that succeeded over changed columns).
+      for (const cached of [...files.models.keys()]) {
+         if (sameUrl(cached, key)) files.models.delete(cached);
+      }
       if (original !== undefined && files.texts.get(key) === original) {
          files.compiledTexts.delete(key);
       } else if (original !== undefined) {
@@ -190,7 +196,7 @@ export async function compileWithRefusal<T>(args: {
    // A gate failure names its source: point it at that source's statement.
    const placed = (list: LogMessage[]): LogMessage[] =>
       list.map((problem) => {
-         const sourceName = (problem as GateProblem).gateSource;
+         const sourceName = (problem as SourceProblem).refuseSource;
          if (sourceName === undefined) return problem;
          const statement = statements.find((st) =>
             st.names.includes(sourceName),
@@ -392,17 +398,9 @@ function classify(
    if (imported !== undefined) {
       return { ...base, code: "load-import-refused", dependsOn: imported };
    }
-   if ((problem as GateProblem).gateSource !== undefined) {
-      return {
-         ...base,
-         code: (problem as GateProblem).typeChanged
-            ? "load-gate-compare-changed"
-            : "load-dependency-refused",
-         ...((problem as GateProblem).typeChanged
-            ? {}
-            : { via: "gate" as const }),
-      };
-   }
+   const refuseAs = (problem as SourceProblem).refuseAs;
+   if (refuseAs !== undefined) return { ...base, ...refuseAs };
+
    if (problem.code === "failed-to-fetch-table-schema") {
       return { ...base, code: tableCode(problem), ...tableAt(text, problem) };
    }
@@ -413,18 +411,52 @@ function classify(
    return base;
 }
 
-/** A gate failure as a compile problem, placed at its source by the loop. */
-type GateProblem = LogMessage & { gateSource?: string; typeChanged?: boolean };
+/**
+ * A refusal of a whole source as a compile problem, placed at the source's
+ * statement by the loop: a gate that no longer compiles, or a column whose
+ * type or collation changed. `refuseAs` is the part it is refused as.
+ */
+type SourceProblem = LogMessage & {
+   refuseSource?: string;
+   refuseAs?: Pick<
+      WireRefusedPart,
+      "code" | "via" | "connection" | "table" | "tableColumn"
+   >;
+};
 
 function gateProblems(error: unknown): LogMessage[] | undefined {
    const gate = gateFailure(error);
    if (!gate) return undefined;
-   const problem: GateProblem = {
+   const problem = {
       message: gate.message,
       code: "gate-check-failed",
       severity: "error",
-      gateSource: gate.sourceName,
-      typeChanged: gate.typeChanged,
-   } as GateProblem;
+      refuseSource: gate.sourceName,
+      refuseAs: gate.typeChanged
+         ? { code: "load-gate-compare-changed" }
+         : { code: "load-dependency-refused", via: "gate" },
+   } as SourceProblem;
    return [problem];
+}
+
+/** A compile failure that refuses each source a column change reaches. */
+export function columnChangeError(
+   changes: readonly ColumnChange[],
+): MalloyError {
+   const problems = changes.map(
+      (change) =>
+         ({
+            message: `${change.sourceName} reads ${change.column}, which changed since the version was published`,
+            code: "column-changed",
+            severity: "error",
+            refuseSource: change.sourceName,
+            refuseAs: {
+               code: change.code,
+               connection: change.connection,
+               table: change.table,
+               tableColumn: change.column,
+            },
+         }) as SourceProblem,
+   );
+   return new MalloyError("columns changed", problems);
 }

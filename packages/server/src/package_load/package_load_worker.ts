@@ -55,7 +55,8 @@ import { overlayKey } from "../service/overlay_key";
 import { PackageManifestError } from "../errors";
 import { deserializeError, serializeError } from "./error_wire";
 import { workerLoadRefusal } from "./load_refusal";
-import { compileWithRefusal } from "./source_refusal";
+import { columnChangeError, compileWithRefusal } from "./source_refusal";
+import { columnChanges } from "../service/column_record";
 import {
    compileOrder,
    dataStylesForModel,
@@ -1618,13 +1619,24 @@ async function compileOneModel(
          );
       }
       if (modelPath.endsWith(MODEL_FILE_SUFFIX)) {
-         return await compileMalloyModel(
+         const compiled = await compileMalloyModel(
             job,
             malloyConfig,
             modelPath,
             load,
             files,
          );
+         return job.tolerant?.columnRecord
+            ? await refuseColumnChanges(
+                 job,
+                 job.tolerant,
+                 malloyConfig,
+                 modelPath,
+                 load,
+                 files,
+                 compiled,
+              )
+            : compiled;
       }
       if (modelPath.endsWith(NOTEBOOK_FILE_SUFFIX)) {
          return await compileNotebookModel(job, malloyConfig, modelPath, files);
@@ -1691,6 +1703,40 @@ function failedModel(
       compilationError: serializeError(error),
       ...(refused ? { refused } : {}),
    };
+}
+
+/**
+ * A compiled model's sources that read a column whose type changed since the
+ * version was published, or whose gate compares a column whose type or
+ * collation changed, removed as a statement that did not compile would be,
+ * so every definition reading them is refused by construction.
+ */
+async function refuseColumnChanges(
+   job: LoadPackageRequest,
+   bound: NonNullable<LoadPackageRequest["tolerant"]>,
+   malloyConfig: MalloyConfig,
+   modelPath: string,
+   load: LoadContext,
+   files: JobFiles,
+   compiled: SerializedModel,
+): Promise<SerializedModel> {
+   const changes = columnChanges(
+      modelPath,
+      compiled.modelDef,
+      compiled.modelCompiledText ?? compiled.modelSourceText,
+      bound.columnRecord!,
+      new Set(bound.collationChanged ?? []),
+   );
+   if (changes.length === 0) return compiled;
+   return refuseInModel(
+      job,
+      bound,
+      malloyConfig,
+      modelPath,
+      load,
+      files,
+      columnChangeError(changes),
+   );
 }
 
 /**

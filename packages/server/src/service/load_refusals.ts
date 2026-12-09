@@ -89,6 +89,16 @@ function wording(
                   ? `A gated source is never served without its gate. It answers again once what its gate reads does.`
                   : `A part that reads a refused part is refused with it. It answers again once what it reads does.`,
          };
+      case "load-type-changed":
+         return {
+            message: `${what} reads ${part.tableColumn ?? "a column"}, whose type changed since this version was published`,
+            why: `The published model's filters, measures and answers are typed by the old type. Restore the column's type, or publish a version written for it. ${reload}`,
+         };
+      case "load-gate-compare-changed":
+         return {
+            message: `${what} is refused: its gate compares ${part.tableColumn ?? "a column"}, whose type or collation changed since this version was published`,
+            why: `A gate that compares another type, or by another collation, may match what it did not when it was published, so the source is never served without its gate meaning what was published. Restore the column, or publish a version written for it. ${reload}`,
+         };
       case "load-refusal-unbounded":
          return {
             message: `${what} could not be reduced to the parts that still compile within the refusal bound, so the whole file is refused`,

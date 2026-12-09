@@ -3477,8 +3477,8 @@ export class Environment {
                   this.noteLoadRefusal(packageName, version.versionId, error);
                   throw error;
                }),
-            columnRecordOf: (loaded) =>
-               JSON.stringify(loaded.getColumnRecord()),
+            columnRecordOf: async (loaded) =>
+               JSON.stringify(await loaded.getColumnRecord()),
             trackPublish: (packageName, fn) =>
                this.trackPackageLoad(packageName, fn),
             releaseVersion: (packageName, versionId, loaded) =>

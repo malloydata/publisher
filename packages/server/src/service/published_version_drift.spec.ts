@@ -51,11 +51,16 @@ let db: DuckDBConnection;
 let repo: ResourceRepository;
 let env: Environment;
 
-function source(version: string, csv: string, model = MODEL): string {
+function source(
+   version: string,
+   csv: string,
+   model = MODEL,
+   more: Record<string, string> = {},
+): string {
    const dir = path.join(root, "sources", version);
    writePackageFiles(
       dir,
-      { "model.malloy": model, "data/t.csv": csv },
+      { "model.malloy": model, "data/t.csv": csv, ...more },
       { manifest: { name: PKG, version } },
    );
    return dir;
@@ -235,12 +240,64 @@ describe("a column whose type changes under a published version", () => {
          detail: { tableColumn: "region", connection: "duckdb" },
       });
       expect(rechecked.getLoadFindings()[0].message).toContain(
-         "changed type from string to number",
+         "reads region, whose type changed since this version was published",
       );
       expect(await count(rechecked, "names")).toBe(2);
       await expect(count(rechecked, "orders")).rejects.toBeInstanceOf(
          RefusedPartError,
       );
+   });
+
+   it("refuses everything that reaches it: an extension, a named query, another file's extension, and a caller's join", async () => {
+      const model = [
+         MODEL,
+         "source: mine is orders extend {}",
+         "query: q is orders -> { group_by: r }",
+         "",
+      ].join("\n");
+      const { loaded } = await publish(
+         source("1.0.0", WITH_REGION, model, {
+            "other.malloy":
+               'import "model.malloy"\nsource: theirs is orders extend {}\n',
+         }),
+      );
+      rewriteVersionData(loaded, "id,name,region\n1,a,1\n2,b,2\n");
+      const rechecked = await env.getVersionService()!.recheck(PKG, "1.0.0");
+      expect(
+         rechecked
+            .getLoadFindings()
+            .map((f) => [
+               f.code,
+               f.location?.sourceName ?? f.location?.queryName,
+            ])
+            .sort(),
+      ).toEqual([
+         ["load-dependency-refused", "mine"],
+         ["load-dependency-refused", "q"],
+         ["load-import-refused", "theirs"],
+         ["load-type-changed", "orders"],
+      ]);
+      for (const sourceName of ["mine", "orders"]) {
+         await expect(count(rechecked, sourceName)).rejects.toBeInstanceOf(
+            RefusedPartError,
+         );
+      }
+      await expect(
+         rechecked.getModel("other.malloy")!.runQuery(unrecordedAudit(), {
+            query: "run: theirs -> { aggregate: c is count() }",
+         }),
+      ).rejects.toBeInstanceOf(RefusedPartError);
+      await expect(
+         rechecked
+            .getModel("model.malloy")!
+            .runQuery(unrecordedAudit(), { queryName: "q" }),
+      ).rejects.toBeInstanceOf(RefusedPartError);
+      await expect(
+         rechecked.getModel("model.malloy")!.runQuery(unrecordedAudit(), {
+            query: "run: names extend { join_one: o is orders on id = o.id } -> { aggregate: c is count() }",
+         }),
+      ).rejects.toBeInstanceOf(RefusedPartError);
+      expect(await count(rechecked, "names")).toBe(2);
    });
 
    it("refuses a gated source whose gate compares it (load-gate-compare-changed)", async () => {

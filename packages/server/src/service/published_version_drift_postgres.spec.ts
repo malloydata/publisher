@@ -22,7 +22,7 @@ import { randomBytes } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { Client } from "pg";
-import { RefusedPartError } from "../errors";
+import { LoadRefusedError, RefusedPartError } from "../errors";
 import type { DuckDBConnection } from "../storage/duckdb/DuckDBConnection";
 import type { ResourceRepository } from "../storage/DatabaseInterface";
 import {
@@ -72,11 +72,11 @@ describe.skipIf(!POSTGRES_URL)(
          );
       }
 
-      async function published(): Promise<Package> {
+      async function published(model = MODEL): Promise<Package> {
          const location = path.join(root, "source");
          writePackageFiles(
             location,
-            { "model.malloy": MODEL },
+            { "model.malloy": model },
             { manifest: { name: PKG, version: "1.0.0" } },
          );
          const { loaded } = await env
@@ -117,7 +117,7 @@ describe.skipIf(!POSTGRES_URL)(
             `CREATE TABLE ${SCHEMA}.orders AS SELECT g AS id, g AS user_id, 0.1::numeric AS discount FROM generate_series(1, 3) g`,
          );
          await admin.query(
-            `CREATE TABLE ${SCHEMA}.users AS SELECT g AS id FROM generate_series(1, 2) g`,
+            `CREATE TABLE ${SCHEMA}.users AS SELECT g AS id, (ARRAY['a', 'A'])[g] AS region FROM generate_series(1, 2) g`,
          );
          await admin.query(`GRANT USAGE ON SCHEMA ${SCHEMA} TO ${ROLE}`);
          await admin.query(
@@ -201,6 +201,69 @@ describe.skipIf(!POSTGRES_URL)(
          const reloaded = await env.getPackage(PKG as never, true);
          expect(reloaded.getLoadFindings()).toEqual([]);
          expect(await count(reloaded, "orders")).toBe(3);
+      });
+
+      it("a collation changed on a column a gate compares: refuses the gated source and what extends it; an ungated reader serves", async () => {
+         const model = [
+            "##! experimental.givens",
+            "#(secure)",
+            "given: REGIONS :: string[]",
+            "#(access_filter) region in $REGIONS",
+            "source: gated is warehouse.table('drift_fixture.users')",
+            "source: gated_more is gated extend {}",
+            "source: plain is warehouse.table('drift_fixture.users') extend {",
+            "  dimension: r is region",
+            "}",
+            "",
+         ].join("\n");
+         await published(model);
+         // A nondeterministic collation compares 'a' and 'A' as equal, so
+         // the allow-list ['a'] would admit both rows.
+         await admin.query(`DROP COLLATION IF EXISTS ${SCHEMA}.ci`);
+         await admin.query(
+            `CREATE COLLATION ${SCHEMA}.ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)`,
+         );
+         await admin.query(
+            `ALTER TABLE ${SCHEMA}.users ALTER COLUMN region TYPE text COLLATE ${SCHEMA}.ci`,
+         );
+         const pkg = await recheck();
+         expect(
+            pkg
+               .getLoadFindings()
+               .map((f) => [f.code, f.location?.sourceName])
+               .sort(),
+         ).toEqual([
+            ["load-dependency-refused", "gated_more"],
+            ["load-gate-compare-changed", "gated"],
+         ]);
+         await expect(
+            pkg.getModel("model.malloy")!.runQuery(unrecordedAudit(), {
+               query: "run: gated -> { aggregate: c is count() }",
+               givens: { REGIONS: ["a"] },
+            }),
+         ).rejects.toBeInstanceOf(RefusedPartError);
+         expect(await count(pkg, "plain")).toBe(2);
+      });
+
+      it("credentials made invalid: the parts on that connection are refused as load-connection-unavailable", async () => {
+         await published();
+         await admin.query(
+            `ALTER ROLE ${ROLE} PASSWORD 'not-the-one-${PASSWORD}'`,
+         );
+         const error = await recheck().catch((e: unknown) => e);
+         expect(error).toBeInstanceOf(LoadRefusedError);
+         const findings = (error as LoadRefusedError).findings;
+         expect(findings[0].code).toBe("load-nothing-servable");
+         expect(
+            findings
+               .slice(1)
+               .filter((f) => f.code === "load-connection-unavailable")
+               .map((f) => [f.cause, f.location?.sourceName])
+               .sort(),
+         ).toEqual([
+            ["connection", "orders"],
+            ["connection", "users"],
+         ]);
       });
    },
 );

@@ -136,8 +136,9 @@ import {
 } from "./load_refusals";
 import { REFUSAL_BOUND } from "../package_load/source_refusal";
 import {
+   changedCollations,
    columnRecordOf,
-   typeChangeFindings,
+   readCollations,
    type ColumnRecord,
 } from "./column_record";
 import { settings } from "../settings";
@@ -1938,6 +1939,11 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       columnRecord?: ColumnRecord,
    ): Promise<Package> {
       const pool = getPackageLoadPool();
+      const tolerantJob = tolerant
+         ? await Package.tolerantJob(columnRecord, (name) =>
+              malloyConfig.connections.lookupConnection(name),
+           )
+         : undefined;
       const dispatchTime = performance.now();
       // Wrapped on its own so the 503 mapping never touches readDatabases' errors.
       const workerOutcome = loadOutcomeOrThrow(
@@ -1955,7 +1961,7 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
             readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
             ...(versionId !== undefined ? { publishedVersion: true } : {}),
             ...(refreshSchemas ? { refreshSchemas: true } : {}),
-            ...(tolerant ? { tolerant: REFUSAL_BOUND } : {}),
+            ...(tolerantJob ? { tolerant: tolerantJob } : {}),
             adoptExtracts: true,
          }),
       );
@@ -2071,9 +2077,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       const refusals = tolerant
          ? refusalFindings(outcome, findingContext)
          : new Map<string, LoadFinding[]>();
-      if (tolerant && columnRecord) {
-         addTypeChangeRefusals(refusals, outcome, columnRecord, findingContext);
-      }
       if (tolerant) {
          const absent = packageRefusal(outcome.models, findingContext);
          if (absent)
@@ -2369,9 +2372,6 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
          detectedAt: new Date().toISOString(),
       };
       const refusals = refusalFindings(outcome, context);
-      if (this.columnRecord) {
-         addTypeChangeRefusals(refusals, outcome, this.columnRecord, context);
-      }
       const absent = packageRefusal(outcome.models, context);
       if (absent) {
          throw new LoadRefusedError([absent, ...[...refusals.values()].flat()]);
@@ -2380,13 +2380,39 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
    }
 
    /**
-    * The Malloy type of each column this copy's models read, as a publish
-    * records it for its later loads to compare.
+    * The Malloy type of each column this copy's models read, and on Postgres
+    * each column's collation, as a publish records it for its later loads to
+    * compare.
     */
-   public getColumnRecord(): ColumnRecord {
-      return columnRecordOf(
+   public async getColumnRecord(): Promise<ColumnRecord> {
+      const { types } = columnRecordOf(
          [...this.models.values()].map((model) => model.getModelDef()),
       );
+      const collations = await readCollations(types, (name) =>
+         this.malloyConfig.connections.lookupConnection(name),
+      );
+      return Object.keys(collations).length > 0
+         ? { types, collations }
+         : { types };
+   }
+
+   /**
+    * A tolerant load's worker job: the refusal bound, with the column record
+    * it compares and the columns whose collation changed since.
+    */
+   private static async tolerantJob(
+      columnRecord: ColumnRecord | undefined,
+      lookupConnection: (name: string) => Promise<unknown>,
+   ): Promise<NonNullable<LoadPackageRequest["tolerant"]>> {
+      if (!columnRecord) return REFUSAL_BOUND;
+      return {
+         ...REFUSAL_BOUND,
+         columnRecord,
+         collationChanged: await changedCollations(
+            columnRecord,
+            lookupConnection,
+         ),
+      };
    }
 
    /**
@@ -4625,7 +4651,17 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
                buildManifest,
                readWorkflows: { bundledSkillNames: BUNDLED_SKILL_NAMES },
                adoptExtracts: true,
-               ...(tolerant ? { tolerant: REFUSAL_BOUND } : {}),
+               ...(tolerant
+                  ? {
+                       tolerant: await Package.tolerantJob(
+                          this.columnRecord,
+                          (name) =>
+                             this.malloyConfig.connections.lookupConnection(
+                                name,
+                             ),
+                       ),
+                    }
+                  : {}),
             }),
          );
       } catch (error) {
@@ -6421,32 +6457,5 @@ export class Package implements LoadGatedPackage, ReportViewPackage {
       this.applyDiscoveryPolicyToModels();
       this.applyQueryBoundaryToModels();
       this.applySiblingModelResolverToModels();
-   }
-}
-
-/**
- * Add to `refusals` a finding for each compiled source that reads a column
- * whose Malloy type changed since `record` was taken.
- */
-function addTypeChangeRefusals(
-   refusals: Map<string, LoadFinding[]>,
-   outcome: Pick<LoadPackageOutcome, "models">,
-   record: ColumnRecord,
-   context: Parameters<typeof typeChangeFindings>[4],
-): void {
-   for (const model of outcome.models) {
-      if (model.compilationError || !model.modelDef) continue;
-      const changed = typeChangeFindings(
-         model.modelPath,
-         model.modelDef,
-         model.modelCompiledText ?? model.modelSourceText,
-         record,
-         context,
-      );
-      if (changed.length === 0) continue;
-      refusals.set(model.modelPath, [
-         ...(refusals.get(model.modelPath) ?? []),
-         ...changed,
-      ]);
    }
 }

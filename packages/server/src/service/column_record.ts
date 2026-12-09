@@ -14,18 +14,18 @@
  * (an `INT` widened to `BIGINT`) is the same Malloy type, so it is no
  * change. A dropped column is not here: text that reads it stops compiling.
  */
-import { loadFindingId, type LoadFinding } from "./load_findings";
-import type { LoadContextForFindings } from "./load_refusals";
 import { buildDerivationBaseMap } from "./query_text";
-import {
-   offsetAt,
-   positionAt,
-   statementAt,
-   topLevelStatements,
-} from "./refusal_text";
+import { topLevelStatements } from "./refusal_text";
 
-/** `connection:table` → column → Malloy type. */
-export type ColumnRecord = Record<string, Record<string, string>>;
+/**
+ * What a publish records of the columns its text reads: by `connection:table`,
+ * each column's Malloy type, and (Postgres) each column's collation, `null`
+ * for one with none.
+ */
+export interface ColumnRecord {
+   types: Record<string, Record<string, string>>;
+   collations?: Record<string, Record<string, string | null>>;
+}
 
 interface FieldLike {
    name?: unknown;
@@ -80,31 +80,52 @@ function sourcesOf(modelDef: unknown): [string, FieldLike][] {
 
 /** The record of every table the compiled models read. */
 export function columnRecordOf(modelDefs: Iterable<unknown>): ColumnRecord {
-   const record: ColumnRecord = {};
+   const types: ColumnRecord["types"] = {};
    for (const modelDef of modelDefs) {
       for (const [, source] of sourcesOf(modelDef)) {
          for (const [table, columns] of tablesOf(source)) {
-            record[table] = { ...record[table], ...columns };
+            types[table] = { ...types[table], ...columns };
          }
       }
    }
-   return record;
+   return { types };
+}
+
+/** A source that reads a column whose Malloy type, or (for a gate) collation, changed. */
+export interface ColumnChange {
+   sourceName: string;
+   code: "load-type-changed" | "load-gate-compare-changed";
+   column: string;
+   connection: string;
+   table: string;
+}
+
+/** The key of a column in {@link ColumnRecord.collations} and a changed-collation set. */
+export function columnKey(table: string, column: string): string {
+   return `${table}\u0000${column}`;
 }
 
 /**
- * A finding for each source of `modelPath` that reads a column whose Malloy
- * type changed since `record` was taken. `text` is the model's text, which
- * places each finding at its `source:` statement and reads its gates.
+ * Each source `modelPath` declares that reads a column whose Malloy type
+ * changed since `record` was taken, or whose own gate compares a column whose
+ * type or collation changed (`collationChanged`, by {@link columnKey}). A
+ * column counts as read when the text of the source's statement, or of a
+ * source it extends in this file, names it; what reaches it through another
+ * definition is refused with that definition, by construction.
  */
-export function typeChangeFindings(
+export function columnChanges(
    modelPath: string,
    modelDef: unknown,
    text: string | undefined,
    record: ColumnRecord,
-   context: LoadContextForFindings,
-): LoadFinding[] {
+   collationChanged: ReadonlySet<string>,
+): ColumnChange[] {
    const statements = text !== undefined ? topLevelStatements(text) : undefined;
    const bases = text !== undefined ? buildDerivationBaseMap(text) : undefined;
+   const statementOf = (name: string) =>
+      statements?.find((st) => st.names.includes(name));
+   const names = (body: string, column: string) =>
+      new RegExp(`(^|[^\\w.])${escapeRegExp(column)}\\b`).test(body);
    /** Whether the text of `name`'s statement, or of a source it extends, names `column`. */
    const reads = (
       name: string,
@@ -114,110 +135,58 @@ export function typeChangeFindings(
       if (text === undefined || !statements) return true;
       if (seen.has(name)) return false;
       seen.add(name);
-      const own = statements.find((st) => st.names.includes(name));
-      if (
-         own &&
-         new RegExp(`(^|[^\\w])${escapeRegExp(column)}\\b`).test(
-            text.slice(own.from, own.end),
-         )
-      ) {
-         return true;
-      }
+      const own = statementOf(name);
+      if (own && names(text.slice(own.from, own.end), column)) return true;
       return [...(bases?.get(name) ?? [])].some((base) =>
          reads(base, column, seen),
       );
    };
-   const findings: LoadFinding[] = [];
+   const changes: ColumnChange[] = [];
    for (const [name, source] of sourcesOf(modelDef)) {
-      const declaredHere = (source as { location?: { url?: string } }).location
+      const declaredAt = (source as { location?: { url?: string } }).location
          ?.url;
       if (
-         declaredHere !== undefined &&
-         !decodeURI(declaredHere).endsWith(`/${modelPath}`)
+         declaredAt !== undefined &&
+         !decodeURI(declaredAt).endsWith(`/${modelPath}`)
       ) {
          continue;
       }
-      const changed: {
-         table: string;
-         column: string;
-         was: string;
-         now: string;
-      }[] = [];
+      const own = statementOf(name);
+      const notes =
+         text !== undefined && own ? text.slice(own.from, own.head) : "";
+      const gated = (column: string) =>
+         gateNotes(notes).some((note) => names(note, column));
+      let change: ColumnChange | undefined;
       for (const [table, columns] of tablesOf(source)) {
-         const recorded = record[table];
-         if (!recorded) continue;
+         const recorded = record.types[table] ?? {};
          for (const [column, now] of Object.entries(columns)) {
             const was = recorded[column];
-            if (was !== undefined && was !== now && reads(name, column)) {
-               changed.push({ table, column, was, now });
+            const typeChanged = was !== undefined && was !== now;
+            const collation = collationChanged.has(columnKey(table, column));
+            if (!typeChanged && !collation) continue;
+            const [connection, ...rest] = table.split(":");
+            const at = { column, connection, table: rest.join(":") };
+            if ((typeChanged || collation) && gated(column)) {
+               change = {
+                  sourceName: name,
+                  code: "load-gate-compare-changed",
+                  ...at,
+               };
+               break;
+            }
+            if (typeChanged && reads(name, column)) {
+               change ??= {
+                  sourceName: name,
+                  code: "load-type-changed",
+                  ...at,
+               };
             }
          }
+         if (change?.code === "load-gate-compare-changed") break;
       }
-      if (changed.length === 0) continue;
-      const range = (
-         source as {
-            location?: {
-               range?: { start?: { line: number; character: number } };
-            };
-         }
-      ).location?.range?.start;
-      const offset = text !== undefined && range ? offsetAt(text, range) : -1;
-      const statement =
-         statements && offset >= 0
-            ? statementAt(statements, offset)
-            : undefined;
-      const head =
-         text !== undefined && statement
-            ? positionAt(text, statement.head)
-            : range;
-      const notes =
-         text !== undefined && statement
-            ? text.slice(statement.from, statement.head)
-            : "";
-      const gate = changed.find((c) =>
-         gateNotes(notes).some((note) =>
-            new RegExp(`(^|[^\\w.])${escapeRegExp(c.column)}\\b`).test(note),
-         ),
-      );
-      const hit = gate ?? changed[0];
-      const code = gate ? "load-gate-compare-changed" : "load-type-changed";
-      const location = {
-         file: modelPath,
-         ...(head ? { line: head.line, character: head.character } : {}),
-         sourceName: name,
-      };
-      const [connection, ...tableParts] = hit.table.split(":");
-      findings.push({
-         id: loadFindingId({
-            environment: context.environment,
-            package: context.package,
-            versionId: context.versionId,
-            scope: "source",
-            code,
-            subject: name,
-            location,
-         }),
-         scope: "source",
-         cause: "origin",
-         code,
-         severity: "error",
-         message: gate
-            ? `source ${name} in ${modelPath} is refused: its gate compares ${hit.column}, which changed type from ${hit.was} to ${hit.now}`
-            : `source ${name} in ${modelPath} reads ${hit.column}, which changed type from ${hit.was} to ${hit.now}`,
-         why: gate
-            ? "A gate that compares another type may match what it did not when it was published, so the source is never served without it meaning what was published. Restore the column's type, or publish a version written for it; the next reload re-checks it."
-            : "The published model's filters, measures and answers are typed by the old type. Restore the column's type, or publish a version written for it; the next reload re-checks it.",
-         location,
-         phase: "load",
-         detectedAt: context.detectedAt,
-         detail: {
-            connection,
-            table: tableParts.join(":"),
-            tableColumn: hit.column,
-         },
-      });
+      if (change) changes.push(change);
    }
-   return findings;
+   return changes;
 }
 
 /** The gate notes (`#(access_filter)`, `#(authorize)`) among a statement's annotations. */
@@ -229,4 +198,72 @@ function gateNotes(notes: string): string[] {
 
 function escapeRegExp(text: string): string {
    return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** A connection as the collation read asks it: its dialect, and a raw read. */
+interface CollationConnection {
+   dialectName?: string;
+   runSQL(sql: string): Promise<{ rows: unknown[] }>;
+}
+
+/**
+ * Each column's collation, for every Postgres table `types` holds, read from
+ * the catalog (`pg_attribute`, which needs no privilege on the table): `null`
+ * for a column with none. A table whose read fails, or on another dialect, is
+ * left out, and a load then compares only its types.
+ */
+export async function readCollations(
+   types: ColumnRecord["types"],
+   lookupConnection: (name: string) => Promise<unknown>,
+): Promise<NonNullable<ColumnRecord["collations"]>> {
+   const collations: NonNullable<ColumnRecord["collations"]> = {};
+   for (const table of Object.keys(types)) {
+      const [connectionName, ...rest] = table.split(":");
+      try {
+         const connection = (await lookupConnection(
+            connectionName,
+         )) as CollationConnection;
+         if (connection.dialectName !== "postgres") continue;
+         const literal = `'${rest.join(":").replace(/'/g, "''")}'`;
+         // Malloy's Postgres connection reads each row from a `row` column.
+         const { rows } = await connection.runSQL(
+            `SELECT json_build_object('column', a.attname, 'collation', c.collname) AS row ` +
+               `FROM pg_attribute a LEFT JOIN pg_collation c ON c.oid = a.attcollation ` +
+               `WHERE a.attrelid = to_regclass(${literal}) AND a.attnum > 0 AND NOT a.attisdropped`,
+         );
+         const columns: Record<string, string | null> = {};
+         for (const row of rows as { column?: string; collation?: string }[]) {
+            if (typeof row?.column === "string") {
+               columns[row.column] = row.collation ?? null;
+            }
+         }
+         if (Object.keys(columns).length > 0) collations[table] = columns;
+      } catch {
+         // Unread: this table's collations are not compared.
+      }
+   }
+   return collations;
+}
+
+/** The columns ({@link columnKey}) whose collation differs from `record`'s, now. */
+export async function changedCollations(
+   record: ColumnRecord,
+   lookupConnection: (name: string) => Promise<unknown>,
+): Promise<string[]> {
+   if (!record.collations) return [];
+   const recordedTables = Object.fromEntries(
+      Object.keys(record.collations).map((t) => [t, record.types[t] ?? {}]),
+   );
+   const now = await readCollations(recordedTables, lookupConnection);
+   const changed: string[] = [];
+   for (const [table, columns] of Object.entries(record.collations)) {
+      const current = now[table];
+      if (!current) continue;
+      for (const [column, was] of Object.entries(columns)) {
+         if (column in current && current[column] !== was) {
+            changed.push(columnKey(table, column));
+         }
+      }
+   }
+   return changed;
 }

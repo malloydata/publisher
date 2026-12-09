@@ -280,7 +280,22 @@ export interface LoadPackageRequest {
     * compile. Each model reports what was refused as `refused`. Absent, a
     * compile failure is reported as it is.
     */
-   tolerant?: { maxRounds: number; budgetMs: number };
+   tolerant?: {
+      maxRounds: number;
+      budgetMs: number;
+      /**
+       * The column record the version was published with
+       * (service/column_record.ts): a compiled source reading a column whose
+       * Malloy type changed since, or whose gate compares one, is removed
+       * like a statement that does not compile, so what reads it goes too.
+       */
+      columnRecord?: ColumnRecord;
+      /**
+       * The columns (`columnKey`) whose collation the main thread found
+       * changed since the record: a gate comparing one refuses its source.
+       */
+      collationChanged?: string[];
+   };
 }
 
 /**
@@ -289,6 +304,8 @@ export interface LoadPackageRequest {
  * and positions only; `compilerMessage` is logged by the main thread and
  * never reaches a caller.
  */
+import type { ColumnRecord } from "../service/column_record";
+
 export interface WireRefusedPart {
    scope: "model" | "source";
    /** A `load-*` code. */

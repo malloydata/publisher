@@ -85,7 +85,7 @@ export interface VersionHost<P> {
     * The record of the Malloy type of each column a version just published
     * reads, as JSON, kept on its row for its later loads to compare.
     */
-   columnRecordOf?(loaded: P): string;
+   columnRecordOf?(loaded: P): Promise<string>;
    /** Release a loaded version's connections; it is no longer served. */
    releaseVersion(packageName: string, versionId: string, loaded: P): void;
    /**
@@ -787,7 +787,7 @@ export class VersionService<P = unknown> {
                   // Its load bound the host manifest it names (not one whose
                   // fetch failed): the row is marked in the same insert.
                   hostOwned: host.hostMarked?.(loaded) ?? false,
-                  columnRecord: host.columnRecordOf?.(loaded) ?? null,
+                  columnRecord: (await host.columnRecordOf?.(loaded)) ?? null,
                },
                promoteOnPublish(versionId, options.promotion),
                {
