@@ -3,7 +3,7 @@
 
 // Persist keys, storage= and bare route tags (#2318, #2319): a text-only scan
 // of Malloy packages for the annotations Publisher 0.19.1 fails at load, or
-// warns about and fails in the next release.
+// warns about and will fail in a future release.
 //
 //   bun persist-keys.ts <dir> [<dir> ...] > findings.jsonl
 //
@@ -20,15 +20,17 @@
 //         query: persist-retired-key (fails the load), rewrite
 //         `#(materialize) <keys>`. A bare `#@ persist` stays valid.
 //   R2    The same on a source: deprecated-persist-keys, a warning in this
-//         release (the source builds as before), failing in the next one.
+//         release (the source builds as before), failing in a future one.
 //         The position is the next line that is not a note or blank:
 //         `source:` is R2, `view:` or `query:` is R1, anything else is
 //         reported as R1 with position "unknown".
-//   R3    `storage=`. On a source (`#@ persist` or `#(materialize)`), and on
-//         `#@ persist` on a view or query: storage-rewritten, a warning in this
-//         release (still rewritten to an extract, failing the next release),
-//         rewrite `#(extract) into="<connection>.<table>"`. On `#(materialize)`
-//         on a view or named query: materialize-retired-key (fails the load).
+//   R3    `storage=`. On a source (`#@ persist` or `#(materialize)`):
+//         storage-rewritten, a warning in this release (still rewritten to an
+//         extract, failing in a future release), rewrite
+//         `#(extract) into="<connection>.<table>"`. On a view or named query
+//         the server fails the load: materialize-retired-key on
+//         `#(materialize)`, persist-retired-key on `#@ persist`. This scan
+//         still reports the `#@ persist` case as storage-rewritten.
 //         On `#(rollup)`, `#(preaggregate)` or `#@ preaggregate`: a non-empty
 //         value is storage-rewritten (dropped, with a warning); `storage=""`
 //         is rollup-invalid (fails the load).

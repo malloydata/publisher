@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # Consistency scan
 
-Publisher 0.19.1 checks annotations more strictly. Some annotations that loaded on 0.19.0 now fail the load. A few others still load but warn, and fail in the next release. This scan reads a directory of deployed packages and tells you, before you upgrade, which packages will stop loading, which will warn, and which are clean, with the code and the file and line of each finding.
+Publisher 0.19.1 checks annotations more strictly. Some annotations that loaded on 0.19.0 now fail the load. A few others still load but warn, and will fail in a future release. This scan reads a directory of deployed packages and tells you, before you upgrade, which packages will stop loading, which will warn, and which are clean, with the code and the file and line of each finding.
 
 It reads `.malloy` and `.malloynb` text, `publisher.json`, and other `.json` files (as build manifests), and parses models with Malloy's parser. It never compiles a model, connects to a database, reads data, reads credentials or uses the network. A real package load on 0.19.1 is the authority. The scan tells you which packages to look at.
 
