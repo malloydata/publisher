@@ -24,13 +24,8 @@ costs most, and open one pull request for it if it is a real speed-up.
 5. If it names a branch, push that branch and open one pull request from it
    with the net change. Its body gives the total time before and after and
    what the new table costs to build on each refresh, both from the commit
-   message the routine wrote. When this run is recorded with `R` (a workflow
-   run you started with `R begin`), record the pull request with
-   `R pr --url <url>`. `R pr` does not push or open anything: it records
-   the pull request you opened against the run's kept candidates, and it
-   refuses while kept edits screened on focus questions have no passing
-   confirm check. If you cannot push or open one,
-   name the branch and say why.
+   message the routine wrote. If you cannot push or open one, name the
+   branch and say why.
 
 Report:
 

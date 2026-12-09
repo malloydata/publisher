@@ -36,15 +36,13 @@ open one pull request for an accepted edit.
    experiment beside the main package, and the acceptance rules decide.
 4. Read the result file. Its `improve` section says what happened to the edit.
 5. If it names a branch, push that branch and open one pull request from it
-   with the net change. Its title is the edit in one line. Its body gives the
-   cases the edit aimed at, the rules it passed, and the runs, all from the
-   commit message the routine wrote. When this run is recorded with `R` (a
-   workflow run you started with `R begin`), record the pull request with
-   `R pr --url <url>`. `R pr` does not push or open anything: it records
-   the pull request you opened against the run's kept candidates, and it
-   refuses while kept edits screened on focus questions have no passing
-   confirm check. If you cannot push or open one,
-   name the branch and say why.
+   with the net change. Its title is the edit in one line. Its body is the
+   file the routine wrote, `<workdir>/routines/<label>.pr.md`, whose path is
+   `prBody` in the result file's `improve` section. Use that file as it is:
+   it gives the cases the edit aimed at, the rules it passed and the runs,
+   and it names a production question only by its case id, so no user's
+   question reaches the pull request. If you cannot push or open one, name
+   the branch and say why.
 
 Report:
 

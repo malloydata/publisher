@@ -42,10 +42,10 @@ Rules that hold on every task:
   was chosen on.
 - An improve run ends in one pull request with the net change. The routine
   leaves an accepted edit on a branch named `eval/<label>`; push that branch
-  and open the pull request from it. When the run is recorded with `R`,
-  record it with `R pr --url <url>`, which only records the pull request and
-  refuses until the confirm check of the kept edits has passed. Never merge
-  and never publish: merging is the approval, and that is a person's.
+  and open the pull request from it, with the body the routine wrote
+  (`prBody` in the result file). That body names production questions only
+  by case id. Never merge and never publish: merging is the approval, and
+  that is a person's.
 - If a store for runs is configured, the routine shares the run itself. If
   your host has its own skill for saving eval runs, use it after the routine
   ends, and say where the run went.

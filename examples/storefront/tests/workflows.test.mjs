@@ -27,20 +27,30 @@ test("no workflow or optimizer writes a retired annotation", async () => {
   }
 });
 
-test("an improve run opens one pull request, records it with R pr, and never merges or publishes", async () => {
+test("an improve run opens one pull request and never merges or publishes", async () => {
   const improve = workflows.filter((w) => w.includes("-improve/"));
   assert.equal(improve.length, 2);
   for (const f of [...improve, ...optimizers]) {
     const text = await read(f);
     assert.match(text, /one pull request/, f);
     assert.match(text, /push that branch/, f);
-    assert.match(text, /`R pr --url <url>`/, f);
+    // R pr records a pull request against an R-recorded run's kept
+    // candidates. A routine records none, so R pr always refuses after it.
+    assert.doesNotMatch(text, /R pr\b/, f);
     assert.match(text, /[Nn]ever merge/, f);
     assert.match(text, /never publish/, f);
     assert.doesNotMatch(text, /Do not push|Never publish, push or merge|a person pushes it/, f);
   }
   // The run measures; it never changes the package in a run-only workflow.
   for (const f of workflows.filter((w) => w.includes("-run/"))) assert.doesNotMatch(await read(f), /pull request/, f);
+});
+
+test("the quality pull request's body is the routine's own, which keeps production questions out", async () => {
+  for (const f of ["workflows/quality-nightly-improve/instructions.md",
+                   "skill_sets/quality-optimizer/quality-optimizer/SKILL.md"]) {
+    assert.match(await read(f), /`prBody`/, f);
+  }
+  assert.match(await read("workflows/quality-nightly-improve/instructions.md"), /<workdir>\/routines\/<label>\.pr\.md/);
 });
 
 test("questions from the logs come in through sample-logs, with personal data dropped", async () => {

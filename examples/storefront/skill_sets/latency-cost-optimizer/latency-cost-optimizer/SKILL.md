@@ -45,9 +45,8 @@ Rules that hold on every task:
 - An improve run ends in one pull request with the net change. The routine
   leaves an accepted edit on a branch named `eval/<label>`, with the time it
   saves and the build it costs in the commit message; push that branch and
-  open the pull request from it. When the run is recorded with `R`, record
-  it with `R pr --url <url>`, which only records the pull request. Never
-  merge and never publish: merging is the approval, and that is a person's.
+  open the pull request from it. Never merge and never publish: merging is
+  the approval, and that is a person's.
 - The routine's last line is the path of its result file. Report from it.
 - Nobody is watching. When something blocks you, write down what you ran and
   what it printed, and stop.
