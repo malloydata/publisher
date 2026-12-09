@@ -52,8 +52,8 @@ import {
 } from "../../utils";
 import {
    declaresRoute,
-   EXTRACT_KEYS,
    sigilLineNames,
+   unreadRouteKeys,
 } from "../annotation_reader";
 import { COLUMN_COMPARE_VALUE, readColumnNote } from "../column_note";
 import { parseMalloynb } from "../deprecated/malloynb";
@@ -85,9 +85,6 @@ import {
 
 /** The route an extract is declared on: `#(extract)`. */
 const EXTRACT_ROUTE = "extract";
-
-/** The keys of `#(extract)`'s `freshness` group. */
-const EXTRACT_FRESHNESS_KEYS: ReadonlySet<string> = new Set(["window", "max"]);
 
 /**
  * An `into=` part: a letter or underscore, then letters, digits and
@@ -3544,24 +3541,15 @@ function readDeclaration(
       ok = false;
       finding(code, message);
    };
-   for (const [k] of tag.entries()) {
-      if (!tag.has(k)) continue;
-      if (!EXTRACT_KEYS.has(k)) {
-         fail(
-            "extract-unknown-key",
-            `${k}= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key= and lookback=`,
-         );
-      }
-   }
-   const freshness = tag.tag("freshness");
-   for (const [k] of freshness?.entries() ?? []) {
-      if (!freshness?.has(k)) continue;
-      if (!EXTRACT_FRESHNESS_KEYS.has(k)) {
-         fail(
-            "extract-unknown-key",
-            `freshness.${k}= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=`,
-         );
-      }
+   for (const { path } of unreadRouteKeys(tag, "extract", {
+      countOldForms: true,
+   })) {
+      fail(
+         "extract-unknown-key",
+         path.startsWith("freshness.")
+            ? `${path}= is not read on #(extract): an extract is never answered live, so it takes only freshness.window= and freshness.max=`
+            : `${path}= is not read on #(extract), which takes into=, freshness.window=, freshness.max=, refresh=, watermark=, merge_key= and lookback=`,
+      );
    }
    const into = tag.text("into");
    const parts = into?.split(".") ?? [];

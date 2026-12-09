@@ -224,20 +224,24 @@ export function tagPayloadKeys(payload: string): string[] {
    return [...new Set(keys)];
 }
 
-/**
- * `#(index)`'s keys, as dotted paths: the ones the hosted indexer reads. A
- * closed set: any other key is `index-unknown-key`, which fails the load
- * (service/index_note.ts).
- */
-export const INDEX_KEY_PATHS: readonly string[] = [
-   "refresh",
-   "freshness.window",
-   "freshness.fallback",
-];
+/** `#(index)`'s top-level keys: `freshness` is a group ({@link INDEX_GROUPS}). */
+const INDEX_KEYS: ReadonlySet<string> = new Set(["refresh", "freshness"]);
 
-/** `#(index)`'s top-level keys, from {@link INDEX_KEY_PATHS}. */
-const INDEX_KEYS: ReadonlySet<string> = new Set(
-   INDEX_KEY_PATHS.map((path) => path.split(".")[0] ?? path),
+/** `#(index)`'s groups and their keys, as on `#(materialize)`. */
+const INDEX_GROUPS: Readonly<Record<string, ReadonlySet<string>>> = {
+   freshness: FRESHNESS_KEYS,
+};
+
+/**
+ * `#(index)`'s keys, as dotted paths: the ones the hosted indexer reads,
+ * from its key set and groups. A closed set: any other key is
+ * `index-unknown-key`, which fails the load (service/index_note.ts).
+ */
+export const INDEX_KEY_PATHS: readonly string[] = [...INDEX_KEYS].flatMap(
+   (key) => {
+      const group = INDEX_GROUPS[key];
+      return group ? [...group].map((k) => `${key}.${k}`) : [key];
+   },
 );
 
 /** The one spelling the index reads: `#(index)`, then a space or the end. */
@@ -438,6 +442,11 @@ export interface RouteSpec {
    grammar: string;
    /** For a `tag` payload: every top-level key the route accepts. */
    keys?: ReadonlySet<string>;
+   /**
+    * A key of {@link keys} that is a group of keys (`freshness.window=`):
+    * the group's closed key set. Any other key in it does nothing.
+    */
+   groups?: Readonly<Record<string, ReadonlySet<string>>>;
    /** Keys the route no longer accepts, each with what to write instead. */
    retiredKeys?: Readonly<Record<string, string>>;
    /**
@@ -690,6 +699,20 @@ export const EXTRACT_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * `#(extract)`'s `freshness` group: an extract is never answered live, so it
+ * takes a window and a `max`, never a fallback.
+ */
+export const EXTRACT_FRESHNESS_KEYS: ReadonlySet<string> = new Set([
+   "window",
+   "max",
+]);
+
+/** The `freshness` group of a route that reads it as `#(materialize)` does. */
+const FRESHNESS_GROUP: Readonly<Record<string, ReadonlySet<string>>> = {
+   freshness: FRESHNESS_KEYS,
+};
+
+/**
  * `#(column)`'s keys: how an extract's output column compares
  * (`compare="exact"`). A closed set, on every field: any other key, `type=`
  * included, is `column-unknown-key`, which fails the load
@@ -806,6 +829,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       grammar:
          'MOTLY tag properties, written `#(index)` exactly, on a line of its own. `refresh` is `"full"` or `"incremental"`; `freshness.window` and `freshness.fallback` as on `#(materialize)`. A bare word (`#(index) primary_key`), another note on the same line, or a value its key does not take fails the load as `index-invalid`.',
       keys: INDEX_KEYS,
+      groups: INDEX_GROUPS,
       // Package-level knobs a dimension may not set.
       retiredKeys: {
          sharing: "set materialization.scope in publisher.json",
@@ -819,6 +843,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       attachesTo: ["dimension"],
       grammar: "Retired: write `#(index)`.",
       keys: INDEX_KEYS,
+      groups: INDEX_GROUPS,
       aliasOf: "index",
       retired: true,
    },
@@ -857,6 +882,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       grammar:
          "MOTLY tag properties: Malloy's `persist` directive, bare (Publisher's keys on it, `name=`, `refresh=`, `freshness.*`, `watermark=`, `merge_key=`, `lookback=`, `query_metadata`, fail the load as `persist-retired-key` on a view or a named query, and warn `deprecated-persist-keys` on a source for one release; write them on `#(materialize)`), or the `preaggregate` directive and its keys, as on `#(rollup)`.",
       keys: new Set([...PERSIST_KEYS, ...PREAGGREGATE_KEYS]),
+      groups: FRESHNESS_GROUP,
       retiredKeys: {
          sharing: SHARING_RETIRED,
          schedule: SCHEDULE_RETIRED,
@@ -873,6 +899,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       grammar:
          'MOTLY tag properties. `name` a quoted table name; `refresh` `"incremental"`; `watermark` a column; `merge_key` a column or a list of columns; `lookback` how late a row may arrive (`"2d"`, `"48h"`); `freshness.window` a whole number and a unit (`s`, `m`, `h`, `d`, `w`); `freshness.fallback` `live` or `stale_ok`; `inline` a list of the source\'s joins; `storage` a destination name, rewritten to an extract. On a view or a named query it stores the result, as `#@ persist` there does: `name`, `freshness` and `query_metadata` are read; `inline=` and the incremental keys are `materialize-view-invalid` or `materialize-query-invalid`, and `storage=` is `materialize-retired-key`.',
       keys: MATERIALIZE_KEYS,
+      groups: FRESHNESS_GROUP,
       retiredKeys: {
          sharing: SHARING_RETIRED,
          schedule: SCHEDULE_RETIRED,
@@ -887,6 +914,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       grammar:
          "MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`.",
       keys: ROLLUP_ROUTE_KEYS,
+      groups: FRESHNESS_GROUP,
    },
    // `#(rollup)`'s deprecated spelling, read the same.
    preaggregate: {
@@ -894,6 +922,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       attachesTo: ["measure"],
       grammar: "As `#(rollup)`, whose deprecated spelling it is.",
       keys: ROLLUP_ROUTE_KEYS,
+      groups: FRESHNESS_GROUP,
    },
    // An extract anywhere else is refused by the extract scan itself
    // (`extract-invalid`).
@@ -903,6 +932,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
       grammar:
          "MOTLY tag properties. `into` the quoted target table; `freshness.window` and `freshness.max` durations; `refresh`, `watermark`, `merge_key` and `lookback` as on `#(materialize)`.",
       keys: EXTRACT_KEYS,
+      groups: { freshness: EXTRACT_FRESHNESS_KEYS },
    },
    // How an extract's output column compares. On a source or the model it
    // is misplaced; its own reader checks its keys and its parse.
@@ -1134,6 +1164,18 @@ export function readRouteTag(
    const findings: AnnotationFinding[] = [];
    const spelled = routeSpelling(route);
    if (accepted) {
+      const unread = unreadRouteKeys(tag, route, {
+         keys: accepted,
+         countDeleted: true,
+      });
+      const unknown = ({ path, near }: UnreadKey): AnnotationFinding => ({
+         route,
+         // Every route's key set is closed: a typo (`nmae=`) would otherwise
+         // build under a defaulted name.
+         outcome: "malformed",
+         code: `${routeCodeWord(route)}-unknown-key`,
+         message: `\`${path}=\` is not a key \`${spelled}\` reads, so it does nothing${near ? ` (did you mean \`${near}=\`?)` : ""}`,
+      });
       for (const [key] of tag.entries()) {
          const retired = retiredRewrite(spec, key);
          if (retired !== undefined) {
@@ -1145,27 +1187,17 @@ export function readRouteTag(
                rewrite: retired,
                key,
             });
-         } else if (!accepted.has(key) && !OLD_FORM_KEYS.has(key)) {
-            const near = nearestKey(key, accepted);
-            findings.push({
-               route,
-               // Every materialization route's key set is closed: a typo
-               // (`nmae=`) would otherwise build under a defaulted name.
-               outcome: "malformed",
-               code: `${routeCodeWord(route)}-unknown-key`,
-               message: `\`${key}=\` is not a key \`${spelled}\` reads, so it does nothing${near ? ` (did you mean \`${near}=\`?)` : ""}`,
-            });
+            continue;
          }
+         const top = unread.find((u) => u.path === key);
+         if (top) findings.push(unknown(top));
       }
-      // `freshness` is a group of two keys on every route that carries it
-      // (`freshness.window=`, `freshness.fallback=`); another key in it does
-      // nothing.
-      const group = accepted.has("freshness")
-         ? tag.tag("freshness")
-         : undefined;
       // A value the publisher cannot read is invalid, on `#@ persist` as on
       // every route that takes the group (`#(materialize)` and the rollup
       // routes check theirs where they are planned).
+      const group = accepted.has("freshness")
+         ? tag.tag("freshness")
+         : undefined;
       const problem =
          route === "@" && group ? freshnessValueProblem(group) : undefined;
       if (problem !== undefined) {
@@ -1176,18 +1208,74 @@ export function readRouteTag(
             message: `\`#@ persist\` ${problem}`,
          });
       }
-      for (const [key] of group?.entries() ?? []) {
-         if (FRESHNESS_KEYS.has(key)) continue;
-         const near = nearestKey(key, FRESHNESS_KEYS);
-         findings.push({
-            route,
-            outcome: "malformed",
-            code: `${routeCodeWord(route)}-unknown-key`,
-            message: `\`freshness.${key}=\` is not a key \`${spelled}\` reads, so it does nothing${near ? ` (did you mean \`freshness.${near}=\`?)` : ""}`,
+      for (const u of unread)
+         if (u.path.includes(".")) findings.push(unknown(u));
+   }
+   return { tag, log, findings };
+}
+
+/** A key a route's key sets leave unread, with the accepted key it is nearest. */
+export interface UnreadKey {
+   /** `nmae`, or `freshness.windw` for a key in a group. */
+   path: string;
+   /** The accepted key within edit distance 2, spelled as `path` is. */
+   near?: string;
+}
+
+/**
+ * The keys `tag` sets that `route` does not read, in the order written: each
+ * top-level key outside its key set (or `keys`, when narrower), then each
+ * key in one of its groups (`freshness`) outside the group's set. A retired
+ * key is not one: it has its own finding. Every route's readers ask this
+ * here, and word their findings themselves.
+ */
+export function unreadRouteKeys(
+   tag: Tag,
+   route: string,
+   {
+      keys,
+      countDeleted = false,
+      countOldForms = false,
+   }: {
+      /** The keys to accept, when narrower than the route's. */
+      keys?: ReadonlySet<string>;
+      /** Count a deleted key (`-name`) as written. */
+      countDeleted?: boolean;
+      /**
+       * Count an old key form (`queryMetadata`), which the old-key-form check
+       * otherwise reports with its rewrite.
+       */
+      countOldForms?: boolean;
+   } = {},
+): UnreadKey[] {
+   const spec = PUBLISHER_ROUTES[route];
+   const accepted = keys ?? spec?.keys;
+   if (!accepted) return [];
+   const written = (t: Tag) =>
+      [...t.entries()]
+         .map(([key]) => key)
+         .filter((key) => countDeleted || t.has(key));
+   const out: UnreadKey[] = [];
+   for (const key of written(tag)) {
+      if (accepted.has(key) || retiredRewrite(spec, key) !== undefined)
+         continue;
+      if (!countOldForms && OLD_FORM_KEYS.has(key)) continue;
+      out.push({ path: key, near: nearestKey(key, accepted) });
+   }
+   for (const [name, groupKeys] of Object.entries(spec?.groups ?? {})) {
+      if (!accepted.has(name)) continue;
+      const group = tag.tag(name);
+      if (!group) continue;
+      for (const key of written(group)) {
+         if (groupKeys.has(key)) continue;
+         const near = nearestKey(key, groupKeys);
+         out.push({
+            path: `${name}.${key}`,
+            ...(near ? { near: `${name}.${near}` } : {}),
          });
       }
    }
-   return { tag, log, findings };
+   return out;
 }
 
 /**
