@@ -29,6 +29,10 @@ import {
 import { parseAnnotation, Tag } from "@malloydata/malloy-tag";
 import { parseBounded, parseRouteTag } from "./motly";
 import { oldKeyForms } from "./old_key_forms";
+// A deep import: the statement parser, which keeps the order and line of each
+// statement, is not on the package's public index (see old_key_forms.ts).
+import { parse as parseStatements } from "@malloydata/motly-ts-parser/build/parser/src/parser";
+import type { Statement } from "@malloydata/motly-ts-parser/build/parser/src/ast";
 import type { components } from "../api";
 
 type RefusedSource = components["schemas"]["RefusedSource"];
@@ -130,6 +134,151 @@ export function routeDeletesKey(
       ...payloads.map((payload) => `# ${payload}`),
    ]);
    return tag !== undefined && messages.length === 0 && !tag.has(key);
+}
+
+/**
+ * `notes` on one route of one object, split into the declarations the route
+ * reads: one, the route merged as the compiler merges it, except on a route
+ * read one declaration per note ({@link RouteSpec.declarationPerNote}). There,
+ * a note that only deletes keys (`#(rollup) -storage`) declares nothing of its
+ * own: it is read with the declaration before it, or, before any, the first
+ * after it.
+ */
+export function routeDeclarations<T extends { text: string }>(
+   notes: readonly T[],
+   route: string,
+): T[][] {
+   if (!PUBLISHER_ROUTES[route]?.declarationPerNote) {
+      return notes.length > 0 ? [[...notes]] : [];
+   }
+   const out: T[][] = [];
+   let leading: T[] = [];
+   for (const note of notes) {
+      const payload = withoutBlockCloser(payloadOfNote(note.text.trimStart()));
+      const { tag, messages } = parseBounded([`# ${payload}`]);
+      const deletesOnly =
+         tag !== undefined &&
+         messages.length === 0 &&
+         [...tag.entries()].length > 0 &&
+         [...tag.entries()].every(([key]) => !tag.has(key));
+      if (deletesOnly && out.length > 0) out[out.length - 1].push(note);
+      else if (deletesOnly) leading.push(note);
+      else {
+         out.push([...leading, note]);
+         leading = [];
+      }
+   }
+   if (leading.length > 0) out.push(leading);
+   return out;
+}
+
+/** The code of {@link deletedKeyResets}' warning. */
+export const ANNOTATION_DELETED_KEY_RESET_CODE = "annotation-deleted-key-reset";
+
+/** One write or deletion of a key path, in the order the route reads it. */
+interface KeyStatement {
+   path: string[];
+   deletes: boolean;
+   /** Which note, by index, and its 0-based line within that note. */
+   note: number;
+   line: number;
+}
+
+function keyStatements(
+   statements: readonly Statement[],
+   prefix: string[],
+   note: number,
+   out: KeyStatement[],
+): void {
+   for (const statement of statements) {
+      if (statement.kind === "clearAll") continue;
+      const path = [...prefix, ...statement.path];
+      out.push({
+         path,
+         deletes: statement.kind === "define" && statement.deleted,
+         note,
+         line: statement.span.begin.line,
+      });
+      if ("properties" in statement && statement.properties) {
+         keyStatements(statement.properties, path, note, out);
+      }
+   }
+}
+
+/**
+ * Each key a note sets with `key=` (or a bare `key`, or `key { … }`) after
+ * an earlier `-key` on the same route deleted it. The compiler keeps the
+ * deletion: only `key:=` sets a deleted key again, so the author almost
+ * certainly expected a key that is not set. `notes` are one object's notes on
+ * one route, in order; a route the registry does not read as MOTLY tag
+ * properties, or notes that do not parse, give none. Each names the line of
+ * the deletion and of the write (1-based, from the note's `at`), and is a
+ * warning: the notes still load as the compiler reads them.
+ */
+export function deletedKeyResets(
+   notes: readonly { text: string; at?: DocumentLocation }[],
+   route: string,
+): AnnotationFinding[] {
+   const spec = PUBLISHER_ROUTES[route];
+   // `#(filter)` is read by its own frozen tokenizer, not merged as MOTLY.
+   if (spec?.payload !== "tag" || route === "filter") return [];
+   const findings: AnnotationFinding[] = [];
+   for (const declaration of routeDeclarations(notes, route)) {
+      const payloads = declaration.map((note) =>
+         withoutBlockCloser(payloadOfNote(note.text.trimStart())),
+      );
+      const { tag, messages } = parseBounded(payloads.map((p) => `# ${p}`));
+      if (!tag || messages.length > 0) continue;
+      const ops: KeyStatement[] = [];
+      try {
+         payloads.forEach((payload, i) =>
+            keyStatements(parseStatements(payload), [], i, ops),
+         );
+      } catch {
+         continue;
+      }
+      const lineOf = (op: KeyStatement) => {
+         const at = declaration[op.note].at;
+         return at ? at.range.start.line + op.line + 1 : undefined;
+      };
+      const reported = new Set<string>();
+      ops.forEach((write, i) => {
+         // Set only when every key on its path is: a deleted parent keeps
+         // its deletion, whatever is written below it.
+         const set = write.path.every((_, j) =>
+            tag.has(...write.path.slice(0, j + 1)),
+         );
+         if (write.deletes || set) return;
+         const deletion = ops
+            .slice(0, i)
+            .find(
+               (op) =>
+                  op.deletes &&
+                  op.path.length <= write.path.length &&
+                  op.path.every((k, j) => k === write.path[j]),
+            );
+         if (!deletion) return;
+         const key = deletion.path.join(".");
+         if (reported.has(key)) return;
+         reported.add(key);
+         const spelled = routeSpelling(route);
+         const deletedAt = lineOf(deletion);
+         const writtenAt = lineOf(write);
+         const at = declaration[write.note].at;
+         findings.push({
+            route,
+            outcome: "unservable",
+            code: ANNOTATION_DELETED_KEY_RESET_CODE,
+            message:
+               `\`${write.path.join(".")}=\`${writtenAt ? ` on line ${writtenAt}` : ""} does not set it again: ` +
+               `\`-${key}\`${deletedAt ? ` on line ${deletedAt}` : ""} deleted it from \`${spelled}\`, and a later ` +
+               "`key=` does not restore a deleted key, so it stays deleted",
+            rewrite: `write \`${key}:=…\` to set it again, or remove \`-${key}\``,
+            ...(at ? { at } : {}),
+         });
+      });
+   }
+   return findings;
 }
 
 /**
@@ -599,6 +748,13 @@ export interface RouteSpec {
     * where it attaches. Malloy's render tags on the route stay Malloy's.
     */
    ownedTags?: Readonly<Record<string, OwnedTag>>;
+   /**
+    * Each note on the route is its own declaration (`#(rollup)`: each line
+    * is one grain), rather than the route merged as one tag. A note that
+    * only deletes keys belongs to the declaration beside it
+    * ({@link routeDeclarations}).
+    */
+   declarationPerNote?: true;
 }
 
 /**
@@ -1050,6 +1206,7 @@ export const PUBLISHER_ROUTES: Readonly<Record<string, RouteSpec>> = {
          "MOTLY tag properties. `grain` a list of the dimensions to store the measure at; `name` the quoted table name, whose container places it; `storage` a destination name; `freshness.window` and `freshness.fallback` as on `#(materialize)`. The retired `namespace=`, in any case, fails the load as `rollup-invalid`, with the `name=` to write.",
       keys: ROLLUP_ROUTE_KEYS,
       groups: FRESHNESS_GROUP,
+      declarationPerNote: true,
    },
    // `#(rollup)`'s retired spelling, registered so every note on it fails
    // the load (service/retired_preaggregate.ts) with the rewrite to
@@ -1308,10 +1465,7 @@ export function readRouteTag(
    const spelled = routeSpelling(route);
    const retiredKeyCode = `${route === "@" ? "persist" : route}-retired-key`;
    if (accepted) {
-      const unread = unreadRouteKeys(tag, route, {
-         keys: accepted,
-         countDeleted: true,
-      });
+      const unread = unreadRouteKeys(tag, route, { keys: accepted });
       const unknown = ({ path, near }: UnreadKey): AnnotationFinding => ({
          route,
          // Every route's key set is closed: a typo (`nmae=`) would otherwise
@@ -1323,6 +1477,8 @@ export function readRouteTag(
       for (const [key] of tag.entries()) {
          const retired = retiredRewrite(spec, key);
          if (retired !== undefined) {
+            // Deleting a retired key (`-sharing`) declares nothing.
+            if (!tag.has(key)) continue;
             findings.push({
                route,
                outcome: "malformed",
@@ -1370,25 +1526,26 @@ export interface UnreadKey {
 }
 
 /**
- * The keys `tag` sets that `route` does not read, in the order written: each
+ * The keys `tag` writes that `route` does not read, in the order written: each
  * top-level key outside its key set (or `keys`, when narrower), then each
  * key in one of its groups (`freshness`) outside the group's set, then each
  * key written under one of its value keys (`refresh.extra=`). A retired
  * key is not one: it has its own finding. Every route's readers ask this
  * here, and word their findings themselves.
+ *
+ * The one `-key` policy: a deletion is written like a key. Deleting a key
+ * the route reads, or has retired, declares nothing and is not reported;
+ * deleting any other key is reported as the unknown key it names.
  */
 export function unreadRouteKeys(
    tag: Tag,
    route: string,
    {
       keys,
-      countDeleted = false,
       countOldForms = false,
    }: {
       /** The keys to accept, when narrower than the route's. */
       keys?: ReadonlySet<string>;
-      /** Count a deleted key (`-name`) as written. */
-      countDeleted?: boolean;
       /**
        * Count an old key form (`queryMetadata`), which the old-key-form check
        * otherwise reports with its rewrite.
@@ -1399,10 +1556,7 @@ export function unreadRouteKeys(
    const spec = PUBLISHER_ROUTES[route];
    const accepted = keys ?? spec?.keys;
    if (!accepted) return [];
-   const written = (t: Tag) =>
-      [...t.entries()]
-         .map(([key]) => key)
-         .filter((key) => countDeleted || t.has(key));
+   const written = (t: Tag) => [...t.entries()].map(([key]) => key);
    const out: UnreadKey[] = [];
    for (const key of written(tag)) {
       if (accepted.has(key) || retiredRewrite(spec, key) !== undefined)
@@ -1560,7 +1714,8 @@ export function persistKeysRetiredFindings(
    const carried = new Tag({});
    for (const from of [tag, nested]) {
       for (const [key, value] of from?.entries() ?? []) {
-         if (PERSIST_PUBLISHER_KEYS.has(key)) {
+         // A deletion (`#@ -name`) writes no key to move.
+         if (PERSIST_PUBLISHER_KEYS.has(key) && from?.has(key)) {
             carried.properties = { ...carried.properties, [key]: value };
          }
       }
@@ -1623,6 +1778,7 @@ function nestedPersistKeyFindings(nested: Tag): AnnotationFinding[] {
    for (const [key] of nested.entries()) {
       const retired = retiredRewrite(spec, key);
       if (retired !== undefined) {
+         if (!nested.has(key)) continue;
          out.push({
             route: "@",
             outcome: "malformed",

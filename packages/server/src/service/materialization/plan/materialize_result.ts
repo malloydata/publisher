@@ -113,7 +113,10 @@ export function readMaterializeResult(
       return invalid(ENV_REFERENCE_REASON);
    }
    const { tag } = parsed;
-   const keys = [...tag.entries()].map(([key]) => key);
+   // The keys it sets: a deleted key (`-name`) is not one.
+   const keys = [...tag.entries()]
+      .map(([key]) => key)
+      .filter((key) => tag.has(key));
    const keyProblems: ResultProblem[] = readRouteTag(
       new Annotations({ notes } as ConstructorParameters<
          typeof Annotations

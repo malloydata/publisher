@@ -539,7 +539,9 @@ export function parseCodes(): string[] {
  * An unknown-key finding for each key a note on the `#` route sets on a tag
  * Publisher owns where the note sits (`OwnedTag`): a key of `# drill { … }`
  * on a field other than `to` and `given`, and on a given, any top-level key
- * that is not a control's. Malloy's own render tags are never checked. A note
+ * that is not a control's. A deletion (`-key`) of a key the tag reads is
+ * fine; of any other, it is reported as that key is. Malloy's own render
+ * tags are never checked. A note
  * that does not parse is Malloy's compile warning, and one that reads the
  * environment is dropped with its own warning; neither is checked here.
  */
@@ -574,7 +576,7 @@ export function ownedTagFindings(
       if (placement === "given") {
          const controls = new Set(owned.map(([name]) => name));
          for (const [key] of tag.entries()) {
-            if (!tag.has(key) || controls.has(key)) continue;
+            if (controls.has(key)) continue;
             const near = nearestKey(key, controls);
             findings.push(
                finding(
@@ -595,7 +597,7 @@ export function ownedTagFindings(
          const properties = tag.tag(name);
          if (!keys || spec.ownKeyCheck || !properties) continue;
          for (const [key] of properties.entries()) {
-            if (!properties.has(key) || keys.has(key)) continue;
+            if (keys.has(key)) continue;
             if (
                spec.reportedElsewhere &&
                Object.hasOwn(spec.reportedElsewhere, key)

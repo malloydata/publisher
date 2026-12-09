@@ -110,6 +110,7 @@ import { stripMalloyCommentsAndLiterals } from "../../malloy_lexer_core";
 import {
    ROLLUP_INVALID_CODE,
    ROLLUP_NOT_BUILT_CODE,
+   routeDeclarations,
    routeOfNote,
    unreadRouteKeys,
    type PackageAnnotationFinding,
@@ -435,14 +436,15 @@ interface Declaration {
 }
 
 /**
- * Read one note as a declaration, or a refusal. Unknown keys are malformed on
+ * Read one declaration (a note, with any notes that only delete its keys:
+ * `routeDeclarations`) as a declaration, or a refusal. Unknown keys are malformed on
  * this route (the key set is closed); so is a grain that is not a list of
  * names, a `name=` with no container to place its table in, and an `@env.`
  * reference,
  * which is never read from a route Publisher owns. Each fails the load.
  */
 function readDeclaration(
-   note: AnnotationNote,
+   notes: readonly AnnotationNote[],
    measure: string,
    sourceName: string,
 ): Declaration | RollupRefusal {
@@ -453,16 +455,13 @@ function readDeclaration(
       sourceName,
       measure,
    });
-   if (/@env\./.test(note.text)) {
+   if (notes.some((note) => /@env\./.test(note.text))) {
       return refuse(
          ROLLUP_INVALID_CODE,
          "reads the environment (`@env.`); write the value itself",
       );
    }
-   const { tag, log } = readNotes(
-      [note],
-      routeOfNote(note.text) ?? ROLLUP_ROUTE,
-   );
+   const { tag, log } = readNotes(notes, ROLLUP_ROUTE);
    const errors = log.filter((m) => m.severity === "error");
    if (errors.length > 0) {
       return refuse(
@@ -475,7 +474,6 @@ function readDeclaration(
    const namespaceKey = keys.find((k) => k.toLowerCase() === "namespace");
    // The `freshness` group is read below, by the freshness grammar.
    const unknown = unreadRouteKeys(tag, ROLLUP_ROUTE, {
-      countDeleted: true,
       countOldForms: true,
    })
       .filter((key) => key.group === undefined)
@@ -748,8 +746,8 @@ function rollupDeclarationsOf(
          refused.push(notAMeasure(name, sourceName));
          continue;
       }
-      for (const note of notes) {
-         const read = readDeclaration(note, name, sourceName);
+      for (const declaration of routeDeclarations(notes, ROLLUP_ROUTE)) {
+         const read = readDeclaration(declaration, name, sourceName);
          if ("outcome" in read) refused.push(read);
          else declarations.push(placed(read));
       }
