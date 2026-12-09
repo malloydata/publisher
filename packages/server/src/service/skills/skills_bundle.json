@@ -1197,8 +1197,8 @@
                "size": 132530
             },
             "assets/data-app/kit/controls.js": {
-               "digest": "sha256:ef4832f2ea4c8b794aeb0a894c9eeeb9a15dc977e7d17a00012fe97396ff6dbb",
-               "size": 10273
+               "digest": "sha256:5831f14aefabc61075eb1d2a54ad7d6592221419f00239e7afd172214d18cec4",
+               "size": 10342
             },
             "assets/data-app/kit/core.js": {
                "digest": "sha256:8a58764ae467c857f9261885c494ce9482ada81975132cdf92414b4496fe7375",
@@ -1241,7 +1241,7 @@
                "size": 10308
             },
             "assets/data-app/kit/shell.js": {
-               "digest": "sha256:defbac0d2b454afbd78fe45cdfe82cb9290d7568cb905129504e883daa1e40e9",
+               "digest": "sha256:7aad4113b786c01b626e3c385242ceb80fe8c5edee5e499a6040c1b37ea6fb26",
                "size": 15593
             },
             "assets/data-app/kit/state.js": {
