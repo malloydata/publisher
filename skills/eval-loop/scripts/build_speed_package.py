@@ -10,10 +10,13 @@
 them (`speed_run.malloy`), a report (`speed_report.malloy`) and a data app
 (`public/`), from templates/speed-run-package.
 
-The FIRST replay given is the baseline, and each later one is compared with it
-by `query_replay.compare`, the rule the replay itself prints. The package
-records each comparison's verdict rather than re-deciding it in Malloy, so the
-app, the report and the terminal cannot disagree about what was faster.
+The FIRST replay given is the baseline, and each later one is compared with it.
+A replay that was run against that baseline stored the comparison it printed
+(`summary.json`'s `compare`), with the sources whose data moved and its own
+minimum change: the package copies that. Only a pair the replay was never
+compared on is compared here, by `query_replay.compare` with the data each
+replay recorded. The package records each verdict rather than re-deciding it
+in Malloy, so the app, the report and the terminal cannot disagree.
 
 It is registered where an answer-run package is, on the truth server: a replay
 holds the query behind every passing answer, which is most of an answer key.
@@ -32,7 +35,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 
 from build_run_package import read_json, read_jsonl, stamp_version, write_csv  # noqa: E402
-from query_replay import PHASE, compare, load_rows  # noqa: E402
+from query_replay import PHASE, compare, data_moved, load_rows  # noqa: E402
 from run_index import WORKING_COPY, version_label  # noqa: E402
 
 RUN_COLUMNS = ["run_id", "version", "started", "from_run", "repeats", "budget_ms",
@@ -62,17 +65,35 @@ def run_row(run: pathlib.Path) -> dict[str, Any]:
             "materialization_id": (mat.get("latestMaterialization") or {}).get("id")}
 
 
+# The verdicts that are not a time: a query in one of these is never faster or
+# slower, even when compare timed it (a source whose data moved is timed, and
+# undecided).
+NOT_A_TIME = ("rows_changed", "broke", "fixed", "query_changed", "unstable", "rows_unverifiable",
+              "data_moved", "not_timed")
+
+
+def stored_compare(base: pathlib.Path, run: pathlib.Path) -> dict[str, Any] | None:
+    """The comparison `run` stored when it was replayed against `base`, or None."""
+    c = read_json(run / "summary.json").get("compare")
+    return c if isinstance(c, dict) and c.get("baseline") == base.name else None
+
+
 def comparison_rows(base: pathlib.Path, run: pathlib.Path) -> list[dict[str, Any]]:
-    """One row per query the two replays share, with the verdict `compare` gave it."""
+    """One row per query the two replays share, with the verdict the replay
+    printed: its stored comparison when it was run against `base`, else
+    `compare` with the band and the moved sources the two replays recorded."""
     A = load_rows(base, read_jsonl(base / "results.jsonl"))
     B = load_rows(run, read_jsonl(run / "results.jsonl"))
-    band = read_json(run / "run.json").get("latencyBand") or 0.2
-    c = compare(A, B, band)
+    c = stored_compare(base, run)
+    if c is None:
+        band = read_json(run / "run.json").get("latencyBand") or 0.2
+        c = compare(A, B, band, moved=data_moved(read_json(base / "summary.json").get("source_rows"),
+                                                 read_json(run / "summary.json").get("source_rows")))
     verdict: dict[str, str] = {}
-    for k in ("rows_changed", "broke", "fixed", "query_changed", "unstable", "rows_unverifiable"):
-        verdict.update({q: k for q in c[k]})
     for k in ("faster", "slower"):
-        verdict.update({e["qid"]: k for e in c[k]})
+        verdict.update({e["qid"]: k for e in c.get(k) or []})
+    for k in NOT_A_TIME:
+        verdict.update({q: k for q in c.get(k) or []})
     a = {r["qid"]: r for r in A}
     out = []
     for r in B:

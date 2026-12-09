@@ -63,6 +63,31 @@ class Build(unittest.TestCase):
             self.assertTrue((out / f).exists(), f)
         self.assertIn("##| artifact", (out / "speed_report.malloy").read_text())
 
+    def test_a_replay_compared_with_this_baseline_keeps_the_verdicts_it_printed(self):
+        # The replay printed its comparison with its own minimum change and the
+        # sources whose data moved; comparing again without them disagrees.
+        a = replay(self.runs / "a", [row("fast", 100), row("moved", 40)])
+        b = replay(self.runs / "b", [row("fast", 20), row("moved", 10, "s2")])
+        summary = json.loads((b / "summary.json").read_text())
+        summary["compare"] = {"baseline": "a", "faster": [], "within_band": 1, "data_moved": ["moved"],
+                              "rows_changed": [], "min_delta_ms": 500}
+        (b / "summary.json").write_text(json.dumps(summary))
+        bsp.build([a, b], self.root / "pkg")
+        verdicts = {r["qid"]: r["verdict"] for r in read(self.root / "pkg" / "data" / "comparisons.csv")}
+        self.assertEqual(verdicts, {"fast": "within_band", "moved": "data_moved"})
+
+    def test_a_pair_never_compared_reads_the_data_each_replay_recorded(self):
+        a = replay(self.runs / "a", [row("moved", 40)])
+        b = replay(self.runs / "b", [row("moved", 10, "s2")])
+        for d, n in ((a, 100), (b, 120)):
+            summary = json.loads((d / "summary.json").read_text())
+            summary["source_rows"] = {"trips": n}
+            (d / "summary.json").write_text(json.dumps(summary))
+        bsp.build([a, b], self.root / "pkg")
+        verdicts = {r["qid"]: r["verdict"] for r in read(self.root / "pkg" / "data" / "comparisons.csv")}
+        # Different rows on a source whose data moved are undecided, not a changed answer or a speed-up.
+        self.assertEqual(verdicts, {"moved": "data_moved"})
+
     def test_one_replay_writes_a_header_only_comparison_file(self):
         a = replay(self.runs / "a", [row("q", 10)])
         bsp.build([a], self.root / "pkg")

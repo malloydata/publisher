@@ -50,7 +50,7 @@ source: timings is duckdb.table('data/timings.csv') extend {
   }
 }
 
-#(doc) One query compared between the baseline replay and a later one. verdict is faster, slower, within_band, rows_changed, broke, fixed, unstable or query_changed.
+#(doc) One query compared between the baseline replay and a later one. verdict is faster, slower, within_band, rows_changed, broke, fixed, unstable, query_changed, rows_unverifiable, data_moved (the source's data changed between the replays, so changed rows are undecided) or not_timed (no call measured its time).
 // Typed explicitly: a single replay leaves this file header-only, and DuckDB
 // would read every column of an empty CSV as text.
 source: comparisons is duckdb.sql("""
