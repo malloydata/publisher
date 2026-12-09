@@ -122,7 +122,9 @@ reviews:
       instructions: >-
         Follow REVIEW.md: a label and origin on every comment, and the always-check rules.
         Post every finding as an inline comment on the line it concerns, including nits and
-        follow-ups; the summary does not replace inline comments. Publisher runs as a local server, a
+        follow-ups; when that line is outside the diff, where GitHub cannot anchor a comment,
+        put it in the review body with the file and line. The summary does not replace
+        either. Publisher runs as a local server, a
         standalone deployment behind a gateway, and a worker driven by a control plane such
         as Credible's; name the mode a finding affects. The Malloy language, compiler,
         dialects and database connections are upstream in malloydata/malloy. AGENTS.md files

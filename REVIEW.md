@@ -28,7 +28,9 @@ Every comment starts with a label and where the problem comes from, such as
 
 ## What to comment on
 
-Comment on every problem you find, each as an inline comment on the line it concerns: bugs,
+Comment on every problem you find, each as an inline comment on the line it concerns (or, when
+that line is outside the diff, where GitHub cannot anchor a comment, in the review body with the
+file and line): bugs,
 risks, missing or weak tests, unclear code, docs the change made wrong, and smaller improvements
 as nits. Name the file and function and the input or state that goes wrong. When the description
 or a code comment says a behavior is deliberate, say so rather than calling it a bug. When you
