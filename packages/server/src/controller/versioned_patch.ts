@@ -35,7 +35,7 @@ export const READ_ONLY_PACKAGE_FIELDS = new Set([
    "versionId",
    "latestVersion",
    "loaded",
-   "archiveStatus",
+   "archived",
    "exploresWarnings",
    "warnings",
    "manifestBindingStatus",

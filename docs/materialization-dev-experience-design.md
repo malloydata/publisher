@@ -376,7 +376,7 @@ the `Reclaimer` (`mat/run/reclaimer.ts`) drops tables at startup and on delete. 
   `server/controller/storage_destination.controller.ts`) answer 409 `SIMULATION_ACTIVE`;
 - all admin catalog API writes (`server/routes/admin.ts`, `server/service/catalog_admin.ts`) answer
   409 `SIMULATION_ACTIVE`;
-- a version delete or archive (`DELETE …/versions/{v}`, `PATCH …/versions/{v}` with `archiveStatus`),
+- a version delete or archive (`DELETE …/versions/{v}`, `PATCH …/versions/{v}` with `archived`),
   a package delete of a package with versions (`DELETE …/packages/{pkg}`, which calls the
   version-deleted hook for each version it removes), and an environment delete (whose cascade drops
   its packages' rows) answer 409 `SIMULATION_ACTIVE`, since the reclaimer is skipped and its debt

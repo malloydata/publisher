@@ -272,9 +272,9 @@ describe("published versions across a restart", () => {
          (await res.json()) as {
             id: string;
             latest: boolean;
-            archiveStatus: string;
+            archived: string;
          }[]
-      ).map((v) => [v.id, v.latest, v.archiveStatus]);
+      ).map((v) => [v.id, v.latest, v.archived]);
    }
 
    beforeAll(async () => {
@@ -326,7 +326,7 @@ describe("published versions across a restart", () => {
       const archived = await fetch(`${pkgApi("kept")}/versions/1.2.0`, {
          method: "PATCH",
          headers: json,
-         body: JSON.stringify({ archiveStatus: "archive" }),
+         body: JSON.stringify({ archived: true }),
       });
       expect(archived.status).toBe(200);
       // The PUT refuses a manifest location with nothing at it as the
@@ -367,9 +367,9 @@ describe("published versions across a restart", () => {
 
    it("keeps every version, latest where it was moved, and an archived version archived", async () => {
       expect(await versions("kept")).toEqual([
-         ["1.2.0", false, "archive"],
-         ["1.1.0", true, "unarchive"],
-         ["1.0.0", false, "unarchive"],
+         ["1.2.0", false, true],
+         ["1.1.0", true, false],
+         ["1.0.0", false, false],
       ]);
       expect(await n("kept")).toBe(8);
       expect(await n("kept", "1.0.0")).toBe(7);

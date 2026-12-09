@@ -191,7 +191,7 @@ describe("VersionService.publish", () => {
          description: "first cut",
          manifestPath: "gs://m/1.json",
          sourceLocation: path.join(sourcesPath, "v1"),
-         archiveStatus: "unarchive",
+         archived: false,
       });
       expect(await latest()).toBe("1.0.0");
       // The row is written with the version, description included.
@@ -458,7 +458,7 @@ describe("VersionService.publish of a version already published", () => {
       const v1 = source("v1", { version: "1.0.0" });
       await publish(svc, v1);
       await publish(svc, source("v2", { version: "2.0.0" }));
-      await repo.setVersionArchiveStatus(ENV_ID, PKG, "1.0.0", "archive");
+      await repo.setVersionArchived(ENV_ID, PKG, "1.0.0", true);
       await expectReason(publish(svc, v1), "VERSION_ARCHIVED");
    });
 

@@ -453,9 +453,7 @@ describe("with simulation on, the other materialization writes refuse", () => {
 
       it("refuses a delete, an archive and a manifest binding", async () => {
          await expectRefused(() => versions.deleteVersion("pkg", "1.0.0"));
-         await expectRefused(() =>
-            versions.setArchiveStatus("pkg", "1.0.0", "archive"),
-         );
+         await expectRefused(() => versions.setArchived("pkg", "1.0.0", true));
          await expectRefused(() =>
             versions.setManifest("pkg", "1.0.0", "gs://b/manifest.json"),
          );
@@ -465,7 +463,7 @@ describe("with simulation on, the other materialization writes refuse", () => {
       it("lets an unarchive through, which reclaims nothing", async () => {
          let caught: unknown;
          try {
-            await versions.setArchiveStatus("pkg", "1.0.0", "unarchive");
+            await versions.setArchived("pkg", "1.0.0", false);
          } catch (error) {
             caught = error;
          }

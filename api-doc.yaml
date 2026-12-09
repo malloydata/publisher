@@ -2249,7 +2249,7 @@ paths:
       summary: List a package's published versions
       description: |
         Lists every version published to the package, highest version first, including archived
-        ones (marked by `archiveStatus`). The entry marked `latest` is the version served when a
+        ones (marked by `archived`). The entry marked `latest` is the version served when a
         request names no `versionId`. An unversioned package (one registered from a directory,
         mounted in a watched environment, or installed by an earlier release with versioning off) has no
         versions and returns an empty list.
@@ -2313,9 +2313,10 @@ paths:
       summary: Archive or unarchive a version
       description: |
         Changes a version's lifecycle state. Content is never edited here: a published version
-        is immutable.
+        is immutable. The body is `{"archived": true}` or `{"archived": false}`; any other
+        body answers 400.
 
-        - `archive` takes the version out of service: reads and queries that name it answer 410
+        - `archived: true` takes the version out of service: reads and queries that name it answer 410
           with `reason` `VERSION_ARCHIVED`, and it is unloaded from memory. The tables its own
           auto-runs built under `scope: version` are reclaimed in the background, with their run
           records; tables another version's run still references are kept, and so are an
@@ -2324,7 +2325,7 @@ paths:
           the same. Its
           files stay on disk, so it can be unarchived. To remove them, delete the version with
           `DELETE .../versions/{versionId}`.
-        - `unarchive` puts it back in service. It loads again on its next read, and serves live
+        - `archived: false` puts it back in service. It loads again on its next read, and serves live
           until it is built again.
 
         Archiving stops the version's materialization schedule, if it has one, and unarchiving
@@ -5206,14 +5207,14 @@ components:
       type: object
       description: >-
         One published version of a package. Its content is immutable; what
-        changes over its life is its lifecycle state (`archiveStatus`), whether
+        changes over its life is its lifecycle state (`archived`), whether
         it is the package's `latest`, and the build manifest it is bound to.
       required:
         - resource
         - packageName
         - id
         - latest
-        - archiveStatus
+        - archived
         - archivedAt
         - promotedAt
         - demotedAt
@@ -5243,14 +5244,12 @@ components:
           description: >-
             Whether this is the package's `latest` version, the one served when a
             request names no `versionId`.
-        archiveStatus:
-          type: string
+        archived:
+          type: boolean
           readOnly: true
-          enum: [archive, unarchive]
           description: >-
-            `unarchive` while the version is in service; `archive` once it has
-            been taken out of service (reads that name it answer 410). Each
-            value is named for the action that sets it.
+            False while the version is in service; true once it has been taken
+            out of service (reads that name it answer 410).
         archivedAt:
           type: ["string", "null"]
           format: date-time
@@ -5320,13 +5319,12 @@ components:
       type: object
       description: A lifecycle change to a published version
       properties:
-        archiveStatus:
-          type: string
-          enum: [archive, unarchive]
+        archived:
+          type: boolean
           description: >-
-            `archive` takes the version out of service; `unarchive` puts it back.
+            True takes the version out of service; false puts it back.
       required:
-        - archiveStatus
+        - archived
 
     PackageVersionManifest:
       type: object
@@ -5378,7 +5376,7 @@ components:
             List of available environments. Each environment's `packages` lists
             one entry per package, as `GET .../packages` does, except that a
             versioned package is listed once for EVERY version this server holds,
-            each entry with its own `versionId`, `archiveStatus` and `loaded`. A
+            each entry with its own `versionId`, `archived` and `loaded`. A
             loaded version's entry also carries its manifest binding
             (`manifestBindingStatus`, `boundManifestUri`, `boundManifestDigest`,
             the last what confirms a bind a host sent); an unloaded one (an
@@ -6514,9 +6512,8 @@ components:
             version that is not loaded (an archived one, or one not loaded since
             the server started) loads when a request next names it. Absent for a
             package without versions, whose `status.serving` says the same.
-        archiveStatus:
-          type: string
-          enum: [archive, unarchive]
+        archived:
+          type: boolean
           description: For a version, whether it is archived. Absent otherwise.
         status:
           $ref: "#/components/schemas/PackageStatus"
@@ -6745,14 +6742,13 @@ components:
             in memory. A published version that is not loaded (an archived one, or
             one not loaded since the server started) is still held, so it is still
             listed, with `loaded: false` and only its `resource`, name, version,
-            `latestVersion`, `archiveStatus` and `status`. It loads when a request
+            `latestVersion`, `archived` and `status`. It loads when a request
             next names it. A version still being published is listed only under
-            `includeLoading`, with `loaded: false`, no `archiveStatus`, and
+            `includeLoading`, with `loaded: false`, no `archived`, and
             `status.loading`.
-        archiveStatus:
+        archived:
           deprecated: false
-          type: string
-          enum: [archive, unarchive]
+          type: boolean
           description: >-
             Set only on a version's entry, except one still being published:
             whether the version is archived.
@@ -6881,13 +6877,12 @@ components:
           readOnly: true
           description: >-
             **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.loaded`) and the version's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
-        archiveStatus:
+        archived:
           deprecated: true
-          type: string
-          enum: [archive, unarchive]
+          type: boolean
           readOnly: true
           description: >-
-            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.archiveStatus`) and the version's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
+            **Moved** to `GET …/packages/{packageName}/status` (`PackageServingState.archived`) and the version's entry in `GET /status`. Present on a package response only while `PUBLISHER_PACKAGE_INLINE_FIELDS` is on, the default in this release; a later release removes it.
         description:
           type: string
           description: Package description

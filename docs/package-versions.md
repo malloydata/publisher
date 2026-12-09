@@ -65,9 +65,9 @@ A query takes `versionId` in its body; one in the URL's query string is read too
 
 The package resource says which version answered: `versionId` is the version described, and `latestVersion` is the package's `latest`. A package listing names every package once, as its `latest`, and refuses a `versionId` other than empty or `latest` with 400.
 
-`GET /api/v0/status` lists every version each package holds, loaded or not, each with its `versionId`, `archiveStatus` and whether it is loaded, so a reconcile never mistakes a version that is not in memory for one that is missing. A publish counts as a load from its download until it settles, so each of the package's entries reports `loading` meanwhile, and `GET /api/v0/status?includeLoading=true` lists a version new to the package as its own `loading` entry once its tree has named it. It also reports `versionPromotion`.
+`GET /api/v0/status` lists every version each package holds, loaded or not, each with its `versionId`, `archived` and whether it is loaded, so a reconcile never mistakes a version that is not in memory for one that is missing. A publish counts as a load from its download until it settles, so each of the package's entries reports `loading` meanwhile, and `GET /api/v0/status?includeLoading=true` lists a version new to the package as its own `loading` entry once its tree has named it. It also reports `versionPromotion`.
 
-`GET …/packages/{pkg}/versions` lists the versions, highest first, each with its `latest` flag, `archiveStatus`, content hash, location, description, manifest binding and the times it was promoted to and demoted from `latest`. `GET …/versions/{version}` reads one.
+`GET …/packages/{pkg}/versions` lists the versions, highest first, each with its `latest` flag, `archived`, content hash, location, description, manifest binding and the times it was promoted to and demoted from `latest`. `GET …/versions/{version}` reads one.
 
 ### Static files and data apps
 
@@ -139,7 +139,7 @@ Clients send whole objects, so a body that echoes the package back is accepted: 
 
 ## Archive and unarchive
 
-`PATCH …/versions/{version}` with `{"archiveStatus": "archive"}` takes a version out of service. Reads that name it answer 410 `VERSION_ARCHIVED`, and it is unloaded. `"unarchive"` puts it back; it loads on its next read, and serves live until it is built again. Sending the state a version is already in changes nothing.
+`PATCH …/versions/{version}` with `{"archived": true}` takes a version out of service. Reads that name it answer 410 `VERSION_ARCHIVED`, and it is unloaded. `{"archived": false}` puts it back; it loads on its next read, and serves live until it is built again. Sending the state a version is already in changes nothing.
 
 An archive is refused with 409 when:
 

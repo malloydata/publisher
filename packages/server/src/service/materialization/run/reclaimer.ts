@@ -2726,8 +2726,7 @@ export class Reclaimer {
                         packageName,
                         versionId,
                      );
-                     if (row !== null && row.archiveStatus !== "archive")
-                        return;
+                     if (row !== null && !row.archived) return;
                      await this.reclaimOwnedRuns(
                         environment,
                         environmentName,
@@ -3003,7 +3002,7 @@ export class Reclaimer {
                );
                const archived = new Set(
                   rows
-                     .filter((row) => row.archiveStatus === "archive")
+                     .filter((row) => row.archived)
                      .map((row) => `${row.packageName}@${row.versionId}`),
                );
                // Each version with its own auto-runs still recorded, once:

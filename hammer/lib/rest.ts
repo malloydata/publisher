@@ -126,17 +126,17 @@ export class Rest {
    }
 
    /** PATCH …/versions/{v}: archive or unarchive one version. */
-   async setArchiveStatus(
+   async setArchived(
       pkg: string,
       versionId: string,
-      archiveStatus: "archive" | "unarchive",
+      archived: boolean,
    ): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> {
       const res = await fetch(
          this.pkgUrl(pkg, `/versions/${encodeURIComponent(versionId)}`),
          {
             method: "PATCH",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ archiveStatus }),
+            body: JSON.stringify({ archived }),
          },
       );
       return {
@@ -149,7 +149,7 @@ export class Rest {
    /** GET …/versions: the package's published versions, highest first. */
    async listVersions(
       pkg: string,
-   ): Promise<{ id: string; latest: boolean; archiveStatus: string }[]> {
+   ): Promise<{ id: string; latest: boolean; archived: boolean }[]> {
       const res = await fetch(this.pkgUrl(pkg, "/versions"));
       if (!res.ok)
          throw new Error(
@@ -158,7 +158,7 @@ export class Rest {
       return (await res.json()) as {
          id: string;
          latest: boolean;
-         archiveStatus: string;
+         archived: boolean;
       }[];
    }
 

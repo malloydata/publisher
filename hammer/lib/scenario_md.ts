@@ -3384,10 +3384,10 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                const res =
                   step.action === "latest"
                      ? await rest.setLatestVersion(step.pkg, step.version)
-                     : await rest.setArchiveStatus(
+                     : await rest.setArchived(
                           step.pkg,
                           step.version,
-                          step.action,
+                          step.action === "archive",
                        );
                const label = `${step.action} ${step.pkg}@${step.version}`;
                if (step.refused) {
@@ -3445,7 +3445,7 @@ export async function parseScenarioFile(dir: string): Promise<Scenario> {
                   versions.map((v) => ({
                      version: v.id,
                      latest: v.latest,
-                     archived: v.archiveStatus === "archive",
+                     archived: v.archived,
                      loaded: loaded.has(v.id),
                   })),
                );
