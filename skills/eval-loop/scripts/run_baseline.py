@@ -3071,6 +3071,12 @@ def run_status(aborted: bool, moved: Any, still: list[str], left_out: bool,
     so it counts with the voided cases: when they are more than half the
     cases, the run is `incomplete`. A run whose every judgement failed is
     otherwise "complete" with a rate of 0 of 0.
+
+    The rule has no minimum case count on purpose. A small run is where one
+    failed judgement takes all the evidence: a one-case rerun with its one
+    judgement failed has no verdict, and calling it complete would pass a
+    0 of 0 to whoever reads it. Improve mode runs such a rerun once more
+    instead, and records the edit as inconclusive when it fails again.
     """
     if aborted:
         return "aborted"

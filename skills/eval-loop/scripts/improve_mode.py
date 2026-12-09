@@ -12,9 +12,11 @@ repository owns (largest first, `--max-edits` of them, default 1):
   3. experiment  that commit, served beside the main package
   4. run, twice  the cases the edit aimed at, every holdout case, and every
                  case that shares a tag with a target
-  5. accept      the acceptance rules, against tonight's run (accept.py)
+  5. accept      the acceptance rules, against tonight's run (accept.py), with
+                 the reruns it asks for: the edit's on its experiment, the
+                 baseline's on an experiment of the commit tonight measured
   6. keep or drop   an accepted edit stays on the branch, with the acceptance in
-                 its commit message. A rejected one is taken off again.
+                 its commit message. A rejected or inconclusive one is taken off.
                  Either way the attempt is recorded in <set>/attempts.jsonl and
                  that line is committed, so the next night reads it.
 
@@ -215,7 +217,8 @@ def make_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
 
 
 def keep_or_drop(R: Any, repo: pathlib.Path, out: dict[str, Any], accepted: bool,
-                 message: str, why: str | None, measured: bool, before: int) -> dict[str, Any]:
+                 message: str, why: str | None, measured: bool, before: int,
+                 outcome: str | None = None) -> dict[str, Any]:
     """Settle the candidate commit: amend it into the checkpoint, or take it off.
 
     Either way the line the acceptance wrote to attempts.jsonl is committed: a
@@ -241,7 +244,8 @@ def keep_or_drop(R: Any, repo: pathlib.Path, out: dict[str, Any], accepted: bool
         line.write_text(kept)
         git(repo, "add", "-A", "--", str(line))
         commit(repo, f"eval: record a rejected attempt at {out['issue']}\n\n{out['what']}")
-    return {**out, "outcome": "rejected" if measured else "skipped", "why": why or "not accepted"}
+    return {**out, "outcome": outcome or ("rejected" if measured else "skipped"),
+            "why": why or "not accepted"}
 
 
 # Rounds of the reruns the acceptance check asks for, before it must decide
@@ -250,14 +254,54 @@ RERUN_ROUNDS = 2
 RERUN_TRIES_MAX = 6
 
 
-def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int) -> dict[str, Any]:
+def judge_failed(cfg: Any, lab: str) -> str | None:
+    """Why a run has no number because its judge failed, or None.
+
+    A run whose judgements failed on more than half its cases is `incomplete`
+    (run_baseline.run_status), and the acceptance check refuses an incomplete
+    run. A one-case rerun whose one judgement failed is such a run."""
+    try:
+        m = json.loads((cfg.workdir() / "runs" / lab / "run.json").read_text())
+    except (OSError, ValueError):
+        return None
+    errs = m.get("judgeErrors") or []
+    if m.get("status") != "incomplete" or not errs:
+        return None
+    return f"the judge failed on {len(errs)} case(s) of {lab}: {', '.join(map(str, errs))}"
+
+
+def other_model(R: Any, base: list[str]) -> str | None:
+    """Why the baseline runs did not all serve the baseline's model, or None.
+
+    The acceptance check's own test (accept.one_model), asked before it runs,
+    so the answer is recorded with the attempt instead of ending the check."""
+    import accept
+    try:
+        accept.one_model([R.cfg.workdir() / "runs" / b for b in base])
+    except accept.CannotCheck as e:
+        return f"the baseline reruns are not runs of the baseline's model: {e}"
+    return None
+
+
+def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
+             base_commit: str | None = None) -> dict[str, Any]:
     """Improve, commit, measure, accept, keep or drop. Returns what happened.
 
     The edit is re-asked twice as an experiment. When the acceptance check
     needs more tries (exit 4), the reruns it names are run, on the baseline
     model and on the experiment, for up to RERUN_ROUNDS rounds; the last check
     is --final, so it keeps, rejects, or says inconclusive, and each of those
-    is recorded in attempts.jsonl. Never a decision left at "more runs"."""
+    is recorded in attempts.jsonl. Never a decision left at "more runs".
+
+    The baseline's reruns are an experiment too, made from `base_commit`, the
+    commit the night's run measured. The main package can serve the candidate
+    by now (a watched package serves the working tree), so a rerun on it would
+    measure the edit as the baseline. Before each check, every baseline run
+    must have served one model; when not, the edit is inconclusive.
+
+    A run whose judge failed (judge_failed) is run once more under a new
+    label. When that one fails too, the edit is inconclusive. An inconclusive
+    edit is recorded in attempts.jsonl with its reason, never skipped."""
     import accept
     import attempts
     cfg, s, label = R.cfg, R.s, R.label
@@ -266,25 +310,47 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int) -> dict[
         return out
     iid, targets, what = out["issue"], out["targets"], out["what"]
     name = f"{label}-c{k}"
+    base_name = f"{name}-base"
+    base_commit = base_commit or git(repo, "rev-parse", "HEAD~1").stdout.strip()
     only = ",".join(candidate_cases(cfg.set_dir, targets))
-    cand = [f"{name}-1", f"{name}-2"]
+    cand: list[str] = []
     base = [label]
-    failed, r = None, {}
+    # Every run this edit started, finished or not: each one cost money.
+    out["costRuns"] = started = []
+    failed, unsure, r = None, None, {}
+    served_base = False
     before = len(attempts.read(cfg.set_dir))
 
-    def run(lab: str, qids: str, *extra: str) -> bool:
-        return R.do(f"run {lab}", "run", *s, *extra, "--only", qids, "--label", lab, "--no-share",
-                    "--recover", "--max-turns", R.a.max_turns, "--parallel", R.a.parallel) == 0
+    def run(lab: str, qids: str, *extra: str) -> str | None:
+        """Run one; the label that measured, or None (`failed` or `unsure` set)."""
+        nonlocal failed, unsure
+        for n, l in enumerate((lab, f"{lab}-retry")):
+            started.append(l)
+            if R.do(f"run {l}", "run", *s, *extra, "--only", qids, "--label", l, "--no-share",
+                    "--recover", "--max-turns", R.a.max_turns, "--parallel", R.a.parallel) != 0:
+                failed = f"the run {l} did not finish"
+                return None
+            why = judge_failed(cfg, l)
+            if why is None:
+                return l
+            if n == 1:
+                unsure = f"{why}, and again on its retry"
+        return None
 
     if R.do(f"experiment {name}", "experiment", "start", name, *s) != 0:
         failed = "the edit could not be served as an experiment"
     else:
-        for lab in cand:
-            if failed is None and not run(lab, only, "--experiment", name):
-                failed = f"the run {lab} did not finish"
+        for lab in (f"{name}-1", f"{name}-2"):
+            got = run(lab, only, "--experiment", name) if failed is None and unsure is None else None
+            if got:
+                cand.append(got)
         for rnd in range(RERUN_ROUNDS + 1):
-            if failed is not None:
+            if failed is not None or unsure is not None:
                 break
+            if len(base) > 1:
+                unsure = other_model(R, base)
+                if unsure:
+                    break
             final = rnd == RERUN_ROUNDS
             result = cfg.workdir() / "acceptances" / f"{name}-{rnd}.json"
             # More than one baseline turns accept's own second-run search off,
@@ -304,20 +370,36 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int) -> dict[
             if r.get("aa") and r["aa"] not in base:
                 base.append(r["aa"])
             tries = r.get("rerunTries") or {}
-            for side, want, extra in (("b", tries.get("baseline") or {}, ()),
-                                      ("r", tries.get("candidate") or {}, ("--experiment", name))):
-                for i in range(1, min(max(want.values(), default=0), RERUN_TRIES_MAX) + 1):
-                    lab = f"{name}-{side}{rnd + 1}-{i}"
-                    if not run(lab, ",".join(q for q, n in want.items() if n >= i), *extra):
-                        failed = f"the rerun {lab} did not finish"
+            for side, want in (("b", tries.get("baseline") or {}), ("r", tries.get("candidate") or {})):
+                if side == "b" and want and not served_base:
+                    if R.do(f"experiment {base_name}", "experiment", "start", base_name, *s,
+                            "--from", base_commit) != 0:
+                        failed = f"the baseline commit {base_commit[:12]} could not be served as an experiment"
                         break
-                    (base if side == "b" else cand).append(lab)
-                if failed is not None:
+                    served_base = True
+                extra = ("--experiment", base_name if side == "b" else name)
+                for i in range(1, min(max(want.values(), default=0), RERUN_TRIES_MAX) + 1):
+                    got = run(f"{name}-{side}{rnd + 1}-{i}", ",".join(q for q, n in want.items() if n >= i),
+                              *extra)
+                    if got is None:
+                        break
+                    (base if side == "b" else cand).append(got)
+                if failed is not None or unsure is not None:
                     break
         R.do(f"stop {name}", "experiment", "stop", name, *s)
+        if served_base:
+            R.do(f"stop {base_name}", "experiment", "stop", base_name, *s)
     out["runs"] = cand
     if len(base) > 1:
         out["baselineRuns"] = base
+    if unsure is not None and failed is None:
+        # Inconclusive, and said so in attempts.jsonl: a skipped edit nobody
+        # recorded is proposed again tomorrow and fails the same way.
+        diff = (cluster / "edit.patch").read_text() if (cluster / "edit.patch").exists() else None
+        attempts.append(cfg.set_dir, attempts.row(
+            what=what, outcome="inconclusive", baseline=label, candidates=cand, targets=targets,
+            issue_ids=[iid], failed={"measured": unsure}, effect={}, diff=diff))
+        return keep_or_drop(R, repo, out, False, "", unsure, True, before, outcome="inconclusive")
     if r and failed is None:
         out["acceptance"] = {k: r.get(k) for k in ("targetsFixed", "failedAnotherWay", "regressions", "noise",
                                                     "unstable", "doubtedGoldens", "decision")}
@@ -470,8 +552,10 @@ def build_said(build: dict[str, Any]) -> str:
                if missing else "."))
 
 
-def one_speed_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int) -> dict[str, Any]:
-    """Improve, commit, build, replay twice, decide, keep or drop."""
+def one_speed_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
+                   base_commit: str | None = None) -> dict[str, Any]:
+    """Improve, commit, build, replay twice, decide, keep or drop. A replay
+    compares with the stored replay of the night, so `base_commit` is unused."""
     import attempts
     cfg, s, label = R.cfg, R.s, R.label
     # Nobody is here to approve a table. The edit is measured and left on a
@@ -553,16 +637,21 @@ def improve_speed(R: Any) -> dict[str, Any]:
                        "the replay found no source an edit would speed up")
 
 
-def edit_cost(R: Any, issue: dict[str, Any], runs: list[str]) -> float:
-    """What one edit cost in model calls: the improving agent, then each
-    candidate run's answering and judging. A replay costs nothing."""
+def edit_cost(R: Any, issue: dict[str, Any], edit: dict[str, Any]) -> float:
+    """What one edit cost in model calls: the improving agent, then every run
+    the edit started: its candidate runs, the baseline's reruns, a judge
+    retry, and a run that failed part way, which was paid for all the same.
+    The night's own run is counted with the night, not here. A replay costs
+    nothing."""
     total = 0.0
     cluster = R.run_dir / "artifacts" / "clusters" / issue["issue_id"].replace("/", "_")
     try:
         total += json.loads((cluster / "result.json").read_text()).get("cost_usd") or 0
     except (OSError, ValueError):
         pass
-    for r in runs:
+    runs = (edit.get("costRuns") if edit.get("costRuns") is not None else
+            [*(edit.get("runs") or []), *(edit.get("baselineRuns") or [])])
+    for r in dict.fromkeys(x for x in runs if x != R.label):
         try:
             m = json.loads((R.cfg.workdir() / "runs" / r / "run.json").read_text())
         except (OSError, ValueError):
@@ -623,8 +712,8 @@ def on_a_branch(R: Any, found: list[dict[str, Any]], try_one: Any, nothing: str)
                 capped = (f"stopped before edit {k} of {len(issues)}: the last {in_a_row} "
                           f"edits were not accepted (--max-rejected {stop_after})")
                 break
-            e = try_one(R, repo, issue, k)
-            e["costUsd"] = edit_cost(R, issue, e.get("runs") or [])
+            e = try_one(R, repo, issue, k, base)
+            e["costUsd"] = edit_cost(R, issue, e)
             spent += e["costUsd"]
             edits.append(e)
             in_a_row = 0 if e["outcome"] == "accepted" else in_a_row + 1
@@ -635,7 +724,7 @@ def on_a_branch(R: Any, found: list[dict[str, Any]], try_one: Any, nothing: str)
             git(repo, "branch", "-q", "-D", branch)
     return {"branch": branch if moved else None, "base": base, "edits": edits,
             "accepted": sum(e["outcome"] == "accepted" for e in edits),
-            "measured": sum(e["outcome"] in ("accepted", "rejected") for e in edits),
+            "measured": sum(e["outcome"] in ("accepted", "rejected", "inconclusive") for e in edits),
             "costUsd": round(sum(e["costUsd"] for e in edits), 4),
             **({"capped": capped} if capped else {})}
 

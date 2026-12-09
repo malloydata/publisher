@@ -207,7 +207,7 @@ class Mode(unittest.TestCase):
         R.a.max_edits, R.a.max_rejected = 5, 2
         tried = []
 
-        def one(R, repo, issue, k):
+        def one(R, repo, issue, k, base):
             tried.append(k)
             return {"issue": issue["issue_id"], "outcome": "rejected", "targets": ["fix"]}
         r = im.on_a_branch(R, im.open_issues(self.run), one, "nothing")
@@ -287,37 +287,62 @@ class Mode(unittest.TestCase):
         self.assertEqual([n.split()[0] for n, _ in R.ran],
                          ["improve", "experiment", "run", "run", "accept", "stop"])
 
-    def real_accept(self):
+    def real_accept(self, judge_fails=None, cost=None, fails=()):
         """Steps whose runs are written to disk and whose acceptance check is
-        accept.py itself. The edit fixes `fix` every time it is asked."""
+        accept.py itself. The edit fixes `fix` every time it is asked.
+
+        Each run records the model it was served, read from what serves it: an
+        experiment serves the commit it was started from (or the working tree
+        when it named none), and the main package serves the working tree, as
+        a watched package does. `judge_fails(label)` says whether that run's
+        judge failed; `cost` puts a cost in every run.json; a label in `fails`
+        does not finish."""
         import accept
         import contextlib
+        import hashlib
         import io
         on = self.steps()
         runs = self.root / "w" / "runs"
-        pins = {"status": "complete", "judgeModel": "sonnet", "phase": "baseline"}
+        pins = {"judgeModel": "sonnet", "phase": "baseline"}
+        served = {}
 
-        def write(d, verdicts, model):
+        def tree(ref=None):
+            text = (sh(self.repo, "show", f"{ref}:pkg/m.malloy") + "\n" if ref
+                    else (self.repo / "pkg" / "m.malloy").read_text())
+            return text, hashlib.sha256(text.encode()).hexdigest()[:8]
+
+        def write(d, verdicts, model, status="complete", extra=None):
             d.mkdir(parents=True, exist_ok=True)
-            (d / "run.json").write_text(json.dumps({**pins, "modelSha": model,
-                                                    "packageVersion": {"contentHash": model}}))
+            (d / "run.json").write_text(json.dumps({**pins, "status": status, "modelSha": model,
+                                                    "packageVersion": {"contentHash": model},
+                                                    **(extra or {})}))
             with (d / "events.jsonl").open("a") as f:   # the baseline's issues stay
                 f.write("".join(json.dumps(e) + "\n" for q, v in verdicts.items()
                                 for e in ({"kind": "attempt", "qid": q, "question_sha": "s"},
                                           {"kind": "score", "qid": q, "verdict": v})))
-        write(self.run, {"fix": "no_match", "near": "match", "held": "match"}, "m1")
+        write(self.run, {"fix": "no_match", "near": "match", "held": "match"}, tree("HEAD")[1])
+
+        def experiment(*args):
+            if args[1] == "start":   # args[0] is eval.py's command
+                ref = args[args.index("--from") + 1] if "--from" in args else None
+                served[args[2]] = tree(ref)
 
         def run(*args):
-            edited = "--experiment" in args
+            label = args[args.index("--label") + 1]
+            exp = args[args.index("--experiment") + 1] if "--experiment" in args else None
+            text, model = served[exp] if exp else tree()
             qids = args[args.index("--only") + 1].split(",")
-            got = {q: ("match" if edited or q != "fix" else "no_match") for q in qids}
-            write(runs / args[args.index("--label") + 1], got, "m2" if edited else "m1")
-            return 0
+            got = {q: ("match" if "#(doc) net" in text or q != "fix" else "no_match") for q in qids}
+            bad = bool(judge_fails and judge_fails(label))
+            write(runs / label, {} if bad else got, model, "incomplete" if bad else "complete",
+                  {"judgeErrors": qids if bad else [],
+                   **({"answererCostUsd": cost, "judgeCostUsd": 0} if cost else {})})
+            return 1 if label in fails else 0
 
         def check(*args):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 return accept.main(list(args[1:]))   # args[0] is eval.py's command
-        return {**on, "run": run, "accept": check}
+        return {**on, "run": run, "accept": check, "experiment": experiment}
 
     def test_the_reruns_accept_asks_for_are_run_and_the_edit_can_be_kept(self):
         R = FakeRoutine(self.cfg, "night", self.real_accept())
@@ -352,6 +377,78 @@ class Mode(unittest.TestCase):
         # so the next night does not propose the same edit blind.
         on_branch = sh(self.repo, "show", "eval/night:evals/attempts.jsonl").splitlines()
         self.assertEqual(json.loads(on_branch[-1])["outcome"], "inconclusive")
+
+    def test_the_baseline_is_rerun_on_the_commit_the_night_measured_not_the_main_package(self):
+        # The main package serves the working tree, which holds the candidate
+        # once it is committed: a rerun there would measure the edit as the
+        # baseline, and the check could never pool it with the night's run.
+        R = FakeRoutine(self.cfg, "night", self.real_accept())
+        r = im.improve_quality(R)
+        e = r["edits"][0]
+        self.assertEqual(e["outcome"], "accepted")
+        base_runs = [a for n, a in R.ran if n.startswith("run night-c1-b")]
+        self.assertTrue(base_runs)
+        for a in base_runs:
+            self.assertEqual(a[a.index("--experiment") + 1], "night-c1-base")
+        start = next(a for n, a in R.ran if n == "experiment night-c1-base")
+        self.assertEqual(start[start.index("--from") + 1], sh(self.repo, "rev-parse", "main"))
+        self.assertIn("stop night-c1-base", [n for n, _ in R.ran])
+
+    def test_baseline_reruns_that_served_another_model_make_the_edit_inconclusive(self):
+        on = self.real_accept()
+        # The night's run measured a model the base commit no longer is: the
+        # repository moved between the run and the edit.
+        meta = json.loads((self.run / "run.json").read_text())
+        (self.run / "run.json").write_text(json.dumps({**meta, "modelSha": "other",
+                                                       "packageVersion": {"contentHash": "other"}}))
+        R = FakeRoutine(self.cfg, "night", on)
+        e = im.improve_quality(R)["edits"][0]
+        self.assertEqual(e["outcome"], "inconclusive")
+        self.assertIn("not runs of the baseline's model", e["why"])
+        line = json.loads(sh(self.repo, "show", "eval/night:evals/attempts.jsonl").splitlines()[-1])
+        self.assertEqual(line["outcome"], "inconclusive")
+        self.assertIn("not runs of the baseline's model", line["failedRules"]["measured"])
+
+    def test_a_rerun_whose_judge_failed_is_run_once_more(self):
+        R = FakeRoutine(self.cfg, "night", self.real_accept(
+            judge_fails=lambda lab: lab == "night-c1-b1-1"))
+        e = im.improve_quality(R)["edits"][0]
+        self.assertEqual(e["outcome"], "accepted")
+        self.assertIn("night-c1-b1-1-retry", e["baselineRuns"])
+        self.assertNotIn("night-c1-b1-1", e["baselineRuns"])
+
+    def test_a_rerun_whose_judge_failed_twice_is_recorded_as_inconclusive(self):
+        R = FakeRoutine(self.cfg, "night", self.real_accept(
+            judge_fails=lambda lab: lab.startswith("night-c1-b1-1")))
+        r = im.improve_quality(R)
+        e = r["edits"][0]
+        self.assertEqual(e["outcome"], "inconclusive")
+        self.assertIn("the judge failed on 1 case(s) of night-c1-b1-1-retry: fix, and again on its retry",
+                      e["why"])
+        self.assertEqual(r["measured"], 1)
+        # Taken off the branch, and its attempt kept there for the next night.
+        self.assertEqual(sh(self.repo, "show", "eval/night:pkg/m.malloy"), "source: orders is t")
+        line = json.loads(sh(self.repo, "show", "eval/night:evals/attempts.jsonl").splitlines()[-1])
+        self.assertEqual((line["outcome"], line["issueIds"]), ("inconclusive", ["night:c1"]))
+        self.assertIn("again on its retry", line["failedRules"]["measured"])
+
+    def test_an_edit_costs_every_run_it_started_baseline_reruns_and_failed_runs_too(self):
+        R = FakeRoutine(self.cfg, "night", self.real_accept(cost=1.0))
+        r = im.improve_quality(R)
+        e = r["edits"][0]
+        # Five runs of the edit and four reruns of the baseline; the night's
+        # own run is the night's cost.
+        self.assertEqual((len(e["runs"]), len(e["baselineRuns"])), (5, 5))
+        self.assertEqual((e["costUsd"], r["costUsd"]), (9.0, 9.0))
+
+    def test_a_run_that_did_not_finish_is_still_paid_for(self):
+        R = FakeRoutine(self.cfg, "night", self.real_accept(cost=1.0, fails=("night-c1-b1-1",)))
+        r = im.improve_quality(R)
+        e = r["edits"][0]
+        self.assertEqual(e["outcome"], "skipped")
+        self.assertIn("the run night-c1-b1-1 did not finish", e["why"])
+        # The edit's two runs and the baseline rerun that failed part way.
+        self.assertEqual(e["costUsd"], 3.0)
 
     def test_a_rejected_edit_is_taken_off_and_its_attempt_is_kept(self):
         r, _ = self.go(accepted=False)

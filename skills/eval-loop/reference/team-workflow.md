@@ -110,9 +110,15 @@ diagnosis. For the largest cluster the model's repository owns:
    case sharing a tag with a target.
 4. `accept` checks the rules against the night's own run. When it needs more
    tries (one target needs 5 a side, more targets 3), the reruns it names are
-   run, on the main package for the baseline and on the experiment for the
-   edit, and it checks again. After two rounds of reruns the check is
+   run, and it checks again. The edit's reruns are on its experiment. The
+   baseline's are on a second experiment made from the commit the night
+   measured, because the main package may serve the edit by now (a watched
+   package serves the working tree). After two rounds of reruns the check is
    `--final`: kept, rejected, or inconclusive.
+   - A run whose judge failed on more than half its cases has no number. It is
+     run once more. When the judge fails again, the edit is inconclusive.
+   - When the baseline's runs did not all serve one model, the edit is
+     inconclusive.
 5. An accepted edit stays on the branch with the acceptance in its commit
    message. A rejected or inconclusive one is taken off. Either way the
    attempt is one line in `attempts.jsonl`, committed on that branch.
@@ -126,7 +132,9 @@ It needs the model's repository to have nothing uncommitted anywhere in it,
 and checks before the run starts, so a dirty repository costs nothing (exit 3).
 It costs the run, one improving agent per edit, two runs of the edit's
 cases, and the reruns the acceptance check asks for (at most two rounds, each
-at most six runs a side of the cases it names). `--max-cost-usd` covers all of it: no edit is tried once the run and the
+at most six runs a side of the cases it names). An edit's cost counts every
+run it started: the baseline's reruns, a judge retry, and a run that stopped
+part way. `--max-cost-usd` covers all of it: no edit is tried once the run and the
 edits so far have reached it. It is checked before each edit, so the last edit
 can pass it by what one edit costs. Each edit's cost is in the result file.
 
