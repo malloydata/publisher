@@ -73,7 +73,7 @@ import {
    UnconfiguredConnectionError,
 } from "../errors";
 import { logAxiosError, logger } from "../logger";
-import { redactConnectionSecretShapes, redactPgSecrets } from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 import { assertSafePackageName } from "../path_safety";
 import {
    assertAttachableCatalogName,
@@ -245,7 +245,7 @@ export async function isDatabaseAttached(
    } catch (error) {
       // Redact in case the error text carries a connection string.
       logger.warn("Failed to check existing databases", {
-         ...duckDBErrorLogFields(error, redactPgSecrets),
+         ...duckDBErrorLogFields(error, (s) => redactSecrets(s, "operator")),
       });
       return false;
    }
@@ -580,7 +580,9 @@ async function attachDatabasesToDuckDB(
             } catch (error) {
                // Kept in the record, so the next generation tries again.
                logger.warn(`Failed to detach removed database ${name}`, {
-                  ...duckDBErrorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, (s) =>
+                     redactSecrets(s, "operator"),
+                  ),
                });
             }
          }
@@ -655,7 +657,9 @@ async function attachDatabasesToDuckDB(
                // Attach errors echo the connection string (DuckDB embeds the
                // DSN).
                logger.error(`Failed to attach database ${attachedDb.name}`, {
-                  ...duckDBErrorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, (s) =>
+                     redactSecrets(s, "operator"),
+                  ),
                });
                throw new Error(
                   `Failed to attach database ${attachedDb.name}: ${(error as Error).message}`,
@@ -2022,7 +2026,9 @@ export function buildEnvironmentMalloyConfig(
                   connection: name,
                   origin,
                   instance: duckDBInstanceId(connection),
-                  ...duckDBErrorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, (s) =>
+                     redactSecrets(s, "operator"),
+                  ),
                },
             );
          });
@@ -2261,7 +2267,9 @@ export function buildEnvironmentMalloyConfig(
                      primary,
                      invalidatedInstanceOf(primary)?.instance,
                   ),
-                  ...duckDBErrorLogFields(error, redactPgSecrets),
+                  ...duckDBErrorLogFields(error, (s) =>
+                     redactSecrets(s, "operator"),
+                  ),
                },
             ),
          inFlight: duckDBCallsInFlight,
@@ -3048,7 +3056,7 @@ async function testDuckDBConnection(
          const errorMessage = `Attached database '${attachedDb.name}' (${attachedDb.type}) test failed: ${(error as Error).message}`;
          // A probe after a half-succeeded attach can carry the DSN, so redact
          // (the rethrow is redacted at the testConnectionConfig boundary).
-         logger.error(redactPgSecrets(errorMessage));
+         logger.error(redactSecrets(errorMessage, "operator"));
          failedAttachments.push(errorMessage);
       }
    }
@@ -3098,7 +3106,7 @@ export function redactTestFailure(message: string, config: unknown): string {
       const escaped = escapeSQL(secret);
       if (escaped !== secret) redacted = redacted.split(escaped).join("***");
    }
-   return redactConnectionSecretShapes(redacted);
+   return redactSecrets(redacted);
 }
 
 /**

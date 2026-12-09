@@ -28,11 +28,13 @@ import {
    StorageAccessDeniedError,
 } from "./errors";
 import { logger } from "./logger";
-import { redactSignedUrlParams, redactStorageUrls } from "./pg_helpers";
+import { REDACTION_PASSES_FOR_TESTS } from "./redaction";
 import { outcomeOf } from "./service/access_record";
 import type { ConnectionAdmin } from "./service/environment_ports";
 import { mapRunError } from "./service/query_execution";
 import { fakeOf } from "./test_helpers/store_fakes";
+
+const { redactSignedUrlParams, redactStorageUrls } = REDACTION_PASSES_FOR_TESTS;
 
 // DuckDB httpfs's texts, as it raises them (GCS through its https endpoint,
 // S3, and gs://), each followed by the statement it echoes.

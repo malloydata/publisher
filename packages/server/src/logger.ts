@@ -10,7 +10,7 @@ import {
 import { AxiosError } from "axios";
 import { RequestHandler } from "express";
 import winston from "winston";
-import { redactPgSecrets, redactSignedUrlParams } from "./pg_helpers";
+import { redactSecrets } from "./redaction";
 
 const isTelemetryEnabled = Boolean(externalEnv("OTEL_EXPORTER_OTLP_ENDPOINT"));
 
@@ -20,23 +20,9 @@ const MAX_MASK_DEPTH = 1000;
 /** What a value that cannot be read safely is logged as. */
 const UNREADABLE = "[Unreadable]";
 
-/**
- * Whether a string can hold anything {@link maskedString} masks: every signed
- * URL parameter has an `=` (or an encoded one: `%…3D`, or JSON-escaped
- * `\u003d`), S3's echo a `<`, a Postgres password `password=` or a URI's
- * `://`. One scan, so the strings of
- * an ordinary line cost nothing more.
- */
-const MAY_HOLD_SECRET = /[=%<]|:\/\/|\\u00/;
-
-/**
- * `s` with a signed URL's signature, credential or token and a Postgres
- * password masked.
- */
+/** `s` redacted for the operator ({@link redactSecrets}). */
 function maskedString(s: string): string {
-   if (!MAY_HOLD_SECRET.test(s)) return s;
-   const signed = redactSignedUrlParams(s);
-   return /:\/\/|password/i.test(signed) ? redactPgSecrets(signed) : signed;
+   return redactSecrets(s, "operator");
 }
 
 /** `value` as a masked string, for one that cannot be walked. Never throws. */
@@ -56,8 +42,8 @@ interface Walk {
 }
 
 /**
- * `value` with every string in it masked (a signed URL's secrets and a
- * Postgres password; {@link maskedString}), for a log line:
+ * `value` with every string in it masked ({@link maskedString}), for a log
+ * line:
  *
  * - The original is returned when nothing in it changes; otherwise a copy, so
  *   a caller's object is never altered. A cycle reads the copy.

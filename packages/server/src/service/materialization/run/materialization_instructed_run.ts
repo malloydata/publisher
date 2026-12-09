@@ -41,7 +41,7 @@ import type {
    SourceFailure,
 } from "../domain/types";
 import { errMessage } from "../../../utils";
-import { redactPgSecrets, redactStorageUrls } from "../../../pg_helpers";
+import { redactSecrets } from "../../../redaction";
 import { addressSQL, plannedAddressOf, type RunPlan } from "./run_plan";
 import { sourcesInBuildOrder } from "../domain/compiled_build_plan";
 import {
@@ -578,7 +578,7 @@ export function recordInstructedBuildFailure(
          ),
       );
    } catch {
-      reason = redactStorageUrls(redactPgSecrets(errMessage(buildErr)));
+      reason = redactSecrets(errMessage(buildErr));
    }
    // Classified against the upstreams that already failed in this run: a
    // dependent refused because its upstream failed fails for the upstream's

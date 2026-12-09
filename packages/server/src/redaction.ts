@@ -1,9 +1,10 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Credential redaction shared between `service/` (user-facing connections) and
-// `storage/` (materialization-storage catalog). Lives at `src/` root so neither
-// layer depends on the other.
+// The one redactor: every text that leaves the server (a response body, an MCP
+// answer, a log line, check mode's output, a stderr line) passes through
+// {@link redactSecrets}. It lives at `src/` root, and imports nothing, so every
+// layer and check mode's pre-logger path can use it.
 
 // Redact Postgres credentials from a string before it goes into a log line
 // or HTTP response body. Covers both libpq forms: keyword `password=...`
@@ -59,7 +60,7 @@
 // `(?:postgres|postgresql)://[^:/?#\s]*:[^@\s]+@`, case-insensitive) matches,
 // in one left-to-right pass (40,000 letters: 1.6s for the pass-1 regex, under
 // 1ms for its scanner). The keyword pass is linear and stays a regex.
-export function redactPgSecrets(s: string): string {
+function redactPgSecrets(s: string): string {
    return redactUserinfoPasswords(
       redactUserinfoPasswords(s, ANY_SCHEME_LAST_AT),
       PG_SCHEME_FIRST_AT,
@@ -240,6 +241,10 @@ const AUTHORIZATION_HEADER_PATTERN =
    /(["']?\bAuthorization["']?\s*[:=]\s*["']?)(?:[A-Za-z]+\s+)?[^\s"',;}]+/gi;
 const BEARER_TOKEN_PATTERN = /(\bBearer\s+)[A-Za-z0-9._~+/=-]+/gi;
 
+/** A bare JWT: a proxy's token, quoted without its header. */
+const JWT_PATTERN =
+   /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*/g;
+
 // A PEM block is the one secret shape with no field name in front of it: a
 // driver reporting "could not parse key: -----BEGIN RSA PRIVATE KEY----- ..."
 // carries the whole key as prose. Matched by its own delimiters instead.
@@ -310,11 +315,12 @@ function redactCredentialStatements(s: string): string {
  * Over-redaction is preferred to a leak: a field merely named `token` is masked
  * whether or not it held a credential.
  */
-export function redactConnectionSecretShapes(s: string): string {
+function redactConnectionSecretShapes(s: string): string {
    return redactPgSecrets(
       redactCredentialStatements(s)
          .replace(AUTHORIZATION_HEADER_PATTERN, "$1***")
          .replace(BEARER_TOKEN_PATTERN, "$1***")
+         .replace(JWT_PATTERN, "***")
          .replace(PEM_TERMINATED_PATTERN, "***")
          .replace(PEM_UNTERMINATED_PATTERN, "***")
          .replace(SECRET_QUOTED_PATTERN, "$1***")
@@ -332,7 +338,7 @@ const STORAGE_URL_PATTERN =
    /\b(?:gs|gcs|s3|s3a|s3n|r2|az|azure|abfss|hf|https?):\/\/[^\s'"`)\]}>]+/gi;
 
 /** The placeholder a redacted storage URL becomes. */
-export const REDACTED_STORAGE_URL = "<storage path>";
+const REDACTED_STORAGE_URL = "<storage path>";
 
 /**
  * `s` with every object-store or HTTP URL replaced by
@@ -341,7 +347,7 @@ export const REDACTED_STORAGE_URL = "<storage path>";
  * URL is hidden, a caller's own `read_parquet('https://…')` included: hiding
  * a URL loses only where it pointed.
  */
-export function redactStorageUrls(s: string): string {
+function redactStorageUrls(s: string): string {
    // Sentence punctuation after a URL stays: `gs://b/p.zip;` keeps its `;`.
    return s.replace(STORAGE_URL_PATTERN, (url) => {
       const trailing = /[.,;:!?]+$/.exec(url)?.[0] ?? "";
@@ -389,7 +395,7 @@ const S3_SIGNATURE_PROVIDED =
  * `<SignatureProvided>` echo masked: the log may keep a URL's bucket and path,
  * never a signature or token that grants access to it. Linear in `s`.
  */
-export function redactSignedUrlParams(s: string): string {
+function redactSignedUrlParams(s: string): string {
    return s
       .replace(SIGNED_URL_PARAM_ENCODED, "$1***")
       .replace(SIGNED_URL_PARAM_RAW, "$1***")
@@ -397,33 +403,88 @@ export function redactSignedUrlParams(s: string): string {
 }
 
 /**
- * The `PUBLISHER_INIT_FAILED` stderr line for `message`, with a Postgres
- * password and a signed URL's secrets masked: a startup failure can quote
- * either, and stderr is read by scripts and kept by process supervisors.
+ * Who reads a redacted text.
+ *
+ * - `caller`: a response body, an MCP answer, check mode's output (which shows
+ *   on a pull request). Every credential, and every object-store or HTTP URL.
+ * - `operator`: a log line, a stderr line, a digest input. Every credential,
+ *   a signed URL's credential parameters included; the URL itself is kept, so
+ *   an operator sees which object failed and the startup lines keep their
+ *   addresses.
+ */
+export type RedactionAudience = "caller" | "operator";
+
+/**
+ * Whether a text can hold anything {@link redactSecrets} masks. Every pass
+ * needs one of these: a `=` or `:` (a keyword, a JSON field, a header, a
+ * URI), a percent-encoded or JSON-escaped separator, S3's `<SignatureProvided>`,
+ * a bare `Bearer` or JWT, a PEM marker, or a `CREATE SECRET` / `ATTACH` statement.
+ */
+const MAY_HOLD_SECRET = /[=:%<]|\\u00|bearer|eyJ|-----BEGIN|secret|attach/i;
+
+/**
+ * `s` with every credential a connection, a URL or a driver's echo can carry
+ * masked: URI and libpq passwords, secret-named fields in JSON, keyword and
+ * quoted form, `Authorization` headers and bearer tokens, PEM private keys,
+ * the credential options of a DuckDB `CREATE SECRET` or `ATTACH`, and a
+ * signed URL's credential parameters. For the `caller` audience, every
+ * object-store or HTTP URL is replaced too. Over-redaction is the safe
+ * direction. Linear in `s`.
+ */
+export function redactSecrets(
+   s: string,
+   audience: RedactionAudience = "caller",
+): string {
+   if (!MAY_HOLD_SECRET.test(s)) return s;
+   const shapes = redactConnectionSecretShapes(s);
+   return redactSignedUrlParams(
+      audience === "caller" ? redactStorageUrls(shapes) : shapes,
+   );
+}
+
+/**
+ * `value` with every string in it, keys included, passed through
+ * {@link redactSecrets}: a JSON response body. Only arrays and plain objects
+ * are walked. The original is returned when nothing changes.
+ */
+export function redactSecretsDeep<T>(
+   value: T,
+   audience: RedactionAudience = "caller",
+): T {
+   if (typeof value === "string") return redactSecrets(value, audience) as T;
+   if (Array.isArray(value)) {
+      const items = value.map((v: unknown) => redactSecretsDeep(v, audience));
+      return (items.some((v, i) => v !== value[i]) ? items : value) as T;
+   }
+   if (value === null || typeof value !== "object") return value;
+   if (Object.getPrototypeOf(value) !== Object.prototype) return value;
+   let changed = false;
+   const out: Record<string, unknown> = {};
+   for (const [k, v] of Object.entries(value)) {
+      const key = redactSecrets(k, audience);
+      const item = redactSecretsDeep(v, audience);
+      if (key !== k || item !== v) changed = true;
+      out[key] = item;
+   }
+   return (changed ? out : value) as T;
+}
+
+/**
+ * The `PUBLISHER_INIT_FAILED` stderr line for `message`, redacted for the
+ * operator: a startup failure can quote a credential, and stderr is read by
+ * scripts and kept by process supervisors.
  */
 export function initFailedLine(message: string): string {
    return `PUBLISHER_INIT_FAILED error=${JSON.stringify(
-      redactSignedUrlParams(redactPgSecrets(message)),
+      redactSecrets(message, "operator"),
    )}\n`;
 }
 
-/**
- * Driver or warehouse text made safe for a response body, a stored record or
- * a log: every credential shape a connection can carry
- * ({@link redactConnectionSecretShapes}, the Postgres URL and keyword
- * passwords included), then every object-store or HTTP URL
- * ({@link redactStorageUrls}), signed or not.
- */
-export function redactDriverText(s: string): string {
-   return redactStorageUrls(redactConnectionSecretShapes(s));
-}
-
-/**
- * Text that may name an author's own URL (a finding about the URL an
- * extract reads) with every credential in it masked: each connection
- * credential shape, and each signed URL's credential parameters, the URL
- * itself kept so the author sees which one.
- */
-export function redactCredentials(s: string): string {
-   return redactSignedUrlParams(redactConnectionSecretShapes(s));
-}
+/** The passes {@link redactSecrets} composes, for their specs only. */
+export const REDACTION_PASSES_FOR_TESTS = {
+   redactPgSecrets,
+   redactConnectionSecretShapes,
+   redactStorageUrls,
+   redactSignedUrlParams,
+   REDACTED_STORAGE_URL,
+};

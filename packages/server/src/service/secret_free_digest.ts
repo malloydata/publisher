@@ -40,10 +40,7 @@ import { DuckDBConnection } from "@malloydata/db-duckdb";
 import { PostgresConnection } from "@malloydata/db-postgres";
 import { TrinoConnection } from "@malloydata/db-trino";
 import { type Connection, makeDigest } from "@malloydata/malloy";
-import {
-   redactConnectionSecretShapes,
-   redactSignedUrlParams,
-} from "../pg_helpers";
+import { redactSecrets } from "../redaction";
 
 type DigestPart = string | undefined;
 
@@ -61,7 +58,7 @@ const SECRET_SETTING =
  * private key.
  */
 export function withoutSecrets(text: string): string {
-   return redactSignedUrlParams(redactConnectionSecretShapes(text));
+   return redactSecrets(text, "operator");
 }
 
 /**
