@@ -2354,6 +2354,25 @@ export class ServiceUnavailableError extends Error {
    }
 }
 
+/**
+ * A query read an extract whose destination's catalog could not be read
+ * here, with no generation served here before to keep serving: what the
+ * catalog holds is not known, so the query is neither answered nor told
+ * the extract is unbuilt. A 503 to retry.
+ */
+export class ExtractCatalogUnreadableError extends ServiceUnavailableError {
+   override get kind(): "extract_catalog_unreadable" {
+      return "extract_catalog_unreadable";
+   }
+
+   readonly retryAfterSeconds = 5;
+
+   constructor(message: string) {
+      super(message);
+      this.name = "ExtractCatalogUnreadableError";
+   }
+}
+
 /** Raised to the route already classified (an exhausted pool, a DuckDB instance being replaced or lost), with a message written for the caller; never the plain ConnectionError a route builds from a driver's returned text. */
 export function isRaisedRefusal(
    error: unknown,
@@ -2762,6 +2781,7 @@ type ServiceUnavailableKind =
    | "database_busy"
    | "duckdb_instance_replacing"
    | "ducklake_catalog_unavailable"
+   | "extract_catalog_unreadable"
    | PackageAdmissionKind;
 type PayloadTooLargeKind = "payload_too_large" | "response_unserializable";
 
@@ -2848,6 +2868,7 @@ interface ErrorByKind {
    database_busy: DatabaseBusyError;
    duckdb_instance_replacing: DuckDBInstanceReplacingError;
    ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError;
+   extract_catalog_unreadable: ExtractCatalogUnreadableError;
    package_admission_refused: PackageAdmissionRefusedError;
    dry_run_capacity: DryRunCapacityError;
    payload_too_large: PayloadTooLargeError;
@@ -2959,6 +2980,7 @@ const ERROR_CLASSES: {
    database_busy: DatabaseBusyError,
    duckdb_instance_replacing: DuckDBInstanceReplacingError,
    ducklake_catalog_unavailable: DuckLakeCatalogUnavailableError,
+   extract_catalog_unreadable: ExtractCatalogUnreadableError,
    package_admission_refused: PackageAdmissionRefusedError,
    dry_run_capacity: DryRunCapacityError,
    payload_too_large: PayloadTooLargeError,
@@ -3707,6 +3729,17 @@ export const ERROR_TABLE: { [K in ErrorKind]: ErrorMapping<ErrorByKind[K]> } = {
          advice: "fixed",
          suggestions: [
             "Retry in a few seconds. The query itself is fine: the connection's DuckLake catalog is not attached on its DuckDB instance, and the next lookup opens a fresh one.",
+         ],
+      },
+      mcpSetup: "resource",
+   },
+   extract_catalog_unreadable: {
+      status: 503,
+      headers: (error) => ({ "Retry-After": String(error.retryAfterSeconds) }),
+      mcp: {
+         advice: "fixed",
+         suggestions: [
+            "Retry in a few seconds. The query itself is fine: the extract's destination catalog could not be read on this server just now.",
          ],
       },
       mcpSetup: "resource",

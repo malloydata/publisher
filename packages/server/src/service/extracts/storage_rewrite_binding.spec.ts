@@ -21,7 +21,7 @@ import { fileURLToPath, pathToFileURL } from "url";
 import { errorReason, internalErrorToHttpError } from "../../errors";
 import { managedSchemas, recordConnectionType } from "../connection_type";
 import { recordManagedScope } from "../dialects/ducklake_catalog";
-import { snapshotsChanging } from "../materialization/run/extract_catalog";
+import { snapshotsChangingTables } from "../materialization/run/extract_catalog";
 import {
    gateReadsOfSource,
    queryFilterReadsOfQuery,
@@ -76,7 +76,7 @@ const env = (
 ): ExtractEnvironment => ({
    ...(entriesAtLoad ? { entriesAtLoad: Promise.resolve(entriesAtLoad) } : {}),
    environmentName: "e",
-   snapshotsChanging,
+   snapshotsChangingTables,
    gateReads: (struct, modelDef) => gateReadsOfSource(struct, modelDef),
    queryFilterReads: (runnable) =>
       queryFilterReadsOfQuery(runnable, new Set(), {

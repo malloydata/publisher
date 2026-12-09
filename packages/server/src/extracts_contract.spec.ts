@@ -400,6 +400,7 @@ describe("the extracts contract", () => {
             "awaiting_build",
             "refused",
             "expired",
+            "catalog_unreadable",
          ]);
          expect(sorted(status.required ?? [])).toEqual(
             sorted(["address", "modelPath", "state", "target"]),

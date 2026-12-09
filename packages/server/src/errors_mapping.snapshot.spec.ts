@@ -58,6 +58,7 @@ import {
    MaterializedTableDropRefusedError,
    TableOwnershipError,
    BuildInstructionsInvalidError,
+   ExtractCatalogUnreadableError,
    ExtractDeclarationsRefusedError,
    ExtractDescribeOriginRefusedError,
    DuckDBQueryCrashedError,
@@ -507,6 +508,13 @@ const CASES: Array<[string, () => unknown]> = [
       () =>
          new ExtractDescribeOriginRefusedError(
             "'lake' is a DuckDB connection, which can read files when it describes a query: an extract's origin through a publisher proxy is never a DuckDB, DuckLake or MotherDuck connection",
+         ),
+   ],
+   [
+      "ExtractCatalogUnreadableError",
+      () =>
+         new ExtractCatalogUnreadableError(
+            "credible.orders cannot be read now: the destination's catalog could not be read: metadata read timed out. Retry shortly",
          ),
    ],
    [

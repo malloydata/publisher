@@ -2927,6 +2927,40 @@
       ]
     }
   },
+  "ExtractCatalogUnreadableError": {
+    "class": "ExtractCatalogUnreadableError",
+    "http": {
+      "status": 503,
+      "json": {
+        "code": 503,
+        "message": "credible.orders cannot be read now: the destination's catalog could not be read: metadata read timed out. Retry shortly"
+      },
+      "headers": {
+        "Retry-After": "5"
+      },
+      "logged": false,
+      "logs": []
+    },
+    "mcp": {
+      "message": "credible.orders cannot be read now: the destination's catalog could not be read: metadata read timed out. Retry shortly",
+      "suggestions": [
+        "Retry in a few seconds. The query itself is fine: the extract's destination catalog could not be read on this server just now."
+      ],
+      "logs": []
+    },
+    "mcpSetup": {
+      "message": "credible.orders cannot be read now: the destination's catalog could not be read: metadata read timed out. Retry shortly",
+      "suggestions": [
+        "Retry in a few seconds. The query itself is fine: the extract's destination catalog could not be read on this server just now."
+      ],
+      "logs": [
+        [
+          "warn",
+          "[MCP Tool executeQuery] model setup refused"
+        ]
+      ]
+    }
+  },
   "ExtractDeclarationsRefusedError": {
     "class": "ExtractDeclarationsRefusedError",
     "http": {
