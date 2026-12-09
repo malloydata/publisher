@@ -131,8 +131,8 @@ These are the rules the spec's `info` states, in the same words where they can b
   Malloy text that is not a file (a compile check's or a query's) is `source` or `query`. A hash is `…Hash` of what it
   hashes (a file's `contentHash`); a count ends in `Count` and a size in `Bytes`; a boolean has no `is` prefix. One word,
   one meaning: `origin` is provenance, `kind` is what a thing is (a persisted source's `persist`, `materialize`, `view`, `query` or `rollup`),
-  `live` is only the pseudo-version (serving from the source warehouse is `warehouse`), a version other than `live` is a
-  stored version, a source discovery shows is exposed, and `manifest` is a run's manifest, or an external file of the
+  `live` is the pseudo-version and, as a serving value, an answer read from the source warehouse rather than a stored
+  table (`Freshness.fallback`, a query path's `live`), a version other than `live` is a stored version, a source discovery shows is exposed, and `manifest` is a run's manifest, or an external file of the
   same entries that `manifestLocation` names; a report's structure is its `layout`. A connection's own settings keep
   their warehouse's words.
 - **Timestamps.** Every timestamp is an RFC 3339 `date-time` in UTC, read-only, and absent until it has a value, never
@@ -255,7 +255,7 @@ that answered, `latest` resolved), `rowLimit`, `rowLimitSource`, `rowLimitHit`, 
 with render metadata, that the renderer consumes, or `["sql"]` for the SQL that ran.
 
 `metadata.path` is the path report: what answered the query and why. `servedBy` names the table that answered, its
-`tier` (`database` or `storage`) and its `dataAsOf`, or `kind: live`. `considered` lists every materialized table the router tried, in order, each `used`
+`kind` (`source`, `view`, `query`, `rollup` or `extract`) and its `dataAsOf`, or `kind: live`. `considered` lists every materialized table the router tried, in order, each `used`
 or `skipped` with a `reason` from a closed list (`NOT_BUILT`, `NOT_SERVED`, `OPTED_OUT`, `MISSING_FIELD`,
 `SHAPE_MISMATCH`, `ROW_LEVEL_GATE`, `GRAIN_TOO_COARSE`, `TIME_ZONE`, `CROSS_CONNECTION`, `COUNT_SEMANTICS`,
 `COMPARISON_SEMANTICS`, `STALE`, `READ_FAILED`), the same values v0's path report gives. `notConsidered` names nearby tables

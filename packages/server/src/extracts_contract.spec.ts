@@ -74,11 +74,21 @@ const SHARED = [
    "ExtractNotice",
 ];
 
-/** A v1 component in v0's words: its table, destination, manifest and plan-entry names, and no `tableId`. */
-function inV0Words(schema: Schema): Schema {
+/**
+ * A v1 component in v0's words: its table, destination, manifest and
+ * plan-entry names, no `tableId`, and an instruction's `refresh` as v0's
+ * `mode`.
+ */
+function inV0Words(schema: Schema, name: string): Schema {
    const copy = structuredClone(schema);
    delete copy.properties?.tableId;
-   const text = JSON.stringify(copy)
+   let text = JSON.stringify(copy);
+   if (name === "ExtractInstruction") {
+      text = text
+         .replace('"refresh":{', '"mode":{')
+         .replaceAll("`refresh` `incremental`", "`mode` `incremental`");
+   }
+   text = text
       .replaceAll("tableName", "physicalTableName")
       .replaceAll("destinationName", "destination")
       .replaceAll("RunManifest", "BuildManifest")
@@ -98,7 +108,7 @@ describe("the extracts contract", () => {
    it("v0 and v1 declare the same extract components, bar each spec's table names", () => {
       for (const name of SHARED) {
          expect(v1[name]).toBeDefined();
-         expect(v0[name]).toEqual(inV0Words(v1[name]));
+         expect(v0[name]).toEqual(inV0Words(v1[name], name));
       }
       // v1 names the bound table by its tableId where it has one.
       expect(v1.ExtractStatus.properties?.tableId).toBeDefined();
@@ -233,10 +243,12 @@ describe("the extracts contract", () => {
             "extract",
          );
          const instruction = schemas.ExtractInstruction;
+         // v1 names the choice as a plan entry does, `refresh`.
+         const mode = name === "v0" ? "mode" : "refresh";
          expect(keys(instruction)).toEqual(
-            sorted(["generation", "mode", "base", "upstreams"]),
+            sorted(["generation", mode, "base", "upstreams"]),
          );
-         expect(instruction.properties?.mode?.enum).toEqual([
+         expect(instruction.properties?.[mode]?.enum).toEqual([
             "full",
             "incremental",
          ]);
@@ -1286,7 +1298,7 @@ describe("the extracts contract", () => {
          propertyOf(v1.SourceFailure, "reason")?.description,
       );
       expect(v1Reason).toContain(
-         "Present when the source was refused, or failed for a reason a client may branch on: the eligibility check's codes, the two build-time shape codes, the managed-build code `MANAGED_BUILD_DESTINATION_AMBIGUOUS`, and the extract build codes: `EXTRACT_PRECISION_LOST`, which the origin's data decides, so a rebuild can succeed once the data changes, `EXTRACT_MERGE_KEY_INVALID`, `EXTRACT_GENERATION_UNCONFIRMED` and `EXTRACT_BUILD_CONFLICT`.",
+         "Present when the source was refused, or failed for a reason a client may branch on: the eligibility check's codes, `MANAGED_BUILD_DESTINATION_AMBIGUOUS` among them, and the extract build codes: `EXTRACT_PRECISION_LOST`, which the origin's data decides, so a rebuild can succeed once the data changes, `EXTRACT_MERGE_KEY_INVALID`, `EXTRACT_GENERATION_UNCONFIRMED` and `EXTRACT_BUILD_CONFLICT`.",
       );
       expect(v1Reason).toContain(
          "a client treats a reason it does not know as a generic build failure",
