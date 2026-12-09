@@ -1,4 +1,13 @@
 CLEAN org/env/clean
+FAILS org/env/declarations
+  org/env/declarations/model.malloy:5 deprecated-persist-keys
+  org/env/declarations/model.malloy:9 storage-rewritten
+  org/env/declarations/model.malloy:11 persist-invalid
+  org/env/declarations/model.malloy:13 materialize-invalid
+  org/env/declarations/model.malloy:16 materialize-invalid
+  org/env/declarations/model.malloy:19 storage-rewritten
+  org/env/declarations/model.malloy:22 storage-rewritten
+  org/env/declarations/model.malloy:23 rollup-invalid
 FAILS org/env/mixed
   org/env/mixed/model.malloy:3 index-retired-key
   org/env/mixed/model.malloy:5 doc-invalid
@@ -14,6 +23,7 @@ FAILS org/env/near-miss
   org/env/near-miss/model.malloy:11 materialization-near-miss
   org/env/near-miss/model.malloy:13 annotation-gate-near-miss
   org/env/near-miss/model.malloy:15 test-invalid
+CLEAN org/env/notebook
 FAILS org/env/persist-keys
   org/env/persist-keys/positions.malloy:1 deprecated-persist-keys
   org/env/persist-keys/positions.malloy:5 deprecated-persist-keys

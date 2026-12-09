@@ -1,0 +1,14 @@
+>>>malloy
+## freshness.fallback="fail"
+##! experimental { persistence composite_sources }
+source: a is duckdb.sql("SELECT 1 AS x") extend {
+  #(rollup) grain=["x"] storage=""
+  measure: m is count()
+  #@ persist name="v"
+  view: v is { select: * }
+}
+>>>markdown
+A legacy notebook: Publisher builds no table from one, so it reads none of these.
+>>>malloy
+#(materialize) freshness.fallback="fail"
+source: b is a extend { dimension: z is 1 }

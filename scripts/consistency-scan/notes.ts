@@ -61,6 +61,9 @@ export function failLoudly(): void {
 
 /** The server modules the scanners read their rules from. */
 export async function openCheckout(checkout: string) {
+  // The server's check mode: its log goes to stderr, so a warning it logs
+  // while reading a note never lands in a scanner's JSON on stdout.
+  process.env.PUBLISHER_CHECK = "true";
   const server = path.resolve(checkout, "packages/server");
   const malloy = await import(
     path.join(server, "node_modules/@malloydata/malloy/dist/index.js")
@@ -71,7 +74,7 @@ export async function openCheckout(checkout: string) {
       ),
   );
   const load = (module: string) => import(path.join(server, "src", module));
-  const [reader, nearMiss, notebook, authorize, motly, freshness] =
+  const [reader, nearMiss, notebook, authorize, motly, freshness, declaration] =
     await Promise.all([
       load("service/annotation_reader.ts"),
       load("service/annotation_near_miss.ts"),
@@ -79,6 +82,7 @@ export async function openCheckout(checkout: string) {
       load("service/authorize.ts"),
       load("service/motly.ts"),
       load("service/materialization/domain/freshness.ts"),
+      load("service/materialization/plan/declaration.ts"),
     ]);
 
   /** Notes on one route read together, as Malloy merges a declaration's notes. */
@@ -116,13 +120,46 @@ export async function openCheckout(checkout: string) {
     }
   };
 
-  /** The first of `notes` whose own payload sets `path`, else the first: the line a finding names. */
+  /**
+   * The last of `notes` whose own payload sets one of `paths`, the one whose
+   * value the merge keeps, else the first: the line a finding names.
+   */
   const noteSetting = (
     notes: readonly PlacedNote[],
     route: string,
-    path: readonly string[],
+    ...paths: (readonly string[])[]
   ): PlacedNote =>
-    notes.find((note) => routeTag([note], route)?.has(...path)) ?? notes[0];
+    notes.findLast((note) => {
+      const tag = routeTag([note], route);
+      return paths.some((p) => tag?.has(...p));
+    }) ?? notes[0];
+
+  /**
+   * The server's `#@ persist` key findings on one declaration's notes
+   * (`persistKeysRetiredFindings`), each at the note that sets its key,
+   * written at the top or inside `persist { … }`.
+   */
+  const persistKeyFindings = (declaration: readonly PlacedNote[]) => {
+    const position = declaration[0]?.placement;
+    if (position !== "source" && position !== "view" && position !== "query")
+      return [];
+    const sigil = declaration.filter((n) => reader.routeOfNote(n.text) === "@");
+    if (sigil.length === 0) return [];
+    return (
+      reader.persistKeysRetiredFindings(annotationsOf(sigil), position) as {
+        code: string;
+        key?: string;
+        message: string;
+        rewrite?: string;
+      }[]
+    ).map((finding) => ({
+      ...finding,
+      note:
+        finding.key === undefined
+          ? sigil[0]
+          : noteSetting(sigil, "@", [finding.key], ["persist", finding.key]),
+    }));
+  };
 
   return {
     reader,
@@ -130,10 +167,12 @@ export async function openCheckout(checkout: string) {
     authorize,
     motly,
     freshness,
+    declaration,
     annotationsOf,
     fileNotes,
     routeTag,
     noteSetting,
+    persistKeyFindings,
   };
 }
 
@@ -242,6 +281,13 @@ function placedNotes(
     (t.channel ?? 0) === 0 &&
     !NOTE_TOKENS.has(symbol(t)) &&
     symbol(t) !== "EOF";
+  // The index of the first code token after each token (tokens.length when none).
+  const nextCode: number[] = new Array(tokens.length);
+  for (let i = tokens.length - 1, next = tokens.length; i >= 0; i--) {
+    nextCode[i] = next;
+    if (isCode(tokens[i])) next = i;
+  }
+  const codeAfter = (i: number): Token | undefined => tokens[nextCode[i]];
   // The braces a token is inside: a source's extension (`nested` inside a
   // join, or the inline source a query runs on), or a query.
   // `decl` is the last stage of a source's or a join's query, whose
@@ -258,7 +304,7 @@ function placedNotes(
       const t = tokens[j].text;
       if (t === "{") depth++;
       else if (t === "}" && --depth === 0) {
-        return tokens.slice(j + 1).find(isCode)?.text === "->";
+        return codeAfter(j)?.text === "->";
       }
     }
     return false;
@@ -311,7 +357,7 @@ function placedNotes(
         section.pop();
         inJoin = false;
       } else {
-        const next = tokens.slice(i + 1).find(isCode);
+        const next = codeAfter(i);
         const keyword = lower.replace(/:$/, "");
         if (lower.endsWith(":") || next?.text === ":")
           section[section.length - 1] = keyword;
@@ -351,9 +397,8 @@ function placedNotes(
       continue;
     }
     // The keyword the note annotates: the next statement keyword, else the section it is in.
-    let k = i + 1;
-    while (k < tokens.length && !isCode(tokens[k])) k++;
-    const target = `${url} ${k}`;
+    let k = nextCode[i];
+    const first = k;
     const inInclude = blocks.at(-1)?.kind === "include";
     while (
       !inInclude &&
@@ -364,10 +409,20 @@ function placedNotes(
     const nextWord = String(tokens[k]?.text ?? "")
       .toLowerCase()
       .replace(/:$/, "");
-    const after = tokens.slice(k + 1).find(isCode);
+    const after = codeAfter(k);
     const opens =
       String(tokens[k]?.text ?? "").endsWith(":") || after?.text === ":";
     const keyword = opens ? nextWord : section[section.length - 1];
+    // A note before a statement keyword is on the declaration after it, read
+    // with that declaration's own notes. A statement of two or more
+    // declarations fails the load on an owned route (statement-notes.ts),
+    // so its first is the one whose merge decides anything.
+    const declared = !opens
+      ? first
+      : String(tokens[k]?.text ?? "").endsWith(":")
+        ? nextCode[k]
+        : nextCode[nextCode[k]];
+    const target = `${url} ${declared}`;
     const block = blocks.at(-1);
     const where =
       block === undefined

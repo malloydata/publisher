@@ -88,10 +88,14 @@ function scanMalloy(path: string, text: string, out: Finding[]): void {
     failOnly
       ? group.text("fallback") === "fail"
       : freshness.freshnessValueProblem(group) !== undefined;
+  // Publisher builds no table from a `.malloynb` notebook: of these, a load
+  // reads only `#(index)` there.
+  const notebook = path.endsWith(".malloynb");
   for (const declaration of byTarget(notes.filter((n) => !n.output))) {
     const model = declaration[0].placement === "model";
     const routes = model ? { "": "model file ##" } : FRESHNESS_ROUTES;
     for (const [route, label] of Object.entries(routes)) {
+      if (notebook && route !== "index") continue;
       const onRoute = declaration.filter(
         (n) => reader.routeOfNote(n.text) === route,
       );
@@ -103,7 +107,17 @@ function scanMalloy(path: string, text: string, out: Finding[]): void {
       for (const p of paths) {
         const group = tag?.tag(...p);
         if (!group || !refused(group)) continue;
-        const note = noteSetting(onRoute, route, p);
+        // The key the server refuses first, as freshnessValueProblem reads them.
+        const key = (failOnly ? ["fallback"] : ["window", "fallback"]).find(
+          (k) =>
+            group.has(k) &&
+            freshness.freshnessKeyProblem(k, group.text(k)) !== undefined,
+        );
+        const note = noteSetting(
+          onRoute,
+          route,
+          key === undefined ? p : [...p, key],
+        );
         out.push({
           path,
           line: note.line,

@@ -12,15 +12,19 @@
 //
 // --md also scans the fenced code blocks of .md files (documentation).
 //
-// Exit code 1 when any old form is found, 0 otherwise, 2 on a usage error or
-// a crash.
+// A key inside `#@ persist { … }` on a view or a named query is listed as
+// `persist-retired-key`, the code the server fails it with: its rewrite moves
+// every key to `#(materialize)`. So is any other Publisher key `#@ persist`
+// carries there.
+//
+// Exit code 1 when any is found, 0 otherwise, 2 on a usage error or a crash.
 //
 // Notes are placed from Malloy's parse-step tokens (notes.ts), so a given's
 // note is checked as a given's and a block note is read like a line note.
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
-import { failLoudly, malloyFiles, openCheckout } from "./notes";
+import { byTarget, failLoudly, malloyFiles, openCheckout } from "./notes";
 
 failLoudly();
 
@@ -34,7 +38,8 @@ if (!checkout || roots.length === 0) {
   );
   process.exit(2);
 }
-const { nearMiss, fileNotes } = await openCheckout(checkout);
+const { nearMiss, fileNotes, persistKeyFindings } =
+  await openCheckout(checkout);
 const { ANNOTATION_OLD_KEY_FORM_CODE } = await import(
   resolve(checkout, "packages/server/src/service/old_key_forms.ts")
 );
@@ -98,6 +103,24 @@ for (const file of files(roots)) {
       message: f.message,
       rewrite: f.rewrite ?? "",
     });
+  }
+  // A key in `#@ persist { … }` on a view or a named query is reported by
+  // the server as persist-retired-key, in place of an old key form. A
+  // `.malloynb` notebook builds no table, so a load reads no persist there.
+  const builds = !file.endsWith(".malloynb");
+  for (const declaration of byTarget(
+    notes.filter((n) => builds && !n.output),
+  )) {
+    for (const f of persistKeyFindings(declaration)) {
+      if (f.code !== "persist-retired-key") continue;
+      found.push({
+        file,
+        line: f.note.line,
+        code: f.code,
+        message: f.message,
+        rewrite: f.rewrite ?? "",
+      });
+    }
   }
 }
 if (json) {
