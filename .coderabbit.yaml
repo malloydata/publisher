@@ -5,8 +5,8 @@
 # Reviews are advisory: nothing here approves, blocks or requests changes on a PR.
 #
 # CodeRabbit reviews a pull request on its own once, when it opens ready or is marked
-# ready. Later pushes are not reviewed on their own: comment `@coderabbitai review` (new
-# commits) or `@coderabbitai full review` (the whole pull request).
+# ready (a draft counts from then), and then pauses: comment `@coderabbitai review` (new
+# commits) or `@coderabbitai full review` (the whole pull request) for another.
 
 language: en-US
 
@@ -46,13 +46,16 @@ reviews:
 
   # Keep the comments and the walkthrough to what the author acts on: no "Prompt for
   # AI agents" block in each comment, no sequence diagrams, effort score, label
-  # suggestions or skip notices, and no offer to generate tests. The collapsed review
-  # details stay on: they show which guidelines and files a review used.
+  # suggestions, and no offer to generate tests. The walkthrough is open, not folded,
+  # so its summary is read; the review details inside it stay collapsed and show which
+  # guidelines and files a review used. Status messages stay on: when a review is
+  # skipped or paused, the walkthrough says why.
   enable_prompt_for_ai_agents: false
   sequence_diagrams: false
   estimate_code_review_effort: false
   suggested_labels: false
-  review_status: false
+  collapse_walkthrough: false
+  review_status: true
   review_details: true
   finishing_touches:
     unit_tests:
@@ -71,12 +74,17 @@ reviews:
     enabled: false
   fail_commit_status: false
 
-  # A non-draft pull request into the default branch is reviewed once, when it opens or is
-  # marked ready. A push after that is not reviewed until someone asks.
+  # A pull request into the default branch is reviewed once, when it opens ready or is
+  # marked ready, and then automatic reviews pause until someone asks. With
+  # `auto_incremental_review: false` CodeRabbit reviews only the first open, so a
+  # pull request opened as a draft (skipped) and marked ready later was never reviewed;
+  # marking it ready counts as a push. Pausing after one reviewed push keeps it to one
+  # automatic review per pull request.
   auto_review:
     enabled: true
     drafts: false
-    auto_incremental_review: false
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 1
 
   # No `pre_merge_checks` block: on per-review (consumption) billing CodeRabbit refuses
   # the whole review with "Consumption pre-merge execution is not available yet". The
