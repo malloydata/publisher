@@ -1238,8 +1238,10 @@ after a restart included, and on a running server alike, a generation bound ther
 above; with nothing bound, that extract alone is refused and the load succeeds. A generated
 extract's hold also needs its decision digest to match. Two cases give no address:
 
-- a connection the environment's configuration does not have: that extract is refused alone
-  (`extract-origin-unreachable`, 409 `EXTRACT_REFUSED`) whatever is bound, and the load succeeds;
+- a connection the environment's configuration does not have: `extract-origin-unconfigured`, a
+  declaration finding, which fails the load whatever is bound. Only a connection removed from the
+  configuration after the load leaves that extract refused alone (`extract-origin-unreachable`, 409
+  `EXTRACT_REFUSED`), until the next load fails;
 - a configuration that does not say which dataset it reaches (`extract-connection-identity-incomplete`):
   an author's or configuration's finding, which fails the load.
 

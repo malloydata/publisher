@@ -730,8 +730,10 @@ into serving ([the column contract](#the-column-contract-and-what-a-bind-checks)
 `materialization-table-incompatible` and the serve verdict names the columns. The
 `database-column-type-mismatch` warning is retained, no longer produced. One exception is a fact of
 what the build wrote, not a change: a column a DuckLake table holds as a `DOUBLE` whatever it was
-built as (a 128-bit integer) leaves the table serving, but never that column. Rebuilding the table
-clears it.
+built as (a 128-bit integer) leaves the table serving, but never that column. Rebuilding does not
+clear it: DuckLake writes a 128-bit integer as a `DOUBLE` on every build, so a fresh table holds
+the same `DOUBLE`. To serve the column, cast it in the source to a type DuckLake holds exactly,
+such as a 64-bit integer when its values fit.
 
 ### What moves an address
 
