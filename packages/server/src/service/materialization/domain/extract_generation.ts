@@ -20,6 +20,7 @@
 import type { components } from "../../../api";
 import type { BuildInstruction, ManifestEntry } from "./types";
 import type { TableKind } from "./vocabulary";
+import type { MarkRule } from "./watermark";
 
 type ExtractPlanWire = components["schemas"]["ExtractPlan"];
 type ExtractFields = components["schemas"]["ExtractManifestFields"];
@@ -380,6 +381,8 @@ export interface ExtractBuildOutcome {
    snapshot: number;
    /** The high-water mark an incremental extract's table reached. */
    watermark?: string;
+   /** The rule that placed the boundary an incremental generation recorded. */
+   markRule?: MarkRule;
    /** Each upstream the build read: another extract's generation, or a stored table. */
    upstreams?: ExtractUpstream[];
    schema: { name: string; type: string }[];
@@ -416,6 +419,7 @@ export function extractManifestEntry(
       ...(outcome.watermark !== undefined
          ? { watermark: outcome.watermark }
          : {}),
+      ...(outcome.markRule ? { markRule: outcome.markRule } : {}),
       ...(outcome.upstreams && outcome.upstreams.length > 0
          ? { upstreams: outcome.upstreams }
          : {}),

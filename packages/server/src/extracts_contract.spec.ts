@@ -275,6 +275,7 @@ describe("the extracts contract", () => {
                "snapshot",
                "base",
                "watermark",
+               "markRule",
                "upstreams",
             ]),
          );

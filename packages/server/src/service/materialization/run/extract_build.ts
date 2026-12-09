@@ -66,7 +66,9 @@ import {
    type Site,
    confirmedWithRowCount,
    fullGenerationCommit,
+   buildWatermark,
 } from "./extract_catalog";
+import { markRule } from "../domain/watermark";
 import {
    commitDelta,
    confirmDelta,
@@ -319,6 +321,8 @@ async function buildOne(
            nonce,
            context,
         );
+   // The rule its recorded boundary follows, when it records one.
+   const recorded = buildWatermark(order, now());
    return {
       order,
       dataAsOf,
@@ -328,6 +332,7 @@ async function buildOne(
       ...(result.watermark !== undefined
          ? { watermark: result.watermark }
          : {}),
+      ...(recorded ? { markRule: markRule(recorded.kind) } : {}),
       ...(chained
          ? {
               upstreams: upstreams.map((u) => ({
