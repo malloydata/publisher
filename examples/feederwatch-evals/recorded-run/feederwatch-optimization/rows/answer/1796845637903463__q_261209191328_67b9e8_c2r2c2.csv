@@ -1,0 +1,62 @@
+key,run_id,workflow_run_id,target,qid,attempt,split,verdict,passed,outcome,golden_revision,doubted,no_golden,final_query,answer_text,judge_reason,seconds,turns,tool_calls,cost_usd,input_tokens,output_tokens,entities_required,entities_delivered,retrieval,retrieval_recall,retrieval_needed,retrieval_found,golden_sha,model_gap,scorer,judge_votes,judge_agree,case_sha
+q-261209191328_67b9e8-c2r2c2|feederwatch-top-species-checklists-2023|0,q-261209191328_67b9e8-c2r2c2,261209191328_67b9e8,feederwatch,feederwatch-top-species-checklists-2023,0,dev,match,true,pass,1,false,false,"run: observations -> {
+  where: season_label = '2023-24', species.species_level_code != null
+  group_by: species.species_level_code
+  aggregate: checklist_count
+  order_by: checklist_count desc
+  limit: 8
+}","The five species reported on the most checklists in the 2023-24 season are the Dark-eyed Junco, House Finch, Downy Woodpecker, Northern Cardinal and Mourning Dove. The Junco's count differs slightly depending on how species are defined, as the last section below explains.
+
+| Rank | Species | Checklists |
+|---|---|---|
+| 1 | Dark-eyed Junco | 150,231 |
+| 2 | House Finch | 145,377 |
+| 3 | Downy Woodpecker | 145,180 |
+| 4 | Northern Cardinal | 142,659 |
+| 5 | Mourning Dove | 134,838 |
+
+Blue Jay is sixth, with 122,377 checklists.
+
+**Final query**
+```malloy
+run: observations -> {
+  where: season_label = '2023-24'
+  group_by: species.common_name, species.species_code
+  aggregate: checklist_count
+  order_by: checklist_count desc
+  limit: 5
+}
+```
+The version I ran used `limit: 8`, so I could see the next three species. The top five rows are identical.
+
+**Assumptions and caveats**
+- **Season:** I used `season_label = '2023-24'`, which is November 2023 to April 2024.
+- **Counting rule:** `checklist_count` counts distinct checklists with valid observation rows. A checklist with no valid birds isn't counted.
+- **Species definition:** the model counts a ""full species"" as the parent species for subspecies groups, and excludes hybrids, slashes and ""sp."" entries. Grouping by that definition (`species.species_level_code`) gives the same top five in the same order. The Junco rises to 154,160 and the Cardinal to 142,664, because subspecies groups roll up into the parent.","The answer's headline table matches the golden exactly: same five species, same order, and counts of 150,231, 145,377, 145,180, 142,659 and 134,838. These come from its query 1, grouped by species_code. The re-executed rows came from query 2, grouped by species_level_code. They give the same five species in the same order, and the Junco (154,160) and Cardinal (142,664) differ only because subspecies groups roll up. The answer discloses this rather than hedging. The headline commits to the golden's reading, so this is a match.",13.6,8,6,0.20422,141168,1773,"dimension:observations:season,dimension:species:common_name,measure:checklists:checklist_count,measure:observations:checklist_count","dimension:observations:season,measure:checklists:checklist_count,measure:observations:checklist_count",short,0.6666666666666666,3,2,c644b7bc2705aa47bc3bc06bfc1dfb21bc0c9feb5f698523b4725c1cc6a9b89a,,llm,match,,a2bc95ce5a5bd95788727cd47de30e1121c189641f4618281f63be1e2720b94d
+q-261209191328_67b9e8-c2r2c2|feederwatch-housing-density-2023|0,q-261209191328_67b9e8-c2r2c2,261209191328_67b9e8,feederwatch,feederwatch-housing-density-2023,0,holdout,match,true,pass,1,false,false,"run: observations -> {
+  where: season = 2023
+  group_by: sites.housing_density_label
+  aggregate: checklist_count
+  order_by: checklist_count desc
+}","For the 2023-24 season (season 2023, November 2023 to April 2024), the model returns five rows. Counts are distinct checklists, largest first:
+
+| Housing density | Checklists |
+|---|---|
+| Suburban | 82,792 |
+| Rural/suburban | 54,503 |
+| Rural | 47,192 |
+| No description filed | 32,620 |
+| Urban | 16,643 |
+
+The ""No description filed"" row is checklists from sites that gave no housing-density description that season. The model notes that about one in four site-seasons has no description, so those checklists have no density value.
+
+The counts only include checklists that have at least one valid observation. Checklists that reported no birds are excluded.
+
+```malloy
+run: observations -> {
+  where: season = 2023
+  group_by: sites.housing_density_label
+  aggregate: checklist_count
+  order_by: checklist_count desc
+}
+```","The re-executed rows match the golden exactly: Suburban 82,792, Rural/suburban 54,503, Rural 47,192, null/no description 32,620, Urban 16,643, in the required order. The answer labels the null bucket 'No description filed' and explains it, which is the rubric's 'no housing density recorded'. The rubric figures agree with the golden.",8.4,4,3,0.12831,78054,908,"dimension:observations:season,dimension:sites:housing_density_label,measure:checklists:checklist_count,measure:observations:checklist_count","dimension:observations:season,dimension:sites:housing_density_label,measure:checklists:checklist_count,measure:observations:checklist_count",complete,1.0,3,3,211558a30d10510f4deb952e8d4af83804989614f8826d3eb96c59ee209131a3,,llm,match,,237aa2e8ee2754cef6a86b9c86a40974fcfba01b38b9d2c26450db3e40b2795b

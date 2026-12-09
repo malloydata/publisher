@@ -130,6 +130,28 @@ also states 65. The key's value stays 65, and the repair waits for a person's re
 The loop stopped after one candidate (`budget_reached`). The next try, written in the
 candidate's note: the season line alone, then the `state_count` doc as its own small edit.
 
+### A second run, on a flaw planted on purpose
+
+**The flaw in this run was planted, for a demo.** Before run `261209191328_67b9e8`, the
+`species_richness` doc in the model repo was rewritten to say that "how many species" means
+distinct species codes, which also counts subspecies, hybrids and "sp." entries. That is false
+for this model. The app shows the same warning on the run and on its candidates.
+
+- **Baseline** (planted model, every question, twice): 35/40 and 33/40. Dev 23/26 and 22/26.
+- **Diagnose** grouped four failures on the species definition and blamed the model.
+- **Candidate 1** made the richness doc name itself the answer to "how many species". On its
+  focus questions it gained 2 and lost 2, net 0, and the judge doubted a key it lost.
+  Rejected.
+- **Candidate 2** put back the model's own line from before the plant. Checked on every
+  question: 37/40 twice, dev 26/26 and 25/26, holdout 6/7. After two rounds of reruns, the
+  target questions passed 10 of 10 tries, against 1 of 10 on the planted model. Dev went from
+  49 of 61 tries to 62 of 64: gained 4, lost 1, net +3. The holdout held.
+- **Kept**, with a written reason. The one loss, `top-species-checklists-2023`, was a
+  near_match in 2 of 8 tries, about how to name species in a ranking. The model allowed that
+  reading before the plant too.
+
+No confirm check was run. Candidate 2's own check already answered every question.
+
 ## 3. Latency: measured, then an improve loop
 
 The live replay timed each of the 18 workload queries 3 times, cold, on local DuckDB. Each query
@@ -252,7 +274,7 @@ this recording.
 
 ## What it cost
 
-About $66 of model spend:
+About $114 of model spend:
 
 | Part | Cost |
 |---|---|
@@ -260,6 +282,7 @@ About $66 of model spend:
 | The voided first attempt: four runs, judge check, diagnose | about $36 (the judge check prints no cost: about $8, estimated) |
 | The run recorded above: four runs, diagnose, six reruns | $29.38 |
 | The repair agent | not measured, about $1 |
+| The planted-flaw run: six full runs, two diagnoses, judge check, twelve reruns | $39.91 (plus the judge check: about $8, estimated) |
 
 The conducting agents' own model use is not in these figures.
 
@@ -283,7 +306,10 @@ above. The voided run stays in the record, shown as void.
   here. Verdicts, final queries, answers, judges' reasons and search results are all kept.
 - **The truth model and the data.** They need about 100 MB of Parquet, which is never
   committed (`../../feederwatch/scripts/fetch.sh`).
-- **The run folders** (answers per case, events, server roots). Everything the app reads is in
-  `rows/`.
+- **Per-question transcripts and server roots** in the run folders. `runs/<workflow id>/` keeps
+  each run's own record: `run.json`, `summary.json`, `events.jsonl`, the diagnoses, latency
+  results and rows, notes, key audits, acceptance files, and the loop's final state
+  (`R-state.json`). Home paths are written as `~`. The `artifacts/` folders (one transcript per
+  question, about 4 MB a run) and the server roots (134 MB) are left out.
 
-The package is about 6 MB, mostly search results per answer (`rows/search_hit`).
+The package is about 9.5 MB and `runs/` about 8 MB, mostly search results per answer (`rows/search_hit`).

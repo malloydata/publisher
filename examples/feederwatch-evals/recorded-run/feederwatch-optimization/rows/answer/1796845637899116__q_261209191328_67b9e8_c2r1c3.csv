@@ -1,0 +1,104 @@
+key,run_id,workflow_run_id,target,qid,attempt,split,verdict,passed,outcome,golden_revision,doubted,no_golden,final_query,answer_text,judge_reason,seconds,turns,tool_calls,cost_usd,input_tokens,output_tokens,entities_required,entities_delivered,retrieval,retrieval_recall,retrieval_needed,retrieval_found,golden_sha,model_gap,scorer,judge_votes,judge_agree,case_sha
+q-261209191328_67b9e8-c2r1c3|feederwatch-richness-2023|0,q-261209191328_67b9e8-c2r1c3,261209191328_67b9e8,feederwatch,feederwatch-richness-2023,0,dev,match,true,pass,1,false,false,"run: observations -> { group_by: season, season_label aggregate: species_richness, site_count where: season = 2023 }","**305 species** were reported to FeederWatch in the 2023-24 season.
+
+This uses the model's `species_richness` measure, which counts distinct full species. Subspecies groups and domestic types count as their parent species. Hybrids, slashes and ""sp."" entries are not counted, so a count of raw species names would come out higher. That definition is the model's own choice.
+
+The model names seasons by their start year, so 2023-24 is `season = 2023`. That season runs November 2023 to April 2024 and had 17,185 contributing sites.
+
+```malloy
+run: observations -> {
+  group_by: season, season_label
+  aggregate: species_richness, site_count
+  where: season = 2023
+}
+```
+
+I did not run a second recount of the 305, so it rests on the model's definition alone.
+
+**Next steps:** compare richness across seasons to see the trend, or break 2023-24 richness down by state or province.","The answer gives 305 species for season 2023 (2023-24), and the re-executed rows confirm species_richness = 305 for that season, exactly matching the golden and the rubric. The definition (full species only) is disclosed, and no different period or population is used.",6.7,5,3,0.153182,73346,708,"dimension:observations:season,measure:observations:species_richness","dimension:observations:season,measure:observations:species_richness",complete,1.0,2,2,ad0b0cb4516d3d59b4b89fc4fb91c3b3e10ad0401f771d2f8556a652b623da0e,,llm,match,,8369c6a8fd34ee586a71652b13abd7d019d44aa68010c336f1a54517620e19f9
+q-261209191328_67b9e8-c2r1c3|feederwatch-top-species-checklists-2023|0,q-261209191328_67b9e8-c2r1c3,261209191328_67b9e8,feederwatch,feederwatch-top-species-checklists-2023,0,dev,match,true,pass,1,false,false,"run: observations -> {
+  where: season_label = '2023-24'
+  group_by: species.common_name, species.species_code
+  aggregate: checklist_count
+  order_by: checklist_count desc
+  limit: 8
+}","The five species reported on the most checklists in the 2023-24 season (November 2023 to April 2024) are:
+
+| Species | Checklists |
+|---|---|
+| Dark-eyed Junco | 150,231 |
+| House Finch | 145,377 |
+| Downy Woodpecker | 145,180 |
+| Northern Cardinal | 142,659 |
+| Mourning Dove | 134,838 |
+
+Blue Jay is sixth with 122,377, so the cutoff is clear.
+
+- **What the count covers:** `checklist_count` counts distinct checklists using valid rows only. Checklists that reported no birds, or whose rows are all unvalidated, are excluded. The checklists source says that is about 11,000 of 982,000 checklists overall.
+- **Species grouping:** I grouped by `species.common_name`. The species list also holds slash and ""sp."" entries, but none of them reached the top eight.
+- **Checks:** I did not run a separate recount of the top species. Each row is already a distinct-checklist count, and the ranking is not close.
+
+```malloy
+run: observations -> {
+  where: season_label = '2023-24'
+  group_by: species.common_name, species.species_code
+  aggregate: checklist_count
+  order_by: checklist_count desc
+  limit: 8
+}
+```
+
+The query returns 8 rows. The five above are the top five.
+
+**Next steps:** I could compare these five against the 2022-23 season to see whether the ranking changed. I could also break the top species down by state or province.","The re-executed rows show the same five species in the same order with identical counts to the golden (150231, 145377, 145180, 142659, 134838). The rubric agrees with the golden, and the answer states the figures correctly with no hedging. The answer says it did not run a separate recount, but that does not change the result.",10.9,6,4,0.174019,105682,1243,"dimension:observations:season,dimension:species:common_name,measure:checklists:checklist_count,measure:observations:checklist_count","dimension:observations:season,measure:checklists:checklist_count,measure:observations:checklist_count",short,0.6666666666666666,3,2,c644b7bc2705aa47bc3bc06bfc1dfb21bc0c9feb5f698523b4725c1cc6a9b89a,,llm,match,,a2bc95ce5a5bd95788727cd47de30e1121c189641f4618281f63be1e2720b94d
+q-261209191328_67b9e8-c2r1c3|feederwatch-housing-density-2023|0,q-261209191328_67b9e8-c2r1c3,261209191328_67b9e8,feederwatch,feederwatch-housing-density-2023,0,holdout,match,true,pass,1,false,false,"run: observations -> {
+  where: season = 2023
+  group_by: sites.housing_density_label
+  aggregate: checklist_count
+  order_by: checklist_count desc
+}","2023-24 checklists (FeederWatch season 2023, November 2023 to April 2024), split by housing density around the site, largest first:
+
+| Housing density | Checklists |
+|---|---|
+| Suburban | 82,792 |
+| Rural/suburban | 54,503 |
+| Rural | 47,192 |
+| No site description (null) | 32,620 |
+| Urban | 16,643 |
+
+- **Missing descriptions:** The 32,620 ""null"" checklists come from site-seasons where the participant filed no site description, so their housing density is unknown. They are not a density category.
+- **What is counted:** The counts only include checklists with at least one valid bird observation. The model drops checklists that reported no birds or whose rows are all unvalidated.
+- **Why observations:** The `checklists` source has no join to site descriptions, so I used `observations`, which joins to `sites` and has its own `checklist_count`.
+
+```malloy
+run: observations -> {
+  where: season = 2023
+  group_by: sites.housing_density_label
+  aggregate: checklist_count
+  order_by: checklist_count desc
+}
+```","The re-executed rows match the golden exactly: Suburban 82792, Rural/suburban 54503, Rural 47192, null/no density 32620, Urban 16643, in the same largest-first order. The answer reports them faithfully, labels the null row as no site description, and uses the 2023 season filter, which matches the 2023-24 season.",9.7,4,3,0.132334,79353,1069,"dimension:observations:season,dimension:sites:housing_density_label,measure:checklists:checklist_count,measure:observations:checklist_count","dimension:observations:season,dimension:sites:housing_density_label,measure:checklists:checklist_count,measure:observations:checklist_count",complete,1.0,3,3,211558a30d10510f4deb952e8d4af83804989614f8826d3eb96c59ee209131a3,,llm,match,,237aa2e8ee2754cef6a86b9c86a40974fcfba01b38b9d2c26450db3e40b2795b
+q-261209191328_67b9e8-c2r1c3|feederwatch-urban-richness-2023|0,q-261209191328_67b9e8-c2r1c3,261209191328_67b9e8,feederwatch,feederwatch-urban-richness-2023,0,dev,match,true,pass,1,false,false,"run: observations -> {
+  where: season = 2023
+  group_by: sites.housing_density_label
+  aggregate: species_richness, site_count
+}","**204 species** were recorded at urban sites in the 2023-24 season.
+
+The model has no field called ""urban site"", so I took it to mean sites whose `sites.housing_density_label` is ""Urban"". I took the 2023-24 season to be `season = 2023`, because the model names seasons by their start year. In that group, 1,196 distinct sites submitted counts.
+
+- **Species definition:** `species_richness` counts distinct full species. Subspecies groups and domestic types count as their parent species. Hybrids, slashes and ""sp."" entries are not counted.
+- **Missing site descriptions:** About 3,000 of the season's sites (3,023 in the result) have no housing-density description. Any species seen only at those sites is not in the urban figure.
+- **Other density classes:** Suburban has 271 species, Rural/suburban 270 and Rural 256. The 3,023 sites with no description show 256 species.
+- **Checks:** I did not run a separate recount of the urban figure.
+
+Final query:
+
+```malloy
+run: observations -> {
+  where: season = 2023
+  group_by: sites.housing_density_label
+  aggregate: species_richness, site_count
+}
+```
+
+**Next steps:** I could compare urban richness with the other density classes across seasons. I could also check how much of the urban-versus-rural gap comes from urban sites being fewer, since species counts rise with the number of sites sampled.","The answer states 204 species for Urban sites in season 2023, and the re-executed row for Urban shows species_richness = 204, which equals the golden. The population (urban, 2023-24 season) matches the rubric, and the answer disclosed its interpretation of 'urban' and the season mapping. I did not weigh the definition terms further since the figure matches exactly.",8.9,5,3,0.160397,74526,967,"dimension:observations:season,dimension:sites:housing_density_label,measure:observations:species_richness","dimension:observations:season,dimension:sites:housing_density_label,measure:observations:species_richness",complete,1.0,3,3,ac22e661e89037848500c30f73529c87c35130f06a8313f57f3afe7376ef02fa,"urban site, on sites.housing_density_label; season naming (start year), on observations",llm,match,,c55885a9a901509e2e02460f1a345a4d76a800a043670b4a3bf52de78c26d57b
