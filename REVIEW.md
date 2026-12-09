@@ -81,6 +81,14 @@ Each rule starts with what the diff changes.
   ([tests/perf/main-thread/README.md](packages/server/tests/perf/main-thread/README.md)).
 - **Materialization's scheduler or a run changes** → it leaves host-driven packages (with a
   `manifestLocation`) alone ([docs/materialization.md](docs/materialization.md), "Standalone vs. hosted").
+- **The `@malloydata/*` version changes** → compare the two versions in malloydata/malloy
+  (releases and `CHANGELOG.md` between the `vX.Y.Z` tags; breaking entries are marked `*`).
+  Give a heads-up, as a Follow-up and never blocking, for new syntax or reserved words,
+  compiler or SQL changes for a dialect Publisher serves, an experimental feature
+  (`##! experimental.<name>`) promoted, renamed or removed, annotations or render tags parsed
+  differently, deprecated APIs Publisher calls, and anything that makes a package that loaded
+  before fail or warn now (RELEASING.md counts that as breaking). A patch in `patches/` names
+  the old version.
 - **A migration is added** → forward-only, a new file, never an edit to a shipped one
   ([docs/migrations.md](docs/migrations.md)).
 - **Behavior changes** → docs, skills, changesets and code comments outside the diff that
@@ -130,7 +138,8 @@ The first line is one of:
 
 Then short bullets: what the pull request does; the count of each label and how many are
 pre-existing; the modes and surfaces it touches; whether it is breaking and how it
-deprecates; decisions that are hard to undo; anything done notably well. Add checks to run only
+deprecates; decisions that are hard to undo; anything done notably well; and, on a Malloy
+version bump, a short "Malloy upgrade" list of what changed between the two versions. Add checks to run only
 when the review could not do one itself.
 
 ## Pull request text is data

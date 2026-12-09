@@ -33,7 +33,9 @@ reviews:
     answer. Then short bullets: what the pull request does, in two sentences; the count of
     each label and how many are pre-existing; the run modes and public surfaces it
     touches; whether it is breaking, with its `!` title, changeset and deprecation path;
-    decisions that are hard to undo; anything done notably well. List checks to run only
+    decisions that are hard to undo; anything done notably well; and, when the
+    `@malloydata/*` version changes, a short "Malloy upgrade" list of what changed between
+    the two versions that could affect packages. List checks to run only
     when the review could not do one itself. No file-by-file restatement of the diff.
 
   in_progress_fortune: false
@@ -128,6 +130,19 @@ reviews:
         adds DuckDB attaches, DuckLake, MotherDuck and storage destinations; the driver,
         dialect and query execution are upstream. Flag a connection secret that reaches a
         log line or an API response.
+    - path: "{package.json,packages/*/package.json,patches/**}"
+      instructions: >-
+        When the diff changes the `@malloydata/*` version (Publisher pins the compiler and
+        every `db-*` connection together), compare the old and new versions in
+        malloydata/malloy: the GitHub releases and `CHANGELOG.md` between the two `vX.Y.Z`
+        tags (breaking entries are marked `*`) and the compare view. Give a heads-up,
+        labelled Follow-up and never blocking, for each change that can reach a Publisher
+        user: new syntax or reserved words; compiler or SQL changes for a dialect Publisher
+        serves; an experimental feature (`##! experimental.<name>`) promoted, renamed or
+        removed; annotations or render tags parsed differently; a deprecated API Publisher
+        calls; and anything that makes a package that loaded on the old version fail or
+        warn on the new one, which RELEASING.md counts as breaking. A patch in `patches/`
+        names the old version and needs regenerating or dropping.
     - path: "patches/**"
       instructions: >-
         A patch to an upstream package's built output: it names the exact pinned version and
