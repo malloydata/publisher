@@ -614,12 +614,33 @@ function writtenKeys(own: readonly StorageNote[], route: string): WrittenKey[] {
                walk(node, true);
                continue;
             }
+            for (const sub of deletedPaths(node)) {
+               // A nested deletion (`-freshness.window`) removes that path
+               // from what an earlier note wrote.
+               for (const earlier of out) {
+                  if (
+                     earlier.key === key &&
+                     earlier.inPersist === inPersist &&
+                     earlier.node.has(...sub)
+                  ) {
+                     earlier.node = earlier.node.clone();
+                     earlier.node.delete(...sub);
+                  }
+               }
+            }
             out.push({ key, node, line: n.line, inPersist });
          }
       };
       walk(tag, false);
    }
    return out;
+}
+
+/** The path below `node` of each property a deletion (`-window`) removes. */
+function deletedPaths(node: Tag): string[][] {
+   return [...node.entries()].flatMap(([k, child]) =>
+      node.has(k) ? deletedPaths(child).map((sub) => [k, ...sub]) : [[k]],
+   );
 }
 
 /** A path as written, with its value or `{ … }` when it has one: for a warning. */
