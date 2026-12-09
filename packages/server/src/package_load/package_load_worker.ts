@@ -330,6 +330,8 @@ class ProxyConnection {
 
    /** A published version's accepted schemas, answering what drifted (see {@link Baseline}). */
    private readonly baseline: Baseline | undefined;
+   /** See the constructor's `lost`. */
+   private readonly lost: string | undefined;
 
    constructor(
       metadata: ConnectionMetadata,
@@ -337,8 +339,11 @@ class ProxyConnection {
       environmentScope: string,
       refresh?: SchemaRefresh,
       baseline?: Baseline,
+      /** Why the connection cannot be opened, when it is gone: every table is lost. */
+      lost?: string,
    ) {
       this.baseline = baseline;
+      this.lost = lost;
       this.name = metadata.name;
       this.dialectName = metadata.dialectName;
       this.digest = metadata.digest;
@@ -376,7 +381,14 @@ class ProxyConnection {
       schemas: Record<string, TableSourceDef>;
       errors: Record<string, string>;
    }> {
-      const fetched = await this.fetchWarehouseSchemas(tables, options);
+      const fetched = this.lost
+         ? {
+              schemas: {},
+              errors: Object.fromEntries(
+                 Object.keys(tables).map((key) => [key, this.lost!]),
+              ),
+           }
+         : await this.fetchWarehouseSchemas(tables, options);
       return this.baseline
          ? answerFromBaseline(this, tables, fetched, this.baseline)
          : fetched;
@@ -841,6 +853,36 @@ function baselineOf(
    };
 }
 
+/** Whether a baseline records any table on `connection`. */
+function recordsConnection(baseline: Baseline, connection: string): boolean {
+   return Object.keys(baseline.types).some((key) =>
+      key.startsWith(`${connection}:`),
+   );
+}
+
+/**
+ * The metadata a connection gone from the environment answers with: its
+ * record answers its tables (each lost), so its dialect only lets them
+ * compile, and no statement on it ever runs.
+ */
+function lostConnectionResponse(
+   name: string,
+   error: unknown,
+): ConnectionMetadataResponse & { lost: string } {
+   return {
+      type: "connection-metadata-response",
+      requestId: "",
+      ok: true,
+      metadata: {
+         name,
+         dialectName: "duckdb",
+         digest: "lost",
+         generation: -1,
+      },
+      lost: `could not connect: ${error instanceof Error ? error.message : String(error)}`,
+   };
+}
+
 /** The record's key for `tablePath` on `connection`, as it was recorded. */
 function recordKey(
    baseline: Baseline,
@@ -982,6 +1024,7 @@ function buildWorkerMalloyConfig(
             let pending = inflight.get(effectiveName);
             if (!pending) {
                pending = (async () => {
+                  const baseline = baselineOf(job);
                   const response = await callMain<ConnectionMetadataResponse>(
                      (requestId) => {
                         const req: ConnectionMetadataRequest = {
@@ -992,14 +1035,29 @@ function buildWorkerMalloyConfig(
                         };
                         port.postMessage(req);
                      },
-                  );
+                  ).catch((error: unknown) => {
+                     // A connection a published version's record holds tables
+                     // on, gone from the environment (a lost managed
+                     // destination): its tables are answered from the record,
+                     // each lost, so only what reads them is refused.
+                     if (
+                        !baseline ||
+                        !recordsConnection(baseline, effectiveName)
+                     ) {
+                        throw error;
+                     }
+                     return lostConnectionResponse(effectiveName, error);
+                  });
                   const proxy = recordConnectionType(
                      new ProxyConnection(
                         response.metadata,
                         job.requestId,
                         job.environmentName,
                         refresh,
-                        baselineOf(job),
+                        baseline,
+                        "lost" in response
+                           ? (response as { lost: string }).lost
+                           : undefined,
                      ),
                      response.metadata.connectionType,
                      {

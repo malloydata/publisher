@@ -27,6 +27,7 @@ import type { ColumnRecord } from "./column_record";
 import { MODEL_RECOMPILE_FAILED, Package } from "./package";
 import { PackageLoadPool } from "../package_load/package_load_pool";
 import { DuckDBConnection } from "@malloydata/db-duckdb";
+import { FixedConnectionMap, MalloyConfig } from "@malloydata/malloy";
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -309,6 +310,67 @@ describe("a tolerant load refuses only what no longer compiles", () => {
       expect(gone.message).not.toContain("x.csv");
       expect((await refusal(count(pkg, "a.malloy", "gone"))).status).toBe(409);
       expect(await count(pkg, "a.malloy", "ok")).toBe(2);
+   });
+
+   it("answers a connection gone from the environment from the record: only what reads it is refused", async () => {
+      const files = {
+         "a.malloy": [
+            "source: lost is lake.table('main.x')",
+            "source: over_lost is lost extend {}",
+            `source: ok is ${T}`,
+            "",
+         ].join("\n"),
+         "data/x.csv": XCSV,
+         "data/t.csv": CSV,
+      };
+      const create = async (withLake: boolean, columnRecord?: ColumnRecord) => {
+         const { dir, cleanup } = writeTempPackage(files, { name: "pkg" });
+         const duckdb = new DuckDBConnection("duckdb", ":memory:");
+         const lake = new DuckDBConnection("lake", ":memory:");
+         await lake.runSQL(
+            "CREATE OR REPLACE TABLE x AS SELECT 1 AS id, 'a' AS name",
+         );
+         const connections = new FixedConnectionMap(
+            new Map([
+               ["duckdb", duckdb],
+               ...(withLake ? [["lake", lake] as const] : []),
+            ]),
+            "duckdb",
+         );
+         const malloyConfig = new MalloyConfig({ connections: {} });
+         malloyConfig.wrapConnections(() => connections);
+         cleanups.push(async () => {
+            await duckdb.close();
+            await lake.close();
+            cleanup();
+         });
+         const pkg = await Package.create(
+            "env",
+            "pkg",
+            dir,
+            malloyConfig,
+            false,
+            {
+               versionId: "1.0.0",
+               tolerant: "origin",
+               ...(columnRecord ? { columnRecord } : {}),
+            },
+         );
+         cleanups.unshift(() => pkg.releaseConnections());
+         return pkg;
+      };
+      const accepted = await create(true);
+      const record = await accepted.getReadColumnRecord();
+      const pkg = await create(false, record);
+      expect(summary(pkg.getLoadFindings())).toEqual([
+         "source load-connection-unavailable lost",
+         "source load-dependency-refused over_lost",
+      ]);
+      expect(pkg.getLoadFindings()[0].detail).toMatchObject({
+         connection: "lake",
+      });
+      expect(await count(pkg, "a.malloy", "ok")).toBe(2);
+      expect((await refusal(count(pkg, "a.malloy", "lost"))).status).toBe(409);
    });
 
    it("refuses a source whose connection is lost as load-connection-unavailable; the rest serves", async () => {
