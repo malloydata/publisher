@@ -237,12 +237,14 @@ describe("P6-21: an object store's refusal", () => {
       expect((thrown as Error).message).not.toMatch(LEAKS);
    });
 
-   it("redactStorageUrls hides every object-store and HTTP URL", () => {
+   it("redactStorageUrls hides every storage location, not another link", () => {
       expect(
          redactStorageUrls(
-            "read 's3://b/k.parquet', gs://b/o and https://h.example/p?q=1 (x)",
+            "read 's3://b/k.parquet', gs://b/o, https://storage.googleapis.com/b/o and https://h.example/p?q=1 (x)",
          ),
-      ).toBe("read '<storage path>', <storage path> and <storage path> (x)");
+      ).toBe(
+         "read '<storage path>', <storage path>, <storage path> and https://h.example/p?q=1 (x)",
+      );
    });
 });
 

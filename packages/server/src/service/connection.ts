@@ -73,7 +73,7 @@ import {
    UnconfiguredConnectionError,
 } from "../errors";
 import { logAxiosError, logger } from "../logger";
-import { redactSecrets } from "../redaction";
+import { namesSecretConfigValue, redactSecrets } from "../redaction";
 import { assertSafePackageName } from "../path_safety";
 import {
    assertAttachableCatalogName,
@@ -3109,16 +3109,6 @@ export function redactTestFailure(message: string, config: unknown): string {
    return redactSecrets(redacted);
 }
 
-/**
- * Connection-config keys whose string values are credentials to remove whole.
- *
- * Excludes `connectionString` and `sasUrl` on purpose: their host and port are
- * what tells "wrong password" from "wrong host". The shape pass masks the
- * password or signature in place and leaves the rest readable.
- */
-const CONFIG_SECRET_KEY =
-   /pass(word)?|secret|private_?key|service_?account|access_?key|token|peaka_?key/i;
-
 /** Collects the credential strings a connection config carries. */
 function collectConfigSecrets(
    value: unknown,
@@ -3138,7 +3128,7 @@ function collectConfigSecrets(
       if (
          typeof v === "string" &&
          v.length >= 4 &&
-         CONFIG_SECRET_KEY.test(key)
+         namesSecretConfigValue(key)
       ) {
          out.add(v);
       } else {

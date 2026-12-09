@@ -1027,6 +1027,7 @@ export class EnvironmentStore
             } catch (error) {
                const message = redactSecrets(
                   error instanceof Error ? error.message : String(error),
+                  "operator",
                );
                logger.error(
                   `Failed to publish configured package "${configured.name}" as a version; skipping it`,
@@ -2901,7 +2902,10 @@ export class EnvironmentStore
          `Failed to download or mount location "${location}"`,
          extractErrorDataFromError(error),
       );
-      const message = redactSecrets(messageWithFilesystemCause(error));
+      const message = redactSecrets(
+         messageWithFilesystemCause(error),
+         "operator",
+      );
       for (const packageName of packageNames) {
          mountErrors.set(packageName, message);
       }

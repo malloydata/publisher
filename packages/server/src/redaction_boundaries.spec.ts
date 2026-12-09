@@ -25,7 +25,10 @@ import {
 } from "./errors";
 import { guardedEntries, logger, publisherLogFormat } from "./logger";
 import { classifyToolError } from "./mcp/handler_utils";
+import { getMalloyErrorDetails } from "./mcp/error_messages";
 import { jsonResource, jsonToolError } from "./mcp/tool_response";
+import { redactSecrets } from "./redaction";
+import { withoutSecrets } from "./service/secret_free_digest";
 
 /** Each form a credential takes in driver text, and the secret in it. */
 const FORMS: [string, string, string][] = [
@@ -239,4 +242,131 @@ describe("no error path bypasses the boundary", () => {
       walk(src);
       expect(offenders).toEqual([]);
    });
+});
+
+describe("forms masked beyond the original shape passes", () => {
+   const CASES: [string, string][] = [
+      ["password: hunter2 at login", "hunter2"],
+      ["secretAccessKey: AKIAhunter2", "AKIAhunter2"],
+      ['{"password": 123456789}', "123456789"],
+      ["passphrase=hunter2 for key", "hunter2"],
+      ["X-Peaka-Key: hunter2pk", "hunter2pk"],
+      ["x-api-key: hunter2ak", "hunter2ak"],
+   ];
+   for (const [text, secret] of CASES) {
+      it(text, () => {
+         expect(redactSecrets(text)).not.toContain(secret);
+         expect(redactSecrets(text, "operator")).not.toContain(secret);
+      });
+   }
+
+   it("leaves a diagnosis after a name that reads as prose", () => {
+      for (const prose of [
+         "Cannot parse privateKey: Unsupported key format",
+         "unexpected token: )",
+      ]) {
+         expect(redactSecrets(prose)).toBe(prose);
+      }
+   });
+});
+
+describe("a caller's text loses storage locations, not every link", () => {
+   it("keeps a documentation link, in an MCP suggestion too", () => {
+      const docs =
+         "See Sources: https://docs.malloydata.dev/documentation/language/source";
+      expect(redactSecrets(docs)).toBe(docs);
+      const answer = JSON.stringify(
+         jsonToolError(
+            "malloy://x",
+            getMalloyErrorDetails("executeQuery", "e/p", new Error("boom")),
+         ),
+      );
+      expect(answer).toContain("https://docs.malloydata.dev/documentation/");
+      expect(answer).not.toContain("<storage path>");
+   });
+
+   it("replaces every storage location", () => {
+      for (const url of [
+         "gs://b/org/x.parquet",
+         "s3://b/x.parquet",
+         "az://c/x.parquet",
+         "abfss://c@acct.dfs.core.windows.net/x",
+         "https://storage.googleapis.com/b/org/x.parquet",
+         "https://b.s3.us-east-1.amazonaws.com/x.parquet",
+         "https://acct.blob.core.windows.net/c/x.parquet",
+         "https://files.example.com/x.parquet?X-Amz-Signature=abc",
+         "https://files.example.com/x.parquet?sv=2024&sig=abc",
+      ]) {
+         expect(redactSecrets(`read ${url} failed`)).toBe(
+            "read <storage path> failed",
+         );
+      }
+   });
+});
+
+/**
+ * A connection digest is hashed into every stored table's address, so its
+ * input masking never changes: each input's masked form as the digest first
+ * computed it, the passes added since (a bare JWT, unquoted `:` values, new
+ * names) included in the inputs to show they do not apply.
+ */
+describe("a digest's input masking is frozen", () => {
+   const FROZEN: [string, string][] = [
+      [
+         "postgres://u:pw@h:5432/db?sslmode=require",
+         "postgres://u:***@h:5432/db?sslmode=require",
+      ],
+      [
+         "postgresql://u@h/db?password=pw&application_name=x",
+         "postgresql://u@h/db?password=***",
+      ],
+      [
+         "host=h port=5432 dbname=d user=u password='p w'",
+         "host=h port=5432 dbname=d user=u password=***",
+      ],
+      ["/data/lake.duckdb", "/data/lake.duckdb"],
+      ["md:my_db?motherduck_token=abc123", "md:my_db?motherduck_token=***"],
+      ["s3://bucket/path/file.parquet", "s3://bucket/path/file.parquet"],
+      [
+         "https://b.s3.amazonaws.com/x.parquet?X-Amz-Signature=sig&X-Amz-Credential=cred",
+         "https://b.s3.amazonaws.com/x.parquet?X-Amz-Signature=***&X-Amz-Credential=***",
+      ],
+      [
+         "https://acct.blob.core.windows.net/c/x?sv=2024&sig=abc&se=2025",
+         "https://acct.blob.core.windows.net/c/x?sv=2024&sig=***&se=***",
+      ],
+      [
+         "https://trino.example.com:8443/catalog",
+         "https://trino.example.com:8443/catalog",
+      ],
+      [
+         "https://u:pw@trino.example.com/catalog",
+         "https://u:***@trino.example.com/catalog",
+      ],
+      [
+         '{"privateKey":"-----BEGIN PRIVATE KEY-----\\nAAA\\n-----END PRIVATE KEY-----"}',
+         '{"privateKey":***}',
+      ],
+      ["Authorization: Bearer abc.def", "Authorization: ***"],
+      ["api_key=k1;token=t1;secret=s1", "api_key=***;token=***;secret=***"],
+      [
+         "CREATE SECRET s (TYPE s3, KEY_ID 'a', SECRET 'b')",
+         "CREATE SECRET s (TYPE s3, KEY_ID '***', SECRET '***')",
+      ],
+      [
+         "https://h/eyJhbGciOi.eyJzdWIiOiJ4.sig/db",
+         "https://h/eyJhbGciOi.eyJzdWIiOiJ4.sig/db",
+      ],
+      ["pass=p1 passphrase=p2 cookie=c1", "pass=p1 passphrase=p2 cookie=c1"],
+      [
+         "password: x secretAccessKey: y X-Peaka-Key: z",
+         "password: x secretAccessKey: y X-Peaka-Key: z",
+      ],
+      ['{"password": 12345}', '{"password": 12345}'],
+   ];
+   for (const [input, masked] of FROZEN) {
+      it(input, () => {
+         expect(withoutSecrets(input)).toBe(masked);
+      });
+   }
 });

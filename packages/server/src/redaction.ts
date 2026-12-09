@@ -163,27 +163,32 @@ function redactUserinfoPasswords(s: string, pass: UserinfoPass): string {
    return out + s.slice(copied);
 }
 
-// The secret-bearing field names across every connection type the API accepts,
-// as they appear when a driver or a serializer echoes the config it was handed.
-//
-// `password` is included even though redactPgSecrets has a `password=` pass:
-// that pass only matches the libpq `=` form, so a serialized config reporting
-// `"password":"..."` in JSON goes straight through it.
-//
-// Matched case-insensitively and in either casing convention, because the same
-// field arrives as `privateKey` from the API schema and `private_key` from a
-// driver that snake-cases its config before reporting it.
-const SECRET_FIELD_NAMES = [
+/**
+ * The one list of secret-bearing field names: a connection config's
+ * credentials, as a driver or a serializer echoes them, and the HTTP headers
+ * that carry one. Read by the shape passes below, by the logger's key mask
+ * ({@link isSecretFieldName}) and by the config value collector
+ * ({@link namesSecretConfigValue}).
+ *
+ * A name matches in either casing convention and case-insensitively, because
+ * the same field arrives as `privateKey` from the API schema, `private_key`
+ * from a driver that snake-cases its config, and `Private-Key` as a header.
+ */
+export const SECRET_FIELD_NAMES = [
    "password",
+   "passphrase",
+   "pass",
    "privateKey",
    "privateKeyPass",
    // Snowflake's `private_key_passphrase=`.
    "privateKeyPassphrase",
-   // ODBC's `PWD=` (SQL Server, Databricks), matched case-insensitively.
+   // ODBC's `PWD=` (SQL Server, Databricks).
    "pwd",
    // `api_key=`, `apiKey`, `apikey`.
    "apiKey",
+   "serviceAccount",
    "serviceAccountKeyJson",
+   "accessKey",
    "accessToken",
    "oauthClientSecret",
    "clientSecret",
@@ -194,32 +199,131 @@ const SECRET_FIELD_NAMES = [
    "connectionString",
    "token",
    "secret",
-];
+   // Credential-bearing HTTP headers.
+   "authorization",
+   "proxyAuthorization",
+   "cookie",
+   "setCookie",
+   "xApiKey",
+   "xPeakaKey",
+] as const;
 
-// A field assignment carrying one of the names above, in the three forms a
-// driver or a serializer produces: `"name": "value"` (JSON), `name=value`
-// (libpq keyword and query-string), and `name: value` where the value is
-// quoted.
+/** A name as {@link isSecretFieldName} compares it: lower case, no `_` or `-`. */
+function normalizedName(name: string): string {
+   return name.toLowerCase().replace(/[-_]/g, "");
+}
+
+const NORMALIZED_SECRET_NAMES: ReadonlySet<string> = new Set(
+   SECRET_FIELD_NAMES.map(normalizedName),
+);
+
+/** Whether a field or header name is one of {@link SECRET_FIELD_NAMES}. */
+export function isSecretFieldName(name: string): boolean {
+   return NORMALIZED_SECRET_NAMES.has(normalizedName(name));
+}
+
+/**
+ * The names whose value is kept readable in a connection config, because their
+ * host and port tell "wrong password" from "wrong host": the shape passes mask
+ * the credential inside them instead.
+ */
+const READABLE_CONFIG_NAMES: ReadonlySet<string> = new Set(
+   ["connectionString", "sasUrl"].map(normalizedName),
+);
+
+/**
+ * Whether a connection config key's string value is a credential to remove
+ * whole: the key CONTAINS one of {@link SECRET_FIELD_NAMES} (`aws_secret_key`,
+ * `private_key_id`, `db_pass`), except the readable ones. Wider than
+ * {@link isSecretFieldName} on purpose: it collects values to search for,
+ * where an extra value costs nothing.
+ */
+export function namesSecretConfigValue(key: string): boolean {
+   const k = normalizedName(key);
+   for (const name of NORMALIZED_SECRET_NAMES) {
+      if (!READABLE_CONFIG_NAMES.has(name) && k.includes(name)) return true;
+   }
+   return false;
+}
+
+/**
+ * The names a connection digest's shape pass masks: the list as it stood when
+ * digests were first computed. A digest is hashed into every stored table's
+ * address, so masking one more name would move the address of every table
+ * whose connection text carries it. A name added to the list later is left
+ * out here.
+ */
+const DIGEST_FIELD_NAMES = SECRET_FIELD_NAMES.filter(
+   (name) =>
+      ![
+         "passphrase",
+         "pass",
+         "serviceAccount",
+         "accessKey",
+         "authorization",
+         "proxyAuthorization",
+         "cookie",
+         "setCookie",
+         "xApiKey",
+         "xPeakaKey",
+      ].includes(name),
+);
+
+/**
+ * A Postgres parameter or setting name whose value a digest masks. Frozen
+ * with {@link DIGEST_FIELD_NAMES}, for the same reason; it matches by pattern
+ * (any `pass`, any `key` segment), which no list of names reproduces.
+ */
+export const DIGEST_SECRET_SETTING =
+   /pass(word)?|pwd|secret|token|credential|connection_?string|sas|(^|[_.])(api_?)?key(_?id)?([_.]|$)/i;
+
+// A field assignment carrying one of the names, in the forms a driver or a
+// serializer produces: `"name": "value"` (JSON), `name=value` (libpq keyword
+// and query-string), `name: 'value'` where the value is quoted, and
+// `"name": 123` where the key is quoted.
 //
-// A BARE `name: value` is deliberately NOT matched. Drivers write prose like
-// `Cannot parse privateKey: Unsupported key format`, where the text after the
-// colon is the explanation rather than the key -- matching it would redact the
-// diagnosis and leave the caller with `Cannot parse privateKey: *** key
-// format`. Quoting, or an `=`, is what distinguishes a value from a sentence.
-const NAME_ALTERNATION = SECRET_FIELD_NAMES.map((n) =>
-   // Accept camelCase and snake_case for the same field.
-   n.replace(/([A-Z])/g, "[_-]?$1"),
-).join("|");
+// A bare `name: value` is matched only for the names in
+// SECRET_COLON_NAMES. Drivers write prose like `Cannot parse privateKey:
+// Unsupported key format` or `unexpected token: )`, where the text after the
+// colon is the explanation rather than the value; the names that read as
+// prose are left out.
+function nameAlternation(names: readonly string[]): string {
+   return names
+      .map((n) =>
+         // Accept camelCase and snake_case for the same field.
+         n.replace(/([A-Z])/g, "[_-]?$1"),
+      )
+      .join("|");
+}
+
+const SECRET_COLON_NAMES = SECRET_FIELD_NAMES.filter(
+   (name) =>
+      ![
+         "privateKey",
+         "token",
+         "secret",
+         "pass",
+         "connectionString",
+         "serviceAccount",
+         "accessKey",
+         "authorization",
+         "proxyAuthorization",
+         "cookie",
+         "setCookie",
+      ].includes(name),
+);
 
 // Quoted value after `:` or `=`, e.g. "privateKey": "..." or privateKey='...'.
 //
 // Escape-aware in both quote styles, as redactPgSecrets is for single quotes. A
 // naive `"[^"]*"` would end at an escaped quote INSIDE the value and leak the
 // tail: `"password":"ab\"TAIL"` would keep `TAIL"`.
-const SECRET_QUOTED_PATTERN = new RegExp(
-   String.raw`(["']?(?:${NAME_ALTERNATION})["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')`,
-   "gi",
-);
+function secretQuotedPattern(names: readonly string[]): RegExp {
+   return new RegExp(
+      String.raw`(["']?(?:${nameAlternation(names)})["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')`,
+      "gi",
+   );
+}
 
 // Bare value after `=` only. The value class stops at the separators that end a
 // field in libpq keyword form and in ordinary prose, so a match cannot run past
@@ -229,8 +333,22 @@ const SECRET_QUOTED_PATTERN = new RegExp(
 // parameter (an Azure SAS URL's secret IS the `sig=` parameter after an `&`).
 // The cost is that a bare `a=1&b=2` following a secret-named field is swallowed
 // whole, which is the safe direction.
-const SECRET_BARE_PATTERN = new RegExp(
-   String.raw`(["']?(?:${NAME_ALTERNATION})["']?\s*=\s*)(?:[^,;\s}"']+)`,
+function secretBarePattern(names: readonly string[]): RegExp {
+   return new RegExp(
+      String.raw`(["']?(?:${nameAlternation(names)})["']?\s*=\s*)(?:[^,;\s}"']+)`,
+      "gi",
+   );
+}
+
+// An unquoted value after a quoted key's `:` (`"password": 12345`), and after
+// a bare key's `:` for the names that do not read as prose
+// (`secretAccessKey: AKIA…`, `X-Peaka-Key: …`).
+const SECRET_JSON_UNQUOTED_PATTERN = new RegExp(
+   String.raw`(["'](?:${nameAlternation(SECRET_FIELD_NAMES)})["']\s*:\s*)(?!["'])[^,;\s}\]"']+`,
+   "gi",
+);
+const SECRET_COLON_PATTERN = new RegExp(
+   String.raw`((?<![A-Za-z0-9])(?:${nameAlternation(SECRET_COLON_NAMES)})\s*:\s*)(?!["'\s])[^,;\s}"']+`,
    "gi",
 );
 
@@ -323,8 +441,33 @@ function redactConnectionSecretShapes(s: string): string {
          .replace(JWT_PATTERN, "***")
          .replace(PEM_TERMINATED_PATTERN, "***")
          .replace(PEM_UNTERMINATED_PATTERN, "***")
-         .replace(SECRET_QUOTED_PATTERN, "$1***")
-         .replace(SECRET_BARE_PATTERN, "$1***"),
+         .replace(SECRET_QUOTED, "$1***")
+         .replace(SECRET_BARE, "$1***")
+         .replace(SECRET_JSON_UNQUOTED_PATTERN, "$1***")
+         .replace(SECRET_COLON_PATTERN, "$1***"),
+   );
+}
+
+const SECRET_QUOTED = secretQuotedPattern(SECRET_FIELD_NAMES);
+const SECRET_BARE = secretBarePattern(SECRET_FIELD_NAMES);
+const DIGEST_QUOTED = secretQuotedPattern(DIGEST_FIELD_NAMES);
+const DIGEST_BARE = secretBarePattern(DIGEST_FIELD_NAMES);
+
+/**
+ * The shape pass a connection digest's inputs take: the passes, and the
+ * names, as they stood when digests were first computed (no bare JWT, no
+ * unquoted `:` values, {@link DIGEST_FIELD_NAMES}), so that no stored
+ * table's address moves when a pass is added for output.
+ */
+function digestSecretShapes(s: string): string {
+   return redactPgSecrets(
+      redactCredentialStatements(s)
+         .replace(AUTHORIZATION_HEADER_PATTERN, "$1***")
+         .replace(BEARER_TOKEN_PATTERN, "$1***")
+         .replace(PEM_TERMINATED_PATTERN, "***")
+         .replace(PEM_UNTERMINATED_PATTERN, "***")
+         .replace(DIGEST_QUOTED, "$1***")
+         .replace(DIGEST_BARE, "$1***"),
    );
 }
 
@@ -333,6 +476,7 @@ function redactConnectionSecretShapes(s: string): string {
  * whitespace or closing bracket. An httpfs read error quotes the object it
  * read, bucket and path included (`https://storage.googleapis.com/<bucket>/
  * <org>/<database>/…`), and DuckDB echoes the statement, the same URL in it.
+ * An HTTP URL is a storage location only by {@link isStorageHttpUrl}.
  */
 const STORAGE_URL_PATTERN =
    /\b(?:gs|gcs|s3|s3a|s3n|r2|az|azure|abfss|hf|https?):\/\/[^\s'"`)\]}>]+/gi;
@@ -340,16 +484,35 @@ const STORAGE_URL_PATTERN =
 /** The placeholder a redacted storage URL becomes. */
 const REDACTED_STORAGE_URL = "<storage path>";
 
+/** An object store's HTTP host: GCS, S3, Azure Blob and Data Lake, R2, Spaces, Hugging Face. */
+const STORAGE_HOST =
+   /(^|\.)storage\.(googleapis|cloud\.google)\.com$|(^|\.)s3([.-][a-z0-9-]+)*\.amazonaws\.com(\.cn)?$|\.(blob|dfs)\.core\.windows\.net$|\.r2\.cloudflarestorage\.com$|\.digitaloceanspaces\.com$|(^|\.)huggingface\.co$/i;
+
+/** A query parameter that only a presigned or SAS URL carries. */
+const PRESIGNED_PARAM =
+   /[?&](x-amz-signature|x-amz-credential|x-goog-signature|x-goog-credential|sig|se|sv)=/i;
+
 /**
- * `s` with every object-store or HTTP URL replaced by
- * {@link REDACTED_STORAGE_URL}: driver text that reaches a response body must
- * not name a bucket, an organization's or a database's storage path. Any
- * URL is hidden, a caller's own `read_parquet('https://…')` included: hiding
- * a URL loses only where it pointed.
+ * Whether an `http(s)` URL names a storage location: an object store's host,
+ * or a presigned or SAS query. Any other HTTP URL (a docs link, a service
+ * endpoint) is not one.
+ */
+function isStorageHttpUrl(url: string): boolean {
+   const host = /^https?:\/\/(?:[^@/?#]*@)?([^/:?#]+)/i.exec(url)?.[1] ?? "";
+   return STORAGE_HOST.test(host) || PRESIGNED_PARAM.test(url);
+}
+
+/**
+ * `s` with every storage location replaced by {@link REDACTED_STORAGE_URL}:
+ * driver text that reaches a response body must not name a bucket, an
+ * organization's or a database's storage path. Every `gs://`, `s3://`,
+ * `az://`, `abfss://` (and like) URL is one; an HTTP URL is one by
+ * {@link isStorageHttpUrl}, so a documentation link survives.
  */
 function redactStorageUrls(s: string): string {
    // Sentence punctuation after a URL stays: `gs://b/p.zip;` keeps its `;`.
    return s.replace(STORAGE_URL_PATTERN, (url) => {
+      if (/^https?:/i.test(url) && !isStorageHttpUrl(url)) return url;
       const trailing = /[.,;:!?]+$/.exec(url)?.[0] ?? "";
       return REDACTED_STORAGE_URL + trailing;
    });
@@ -406,13 +569,14 @@ function redactSignedUrlParams(s: string): string {
  * Who reads a redacted text.
  *
  * - `caller`: a response body, an MCP answer, check mode's output (which shows
- *   on a pull request). Every credential, and every object-store or HTTP URL.
- * - `operator`: a log line, a stderr line, a digest input. Every credential,
- *   a signed URL's credential parameters included; the URL itself is kept, so
- *   an operator sees which object failed and the startup lines keep their
- *   addresses.
+ *   on a pull request). Every credential, and every storage location.
+ * - `operator`: a log line, a stderr line. Every credential, a signed URL's
+ *   credential parameters included; the URL itself is kept, so an operator
+ *   sees which object failed and the startup lines keep their addresses.
+ * - `digest`: a connection digest's input. As `operator`, with the passes and
+ *   names frozen when digests were first computed ({@link digestSecretShapes}).
  */
-export type RedactionAudience = "caller" | "operator";
+export type RedactionAudience = "caller" | "operator" | "digest";
 
 /**
  * Whether a text can hold anything {@link redactSecrets} masks. Every pass
@@ -428,7 +592,7 @@ const MAY_HOLD_SECRET = /[=:%<]|\\u00|bearer|eyJ|-----BEGIN|secret|attach/i;
  * quoted form, `Authorization` headers and bearer tokens, PEM private keys,
  * the credential options of a DuckDB `CREATE SECRET` or `ATTACH`, and a
  * signed URL's credential parameters. For the `caller` audience, every
- * object-store or HTTP URL is replaced too. Over-redaction is the safe
+ * storage location is replaced too. Over-redaction is the safe
  * direction. Linear in `s`.
  */
 export function redactSecrets(
@@ -436,7 +600,10 @@ export function redactSecrets(
    audience: RedactionAudience = "caller",
 ): string {
    if (!MAY_HOLD_SECRET.test(s)) return s;
-   const shapes = redactConnectionSecretShapes(s);
+   const shapes =
+      audience === "digest"
+         ? digestSecretShapes(s)
+         : redactConnectionSecretShapes(s);
    return redactSignedUrlParams(
       audience === "caller" ? redactStorageUrls(shapes) : shapes,
    );

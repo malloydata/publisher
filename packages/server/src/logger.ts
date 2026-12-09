@@ -10,7 +10,7 @@ import {
 import { AxiosError } from "axios";
 import { RequestHandler } from "express";
 import winston from "winston";
-import { redactSecrets } from "./redaction";
+import { isSecretFieldName, redactSecrets } from "./redaction";
 
 const isTelemetryEnabled = Boolean(externalEnv("OTEL_EXPORTER_OTLP_ENDPOINT"));
 
@@ -382,38 +382,9 @@ export function formatDuration(durationMs: number): string {
    return `${durationMs.toFixed(2)}ms`;
 }
 
-// Keys whose values are masked before reaching a log transport: connection
-// credentials in request/response bodies, and credential headers in axios
-// error logs. Matched case-insensitively, so header casing cannot slip by.
-export const SENSITIVE_KEY_NAMES = [
-   // connection config credentials
-   "password",
-   "connectionString",
-   "serviceAccountKeyJson",
-   "privateKey",
-   "privateKeyPass",
-   "secret",
-   "secretAccessKey",
-   "sessionToken",
-   "sasUrl",
-   "clientSecret",
-   "oauthClientSecret",
-   "peakaKey",
-   "token",
-   "accessToken",
-   "apiKey",
-   "api_key",
-   // credential-bearing HTTP headers
-   "authorization",
-   "proxy-authorization",
-   "cookie",
-   "set-cookie",
-   "x-api-key",
-];
-const SENSITIVE_KEYS: ReadonlySet<string> = new Set(
-   SENSITIVE_KEY_NAMES.map((name) => name.toLowerCase()),
-);
-
+// A key naming a credential (redaction.ts SECRET_FIELD_NAMES: connection
+// credentials in request/response bodies, credential headers in axios error
+// logs) has its value masked before it reaches a log transport.
 const REDACTED = "[REDACTED]";
 
 /** Longest body, as serialized JSON, the access log carries whole. */
@@ -463,7 +434,7 @@ export function redactSensitive(
    }
    const result: Record<string, unknown> = {};
    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-      result[key] = SENSITIVE_KEYS.has(key.toLowerCase())
+      result[key] = isSecretFieldName(key)
          ? REDACTED
          : redactSensitive(val, seen);
    }
