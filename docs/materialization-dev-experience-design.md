@@ -59,7 +59,7 @@ pure function, `materializationSummary(pkg)`, joins them into a row per `#(mater
 | `name`, `destination` |                                                               |
 | `tier`                | `database`, `storage`                                         |
 | `mode`                | see [step 2.3](#3-bind-and-serve-through-the-real-router)     |
-| `state`               | `built`, `awaiting_build`, `refused`, `failed`, in every mode |
+| `state`               | `bound`, `awaiting_build`, `refused`, `failed`, in every mode |
 | `serves`              | `serves`, `live`, or `not_judged` for a refused item          |
 | `reason`, `fix`       | from the verdict                                              |
 | `facts`               | what a simulation [fills in](#5-gaps-and-how-each-is-filled)  |

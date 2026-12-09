@@ -1536,7 +1536,7 @@ describe("PackageController.dryRunPackage", () => {
       const summary = {
          mode: "local",
          counts: {
-            built: 0,
+            bound: 0,
             awaiting_build: 1,
             not_buildable: 0,
             refused: 0,

@@ -361,11 +361,11 @@ source: totals is raw extend {
       expect(rollup).toMatchObject({ state: "awaiting_build" });
       // A dry run builds and binds nothing: no item claims a table.
       for (const item of summary.items) {
-         expect(item.state).not.toBe("built");
+         expect(item.state).not.toBe("bound");
          expect(item.serves).not.toBe("serves");
          expect(item.facts).toBeUndefined();
       }
-      expect(summary.counts.built).toBe(0);
+      expect(summary.counts.bound).toBe(0);
       expect(summary.counts.refused).toBe(1);
       // The planned items' content addresses are the plan's.
       const planned = Object.values(

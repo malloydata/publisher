@@ -10950,7 +10950,7 @@ components:
       readOnly: true
       description: "A loaded version's materialized items (each `#(materialize)` or `#@ persist` source, `#@ persist` view
         or named query, and `#(rollup)`) as counts by `state`, and the items queries are not answered from a table for
-        right now (any not `built`, or built and answered live), each with its reason code. The same shape and values as
+        right now (any not `bound`, or bound and answered live), each with its reason code. The same shape and values as
         v0's `PackageStatusEntry.materializationDigest`, without v0's `tier`, which is always `database` there. Absent when the version materializes nothing."
       required:
         - mode
@@ -10970,13 +10970,13 @@ components:
         counts:
           type: object
           required:
-            - built
+            - bound
             - awaiting_build
             - not_buildable
             - refused
             - failed
           properties:
-            built:
+            bound:
               type: integer
             awaiting_build:
               type: integer
@@ -11018,7 +11018,7 @@ components:
               state:
                 type: string
                 enum:
-                  - built
+                  - bound
                   - awaiting_build
                   - not_buildable
                   - refused

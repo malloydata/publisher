@@ -199,7 +199,7 @@ describe("Materialization Commands", () => {
         kind: "materialize",
         tier: "storage",
         destination: "lake",
-        state: "built",
+        state: "bound",
         serves: "serves",
       },
     ]);
@@ -220,7 +220,7 @@ describe("Materialization Commands", () => {
         name: "orders",
         kind: "persist",
         tier: "database",
-        state: "built",
+        state: "bound",
         serves: "live",
         reason: "served_copy",
       },
@@ -238,7 +238,7 @@ describe("Materialization Commands", () => {
     name,
     kind: "persist",
     tier: "database",
-    state: "built",
+    state: "bound",
     serves: "live",
     reason,
     ...(sourceEntityId && { sourceEntityId }),
@@ -309,7 +309,7 @@ describe("Materialization Commands", () => {
           kind: "persist",
           tier: "database",
           destination: "warehouse",
-          state: "built",
+          state: "bound",
           serves: "live",
           reason: "inherited_gate",
           fixes: ["Move the gate onto the source itself."],
@@ -317,7 +317,7 @@ describe("Materialization Commands", () => {
       ]),
     ).toEqual([
       "view orders -> by_month (storage): awaiting build; served from its table once built",
-      "persist orders (database on warehouse): built; answered live, reason inherited_gate; fix: Move the gate onto the source itself.",
+      "persist orders (database on warehouse): bound; answered live, reason inherited_gate; fix: Move the gate onto the source itself.",
     ]);
   });
 

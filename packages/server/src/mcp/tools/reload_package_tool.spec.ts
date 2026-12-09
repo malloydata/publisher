@@ -321,7 +321,7 @@ describe("reload_package tool", () => {
    it("carries the materialization summary when the package materializes anything", async () => {
       const summary = {
          mode: "local",
-         counts: { built: 0, awaiting_build: 1, refused: 0, failed: 0 },
+         counts: { bound: 0, awaiting_build: 1, refused: 0, failed: 0 },
          items: [
             {
                name: "orders",

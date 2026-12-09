@@ -427,7 +427,7 @@ describe("materialization notes", () => {
    const summary = {
       mode: "local" as const,
       counts: {
-         built: 0,
+         bound: 0,
          awaiting_build: 1,
          not_buildable: 0,
          refused: 1,

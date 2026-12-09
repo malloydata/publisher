@@ -1914,7 +1914,7 @@ paths:
         stored source's named views compiled against a compile-only served copy (no table is built),
         and `materializationSummary`, one line per materialized item as the publish would leave
         it, in the shape a package's serving state carries. Since the dry run builds and binds
-        nothing, no item is `built` and none `serves`: each is `awaiting_build` (with `serves`
+        nothing, no item is `bound` and none `serves`: each is `awaiting_build` (with `serves`
         `after_build`, or `live` and the reason it would answer live), `not_buildable`, or
         `refused` with its reason. The tree's `publisher.json`
         must declare a valid version, as a versioned publish requires (400
@@ -5928,9 +5928,9 @@ components:
     MaterializationStateCounts:
       type: object
       description: How many items are in each `MaterializationItem.state`.
-      required: [built, awaiting_build, not_buildable, refused, failed]
+      required: [bound, awaiting_build, not_buildable, refused, failed]
       properties:
-        built:
+        bound:
           type: integer
         awaiting_build:
           type: integer
@@ -6049,9 +6049,9 @@ components:
           $ref: "#/components/schemas/MaterializationMode"
         state:
           type: string
-          enum: [built, awaiting_build, not_buildable, refused, failed]
+          enum: [bound, awaiting_build, not_buildable, refused, failed]
           description: >-
-            `built`: a table for it is bound. `awaiting_build`: it is valid
+            `bound`: a table for it is bound. `awaiting_build`: it is valid
             and planned, no table is bound yet, and a build would make one.
             `not_buildable`: it is planned, but a build skips it here for
             `reason` (`connection_cannot_hold_table`,
@@ -6139,7 +6139,7 @@ components:
       type: object
       description: >-
         A package's `MaterializationSummary` cut down for a poll: counts of
-        every item by state, and the items that are not `built`, or are built
+        every item by state, and the items that are not `bound`, or are bound
         and answered live, each with its reason code. An item off the
         package's published surface is counted in `hiddenNotServed` rather
         than named. Built from the same function as the summary.
@@ -6181,7 +6181,7 @@ components:
                 enum: [database]
               state:
                 type: string
-                enum: [built, awaiting_build, not_buildable, refused, failed]
+                enum: [bound, awaiting_build, not_buildable, refused, failed]
               serves:
                 type: string
                 enum: [serves, after_build, live, extract, not_judged]
@@ -6986,7 +6986,7 @@ components:
             publish (`?dryRun=true`), when the package materializes anything:
             each materialized item, with its tier, destination, state, whether
             queries are answered from it, and why not. A dry run builds and
-            binds nothing, so none of its items is `built` or `serves`.
+            binds nothing, so none of its items is `bound` or `serves`.
             Ignored on create and update requests.
         warnings:
           type: array
@@ -12663,7 +12663,7 @@ components:
           description: >-
             Scope `package` only, when the package materializes anything: each
             materialized item of the package as the dry run plans it. Its
-            `serves` is `not_judged`, since a compile binds nothing; `built`
+            `serves` is `not_judged`, since a compile binds nothing; `bound`
             and `failed` read the tables the served package has bound and its
             last build's failures at the same address. Reload to judge serving.
 

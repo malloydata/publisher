@@ -114,7 +114,7 @@ export function builtButNotServed(
     sourceNames && sourceNames.length > 0 ? new Set(sourceNames) : undefined;
   return items.filter(
     (item) =>
-      item.state === "built" &&
+      item.state === "bound" &&
       item.serves === "live" &&
       !LIVE_BY_DESIGN.has(item.reason ?? "") &&
       (built === undefined ||
