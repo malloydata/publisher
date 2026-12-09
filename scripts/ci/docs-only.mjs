@@ -1,10 +1,8 @@
 // Copyright (c) Credible Data Inc.
 // SPDX-License-Identifier: MIT
 
-// Whether a change touches only documentation, so a workflow can report its
-// required checks as passed without running the suites. The local action
-// .github/actions/docs-only runs it; .github/workflows/CONTEXT.md, "CI", says
-// how build.yml and app-playwright.yml gate on it.
+// Whether a change touches only documentation, one of the reasons
+// test-gate.mjs lets a workflow's test jobs skip their work.
 //
 // The rule is an allow-list, so a path nobody thought of runs the suites:
 // every changed file must be `.coderabbit.yaml` or a Markdown file that no test
@@ -13,15 +11,6 @@
 // files that exist. Markdown under skills/, packages/ or examples/ ships or is
 // read by tests (the skills bundle, the scaffolder's templates), so it always
 // runs them.
-//
-//   node scripts/ci/docs-only.mjs <base>
-//
-// diffs <base> against HEAD and prints `docs_only=true` or `docs_only=false`,
-// also to $GITHUB_OUTPUT when it is set.
-
-import { execFileSync } from "node:child_process";
-import { appendFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
 
 /** Markdown a spec reads or a generator writes: a change to one runs the suites. */
 export const CHECKED_DOCS = new Set([
@@ -55,25 +44,4 @@ export function isDocsOnly(nameStatus) {
   return entries.every(
     ([status, path]) => (status === "A" || status === "M") && isDocPath(path),
   );
-}
-
-function main(base) {
-  if (!base) {
-    console.error("usage: node scripts/ci/docs-only.mjs <base>");
-    process.exit(2);
-  }
-  const nameStatus = execFileSync(
-    "git",
-    ["diff", "--name-status", "--no-renames", base, "HEAD"],
-    { encoding: "utf8" },
-  );
-  const docsOnly = isDocsOnly(nameStatus);
-  console.log(nameStatus.trim() || "(no changes)");
-  const line = `docs_only=${docsOnly}`;
-  console.log(line);
-  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${line}\n`);
-}
-
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  main(process.argv[2]);
 }

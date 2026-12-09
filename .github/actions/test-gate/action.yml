@@ -1,0 +1,61 @@
+# Copyright (c) Credible Data Inc.
+# SPDX-License-Identifier: MIT
+
+# Whether a workflow's test jobs can skip their work and still report their
+# required checks as passed (CONTEXT.md, "CI"). The rule is
+# scripts/ci/test-gate.mjs: a documentation-only change skips on a pull request
+# and in the merge queue; in the merge queue only, a commit whose content is
+# exactly the queued pull request's head, where the named checks all passed,
+# reuses that run. Any event but `pull_request` and `merge_group` runs
+# everything, and so does anything the script cannot resolve.
+#
+# Runs after actions/checkout (a local action is read from the checkout) with
+# the full history (`fetch-depth: 0`). The job needs `contents: read`,
+# `checks: read` and `pull-requests: read`.
+
+name: Test gate
+description: Output skip=true when the test jobs can skip their work, with the reason.
+
+inputs:
+  checks:
+    description: >-
+      Newline-separated check names that must have succeeded on the queued
+      pull request's head for the merge queue to reuse its run.
+    required: true
+
+outputs:
+  skip:
+    description: >-
+      "true" when the test jobs can skip, "false" otherwise. A caller gates on
+      `!= 'true'`, so an empty value (a failed step) runs everything.
+    value: ${{ steps.gate.outputs.skip }}
+  reason:
+    description: Why, in one line, for a gate job's log.
+    value: ${{ steps.gate.outputs.reason }}
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Node.js
+      if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+      uses: actions/setup-node@v4
+      with:
+        node-version: "24"
+    - name: Decide
+      id: gate
+      shell: bash
+      env:
+        EVENT: ${{ github.event_name }}
+        QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        QUEUE_HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        CHECKS: ${{ inputs.checks }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        case "$EVENT" in
+          # The checkout is the PR merged into its base as it is now, so the
+          # base is that merge's first parent (as release-check.yml reads it).
+          pull_request) PR_BASE="$(git rev-parse HEAD^1)" node scripts/ci/test-gate.mjs ;;
+          merge_group) node scripts/ci/test-gate.mjs ;;
+          *) printf 'skip=false\nreason=%s: everything runs\n' "$EVENT" >> "$GITHUB_OUTPUT" ;;
+        esac

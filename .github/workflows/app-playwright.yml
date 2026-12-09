@@ -36,28 +36,38 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Whether this change is documentation only (.github/actions/docs-only). The
-  # required jobs below skip their work when it is, and still report success.
-  # If this job fails, `docs_only` is empty and every job runs: it fails closed.
-  changes:
-    name: Docs-only change
+  # Whether the test jobs below can skip their work (.github/actions/test-gate):
+  # a documentation-only change, or, in the merge queue only, a commit whose
+  # content is the queued pull request's head, where these checks passed. The
+  # jobs below still report their required checks as passed. If this job
+  # fails, `skip` is empty and every job runs: the gate fails closed.
+  test_gate:
+    name: Test gate
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
     outputs:
-      docs_only: ${{ steps.docs.outputs.docs_only }}
+      skip: ${{ steps.gate.outputs.skip }}
+      reason: ${{ steps.gate.outputs.reason }}
     steps:
       - uses: actions/checkout@v4
         with:
           # Full history for the diff, except on a push to main, which always runs everything.
           fetch-depth: ${{ github.event_name == 'push' && 1 || 0 }}
           persist-credentials: false
-      - id: docs
-        uses: ./.github/actions/docs-only
+      - id: gate
+        uses: ./.github/actions/test-gate
+        with:
+          checks: |
+            Playwright (packages/app)
 
   playwright_shard:
     name: "Playwright shard (${{ matrix.shard }}/3)"
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    needs: test_gate
+    if: ${{ !cancelled() && needs.test_gate.outputs.skip != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -210,7 +220,7 @@ jobs:
     name: Playwright (packages/app)
     if: ${{ !cancelled() }}
     needs:
-      - changes
+      - test_gate
       - playwright_shard
     runs-on: ${{ vars.CREDIBLE_RUNNERS == 'true' && 'credible-ubuntu-24.04' || 'ubuntu-24.04' }}
     timeout-minutes: 5
@@ -218,14 +228,15 @@ jobs:
       - name: Require every Playwright shard to pass
         env:
           NEEDS: ${{ toJSON(needs) }}
-          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          SKIP: ${{ needs.test_gate.outputs.skip }}
+          REASON: ${{ needs.test_gate.outputs.reason }}
         run: |
-          if [ "$DOCS_ONLY" = "true" ]; then
-            echo "Documentation-only change; the Playwright shards were skipped."
+          if [ "$SKIP" = "true" ]; then
+            echo "Skipped by the test gate: $REASON"
             exit 0
           fi
-          echo "$NEEDS" | jq -r 'to_entries[] | select(.key != "changes") | "\(.key): \(.value.result)"'
-          failed=$(echo "$NEEDS" | jq -r '[to_entries[] | select(.key != "changes" and .value.result != "success") | .key] | join(", ")')
+          echo "$NEEDS" | jq -r 'to_entries[] | select(.key != "test_gate") | "\(.key): \(.value.result)"'
+          failed=$(echo "$NEEDS" | jq -r '[to_entries[] | select(.key != "test_gate" and .value.result != "success") | .key] | join(", ")')
           if [ -n "$failed" ]; then
             echo "::error::Playwright shards did not pass: $failed"
             exit 1

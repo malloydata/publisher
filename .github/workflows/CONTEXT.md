@@ -154,33 +154,42 @@ once, through `pull_request`. Path filters are not used on `build.yml` or `app-p
 their jobs are required status checks on `main`, and a filtered-out workflow leaves a required check
 pending forever.
 
-**A documentation-only change passes the required checks without running the suites.** Both
-workflows start with a `changes` job (`Docs-only change`): a checkout with full history, then the
-local action `.github/actions/docs-only`, which runs `scripts/ci/docs-only.mjs` against the pull
-request's base (the merge's first parent, as the `Release` check reads it) or the
-queue's `base_sha`. A change is documentation only when every file is `.coderabbit.yaml` or a
-Markdown file at the top level or under `docs/`, `changelog/`, `.changeset/` or `.github/`, and
-is added or modified. A deleted or renamed doc, Markdown under `skills/`, `packages/` or
-`examples/`, and the docs a spec reads (`CHECKED_DOCS` in the script: the root `README.md` and four under
-`docs/`) all run the suites. When it
-is:
+**A test gate lets the suites skip while their required checks still pass.** Both workflows start
+with a `Test gate` job: a checkout with full history, then the local action `.github/actions/test-gate`
+(`scripts/ci/test-gate.mjs`), which outputs `skip` and a one-line `reason`. It skips for two reasons:
+
+- **A documentation-only change**, on a pull request or in the queue (`scripts/ci/docs-only.mjs`):
+  every file is `.coderabbit.yaml` or a Markdown file at the top level or under `docs/`,
+  `changelog/`, `.changeset/` or `.github/`, added or modified. A deleted or renamed doc, Markdown
+  under `skills/`, `packages/` or `examples/`, and the docs a spec reads (`CHECKED_DOCS`: the root
+  `README.md` and four under `docs/`) all run the suites. The diff is from the pull request's base
+  (the merge's first parent, as the `Release` check reads it) or the queue's `base_sha`.
+- **In the merge queue only, a run the pull request already did.** When the queue commit's tree is
+  the queued pull request's head's tree, and every check the workflow names (its required checks)
+  succeeded on that head, the queue reuses that run. The trees match only when the pull request had
+  the latest `main`, its head has not moved, and nothing is queued ahead of it; and since the base
+  only moves forward, the pull request's run tested exactly that tree. This is the merge-group rule
+  of service's `detect-fileset-changes`, with the whole repository as one fileset.
+
+When it skips:
 
 - `Typecheck`, `Lint and check formatting` and `Docker smoke test` are skipped by their `if:`, which
   a required check counts as passed.
-- `npx test` and `bun-direct test` come from `runtime_test_docs_only`, which passes without running.
+- `npx test` and `bun-direct test` come from `runtime_test_skipped`, which passes without running.
   A matrix job skipped by `if:` reports its name unexpanded (`${{ matrix.runtime }} test`), which
   would leave the required `npx test` pending, so `runtime_test` is skipped and this job takes the
   names.
-- `cross-platform-tests.yml` takes `docs_only: true`: the Linux groups skip and
+- `cross-platform-tests.yml` takes `skip_tests: true`: the Linux groups skip and
   `Platform: (ubuntu-latest)` passes. The Playwright shards skip and `Playwright (packages/app)`
   passes.
-- `Release` and `DCO` run as always.
+- `Release` and `DCO` are untouched: they run on every change.
 
-Every gated job uses `!cancelled() && needs.changes.outputs.docs_only != 'true'`, so a failed
-`changes` job leaves `docs_only` empty and everything runs: the gate fails closed. A push to `main`
-always runs everything. Another workflow behind a required check reuses it the same way: a
-`changes` job of a checkout and the action, then the gates above. A new required check needs the same treatment, and a new
-spec that reads a top-level or `docs/` Markdown file adds it to `CHECKED_DOCS`.
+Every gated job uses `!cancelled() && needs.test_gate.outputs.skip != 'true'`, so a failed gate leaves
+`skip` empty and everything runs, as does anything the script cannot resolve (no pull request number,
+an unfetchable head, a check missing or not green): it fails closed. A push to `main` always runs
+everything. Another workflow behind a required check reuses the gate the same way, naming its own
+required checks in the action's `checks` input. A new required check needs the same treatment, and
+a new spec that reads a top-level or `docs/` Markdown file adds it to `CHECKED_DOCS`.
 
 The merge queue runs the required checks again on the queue's own commit, `main` with the PRs
 queued ahead and the PR itself, before it merges. So every workflow behind a required check
