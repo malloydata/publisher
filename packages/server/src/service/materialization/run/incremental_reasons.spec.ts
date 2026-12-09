@@ -20,6 +20,7 @@ import {
 import {
    advanceLedgerAfterSeed,
    applyIncrementalStep,
+   mergeKeyNotUniqueFields,
    planSourceRefresh,
    type IncrementalRunContext,
 } from "./incremental_build";
@@ -401,6 +402,10 @@ describe("incremental refresh fallback reasons", () => {
          sourceName: "daily",
          mergeKeys: ["id"],
       });
+      // The source's manifest entry carries what the warning names.
+      expect(mergeKeyNotUniqueFields(withNotes, merge)).toEqual({
+         mergeKeyNotUnique: { mergeKeys: ["id"] },
+      });
 
       // A delta that commits finds the key unique, which clears the warning.
       await applyIncrementalStep({
@@ -415,6 +420,7 @@ describe("incremental refresh fallback reasons", () => {
          ["sid", "merge_key:passed"],
          ["sid", "delta_types:passed"],
       ]);
+      expect(mergeKeyNotUniqueFields(withNotes, merge)).toEqual({});
    });
 
    it.each([
@@ -432,19 +438,20 @@ describe("incremental refresh fallback reasons", () => {
          const noted: [string, string][] = [];
          const upserted: unknown[] = [];
          const probes: string[] = [];
+         const ctx = {
+            ...context({
+               upsertIncrementalLedgerEntry: async (e: unknown) => {
+                  upserted.push(e);
+                  return e as never;
+               },
+            }),
+            noteIncrementalCheck: (
+               id: string,
+               f: { check: string; outcome: string },
+            ) => noted.push([id, `${f.check}:${f.outcome}`]),
+         };
          const bound = await advanceLedgerAfterSeed({
-            context: {
-               ...context({
-                  upsertIncrementalLedgerEntry: async (e: unknown) => {
-                     upserted.push(e);
-                     return e as never;
-                  },
-               }),
-               noteIncrementalCheck: (
-                  id: string,
-                  f: { check: string; outcome: string },
-               ) => noted.push([id, `${f.check}:${f.outcome}`]),
-            },
+            context: ctx,
             lineage: merge,
             quotedTablePath: `"analytics"."daily"`,
             dialect: "postgres",
@@ -464,6 +471,9 @@ describe("incremental refresh fallback reasons", () => {
          ]);
          expect(bound === undefined).toBe(!unique);
          expect(upserted.length).toBe(unique ? 1 : 0);
+         expect(mergeKeyNotUniqueFields(ctx, merge)).toEqual(
+            unique ? {} : { mergeKeyNotUnique: { mergeKeys: ["id"] } },
+         );
       },
    );
 

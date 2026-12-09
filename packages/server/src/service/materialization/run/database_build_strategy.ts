@@ -36,6 +36,7 @@ import {
    advanceLedgerAfterSeed,
    ledgerExtensionKeys,
    ledgerFields,
+   mergeKeyNotUniqueFields,
    refreshFields,
    resetLedger,
 } from "./incremental_build";
@@ -322,6 +323,10 @@ export class DatabaseTier {
          // Reported for any incremental source that rebuilt, so a full rebuild
          // is distinguishable from a delta.
          ...refreshFields(incrementalRefresh ? "full" : undefined),
+         ...mergeKeyNotUniqueFields(
+            incrementalRefresh?.context,
+            incrementalRefresh?.lineage,
+         ),
          rowCount: null,
          buildDurationMs: durationMs,
          // The recurring warehouse cost of keeping this source materialized.

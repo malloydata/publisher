@@ -15295,6 +15295,31 @@ components:
                 Where it ends (inclusive): the delta's lower bound, spelled as
                 `from` is. The delta reads that value itself, so no row at it
                 is counted.
+        mergeKeyNotUnique:
+          type: object
+          required: [mergeKeys]
+          description: >-
+            For a source refreshed incrementally with `merge_key=`: present
+            when this run's newest check found one key on more than one row of
+            the source, so no merge could leave the table equal to live. A
+            delta that read a repeated key was rolled back and the table
+            rebuilt in full (`refresh: full`, step reason
+            `merge_key_not_unique`), or a rebuilt table held a key twice, so
+            no boundary was recorded (`ledger` is absent) and the next refresh
+            rebuilds in full again. On Snowflake, whose merge carries no key
+            guard, a delta that committed and left a key repeated reports it
+            beside `refresh: delta`. It is the finding the package warning
+            `persist-incremental-merge-key-not-unique` names, carried here so
+            a host reads it from the run, on any replica, rather than from a
+            log. Absent when the key held, when the check could not run
+            (`persist-incremental-check-failed`), and for a source with no
+            `merge_key=`.
+          properties:
+            mergeKeys:
+              type: array
+              items:
+                type: string
+              description: The source's `merge_key=` dimensions, in declared order.
 
     ExtractPlan:
       type: object

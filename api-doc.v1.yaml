@@ -7792,6 +7792,25 @@ components:
                   type: string
                   description: "Where it ends (inclusive): the delta's lower bound, spelled as `from` is. The delta reads that
                     value itself, so no row at it is counted."
+            mergeKeyNotUnique:
+              type: object
+              readOnly: true
+              required:
+                - mergeKeys
+              description: "For a source refreshed incrementally with `merge_key=`: present when this run's newest check
+                found one key on more than one row of the source. A delta that read a repeated key was rolled back and
+                the table rebuilt in full (`refreshed: full`), or a rebuilt table held a key twice, so no boundary was
+                recorded (`incremental` is absent) and the next refresh rebuilds in full again; on Snowflake, a delta
+                that committed and left a key repeated reports it beside `refreshed: delta`. The finding the version's
+                warning `persist-incremental-merge-key-not-unique` names, carried on the run so a host reads it on any
+                replica. Absent when the key held, when the check could not run, and for a source with no `merge_key=`.
+                The same field as v0's."
+              properties:
+                mergeKeys:
+                  type: array
+                  items:
+                    type: string
+                  description: The source's `merge_key=` dimensions, in declared order.
 
     MaterializationConfig:
       type: object

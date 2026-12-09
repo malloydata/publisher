@@ -170,6 +170,12 @@ export interface IncrementalRunContext {
       finding: IncrementalCheckFinding,
    ) => void;
    /**
+    * The sources whose newest merge-key check in this run found a key
+    * repeated, by content address: reported on each one's manifest entry
+    * ({@link mergeKeyNotUniqueFields}).
+    */
+   repeatedMergeKeys?: Set<string>;
+   /**
     * Each incremental source's step in this run, by content address, filled
     * as it is planned: what an extension over it reads to follow it
     * ({@link coordinateWithParent}).
@@ -849,15 +855,38 @@ function judgeMergeKey(
          check: "merge_key",
          outcome: "not_unique",
       });
+      (context.repeatedMergeKeys ??= new Set()).add(lineage.sourceEntityId);
       return false;
    }
-   if (phase === "rebuild") {
-      context.noteIncrementalCheck?.(lineage.sourceEntityId, {
-         check: "merge_key",
-         outcome: "passed",
-      });
-   }
+   if (phase === "rebuild") notePassedMergeKey(context, lineage);
    return true;
+}
+
+/** Note on the package, and on the run, that a merge key held. */
+function notePassedMergeKey(
+   context: IncrementalRunContext,
+   lineage: IncrementalLineage,
+): void {
+   context.noteIncrementalCheck?.(lineage.sourceEntityId, {
+      check: "merge_key",
+      outcome: "passed",
+   });
+   context.repeatedMergeKeys?.delete(lineage.sourceEntityId);
+}
+
+/**
+ * The manifest entry's `mergeKeyNotUnique` field: present when this run's
+ * newest check of the source's `merge_key=` found a key repeated in its
+ * rows (its delta rolled back, or its rebuilt table holding a key twice),
+ * the finding the `persist-incremental-merge-key-not-unique` warning names.
+ */
+export function mergeKeyNotUniqueFields(
+   context: IncrementalRunContext | undefined,
+   lineage: IncrementalLineage | undefined,
+): { mergeKeyNotUnique: { mergeKeys: string[] } } | Record<never, never> {
+   return lineage && context?.repeatedMergeKeys?.has(lineage.sourceEntityId)
+      ? { mergeKeyNotUnique: { mergeKeys: [...lineage.mergeKeys] } }
+      : {};
 }
 
 /**
@@ -1087,12 +1116,7 @@ export async function applyIncrementalStep(params: {
       };
    }
    // A committed delta passed every check its plan ran.
-   if (lineage.strategy === "merge") {
-      context.noteIncrementalCheck?.(lineage.sourceEntityId, {
-         check: "merge_key",
-         outcome: "passed",
-      });
-   }
+   if (lineage.strategy === "merge") notePassedMergeKey(context, lineage);
    context.noteIncrementalCheck?.(lineage.sourceEntityId, {
       check: "delta_types",
       outcome: "passed",
@@ -1594,6 +1618,7 @@ export async function refreshOneSourceIncrementally(params: {
       ),
       ...refreshFields(outcome.refresh),
       ...lateRowsFields(outcome.lateRows),
+      ...mergeKeyNotUniqueFields(context, lineage),
       ...(nativeSchema?.length ? { nativeSchema } : {}),
    };
 }
