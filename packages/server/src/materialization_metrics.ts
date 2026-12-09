@@ -571,7 +571,7 @@ const queryRouteDuration = lazyHistogram(
 const keyCheckCounter = lazyCounter(
    "publisher_materialization_key_check_total",
    "Key checks a run made over the rows it read or wrote. Labels: kind " +
-      "('inline_join'|'rollup'|'parent'|'grain_join'|'pair_leaf'|'stored'), outcome " +
+      "('inline_join'|'rollup'|'parent'|'grain_join'|'pair_leaf'), outcome " +
       "('unique'|'not_unique'|'not_run'|'reused'). An inline_join that is " +
       "not_unique fails its build; every other not_unique or not_run leaves " +
       "the key unknown or repeated, so queries that need it unique are " +
